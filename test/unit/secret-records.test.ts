@@ -258,20 +258,22 @@ describe('a secret a source released', () => {
     assert.equal(record.ceiling, NOW + 3_600_000);
   });
 
-  it('is sealed again for a session that started after the grant', async () => {
+  it('is sealed again for the session that posted the card, and for no other', async () => {
     const { inbox, record } = await sourceGranted();
     const fresh = await newSealKeys();
-    const opened = await inbox.openSecret(other, record.id, { agent: 's1', publicKey: fresh.publicKey });
+    const opened = await inbox.openSecret(agent, record.id, { agent: 's1', publicKey: fresh.publicKey });
     assert.equal(await openSealed(fresh.privateKey, opened.sealed), DB_VALUE);
     const after = inbox.listSecrets(owner)[0]!;
     assert.equal(after.opens, 1);
     assert.equal(after.lastOpenedAt, NOW);
+    await assert.rejects(inbox.openSecret(other, record.id, { agent: 's1', publicKey: fresh.publicKey }), (e: unknown) => e instanceof InboxError && e.status === 403);
   });
 
   it('refuses an agent that is not the record’s, and a typed secret', async () => {
     const { inbox, record } = await sourceGranted();
     const fresh = await newSealKeys();
     await assert.rejects(inbox.openSecret(other, record.id, { agent: 's2', publicKey: fresh.publicKey }), (e: unknown) => e instanceof InboxError && e.status === 404);
+    await assert.rejects(inbox.openSecret(other, record.id, { agent: 's1', publicKey: fresh.publicKey }), (e: unknown) => e instanceof InboxError && e.status === 403);
     const typed = setup();
     const keys = await newSealKeys();
     await typedCard(typed.inbox, keys);
@@ -297,7 +299,7 @@ describe('a secret a source released', () => {
     const { inbox, record, s } = await sourceGranted();
     const fresh = await newSealKeys();
     s.hold();
-    const opening = inbox.openSecret(other, record.id, { agent: 's1', publicKey: fresh.publicKey });
+    const opening = inbox.openSecret(agent, record.id, { agent: 's1', publicKey: fresh.publicKey });
     await s.open();
     assert.equal(inbox.forgetSecret(owner, record.id).state, 'forgotten');
     await assert.rejects(opening, (e: unknown) => e instanceof InboxError && e.status === 409);

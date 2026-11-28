@@ -3039,6 +3039,10 @@ export class Inbox {
     if (caller.role !== 'agent') throw new InboxError(403, 'only a session of the agent a secret belongs to opens it, and only a source can seal one again');
     const agent = typeof input.agent === 'string' ? input.agent : '';
     let record = this.secretRecord(caller, id, agent);
+    // The grant was made to one session. Another session of the same agent, and another agent altogether, cannot
+    // open it again: an agent id is self-declared, so only the token that posted the card is a boundary the inbox can
+    // enforce. A restarted session asks for a new card, which is the natural expiry of a grant nobody can reopen.
+    if (record.token !== caller.token) throw new InboxError(403, 'only the session that posted this card opens its secret again; a restarted session asks for a new card');
     if (record.state !== 'live') throw new InboxError(409, `this secret was ${record.state === 'expired' ? 'expired' : 'taken back'} and no longer holds its value`);
     if (!record.source) throw new InboxError(409, 'the person typed this secret, so only the session that received it can open it. Ask again with a new card');
     const key = input.publicKey as JsonWebKey | undefined;

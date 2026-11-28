@@ -412,7 +412,7 @@ Thirty-eight configurations hold and Forty-two break. The three `Report-*` rows 
 | `SecretGrant-PlaintextNeverStored` | **Holds**, 1,114 states |
 | `SecretGrantLeak-PlaintextNeverStored` | **Breaks**, 12 states, `Grant -> LeakPlaintext` |
 
-`ValueOnlyGrantee` asks that only the posting session reads the value, and it breaks by design: a hand-on exists so that a second session of the same agent can read a source-backed record, and it does. `ValueOnlyAgent`, which allows the posting session and any live session of the same agent and nobody else, is the property the code keeps. `SecretGrantPosterOnly-ValueOnlyGrantee` removes the sibling session and shows that hand-on is the only cause.
+`ValueOnlyGrantee` asks that only the posting session reads the value. The code's open route accepts only the token that posted the card, and `SecretGrantPosterOnly-ValueOnlyGrantee` models that guard by removing the sibling session: it holds at 527 states. The generic `SecretGrant-ValueOnlyGrantee`, with a sibling in `SameAgent`, breaks at 32, which is the cost of lifting the guard rather than a description of the code. `ValueOnlyAgent` holds in both, so no session of another agent ever reads the value.
 
 `RevokedStopsRead` and `ExpiredNoHandOn` hold because the inbox checks the record again after the source answers. The two `NoRecheck` siblings drop that check, and the value then leaves after a forget, a revoke or the deadline, on traces four steps long. The stored read takes one step, so there is no window to close there. `DeadHasNoCiphertext` holds only because the ending write clears the ciphertext in the same step; `SlowSweep` moves the clear to a later pass and breaks it on the next state.
 
