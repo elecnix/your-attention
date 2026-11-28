@@ -221,6 +221,37 @@ export interface PushDevice {
   /** The owner token that saved it. Revoking that token removes the device. */
   token: string;
   savedAt: number;
+  /** Set once a page or a worker reported that `close()` removed notices here, so a closing push may wake this device. A
+   * device that has not said so gets no sweep, because a silent push costs WebKit a subscription after three. */
+  closable?: boolean;
+  /** Set when this device's page reported that its browser tolerates a push which shows no notification. Only Firefox
+   * does: WebKit removes the subscription after three, and Chromium posts its own notice instead. */
+  silentPush?: boolean;
+  /** The last notice sweep this device reported, kept for the owner and for the inbox's log. */
+  sweep?: SweepReport;
+}
+
+/** Whether a closing push may wake this device: its page watched `close()` take a notice, and its browser tolerates a push
+ * that shows none. Both facts, and nothing else. A phone that punishes a silent push would lose its subscription, and a
+ * device whose page never reported would be woken on a guess. */
+export function mayWakeForClose(device: Pick<PushDevice, 'closable' | 'silentPush'>): boolean {
+  return device.closable === true && device.silentPush === true;
+}
+
+/** The closes one burst of answers owes the phones: the cards whose notices have gone, and when the alarm sends them. */
+interface PendingCloses {
+  ids: string[];
+  dueAt: number;
+}
+
+/** What one notice sweep saw on one device: how many of the inbox's notices `getNotifications()` listed, how many it
+ * listed after `close()`, and what happened. */
+export interface SweepReport {
+  at: number;
+  via: 'page' | 'worker';
+  before: number;
+  after: number;
+  outcome: string;
 }
 
 /** What the page sends to save a device: the browser's `PushSubscription` as JSON, and its collapsed groups. */
@@ -233,6 +264,16 @@ export interface PushInput {
 const MAX_PUSH_DEVICES = 20;
 const MAX_ENDPOINT_CHARS = 2048;
 const MAX_COLLAPSED = 100;
+/** How many card ids one closing push lists. A burst that answered more than this leaves the rest for the page's sweep. */
+const MAX_NOTICE_IDS = 50;
+/** How long the closes of one burst wait for the next answer, so three answers in a row cost one push. The platform's
+ * alarm, which this inbox keeps instead of a timer of its own, comes round again within a second. */
+const NOTICE_CLOSE_WINDOW_MS = 1200;
+/** Where the closes a burst owes the phones wait for the alarm. */
+const NOTICE_CLOSES = 'notice-closes';
+/** The longest outcome a sweep reports, and the largest count it may carry. */
+const MAX_OUTCOME_CHARS = 40;
+const MAX_SWEEP_COUNT = 1000;
 /** The notification shows this much of a title. A longer one ends in an ellipsis. */
 const PUSH_TITLE_CHARS = 100;
 
@@ -615,6 +656,8 @@ export class Inbox {
     }
     const oldest = this.purgeQueue()[0];
     if (oldest) times.push(this.needsRoom() ? this.now() : oldest.since + PURGE_AFTER_MS);
+    const closes = this.store.get<PendingCloses>('meta', NOTICE_CLOSES);
+    if (closes) times.push(closes.dueAt);
     for (const d of this.store.list<OutboxItem>('outbox')) times.push(d.nextAt);
     for (const s of this.store.list<SentCard>('sent')) times.push(s.sentAt + SENT_KEEP_MS);
     return times.length ? Math.min(...times) : undefined;
@@ -1291,7 +1334,14 @@ export class Inbox {
     if (!this.store.get('pushes', id) && this.pushCount() >= MAX_PUSH_DEVICES) {
       throw new InboxError(400, `this inbox pushes to at most ${MAX_PUSH_DEVICES} devices: turn off Notify me on one you no longer use`);
     }
-    this.store.put<PushDevice>('pushes', id, { id, endpoint, p256dh, auth, collapsed, token: caller.token, savedAt: this.now() });
+    // A page sends its subscription again on every open, so the marks this device gave must survive the save.
+    const known = this.store.get<PushDevice>('pushes', id);
+    this.store.put<PushDevice>('pushes', id, {
+      id, endpoint, p256dh, auth, collapsed, token: caller.token, savedAt: this.now(),
+      ...(known?.closable === true ? { closable: true } : {}),
+      ...(known?.silentPush === true ? { silentPush: true } : {}),
+      ...(known?.sweep ? { sweep: known.sweep } : {}),
+    });
   }
 
   deletePush(endpoint: string): void {
@@ -1332,16 +1382,89 @@ export class Inbox {
     this.track(this.sendPushes(to, new TextEncoder().encode(text)));
   }
 
+  /** One encrypted message to each device. A device the push service has forgotten is dropped: the person cleared the
+   * site's data, or the browser dropped the subscription. */
   private async sendPushes(to: PushDevice[], payload: Uint8Array): Promise<void> {
+    if (!to.length) return;
     let vapid: Vapid;
     try { vapid = await this.vapidKeys(); } catch { return; }
     await Promise.all(to.map(async (d) => {
       const result = await sendPush(this.fetcher, vapid, d, payload, { ...(this.pushWait ? { wait: this.pushWait } : {}) });
-      // The push service forgot this device: the person cleared the site's data, or the browser dropped the subscription.
       if (result.gone) {
         try { this.store.delete('pushes', d.id); } catch { /* the inbox closed while the push ran */ }
       }
     }));
+  }
+
+  /** What one sweep of a device's notices saw, from the page or from its worker. The inbox keeps the line for the owner,
+   * and marks a device whose `close()` removed a notice as one a closing push may wake. A device that cannot close its
+   * notices gets no closing push, because WebKit counts a push that shows nothing and drops the subscription after three. */
+  noticeReport(caller: Caller, input: { endpoint?: unknown; before?: unknown; after?: unknown; closed?: unknown; gone?: unknown; outcome?: unknown; via?: unknown; silent?: unknown }): { ok: true; closable: boolean; silentPush: boolean } {
+    if (caller.role !== 'owner') throw new InboxError(403, 'only the owner reports a notice sweep');
+    const count = (value: unknown, name: string): number => {
+      const n = Number(value ?? 0);
+      if (!Number.isInteger(n) || n < 0 || n > MAX_SWEEP_COUNT) throw new InboxError(400, `${name} must be a count from 0 to ${MAX_SWEEP_COUNT}`);
+      return n;
+    };
+    const before = count(input?.before, 'before');
+    const after = count(input?.after, 'after');
+    // How many notices this sweep asked `close()` to remove. A sweep with nothing stale never asked, so it says nothing
+    // about `close()` and leaves the mark alone.
+    const closed = count(input?.closed, 'closed');
+    const outcome = String(input?.outcome ?? '').trim().slice(0, MAX_OUTCOME_CHARS) || 'unknown';
+    const via = input?.via === 'worker' ? 'worker' : 'page';
+    const endpoint = typeof input?.endpoint === 'string' ? input.endpoint : '';
+    const device = endpoint ? this.store.get<PushDevice>('pushes', endpoint) : undefined;
+    // A worker that could not read its subscription still reports, so the inbox's log says what the phone saw.
+    if (endpoint && !device) throw new InboxError(404, 'this inbox has no push device with that endpoint');
+    const sweep: SweepReport = { at: this.now(), via, before, after, outcome };
+    let closable = false;
+    let silentPush = false;
+    if (device) {
+      // A browser that cannot list its notices, or refuses to, cannot close one either. Any other sweep that asked
+      // `close()` to remove a notice tells the inbox whether that worked; one that asked nothing leaves the mark.
+      const unreadable = outcome === 'no-api' || outcome === 'threw';
+      // `closed` says the sweep watched its closes take, `kept` says it watched them fail. `partial` and a sweep that
+      // asked for nothing give no verdict, so the mark this device already has stays.
+      closable = unreadable ? false
+        : outcome === 'closed' ? true
+        : outcome === 'kept' ? false
+        : closed === 0 || outcome === 'partial' ? device.closable === true
+        : after < before;
+      // Only the page knows what its browser does with a push that shows nothing, and a worker that cannot read the
+      // subscription does not say, so a report without the mark keeps the one this device gave before.
+      silentPush = typeof input?.silent === 'boolean' ? input.silent : device.silentPush === true;
+      this.store.put<PushDevice>('pushes', device.id, { ...device, closable, silentPush, sweep });
+    }
+    this.notice(`notice sweep from the ${via}: listed ${before}, after close() ${after}, ${outcome}${device ? ` (${hostOf(device.endpoint)})` : ''}`);
+    return { ok: true, closable, silentPush };
+  }
+
+  /** A card that pushed leaves a notice behind once the person answers or the card closes, and the phone can only close it
+   * when a push wakes its worker. The answers of one burst name their cards together and leave on the platform's next
+   * alarm, so three answers in a row cost one push, and only a device that has closed a notice before hears about it. */
+  private queueNoticeSweep(card: Card): void {
+    if (!card.pushed) return;
+    if (!this.store.list<PushDevice>('pushes').some(mayWakeForClose)) return;
+    const now = this.now();
+    const waiting = this.store.get<PendingCloses>('meta', NOTICE_CLOSES);
+    // The first answer of a burst sets the moment, and the answers after it join that moment rather than moving it.
+    const dueAt = waiting ? waiting.dueAt : now + NOTICE_CLOSE_WINDOW_MS;
+    const ids = [...new Set([...(waiting?.ids ?? []), card.id])].slice(0, MAX_NOTICE_IDS);
+    this.store.put<PendingCloses>('meta', NOTICE_CLOSES, { ids, dueAt });
+  }
+
+  /** One message that shows nothing, carrying the ids whose notices have gone. The worker closes what it recognises and
+   * posts no notification, so the phone loses nothing it is still waiting for. */
+  private async sendSweeps(ids: string[]): Promise<void> {
+    if (!ids.length) return;
+    try {
+      // A device hears about a close only when its page said that close() works there and that its browser takes a push
+      // which shows nothing. An iPhone gets neither a push that would cost it the subscription nor a notice that hides a card.
+      await this.sendPushes(this.store.list<PushDevice>('pushes').filter(mayWakeForClose), new TextEncoder().encode(JSON.stringify({ close: ids })));
+    } catch {
+      // A closing push is a courtesy: a store that has gone away must not fail the answer that scheduled it.
+    }
   }
 
   // ---- answer webhooks ----
@@ -2336,6 +2459,8 @@ export class Inbox {
     const closed: Card = { ...current, triage, closed: { kind, outcome, at: this.now(), ...(kept ? { draft: kept } : {}) } };
     this.store.put('cards', card.id, closed);
     this.emit({ type: 'change', card: card.id });
+    // The notice the person may still see for this card goes with it, in a push that shows nothing.
+    this.queueNoticeSweep(closed);
     return closed;
   }
 
@@ -2607,6 +2732,8 @@ export class Inbox {
       this.observeAnswer(card, saved);
       this.queueAnswer(card, saved);
     }
+    // A card the person answered keeps its notice on a phone whose page is closed, so the devices that can close one hear.
+    this.queueNoticeSweep(card);
     return this.store.get<Answer>('answers', id) ?? answer;
   }
 
@@ -3633,6 +3760,12 @@ export class Inbox {
    * resolves late hook calls, and expires pairing requests and cards. */
   sweep(): void {
     const now = this.now();
+    // The closes one burst of answers owes the phones go together, as one push that shows nothing.
+    const closes = this.store.get<PendingCloses>('meta', NOTICE_CLOSES);
+    if (closes && closes.dueAt <= now) {
+      this.store.delete('meta', NOTICE_CLOSES);
+      this.track(this.sendSweeps(closes.ids));
+    }
     for (const p of this.store.list<Presence>('presence')) {
       const open = [...this.agents.keys()].some((x) => x.endsWith(`\n${p.agent}`));
       if (p.online && p.leftAt !== undefined && now - p.leftAt >= PRESENCE_GRACE_MS && !open) {
@@ -4187,6 +4320,11 @@ function webhookUrl(url: unknown): string {
   if (text.length > 2000) throw new InboxError(400, 'webhook.url must be at most 2,000 characters');
   // A backtick is the one URL character that ends a code span on the card, and %60 is the same address.
   return parsed.href.replace(/`/g, '%60');
+}
+
+/** The push service a device's endpoint names, for the inbox's log. A line that names no host still says what happened. */
+function hostOf(endpoint: string): string {
+  try { return new URL(endpoint).host; } catch { return 'an unreadable endpoint'; }
 }
 
 /** The headers a client sends with each call: names a header can have, values on one line, and none the inbox sets itself. */

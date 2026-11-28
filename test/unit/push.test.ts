@@ -26,6 +26,7 @@ function setup(status: (url: string, n: number) => number | Promise<number> = ()
   let t = 1_800_000_000_000;
   const sent: Sent[] = [];
   const calls = new Map<string, number>();
+  const lines: string[] = [];
   const fetcher = (async (url: string, init: RequestInit) => {
     const n = (calls.get(url) ?? 0) + 1;
     calls.set(url, n);
@@ -33,12 +34,19 @@ function setup(status: (url: string, n: number) => number | Promise<number> = ()
     return new Response(null, { status: await status(url, n) });
   }) as unknown as typeof fetch;
   const store = new MemoryStorage();
-  const inbox = new Inbox(store, () => t, undefined, { fetch: fetcher, pushRule: (s, c, collapsed) => notifies(s, c, collapsed), pushWait: async () => {} });
+  const inbox = new Inbox(store, () => t, undefined, {
+    fetch: fetcher,
+    pushRule: (s, c, collapsed) => notifies(s, c, collapsed),
+    pushWait: async () => {},
+    notice: (line) => lines.push(line),
+  });
   const settle = async (): Promise<void> => { while (inbox.deliveries.size) await Promise.all([...inbox.deliveries]); };
+  // The platform's alarm: it comes round again within a second, and it is what sends the closes of a burst.
+  const flush = async (): Promise<void> => { t += 5_000; inbox.sweep(); await settle(); };
   const owner = { token: 'to', role: 'owner' as const };
   const agent = { token: 'ta', role: 'agent' as const };
   const read = async (s: Sent, d: Device) => JSON.parse(new TextDecoder().decode(await decryptPayload(s.body, { publicKey: d.keys.p256dh, privateKey: d.privateKey, auth: d.keys.auth }))) as Record<string, unknown>;
-  return { inbox, store, sent, calls, settle, owner, agent, read, clock: { advance: (ms: number) => { t += ms; } } };
+  return { inbox, store, sent, calls, lines, settle, flush, owner, agent, read, now: () => t, clock: { advance: (ms: number) => { t += ms; } } };
 }
 
 const rejects = (status: number, message: RegExp) => (e: unknown): boolean => e instanceof InboxError && e.status === status && message.test(e.message);
@@ -419,6 +427,24 @@ describe('push routes', () => {
     assert.equal((await call('DELETE', '/v1/push', owner, {})).status, 400);
   });
 
+  it('POST /v1/push/report takes what a sweep saw on this device, and refuses anyone else', async () => {
+    const { call, owner, agent, inbox } = await http();
+    const a = await device('phone');
+    assert.equal((await call('PUT', '/v1/push', owner, a)).status, 200);
+    const ok = await call('POST', '/v1/push/report', owner, { via: 'page', endpoint: a.endpoint, before: 2, after: 0, closed: 2, outcome: 'closed', silent: true });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(await ok.json(), { ok: true, closable: true, silentPush: true });
+    assert.equal((await call('POST', '/v1/push/report', agent, { endpoint: a.endpoint, before: 1, after: 0, outcome: 'closed' })).status, 403);
+    assert.equal((await call('POST', '/v1/push/report', owner, { endpoint: 'https://push.example.invalid/nope', before: 1, after: 0, outcome: 'closed' })).status, 404);
+    assert.equal((await call('POST', '/v1/push/report', owner, { endpoint: a.endpoint, before: 'two', after: 0 })).status, 400);
+    assert.equal((await call('POST', '/v1/push/report', owner, null)).status, 400, 'a null body names no sweep');
+    assert.equal((await call('POST', '/v1/push/report', owner, {})).status, 400, 'and so does an empty one, which reaches the route as {}');
+    // A worker that could not read its subscription still reports, and the inbox logs the line without a device.
+    const worker = await call('POST', '/v1/push/report', owner, { via: 'worker', endpoint: '', before: 0, after: 0, outcome: 'threw' });
+    assert.equal(worker.status, 200);
+    assert.equal(inbox.pushCount(), 1);
+  });
+
   it('never returns the private key in any route', async () => {
     const { call, owner, inbox } = await http();
     await inbox.pushKey();
@@ -427,5 +453,204 @@ describe('push routes', () => {
     for (const path of ['/v1/push', '/v1/state', '/v1/info', '/v1/settings', '/v1/tokens']) {
       assert.ok(!(await (await call('GET', path, owner)).text()).includes(vapid.privateKey.d), path);
     }
+  });
+});
+
+describe('a push that closes the notices of answered cards', () => {
+  // A device whose page said close() works there and whose browser tolerates a push that shows nothing.
+  const report = (inbox: Inbox, owner: { token: string; role: 'owner' }, endpoint: string, before: number, after: number, silent = true, closed = Math.max(before - after, before > 0 ? 1 : 0)) =>
+    inbox.noticeReport(owner, { via: 'page', endpoint, before, after, closed, silent, outcome: after < before ? 'closed' : closed ? 'kept' : 'idle' });
+
+  it('sends nothing until a device says its close() removed a notice', async () => {
+    const { inbox, owner, agent, sent, settle } = setup();
+    const a = await device('a');
+    inbox.savePush(owner, a);
+    const card = inbox.postCard(agent, { agent: 's1', title: 'Answer me' });
+    await settle();
+    await inbox.answer(card.id, { values: {} });
+    await settle();
+    assert.equal(sent.length, 1, 'one notice, and no closing push for a device that has not reported');
+  });
+
+  it('keeps the marks a device gave when its page sends the subscription again on the next open', async () => {
+    const { inbox, owner } = setup();
+    const a = await device('a');
+    inbox.savePush(owner, a);
+    report(inbox, owner, a.endpoint, 2, 0);
+    // A page sends PUT /v1/push on every open, with the same endpoint and its collapsed groups.
+    inbox.savePush(owner, { ...a, collapsed: ['tag: topic: billing'] });
+    const kept = (inbox as unknown as { store: MemoryStorage }).store.get<{ closable?: boolean; silentPush?: boolean; sweep?: { before: number } }>('pushes', a.endpoint);
+    assert.equal(kept?.closable, true, 'the next open must not turn the closing push off');
+    assert.equal(kept?.silentPush, true);
+    assert.equal(kept?.sweep?.before, 2, 'and the line the phone reported stays readable');
+  });
+
+  it('leaves the marks alone when a sweep watched only some of its closes take, and clears them when it watched them fail', async () => {
+    const { inbox, owner } = setup();
+    const a = await device('a');
+    inbox.savePush(owner, a);
+    report(inbox, owner, a.endpoint, 2, 0);
+    const partial = inbox.noticeReport(owner, { via: 'page', endpoint: a.endpoint, before: 2, after: 2, closed: 2, gone: 1, outcome: 'partial' });
+    assert.deepEqual(partial, { ok: true, closable: true, silentPush: true }, 'one of two took: no verdict either way');
+    const kept = inbox.noticeReport(owner, { via: 'page', endpoint: a.endpoint, before: 2, after: 2, closed: 2, gone: 0, outcome: 'kept' });
+    assert.deepEqual(kept, { ok: true, closable: false, silentPush: true }, 'none took: this device cannot close a notice');
+  });
+
+  it('leaves a device its marks when a sweep had nothing to close, since close() has no verdict there', async () => {
+    const { inbox, owner } = setup();
+    const a = await device('a');
+    inbox.savePush(owner, a);
+    report(inbox, owner, a.endpoint, 2, 0);
+    // A notice of a card still waiting is not stale: the page asked close() for nothing.
+    assert.deepEqual(report(inbox, owner, a.endpoint, 1, 1, true, 0), { ok: true, closable: true, silentPush: true });
+    assert.deepEqual(report(inbox, owner, a.endpoint, 0, 0, true, 0), { ok: true, closable: true, silentPush: true });
+  });
+
+  it('marks a device closable from a sweep that removed a notice, and keeps the line in the inbox log', async () => {
+    const { inbox, owner, lines } = setup();
+    const a = await device('a');
+    inbox.savePush(owner, a);
+    assert.deepEqual(report(inbox, owner, a.endpoint, 2, 0), { ok: true, closable: true, silentPush: true });
+    assert.equal(lines.length, 1);
+    assert.match(lines[0]!, /notice sweep from the page: listed 2, after close\(\) 0/);
+    assert.match(lines[0]!, /push\.example\.invalid/);
+  });
+
+  it('leaves a device that cannot close its notices closed to closing pushes, so it keeps its subscription', async () => {
+    const { inbox, owner, agent, sent, settle, flush } = setup();
+    const a = await device('a');
+    inbox.savePush(owner, a);
+    const card = inbox.postCard(agent, { agent: 's1', title: 'Stuck' });
+    assert.deepEqual(report(inbox, owner, a.endpoint, 2, 2), { ok: true, closable: false, silentPush: true });
+    await inbox.answer(card.id, { values: {} });
+    // The alarm is what would send a close, so the test has to fire it: counting sends before the alarm proves nothing.
+    await flush();
+    assert.equal(sent.length, 1, 'the notice push only: a silent push would cost this phone its subscription');
+  });
+
+  it('sends the close to the browser that takes one, and never to the phone that punishes it or the device that never reported', async () => {
+    const { inbox, owner, agent, sent, settle, flush, store, read } = setup();
+    const phone = await device('phone');
+    const browser = await device('browser');
+    const quiet = await device('never-reported');
+    for (const d of [phone, browser, quiet]) inbox.savePush(owner, d);
+    // The phone's page closed a notice too, but a push that shows nothing would cost this phone its subscription.
+    assert.deepEqual(report(inbox, owner, phone.endpoint, 1, 0, false), { ok: true, closable: true, silentPush: false });
+    assert.deepEqual(report(inbox, owner, browser.endpoint, 1, 0, true), { ok: true, closable: true, silentPush: true });
+    const card = inbox.postCard(agent, { agent: 's1', title: 'Answered elsewhere' });
+    await settle();
+    await inbox.answer(card.id, { values: {} });
+    assert.deepEqual((store.get('meta', 'notice-closes') as { ids?: string[] } | undefined)?.ids, [card.id], 'the answer waits for the alarm');
+    await flush();
+    // What each device got, not only how much: the phone must hold a notice and never a message that closes one.
+    const to = (d: Device) => sent.filter((s) => s.url === d.endpoint);
+    assert.equal(to(phone).length, 1);
+    assert.deepEqual(await read(to(phone)[0]!, phone), { id: card.id, title: 'Answered elsewhere' }, 'the phone gets the card, never the close');
+    assert.equal(to(quiet).length, 1, 'a device that never reported that close() works there hears nothing about a close');
+    assert.deepEqual(await read(to(quiet)[0]!, quiet), { id: card.id, title: 'Answered elsewhere' });
+    assert.equal(to(browser).length, 2);
+    assert.deepEqual(await read(to(browser)[1]!, browser), { close: [card.id] }, 'the browser gets the close, and nothing else');
+    assert.equal(store.get('meta', 'notice-closes'), undefined, 'the alarm took the close');
+  });
+
+  it('hears the sweep of a phone whose close() did nothing without waking that phone again', async () => {
+    const { inbox, owner, lines } = setup();
+    const phone = await device('phone');
+    inbox.savePush(owner, phone);
+    report(inbox, owner, phone.endpoint, 1, 1, false);
+    assert.match(lines[0]!, /listed 1, after close\(\) 1, kept/);
+    const stored = (inbox as unknown as { store: MemoryStorage }).store.get<{ closable?: boolean; silentPush?: boolean }>('pushes', phone.endpoint);
+    assert.deepEqual({ closable: stored?.closable, silentPush: stored?.silentPush }, { closable: false, silentPush: false });
+  });
+
+  it('sends one push for three answers in a row, naming every card and showing nothing', async () => {
+    const { inbox, owner, agent, sent, settle, flush, read, now, store, clock } = setup();
+    const a = await device('a');
+    inbox.savePush(owner, a);
+    report(inbox, owner, a.endpoint, 1, 0);
+    const cards = [
+      inbox.postCard(agent, { agent: 's1', title: 'One' }),
+      inbox.postCard(agent, { agent: 's1', title: 'Two' }),
+      inbox.postCard(agent, { agent: 's1', title: 'Three' }),
+    ];
+    await settle();
+    const first = now();
+    await inbox.answer(cards[0]!.id, { values: {} });
+    clock.advance(400);
+    await inbox.answer(cards[1]!.id, { values: {} });
+    clock.advance(400);
+    await inbox.answer(cards[2]!.id, { values: {} });
+    assert.equal(sent.length, 3, 'the three notices went out; no close has gone yet');
+    const pending = store.get<{ ids: string[]; dueAt: number }>('meta', 'notice-closes');
+    assert.deepEqual([...(pending?.ids ?? [])].sort(), cards.map((c) => c.id).sort(), 'the burst names every card answered');
+    assert.equal(pending?.dueAt, first + 1200, 'the first answer sets the moment and the rest join it, so a run of answers never moves the push away');
+    assert.equal(inbox.nextDeadline(), pending?.dueAt, 'the alarm is set for that moment, and nothing else comes first');
+    await flush();
+    assert.equal(store.get('meta', 'notice-closes'), undefined, 'the alarm took the closes to the phones');
+    assert.equal(sent.length, 4, 'one message for the burst, not one for each answer');
+    assert.deepEqual(await read(sent[3]!, a), { close: cards.map((c) => c.id) });
+  });
+
+  it('sends no closing push at all when the only device that reported a close is one whose browser punishes it', async () => {
+    const { inbox, owner, agent, sent, settle, flush, store } = setup();
+    const phone = await device('phone');
+    inbox.savePush(owner, phone);
+    report(inbox, owner, phone.endpoint, 1, 0, false);
+    const card = inbox.postCard(agent, { agent: 's1', title: 'Only the phone' });
+    await settle();
+    await inbox.answer(card.id, { values: {} });
+    assert.equal(store.get('meta', 'notice-closes'), undefined, 'the burst never waits for the alarm');
+    await flush();
+    assert.equal(sent.length, 1, 'the notice, and no wake-up');
+  });
+
+  it('sends the closing push when the only device that reported a close is one whose browser takes it', async () => {
+    const { inbox, owner, agent, sent, settle, flush, store, read } = setup();
+    const browser = await device('browser');
+    inbox.savePush(owner, browser);
+    report(inbox, owner, browser.endpoint, 1, 0, true);
+    const card = inbox.postCard(agent, { agent: 's1', title: 'Only the browser' });
+    await settle();
+    await inbox.answer(card.id, { values: {} });
+    assert.deepEqual((store.get('meta', 'notice-closes') as { ids?: string[] } | undefined)?.ids, [card.id]);
+    await flush();
+    assert.equal(sent.length, 2);
+    assert.deepEqual(await read(sent[1]!, browser), { close: [card.id] });
+  });
+
+  it('names a closed card too, whoever closed it, and keeps the message under the push service record size', async () => {
+    const { inbox, owner, agent, sent, flush, read, settle } = setup();
+    const a = await device('a');
+    inbox.savePush(owner, a);
+    report(inbox, owner, a.endpoint, 1, 0);
+    const card = inbox.postCard(agent, { agent: 's1', title: 'Taken back' });
+    await settle();
+    inbox.close(agent, card.id, 'retracted', 'Never mind.');
+    await flush();
+    assert.deepEqual(await read(sent[1]!, a), { close: [card.id] });
+  });
+
+  it('refuses a sweep report from an agent, for a device this inbox does not know, or with counts that are not counts', async () => {
+    const { inbox, owner, agent } = setup();
+    const a = await device('a');
+    inbox.savePush(owner, a);
+    assert.throws(() => inbox.noticeReport(agent, { endpoint: a.endpoint, before: 1, after: 0, outcome: 'closed' }), rejects(403, /owner/));
+    assert.throws(() => inbox.noticeReport(owner, { endpoint: 'https://push.example.invalid/nope', before: 1, after: 0, outcome: 'closed' }), rejects(404, /no push device/));
+    assert.throws(() => inbox.noticeReport(owner, { endpoint: a.endpoint, before: -1, after: 0, outcome: 'closed' }), rejects(400, /before/));
+    assert.throws(() => inbox.noticeReport(owner, { endpoint: a.endpoint, before: 1, after: 'x', outcome: 'closed' }), rejects(400, /after/));
+  });
+
+  it('keeps one notice per card: a revision, a second device and a group change never push a card twice', async () => {
+    const { inbox, owner, agent, sent, settle } = setup();
+    const a = await device('a');
+    inbox.savePush(owner, a);
+    const card = inbox.postCard(agent, { agent: 's1', title: 'First' });
+    await settle();
+    assert.equal(sent.length, 1);
+    inbox.postCard(agent, { id: card.id, agent: 's1', title: 'First, revised' }, undefined, undefined, undefined, { revise: true });
+    // A device that subscribes after the card was shown must not push it again either.
+    inbox.savePush(owner, await device('late'));
+    await settle();
+    assert.equal(sent.length, 1, 'the card he has not answered keeps its one notice');
   });
 });
