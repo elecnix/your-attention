@@ -1,10 +1,11 @@
 // The built-in front-end. It is one client of the protocol among others:
 // it reads GET /v1/state, listens on the page WebSocket or GET /v1/events, and posts answers.
-import { BASE, CLOSED_LABEL, ICONS, Icon, J, STATE_LABEL, VIEWER, api, h, notify, report, store, time, unlockToken, withUnlock } from './env.js';
+import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api, h, notify, report, store, time, unlockToken, withUnlock } from './env.js';
 import { PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
 import { Approvals, AgentPin, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState } from './components.js';
-import { after, agentName, buildQueue, movePin, notifies, reassignments, samePin, SECTION_ID } from './queue.js';
+import { after, agentName, buildQueue, movePin, notifies, reassignments, samePin, SECTION_ID, waitingIds } from './queue.js';
+import { sweepNotices } from './push.js';
 import { cardDetails, linkIds, linkLookup, ownLinkIds, summaryOutcome } from './details.js';
 import { highlightParts, matchCard, searchTerms } from './search.js';
 import { arrivals, notifiable, readFocusMode, releaseNotice } from './focus.js';
@@ -14,6 +15,8 @@ const { React, createRoot } = window.__OpenUI;
 
 export function App() {
   const [state, setState] = React.useState(null);
+  const stateRef = React.useRef(state);
+  stateRef.current = state;
   // Focus mode, `{ids, pageY, queueY}`: the cards the person has seen since focus began, and where the page
   // and the queue were scrolled. Each tab keeps its own, under its viewer id, so a reload keeps it and another tab does not share it.
   const [focusMode, setFocusMode] = React.useState(() => readFocusMode(store.get(FOCUS_KEY)));
@@ -114,6 +117,26 @@ export function App() {
   const lockedRef = React.useRef(false);
   lockedRef.current = auth === 'locked';
 
+  // A notice for a card the person already answered has no business staying on the phone. The page closes it when the
+  // state shows that the card no longer waits, when the page resumes, and the moment an answer goes, unless it closed
+  // the same set of waiting cards already. The first sweep that saw a notice reports what the browser did, so the inbox
+  // learns whether this phone's close() works before it sends a push that shows nothing.
+  const sweptRef = React.useRef({ waiting: '', reported: false });
+  const sweepNow = (snapshot, force = false, answeredId = '') => {
+    if (store.get(PUSH_KEY) !== true) return;
+    const waiting = waitingIds(snapshot || { cards: [], states: {} });
+    if (answeredId) waiting.delete(answeredId);
+    const key = [...waiting].sort().join(',');
+    if (!force && key === sweptRef.current.waiting) return;
+    sweptRef.current.waiting = key;
+    const first = !sweptRef.current.reported;
+    sweepNotices({ base: BASE, waiting, api, report: first, ...(first ? { log: (line) => console.log(line) } : {}) })
+      .then((saw) => { if (saw.reported) sweptRef.current.reported = true; })
+      .catch(() => {});
+  };
+  const sweepRef = React.useRef(sweepNow);
+  sweepRef.current = sweepNow;
+
   // Refreshes overlap, and their answers may arrive in either order, so a state whose request started before the last
   // one applied is dropped.
   const refresh = React.useCallback(() => { const sent = unlockToken.get(); const started = writesRef.current.started(); return fetch(BASE + 'v1/state').then((r) => {
@@ -135,7 +158,7 @@ export function App() {
         // Focus mode raises none: when it ends, one notification names every card that arrived meanwhile.
         if (!focusModeRef.current) added.forEach((c) => {
           if (!notifies(s, c, collapsedGroups, groupBy, pins)) return;
-          notify(c.kind === 'blocked' ? 'An agent is blocked' : 'An agent asked you something', c.title);
+          notify(c.kind === 'blocked' ? 'An agent is blocked' : 'An agent asked you something', c.title, c.id);
         });
       }
       for (const c of s.cards) {
@@ -152,6 +175,8 @@ export function App() {
       setPins((pins) => (Array.isArray(settings.pins) && JSON.stringify(pins) !== JSON.stringify(settings.pins) ? settings.pins : pins));
     }
     setState(s);
+    // A card answered in the terminal, closed by its agent, expired or dismissed leaves its notice behind until now.
+    sweepRef.current(s);
   }); }, [state, closing, groupBy, pins, collapsedGroups]);
   const refreshRef = React.useRef(refresh);
   refreshRef.current = refresh;
@@ -244,6 +269,14 @@ export function App() {
     };
     document.addEventListener('keydown', key, true);
     return () => document.removeEventListener('keydown', key, true);
+  }, []);
+
+  // A page that comes back to the screen is exactly when the person answers cards, so its notices are swept then, even
+  // when the state has not changed since the last sweep.
+  React.useEffect(() => {
+    const onShow = () => { if (document.visibilityState === 'visible') sweepRef.current(stateRef.current, true); };
+    document.addEventListener('visibilitychange', onShow);
+    return () => document.removeEventListener('visibilitychange', onShow);
   }, []);
 
   React.useEffect(() => {
@@ -546,6 +579,8 @@ export function App() {
   const skip = () => { pinnedRef.current = null; go(next(current && current.id)); };
   // An answer shows its receipt for a moment, then opens the card after the answered one, so a card you skipped stays skipped.
   const answered = (id) => {
+    // The answer goes first, and its notice goes with it, without waiting for the state to catch up.
+    sweepRef.current(state, true, id);
     const then = next(id);
     setTimeout(() => {
       if (focusRef.current !== id) return;

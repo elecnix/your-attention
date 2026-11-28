@@ -1261,15 +1261,32 @@ The inbox pushes each new card to the owner's devices, so a phone gets a notific
 
 **Key.** An inbox makes one VAPID key pair, P-256, on the first `GET /v1/push`. It stores the pair in `meta` under `vapid`, beside its tokens. The private half stays in storage. It never appears in a route reply or a log, and the repository contains none. A browser ties its subscription to the public key. A subscription made for another key, such as one from before a reset, stops working, and the page subscribes again.
 
-**Routes.** The owner calls all three. An agent token or an extension gets 403.
+**Routes.** The owner calls all four. An agent token or an extension gets 403.
 
 - `GET /v1/push` returns `{publicKey}`, the 65-byte public point in base64url. The page passes it to `pushManager.subscribe` as `applicationServerKey`.
 - `PUT /v1/push` saves a device. The body is the browser's `PushSubscription.toJSON()`, plus the group ids from its collapsed groups: `{endpoint, keys: {p256dh, auth}, collapsed?}`. The `endpoint` is an https address of at most 2048 characters. The `p256dh` key is 65 bytes and `auth` is 16 bytes, both in base64url. `collapsed` lists at most 100 group ids. The endpoint identifies the device, so a second `PUT` with the same endpoint replaces the first. An inbox keeps at most 20 devices, and a new one past that gets 400. The answer is `{ok: true}`.
 - `DELETE /v1/push` with `{endpoint}` removes the device. Removing a device that is already gone is not an error.
+- `POST /v1/push/report` takes what one sweep of a device's notices saw: `{via, endpoint?, before, after, outcome, silent?}`. `via` is `page` or `worker`, and `before` and `after` count the notices `getNotifications()` listed before the sweep and after its `close()` calls. A worker that could not read its subscription leaves `endpoint` out, and the inbox only logs the line. With an `endpoint`, the inbox keeps the line on the device and marks it as one a closing push may wake when `after < before` and the page said `silent: true`. The answer is `{ok: true, closable, silentPush}`.
 
 The `pushes` collection stores each device with the id of the owner token that saved it. Revoking that token removes its devices, so a signed-out phone stops getting titles.
 
 **Which cards push.** A card pushes to every device once, when it first reaches the person. A card posted while no triage hook is connected reaches the person at once. A card a `card.created` hook screens reaches the person when the hook passes it, when the owner releases it, or when the hook runs out of time and the card goes through. A card the hook sends back or holds does not push before that. Since a card pushes once, a revision never pushes it again. The one exception is a card that triage sent back before the person had it: it pushes when a revision first passes. The rule matches the open page's rule for the Notification API. A card in a collapsed group of the device does not push, except at the highest priority level, so muting a group never hides an urgent card. The rule is `notifies` in `web/queue.js`, shared by the page and both servers, and it reads the inbox's Group by and pins. Each device sends its collapsed group ids with `PUT /v1/push` when they change. A device with none collapsed skips the rule, and a revision of a card that already pushed never pushes again. The inbox's own cards, such as a pairing request, push like any other. Their priority is the highest level. Focus mode belongs to one tab, which the inbox cannot see, so pushes keep coming while a tab focuses.
+
+**Closing a notice.** A notice for a card the person already answered stays in Notification Center, and Web Push cannot recall it. The page closes it where the browser can.
+
+On every state, after each answer, and when the tab becomes visible, `sweepNotices` in `web/push.js` lists `registration.getNotifications()` and closes every notice tagged `card:<id>` for a card that no longer waits, so every state but `open`, `orphaned` and `held` counts. That runs on the device, so it goes without a push, and it works even when the phone had no connection as he answered the card.
+
+The filters and the tag live in `web/notices.js`. The worker parses the same tag itself, and a test on each holds the two together.
+
+The inbox also covers the time when no page runs. An answer or a close adds the card to the pending closes in `meta` under `notice-closes`, with the time for the next alarm to send them. The alarm then sends one push for the whole burst. Its payload is `{close: [ids]}`, naming the cards he answered within 1200 ms of the first, up to 50 of them.
+
+`web/sw.js` recognises that message. It closes the notices it names, and it reports what `close()` did. The close leaves the screen as it was, and one burst costs one request per device.
+
+That push is silent, and two engines punish it. WebKit counts it against the subscription and removes the subscription after three, so an iPhone would quietly stop receiving cards ([bug 236863](https://bugs.webkit.org/show_bug.cgi?id=236863)). Chromium lets a few through and then posts its own notice, which would add a notice rather than remove one.
+
+The inbox wakes only a device that reported both facts from its own page: that `close()` removed a notice there, and that its browser tolerates a silent push. `silentPushAllowed` in `web/push.js` says yes for Gecko, which documents neither penalty, and no for WebKit, Chromium and any engine it does not recognise. No close wakes an iPhone, and its subscription stays.
+
+The first sweep that saw a notice prints one line and sends it to the inbox, which logs it. `your-attention: closed 2 of 2 notices` says `close()` works there. `your-attention: close() left all 2 notices in place` and `your-attention: this browser cannot list its notices, so an answered card keeps its notice` say it does not, and name which of the two failed.
 
 **Message.** The plaintext is JSON with two fields, `{id, title}`: the card id, and the title cut to 100 characters with `…`. The text, the options, the agent and the tags stay in the inbox. The inbox encrypts the message to the device's `p256dh` and `auth` secret, with a fresh salt and one-time key each time. The push service cannot read it. The request is `POST <endpoint>` with `Content-Encoding: aes128gcm`, `TTL: 86400`, `Urgency: high` and `Authorization: vapid t=<ES256 token>, k=<public key>`. The token's `aud` is the endpoint's origin, `exp` is 12 hours away, and `sub` is the project's public address, which says nothing about the owner.
 
@@ -1284,7 +1301,9 @@ The inbox records nothing about a failed push, so the next card tries again. You
 
 **Page.** The page serves these files from its own path, so the worker's scope is the inbox's address: `/` on your own inbox, and `/i/<inbox id>/` on a hosted inbox or behind a relay.
 
-- `sw.js` is the service worker. On `push` it shows a notification titled "A card is waiting for you", with the card's title as its text and the tag `card:<id>`. A push it cannot read still shows the title alone, since a browser requires a notification for each push. On a click it closes the notification, then focuses an open page of the inbox and moves it to `#card=<id>`, or else opens a window at that address. It does not cache anything or answer any request.
+- `sw.js` is the service worker. On `push` it shows a notification titled "A card is waiting for you", with the card's title as its text and the tag `card:<id>`. A push it cannot read still shows the title alone, since a browser requires a notification for each push. The one exception is a push whose message is `{close: [ids]}`. The worker closes the notices of those cards and reports once for each outcome what `close()` did. On a click it closes the notification, then focuses an open page of the inbox and moves it to `#card=<id>`, or else opens a window at that address. It does not cache anything or answer any request.
+- `notices.js` holds the tag each notice has, plus the notices a sweep closes and the line it reports.
+- The page's own notification, while push is off, tags itself with the card's id, so a sweep closes it with the rest.
 - `manifest.webmanifest` sets `display: standalone`, a `start_url` and `scope` of `./`, and the icons `icon-192.png` and `icon-512.png`. `apple-touch-icon.png` is the iPhone's Home Screen icon, and `icon.svg` is the source of all three. An iPhone delivers push only to a page on its Home Screen, from iOS 16.4.
 
 The **Notify me** switch stays on the page and picks its state in this order:

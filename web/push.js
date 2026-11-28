@@ -1,5 +1,8 @@
-// Web Push in the page: whether this browser can take it, and the steps that turn it on and off. The functions take their
-// inputs as arguments and touch no globals at import, so a test can run them without a browser.
+// Web Push in the page: whether this browser can take it, the steps that turn it on and off, and the sweep that closes the
+// notices of cards the person has since answered. The functions take their inputs as arguments and touch no globals at
+// import, so a test can run them without a browser.
+
+import { staleNotices, sweepLine, sweepOutcome } from './notices.js';
 
 /** Whether the device is an iPhone or an iPad. iPadOS Safari reports a Mac unless the person asks for the mobile site, and a Mac has no touch screen. */
 export function isIos(userAgent, touchPoints = 0) {
@@ -26,6 +29,16 @@ export function b64urlToBytes(text) {
 }
 
 const sameBytes = (a, b) => !!a && a.byteLength === b.length && new Uint8Array(a).every((x, i) => x === b[i]);
+
+/**
+ * Whether this browser tolerates a push that shows no notification, which is what a closing push is. WebKit counts one
+ * against the subscription and removes it after three, so an iPhone must never get one. Chromium spends a budget and then
+ * posts its own `This site has been updated in the background` notice, so a closing push there would add a notice rather
+ * than remove one. Gecko documents neither penalty, so only Firefox is woken; an engine this does not recognise gets none.
+ */
+export function silentPushAllowed(userAgent, touchPoints = 0) {
+  return /Firefox\//.test(String(userAgent || '')) && !isIos(userAgent, touchPoints);
+}
 
 /**
  * Subscribe this browser and tell the inbox. `base` is the page's path, such as `/i/<id>/`, where the worker registers with
@@ -65,4 +78,56 @@ export async function disablePush({ base, api, serviceWorker = navigator.service
 export async function hasPushSubscription({ base, serviceWorker = navigator.serviceWorker }) {
   const registration = await serviceWorker.getRegistration(base);
   return !!registration && !!(await registration.pushManager.getSubscription());
+}
+
+/**
+ * Closes the notices of cards that no longer wait, and says what the browser did. `waiting` holds the ids of the cards
+ * still waiting for the person, and every other notice of this inbox goes. `report` sends what the sweep saw to the
+ * inbox, once per page, so it learns whether `close()` works here before it sends a push that shows nothing. A browser
+ * that cannot list its notices, or refuses to, still reports: an empty answer is the finding. The line goes to `log`.
+ */
+export async function sweepNotices({ base, waiting, api, serviceWorker = navigator.serviceWorker, report = false, log, silent }) {
+  const say = (result) => {
+    if (log) log(sweepLine(result));
+    return result;
+  };
+  const registration = await serviceWorker.getRegistration(base).catch(() => undefined);
+  if (!registration) return say({ before: 0, after: 0, outcome: 'no-worker' });
+  // A worker with no subscription has shown no notice, so there is nothing to sweep and nothing to learn.
+  const subscription = await registration.pushManager.getSubscription().catch(() => undefined);
+  if (!subscription) return { before: 0, after: 0, outcome: 'no-push', reported: false };
+  const send = async (result) => {
+    if (!report) return false;
+    try {
+      const allowed = silent === undefined ? silentPushAllowed(navigator.userAgent, navigator.maxTouchPoints) : silent;
+      const res = await api(`${base}v1/push/report`, { via: 'page', endpoint: subscription.endpoint, before: result.before, after: result.after, outcome: result.outcome, silent: allowed }, 'POST');
+      return !!res && res.ok;
+    } catch {
+      return false;
+    }
+  };
+  if (typeof registration.getNotifications !== 'function') {
+    const result = say({ before: 0, after: 0, outcome: 'no-api' });
+    await send(result);
+    return { ...result, reported: report };
+  }
+  let listed;
+  try {
+    listed = await registration.getNotifications();
+  } catch {
+    const result = say({ before: 0, after: 0, outcome: 'threw' });
+    await send(result);
+    return { ...result, reported: report };
+  }
+  const stale = staleNotices(listed, waiting);
+  for (const notice of stale) {
+    try { await notice.close(); } catch { /* a browser that refuses one notice still gets the rest */ }
+  }
+  // The count after the sweep is the measurement: a browser whose `close()` does nothing reports the same number twice.
+  let after = listed.length - stale.length;
+  try { after = (await registration.getNotifications()).length; } catch { /* keep the count the closes imply */ }
+  const result = { before: listed.length, after, outcome: sweepOutcome(listed.length, after) };
+  say(result);
+  await send(result);
+  return { ...result, reported: report };
 }
