@@ -760,7 +760,7 @@ Inside the owner's `POST /v1/cards/<id>/answer`, each otp field takes `"approve"
 - An empty field doesn't get a ticket.
 - Any other value gets 400.
 
-The first decision is final. A later answer that repeats the same decision, or sends none, keeps the earlier value and doesn't create a second ticket. A later answer with the other decision gets 409. An approval in a [late answer](#late-answers) mints nothing, as the inbox drops `approval_<i>` from one. The inbox still stores the rest of that answer and delivers it, and the agent's answer text says the code was not approved because the card was closed. Dismissing the card leaves the otp field empty.
+The first decision is final. A later answer that repeats the same decision, or sends none, keeps the earlier value and doesn't create a second ticket. A later answer with the other decision gets 409. An approval in a [late answer](#late-answers) mints nothing, as the inbox drops `approval_<i>` from one. The inbox still stores the rest of that answer and delivers it, and the agent's answer text says the code was not approved because the card was closed. Dismissing the card leaves the otp field empty, and ends a ticket an earlier approval minted, so a withdrawn approval sends no code.
 
 A ticket lasts 10 minutes. An agent with an open stream receives the answer within a second and redeems the ticket at once. The rest of the window covers an agent that is in the middle of a command, or one whose stream reconnects. A ticket older than that no longer matches when the person approved, so the agent asks again on a new card.
 
@@ -781,12 +781,12 @@ The agent stream receives the ticket, which only the posting session can redeem.
 1. The ticket exists, or the answer is 404.
 2. The token and the agent id are the ones that posted the card, or the answer is 403.
 3. The ticket is unused, or the answer is 409.
-4. The ticket hasn't expired, or the answer is 410.
+4. The ticket is unspent by a dismissal and hasn't expired, or the answer is 410.
 5. The key exists and still lists the session. Otherwise the answer is 409 or 403.
 
 Step 2's 403 reads `ticket <id> belongs to the session that posted card <card>, and only that session redeems it`.
 
-Step 3's 409 reads `ticket <id> was used at 14:03:12 UTC: a ticket gives one code. Post a new otp card for another code`.
+Step 3's 409 reads `ticket <id> was used at 14:03:12 UTC: a ticket gives one code. Post a new otp card for another code`. A ticket the person ended by dismissing its card answers 410 with `ticket <id> ended at 14:05:40 UTC: the person dismissed the card, which sends nothing. Post a new otp card for another code`.
 
 Next, the inbox reads the key and checks the SHA-256 of its bytes against the checksum taken at enrollment.
 
