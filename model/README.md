@@ -135,7 +135,7 @@ A later adapter of the same child deletes it at its start (`clearEarlierFiles`),
 
 ### A request that expires, a decline that goes missing, a value that prints
 
-`SealedExpired-ExpiryTakesNoGrant` holds in 464 states, because `secrets.ts` refuses a grant once the request's clock has run out. `SealedLateGrant-ExpiryTakesNoGrant` breaks in 7 states when a daemon skips that check, which is the guard's job.
+`SealedExpired-ExpiryTakesNoGrant` holds in 464 states, because `secrets.ts` refuses a grant once the request's clock has run out. `SealedLateGrant-ExpiryTakesNoGrant` breaks in 8 states when a daemon skips that check, which is the guard's job.
 
 `Sealed-DeclineReachesChild` breaks in 9 states. A decline leaves once, so an adapter that misses it never hears, and the request expires with the child still waiting. The author accepts this.
 
@@ -193,7 +193,7 @@ Each row is one file, named without `.cfg`, as `run-all.sh` prints it.
 | `Sealed-RecordCarriesNoValue` | **Holds**, 26 states |
 | `SealedPlainForward-RecordCarriesNoValue` | **Breaks**, 23 states |
 | `SealedExpired-ExpiryTakesNoGrant` | **Holds**, 464 states |
-| `SealedLateGrant-ExpiryTakesNoGrant` | **Breaks**, 7 states |
+| `SealedLateGrant-ExpiryTakesNoGrant` | **Breaks**, 8 states |
 | `Sealed-DeclineReachesChild` | **Breaks**, 9 states |
 | `SealedReplay-DeclineReachesChild` | **Holds**, 310 states |
 | `Sealed-ValueOutOfTranscript` | **Breaks**, 49 states |

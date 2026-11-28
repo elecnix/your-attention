@@ -96,8 +96,9 @@ PersonGrants ==
   /\ UNCHANGED <<revoked, expired, told, pushed, alive, read, requestExpired, declined>>
 
 \* A grant a request took after its expiry, which secrets.ts refuses: "request <id> expired at
-\* <t>, so it takes no grant. Ask again."
-SealAfterExpiry == LateGrants /\ requestExpired /\ sealedTo = "none"
+\* <t>, so it takes no grant. Ask again." The request was made, so `sealedTo` is "child", and it
+\* carries no answer yet.
+SealAfterExpiry == LateGrants /\ requestExpired /\ sealedTo = "child" /\ "inbox" \notin cipher
                    /\ sealedTo' = "late"
                    /\ UNCHANGED <<cipher, plain, revoked, expired, told, pushed, alive, read, requestExpired, declined>>
 
@@ -132,9 +133,9 @@ Push == "record" \in cipher /\ "adapter" \notin cipher /\ ~pushed /\ alive
         /\ UNCHANGED <<sealedTo, plain, revoked, expired, told, alive, read, requestExpired, declined>>
 
 \* The adapter opens the ciphertext with the key the request made, writes the plaintext to
-\* its file, and drops the key. Nothing here reads `revoked` or `told`: the adapter writes
+\* its file, and drops the key. A process that has ended opens nothing, so this needs `alive`. Nothing here reads `revoked` or `told`: the adapter writes
 \* what it was handed, however late it arrives.
-WriteFile == "adapter" \in cipher
+WriteFile == "adapter" \in cipher /\ alive
              /\ cipher' = cipher \ {"adapter"}
              /\ plain' = plain \cup {"childFile"}
              /\ UNCHANGED <<sealedTo, revoked, expired, told, pushed, alive, read, requestExpired, declined>>
@@ -165,7 +166,7 @@ Command == "childFile" \in plain /\ alive
 
 \* A command prints what it read. Bellwether does not mask command output, so the value
 \* enters the child's conversation, where the harness records it.
-Print == "childFile" \in plain /\ ~MaskOutput /\ "transcript" \notin plain
+Print == "childFile" \in plain /\ ~MaskOutput /\ "transcript" \notin plain /\ alive
          /\ plain' = plain \cup {"transcript"}
          /\ UNCHANGED <<sealedTo, cipher, revoked, expired, told, pushed, alive, read, requestExpired, declined>>
 
