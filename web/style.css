@@ -258,7 +258,7 @@
   .secret-holdings .holding-row input { margin: 4px 2px 0 0; }
   .secret-holdings .holding-row:focus-within { outline: 2px solid var(--accent); border-radius: 4px; }
   .secret-holdings .holding-text { display: grid; gap: 1px; flex: 1 1 240px; }
-  .secret-holdings .holding-name { font-family: var(--font-code) !important; font-weight: 600; overflow-wrap: anywhere; }
+  .secret-holdings .holding-name { font-family: var(--font-code) !important; font-weight: 600 !important; overflow-wrap: anywhere; }
   .secret-holdings .holding-facts { color: var(--muted); font-size: calc(13px * var(--text-scale)); }
   .secret-holdings .holding-why { margin: 2px 0 0; color: var(--muted); font-size: calc(13px * var(--text-scale)); }
   .secret .hint { font-size: calc(13px * var(--text-scale)); color: var(--muted); }

@@ -700,7 +700,7 @@ export function SecretHoldings({ secrets, cards, marks = [], onMark, onForget })
           h('span', { className: 'holding-facts', title: new Date(s.expiresAt).toLocaleString() }, holdingFacts(s, cards, now))),
         h('button', { type: 'button', className: 'btn', disabled: !!busy[s.id], onClick: () => forget(s.id) }, `Forget ${s.name}`))
       : h('label', { key: s.id, className: 'holding-row' },
-        h('input', { type: 'checkbox', checked: !marks.includes(s.id), 'aria-label': `Take back ${s.name} when you send your answer`, onChange: (e) => onMark(s.id, e.target.checked) }),
+        h('input', { type: 'checkbox', checked: !marks.includes(s.id), 'aria-label': `Keep ${s.name}: uncheck to take it back with your answer`, onChange: (e) => onMark(s.id, e.target.checked) }),
         h('span', { className: 'holding-text' },
           h('span', { className: 'holding-name' }, s.name),
           h('span', { className: 'holding-facts', title: new Date(s.expiresAt).toLocaleString() }, holdingFacts(s, cards, now)))))),

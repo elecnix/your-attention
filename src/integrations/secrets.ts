@@ -174,7 +174,10 @@ export class SecretRequests {
    * grant by name, since a record carries the name the environment uses, and answers the sentence for the model, or
    * undefined when this session never held it. */
   ended(secret: SecretInfo, reason: 'revoked' | 'forgotten' | 'expired'): string | undefined {
-    if (!this.grants.end(secret.agent, secret.name)) return undefined;
+    // The case id is exact. A typed value's grant has a case of its own, so fall back to the name, and only for a grant
+    // approved by the time the record ended: a newer approval of the same name outlives an older record's late event.
+    const ended = this.grants.revoke(secret.case) || this.grants.endBefore(secret.agent, secret.name, secret.endedAt ?? this.now());
+    if (!ended) return undefined;
     const why = reason === 'expired' ? 'its deadline passed' : reason === 'forgotten' ? 'the agent forgot it' : 'the person took it back';
     return `The secret ${secret.name} (case ${secret.case}) ended: ${why}. Commands from now on no longer get $${secret.name}. This does not rotate the key: a value a command already read, printed or wrote can still exist.`;
   }

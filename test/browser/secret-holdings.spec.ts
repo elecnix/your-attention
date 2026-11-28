@@ -24,7 +24,7 @@ async function posted(page: Page, end: string): Promise<Record<string, unknown>>
   const all = await page.evaluate(() => (window as unknown as { __posted: { path: string; body: Record<string, unknown> }[] }).__posted);
   return all.find((p) => p.path.endsWith(end))!.body;
 }
-const take = (page: Page, name: string) => page.getByRole('checkbox', { name: `Take back ${name} when you send your answer` });
+const take = (page: Page, name: string) => page.getByRole('checkbox', { name: `Keep ${name}: uncheck to take it back with your answer` });
 
 test('a card lists the secrets its agent holds, with when each arrived, the card it came from, its deadline and its source', async ({ page }) => {
   await story(page, 'page--secret-holdings-card');

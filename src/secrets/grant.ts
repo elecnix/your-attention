@@ -25,6 +25,8 @@ export interface Grant {
   idleMs: number;
   /** When this grant was last taken, or approved when it never was. */
   usedAt: number;
+  /** When the person approved it, which tells a late end from one that belongs to a newer grant of the name. */
+  grantedAt: number;
   /** A short handle for this approval, meant to be copied into a message or a log line. */
   caseId: string;
 }
@@ -65,6 +67,7 @@ export class Grants {
       until: Math.min(options.until, now + MAX_UNTIL_MS),
       idleMs: options.idleMs ?? DEFAULT_IDLE_MS,
       usedAt: now,
+      grantedAt: now,
       caseId: options.caseId ?? randomId(4),
     };
     this.held.set(key(grant.agent, grant.name), grant);
@@ -113,6 +116,15 @@ export class Grants {
     this.sweep(now);
     // fromEntries defines each name as an own key, so a name such as __proto__ is an ordinary one.
     return Object.fromEntries(entries);
+  }
+
+  /** Ends the grant of `name` for `agent` only when the person approved it at or before `at`. A late end for an older
+   * record then leaves a newer grant of the same name alone. Says whether one was live. */
+  endBefore(agent: string, name: string, at: number, now = this.now()): boolean {
+    const grant = this.held.get(key(agent, name));
+    if (!grant || grant.grantedAt > at) return false;
+    this.held.delete(key(agent, name));
+    return this.alive(grant, now);
   }
 
   /** Ends the grant of `name` for `agent`, whatever its case id, and says whether one was live. A later answer that

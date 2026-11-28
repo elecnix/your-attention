@@ -357,7 +357,7 @@ export class CardView {
       doc.para([{ text: 'Secrets this agent holds', style: { ...st.dim, bold: true } }]);
       for (const held of this.holdings) {
         const from = held.card === card.id ? 'this card' : s.cards.find((c) => c.id === held.card)?.title ?? held.card;
-        const source = held.source ? `, from ${held.source.name} on ${held.source.instance}` : '';
+        const source = held.source ? `, from ${sanitize(held.source.name)} on ${sanitize(held.source.instance)}` : '';
         doc.para([{ text: `${sanitize(held.name)}  received ${time(held.receivedAt)}, from "${sanitize(from)}", until ${time(held.expiresAt)}${source}`, style: st.dim }], { first: [{ text: '  • ', style: st.dim }] });
       }
     }

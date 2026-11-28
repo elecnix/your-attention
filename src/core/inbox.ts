@@ -2888,7 +2888,10 @@ export class Inbox {
     if (v.revokedAt !== undefined) return answer;
     const next: Answer = { ...answer, values: { ...answer.values, [field]: { ...v, revokedAt: this.now() } } };
     this.store.put('answers', id, next);
-    this.emit({ type: 'change', card: id });
+    // The record of this grant ends with it, so the card's list of what the agent has agrees with the Revoke button.
+    const held = this.store.list<SecretRecord>('secrets').find((r) => r.agent === card.agent && r.case === v.case && secretLive(r, this.now()));
+    if (held) this.endSecretRecord(held, 'revoked', 'person', this.now());
+    else this.emit({ type: 'change', card: id });
     // With no stream open, the revoke waits, as an undelivered answer does, and goes first when one opens.
     this.sendRevokes(card.token ?? '', card.agent);
     return this.store.get<Answer>('answers', id) ?? next;
