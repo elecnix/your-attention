@@ -219,7 +219,7 @@ Each row is one file, named without `.cfg`, as `run-all.sh` prints it.
 | `Report-NoReportTwice` | **Holds**, 15 states |
 | `ReportNoReceipt-NoReportTwice` | **Breaks**, 11 states |
 
-Nineteen configurations hold and twenty break. The three `Report-*` rows without `Forward` model the daemon before #314, and they are the calibration for the forwarding change.
+Twenty configurations hold and nineteen break. The three `Report-*` rows without `Forward` model the daemon before #314, and they are the calibration for the forwarding change.
 
 ## Limits
 
