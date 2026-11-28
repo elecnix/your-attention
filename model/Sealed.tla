@@ -29,18 +29,21 @@ CONSTANTS CardKey,        \* "recipient": the card carries the child's key (issu
           ForChild,       \* TRUE: the person answered a card that satisfies a child's request.
           RelayUp,        \* TRUE: the daemon's revoke reaches the adapter on the child's machine.
           AdapterStays,   \* TRUE: the child's adapter process lives until the grant's ceiling.
-          PlainFallback   \* TRUE: the daemon would take a plain value in a sealed field, which it refuses.
+          PlainFallback,  \* TRUE: the daemon would take a plain value in a sealed field, which it refuses.
+          LateGrants,     \* TRUE: a request past its expiry still takes a grant, which secrets.ts refuses.
+          DeclineReplayed,\* TRUE: a decline the child never heard goes out again, which the docs say it does not.
+          MaskOutput      \* TRUE: the adapter keeps a value out of the child's conversation, which Bellwether does not.
 
 \* The places a plaintext can be. "source" is the machine's secret store, which holds it by
 \* definition; "childFile" is the 0600 file the child's adapter writes; "command" is the
 \* environment or argument list of one command of the child.
-PlainPlaces == {"source", "parentSession", "record", "inbox", "childFile", "command"}
+PlainPlaces == {"source", "parentSession", "record", "inbox", "childFile", "command", "transcript"}
 \* The places the ciphertext can be. The inbox stores it in the answer, the parent's session
 \* carries it to the daemon, the record keeps it, and the adapter holds it until it opens it.
 CipherPlaces == {"inbox", "parentSession", "record", "adapter"}
 
 VARIABLES
-  sealedTo,   \* whose key the ciphertext is sealed to: "none", "child" or "parent"
+  sealedTo,   \* whose key the ciphertext is sealed to: "none", "child", "parent", or "late" for a grant a request took past its expiry
   cipher,      \* where the ciphertext is now
   plain,       \* where the plaintext is now
   revoked,     \* the person revoked the grant
@@ -48,19 +51,35 @@ VARIABLES
   told,        \* the child's adapter heard the revoke and ran its delete
   pushed,      \* the daemon handed the ciphertext to the adapter once (markDelivered)
   alive,       \* the child's adapter process runs
-  read         \* what the child's last command read: "none", "before", "afterRevoke", "afterExpiry"
+  read,        \* what the child's last command read: "none", "before", "afterRevoke", "afterExpiry"
+  requestExpired, \* the request's own clock ran out: 10 minutes by default, at most 60
+  declined     \* the request was declined: "none", "pushed" (the adapter heard) or "lost"
 
-vars == <<sealedTo, cipher, plain, revoked, expired, told, pushed, alive, read>>
+vars == <<sealedTo, cipher, plain, revoked, expired, told, pushed, alive, read, requestExpired, declined>>
 
 Init == /\ sealedTo = "none" /\ cipher = {} /\ plain = {}
         /\ revoked = FALSE /\ expired = FALSE /\ told = FALSE /\ pushed = FALSE
         /\ alive = TRUE /\ read = "none"
+        /\ requestExpired = FALSE /\ declined = "none"
 
 \* secret_request (secret-actions.ts): the child's adapter makes a key pair and asks for a
 \* name. secret_open asks the same adapter for a key when the parent starts the request, so
 \* either side leaves the spec here.
 Request == sealedTo = "none" /\ sealedTo' = "child"
-           /\ UNCHANGED <<cipher, plain, revoked, expired, told, pushed, alive, read>>
+           /\ UNCHANGED <<cipher, plain, revoked, expired, told, pushed, alive, read, requestExpired, declined>>
+
+\* The request's own clock runs out (SECRET_TTL_DEFAULT_MIN = 10, SECRET_TTL_MAX = 60).
+RequestExpires == ~requestExpired /\ requestExpired' = TRUE
+                  /\ UNCHANGED <<sealedTo, cipher, plain, revoked, expired, told, pushed, alive, read, declined>>
+
+\* A decline is pushed to the adapter once. When that push does not arrive, nothing sends it
+\* again, and the child's request simply expires.
+Decline == declined = "none" /\ sealedTo /= "none" /\ declined' = "pushed"
+           /\ UNCHANGED <<sealedTo, cipher, plain, revoked, expired, told, pushed, alive, read, requestExpired>>
+DeclineLost == declined = "pushed" /\ ~DeclineReplayed /\ declined' = "lost"
+               /\ UNCHANGED <<sealedTo, cipher, plain, revoked, expired, told, pushed, alive, read, requestExpired>>
+DeclineAgain == declined = "lost" /\ DeclineReplayed /\ declined' = "pushed"
+                /\ UNCHANGED <<sealedTo, cipher, plain, revoked, expired, told, pushed, alive, read, requestExpired>>
 
 \* The person answers. The source seals the value to the card's key before the answer is
 \* stored (inbox.ts:2425-2440): to the child's key when the card names it, otherwise to the
@@ -71,37 +90,43 @@ PersonGrants ==
   /\ plain' = plain \cup {"source"}
   /\ cipher' = cipher \cup {"inbox"}
   /\ sealedTo' = IF ForChild /\ CardKey = "recipient" THEN "child" ELSE "parent"
-  /\ UNCHANGED <<revoked, expired, told, pushed, alive, read>>
+  /\ UNCHANGED <<revoked, expired, told, pushed, alive, read, requestExpired, declined>>
+
+\* A grant a request took after its expiry, which secrets.ts refuses: "request <id> expired at
+\* <t>, so it takes no grant. Ask again."
+SealAfterExpiry == LateGrants /\ requestExpired /\ sealedTo = "none"
+                   /\ sealedTo' = "late"
+                   /\ UNCHANGED <<cipher, plain, revoked, expired, told, pushed, alive, read, requestExpired, declined>>
 
 \* The answer reaches the session that posted the card (Answer.tla models which session that
 \* is). The inbox keeps its copy; the record of the card keeps the ciphertext in its answer.
 Deliver == "inbox" \in cipher /\ "parentSession" \notin cipher
            /\ cipher' = cipher \cup {"parentSession"}
-           /\ UNCHANGED <<sealedTo, plain, revoked, expired, told, pushed, alive, read>>
+           /\ UNCHANGED <<sealedTo, plain, revoked, expired, told, pushed, alive, read, requestExpired, declined>>
 
 \* The posting session opens what is sealed to its own key. Nothing prevents this, and it is
 \* where a card that names no recipient puts the value.
 ParentOpens == sealedTo = "parent" /\ "parentSession" \in cipher /\ "parentSession" \notin plain
                /\ plain' = plain \cup {"parentSession"}
-               /\ UNCHANGED <<sealedTo, cipher, revoked, expired, told, pushed, alive, read>>
+               /\ UNCHANGED <<sealedTo, cipher, revoked, expired, told, pushed, alive, read, requestExpired, declined>>
 
 \* secret_grant with the ciphertext the card yielded: the session forwards it, and it enters
 \* the ledger. The session never opens it, because it holds no key for it.
 ForwardSealed == sealedTo = "child" /\ "parentSession" \in cipher /\ "record" \notin cipher
                  /\ cipher' = cipher \cup {"record"}
-                 /\ UNCHANGED <<sealedTo, plain, revoked, expired, told, pushed, alive, read>>
+                 /\ UNCHANGED <<sealedTo, plain, revoked, expired, told, pushed, alive, read, requestExpired, declined>>
 
 \* The design the daemon's refusal prevents: a sealed field accepts a value that is not
 \* sealed, so a session that opened the card's value writes it into the ledger.
 ForwardPlain == PlainFallback /\ "parentSession" \in plain /\ "record" \notin plain
                 /\ plain' = plain \cup {"record"}
-                /\ UNCHANGED <<sealedTo, cipher, revoked, expired, told, pushed, alive, read>>
+                /\ UNCHANGED <<sealedTo, cipher, revoked, expired, told, pushed, alive, read, requestExpired, declined>>
 
 \* The daemon hands the ciphertext to the child's adapter, on this machine or over the relay.
 Push == "record" \in cipher /\ "adapter" \notin cipher /\ ~pushed /\ alive
         /\ cipher' = cipher \cup {"adapter"}
         /\ pushed' = TRUE
-        /\ UNCHANGED <<sealedTo, plain, revoked, expired, told, alive, read>>
+        /\ UNCHANGED <<sealedTo, plain, revoked, expired, told, alive, read, requestExpired, declined>>
 
 \* The adapter opens the ciphertext with the key the request made, writes the plaintext to
 \* its file, and drops the key. Nothing here reads `revoked` or `told`: the adapter writes
@@ -109,7 +134,7 @@ Push == "record" \in cipher /\ "adapter" \notin cipher /\ ~pushed /\ alive
 WriteFile == "adapter" \in cipher
              /\ cipher' = cipher \ {"adapter"}
              /\ plain' = plain \cup {"childFile"}
-             /\ UNCHANGED <<sealedTo, revoked, expired, told, pushed, alive, read>>
+             /\ UNCHANGED <<sealedTo, revoked, expired, told, pushed, alive, read, requestExpired, declined>>
 
 \* The person revokes the grant on the card. The inbox records it, and the parent's ledger
 \* drops the ciphertext with the request (secrets.ts, revokeGrant). The child has not heard.
@@ -118,7 +143,7 @@ RevokeByPerson ==
   /\ ("record" \in cipher \/ "adapter" \in cipher \/ "childFile" \in plain)
   /\ revoked' = TRUE
   /\ cipher' = cipher \ {"record"}
-  /\ UNCHANGED <<sealedTo, plain, expired, told, pushed, alive, read>>
+  /\ UNCHANGED <<sealedTo, plain, expired, told, pushed, alive, read, requestExpired, declined>>
 
 \* The revocation crosses to the child's machine, and the adapter deletes the file it holds
 \* (drop, keyed by the request). A value the adapter never wrote is not in its table, so
@@ -127,37 +152,43 @@ CrossRevoke ==
   /\ revoked /\ ~told /\ RelayUp /\ alive
   /\ told' = TRUE
   /\ plain' = plain \ {"childFile"}
-  /\ UNCHANGED <<sealedTo, cipher, revoked, expired, pushed, alive, read>>
+  /\ UNCHANGED <<sealedTo, cipher, revoked, expired, pushed, alive, read, requestExpired, declined>>
 
 \* A command of the child runs with the file in place. This is the read the brief asks about.
 Command == "childFile" \in plain /\ alive
            /\ plain' = plain \cup {"command"}
            /\ read' = (IF expired THEN "afterExpiry" ELSE (IF revoked THEN "afterRevoke" ELSE "before"))
-           /\ UNCHANGED <<sealedTo, cipher, revoked, expired, told, pushed, alive>>
+           /\ UNCHANGED <<sealedTo, cipher, revoked, expired, told, pushed, alive, requestExpired, declined>>
+
+\* A command prints what it read. Bellwether does not mask command output, so the value
+\* enters the child's conversation, where the harness records it.
+Print == "childFile" \in plain /\ ~MaskOutput /\ "transcript" \notin plain
+         /\ plain' = plain \cup {"transcript"}
+         /\ UNCHANGED <<sealedTo, cipher, revoked, expired, told, pushed, alive, read, requestExpired, declined>>
 
 \* The timer the adapter set at the ceiling fires and deletes the file (hold, and the
 \* setTimeout in the adapter's delivery). It needs the process that set it.
 Ceiling == "childFile" \in plain /\ ~expired /\ alive
            /\ expired' = TRUE
            /\ plain' = plain \ {"childFile"}
-           /\ UNCHANGED <<sealedTo, cipher, revoked, told, pushed, alive, read>>
+           /\ UNCHANGED <<sealedTo, cipher, revoked, told, pushed, alive, read, requestExpired, declined>>
 
 \* The ceiling passes with no adapter to run the timer. The file stays.
 CeilingMissed == "childFile" \in plain /\ ~expired /\ ~alive
                  /\ expired' = TRUE
-                 /\ UNCHANGED <<sealedTo, cipher, plain, revoked, told, pushed, alive, read>>
+                 /\ UNCHANGED <<sealedTo, cipher, plain, revoked, told, pushed, alive, read, requestExpired, declined>>
 
 \* The child's harness ends and its adapter goes with it.
 AdapterDies == ~AdapterStays /\ alive /\ alive' = FALSE
-               /\ UNCHANGED <<sealedTo, cipher, plain, revoked, expired, told, pushed, read>>
+               /\ UNCHANGED <<sealedTo, cipher, plain, revoked, expired, told, pushed, read, requestExpired, declined>>
 
 \* A later adapter of the same child deletes what an earlier process left, at its start
 \* (clearEarlierFiles): "nothing is left to delete the file at its ceiling".
 AdapterReturns == ~AdapterStays /\ ~alive /\ alive' = TRUE
                   /\ plain' = plain \ {"childFile"}
-                  /\ UNCHANGED <<sealedTo, cipher, revoked, expired, told, pushed, read>>
+                  /\ UNCHANGED <<sealedTo, cipher, revoked, expired, told, pushed, read, requestExpired, declined>>
 
-Next == Request \/ PersonGrants \/ Deliver \/ ParentOpens \/ ForwardSealed \/ ForwardPlain
+Next == Request \/ RequestExpires \/ Decline \/ DeclineLost \/ DeclineAgain \/ SealAfterExpiry \/ Print \/ PersonGrants \/ Deliver \/ ParentOpens \/ ForwardSealed \/ ForwardPlain
         \/ Push \/ WriteFile \/ RevokeByPerson \/ CrossRevoke \/ Command
         \/ Ceiling \/ CeilingMissed \/ AdapterDies \/ AdapterReturns
 Spec == Init /\ [][Next]_vars
@@ -178,6 +209,16 @@ RevokeStopsRead == read /= "afterRevoke"
 \* 2 (the delete). Once the adapter ran its delete, no file is left for a later command, so a
 \* grant handed over after the delete cannot write one.
 RevokeStopsNextRead == told => "childFile" \notin plain
+
+\* The request's expiry. A request past its own clock takes no grant.
+ExpiryTakesNoGrant == sealedTo /= "late"
+
+\* The decline. A child hears that its parent refused, even when the first push is lost.
+DeclineReachesChild == declined /= "lost"
+
+\* The conversation. The value stays out of the child's transcript as well as out of every file
+\* and record.
+ValueOutOfTranscript == "transcript" \notin plain
 
 \* 2 (the ceiling). The plaintext is off the disk when the grant ends, so nothing of the
 \* same user, and no later session, can read it afterwards.
