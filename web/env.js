@@ -63,8 +63,9 @@ export const PUSH_KEY = `notify:push:${BASE}`;
 export const notifyOn = () => store.get('notify:on') === true && store.get(PUSH_KEY) !== true && 'Notification' in window && Notification.permission === 'granted';
 export function notify(title, body, id) {
   if (!notifyOn()) return;
-  // The tag names the card, so a sweep can close this notice once the card no longer waits.
-  try { new Notification(title, { body, ...(id ? { tag: `card:${id}` } : {}) }); } catch {}
+  // The tag names the card, so a sweep can close this notice once the card no longer waits. A notice that names no card,
+  // such as the one focus mode raises, keeps one tag of its own so a second release replaces the first.
+  try { new Notification(title, { body, tag: id ? `card:${id}` : 'focus' }); } catch {}
 }
 
 export const ICONS = {

@@ -12,6 +12,8 @@ export type SweepResult = { before: number; after: number; closed?: number; gone
 export function sweepNotices(opts: {
   base: string;
   waiting: ReadonlySet<string>;
+  /** The ids of every card the page has state for; a notice outside this set is left alone. */
+  known?: ReadonlySet<string> | null;
   api: Api;
   serviceWorker?: ServiceWorkerContainer;
   report?: boolean;

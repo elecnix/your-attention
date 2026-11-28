@@ -5,7 +5,7 @@ import { PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
 import { Approvals, AgentPin, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState } from './components.js';
 import { after, agentName, buildQueue, movePin, notifies, reassignments, samePin, SECTION_ID } from './queue.js';
-import { sweepKey } from './notices.js';
+import { knownIds, sweepKey } from './notices.js';
 import { sweepNotices } from './push.js';
 import { cardDetails, linkIds, linkLookup, ownLinkIds, summaryOutcome } from './details.js';
 import { highlightParts, matchCard, searchTerms } from './search.js';
@@ -132,7 +132,8 @@ export function App() {
     sweptRef.current.waiting = key;
     const waiting = new Set(key === '' ? [] : key.split(','));
     const first = !sweptRef.current.reported;
-    sweepNotices({ base: BASE, waiting, api, report: first, ...(first ? { log: (line) => console.log(line) } : {}) })
+    // A notice whose card the state does not name yet, such as one that arrived while the tab was hidden, is left alone.
+    sweepNotices({ base: BASE, waiting, known: knownIds(snapshot), api, report: first, ...(first ? { log: (line) => console.log(line) } : {}) })
       .then((saw) => { if (saw.reported) sweptRef.current.reported = true; })
       .catch(() => {});
   };
@@ -580,9 +581,10 @@ export function App() {
   // Skip opens the next card.
   const skip = () => { pinnedRef.current = null; go(next(current && current.id)); };
   // An answer shows its receipt for a moment, then opens the card after the answered one, so a card you skipped stays skipped.
-  const answered = (id) => {
-    // The answer goes first, and its notice goes with it, without waiting for the state to catch up.
-    sweepRef.current(state, true, id);
+  const answered = (id, taken = true) => {
+    // The answer goes first, and its notice goes with it, without waiting for the state to catch up. An answer the inbox
+    // refused leaves the card waiting, so its notice stays.
+    if (taken) sweepRef.current(stateRef.current, true, id);
     const then = next(id);
     setTimeout(() => {
       if (focusRef.current !== id) return;
@@ -628,7 +630,7 @@ export function App() {
     clearPasted(c.id);
     forgetSecrets(c.id);
     store.del(`draft:${c.id}:${c.version}`);
-    answered(c.id);
+    answered(c.id, res.ok);
   }
 
   // Send the draft of a card its agent took back, as a late answer. The page stays on the card, which then shows the

@@ -57,16 +57,13 @@ async function closeNotices(ids) {
   }
   // The measurement is which of the closed notices the next listing no longer has, by tag: a card that arrives while
   // this runs adds a notice, so the length of the list alone would read a working close() as a broken one.
-  let after = listed.length - asked.length;
-  let gone;
-  try {
-    const still = await self.registration.getNotifications();
-    after = still.length;
-    gone = asked.filter((tag) => !still.some((other) => other.tag === tag)).length;
-  } catch { /* no second listing: the count is all there is */ }
+  let still;
+  try { still = await self.registration.getNotifications(); } catch { return; }
+  // Without a second listing the worker cannot say whether close() worked, so it reports nothing rather than guess.
+  const after = still.length;
+  const gone = asked.filter((tag) => !still.some((other) => other.tag === tag)).length;
   const outcome = listed.length === 0 ? 'empty'
     : asked.length === 0 ? 'idle'
-    : gone === undefined ? (after < listed.length ? 'closed' : 'kept')
     : gone >= asked.length ? 'closed'
     : gone === 0 ? 'kept'
     : 'partial';

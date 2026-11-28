@@ -626,7 +626,10 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       // push that shows nothing. A device that cannot close its notices never gets one.
       if (method === 'POST' && b === 'report') {
         const report = await readJson<Record<string, unknown> | null>(req);
-        if (!report || typeof report !== 'object' || Array.isArray(report)) throw new InboxError(400, 'send what the sweep saw: {via, endpoint?, before, after, closed, outcome, silent?}');
+        if (!report || typeof report !== 'object' || Array.isArray(report)
+          || typeof report['outcome'] !== 'string' || typeof report['before'] !== 'number' || typeof report['after'] !== 'number') {
+          throw new InboxError(400, 'send what the sweep saw: {via, endpoint?, before, after, closed, outcome, silent?}');
+        }
         return json(inbox.noticeReport(me, report));
       }
       if (method === 'GET') return json({ publicKey: await inbox.pushKey() });

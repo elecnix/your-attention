@@ -2,7 +2,7 @@
 // reports. These run without a browser, on the same functions the page and the worker use.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { NOTICE_TAG, noticeCardId, staleNotices, sweepKey, sweepLine, sweepOutcome } from '../../web/notices.js';
+import { NOTICE_TAG, knownIds, noticeCardId, staleNotices, sweepKey, sweepLine, sweepOutcome } from '../../web/notices.js';
 import { WAITING_STATES, waitingIds } from '../../web/queue.js';
 
 const notice = (tag: string) => ({ tag, closed: false });
@@ -32,6 +32,13 @@ describe('which notices a sweep closes', () => {
     assert.deepEqual(staleNotices([notice('topic: billing'), notice('')], new Set()), []);
   });
 
+  it('leaves alone a notice for a card the state does not name yet, such as one whose push arrived while hidden', () => {
+    const known = new Set(['answered']);
+    assert.deepEqual(staleNotices([notice('card:answered'), notice('card:arrived-while-hidden')], new Set(), known).map((n) => n.tag), ['card:answered']);
+    assert.deepEqual(knownIds({ cards: [{ id: 'a' }, { id: 'b' }], states: {} }), new Set(['a', 'b']));
+    assert.equal(knownIds(null), null);
+  });
+
   it('closes every notice when no card waits, and none when they all do', () => {
     assert.equal(staleNotices([notice('card:a'), notice('card:b')], new Set()).length, 2);
     assert.equal(staleNotices([notice('card:a')], new Set(['a'])).length, 0);
@@ -51,7 +58,9 @@ describe('which notices a sweep closes', () => {
 describe('the line a sweep reports', () => {
   it('says a notice went, and how many remain', () => {
     assert.equal(sweepOutcome({ before: 2, after: 0, asked: 2, gone: 2 }), 'closed');
-    assert.equal(sweepLine({ before: 2, after: 0, outcome: 'closed' }), 'your-attention: closed 2 of 2 notices');
+    assert.equal(sweepLine({ before: 2, after: 0, asked: 2, gone: 2, outcome: 'closed' }), 'your-attention: closed 2 of 2 notices');
+    // A notice that arrives mid-sweep must not eat the count: the closes that took are what the line reports.
+    assert.equal(sweepLine({ before: 2, after: 3, asked: 2, gone: 2, outcome: 'closed' }), 'your-attention: closed 2 of 2 notices');
   });
 
   it('says close() did nothing only when the sweep asked it to close something', () => {

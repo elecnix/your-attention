@@ -14,13 +14,24 @@ export function noticeCardId(tag) {
 
 /** The notices whose card no longer waits, in the order the browser listed them. A notice with no tag of this page's
  * shape belongs to nobody here, so a sweep leaves it alone. */
-export function staleNotices(notifications, waiting) {
+export function staleNotices(notifications, waiting, known) {
   const stale = [];
   for (const notice of notifications || []) {
     const id = noticeCardId(notice && notice.tag);
-    if (id && !waiting.has(id)) stale.push(notice);
+    if (!id || waiting.has(id)) continue;
+    // A card this page has no state for yet, such as one whose push came while the tab was hidden, may still wait. Only a
+    // card the state knows, and which no longer waits, has a notice that outlived it.
+    if (known && !known.has(id)) continue;
+    stale.push(notice);
   }
   return stale;
+}
+
+/** The ids of every card the state names, waiting or not. A notice for an id outside this set belongs to a card the page
+ * has not heard of yet, so a sweep leaves it alone. */
+export function knownIds(state) {
+  if (!state || !Array.isArray(state.cards)) return null;
+  return new Set(state.cards.map((c) => c.id));
 }
 
 /**
@@ -59,7 +70,7 @@ export function sweepLine(result) {
   if (outcome === 'no-api') return 'your-attention: this browser cannot list its notices, so an answered card keeps its notice';
   if (outcome === 'threw') return 'your-attention: the browser refused to list its notices, so an answered card keeps its notice';
   if (outcome === 'no-worker') return 'your-attention: this browser has no worker for this inbox, so there is no notice to close';
-  if (outcome === 'closed') return `your-attention: closed ${before - after} of ${before} notices`;
+  if (outcome === 'closed') return `your-attention: closed ${gone ?? before - after} of ${asked || before} notices`;
   if (outcome === 'kept') return `your-attention: close() left all ${before} notices in place`;
   if (outcome === 'partial') return `your-attention: close() removed ${gone ?? before - after} of the ${asked} notices it asked about`;
   if (outcome === 'idle') return 'your-attention: no notice had outlived its card, so close() was not tried';

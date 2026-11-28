@@ -86,7 +86,7 @@ export async function hasPushSubscription({ base, serviceWorker = navigator.serv
  * inbox, once per page, so it learns whether `close()` works here before it sends a push that shows nothing. A browser
  * that cannot list its notices, or refuses to, still reports: an empty answer is the finding. The line goes to `log`.
  */
-export async function sweepNotices({ base, waiting, api, serviceWorker = navigator.serviceWorker, report = false, log, silent }) {
+export async function sweepNotices({ base, waiting, known, api, serviceWorker = navigator.serviceWorker, report = false, log, silent }) {
   const say = (result) => {
     if (log) log(sweepLine(result));
     return result;
@@ -95,7 +95,9 @@ export async function sweepNotices({ base, waiting, api, serviceWorker = navigat
   if (!registration) return say({ before: 0, after: 0, outcome: 'no-worker' });
   // A device whose subscription the browser dropped still has the notices that subscription showed, and
   // getNotifications() lists them whether or not one exists now. Only the report needs an address.
-  const subscription = await registration.pushManager.getSubscription().catch(() => undefined);
+  // A browser with no Push API has a registration but no pushManager, so the property itself is the thing to guard.
+  let subscription;
+  try { subscription = await registration.pushManager.getSubscription(); } catch { subscription = undefined; }
   const send = async (result) => {
     if (!report || !subscription) return false;
     try {
@@ -118,7 +120,7 @@ export async function sweepNotices({ base, waiting, api, serviceWorker = navigat
   } catch {
     return finish({ before: 0, after: 0, outcome: 'threw' });
   }
-  const stale = staleNotices(listed, waiting);
+  const stale = staleNotices(listed, waiting, known);
   for (const notice of stale) {
     try { await notice.close(); } catch { /* a browser that refuses one notice still gets the rest */ }
   }

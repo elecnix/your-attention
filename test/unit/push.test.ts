@@ -438,6 +438,7 @@ describe('push routes', () => {
     assert.equal((await call('POST', '/v1/push/report', owner, { endpoint: 'https://push.example.invalid/nope', before: 1, after: 0, outcome: 'closed' })).status, 404);
     assert.equal((await call('POST', '/v1/push/report', owner, { endpoint: a.endpoint, before: 'two', after: 0 })).status, 400);
     assert.equal((await call('POST', '/v1/push/report', owner, null)).status, 400, 'a null body names no sweep');
+    assert.equal((await call('POST', '/v1/push/report', owner, {})).status, 400, 'and so does an empty one, which reaches the route as {}');
     // A worker that could not read its subscription still reports, and the inbox logs the line without a device.
     const worker = await call('POST', '/v1/push/report', owner, { via: 'worker', endpoint: '', before: 0, after: 0, outcome: 'threw' });
     assert.equal(worker.status, 200);
@@ -516,13 +517,14 @@ describe('a push that closes the notices of answered cards', () => {
   });
 
   it('leaves a device that cannot close its notices closed to closing pushes, so it keeps its subscription', async () => {
-    const { inbox, owner, agent, sent, settle } = setup();
+    const { inbox, owner, agent, sent, settle, flush } = setup();
     const a = await device('a');
     inbox.savePush(owner, a);
     const card = inbox.postCard(agent, { agent: 's1', title: 'Stuck' });
     assert.deepEqual(report(inbox, owner, a.endpoint, 2, 2), { ok: true, closable: false, silentPush: true });
     await inbox.answer(card.id, { values: {} });
-    await settle();
+    // The alarm is what would send a close, so the test has to fire it: counting sends before the alarm proves nothing.
+    await flush();
     assert.equal(sent.length, 1, 'the notice push only: a silent push would cost this phone its subscription');
   });
 
