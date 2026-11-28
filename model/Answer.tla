@@ -17,6 +17,13 @@
 \* by agent id and ignores the token, "since any connection that reports the agent id
 \* receives it" (inbox.ts:3314). The `owner-agent` route below is that rule applied to an
 \* owner-written card's answer.
+\*
+\* Issue #228 merged that rule and the why line at 21f2b76: `tokenCarries` lets an owner
+\* token carry any stream of the agent and an agent's token carry only its own card, and
+\* `streamsFor` and `undeliveredBecause` put the reason on an answer no connection can
+\* take. So `Route = "owner-agent"` with `WhyLine = TRUE` describes the shipped code, and
+\* the `token` route with `WhyLine = FALSE` replays 8d1ee57, which this spec was written
+\* against and where `Answer-NeverStranded` and `AnswerSilence-NoSilentDrop` break.
 EXTENDS Naturals
 
 CONSTANTS Route,      \* "token": key(card.token, agent), what flush does today (inbox.ts:3432)

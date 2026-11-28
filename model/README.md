@@ -4,7 +4,9 @@ A person grants a secret in their inbox, and a Bellwether parent hands it to the
 
 Some breaches here are open defects in the code as it stands. One row depends on a placement your-attention doesn't have yet, and two are limits the Bellwether author accepts and documents. The table below says which is which.
 
-Layout and scope follow `bellwether/model`: a spec per subject, a configuration per invariant, `run-all.sh`, `check.sh` with a memory ceiling, and this file with every verdict and the trace behind it. It follows your-attention at 8d1ee57 and Bellwether at dcdff9b, where the sealed relay of issue #209 (pull request #316) and the relay forward of issue #310 (pull request #314) have both merged.
+Layout and scope follow `bellwether/model`: a spec per subject, a configuration per invariant, `run-all.sh`, `check.sh` with a memory ceiling, and this file with every verdict and the trace behind it. It follows your-attention at `21f2b76`, where #228 merged the #183 fix, and Bellwether at `dcdff9b`, where the sealed relay of issue #209 (pull request #316) and the relay forward of issue #310 (pull request #314) have merged. Each row names the commit it was judged against.
+
+The two `Answer` configurations that replay `8d1ee57` say so.
 
 ## Running it
 
@@ -39,9 +41,9 @@ The reading column uses three answers. **Holds in the code** means the shipped c
 
 | Invariant | Spec | Model | Reading |
 | --- | --- | --- | --- |
-| `NeverStranded` | Answer | **Breaks**, 5 states | **The code breaches it.** Issue #183 is open: a card the owner wrote waits under the owner token, and no agent stream holds that key. |
-| `NoSilentDrop` | Answer | **Breaks**, 10 states | **The code breaches it.** The same defect, seen as the person does: the flush finds nothing and doesn't record a reason. |
-| `NoStrangerGetsIt` | Answer | **Holds**, 60 states | **Holds in the code.** The token key keeps a second client of the same agent name out of the answer. |
+| `NeverStranded` | Answer | **Breaks**, 5 states | **Holds in the code** since `21f2b76` (#228): `tokenCarries` routes an owner-written card by agent id. `Answer-NeverStranded` replays `8d1ee57`, where the answer waited under the owner token. |
+| `NoSilentDrop` | Answer | **Breaks**, 10 states | **Holds in the code** since `21f2b76`: `undeliveredBecause` and `noteUndelivered` put the reason on the answer. `AnswerSilence-NoSilentDrop` replays the route before it. |
+| `NoStrangerGetsIt` | Answer | **Holds**, 60 states | **Holds in the code** at `21f2b76`: `tokenCarries` keeps a second client of the same agent name out of an agent-written card's answer. |
 | `OnlyGranteeHolds` | Sealed | **Breaks**, 17 states | **The model cannot decide.** It depends on the `recipient` placement your-attention lacks. With it, 464 states hold. |
 | `RecordCarriesNoValue` | Sealed | **Holds**, 26 states | **Holds in the code.** `secret_seal` refuses a plain value. A daemon without that refusal puts it in the record within 23 states. |
 | `ExpiryTakesNoGrant` | Sealed | **Holds**, 464 states | **Holds in the code.** A request past `expiresAt` takes no grant (`secrets.ts`). |
@@ -60,7 +62,9 @@ The reading column uses three answers. **Holds in the code** means the shipped c
 
 ## Traces
 
-### A card the owner wrote stops at the inbox
+### A card the owner wrote stops at the inbox, before #228
+
+This section is the code at `8d1ee57`, and `21f2b76` merged #228, which changed what it shows. `tokenCarries` now lets an owner's token carry any stream of the agent, and `undeliveredBecause` records on the answer why no connection can take it. The configurations below replay the old route, as the calibration for that fix. The shipped rule is the owner-agent route of `AnswerOwnerRoute-NeverStranded` together with the reason of `Answer-NoSilentDrop`.
 
 `Answer-NeverStranded`, 5 states:
 
@@ -72,7 +76,7 @@ The person's own command wrote card 1 with the owner token, as the reporter of #
 
 The answer waits undelivered. The function has no logger, so nothing records why.
 
-`AnswerSilence-NoSilentDrop` reaches the same state one step later, with `tried = TRUE` and `why = FALSE` for that card. Issue #183 asks for both halves of a fix, and the model prices each one.
+`AnswerSilence-NoSilentDrop` reaches the same state one step later, with `tried = TRUE` and `why = FALSE` for that card. Issue #183 asked for both halves of a fix, and the model priced each one; #228 shipped both.
 
 `Answer-NoSilentDrop` adds the `else` branch that records why. The run holds, and a person who sees `answered` can read what happened.
 
