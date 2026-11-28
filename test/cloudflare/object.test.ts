@@ -31,7 +31,7 @@ g['Response'] = class extends NodeResponse {
   }
 };
 
-const { InboxObject, uploadLimit } = await import('../../src/cloudflare/inbox-object.ts');
+const { InboxObject, RegistryObject, uploadLimit } = await import('../../src/cloudflare/inbox-object.ts');
 const { PURGE_AFTER_MS } = await import('../../src/core/inbox.ts');
 const webpush = await import('../../src/core/webpush.ts');
 
@@ -741,5 +741,41 @@ describe('Web Push from the inbox Durable Object', () => {
     } finally {
       service.restore();
     }
+  });
+});
+
+// A code's uses and the moment it stops, in one key. The key gets a life of its own in KV, and the registry reads the
+// moment as well, so a key the store kept past its expiration cannot be spent.
+describe('the invite registry', () => {
+  function registry() {
+    const kv = new Map<string, string>();
+    const used = new Map<string, number>();
+    const ctx = { storage: { get: async (key: string) => used.get(key), put: async (key: string, value: number) => { used.set(key, value); } } };
+    const env = { INVITES: { get: async (key: string) => kv.get(key) } };
+    const redeem = async (code: string): Promise<{ ok: boolean; left?: number }> => {
+      const res = await new RegistryObject(ctx as never, env as never).fetch(new Request('https://registry/redeem', { method: 'POST', body: JSON.stringify({ code }) }));
+      return await res.json() as { ok: boolean; left?: number };
+    };
+    return { kv, redeem };
+  }
+
+  it('refuses a code whose moment has passed, even though the store kept its key', async () => {
+    const { kv, redeem } = registry();
+    kv.set('invite:expired-code-0123456', '5 2020-01-01T00:00:00Z');
+    assert.deepEqual(await redeem('expired-code-0123456'), { ok: false });
+  });
+
+  it('refuses a code that carries no moment, so a key written before codes expired cannot be spent', async () => {
+    const { kv, redeem } = registry();
+    kv.set('invite:bare-code-0123456789ab', '5');
+    assert.deepEqual(await redeem('bare-code-0123456789ab'), { ok: false });
+  });
+
+  it('spends the uses of a code whose moment is still to come, and then refuses it', async () => {
+    const { kv, redeem } = registry();
+    kv.set('invite:live-code-0123456789ab', '2 2099-01-01T00:00:00Z');
+    assert.deepEqual(await redeem('live-code-0123456789ab'), { ok: true, left: 1 });
+    assert.deepEqual(await redeem('live-code-0123456789ab'), { ok: true, left: 0 });
+    assert.deepEqual(await redeem('live-code-0123456789ab'), { ok: false });
   });
 });

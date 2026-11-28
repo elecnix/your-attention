@@ -29,7 +29,7 @@ before(async () => {
   // An invite code with two uses, as the operator would add with `wrangler kv key put`.
   // A .cmd file runs only through a shell on Windows.
   const shell = process.platform === 'win32';
-  const seed = spawnSync(WRANGLER, ['kv', 'key', 'put', 'invite:test-code-0123456789ab', '2', '--binding', 'INVITES', '--local', '--persist-to', persist], { cwd: ROOT, env, encoding: 'utf8', shell });
+  const seed = spawnSync(WRANGLER, ['kv', 'key', 'put', 'invite:test-code-0123456789ab', '2 2099-01-01T00:00:00Z', '--binding', 'INVITES', '--local', '--persist-to', persist], { cwd: ROOT, env, encoding: 'utf8', shell });
   assert.equal(seed.status, 0, seed.stderr);
   const port = await freePort();
   dev = spawn(WRANGLER, ['dev', '--local', '--ip', '127.0.0.1', '--port', String(port), '--var', 'MODE:hosted', '--var', 'UPLOAD_LIMIT_BYTES:150000', '--var', 'INBOX_ID_SECRET:test-address-key', '--persist-to', persist, '--show-interactive-dev-session=false'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'], shell });
@@ -78,7 +78,7 @@ describe('the hosted Cloudflare build', () => {
   });
 
   it('redeems a one-use code once when requests race for it', async () => {
-    const seed = spawnSync(WRANGLER, ['kv', 'key', 'put', 'invite:race-code-0123456789ab', '1', '--binding', 'INVITES', '--local', '--persist-to', persist], { cwd: ROOT, env, encoding: 'utf8', shell: process.platform === 'win32' });
+    const seed = spawnSync(WRANGLER, ['kv', 'key', 'put', 'invite:race-code-0123456789ab', '1 2099-01-01T00:00:00Z', '--binding', 'INVITES', '--local', '--persist-to', persist], { cwd: ROOT, env, encoding: 'utf8', shell: process.platform === 'win32' });
     assert.equal(seed.status, 0, seed.stderr);
     // The running dev server reads KV from the same folder, so it sees the new code.
     const all = await Promise.all(Array.from({ length: 6 }, () => fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'race-code-0123456789ab' }) })));
@@ -90,7 +90,7 @@ describe('the hosted Cloudflare build', () => {
     assert.match(landing, /always sends/);
     assert.match(landing, /href="https:\/\/github\.com\/elecnix\/your-attention#usage-counts"/);
     assert.doesNotMatch(landing, /id="usage"|Send usage counts/, 'the landing page has no usage switch');
-    const seed = spawnSync(WRANGLER, ['kv', 'key', 'put', 'invite:usage-code-0123456789ab', '1', '--binding', 'INVITES', '--local', '--persist-to', persist], { cwd: ROOT, env, encoding: 'utf8', shell: process.platform === 'win32' });
+    const seed = spawnSync(WRANGLER, ['kv', 'key', 'put', 'invite:usage-code-0123456789ab', '1 2099-01-01T00:00:00Z', '--binding', 'INVITES', '--local', '--persist-to', persist], { cwd: ROOT, env, encoding: 'utf8', shell: process.platform === 'win32' });
     assert.equal(seed.status, 0, seed.stderr);
     const made = (await (await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'usage-code-0123456789ab', usage: false }) })).json()) as { url: string; login: string };
     const token = decodeURIComponent(made.login.split('#token=')[1] ?? '');
@@ -247,7 +247,7 @@ describe('the hosted Cloudflare build', () => {
 
   // Last, because they use up the minute's requests.
   it('sets the PIN as it creates an inbox, and the link alone no longer opens it', async () => {
-    const seed = spawnSync(WRANGLER, ['kv', 'key', 'put', 'invite:pin-code-0123456789ab', '3', '--binding', 'INVITES', '--local', '--persist-to', persist], { cwd: ROOT, env, encoding: 'utf8', shell: process.platform === 'win32' });
+    const seed = spawnSync(WRANGLER, ['kv', 'key', 'put', 'invite:pin-code-0123456789ab', '3 2099-01-01T00:00:00Z', '--binding', 'INVITES', '--local', '--persist-to', persist], { cwd: ROOT, env, encoding: 'utf8', shell: process.platform === 'win32' });
     assert.equal(seed.status, 0, seed.stderr);
     assert.match(await (await fetch(`${base}/`)).text(), /Never ask me for a PIN/);
     // The landing page derives the key with the page's own module, so the PIN never reaches the Worker.
@@ -283,7 +283,7 @@ describe('the hosted Cloudflare build', () => {
   });
 
   it('limits signed-in calls per inbox, and strangers cannot use up the owner\'s budget', async () => {
-    const seed = spawnSync(WRANGLER, ['kv', 'key', 'put', 'invite:second-code-0123456789', '1', '--binding', 'INVITES', '--local', '--persist-to', persist], { cwd: ROOT, env, encoding: 'utf8', shell: process.platform === 'win32' });
+    const seed = spawnSync(WRANGLER, ['kv', 'key', 'put', 'invite:second-code-0123456789', '1 2099-01-01T00:00:00Z', '--binding', 'INVITES', '--local', '--persist-to', persist], { cwd: ROOT, env, encoding: 'utf8', shell: process.platform === 'win32' });
     assert.equal(seed.status, 0, seed.stderr);
     const made = (await (await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'second-code-0123456789' }) })).json()) as { url: string; login: string };
     const other = made.url.replace(/\/$/, '');
