@@ -31,6 +31,10 @@ A machine that ran the plain `install` hits this on the first spec. Playwright r
 
 `install-deps` calls `apt-get install`, so it needs root. With `sudo` it runs unattended, which makes `sudo -n true` the check to run first.
 
+Run it as a user without root and the output is `su: Authentication failure`, then `Failed to install browser dependencies`, then `Installation process exited with code: 1`.
+
+That message names neither the library nor the missing privilege, so it reads as a broken install rather than a refused one.
+
 On a machine that has sudo, `npx playwright install --with-deps chromium` is idempotent. The same command answers `0 newly installed` once the libraries are there, and lists each package it found: `libnspr4`, `libnss3`, `libatk1.0-0t64`, `libatk-bridge2.0-0t64`, `libxdamage1`, `libasound2t64` and `libatspi2.0-0t64`.
 
 A machine without sudo fails at that step, and the suite cannot run there. Hawthorne is such a machine: its `chromium_headless_shell-1248` misses eight libraries, and `sudo -n true` answers `sudo: interactive authentication is required`. Its loader reports the first missing one:
@@ -57,7 +61,7 @@ docker run --rm -v "$PWD":/work -w /work mcr.microsoft.com/playwright:v1.64.1-no
   sh -c 'npm ci && npm run storybook:build && npm run test:browser'
 ```
 
-The image runs as root. Add `--user "$(id -u):$(id -g)"` to keep `node_modules` and `test-results` owned by you, and expect `install-deps` to refuse with `Failed to install browser dependencies` at that point, since it has no root to install with. It has nothing to install in that image.
+The image runs as root. Add `--user "$(id -u):$(id -g)"` to keep `node_modules` and `test-results` owned by you, and expect `install-deps` to refuse there as the section above describes. It has nothing to install in that image.
 
 ## Check the install with one file
 
