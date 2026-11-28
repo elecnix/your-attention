@@ -52,7 +52,7 @@ Resending a large card for each small edit wastes tokens and hides what changed.
 
 ### DP8: Secrets go to the agent sealed, and never into the conversation
 
-The secret widget requests one value, such as an API key, on a card of any kind. The card contains a public key. The matching private key stays in the memory of the session that posted the card. Your browser encrypts the value with it before it leaves the page, so the inbox stores ciphertext only. The session opens the value in memory, and its harness puts it in the environment of each command the agent runs, until the grant ends. The model gets only the variable's name, and output that shows the value reads `[secret NAME]`, except in the few cases [SPEC.md](SPEC.md#delivery-in-the-session) lists. your-attention itself never writes the value to a transcript, a log or a file, although a command that has the variable can.
+The secret widget requests one value, such as an API key, on a card of any kind. The card contains a public key. The matching private key stays in the memory of the session that posted the card, and the session discards it when it ends. Your browser encrypts the value with it before it leaves the page, so the inbox stores ciphertext only. The session opens the value in memory, and its harness puts it in the environment of each command the agent runs, until the grant ends. The inbox also keeps a record of each grant, so the person can see which secrets each agent has and take one back ([DP45](#dp45-the-person-sees-every-secret-an-agent-has-and-can-take-it-back)). A source may seal a live, source-backed record again to a key a session names, and even then the value reaches that key without passing through the inbox in the clear. The model gets only the variable's name, and output that shows the value reads `[secret NAME]`, except in the few cases [SPEC.md](SPEC.md#delivery-in-the-session) lists. your-attention itself never writes the value to a transcript, a log or a file, although a command that has the variable can.
 
 Agents need keys to finish their work, and a key typed into a chat remains in its transcript after the session ends.
 
@@ -290,3 +290,13 @@ The privileged_action widget shows the exact command, the machine it runs on and
 A password unlocks more than the one command the agent needs. An agent that could read it would keep that power after the card is gone.
 
 The command runs only on the machine that the card gives. A failed connection to that machine ends the run. The broker doesn't start the command on its own machine instead. The person approved a command on one machine, and the same command on another machine is a different action.
+
+## Secrets
+
+### DP45: The person sees every secret an agent has, and can take it back
+
+Every secret an agent has is a record the person can see, with the variable's name, the card that asked for it, the date it arrived, and its deadline. The page draws the records of an agent's secrets on each of its cards, and `your-attention secret list` prints them all. Unchecking one on a card and sending the answer revokes it. Deleting it forgets it. Its deadline ends it. The ciphertext goes when a record ends, and it leaves every stored version of the card's answer too, so no route returns the value again. A session with the grant hears before its next command, and the model is told the value is gone.
+
+A value given once and never listed is a value nobody can take back. After twenty sessions, the person who typed a database password cannot remember which agent has it, and the agent that has it has no reason to say.
+
+The inbox cannot take back what a command already read, printed or wrote. A revoke ends the grant; it does not rotate the key, and the card says so in one line, so the person does not think it did.

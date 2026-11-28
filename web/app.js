@@ -3,7 +3,7 @@
 import { BASE, CLOSED_LABEL, ICONS, Icon, J, STATE_LABEL, VIEWER, api, h, notify, report, store, time, unlockToken, withUnlock } from './env.js';
 import { PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
-import { Approvals, AgentPin, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, TagPin, UsageNotice, UsageToggle, AgentsPanel, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState } from './components.js';
+import { Approvals, AgentPin, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AgentsPanel, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState } from './components.js';
 import { after, agentName, buildQueue, movePin, notifies, reassignments, samePin, SECTION_ID } from './queue.js';
 import { cardDetails, linkIds, linkLookup, ownLinkIds, summaryOutcome } from './details.js';
 import { highlightParts, matchCard, searchTerms } from './search.js';
@@ -28,6 +28,17 @@ export function App() {
   // They live in the device store, so an idle reload of the page for new code keeps them, as it keeps a comment draft.
   // How many times the person discarded the draft of a closed card, by card, so its form draws empty again.
   const [discarded, setDiscarded] = React.useState({});
+  // The secrets the person unchecked on the card on screen, by card id: each goes with that card's answer as
+  // `revokeSecrets`, and never on its own. The marks belong to one card, so opening another drops them.
+  const [secretMarks, setSecretMarks] = React.useState({});
+  // The secrets the person forgot from this page, by card id. A DELETE answers with the record alone, and the card's copy
+  // still lists it, so the page leaves the record out until a reload fetches the card again.
+  const [forgottenSecrets, setForgottenSecrets] = React.useState({});
+  const markSecret = (card, id, on) => setSecretMarks((all) => {
+    const marks = all[card] || [];
+    return { ...all, [card]: on ? marks.filter((x) => x !== id) : [...marks, id] };
+  });
+  const clearSecretMarks = (card) => setSecretMarks((all) => ({ ...all, [card]: [] }));
   const [approvalPicks, setApprovalPicks] = React.useState(() => { try { return JSON.parse(store.get('approvalPicks') || '{}'); } catch { return {}; } });
   // GET /v1/state sends card summaries. The whole card on screen, and the one after it, come from GET /v1/cards/<id>.
   const [, setLoaded] = React.useState(0);
@@ -58,6 +69,8 @@ export function App() {
   const [codeReady, setCodeReady] = React.useState(false);
   // A card in the address is one the person asked for. The card from the last visit comes back only while it waits for them.
   const [focus, setFocus] = React.useState(() => cardInAddress());
+  // The secrets the person unchecked belong to the card on screen: opening another one drops them, since nothing was sent.
+  React.useEffect(() => { setSecretMarks((all) => (Object.keys(all).length ? {} : all)); }, [focus]);
   const lastVisitRef = React.useRef(cardInAddress() ? null : store.get('focus:current'));
   const [closing, setClosing] = React.useState({});
   const [fresh, setFresh] = React.useState({});
@@ -481,8 +494,10 @@ export function App() {
   // The card after this one loads ahead, and so does the card it follows, which the fold below it shows.
   details.want([shown, shown && byId[after(order, shown.id)], shown && shown.follows && byId[shown.follows]]);
   const detail = details.get(shown);
-  // Until its first copy arrives, the card on screen is its summary, and the pane says it is loading.
-  const current = detail && detail.card ? { ...detail.card, rev: shown.rev } : shown;
+  // Until its first copy arrives, the card on screen is its summary, and the pane says it is loading. The reply carries
+  // the secrets this agent holds at its root, which the card itself never holds: its own `secrets` names the fields the
+  // card asks for, so the records go under another key.
+  const current = detail && detail.card ? { ...detail.card, rev: shown.rev, heldSecrets: detail.secrets || [] } : shown;
   pinnedRef.current = current ? current.id : null;
   lastVisitRef.current = null;
   focusRef.current = current ? current.id : null;
@@ -565,6 +580,7 @@ export function App() {
     store.del(`draft:${c.id}:${c.version}`);
     store.del(`draft:${c.id}:comment`);
     forgetSecrets(c.id);
+    clearSecretMarks(c.id);
     answered(c.id);
   };
   const picksOf = (c) => approvalPicks[`${c.id}:${c.version}`] || {};
@@ -573,6 +589,17 @@ export function App() {
     store.set('approvalPicks', JSON.stringify(next));
     return next;
   });
+
+  // A secret the agent holds ends on a click, from a card already answered. The inbox records the end, and the agent's
+  // stream tells the session, which finds the variable empty at its next command.
+  const forgetSecret = async (c, id) => {
+    const res = await api(`${BASE}v1/secrets/${encodeURIComponent(id)}`, {}, 'DELETE');
+    if (!res.ok) return (await res.json().catch(() => ({}))).error || `the inbox answered ${res.status}`;
+    setForgottenSecrets((all) => ({ ...all, [c.id]: [...(all[c.id] || []), id] }));
+    // The record ended, so the inbox's own state and the card's copy follow it.
+    refreshRef.current();
+    return null;
+  };
 
   async function onAction(c, ev) {
     if (ev.humanFriendlyMessage === 'skip' || ev.humanFriendlyMessage === 'Skip for now') return skip();
@@ -585,11 +612,14 @@ export function App() {
     // Approvals on a closed card are never sent, so an answer to one carries none.
     const values = { ...answerValues(c, picked), ...sealed, ...(c.closed ? {} : approvalValues(c, picksOf(c))) };
     const images = pastedImages.payload(c.id);
-    const res = await api(`${BASE}v1/cards/${c.id}/answer`, { values, comment, version: c.version, ...(images.length ? { images } : {}) });
+    // The secrets the person unchecked on this card go with the answer, which is the only thing that revokes them.
+    const revokeSecrets = secretMarks[c.id] || [];
+    const res = await api(`${BASE}v1/cards/${c.id}/answer`, { values, comment, version: c.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
     // A card with a privileged action stays on screen when the broker refuses, and its field says why nothing ran.
     if (!res.ok && c.privileged?.length) { refusePrivileged(c.id, c.privileged, (await res.json().catch(() => ({}))).error || `the inbox answered ${res.status}`); return; }
     clearPasted(c.id);
     forgetSecrets(c.id);
+    clearSecretMarks(c.id);
     store.del(`draft:${c.id}:${c.version}`);
     answered(c.id);
   }
@@ -600,10 +630,12 @@ export function App() {
     let sealed;
     try { sealed = await sealSecrets(c.id, secretFieldsOf(c), c.version); } catch (e) { return String(e.message || e); }
     const images = pastedImages.payload(c.id);
-    const res = await api(`${BASE}v1/cards/${c.id}/answer`, { values: { ...draft.values, ...sealed }, comment: draft.comment, version: c.version, ...(images.length ? { images } : {}) });
+    const revokeSecrets = secretMarks[c.id] || [];
+    const res = await api(`${BASE}v1/cards/${c.id}/answer`, { values: { ...draft.values, ...sealed }, comment: draft.comment, version: c.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
     if (!res.ok) return (await res.json().catch(() => ({}))).error || `the inbox answered ${res.status}`;
     clearPasted(c.id);
     forgetSecrets(c.id);
+    clearSecretMarks(c.id);
     forgetDrafts(c.id);
     return null;
   };
@@ -713,6 +745,10 @@ export function App() {
     main = h('div', { className: 'focus-card done', 'aria-busy': 'true' }, `Loading ${current.title}…`);
   } else {
     const a = detail.answer;
+    // The secrets this agent holds, from the reply's own list of live records, less the ones the person forgot here.
+    const heldSecrets = (current.heldSecrets || []).filter((s) => s.state === 'live' && !(forgottenSecrets[current.id] || []).includes(s.id));
+    // The secrets the person unchecked on this card: they go with its answer, and with a late one.
+    const revokeSecrets = secretMarks[current.id] || [];
     // A card the state leaves out has its state in its own copy.
     const s = st(current) || detail.state;
     const pres = presenceOf(current, state);
@@ -767,8 +803,10 @@ export function App() {
       current.replies.slice().reverse().map((r) => h('div', { className: 'reply-msg', key: r.at }, h('b', null, `Agent reply · ${time(r.at)}`), h(LinkedText, { ...links, text: r.text, diagrams: false }))),
       a && a.late && h('div', { className: 'note late' }, `You sent this answer after the agent took the card back (${CLOSED_LABEL[a.late.kind] || 'Closed'}: ${a.late.outcome}). It went to the agent marked as a late answer, with that outcome quoted.`),
       a && h('div', { className: 'note ok' }, `Your answer: ${describe(current, a)}`),
-      // A grant stays revocable on a card in the outbox or Sent until its ceiling passes.
+      // A grant stays revocable on a card in the outbox or Sent until its ceiling passes, and a secret the agent holds
+      // ends here too, on a click, since an answered card takes no answer to carry the revocation.
       a && h(GrantRevoke, { card: current, answer: a }),
+      a && h(SecretHoldings, { secrets: heldSecrets, cards: state.cards, onForget: (id) => forgetSecret(current, id) }),
       a && a.images && a.images.length > 0 && h(Attachments, { files: a.images }),
       h('h2', { className: 'card-title' }, current.title),
       !current.broadcast && current.text && h(LinkedText, { ...links, text: current.text, diagrams: current.kind !== 'system', files: current.localFiles ? current.id : undefined }),
@@ -784,8 +822,11 @@ export function App() {
         : current.broadcast && !current.closed
         ? h(BroadcastForm, { key: current.id, card: current, cards: state.cards, presence: state.presence, guidance: state.guidance, onDone: skip, onSkip: skip, onDismiss: (comment) => dismiss(current, {}, comment) })
         : current.html !== undefined
-        ? h(HtmlCard, { key: current.id, card: current, onSkip: skip, allowed: !!(state.settings && state.settings.allowHtml), onAnswer: (values, comment) => { const images = pastedImages.payload(current.id); return api(`${BASE}v1/cards/${current.id}/answer`, { values: { ...values, ...approvalValues(current, picksOf(current)) }, comment, version: current.version, ...(images.length ? { images } : {}) }).then(() => { clearPasted(current.id); skip(); }); }, onDismiss: (values, comment) => dismiss(current, values, comment) })
+        ? h(HtmlCard, { key: current.id, card: current, onSkip: skip, allowed: !!(state.settings && state.settings.allowHtml), onAnswer: (values, comment) => { const images = pastedImages.payload(current.id); return api(`${BASE}v1/cards/${current.id}/answer`, { values: { ...values, ...approvalValues(current, picksOf(current)) }, comment, version: current.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) }).then(() => { clearPasted(current.id); skip(); }); }, onDismiss: (values, comment) => dismiss(current, values, comment) })
         : h(CardView, { key: `${current.id}:${a ? a.savedAt : 0}:${discarded[current.id] || 0}`, draftKey, card: current, recommendationText, onAction: (ev) => onAction(current, ev) }),
+      // The secrets this agent holds, after the form that answers the card and before its receipt: an unchecked one is
+      // taken back with that answer.
+      !a && !current.archivedAt && h(SecretHoldings, { secrets: heldSecrets, cards: state.cards, marks: revokeSecrets, onMark: (id, on) => markSecret(current.id, id, on) }),
       a && h('div', { className: 'receipt' },
         h(Icon, { name: 'answered', cls: 's answered', tip: `Stored at ${time(a.savedAt)}` }),
         h(Icon, { name: 'delivered', cls: 's delivered', dim: !a.deliveredAt, tip: a.deliveredAt ? `Delivered at ${time(a.deliveredAt)}` : 'Not delivered yet: its session is not connected' }),

@@ -5,7 +5,7 @@
 //
 // An owner watcher follows the page events instead. A page event names a changed card by its id
 // only, so the watcher fetches the card and prints it whole, as the agent stream does.
-import type { AgentEvent, Answer, Card, CardState, PageEvent } from './core/types.ts';
+import type { AgentEvent, Answer, Card, CardState, PageEvent, SecretInfo } from './core/types.ts';
 
 export interface WatchOptions {
   /** Card fields to keep, such as `id,title`. Every other field is left out. Undefined keeps them all. */
@@ -49,7 +49,7 @@ export function pickCard(card: Card, fields: string[]): Partial<Card> {
 }
 
 /** What `GET /v1/cards/<id>` answers the owner. */
-export interface CardDetail { card: Card; answer?: Answer | undefined; state: CardState; rev?: string | undefined }
+export interface CardDetail { card: Card; answer?: Answer | undefined; state: CardState; rev?: string | undefined; secrets?: SecretInfo[] | undefined }
 
 /** A change to one card, with the card as the inbox stores it now. `id` is the card's id. It is empty
  * when many cards changed at once, as after `clear`, and the line carries no card when the card is gone. */

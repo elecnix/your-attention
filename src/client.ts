@@ -10,7 +10,7 @@ import { bodyProblemsMessage, checkDiagrams, findDiagrams } from './core/diagram
 import { InboxError, type SearchFilters, type SearchPage, type TriageFeedbackRecord } from './core/inbox.ts';
 import { isSealed, secretAccesses } from './core/sealed.ts';
 import type { AccessGrant, Candidate, SecretQuery, SourceInfo } from './core/secret-sources.ts';
-import type { AgentEvent, Answer, Card, CardGuidance, CardState, CloseKind, DefaultTags, DefaultTagsWrite, FeedbackFinding, FeedbackVerdict, GuidanceEdit, NewCard, OpenCards, Origin, PublicSubscription, PullRequest, Sealed, SentCard, Template } from './core/types.ts';
+import type { AgentEvent, Answer, Card, CardGuidance, CardState, CloseKind, DefaultTags, DefaultTagsWrite, FeedbackFinding, FeedbackVerdict, GuidanceEdit, NewCard, OpenCards, Origin, PublicSubscription, PullRequest, Sealed, SecretInfo, SentCard, Template } from './core/types.ts';
 import { homeDir } from './node/home.ts';
 import { questionLines } from '../web/answers.js';
 import { answerFields, cardAt, cardFields, describeFields, type FieldId } from '../web/field-ids.js';
@@ -222,6 +222,33 @@ export class Client {
     return this.call('POST', '/v1/secrets/lookup', query);
   }
 
+  /** The secrets an agent holds, as metadata and never a value. The owner sees every agent's; an agent token names its
+   * agent. An ended record stays a week, with the reason and when. */
+  secrets(agent?: string): Promise<{ secrets: SecretInfo[] }> {
+    return this.call('GET', `/v1/secrets${agent ? `?agent=${encodeURIComponent(agent)}` : ''}`);
+  }
+
+  /** One secret. `sealed` comes only to the session that received it; `session` says whether this token is that one. */
+  secret(id: string, agent?: string): Promise<{ secret: SecretInfo; sealed?: Sealed; session: boolean }> {
+    return this.call('GET', `/v1/secrets/${encodeURIComponent(id)}${agent ? `?agent=${encodeURIComponent(agent)}` : ''}`);
+  }
+
+  /** Ask the source of a live, source-backed secret to seal it again to `publicKey`. The value never passes through the
+   * inbox in the clear, and a revoke that lands while the source works stops the answer. */
+  openSecret(id: string, agent: string, publicKey: JsonWebKey): Promise<{ secret: SecretInfo; sealed: Sealed }> {
+    return this.call('POST', `/v1/secrets/${encodeURIComponent(id)}/open`, { agent, publicKey });
+  }
+
+  /** Change when a secret ends. An agent may only shorten one of its own. */
+  expireSecret(id: string, expiresAt: number, agent?: string): Promise<{ secret: SecretInfo }> {
+    return this.call('PATCH', `/v1/secrets/${encodeURIComponent(id)}`, { expiresAt, agent });
+  }
+
+  /** Forget a secret now: the person from the list, or the agent itself. */
+  forgetSecret(id: string, agent?: string): Promise<{ secret: SecretInfo }> {
+    return this.call('DELETE', `/v1/secrets/${encodeURIComponent(id)}${agent ? `?agent=${encodeURIComponent(agent)}` : ''}`);
+  }
+
   /** Redeem the ticket of an approved otp card for a code sealed to the card's public key. Only the session that
    * posted the card redeems it, once. */
   otpRedeem(ticket: string, agent: string): Promise<{ card: string; field: string; key: string; purpose: string; sealed: Sealed; issuedAt: number; expiresAt: number }> {
@@ -281,7 +308,7 @@ export class Client {
   list(opts: SearchFilters = {}): Promise<{ results: { card: Card; state: CardState }[]; nextCursor?: string }> {
     return this.call('GET', `/v1/cards${filterParams(opts)}`);
   }
-  get(id: string): Promise<{ card: Card; state: string }> { return this.call('GET', `/v1/cards/${encodeURIComponent(id)}`); }
+  get(id: string): Promise<{ card: Card; state: string; secrets: SecretInfo[] }> { return this.call('GET', `/v1/cards/${encodeURIComponent(id)}`); }
   close(id: string, kind: CloseKind, outcome: string, ifUnanswered = false): Promise<Card> {
     return this.call('POST', `/v1/cards/${encodeURIComponent(id)}/close`, { kind, outcome, ifUnanswered });
   }

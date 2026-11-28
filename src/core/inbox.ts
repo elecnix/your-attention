@@ -11,6 +11,7 @@ import { isSealed, newSealKeys, oneTimeCodes, openSealed, privilegedActions, sea
 import { AGENT_ID, isOtpApproval, isOtpDecline, issueCode, KEY_LABEL, keyChecksum, readKey, TICKET_MS, utc, verifyTotp, type OtpApproval, type OtpKeyInfo, type OtpKeyRecord, type OtpKeyStore, type OtpTicket } from './otp.ts';
 import { commandDifference, machineDifference, maskPassword, MAX_COMMAND_CHARS, MAX_OUTPUT_CHARS, readSeal, type AuditEntry, type BrokerKey, type PrivilegedRun, type PrivilegedRunner } from './privileged.ts';
 import { GRANT_MAX_MS, type AccessGrant, type SecretQuery, type SecretSources, type SourceInfo, type Candidate } from './secret-sources.ts';
+import { endReason, endSecret, initialCeiling, isGrantValue, MAX_RETENTION_MS, newSecretId, noteOpened, sameSealed, secretInfo, secretLive, TOMBSTONE_MS } from './secret-records.ts';
 import { MAX_DIAGRAMS, bodyProblemsMessage, checkDiagrams, diagramMessage, findDiagrams, requireChecked, type CheckedDiagrams, type DiagramCheck } from './diagrams.ts';
 import { BUILTIN_WIDGETS, distinctWidgets, expandWidgets, fill, respond, type WidgetSource } from './widgets.ts';
 import { PinLock } from './pin.ts';
@@ -23,7 +24,7 @@ import { UNKNOWN_BUILD, type Build } from './version.ts';
 import type {
   Reassignment, AgentEvent, Answer, AnswerEvent, Approval, ApprovalPlace, ApprovalResult, AskQuestion, Broadcast, Card, CardGuidance, CardState, CardVersion, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
   Attachment, NewAttachment, Option, PersonPresence, Pin, PinChange, PresenceOrigin, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, Role, SentCard, Settings, Subscription, TagCount, Template, Token,
-  FeedbackFinding, FeedbackVerdict, LateAnswer, OpenCards, Sealed, TriageFeedback, TriagePushback,
+  FeedbackFinding, FeedbackVerdict, LateAnswer, OpenCards, Sealed, TriageFeedback, TriagePushback, SecretInfo, SecretRecord,
 } from './types.ts';
 
 /** A sign-in code as the inbox keeps it in `meta`. A code made before short codes has no `short`. */
@@ -606,6 +607,10 @@ export class Inbox {
     if (oldest) times.push(this.needsRoom() ? this.now() : oldest.since + PURGE_AFTER_MS);
     for (const d of this.store.list<OutboxItem>('outbox')) times.push(d.nextAt);
     for (const s of this.store.list<SentCard>('sent')) times.push(s.sentAt + SENT_KEEP_MS);
+    for (const r of this.store.list<SecretRecord>('secrets')) {
+      if (r.state === 'live') times.push(r.expiresAt);
+      else if (r.endedAt !== undefined) times.push(r.endedAt + TOMBSTONE_MS);
+    }
     return times.length ? Math.min(...times) : undefined;
   }
 
@@ -2387,13 +2392,25 @@ export class Inbox {
 
   // ---- answers ----
 
-  async answer(id: string, input: { values?: Record<string, unknown>; comment?: string; delivery?: Delivery; version?: number; images?: (NewAttachment & { field?: string })[]; by?: Caller }): Promise<Answer> {
+  async answer(id: string, input: { values?: Record<string, unknown>; comment?: string; delivery?: Delivery; version?: number; images?: (NewAttachment & { field?: string })[]; by?: Caller; revokeSecrets?: string[] }): Promise<Answer> {
     const posted = this.getCard(id);
     // The version the person read decides the IDs the agent gets back with each value, so it must be one the card had.
     const version = Number(input.version ?? posted.version);
     if (!Number.isInteger(version) || version < 1 || version > posted.version) throw new InboxError(400, `version must be a version the card had, from 1 to ${posted.version}`);
     const delivery = input.delivery ?? 'default';
     if (!DELIVERIES.has(delivery)) throw new InboxError(400, 'unknown delivery');
+    // The person unchecks a secret on the card and sends the answer. The ids are checked now, and the revokes run only
+    // once the whole answer is ready, so a refused value or source leaves every grant as it was.
+    let revokes: string[] = [];
+    if (input.revokeSecrets !== undefined) {
+      if (!Array.isArray(input.revokeSecrets) || input.revokeSecrets.length > 100) throw new InboxError(400, 'revokeSecrets takes at most 100 secret ids');
+      if (input.by && input.by.role !== 'owner') throw new InboxError(403, 'only the person revokes a secret from a card');
+      revokes = [...new Set(input.revokeSecrets.map(String))];
+      for (const secret of revokes) {
+        const record = this.store.get<SecretRecord>('secrets', secret);
+        if (!record || record.agent !== posted.agent) throw new InboxError(400, `${secret} is not a secret of ${posted.agent}`);
+      }
+    }
     const values = input.values && typeof input.values === 'object' ? { ...input.values } : {};
     if (input.images !== undefined && !Array.isArray(input.images)) throw new InboxError(400, 'images must be a list');
     // A secret field takes only a sealed value, so plain text never reaches storage. An empty one declines. A
@@ -2483,7 +2500,7 @@ export class Inbox {
       const ran = before?.values?.[field];
       if (!(field in values) && isRun(ran)) values[field] = ran;
     }
-    const answer: Answer = {
+    let answer: Answer = {
       card: id,
       version,
       values,
@@ -2497,6 +2514,17 @@ export class Inbox {
       forcedAt: null,
       previous: before ? [...before.previous, { ...before, previous: undefined } as Omit<Answer, 'previous'>] : [],
     };
+    // The record of each secret this answer grants, so the person can list it on the card and take it back later.
+    answer = this.keepSecrets(card, answer);
+    // The person's unchecks go with the answer they were sent on, and only once every value and source agreed. A record
+    // a newer grant replaced is already gone, so the revoke skips it.
+    for (const id of revokes) {
+      const record = this.store.get<SecretRecord>('secrets', id);
+      if (record?.state !== 'live') continue;
+      this.endSecretRecord(record, 'revoked', 'person', this.now());
+      // This answer carries the one before it, which still held the ciphertext the revoke removed.
+      answer = { ...this.stripRecord(answer, record), previous: answer.previous.map((p) => this.stripRecord({ ...p, previous: [] } as Answer, record)) };
+    }
     // A widget response tells the agent what to do with a live answer, such as merge now, so a late answer fills none.
     const responses = late ? [] : (card.responses ?? []).map((r) => respond(r.template, values, r.values)).filter(Boolean);
     if (responses.length) answer.responses = responses;
@@ -2852,6 +2880,8 @@ export class Inbox {
   revokeGrant(caller: Caller, id: string, field: string): Answer {
     if (caller.role !== 'owner') throw new InboxError(403, 'only the owner revokes a grant');
     const card = this.getCard(id);
+    // A record whose deadline passed ends before this reply reads the answer, so its ciphertext never rides out once more.
+    this.settleSecrets(card.agent);
     const answer = this.store.get<Answer>('answers', id);
     const v = answer && Object.hasOwn(answer.values, field) ? answer.values[field] as Partial<AccessGrant> : undefined;
     if (!answer || !v || typeof v !== 'object' || typeof v.grant !== 'string' || typeof v.case !== 'string') throw new InboxError(409, `${field} has no grant on this card`);
@@ -2884,6 +2914,215 @@ export class Inbox {
         for (const send of subs) send(ev);
       }
     }
+  }
+
+  // ---- the secrets the person holds ----
+
+  /** Every secret record a caller may see. The owner sees each agent's; an agent token sees the records of the agent it
+   * names. An extension sees none. An ended record stays until the sweep, so the person can see what stopped and why. */
+  listSecrets(caller: Caller, agent?: string): SecretInfo[] {
+    if (caller.role === 'extension') throw new InboxError(403, 'extensions cannot list secrets');
+    if (caller.role === 'agent' && !agent) throw new InboxError(400, 'an agent lists the secrets of one agent: send ?agent=');
+    return this.store.list<SecretRecord>('secrets')
+      .filter((r) => caller.role === 'owner' || r.agent === agent)
+      .map((r) => secretInfo(this.settleSecret(r)))
+      .sort((a, b) => b.receivedAt - a.receivedAt);
+  }
+
+  /** One record, with its ciphertext only for the session that received it. Another session of the agent gets the
+   * metadata, and a source-backed record it may ask its source to seal again. The owner gets metadata only. */
+  getSecret(caller: Caller, id: string, agent?: string): { secret: SecretInfo; sealed?: Sealed; session: boolean } {
+    if (caller.role === 'extension') throw new InboxError(403, 'extensions cannot read a secret');
+    const record = this.secretRecord(caller, id, agent);
+    const session = caller.role === 'agent' && record.token === caller.token;
+    const sealed = session && record.state === 'live' ? record.sealed : undefined;
+    return { secret: secretInfo(record), ...(sealed ? { sealed } : {}), session };
+  }
+
+  /** A source seals a live record again, to the public key a session names. This is how a session that started after the
+   * grant, or a relay handing the secret to another agent, opens one, and the value never passes through the inbox in
+   * the clear. Liveness is checked again after the source answers, because a revoke or the clock may land while the
+   * source works: that second check is what makes a revoke stop a read already in flight. */
+  async openSecret(caller: Caller, id: string, input: { agent?: unknown; publicKey?: unknown }): Promise<{ secret: SecretInfo; sealed: Sealed }> {
+    if (caller.role !== 'agent') throw new InboxError(403, 'only a session of the agent a secret belongs to opens it, and only a source can seal one again');
+    const agent = typeof input.agent === 'string' ? input.agent : '';
+    let record = this.secretRecord(caller, id, agent);
+    if (record.state !== 'live') throw new InboxError(409, `this secret was ${record.state === 'expired' ? 'expired' : 'taken back'} and no longer holds its value`);
+    if (!record.source) throw new InboxError(409, 'the person typed this secret, so only the session that received it can open it. Ask again with a new card');
+    const key = input.publicKey as JsonWebKey | undefined;
+    if (!key || typeof key !== 'object' || key.kty !== 'RSA' || typeof key.n !== 'string' || typeof key.e !== 'string' || ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth'].some((m) => m in key)) {
+      throw new InboxError(400, 'publicKey must be the public half of an RSA key, {kty: "RSA", n, e}, as web/sealed.js makes');
+    }
+    const sources = this.secretSources;
+    if (!sources) throw new InboxError(502, 'this inbox runs no secret sources, so it cannot seal this secret again');
+    const source = record.source;
+    let sealed: Sealed;
+    try {
+      sealed = await sources.release(source.name, source.candidate, key);
+    } catch (e) {
+      throw new InboxError(502, `${record.name}: ${(e as Error)?.message || 'the source did not release the value'}`);
+    }
+    if (!isSealed(sealed)) throw new InboxError(502, `${record.name}: the source ${source.name} answered something other than a sealed value`);
+    // The source awaited. The person may have revoked the record meanwhile, or the clock may have passed its deadline.
+    const after = this.store.get<SecretRecord>('secrets', id);
+    if (!after) throw new InboxError(409, 'this secret was removed while its source released it, so the value is not handed on');
+    record = this.settleSecret(after);
+    if (record.state !== 'live') throw new InboxError(409, `this secret was ${record.state === 'expired' ? 'expired' : 'taken back'} while its source released it, so the value is not handed on`);
+    const now = this.now();
+    record = { ...record, lastOpenedAt: now, opens: record.opens + 1, openedBy: noteOpened(record, caller.token) };
+    this.store.put('secrets', record.id, record);
+    this.touchCard(record.card);
+    return { secret: secretInfo(record), sealed };
+  }
+
+  /** Change when a record ends. The person may move it later, up to 30 days past the grant; an agent may only shorten
+   * its own, so an agent never keeps a secret past what the person allowed. An ended record cannot be revived. */
+  expireSecret(caller: Caller, id: string, input: { expiresAt?: unknown; agent?: unknown }): SecretInfo {
+    if (caller.role === 'extension') throw new InboxError(403, 'extensions cannot change a secret');
+    const record = this.secretRecord(caller, id, typeof input.agent === 'string' ? input.agent : undefined);
+    if (record.state !== 'live') throw new InboxError(409, `this secret was ${record.state === 'expired' ? 'expired' : 'taken back'} and cannot be brought back`);
+    if (typeof input.expiresAt !== 'number' || !Number.isFinite(input.expiresAt)) throw new InboxError(400, 'expiresAt must be a time in epoch milliseconds');
+    const now = this.now();
+    const at = Math.trunc(input.expiresAt);
+    if (at <= now) throw new InboxError(400, 'expiresAt must be later than now; forget the secret to end it now');
+    const latest = record.receivedAt + MAX_RETENTION_MS;
+    if (at > latest) throw new InboxError(400, `expiresAt is at most ${new Date(latest).toISOString()}, 30 days after the grant`);
+    if (caller.role === 'agent' && at > record.ceiling) throw new InboxError(403, `an agent may only shorten its own secret, to ${new Date(record.ceiling).toISOString()} or earlier`);
+    const next = { ...record, expiresAt: at };
+    this.store.put('secrets', id, next);
+    this.touchCard(record.card);
+    return secretInfo(next);
+  }
+
+  /** Forget a secret now: the person from the list or a card, or the agent from a command. The ciphertext goes, the
+   * record stays as a tombstone, and a session that holds it hears before its next command. */
+  forgetSecret(caller: Caller, id: string, agent?: string): SecretInfo {
+    if (caller.role === 'extension') throw new InboxError(403, 'extensions cannot forget a secret');
+    const record = this.secretRecord(caller, id, agent);
+    if (record.state !== 'live') return secretInfo(record);
+    return secretInfo(this.endSecretRecord(record, 'forgotten', caller.role === 'owner' ? 'person' : 'agent', this.now()));
+  }
+
+  /** The record a caller may act on. An agent must name the agent it acts for, and another agent's record answers as
+   * if it did not exist, so a token cannot enumerate its neighbours' secrets. */
+  private secretRecord(caller: Caller, id: string, agent?: string): SecretRecord {
+    const record = this.store.get<SecretRecord>('secrets', id);
+    if (!record) throw new InboxError(404, 'no such secret');
+    if (caller.role !== 'owner' && record.agent !== agent) throw new InboxError(404, 'no such secret');
+    return this.settleSecret(record);
+  }
+
+  /** Rewrite the card's summary, so its `rev` changes and a page that caches a card by revision fetches the record list
+   * again. A record's change alters what `GET /v1/cards/<id>` answers, which is a change to the card's detail. */
+  private touchCard(id: string): void {
+    const card = this.store.get<Card>('cards', id);
+    if (card) this.store.put('cards', id, card);
+    this.emit({ type: 'change', card: id });
+  }
+
+  /** Settle every record of one agent, for a read that is about to show the agent's answer. */
+  private settleSecrets(agent: string): void {
+    for (const record of this.store.list<SecretRecord>('secrets')) {
+      if (record.agent === agent) this.settleSecret(record);
+    }
+  }
+
+  /** A record whose deadline passed is dead before the alarm sweeps it: end it as it is read, so no route returns a value
+   * past its deadline and the person's list never shows a grant that ended. */
+  private settleSecret(record: SecretRecord): SecretRecord {
+    if (record.state !== 'live' || record.expiresAt > this.now()) return record;
+    return this.endSecretRecord(record, 'expired', 'clock', this.now());
+  }
+
+  /** End a record: drop the ciphertext, keep the metadata, take the sealed value out of every stored version of the
+   * answer, and tell each session that holds it. */
+  private endSecretRecord(record: SecretRecord, state: 'revoked' | 'expired' | 'forgotten', endedBy: 'person' | 'agent' | 'clock', at: number): SecretRecord {
+    const ended = endSecret(record, state, endedBy, at);
+    this.store.put('secrets', record.id, ended);
+    this.scrubSealed(record);
+    this.touchCard(record.card);
+    this.tellSecretEnd(ended, endReason(state));
+    return ended;
+  }
+
+  /** Take a record's ciphertext out of its card's answer and every version before it, so no route returns a value whose
+   * grant ended. A source-backed grant keeps its metadata and gains `revokedAt`; a typed value's field goes. */
+  private scrubSealed(record: SecretRecord): void {
+    const answer = this.store.get<Answer>('answers', record.card);
+    if (!answer) return;
+    this.store.put('answers', record.card, { ...this.stripRecord(answer, record), previous: (answer.previous ?? []).map((p) => this.stripRecord({ ...p, previous: [] } as Answer, record)) });
+  }
+
+  /** One stored answer without the ciphertext of `record`: a source grant keeps its metadata and gains `revokedAt`, and
+   * a typed value's field goes. */
+  private stripRecord(a: Answer, record: SecretRecord): Answer {
+    const value = a.values[record.field];
+    if (record.source) {
+      const grant = value as Partial<AccessGrant> | undefined;
+      if (!grant || typeof grant !== 'object' || grant.case !== record.case) return a;
+      const { sealed: _sealed, ...rest } = grant;
+      return { ...a, values: { ...a.values, [record.field]: { ...rest, revokedAt: record.endedAt ?? this.now() } } };
+    }
+    if (!isSealed(value)) return a;
+    const values = { ...a.values };
+    delete values[record.field];
+    return { ...a, values };
+  }
+
+  /** Tell each open stream that holds a record that it ended, and remember which tokens heard, so a stream that was
+   * closed hears first when it opens. A session ignores one for a grant it never held. */
+  private tellSecretEnd(record: SecretRecord, reason: 'revoked' | 'forgotten' | 'expired'): void {
+    const holders = new Set([record.token, ...(record.openedBy ?? [])].filter(Boolean));
+    const told = new Set(record.told ?? []);
+    for (const [k, subs] of this.agents) {
+      const token = k.slice(0, k.indexOf('\n'));
+      if (!holders.has(token) || told.has(token)) continue;
+      const ev: AgentEvent = { type: 'secret', id: randomId(6), secret: secretInfo(record), reason };
+      for (const send of subs) send(ev);
+      told.add(token);
+    }
+    if (told.size !== (record.told ?? []).length) this.store.put('secrets', record.id, { ...record, told: [...told] });
+  }
+
+  /** Send the ends a token's streams have not heard yet, first when a stream opens. */
+  private flushSecretEnds(caller: Caller, agent: string): void {
+    for (const record of this.store.list<SecretRecord>('secrets')) {
+      if (record.state === 'live' || record.agent !== agent) continue;
+      if (![record.token, ...(record.openedBy ?? [])].includes(caller.token)) continue;
+      this.tellSecretEnd(record, endReason(record.state));
+    }
+  }
+
+  /** The record of each secret an answer grants. A new grant of a name replaces the record it had, and the sealed value
+   * of the old one leaves the answer; a field the person left as it was keeps the record and its clock. */
+  private keepSecrets(card: Card, answer: Answer): Answer {
+    const now = answer.savedAt;
+    for (const field of sealedFields(card)) {
+      const value = Object.hasOwn(answer.values, field) ? answer.values[field] : undefined;
+      if (value === undefined) continue;
+      const name = card.kind === 'secret' && card.secret ? card.secret.name : field;
+      const access = isGrantValue(value) ? value : undefined;
+      const sealed = access ? access.sealed : isSealed(value) ? value : undefined;
+      if (!sealed) continue;
+      const before = this.store.list<SecretRecord>('secrets').find((r) => r.agent === card.agent && r.name === name && secretLive(r, now));
+      if (before?.sealed && sameSealed(before.sealed, sealed)) continue;
+      if (before) {
+        // A newer decision replaces the grant without a tombstone: the person never saw a "revoked" they did not make.
+        this.scrubSealed(before);
+        this.store.delete('secrets', before.id);
+        // The answer being stored carries the one before it, which still held the replaced ciphertext.
+        answer = { ...answer, previous: answer.previous.map((p) => this.stripRecord({ ...p, previous: [] } as Answer, before)) };
+      }
+      const ceiling = initialCeiling(access ? 'source' : 'typed', now, access?.until);
+      const record: SecretRecord = {
+        id: newSecretId(), agent: card.agent, token: card.token ?? '', name, card: card.id, field,
+        receivedAt: now, expiresAt: ceiling, ceiling, opens: 0, scope: access ? 'agent' : 'session',
+        ...(access ? { source: { name: access.source, instance: access.instance, candidate: access.grant } } : {}),
+        case: access ? access.case : randomId(4), state: 'live', sealed,
+      };
+      this.store.put('secrets', record.id, record);
+    }
+    return answer;
   }
 
   /** Type each approval the owner turned on in the card's answer into its pane, once per card version, and record what
@@ -3356,6 +3595,8 @@ export class Inbox {
     if (!opts.resumed) send({ type: 'hello', agent, version: 1, guidance: this.guidance().version });
     // A revoke the agent missed goes before anything else, so its session ends the grant before its next command.
     this.sendRevokes(caller.token, agent);
+    // The same for a secret that ended while no stream was open.
+    this.flushSecretEnds(caller, agent);
     // A card the inbox gave this agent while it was away, because the agent that asked retired.
     this.sendReassignments(caller.token, agent, { to: send });
     this.flush(agent);
@@ -3522,6 +3763,12 @@ export class Inbox {
       if (Array.isArray(guesses) && guesses.every((at) => typeof at !== 'number' || now - at >= SIGN_IN_GUESS_WINDOW_MS)) this.store.delete('meta', SIGN_IN_GUESSES);
     }
     this.pin.sweep();
+    // A secret whose deadline passed ends here even if no route read it: the ciphertext goes, the person's list says
+    // why, and the session that holds it hears. An ended record stays a week, so the list can show what stopped.
+    for (const record of this.store.list<SecretRecord>('secrets')) {
+      if (record.state === 'live' && record.expiresAt <= now) this.endSecretRecord(record, 'expired', 'clock', now);
+      else if (record.state !== 'live' && record.endedAt !== undefined && now - record.endedAt >= TOMBSTONE_MS) this.store.delete('secrets', record.id);
+    }
     for (const m of this.store.list<{ key: string; at: number }>('messages')) {
       if (now - m.at > MESSAGE_MEMORY_MS) this.store.delete('messages', m.key);
     }
@@ -3681,8 +3928,10 @@ export class Inbox {
 
   /** GET /v1/cards/<id>: the whole card, its answer, its state, and the rev of its summary. `owner` keeps what only the
    * person reads, such as the draft they left on a card they dismissed. */
-  cardDetail(id: string, owner = false): { card: Card; answer?: Answer; state: CardState; rev?: string } {
+  cardDetail(id: string, owner = false): { card: Card; answer?: Answer; state: CardState; rev?: string; secrets: SecretInfo[] } {
     const card = this.getCard(id);
+    // A record whose deadline passed ends before this reply reads the answer, so its ciphertext never rides out once more.
+    this.settleSecrets(card.agent);
     const answer = this.store.get<Answer>('answers', id);
     // A body stored before the inbox checked bodies may not draw whole, so the client gets what it can draw.
     const fallback = card.body !== undefined ? this.fallbackBody?.(card.body) : undefined;
@@ -3693,6 +3942,10 @@ export class Inbox {
       ...(answer ? { answer } : {}),
       state: this.shownState(card, this.store.get<Presence>('presence', card.agent), answer),
       ...(summary ? { rev: summary.rev } : {}),
+      // What this agent holds now, so the person sees it on a card they are already reading and can uncheck one.
+      secrets: this.store.list<SecretRecord>('secrets')
+        .filter((r) => r.agent === card.agent && secretLive(r, this.now()))
+        .map(secretInfo),
     };
   }
 

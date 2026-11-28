@@ -359,6 +359,13 @@ function listen(client: Client): void {
       await notify(`The person revoked ${ev.field} on card ${ev.card.id} (case ${ev.case}). Commands no longer get $${ev.field}.`, { card_id: ev.card.id });
       return;
     }
+    if (ev.type === 'secret') {
+      const note = secrets.ended(ev.secret, ev.reason);
+      if (!note) return;
+      asks.activity();
+      await notify(note, { card_id: ev.secret.card });
+      return;
+    }
     if (ev.type !== 'answer') return;
     const { card, answer } = ev;
     const dismissed = card.dialog ? await closeOwnDialog(card.origin?.herdrPane) : false;

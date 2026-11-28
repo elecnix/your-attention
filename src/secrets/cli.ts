@@ -1,10 +1,11 @@
-// `your-attention secret`: the secret sources of this computer, and the folders and passphrases of the age source.
-// Everything here changes files in the home folder. No command talks to the inbox, and a running `serve` reads the
-// sources again when it starts.
+// `your-attention secret`: the secret sources of this computer, the folders and passphrases of the age source, and the
+// secrets the person has granted to agents. The source commands change files in the home folder and a running `serve`
+// reads them again when it starts; `list`, `forget` and `expire` talk to the inbox as the person.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { ownerConfig, Client } from '../client.ts';
 import { parseCommand, usageError } from '../cli-usage.ts';
 import { terminal } from '../node/pin-prompt.ts';
 import { decryptWithPassphrase } from './age.ts';
@@ -198,11 +199,54 @@ async function setPassphrase(home: string, dir: string | undefined): Promise<voi
   console.log(`Kept the passphrase of ${tilde(folder)} in ${tilde(envelopePath(home, folder))}, encrypted to the identity.${reads ? '' : ` Add the folder with \`your-attention secret age dir add ${tilde(folder)}\` so the age source reads it.`}`);
 }
 
+/** The inbox this machine paired with as owner, or a stop that says how to pair. */
+function owner(): Client {
+  const config = ownerConfig();
+  if (!config) fail('No inbox runs on this machine and none is paired as owner. Pair it with `your-attention pair <url> --role owner`, or start an inbox with `your-attention start`.');
+  return new Client(config);
+}
+
+/** A time as a command writes it: ISO 8601, or a span such as 30m, 12h or 7d from now. */
+function parseWhen(text: string): number {
+  const span = /^(\d+)([mhd])$/.exec(text);
+  if (span) return Date.now() + Number(span[1]) * (span[2] === 'm' ? 60_000 : span[2] === 'h' ? 3_600_000 : 86_400_000);
+  const at = Date.parse(text);
+  if (Number.isFinite(at)) return at;
+  fail(`${text} is not a time: write 2026-12-01T09:00:00Z, or a span such as 30m, 12h or 7d`);
+}
+
+/** A time as the list shows it: the minute, in this computer's zone. */
+const at = (ms: number): string => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + 'Z';
+
+async function listSecrets(agent: string | undefined): Promise<void> {
+  const { secrets } = await owner().secrets(agent);
+  if (!secrets.length) {
+    console.log(agent ? `${agent} holds no secret.` : 'No agent holds a secret.');
+    return;
+  }
+  const rows = secrets.map((s) => [s.id, s.name, s.agent, at(s.receivedAt), s.state === 'live' ? `until ${at(s.expiresAt)}` : `${s.state} ${s.endedAt === undefined ? '' : at(s.endedAt)}`]);
+  console.log(table([['ID', 'NAME', 'AGENT', 'RECEIVED', 'STATE'], ...rows]));
+  const live = secrets.filter((s) => s.state === 'live').length;
+  console.log(`\n${live} live, ${secrets.length - live} ended. \`your-attention secret forget <id>\` ends one now.`);
+}
+
+async function forgetSecret(id: string | undefined): Promise<void> {
+  if (!id) usageError(COMMAND, 'forget needs the id of a secret');
+  const { secret } = await owner().forgetSecret(id);
+  console.log(`Forgot ${secret.name} (${secret.id}). ${secret.state === 'forgotten' ? 'The agent was told it ended, and the value is gone from the inbox.' : `It had already ended: ${secret.state}.`}`);
+}
+
+async function expireSecret(id: string | undefined, when: string | undefined): Promise<void> {
+  if (!id || !when) usageError(COMMAND, 'expire needs the id of a secret and a time');
+  const { secret } = await owner().expireSecret(id, parseWhen(when));
+  console.log(`${secret.name} (${secret.id}) now ends at ${at(secret.expiresAt)}.`);
+}
+
 export async function secretCommand(args: string[], home: string): Promise<void> {
   const { values, positionals } = parseCommand(COMMAND, {
     args,
     allowPositionals: true,
-    options: { name: { type: 'string' }, form: { type: 'string' }, command: { type: 'string' } },
+    options: { name: { type: 'string' }, form: { type: 'string' }, command: { type: 'string' }, agent: { type: 'string' } },
   });
   const [group, action, ...more] = positionals;
   const extra = (allowed: number): void => {
@@ -214,6 +258,9 @@ export async function secretCommand(args: string[], home: string): Promise<void>
     if (action === 'remove') { extra(1); return removeSource(home, more[0]); }
     usageError(COMMAND, `unknown subcommand source ${action}`);
   }
+  if (group === 'list') { extra(0); return listSecrets(values.agent); }
+  if (group === 'forget') { extra(1); return forgetSecret(action); }
+  if (group === 'expire') { extra(1); return expireSecret(action, more[0]); }
   if (group === 'age') {
     if (action === 'dir' && more[0] === 'add') { extra(2); return addAgeDir(home, more[1]); }
     if (action === 'dir' && more[0] === 'remove') { extra(2); return removeAgeDir(home, more[1]); }
@@ -223,5 +270,5 @@ export async function secretCommand(args: string[], home: string): Promise<void>
     }
     usageError(COMMAND, `unknown subcommand age ${[action, ...more].filter(Boolean).join(' ')}`);
   }
-  usageError(COMMAND, group ? `unknown subcommand ${group}` : 'give source or age');
+  usageError(COMMAND, group ? `unknown subcommand ${group}` : 'give list, forget, expire, source or age');
 }

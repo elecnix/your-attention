@@ -149,6 +149,14 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
           else pi.sendUserMessage(note, { deliverAs: 'followUp' });
           return;
         }
+        if (ev.type === 'secret') {
+          // A record this session never held, such as one the inbox kept across a restart, changes nothing here.
+          const note = secrets.ended(ev.secret, ev.reason);
+          if (!note) return;
+          if (ctx.isIdle()) pi.sendUserMessage(`[your-attention] ${note}`);
+          else pi.sendUserMessage(`[your-attention] ${note}`, { deliverAs: 'followUp' });
+          return;
+        }
         if (ev.type !== 'answer') return;
         // An answer to a prompt card is typed into the pane, and the model hears nothing: the prompt already asked it.
         if (prompts.owns(ev.card.id)) { await prompts.answered(ev.card, ev.answer); return; }

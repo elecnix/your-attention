@@ -249,6 +249,18 @@
   .secret-access select { font: inherit; margin-left: 4px; }
   .grants { display: grid; gap: 6px; margin: 6px 0; }
   .grants .grant-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  /* The secrets an agent holds, at the end of a card: a checkbox per row takes one back with the answer, and an
+     answered card shows the same list read-only with a Forget button. */
+  .secret-holdings { display: grid; gap: 6px; margin: 12px 0; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+  .secret-holdings legend { font-weight: 600 !important; padding: 0 4px; }
+  .secret-holdings .holding-row { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: flex-start; cursor: pointer; }
+  .secret-holdings div.holding-row { cursor: default; }
+  .secret-holdings .holding-row input { margin: 4px 2px 0 0; }
+  .secret-holdings .holding-row:focus-within { outline: 2px solid var(--accent); border-radius: 4px; }
+  .secret-holdings .holding-text { display: grid; gap: 1px; flex: 1 1 240px; }
+  .secret-holdings .holding-name { font-family: var(--font-code) !important; font-weight: 600; overflow-wrap: anywhere; }
+  .secret-holdings .holding-facts { color: var(--muted); font-size: calc(13px * var(--text-scale)); }
+  .secret-holdings .holding-why { margin: 2px 0 0; color: var(--muted); font-size: calc(13px * var(--text-scale)); }
   .secret .hint { font-size: calc(13px * var(--text-scale)); color: var(--muted); }
   .btn.primary { background: var(--accent); color: var(--bg); border-color: var(--accent); }
   .btn.danger { background: var(--bad); color: var(--bg); border-color: var(--bad); }

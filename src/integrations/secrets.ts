@@ -5,7 +5,7 @@
 import { GRANT_DEFAULT_MS, GRANT_IDLE_MS, type AccessGrant, type Candidate, type SecretQuery } from '../core/secret-sources.ts';
 import { isOtpApproval } from '../core/otp.ts';
 import { isSealed, newSealKeys, openSealed, sealedFields } from '../core/sealed.ts';
-import type { Answer, Card } from '../core/types.ts';
+import type { Answer, Card, SecretInfo } from '../core/types.ts';
 import { addToPlacements, placementValues } from '../core/widgets.ts';
 import { Grants } from '../secrets/grant.ts';
 import { MIN_MASKED, Redactor, type StreamMask } from '../secrets/redact.ts';
@@ -168,6 +168,15 @@ export class SecretRequests {
   /** Ends the grant with this case id, so the next command no longer gets it. Says whether one was live. */
   revoke(caseId: string): boolean {
     return this.grants.revoke(caseId);
+  }
+
+  /** A secret the inbox says ended: the person took it back, a session forgot it, or its deadline passed. Ends the
+   * grant by name, since a record carries the name the environment uses, and answers the sentence for the model, or
+   * undefined when this session never held it. */
+  ended(secret: SecretInfo, reason: 'revoked' | 'forgotten' | 'expired'): string | undefined {
+    if (!this.grants.end(secret.agent, secret.name)) return undefined;
+    const why = reason === 'expired' ? 'its deadline passed' : reason === 'forgotten' ? 'the agent forgot it' : 'the person took it back';
+    return `The secret ${secret.name} (case ${secret.case}) ended: ${why}. Commands from now on no longer get $${secret.name}. This does not rotate the key: a value a command already read, printed or wrote can still exist.`;
   }
 
   /** `text` with every value this session received masked as `[secret NAME]`. */

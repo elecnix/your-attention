@@ -116,6 +116,49 @@ export interface Sealed {
   data: string;
 }
 
+/**
+ * A secret the person granted to an agent, as the inbox keeps it. The record outlives the card so the person can see
+ * what an agent holds, take one back, or let it run out. `sealed` never leaves the inbox except to the session that
+ * received it, and is deleted as soon as the grant ends.
+ */
+export interface SecretRecord {
+  id: string;
+  agent: string;
+  /** The token of the session that posted the card. Never sent to a client. */
+  token: string;
+  /** The shell variable the grant is used as. */
+  name: string;
+  card: string;
+  /** The sealed answer field the grant came from. */
+  field: string;
+  receivedAt: number;
+  /** When the grant stops being usable, in epoch milliseconds. One clock: the ceiling the person chose. */
+  expiresAt: number;
+  /** The later deadline an agent may never pass. A person may extend up to `MAX_RETENTION_MS` past `receivedAt`. */
+  ceiling: number;
+  lastOpenedAt?: number;
+  opens: number;
+  /** A value the person typed belongs to the session that asked; one a source released can be sealed again for any
+   * live session of the agent. */
+  scope: 'session' | 'agent';
+  /** Where a source-backed secret can be released again, which is how an agent gets it after a restart. */
+  source?: { name: string; instance: string; candidate: string };
+  /** The short id the person and the agent quote. */
+  case: string;
+  state: 'live' | 'revoked' | 'expired' | 'forgotten';
+  endedAt?: number;
+  endedBy?: 'person' | 'agent' | 'clock';
+  /** The ciphertext, present only while `state` is live. */
+  sealed?: Sealed;
+  /** The tokens that have opened this record, so a later end reaches each one that holds it. */
+  openedBy?: string[];
+  /** The tokens already told that the record ended. */
+  told?: string[];
+}
+
+/** A secret record as a client sees it: never its ciphertext, never the token that posted it. */
+export type SecretInfo = Omit<SecretRecord, 'token' | 'sealed' | 'openedBy' | 'told'>;
+
 /** What a secret card that an older inbox stored asks for. */
 export interface SecretRequest {
   /** The name the agent uses for the value, such as OLLAMA_API_KEY. */
@@ -650,6 +693,10 @@ export type AgentEvent =
   /** The person revoked the grant of a secret_access field. `case` is the grant's case id. An inbox keeps a revoke for
    * an agent with no open stream, and sends it first when one opens. */
   | { type: 'revoke'; id: string; card: Card; field: string; case: string }
+  /** A secret the agent held ended: the person took it back, a later session forgot it, or its deadline passed. The
+   * session drops the grant before its next command. An inbox keeps one for a stream that was closed, and sends it
+   * first when one opens. */
+  | { type: 'secret'; id: string; secret: SecretInfo; reason: 'revoked' | 'forgotten' | 'expired' }
   /** The inbox gave this agent a card whose agent retired, because this agent is its nearest living ancestor. */
   | { type: 'reassigned'; id: string; card: Card; from: string; why: string; at: number };
 
