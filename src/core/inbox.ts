@@ -1452,15 +1452,25 @@ export class Inbox {
     return { ...rest, headers: Object.keys(headers), waiting: this.store.list<OutboxItem>('outbox').filter((d) => d.sub === s.id).length };
   }
 
-  /** Queue the answer for the webhook of its card's agent and token, and call it now. */
+  /** Queue the answer for the webhook that carries its card's agent, and call it now. */
   private queueAnswer(card: Card, answer: Answer): void {
     if (card.deliver !== 'stream') return;
-    const sub = this.store.list<Subscription>('subscriptions').find((s) => s.status === 'approved' && s.token === (card.token ?? '') && s.agent === card.agent);
+    const sub = this.subscriptionFor(card);
     if (!sub) return;
     const now = this.now();
     const key = `${sub.id}:${card.id}`;
     this.store.put<OutboxItem>('outbox', key, { key, sub: sub.id, card: card.id, savedAt: answer.savedAt, attempts: 0, firstAt: now, nextAt: now });
     this.track(this.deliverAnswers());
+  }
+
+  /** The approved webhook that carries this card's answers: one of the agent the card names, whose credential carries the
+   * card. A card a client posted has one such webhook, the one its own token asked for. A card the person posted belongs
+   * to no client, so every approved webhook of its agent carries it, and the one approved first takes it, so a retry calls
+   * the address the first answer called. */
+  private subscriptionFor(card: Card): Subscription | undefined {
+    return this.store.list<Subscription>('subscriptions')
+      .filter((s) => s.status === 'approved' && s.agent === card.agent && this.tokenCarries(card, s.token))
+      .sort((a, b) => (a.approvedAt ?? a.createdAt) - (b.approvedAt ?? b.createdAt) || (a.id < b.id ? -1 : 1))[0];
   }
 
   /** Call the webhook of each answer that is due. An answer calls it at once, and the platform alarm calls it after sweep()
@@ -1474,7 +1484,7 @@ export class Inbox {
       const card = this.store.get<Card>('cards', item.card);
       const answer = this.store.get<Answer>('answers', item.card);
       // The card went to another agent, the person changed the answer, or the agent read it already.
-      if (!sub || sub.status !== 'approved' || !card || card.agent !== sub.agent || (card.token ?? '') !== sub.token || !answer || answer.savedAt !== item.savedAt || answer.readAt) {
+      if (!sub || sub.status !== 'approved' || !card || card.agent !== sub.agent || !this.tokenCarries(card, sub.token) || !answer || answer.savedAt !== item.savedAt || answer.readAt) {
         this.store.delete('outbox', item.key);
         continue;
       }
@@ -2314,6 +2324,14 @@ export class Inbox {
     return card;
   }
 
+  /** The card whose answer or notice the caller acknowledges. Any credential that carries the card may, since the inbox
+   * sent the event to whichever connection took it, and a card the person posted goes to any credential of its agent. */
+  private carried(caller: Caller, id: string): Card {
+    const card = this.getCard(id);
+    if (caller.role !== 'owner' && !this.tokenCarries(card, caller.token)) throw new InboxError(403, 'another client owns this card');
+    return card;
+  }
+
   private closeAs(card: Card, kind: CloseKind, outcome: string, draft?: Draft): Card {
     const current = this.getCard(card.id);
     // A card closed while triage checks it needs no verdict any more.
@@ -2415,7 +2433,7 @@ export class Inbox {
     this.store.put('cards', id, next);
     this.emit({ type: 'change', card: id });
     if (to) {
-      this.sendReassignments(card.token ?? '', to, { card: id });
+      this.sendReassignments(to, { card: id });
       // An answer the retired agent never received goes to the new holder, as a claim sends it.
       this.flush(to);
     }
@@ -2426,12 +2444,15 @@ export class Inbox {
    * hands the event to a socket, which may be one the platform closed without saying so, so the inbox sends the notice
    * again to each new connection until the agent acknowledges it. `to` limits the send to the stream that just
    * connected, and `card` to the card that just moved, so the streams already open don't hear an old notice twice. */
-  private sendReassignments(token: string, agent: string, only: { to?: AgentSend; card?: string } = {}): void {
-    const subs = only.to ? [only.to] : [...(this.agents.get(this.key(token, agent)) ?? [])];
-    if (!subs.length) return;
+  private sendReassignments(agent: string, only: { card?: string } & ({ to?: undefined } | { to: AgentSend; token: string }) = {}): void {
     for (const card of only.card ? [this.getCard(only.card)] : this.store.list<Card>('cards')) {
       const last = card.reassignedFrom?.at(-1);
-      if (card.agent !== agent || (card.token ?? '') !== token || !last || last.to !== agent || last.noticeReadAt !== undefined) continue;
+      if (card.agent !== agent || !last || last.to !== agent || last.noticeReadAt !== undefined) continue;
+      // The stream a notice goes to carries the card, as an answer's streams do: a card the person posted goes to any
+      // credential of its agent, and a client's only to the client that posted it.
+      if (only.to && !this.tokenCarries(card, only.token)) continue;
+      const subs = only.to ? [only.to] : this.streamsFor(card, agent);
+      if (!subs.length) continue;
       // A notice for a card the agent no longer waits on, such as a closed one, has nothing left to say.
       if (!WAITING_STATES.has(cardState(card, this.store.get<Answer>('answers', card.id)))) continue;
       const sent: Card = last.noticeSentAt !== undefined ? card : { ...card, reassignedFrom: [...card.reassignedFrom!.slice(0, -1), { ...last, noticeSentAt: this.now() }] };
@@ -2446,7 +2467,7 @@ export class Inbox {
    * again, changes nothing. */
   ackNotice(caller: Caller, id: string, at: unknown): Card {
     if (typeof at !== 'number') throw new InboxError(400, 'at must be the time of the move the notice told of');
-    const card = this.owned(caller, id);
+    const card = this.carried(caller, id);
     const last = card.reassignedFrom?.at(-1);
     if (!card.reassignedFrom?.some((r) => r.to && r.at === at)) throw new InboxError(404, 'no notice of a change of hands at that time for this card');
     if (!last || last.at !== at || last.noticeReadAt !== undefined) return publicCard(card);
@@ -2960,22 +2981,23 @@ export class Inbox {
     if (held) this.endSecretRecord(held, 'revoked', 'person', this.now());
     else this.emit({ type: 'change', card: id });
     // With no stream open, the revoke waits, as an undelivered answer does, and goes first when one opens.
-    this.sendRevokes(card.token ?? '', card.agent);
+    this.sendRevokes(card.agent);
     return this.store.get<Answer>('answers', id) ?? next;
   }
 
-  /** Send each revoke this agent's streams have not heard yet, and record that they did. */
-  private sendRevokes(token: string, agent: string): void {
-    const subs = this.agents.get(this.key(token, agent));
-    if (!subs?.size) return;
+  /** Send each revoke this agent's streams have not heard yet, and record that they did. A card the person posted is
+   * carried by any of its agent's streams, as its answer is. */
+  private sendRevokes(agent: string): void {
     for (const answer of this.store.list<Answer>('answers')) {
       const card = this.store.get<Card>('cards', answer.card);
-      if (!card || card.agent !== agent || (card.token ?? '') !== token) continue;
+      if (!card || card.agent !== agent) continue;
       const waiting = Object.entries(answer.values).filter(([, v]) => {
         const g = v as Partial<KeptGrant> | null;
         return !!g && typeof g === 'object' && typeof g.grant === 'string' && typeof g.case === 'string' && g.revokedAt !== undefined && g.revokeSentAt === undefined;
       });
       if (!waiting.length) continue;
+      const subs = this.streamsFor(card, agent);
+      if (!subs.length) continue;
       const values = { ...answer.values };
       for (const [field] of waiting) values[field] = { ...(values[field] as object), revokeSentAt: this.now() };
       this.store.put('answers', answer.card, { ...answer, values });
@@ -3159,7 +3181,7 @@ export class Inbox {
   }
 
   /** Send the ends a token's streams have not heard yet, first when a stream opens. */
-  private flushSecretEnds(caller: Caller, agent: string): void {
+  private flushSecretEnds(agent: string): void {
     // Every ended record of this agent reaches each new connection once. A session that never held the secret ignores
     // the event, and telling every connection means a cap on the remembered openings can never silence one.
     for (const record of this.store.list<SecretRecord>('secrets')) {
@@ -3327,7 +3349,7 @@ export class Inbox {
 
   /** The model has the answer in its context. */
   ack(caller: Caller, id: string): Answer {
-    this.owned(caller, id);
+    this.carried(caller, id);
     const answer = this.store.get<Answer>('answers', id);
     if (!answer) throw new InboxError(404, 'no answer for this card');
     if (!answer.readAt) {
@@ -3358,12 +3380,14 @@ export class Inbox {
     return this.store.get<Answer>('answers', id) ?? next;
   }
 
-  /** Answers that wait for an agent that is offline. Agents query and claim them. */
+  /** Answers that wait because no open connection carries their card. An agent with no connection, and an agent whose
+   * connections use another credential than the card's, both leave the answer here: the list holds every answer that
+   * no stream can take, as `flush` decides it, and the answer's `undelivered` says why when a connection is the reason. */
   deadLetters(): { card: Card; answer: Answer }[] {
     return this.store.list<Answer>('answers')
       .filter((a) => !a.deliveredAt)
       .map((a) => ({ card: this.getCard(a.card), answer: a }))
-      .filter(({ card, answer }) => { const to = recipient(card, answer); return to !== null && !this.isOnline(to); });
+      .filter(({ card, answer }) => { const to = recipient(card, answer); return to !== null && !this.streamsFor(card, to).length; });
   }
 
   /** The answers this caller has not consumed: stored, and never acknowledged. `agent` narrows it to one agent, which
@@ -3675,11 +3699,11 @@ export class Inbox {
     this.setPresence(agent, true, opts.channelOff, opts.origin);
     if (!opts.resumed) send({ type: 'hello', agent, version: 1, guidance: this.guidance().version });
     // A revoke the agent missed goes before anything else, so its session ends the grant before its next command.
-    this.sendRevokes(caller.token, agent);
+    this.sendRevokes(agent);
     // The same for a secret that ended while no stream was open.
-    this.flushSecretEnds(caller, agent);
+    this.flushSecretEnds(agent);
     // A card the inbox gave this agent while it was away, because the agent that asked retired.
-    this.sendReassignments(caller.token, agent, { to: send });
+    this.sendReassignments(agent, { to: send, token: caller.token });
     this.flush(agent);
     // A card the person sent while this agent was away goes out as soon as it connects, as a waiting answer does, and
     // so does one no session acknowledged.

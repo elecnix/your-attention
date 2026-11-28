@@ -29,6 +29,10 @@ describe('an answer and the credential of its stream', () => {
       const answer = (await (await h.owner('GET', '/v1/cards/by-hand')).json() as { answer: Answer }).answer;
       assert.equal(answer.deliveredAt !== null, true, 'the record says the answer went');
       assert.equal(answer.undelivered, undefined);
+      // The session that took the answer acknowledges it, though the card keeps the owner's token.
+      const acked = await fetch(`${h.server.url}/v1/cards/by-hand/ack`, { method: 'POST', headers: { authorization: `Bearer ${h.agentToken}` } });
+      assert.equal(acked.status, 200, await acked.clone().text());
+      assert.equal(((await acked.json()) as Answer).readAt !== null, true, 'the session marked it read');
     } finally { listener.stop(); }
   });
 
@@ -47,6 +51,10 @@ describe('an answer and the credential of its stream', () => {
       const detail = await (await h.owner('GET', '/v1/cards/from-me')).json() as { card: Card; answer: Answer };
       assert.equal(detail.answer.deliveredAt, null);
       assert.match(detail.answer.undelivered ?? '', /another credential of this inbox/);
+      // The person reads every waiting answer in one place, whatever keeps it from going.
+      const waiting = await (await h.owner('GET', '/v1/dead-letters')).json() as { card: Card; answer: Answer }[];
+      const listed = waiting.find((d) => d.card.id === 'from-me');
+      assert.equal(listed?.answer.undelivered, detail.answer.undelivered, 'the list says what the card says');
       assert.ok(logged.some((line) => line.includes('from-me') && line.includes('another credential of this inbox')), 'the inbox log said why');
     } finally { listener.stop(); }
   });
