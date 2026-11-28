@@ -472,11 +472,14 @@ You need a Cloudflare account with R2 turned on once in the dashboard, a workers
 
    A hosted run ends by asking the site it deployed: it signs a fresh inbox address with the same secret the Worker checks, then requests that inbox's page and its `/v1/info`. Both have to answer 200 with the page title and a version, so a deploy that breaks the page turns red in seconds rather than being found by the first person who opens their inbox. The check reads the repository variable `WORKERS_SUBDOMAIN`, the part before `.workers.dev`.
 
-5. In single mode, open `https://app.<subdomain>.workers.dev/#token=<owner token>`. In hosted mode, add an invite code. Codes need 20 characters or more, and the last number is how many inboxes the code creates:
+5. In single mode, open `https://app.<subdomain>.workers.dev/#token=<owner token>`. In hosted mode, add an invite code. Codes need 20 characters or more, and the value is `<uses> <moment>`: how many inboxes the code creates and when it stops.
 
    ```sh
-   npx wrangler kv key put invite:$(openssl rand -hex 16) 5 --binding INVITES --remote
+   code=$(openssl rand -hex 16)
+   npx wrangler kv key put "invite:$code" "5 2027-01-01T00:00:00Z" --expiration-ttl 31536000 --binding INVITES --remote
    ```
+
+   The registry refuses the code once the clock passes that moment, and `--expiration-ttl` gives the key its own life in KV, so a leaked code cannot create inboxes for ever. A value that holds only a count carries no moment, and the registry refuses it.
 
    That command doesn't print the code. Put it in a variable first if you want to give it out.
 

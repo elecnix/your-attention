@@ -227,11 +227,14 @@ Never move a tag that has published something. `livecheck` in the tap's formula 
 
 ## Invite codes on the hosted service
 
-A hosted deployment gives each person an inbox through an invite code. `invite:<code>` in the `INVITES` KV namespace holds how many inboxes that code may still create, and codes need 20 characters or more:
+A hosted deployment gives each person an inbox through an invite code. `invite:<code>` in the `INVITES` KV namespace holds how many inboxes that code may still create and the moment it stops, as `<uses> <moment>`, and codes need 20 characters or more:
 
 ```sh
-npx wrangler kv key put "invite:$(openssl rand -hex 16)" 5 --namespace-id "$KV_NAMESPACE_ID" --remote
+code=$(openssl rand -hex 16)
+npx wrangler kv key put "invite:$code" "5 2027-01-01T00:00:00Z" --expiration-ttl 31536000 --namespace-id "$KV_NAMESPACE_ID" --remote
 ```
+
+The moment is the code's life, and the registry refuses the code once the clock passes it. `--expiration-ttl` gives the key its own life in KV, in seconds, so the store deletes it as well: set it a little past the moment, because KV deletes on its own schedule. A value that holds only a count was minted before codes expired, and it would create inboxes for ever, so the registry refuses it, and the code has to be minted again.
 
 `KV_NAMESPACE_ID` is the repository variable that `deploy-cloudflare.yml` substitutes into `wrangler.jsonc`. Wrangler needs `CLOUDFLARE_API_TOKEN`, or a `wrangler login` session when you mint from your own machine. Mint from a machine, never from a workflow: a code printed in a run of a public repository is a code anyone can spend.
 
