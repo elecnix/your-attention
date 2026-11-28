@@ -69,8 +69,8 @@ export function App() {
   const [codeReady, setCodeReady] = React.useState(false);
   // A card in the address is one the person asked for. The card from the last visit comes back only while it waits for them.
   const [focus, setFocus] = React.useState(() => cardInAddress());
-  // The secrets the person unchecked belong to the card on screen: opening another one drops them, since nothing was sent.
-  React.useEffect(() => { setSecretMarks((all) => (Object.keys(all).length ? {} : all)); }, [focus]);
+  // The secrets the person unchecked are kept per card, like a draft: leaving a card, or entering focus mode, does not
+  // throw the choice away, and an answer clears it for the card it answered.
   const lastVisitRef = React.useRef(cardInAddress() ? null : store.get('focus:current'));
   const [closing, setClosing] = React.useState({});
   const [fresh, setFresh] = React.useState({});
