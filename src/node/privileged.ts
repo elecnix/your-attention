@@ -5,7 +5,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { MAX_OUTPUT_CHARS, NO_AUDIT_EXIT, readMachine, remoteCommand, RUN_TIMEOUT_MS, startedMark, uncovered, WRONG_MACHINE_EXIT, type PrivilegedRunner, type RemoteMachine, type RunResult } from '../core/privileged.ts';
+import { auditLine, MAX_OUTPUT_CHARS, NO_AUDIT_EXIT, readMachine, remoteCommand, RUN_TIMEOUT_MS, startedMark, uncovered, WRONG_MACHINE_EXIT, type PrivilegedRunner, type RemoteMachine, type RunResult } from '../core/privileged.ts';
 
 /** Start `file` with `args`, or a shell line when `args` is undefined, write `input` to its standard input and close it,
  * and gather what it prints until it ends or the time limit stops it. With `after`, the input waits until the process
@@ -40,10 +40,41 @@ function runProcess(file: string, args: string[] | undefined, input: string, tim
   });
 }
 
-export function localRunner(machine: string, opts: { timeoutMs?: number } = {}): PrivilegedRunner {
+/** The argument list that writes one audit line to this machine's system log: tagged, at authpriv.notice, and the line
+ * whole, so `logger` reads no word of it as an option. */
+export function localAuditArgs(line: string): string[] {
+  return ['-t', 'your-attention', '-p', 'authpriv.notice', line];
+}
+
+/** How long the system log may take to take one line. */
+const AUDIT_TIMEOUT_MS = 10_000;
+
+/** Write one line to the system log, which the agent's user cannot edit. */
+async function systemLog(line: string): Promise<{ ok: boolean; reason?: string }> {
+  const { sawAfter: _a, ...result } = await runProcess('logger', localAuditArgs(line), '', AUDIT_TIMEOUT_MS);
+  if (result.exitCode === 0) return { ok: true };
+  return { ok: false, reason: result.ended ?? `logger ended with exit code ${result.exitCode}: ${lastLine(result.output)}` };
+}
+
+/** What a local run writes to the system log, or how the write failed. Tests stand in for the log, as the far side's
+ * fixture stands in for its own. */
+export type LocalAuditLog = (line: string) => Promise<{ ok: boolean; reason?: string }>;
+
+export function localRunner(machine: string, opts: { timeoutMs?: number; auditLog?: LocalAuditLog } = {}): PrivilegedRunner {
   const timeoutMs = opts.timeoutMs ?? RUN_TIMEOUT_MS;
+  const auditLog = opts.auditLog ?? systemLog;
   // The shell of this platform reads the command, as the card shows it. Its environment is the inbox's own.
-  return { machine, run: async (command, password) => { const { sawAfter: _, ...result } = await runProcess(command, undefined, `${password}\n`, timeoutMs); return result; } };
+  return {
+    machine,
+    run: async (command, password, ctx) => {
+      // The audit goes to the system log before anything runs, so a line the agent's user cannot edit says who approved
+      // what. A log that takes no line stops the run, as it does on another machine.
+      const wrote = await auditLog(auditLine(machine, command, ctx));
+      if (!wrote.ok) return { exitCode: null, output: '', ended: `nothing ran on ${machine}, because its system log took no audit line: ${wrote.reason ?? 'logger failed'}` };
+      const { sawAfter: _, ...result } = await runProcess(command, undefined, `${password}\n`, timeoutMs);
+      return result;
+    },
+  };
 }
 
 /** The exit code ssh gives for its own failures, such as a refused or dropped connection. */

@@ -25,9 +25,19 @@ const PSEUDO = path.join(ROOT, 'test', 'fixtures', 'pseudo-sudo.mjs');
 
 let h: Harness;
 let work: string;
+/** The system log of this machine, as the stand-in keeps it, and the reason it may refuse a line. */
+let systemLogPath: string;
+let logRefusal: string | undefined;
 before(async () => {
-  h = await start({ privileged: localRunner(MACHINE) });
   work = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-privileged-'));
+  systemLogPath = path.join(work, 'system.log');
+  h = await start({ privileged: localRunner(MACHINE, {
+    auditLog: async (line) => {
+      if (logRefusal) return { ok: false, reason: logRefusal };
+      fs.appendFileSync(systemLogPath, `${line}\n`);
+      return { ok: true };
+    },
+  }) });
 });
 after(async () => {
   await h.stop();
@@ -98,6 +108,42 @@ describe('a privileged action on the laptop server', () => {
     assert.match(audit.audit[0]!.approvedBy, /^page on /);
     assert.equal((await fetch(`${h.server.url}/v1/privileged/audit`, { headers: { authorization: `Bearer ${h.agentToken}` } })).status, 403);
     listener.stop();
+  });
+
+  it('writes who approved which command to the system log before it runs, and the password reaches neither', async () => {
+    logRefusal = undefined;
+    const command = `${JSON.stringify(process.execPath)} ${JSON.stringify(PSEUDO)} --expect-sha256 ${createHash('sha256').update(PASSWORD).digest('hex')} -- ${JSON.stringify(process.execPath)} -e ${JSON.stringify(`process.stdout.write(require('fs').readFileSync(${JSON.stringify(systemLogPath)}, 'utf8'))`)}`;
+    const client = new Client({ url: h.server.url, token: h.agentToken });
+    const ctx = { inbox: client, secrets: new SecretRequests(), agent: 'pa-audit', origin: async () => undefined, arrival: 'later' };
+    await runTool(ctx, 'card_post', { id: 'pa-audit', title: 'Create the marker?', body: placement('create_marker', command) });
+    const res = await h.owner('POST', '/v1/cards/pa-audit/answer', { values: { create_marker: await sealAsPage(command) } });
+    assert.equal(res.status, 200, await res.clone().text());
+    const run = (await res.json() as { values: Record<string, PrivilegedRun> }).values['create_marker']!;
+    assert.equal(run.exitCode, 0);
+    // The command printed the log as it found it, so the line was there before the command started.
+    assert.match(run.output, new RegExp(`audit ${run.audit}: .* approved card pa-audit field create_marker to run on ${MACHINE}: `));
+    assert.ok(run.output.includes(command), 'the audit names the command exactly');
+    assert.ok(!run.output.includes(PASSWORD));
+    const lines = fs.readFileSync(systemLogPath, 'utf8').trim().split('\n');
+    assert.match(lines.at(-1)!, new RegExp(`^audit ${run.audit}: page on \\S+ approved card pa-audit field create_marker to run on ${MACHINE}: `));
+    assert.ok(lines.at(-1)!.endsWith(command), 'the audit line ends with the command as it ran');
+    assert.deepEqual(filesHolding(work, PASSWORD), [], 'the system log the agent cannot edit holds no password');
+  });
+
+  it('runs nothing when the system log takes no audit line, and says so on the answer', async () => {
+    logRefusal = 'the system log is read-only';
+    const marker = path.join(work, 'not-after-a-refused-line');
+    const command = commandFor(marker);
+    const client = new Client({ url: h.server.url, token: h.agentToken });
+    const ctx = { inbox: client, secrets: new SecretRequests(), agent: 'pa-no-audit', origin: async () => undefined, arrival: 'later' };
+    await runTool(ctx, 'card_post', { id: 'pa-no-audit', title: 'Create the marker?', body: placement('create_marker', command) });
+    const res = await h.owner('POST', '/v1/cards/pa-no-audit/answer', { values: { create_marker: await sealAsPage(command) } });
+    assert.equal(res.status, 200, await res.clone().text());
+    const run = (await res.json() as { values: Record<string, PrivilegedRun> }).values['create_marker']!;
+    assert.equal(run.exitCode, null);
+    assert.match(run.ended ?? '', /nothing ran on test-machine, because its system log took no audit line: the system log is read-only/);
+    assert.ok(!fs.existsSync(marker), 'the command did not run');
+    logRefusal = undefined;
   });
 
   it('refuses a command that differs from the card by one character, and runs nothing', async () => {

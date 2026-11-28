@@ -9,8 +9,9 @@ import { Inbox, InboxError, type Caller } from '../../src/core/inbox.ts';
 import { commandDifference, dryRunner, maskPassword, PASSWORD_MASK, type PrivilegedRun, type PrivilegedRunner } from '../../src/core/privileged.ts';
 import { privilegedActions, sealValue } from '../../src/core/sealed.ts';
 import { MemoryStorage } from '../../src/core/storage.ts';
-import type { AgentEvent } from '../../src/core/types.ts';
+import type { AgentEvent, NewCard } from '../../src/core/types.ts';
 import { SecretRequests } from '../../src/integrations/secrets.ts';
+import { localAuditArgs } from '../../src/node/privileged.ts';
 
 const PASSWORD = 'FIXTURE-PASSWORD-DO-NOT-USE';
 const MACHINE = 'test-machine';
@@ -28,10 +29,13 @@ function recording(): PrivilegedRunner & { calls: { command: string; password: s
 }
 
 async function setup(runner: PrivilegedRunner | undefined = recording()) {
-  const inbox = new Inbox(new MemoryStorage(), () => NOW, undefined, { privileged: runner });
+  const sent: string[] = [];
+  const fetcher = (async (_url: string | URL | Request, init?: RequestInit) => { sent.push(String(init?.body)); return new Response(null, { status: 200 }); }) as typeof fetch;
+  const storage = new MemoryStorage();
+  const inbox = new Inbox(storage, () => NOW, undefined, { privileged: runner, fetch: fetcher });
   const { token, secret } = await inbox.createToken('page on the test machine', 'owner');
   const owner: Caller = { token: token.id, role: 'owner' };
-  return { inbox, owner, ownerSecret: secret, runner };
+  return { inbox, owner, ownerSecret: secret, runner, sent, storage };
 }
 
 /** Seal a password as the page does: the command it showed and the password, as JSON, to the broker's key. */
@@ -84,16 +88,79 @@ describe('a privileged action runs inside the owner answer', () => {
     assert.equal(run.output, `checked ${PASSWORD_MASK}\nran ${COMMAND}\n`);
   });
 
-  it('keeps the password out of the answer, the card, the stored state and the agent stream', async () => {
-    const { inbox, owner } = await setup();
-    const events: AgentEvent[] = [];
-    inbox.connect(agent, 's1', (ev) => events.push(ev));
+  it('keeps the password out of the answer, the card, its history, the agent stream, hooks, webhooks, tool results, the log and storage', async () => {
+    const logged: string[] = [];
+    const methods = ['log', 'info', 'warn', 'error', 'debug'] as const;
+    const saved = methods.map((m) => console[m]);
+    for (const m of methods) console[m] = (...args: unknown[]) => { logged.push(args.map(String).join(' ')); };
+    try {
+      const { inbox, owner, sent, storage } = await setup();
+      const hooks: unknown[] = [];
+      inbox.connectExtension({ token: 'te', role: 'extension' }, { name: 'watch', hooks: ['answer.saved'] }, (ev) => hooks.push(ev));
+      // The agent asks the inbox to send each answer to its cards to a webhook, and the person approves it.
+      const sub = inbox.subscribe(agent, { agent: 's1', kind: 'system', title: 'Subscribe', system: { type: 'subscribe', webhook: { url: 'https://example.com/hooks/abc', headers: {} }, events: ['answer'] } } as NewCard);
+      await inbox.answer(sub.card.id, { values: { choice: 'approve' }, by: owner });
+      const heard: AgentEvent[] = [];
+      inbox.connect(agent, 's1', (ev) => heard.push(ev));
+      const pageEvents: unknown[] = [];
+      inbox.subscribePage((ev: unknown) => pageEvents.push(ev));
+      // A first version, then a revision, so the card's history holds a version to search as well.
+      inbox.postCard(agent, { id: 'p1', agent: 's1', title: 'Create the marker?', text: 'The marker makes the build pass.', body: body() });
+      inbox.postCard(agent, { id: 'p1', agent: 's1', title: 'Create the marker?', text: 'The build failed, and the marker fixes it.', body: body() });
+      assert.equal(inbox.getCard('p1').history?.length, 1);
+      const answer = await inbox.answer('p1', { values: { run_it: await sealFor(inbox, owner) }, by: owner });
+      while (inbox.deliveries.size) await Promise.all([...inbox.deliveries]);
+      const ev = heard.find((e): e is Extract<AgentEvent, { type: 'answer' }> => e.type === 'answer' && e.card.id === 'p1');
+      assert.ok(ev, 'the agent stream got the answer');
+      // The session cannot open the password: the answer grants it no secret source.
+      const secrets = new SecretRequests(() => NOW);
+      const received = await secrets.receiveDetail(ev.card, ev.answer);
+      assert.deepEqual(received.granted, []);
+      const agentSecret = (await inbox.createToken('agent', 'agent')).secret;
+      const asAgent = await createHandler(inbox)(new Request('http://inbox.test/v1/cards/p1', { headers: { authorization: `Bearer ${agentSecret}` } }));
+      const places: Record<string, unknown> = {
+        'the answer as answer() returned it': answer,
+        'the answer as stored': inbox.state().answers['p1'],
+        'the card record': inbox.getCard('p1'),
+        'the card history': inbox.getCard('p1').history ?? [],
+        'the card as the agent reads it': await asAgent.text(),
+        'the card as the page reads it': inbox.cardDetail('p1', true),
+        'the agent stream': heard,
+        'the page events': pageEvents,
+        'the hooks': hooks,
+        'the webhooks': sent,
+        'the audit': inbox.privilegedAudit(owner),
+        'the answer text for the model': [describeAnswer(ev.card, ev.answer), received],
+        'the session environment': secrets.env('s1'),
+        'the log': logged,
+        'every collection in storage': (storage as unknown as { data: Map<string, Map<string, string>> }).data,
+      };
+      for (const [where, value] of Object.entries(places)) {
+        const text = typeof value === 'string' ? value : JSON.stringify(value, (_k, v: unknown) => (v instanceof Map ? Object.fromEntries(v) : v));
+        // The core logs nothing on this path, and the session gets no grant, so those two may be empty:
+        // test/integration/privileged.test.ts searches what a real serve process prints.
+        const empty = where === 'the log' || where === 'the session environment';
+        assert.ok(typeof text === 'string' && (text.length > 2 || empty), `${where} has something to search`);
+        assert.ok(!text.includes(PASSWORD), `the password appears in ${where}`);
+      }
+      // The search reads real data: the command and the run's audit are there.
+      const shown = JSON.stringify({ stored: inbox.state(), card: inbox.getCard('p1') });
+      assert.ok(shown.includes(COMMAND));
+      assert.ok(shown.includes((answer.values['run_it'] as PrivilegedRun).audit));
+    } finally {
+      methods.forEach((m, i) => { console[m] = saved[i]!; });
+    }
+  });
+
+  it('refuses the answer of an agent that did not post the card, even with the right password, and runs nothing', async () => {
+    const { inbox, owner, runner } = await setup();
     inbox.postCard(agent, { id: 'p1', agent: 's1', title: 'Create the marker?', body: body() });
-    await inbox.answer('p1', { values: { run_it: await sealFor(inbox, owner) }, by: owner });
-    const everything = JSON.stringify({ events, state: inbox.state(), card: inbox.cardDetail('p1', true), audit: inbox.privilegedAudit(owner) });
-    assert.ok(everything.includes(COMMAND), 'the check reads the stored data');
-    assert.ok(!everything.includes(PASSWORD), 'no stored or sent data holds the password');
-    assert.ok(events.some((e) => e.type === 'answer'), 'the agent heard the answer');
+    const sealed = await sealFor(inbox, owner);
+    const agentSecret = (await inbox.createToken('agent', 'agent')).secret;
+    const forged = await createHandler(inbox)(new Request('http://inbox.test/v1/cards/p1/answer', { method: 'POST', headers: { authorization: `Bearer ${agentSecret}`, 'content-type': 'application/json' }, body: JSON.stringify({ values: { run_it: sealed } }) }));
+    assert.equal(forged.status, 403);
+    assert.deepEqual((runner as ReturnType<typeof recording>).calls, [], 'the command did not run');
+    assert.equal(inbox.state().answers['p1'], undefined, 'no answer is stored');
   });
 
   it('gives the session no grant, so no command the agent runs gets the password in its environment', async () => {
@@ -229,6 +296,10 @@ describe('the answer text of a privileged action', () => {
 });
 
 describe('the helpers of privileged actions', () => {
+  it('sends the audit of a local run to the system log, tagged and at authpriv.notice, with the line whole', () => {
+    assert.deepEqual(localAuditArgs('audit abc: page approved card c1 field f to run on m: /bin/true'), ['-t', 'your-attention', '-p', 'authpriv.notice', 'audit abc: page approved card c1 field f to run on m: /bin/true']);
+  });
+
   it('names the first character that differs, or the end of the shorter command', () => {
     assert.equal(commandDifference('ls -l', 'ls -l'), undefined);
     assert.match(commandDifference('ls -l', 'ls -L') ?? '', /character 5: the card has "l" and the approval has "L"/);
