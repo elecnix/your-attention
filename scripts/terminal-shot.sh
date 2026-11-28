@@ -11,7 +11,8 @@
 # Needs: tmux and a Chrome or Chromium browser. Nothing is sent anywhere. The script takes the first browser it finds:
 #
 #   1. TERMINAL_SHOT_BROWSER, the path of a Chrome or Chromium executable. When that path is not an executable file,
-#      the script stops and names the variable.#   2. google-chrome, chromium or chromium-browser on PATH.
+#      the script stops and names the variable.
+#   2. google-chrome, chromium or chromium-browser on PATH.
 #   3. /Applications/Google Chrome.app/Contents/MacOS/Google Chrome, then /Applications/Chromium.app/Contents/MacOS/Chromium.
 #      TERMINAL_SHOT_APPLICATIONS replaces /Applications, which is how the tests point it at a folder of their own.
 #   4. The Chromium that `npx playwright install chromium` downloads for this repository.
