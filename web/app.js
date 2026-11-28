@@ -638,7 +638,9 @@ export function App() {
     const shut = !!collapseId && collapsedGroups.has(collapseId);
     if (terms.length && !items.length) return null;
     return h(React.Fragment, { key },
-      h('h3', { className: cls },
+      // A group heading folds like the All agents section above it, so both share the fold-heading rules; the level tells
+      // the section apart from the groups of cards it holds.
+      h('h3', { className: cls ? `${cls} fold-heading` : 'fold-heading' },
         collapseId
           ? h('button', { type: 'button', className: 'fold', 'aria-expanded': !shut, onClick: () => toggleGroup(collapseId) },
             h('span', { className: 'fold-tri', 'aria-hidden': 'true' }, '▸'),

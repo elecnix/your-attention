@@ -60,15 +60,15 @@
   .layout { position: relative; padding: 16px; display: grid; grid-template-columns: var(--queue-w, 290px) 1fr; gap: 20px; align-items: start; }
   @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } .queue { order: 2; position: static; max-height: none; } .resizer { display: none; } }
   .queue { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 8px; position: sticky; top: 72px; max-height: calc(100vh - 90px); overflow: auto; scrollbar-color: var(--line) transparent; scrollbar-width: thin; }
-  .queue h3 { font-size: calc(12px * var(--text-scale)); text-transform: uppercase; letter-spacing: .06em; color: var(--ink); margin: 20px 8px 4px; }
-  .queue h3.sent { border-top: 1px solid var(--line); padding-top: 12px; }
-  .queue h3 { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid color-mix(in srgb, var(--muted) 60%, transparent); padding-bottom: 0; margin-bottom: 6px; }
+  .queue .fold-heading { font-size: calc(12px * var(--text-scale)); text-transform: uppercase; letter-spacing: .06em; color: var(--ink); margin: 20px 8px 4px; }
+  .queue .fold-heading.sent { border-top: 1px solid var(--line); padding-top: 12px; }
+  .queue .fold-heading { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid color-mix(in srgb, var(--muted) 60%, transparent); padding-bottom: 0; margin-bottom: 6px; }
   /* The whole heading toggles a group, and the triangle at the left of its name turns from right to down. */
-  .queue h3 .fold { display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0; padding: 0; border: 0; background: none; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; text-align: left; cursor: pointer; border-radius: 4px; }
-  .queue h3 .fold:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-  .queue h3 .fold-tri { font-size: calc(10px * var(--text-scale)); transform: rotate(90deg); transition: transform .18s ease; }
-  .queue h3 .fold[aria-expanded="false"] .fold-tri { transform: rotate(0deg); }
-  @media (prefers-reduced-motion: reduce) { .queue h3 .fold-tri { transition: none; } }
+  .queue .fold-heading .fold { display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0; padding: 0; border: 0; background: none; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; text-align: left; cursor: pointer; border-radius: 4px; }
+  .queue .fold-heading .fold:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .queue .fold-heading .fold-tri { font-size: calc(10px * var(--text-scale)); transform: rotate(90deg); transition: transform .18s ease; }
+  .queue .fold-heading .fold[aria-expanded="false"] .fold-tri { transform: rotate(0deg); }
+  @media (prefers-reduced-motion: reduce) { .queue .fold-heading .fold-tri { transition: none; } }
   .icon-btn { margin-left: auto; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; }
   .icon-btn:hover, .icon-btn:focus-visible { color: var(--ink); border-color: var(--line); }
   .icon-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -134,13 +134,13 @@
   .tag-pin:hover, .tag-pin:focus-visible { opacity: 1; border-color: var(--line); }
   .tag-pin svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
   .tag-pin.on svg { fill: currentColor; }
-  .queue h3 .tag-pin { margin: -4px 0; }
+  .queue .fold-heading .tag-pin { margin: -4px 0; }
   /* A pinned group's heading carries the arrows that move its pin. They come from nowhere: out of sight until the
      heading is hovered or a control in it has the focus, and always there where the pointer cannot hover. */
-  .queue h3 .pin-move { display: inline-flex; align-items: center; gap: 1px; margin: -4px 0; opacity: 0; transition: opacity .12s ease; }
-  .queue h3:hover .pin-move, .queue h3:focus-within .pin-move { opacity: 1; }
-  @media (hover: none) { .queue h3 .pin-move { opacity: 1; } }
-  @media (prefers-reduced-motion: reduce) { .queue h3 .pin-move { transition: none; } }
+  .queue .fold-heading .pin-move { display: inline-flex; align-items: center; gap: 1px; margin: -4px 0; opacity: 0; transition: opacity .12s ease; }
+  .queue .fold-heading:hover .pin-move, .queue .fold-heading:focus-within .pin-move { opacity: 1; }
+  @media (hover: none) { .queue .fold-heading .pin-move { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { .queue .fold-heading .pin-move { transition: none; } }
   .pin-move-btn { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; }
   .pin-move-btn:hover, .pin-move-btn:focus-visible { color: var(--ink); border-color: var(--line); }
   .pin-move-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -448,7 +448,7 @@
     --openui-text-numbers-xs: 400 calc(12px * var(--text-scale))/1.5 var(--font-text);
     --openui-text-numbers-xs-heavy: 560 calc(12px * var(--text-scale))/1.5 var(--font-text);
   }
-  .queue h3 { font-weight: 600 !important; }
+  .queue .fold-heading { font-weight: 600 !important; }
   /* The border between the queue and the card. Drag it, or focus it and press the arrow keys. */
   .resizer { position: absolute; top: 16px; bottom: 16px; left: calc(16px + var(--queue-w, 290px) + 4px); width: 12px; cursor: col-resize; touch-action: none; }
   .resizer::after { content: ""; position: absolute; top: 0; bottom: 0; left: 5px; width: 2px; border-radius: 1px; }
@@ -482,7 +482,7 @@
   /* All agents: one folded line of the queue, which opens into the list the person sends a card from and pins. The
      rows are the queue's own width, so the actions sit at the right and the field opens under the row it belongs to. */
   .all-agents { margin: 2px 8px 0; }
-  .all-agents h3 { margin: 8px 0 4px; }
+  .all-agents .fold-heading { margin: 8px 0 4px; }
   .all-agents .all-agents-body { padding: 0 0 6px; }
   .all-agents .agents-search { width: 100%; font: inherit; font-size: calc(13px * var(--text-scale)); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; }
   .all-agents .agents-search::placeholder { color: var(--muted); }
@@ -533,7 +533,7 @@
     /* iOS zooms the page into a field whose text is under 16px. */
     input, textarea, select { font-size: max(16px, 1em); }
     .queue select, .group-by select { min-height: 36px; font-size: 16px; }
-    .queue h3 .fold { min-height: 36px; }
+    .queue .fold-heading .fold { min-height: 36px; }
     .pin-move-btn { width: 28px; height: 28px; }
     /* A terminal screen keeps its lines, so it scrolls sideways; smaller text and padding show more of each line. The highlighter sets both inline or as important. */
     .layout .openui-code-block-syntax-highlighter { padding: 12px !important; }

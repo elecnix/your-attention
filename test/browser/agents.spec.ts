@@ -10,7 +10,7 @@ test.afterEach(async () => { await inbox.close(); });
 
 /** The section's heading, its fold, the rows it holds and the field that filters them. */
 const section = (page: Page) => page.locator('.queue .all-agents');
-const fold = (page: Page) => section(page).locator('h3 .fold');
+const fold = (page: Page) => section(page).locator('h2 .fold');
 const rows = (page: Page) => section(page).locator('.agent-row');
 const row = (page: Page, name: string) => rows(page).filter({ hasText: name });
 const search = (page: Page) => section(page).getByRole('searchbox', { name: 'Search the agents' });

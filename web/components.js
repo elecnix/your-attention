@@ -1527,7 +1527,8 @@ export function AllAgents({ state, pins = [], onTogglePin = () => {}, open: star
   // in the row: it is what tells those two apart. The name keeps the id as its tooltip either way.
   const sameName = (a) => agents.filter((b) => b.name === a.name).length > 1;
   return h('section', { className: 'all-agents', 'aria-labelledby': 'all-agents-title' },
-    h('h3', null,
+    // The section heads the column, above the groups of cards it holds, so its heading stands a level above theirs.
+    h('h2', { className: 'fold-heading' },
       h('button', { type: 'button', className: 'fold', 'aria-expanded': open, onClick: () => setOpen((was) => !was) },
         h('span', { className: 'fold-tri', 'aria-hidden': 'true' }, '\u25b8'),
         h('span', { className: 'fold-name', id: 'all-agents-title' }, AGENTS_LABEL, !open && agents.length > 0 && ` (${agents.length})`))),
