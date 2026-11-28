@@ -11,7 +11,7 @@ import { naturalSize, zoomSize, zoomedSvg } from './zoom.js';
 import { CEILINGS, DEFAULT_CEILING, clock, DISMISS, GRANT_IDLE_MS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
 
 import { agentName, presenceOf, triageState } from './queue.js';
-import { agentList, pickedAgent, searchAgents } from './agents.js';
+import { agentList, searchAgents } from './agents.js';
 import { linkOutcome } from './details.js';
 
 export { agentName, answerValues, approvalValues, cardSource, describe, formValues, parseSource, presenceOf, recommendedOptions, secretFieldsOf, triageState };
@@ -1505,50 +1505,58 @@ export function DevicesLink() {
       h('div', { className: 'qr-actions' }, h('button', { type: 'button', className: 'btn primary', onClick: close, autoFocus: confirming === null }, 'Close'))));
 }
 
-/** What the panel's button and title say, so the person and a test find the same words. */
-export const SEND_LABEL = 'Send a card to an agent';
+/** What the section's heading says, so the person and a test find the same words. */
+export const AGENTS_LABEL = 'All agents';
 
-/** The agents the inbox knows, and one form that sends a card to the agent the person picks. A message is a card
- * addressed to that agent, which it receives on its stream: the panel invents no other channel, and the agent replies
- * with a card of its own (DP24). Its button sits at the foot of the queue, with the inbox's other doors, so the bar
- * keeps the room a phone needs. */
-export function AgentsPanel({ state, startOpen = false }) {
-  // A story opens the panel, since nothing clicks there.
+/** Every agent the inbox knows, in a section of the queue: folded away by default, and one row per agent once opened.
+ * A message is a card addressed to that agent, which it receives on its stream: the section invents no other channel,
+ * and the agent replies with a card of its own (DP24). Its search sits in the section's own header, beside the list it
+ * filters, and each row carries what the list is for: send that agent a card, pin it to the top of the queue, and open
+ * its pane when presence reported one. The column holds the list, so no dialog hides it. */
+export function AllAgents({ state, pins = [], onTogglePin = () => {}, open: startOpen = false }) {
+  // A story opens the section, since nothing clicks there.
   const [open, setOpen] = React.useState(startOpen);
-  const ref = React.useRef(null);
-  React.useEffect(() => {
-    if (open && ref.current && !ref.current.open) ref.current.showModal();
-  }, [open]);
-  const close = () => { ref.current?.close(); setOpen(false); };
-  // The list comes from the state the page already reads, so presence that moves reaches this form as it redraws.
+  const [query, setQuery] = React.useState('');
+  // The agent whose message field is open, at most one at a time, so the column keeps its height.
+  const [writing, setWriting] = React.useState(null);
+  // The list comes from the state the page already reads, so presence that moves reaches it as the page redraws.
   const agents = agentList(state);
-  return h(React.Fragment, null,
-    h('button', { type: 'button', className: 'btn agents-open', onClick: () => setOpen(true) }, SEND_LABEL),
-    open && h(BarDialog, { dialogRef: ref, className: 'qr-dialog agents-dialog', titleId: 'agents-title', title: SEND_LABEL, onClose: close },
-      h('p', null, 'Your card goes to that agent on its stream. It answers with a card of its own, which waits in your queue.'),
-      !agents.length && h('p', { className: 'muted note' }, 'Nobody to send to: no agent has connected to this inbox yet.'),
-      // The form carries the dialog's one row of actions, as the devices dialog does, so Send and Close sit
-      // side by side instead of each holding a row of its own.
-      h(SendForm, { agents, onClose: close })));
+  const matches = searchAgents(agents, query);
+  const pinnedAgent = (id) => pins.some((p) => !Array.isArray(p) && p.agent === id);
+  // Two sessions can report one name, such as two release agents of one project, and only then does the id earn a place
+  // in the row: it is what tells those two apart. The name keeps the id as its tooltip either way.
+  const sameName = (a) => agents.filter((b) => b.name === a.name).length > 1;
+  return h('section', { className: 'all-agents', 'aria-labelledby': 'all-agents-title' },
+    // The section heads the column, above the groups of cards it holds, so its heading stands a level above theirs.
+    h('h2', { className: 'fold-heading' },
+      h('button', { type: 'button', className: 'fold', 'aria-expanded': open, onClick: () => setOpen((was) => !was) },
+        h('span', { className: 'fold-tri', 'aria-hidden': 'true' }, '\u25b8'),
+        h('span', { className: 'fold-name', id: 'all-agents-title' }, AGENTS_LABEL, !open && agents.length > 0 && ` (${agents.length})`))),
+    open && h('div', { className: 'all-agents-body' },
+      h('input', {
+        type: 'search', className: 'agents-search', value: query, disabled: !agents.length, autoComplete: 'off', spellCheck: false,
+        'aria-label': 'Search the agents', placeholder: 'Name, id, directory, pane',
+        onChange: (e) => setQuery(e.target.value),
+      }),
+      agents.length > 0 && (matches.length
+        ? h('ul', { className: 'agents-list', 'aria-label': AGENTS_LABEL }, matches.map((a) => h(AgentRow, {
+          key: a.id, agent: a, pinned: pinnedAgent(a.id), showId: sameName(a), onTogglePin,
+          writing: writing === a.id, onWrite: () => setWriting((now) => (now === a.id ? null : a.id)), onClose: () => setWriting(null),
+        })))
+        : h('p', { className: 'note muted' }, 'No agent matches this search.')),
+      !agents.length && h('p', { className: 'note muted' }, 'Nobody to send to: no agent has connected to this inbox yet.')));
 }
 
-/** The panel's one form: the search that picks the agent a card goes to, the message, and the row of actions that
- * sends it or closes it. */
-function SendForm({ agents, onClose }) {
-  const [picked, setPicked] = React.useState(null);
-  const [query, setQuery] = React.useState('');
+/** One agent of the list: the name its session reports, its id, what presence says, and where its newest card said it
+ * runs. The message field opens under the row, so the person writes beside the agent the card goes to. */
+function AgentRow({ agent, pinned, showId, onTogglePin, writing, onWrite, onClose }) {
   const [text, setText] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [result, setResult] = React.useState(null);
-  // The list filters as the person types and keeps the order the panel gives it, so a row never moves under the
-  // pointer. A pick that the search left out reads as the first of the matches, and no match at all reads as none, so
-  // a card never goes to a name the field does not show.
-  const matches = searchAgents(agents, query);
-  const agent = pickedAgent(matches, picked);
   const draft = text.trim();
   async function send(e) {
     e.preventDefault();
-    if (!agent || !draft || busy) return;
+    if (!draft || busy) return;
     // What goes, kept apart from whatever the field shows when the reply comes back.
     const sent = draft;
     setBusy(true);
@@ -1560,48 +1568,42 @@ function SendForm({ agents, onClose }) {
       // The field empties only while it still shows what went: a message the person typed during the send stays.
       setText((current) => (current.trim() === sent ? '' : current));
       // The inbox says whether a connection took the card, so the person knows if it waits for the session.
-      setResult({ ok: true, message: body.deliveredAt
-        ? `Sent to ${agent.name}: the card is on its stream now.`
-        : `Waiting for ${agent.name}: it is offline, so the card arrives when its session connects.` });
+      setResult({
+        ok: true,
+        message: body.deliveredAt
+          ? `Sent to ${agent.name}: the card is on its stream now.`
+          : `Waiting for ${agent.name}: it is offline, so the card arrives when its session connects.`,
+      });
     } catch (err) {
       setResult({ ok: false, message: `The card did not go: ${String((err && err.message) || err)}` });
     } finally {
       setBusy(false);
     }
   }
-  return h('form', { className: 'agents-send', onSubmit: send },
-    h('label', { className: 'agents-pick' }, 'Search the agents',
-      h('input', {
-        type: 'search', className: 'agents-search', value: query, disabled: !agents.length,
-        autoComplete: 'off', spellCheck: false, placeholder: 'A word from a name, an id, a directory or a pane',
-        onChange: (e) => { setQuery(e.target.value); setResult(null); },
-      })),
-    agents.length > 0 && (matches.length
-      ? h('ul', { className: 'agents-matches', 'aria-label': 'Agents that match the search' }, matches.map((a) => {
-        const on = !!agent && agent.id === a.id;
-        return h('li', { key: a.id },
-          h('button', {
-            type: 'button', className: on ? 'agent-match picked' : 'agent-match', 'aria-pressed': on,
-            onClick: () => { setPicked(a.id); setResult(null); },
-          },
-          h('span', { className: 'agent-match-name' }, a.name),
-          a.id !== a.name && h('code', { className: 'agent-match-id' }, a.id)));
-      }))
-      : h('p', { className: 'note muted agents-none' }, 'No agent matches this search.')),
-    // What the inbox knows about the picked agent, read from the same list, so the state shows before the person writes.
-    agent && h('p', { className: 'agent-facts' },
-      h('span', { className: `agent-state ${agent.status}` }, agent.label),
-      agent.id !== agent.name && h('code', { className: 'agent-id' }, agent.id),
-      agent.cwd && h('code', { className: 'agent-cwd', title: agent.cwd }, agent.cwd)),
-    h('label', { className: 'agents-message' }, 'Message',
+  return h('li', { className: 'agent-row', 'data-agent': agent.id },
+    // One line names the agent and holds its two controls, and the line under it says what presence reports and where
+    // the session runs, so a row stays two lines of the column however narrow it is.
+    h('div', { className: 'agent-line' },
+      h('span', { className: 'agent-name', title: agent.id === agent.name ? undefined : agent.id }, agent.name),
+      h('span', { className: 'agent-actions' },
+        h('button', {
+          type: 'button', className: 'btn agent-send', 'aria-label': `Send ${agent.name} a card`,
+          'aria-expanded': writing, onClick: onWrite,
+        }, 'Send'),
+        h(AgentPin, { agent: agent.id, name: agent.name, on: pinned, onToggle: onTogglePin }))),
+    h('div', { className: 'agent-sub' },
+      h('span', { className: `agent-state ${agent.status}`, title: agent.label }, agent.label),
+      showId && h('code', { className: 'agent-id', title: agent.id }, agent.id),
+      agent.pane && h('a', { className: 'session-link', href: `https://herdr.invalid/v1/pane/${agent.pane}`, title: 'Open this pane in herdr' }, 'Open pane')),
+    writing && h('form', { className: 'agent-compose', onSubmit: send },
       h('textarea', {
-        rows: 3, value: text, disabled: !agent, placeholder: agent ? `Message to ${agent.name}` : 'Message',
+        rows: 2, 'aria-label': 'Message', value: text, placeholder: `Message to ${agent.name}`,
         onChange: (e) => setText(e.target.value),
         // Command+Enter or Control+Enter sends, as it does on a card.
         onKeyDown: (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(e); },
-      })),
-    result && h('p', { className: result.ok ? 'note ok' : 'note warn', role: 'status' }, result.message),
-    h('div', { className: 'qr-actions' },
-      h('button', { type: 'submit', className: 'btn primary', disabled: busy || !draft || !agent }, busy ? 'Sending…' : 'Send'),
-      h('button', { type: 'button', className: 'btn', onClick: onClose, autoFocus: true }, 'Close')));
+      }),
+      h('div', { className: 'agent-compose-actions' },
+        h('button', { type: 'submit', className: 'btn primary', disabled: busy || !draft }, busy ? 'Sending\u2026' : 'Send'),
+        h('button', { type: 'button', className: 'btn', onClick: () => { onClose(); setResult(null); } }, 'Cancel'))),
+    result && h('p', { className: result.ok ? 'note ok agent-result' : 'note warn agent-result', role: 'status' }, result.message));
 }

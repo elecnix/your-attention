@@ -1,5 +1,6 @@
-// The agents panel: who the inbox knows, and the one form that sends a card to the agent its search field picks.
-import { AgentsPanel } from '../components.js';
+// The All agents section of the queue: who the inbox knows, folded away until the person opens it, with the search in
+// its header and a send, a pin and a pane on each row.
+import { AllAgents } from '../components.js';
 import { h } from '../env.js';
 import { card, mount } from './render.js';
 
@@ -9,7 +10,7 @@ const NOW = Date.now();
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
-/** GET /v1/state, cut to what the panel reads: the card summaries, and presence. */
+/** GET /v1/state, cut to what the section reads: the card summaries, and presence. */
 function state() {
   return {
     cards: [
@@ -18,12 +19,15 @@ function state() {
       card({ id: 'a3', agent: 'cli:nightly', title: 'The nightly deploy finished.', origin: { harness: 'cli', name: 'nightly', cwd: '/srv/deploy' }, createdAt: NOW - 26 * HOUR }),
     ],
     presence: {
-      'claude:demo': { agent: 'claude:demo', online: true, lastSeen: NOW },
+      'claude:demo': { agent: 'claude:demo', online: true, lastSeen: NOW, origin: { name: 'storage', herdrPane: 'w7:p2' } },
       'pi:5f2a': { agent: 'pi:5f2a', online: false, lastSeen: NOW - 3 * HOUR },
     },
   };
 }
 
-// A story opens the panel, since nothing clicks in a story. Its search field starts empty, so the list shows the three
-// agents in the order of the state, the first one picked, with what presence says about it under the field.
-export const SendACardToAnAgent = { render: () => mount(h(AgentsPanel, { state: state(), startOpen: true })) };
+// A story opens the section, since nothing clicks in a story. Its search starts empty, so the list shows the three
+// agents in the order of the state, the connected one first, and the pin of the second reads unpinned.
+export const AllAgentsExpanded = { render: () => mount(h(AllAgents, { state: state(), open: true })) };
+
+// The section as the column shows it most of the time: one line, with how many agents the inbox knows.
+export const AllAgentsFolded = { render: () => mount(h(AllAgents, { state: state() })) };

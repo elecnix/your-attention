@@ -36,19 +36,19 @@ describe('principles', () => {
     assert.match(connect, /this\.deliverSent\(agent(, \{ to: send \})?\);/, 'a connection takes the cards that waited for its agent');
   });
 
-  it('the form that sends a card shows what presence says about the agent its search picks', () => {
-    // DP18: the person sees whether that agent is listening or offline before starting to write, and the form reads
-    // it from the agent list that presence fills, not from a state of its own. The field filters that list, and a pick
-    // the search leaves out reads as its first match, so a card never goes to a name the panel does not show.
+  it('each row of the agent list shows what presence says about that agent, before the person writes', () => {
+    // DP18: the person sees whether an agent is listening or offline before starting to write to it, and the row reads
+    // it from the agent list that presence fills, not from a state of its own. The field filters that list, and every
+    // row sends only to its own agent, so a card never goes to a name the section does not show.
     const panel = fs.readFileSync(path.join(ROOT, 'web/components.js'), 'utf8');
-    const form = /function SendForm[\s\S]*?\n}\n/.exec(panel)?.[0] ?? '';
-    assert.match(form, /const matches = searchAgents\(agents, query\)/, 'the field searches the agents of the panel');
-    assert.match(form, /\$\{agent\.status\}/, 'the state line is the picked agent\'s, from the presence list');
-    assert.match(form, /pickedAgent\(matches, picked\)/, 'a pick the search left out reads as the first match');
-    assert.doesNotMatch(form, /h\('select'/, 'no drop-down picks an agent, since a drop-down matches only from the start');
+    const section = /export function AllAgents[\s\S]*?\n}\n/.exec(panel)?.[0] ?? '';
+    const row = /function AgentRow[\s\S]*?\n}\n/.exec(panel)?.[0] ?? '';
+    assert.match(section, /const matches = searchAgents\(agents, query\)/, 'the field searches the agents of the inbox');
+    assert.match(row, /\$\{agent\.status\}/, 'the state line is that row agent\'s, from the presence list');
+    assert.doesNotMatch(section + row, /pickedAgent|h\('select'/, 'no drop-down and no pick stands between a row and its own agent');
   });
 
-  it('the agent search reads every fact the panel shows of an agent', () => {
+  it('the agent search reads every fact the section shows of an agent', () => {
     // DP18 and DP43: a person remembers a fragment of a session name, a directory, or the pane a session runs in, so
     // the search reads all of them, anywhere in the field, and the pane comes from the connection presence keeps.
     const panel = fs.readFileSync(path.join(ROOT, 'web/agents.js'), 'utf8');

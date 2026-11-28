@@ -1,4 +1,4 @@
-// The agents this inbox knows, as the panel that sends one a card lists them: the name each connection reported, the
+// The agents this inbox knows, as the All agents section of the queue lists them: the name each connection reported, the
 // working directory a card carried, the pane presence reported, and when the inbox last saw it. Only presence says an
 // agent is connected, so an agent that went offline reads as offline, whatever its cards say.
 import { cardAge } from './age.js';
@@ -53,7 +53,7 @@ function newestCwd(cards, id) {
 }
 
 /** The agents whose name, id, working directory or pane carries this search, in the order the list has them, so the
- * panel filters as the person types without moving a row. A match reads anywhere in a field, never only at its start,
+ * section filters as the person types without moving a row. A match reads anywhere in a field, never only at its start,
  * and it ignores case. An empty search keeps every agent. */
 export function searchAgents(agents, query) {
   const q = query.trim().toLowerCase();
@@ -62,10 +62,3 @@ export function searchAgents(agents, query) {
   return agents.filter((a) => [a.name, a.id, a.cwd, a.pane].some((v) => v !== undefined && v !== null && String(v).toLowerCase().includes(q)));
 }
 
-/** The agent a pick reads as: the one the person picked while the list still has it, else the first of the list.
- * An agent that reads offline stays in the list, since a card sent to it waits for its session, so the pick keeps it;
- * only a pick that left the list falls back, rather than sending a card to a name the state dropped. With no agent at
- * all, there is nothing to send to. */
-export function pickedAgent(agents, picked) {
-  return agents.find((a) => a.id === picked) || agents[0] || null;
-}
