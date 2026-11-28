@@ -5,9 +5,10 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
+import { workflowJobs } from './workflow.ts';
 
 // A Windows checkout may turn the line ends into CRLF.
-const WORKFLOW = fs.readFileSync(new URL('../../.github/workflows/deploy-cloudflare.yml', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+const WORKFLOW = fs.readFileSync(new URL('../../.github/workflows/deploy-cloudflare.yml', import.meta.url), 'utf8');
 const SCRIPT = fileURLToPath(new URL('../../scripts/check-deploy-mode.sh', import.meta.url));
 // The check runs on the Ubuntu runner of the deploy, so its cases run where bash is the shell.
 const NO_BASH = process.platform === 'win32' ? 'the deploy runs the check on Ubuntu, and Windows runs no bash script' : false;
@@ -20,12 +21,7 @@ function check(mode: string | undefined, signed: boolean): { ok: boolean; out: s
 }
 
 /** Each job of the workflow, with the text of its block. */
-function jobs(): Map<string, string> {
-  const body = WORKFLOW.slice(WORKFLOW.indexOf('\njobs:\n') + 7);
-  const out = new Map<string, string>();
-  for (const m of body.matchAll(/^ {2}([\w-]+):\n((?:(?: {4}.*)?\n)*)/gm)) out.set(m[1]!, m[2]!);
-  return out;
-}
+const jobs = (): Map<string, string> => workflowJobs(WORKFLOW);
 
 describe('the mode of a deploy', () => {
   it('refuses a run that names no mode', { skip: NO_BASH }, () => {

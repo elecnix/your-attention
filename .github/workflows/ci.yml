@@ -8,7 +8,10 @@ on:
 permissions:
   contents: read
 
-# Each job has timeout-minutes: 15. A passing job takes 2 minutes at most, so a hung one fails at 15 instead of at GitHub's 6-hour limit.
+# Each job has a timeout-minutes ceiling that fits its own work, so a hung job fails there instead of at GitHub's
+# 6-hour limit. The unit and integration suites run as separate jobs because one suite's duration must not decide
+# whether the other gets a budget: on Windows the unit suite alone has taken 12m22s, which left integration 3m18s of
+# a shared 15 minutes (issue #259). A job's name is a required check in the ruleset of main, so a rename changes both.
 jobs:
   typecheck:
     name: typecheck (${{ matrix.checker }})
@@ -68,10 +71,12 @@ jobs:
       - name: browser tests
         run: npm run test:browser
 
-  test:
-    name: test (${{ matrix.os }})
+  test-unit:
+    # Run 46196732013: the Windows job spent 12m22s here, after 52s of checkout, setup-node and npm ci, so 20 minutes
+    # keeps half again as much time as the slowest measurement.
+    name: test (unit, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -87,6 +92,26 @@ jobs:
       - run: npm ci
       - name: unit tests
         run: npm run test:unit
+
+  test-integration:
+    # The same run measured 1m40s of integration tests on Windows, so 10 minutes leaves room for a slow runner and a
+    # test that starts a server, without holding a Windows runner for the unit suite's twelve minutes.
+    name: test (integration, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
       - name: integration tests
         run: npm run test:integration
         env:
