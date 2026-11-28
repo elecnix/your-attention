@@ -589,6 +589,33 @@ describe('a push that closes the notices of answered cards', () => {
     assert.deepEqual(await read(sent[3]!, a), { close: cards.map((c) => c.id) });
   });
 
+  it('sends no closing push at all when the only device that reported a close is one whose browser punishes it', async () => {
+    const { inbox, owner, agent, sent, settle, flush, store } = setup();
+    const phone = await device('phone');
+    inbox.savePush(owner, phone);
+    report(inbox, owner, phone.endpoint, 1, 0, false);
+    const card = inbox.postCard(agent, { agent: 's1', title: 'Only the phone' });
+    await settle();
+    await inbox.answer(card.id, { values: {} });
+    assert.equal(store.get('meta', 'notice-closes'), undefined, 'the burst never waits for the alarm');
+    await flush();
+    assert.equal(sent.length, 1, 'the notice, and no wake-up');
+  });
+
+  it('sends the closing push when the only device that reported a close is one whose browser takes it', async () => {
+    const { inbox, owner, agent, sent, settle, flush, store, read } = setup();
+    const browser = await device('browser');
+    inbox.savePush(owner, browser);
+    report(inbox, owner, browser.endpoint, 1, 0, true);
+    const card = inbox.postCard(agent, { agent: 's1', title: 'Only the browser' });
+    await settle();
+    await inbox.answer(card.id, { values: {} });
+    assert.deepEqual((store.get('meta', 'notice-closes') as { ids?: string[] } | undefined)?.ids, [card.id]);
+    await flush();
+    assert.equal(sent.length, 2);
+    assert.deepEqual(await read(sent[1]!, browser), { close: [card.id] });
+  });
+
   it('names a closed card too, whoever closed it, and keeps the message under the push service record size', async () => {
     const { inbox, owner, agent, sent, flush, read, settle } = setup();
     const a = await device('a');
