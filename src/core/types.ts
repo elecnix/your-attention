@@ -411,6 +411,8 @@ export interface Card {
    * inbox serves the files its text and recommendation name with file: addresses. */
   localFiles?: boolean;
   priority: Priority;
+  /** True on the card that answers the inbox's ask that this session post one. A later patch never changes it. */
+  asked?: boolean;
   /** A state label the agent sets, such as "waiting on CI". */
   status?: string;
   /** When the card stops waiting for an answer, in epoch milliseconds. */
@@ -683,6 +685,9 @@ export interface NewCard {
   /** Fill the body from a template: each {{name}} takes the value in vars. */
   template?: { name: string; version?: number; vars?: Record<string, string> };
   priority?: Priority;
+  /** True when the card answers the ask: the inbox asked this session for a card. Only `true` marks it, and the harness
+   * sets it, never the agent. */
+  asked?: boolean;
   status?: string;
   expiresAt?: number;
   rating?: number;

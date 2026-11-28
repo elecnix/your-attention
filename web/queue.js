@@ -105,9 +105,12 @@ export function buildQueue(state, groupBy, pins = [], collapsed = new Set()) {
   const rank = (c) => { const i = levels.findIndex((l) => l.id === levelOf(c)); return i < 0 ? levels.length : i; };
   const label = (id) => (levels.find((l) => l.id === id) || {}).label || id;
   const waiting = (s) => ['open', 'orphaned', 'held'].includes(s);
+  // A card that answers the inbox's ask goes below every card the session chose to send, whatever their levels: the
+  // person never asked for it, so it never takes the top of the queue.
+  const asked = (c) => (c.asked ? 1 : 0);
   // A card triage still checks has no verdict yet: it does not wait for the person, so the queue leaves it out.
   const pending = visible.filter((c) => waiting(st(c)))
-    .sort((a, b) => rank(a) - rank(b) || a.createdAt - b.createdAt);
+    .sort((a, b) => asked(a) - asked(b) || rank(a) - rank(b) || a.createdAt - b.createdAt);
   const tagOf = (c, key) => String((c.tags || {})[key] || '').trim();
   // The inbox's own cards come first, above every pinned group and every Group by choice, so an approval never waits
   // behind a pin. A system card keeps out of the groups, even when it carries the tag a pin matches.
