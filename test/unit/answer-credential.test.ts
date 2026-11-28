@@ -75,6 +75,16 @@ describe('an answer and the credential that carries it', () => {
     assert.equal(notices.length, 0);
   });
 
+  it('serves the images of the answer to the agent credential that took it, as it serves the answer', async () => {
+    const { inbox, owner, agentA } = await setup();
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    inbox.postCard(owner, { id: 'c6', agent: 's1', title: 'Which screenshot?' });
+    const answer = await inbox.answer('c6', { images: [{ src: png, name: 'shot.png' }] });
+    const back = await inbox.attachment(agentA, answer.images![0]!.id!);
+    assert.equal(back.file.name, 'shot.png');
+    assert.equal(back.bytes.length, 70);
+  });
+
   it('keeps the reason off a card whose answer a webhook already took, and off a closed card', async () => {
     const { inbox, agentA, agentB } = await setup();
     inbox.postCard(agentA, { id: 'c5', agent: 's1', title: 'Use SQLite?', deliver: 'none' });

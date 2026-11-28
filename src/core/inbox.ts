@@ -1589,7 +1589,7 @@ export class Inbox {
   async attachment(caller: Caller, id: string): Promise<{ file: Attachment; bytes: Uint8Array<ArrayBuffer> }> {
     // A key is <card id>.<index>.<random>, and a card id may contain dots.
     const card = this.getCard(id.split('.').slice(0, -2).join('.') || id);
-    if (caller.role === 'agent' && card.token !== caller.token) throw new InboxError(403, 'another client owns this card');
+    if (caller.role === 'agent' && !this.tokenCarries(card, caller.token)) throw new InboxError(403, 'another client owns this card');
     const answer = this.store.get<Answer>('answers', card.id);
     const file = card.attachments?.find((f) => f.id === id)
       ?? [answer, ...(answer?.previous ?? [])].flatMap((a) => a?.images ?? []).find((f) => f.id === id);
