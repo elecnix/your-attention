@@ -17,9 +17,18 @@ import { httpInbox, NOW } from './fixture.ts';
 const card = (id: string, extra: Partial<Card> = {}): Card =>
   ({ id, agent: 'a', kind: 'ask', title: `Card ${id}`, priority: 'now', deliver: 'stream', version: 1, createdAt: 1, updatedAt: 1, replies: [], ...extra });
 
-/** A queue state over the cards as the inbox summarizes them. */
+/** A queue state over the cards as the inbox summarizes them, with the default levels, so a priority ranks a card and
+ * a test that claims to exercise priorities does. */
 function state(cards: Card[]): InboxState {
-  return { cards: cards.map((c) => summarize(c, undefined)), answers: {}, presence: {}, states: Object.fromEntries(cards.map((c) => [c.id, 'open'])) };
+  return {
+    cards: cards.map((c) => summarize(c, undefined)), answers: {}, presence: {},
+    states: Object.fromEntries(cards.map((c) => [c.id, 'open'])),
+    levels: [
+      { id: 'now', label: 'Decide now', definition: 'It blocks the work.' },
+      { id: 'soon', label: 'Decide soon', definition: 'The work needs it before it ends.' },
+      { id: 'later', label: 'Can wait', definition: 'Nothing waits on it today.' },
+    ],
+  };
 }
 const ids = (cards: { id: string }[]): string[] => cards.map((c) => c.id);
 
