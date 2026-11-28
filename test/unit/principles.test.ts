@@ -48,6 +48,18 @@ describe('principles', () => {
     assert.doesNotMatch(section + row, /pickedAgent|h\('select'/, 'no drop-down and no pick stands between a row and its own agent');
   });
 
+  it('the agent chip on a card sends a message the same way the agents section does', () => {
+    // DP24: a message to an agent is a card on its stream, never a chat and never a second route. The chip on a card and
+    // the row of the agents section send through one function, and one message says why a send failed.
+    const panel = fs.readFileSync(path.join(ROOT, 'web/components.js'), 'utf8');
+    const sender = /async function sendAgentCard[\s\S]*?\n}\n/.exec(panel)?.[0] ?? '';
+    assert.match(sender, /v1\/send/, 'the one send path is POST /v1/send');
+    const dialog = /export function AgentMessageDialog[\s\S]*?\n}\n/.exec(panel)?.[0] ?? '';
+    assert.match(dialog, /sendAgentCard\(agent, draft\)/, 'the dialog sends through the function the section uses');
+    assert.doesNotMatch(dialog + sender, /v1\/(cards|message|chat)/, 'no second route delivers a message');
+    assert.match(dialog, /title: `Send a card to \$\{name\}`/, 'the dialog names the agent it sends to');
+  });
+
   it('the agent search reads every fact the section shows of an agent', () => {
     // DP18 and DP43: a person remembers a fragment of a session name, a directory, or the pane a session runs in, so
     // the search reads all of them, anywhere in the field, and the pane comes from the connection presence keeps.

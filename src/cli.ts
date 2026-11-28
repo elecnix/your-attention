@@ -47,27 +47,83 @@ function readServerInfo(): { url: string; pid?: number } | undefined {
   }
 }
 
-/** What a your-attention inbox at this address says about itself, from GET /v1/info, or undefined when none answers there.
- * Another program on the address could answer 200 with JSON of its own, so the name has to match and each field has to hold
- * what the report can print. */
-async function infoOf(url: string): Promise<{ name: string; id?: string; protocol?: number } | undefined> {
+/** What a your-attention inbox says about itself at GET /v1/info. */
+type InboxInfo = { name: string; id?: string; protocol?: number };
+
+/** Why no usable answer came back in the two seconds a probe allows, in the words of what happened. A timeout, a refused
+ * connection and a name that does not resolve are three different facts, and the first is not the negative of the probe.
+ * `fetch` fails with a `TypeError` whose `cause` carries the socket error, and happy-eyeballs wraps both families in an
+ * `AggregateError`, so the reason comes from the innermost failure. */
+function whyNoAnswer(e: unknown): string {
+  const named = (v: unknown, name: string) => typeof v === 'object' && v !== null && (v as { name?: unknown }).name === name;
+  if (named(e, 'TimeoutError') || named(e, 'AbortError')) return 'timed out after 2 seconds';
+  let cause: unknown = typeof e === 'object' && e !== null ? (e as { cause?: unknown }).cause : undefined;
+  if (cause instanceof AggregateError && cause.errors.length) cause = cause.errors[0];
+  const code = typeof cause === 'object' && cause !== null ? (cause as { code?: unknown }).code : undefined;
+  if (code === 'ECONNREFUSED') return 'connection refused';
+  if (code === 'ENOTFOUND') return 'no such host';
+  if (code === 'ECONNRESET') return 'connection reset';
+  if (cause instanceof Error && cause.message) return cause.message;
+  if (e instanceof Error && e.message) return e.message;
+  return String(e);
+}
+
+/** What GET /v1/info at this address says about itself, or what stopped the probe within the two seconds it allows.
+ * Another program on the address could answer 200 with JSON of its own, so the name has to match and each field has to
+ * hold what the report can print. A failure is a sentence for the report, and it makes no claim beyond what the probe saw. */
+async function probeInfo(url: string): Promise<{ info: InboxInfo } | { failure: string }> {
   try {
     const res = await fetch(`${url}/v1/info`, { signal: AbortSignal.timeout(2000) });
-    if (!res.ok) return undefined;
-    const info = (await res.json()) as { name?: unknown; id?: unknown; protocol?: unknown } | null;
-    if (info?.name !== 'your-attention') return undefined;
+    if (!res.ok) return { failure: `answered ${res.status}` };
+    const info = (await res.json().catch(() => undefined)) as { name?: unknown; id?: unknown; protocol?: unknown } | undefined;
+    if (info?.name !== 'your-attention') return { failure: 'answered, but not an inbox' };
     return {
-      name: 'your-attention',
-      ...(typeof info.id === 'string' ? { id: info.id } : {}),
-      ...(typeof info.protocol === 'number' ? { protocol: info.protocol } : {}),
+      info: {
+        name: 'your-attention',
+        ...(typeof info.id === 'string' ? { id: info.id } : {}),
+        ...(typeof info.protocol === 'number' ? { protocol: info.protocol } : {}),
+      },
     };
-  } catch {
-    return undefined;
+  } catch (e) {
+    return { failure: `no answer: ${whyNoAnswer(e)}` };
   }
+}
+
+/** What a your-attention inbox at this address says about itself, from GET /v1/info, or undefined when none answers there. */
+async function infoOf(url: string): Promise<InboxInfo | undefined> {
+  const probe = await probeInfo(url);
+  return 'info' in probe ? probe.info : undefined;
 }
 
 /** Whether an inbox answers at this address. */
 const answers = async (url: string): Promise<boolean> => (await infoOf(url)) !== undefined;
+
+/** What the address of a paired inbox does: `reachable`, or what the unauthenticated probe saw instead. It says nothing
+ * about the pairing's token, which is a different question with its own call, so a timeout here never reads as a verdict
+ * on the token. */
+async function reachOf(url: string): Promise<string> {
+  const probe = await probeInfo(url);
+  return 'info' in probe ? 'reachable' : probe.failure;
+}
+
+/** What the token of a paired inbox does, from the authenticated GET /v1/unread an agent runs to ask for its answers:
+ * `approved`, `rejected`, or `unknown` and why. Only a 401 or 403 means the operator has to act, and only a failed
+ * connection or a slow answer turns the verdict into `unknown`, so a timeout can neither make an approved token look
+ * rejected nor hide a rejection. */
+async function approvalOf(url: string, token: string): Promise<string> {
+  let res: Response;
+  try {
+    res = await fetch(`${url}/v1/unread`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(2000) });
+  } catch (e) {
+    return `unknown: ${whyNoAnswer(e)}`;
+  }
+  if (res.status === 401) return 'rejected: 401 unrecognised token';
+  if (res.status === 403) return 'rejected: 403 the token may not read';
+  if (res.status === 423) return 'unknown: the inbox is locked by its PIN';
+  if (!res.ok) return `unknown: answered ${res.status}`;
+  const body = (await res.json().catch(() => undefined)) as { unread?: unknown; cards?: unknown } | undefined;
+  return typeof body?.unread === 'number' && Array.isArray(body?.cards) ? 'approved' : 'unknown: answered 200 without an unread count';
+}
 
 /** The address of the inbox this machine runs, when one answers there. */
 async function runningUrl(): Promise<string | undefined> {
@@ -354,7 +410,7 @@ switch (command) {
     if (fs.existsSync(db)) files.push(['database', `${db}, ${bytes(fs.statSync(db).size)}`]);
     files.push(['tokens', tokens.length ? tokens.join(', ') : 'none yet']);
 
-    // The inboxes this machine paired with, and whether each one answers.
+    // The inboxes this machine paired with: what each address does, and what each pairing's token does.
     const pairings: [string, string][] = [];
     for (const [role, file] of [['agent', 'client.json'], ['owner', 'owner.json']] as const) {
       const text = readHome(file, home);
@@ -366,7 +422,12 @@ switch (command) {
       // The file parses to anything at all: `null` and a bare number parse without an error.
       const url = typeof pairing === 'object' && pairing !== null ? (pairing as { url?: unknown }).url : undefined;
       if (!url || typeof url !== 'string') { pairings.push([role, `${file} holds no address`]); continue; }
-      pairings.push([role, `${url} (${file}, ${(await answers(url)) ? 'answering' : 'not answering'})`]);
+      // A pairing writes its address and its token together, so an address without one is a file that needs pairing again.
+      const token = (pairing as { token?: unknown }).token;
+      if (typeof token !== 'string' || !token) { pairings.push([role, `${url} (${file} holds no token)`]); continue; }
+      // The two probes answer different questions, so they run beside each other and neither stands in for the other.
+      const [reach, approval] = await Promise.all([reachOf(url), approvalOf(url, token)]);
+      pairings.push([role, `${url}, ${reach} (${file}, ${approval})`]);
     }
     if (!pairings.length) pairings.push(['none', 'pair with `your-attention pair <url>`']);
 

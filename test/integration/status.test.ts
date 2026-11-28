@@ -78,13 +78,16 @@ describe('your-attention status', () => {
     assert.match(out, /Paired inboxes\n\s+none\s+pair with/);
   }));
 
-  it('lists a pairing and whether that inbox answers', async () => {
+  it('lists a pairing with what its address does and what its token does', async () => {
     const h = await start();
     try {
       await withHome(async (machine) => {
         fs.writeFileSync(path.join(machine, 'client.json'), JSON.stringify({ url: h.server.url, token: h.agentToken }));
+        fs.writeFileSync(path.join(machine, 'owner.json'), JSON.stringify({ url: h.server.url, token: h.server.ownerToken }));
         const out = await reportFor(machine);
-        assert.ok(out.includes(`${h.server.url} (client.json, answering)`), out);
+        // The reach of the address sits beside the URL; the fate of the token sits beside the file that holds it.
+        assert.ok(out.includes(`${h.server.url}, reachable (client.json, approved)`), out);
+        assert.ok(out.includes(`${h.server.url}, reachable (owner.json, approved)`), out);
         // A machine that runs no inbox still shows where its agents send their cards.
         assert.match(out, /state\s+none on this machine/);
       })();
@@ -93,9 +96,82 @@ describe('your-attention status', () => {
     }
   });
 
-  it('says a pairing that does not answer does not answer', withHome(async (home) => {
-    fs.writeFileSync(path.join(home, 'client.json'), JSON.stringify({ url: 'http://127.0.0.1:1', token: 't' }));
-    assert.ok((await reportFor(home)).includes('http://127.0.0.1:1 (client.json, not answering)'));
+  it('says a pairing whose token the inbox refuses is rejected, and why', async () => {
+    const h = await start();
+    try {
+      await withHome(async (machine) => {
+        fs.writeFileSync(path.join(machine, 'client.json'), JSON.stringify({ url: h.server.url, token: 'ya-not-a-real-token' }));
+        const out = await reportFor(machine);
+        // The address answers (so the pairing is not a network problem), but the token is refused.
+        assert.ok(out.includes(`${h.server.url}, reachable (client.json, rejected: 401 unrecognised token)`), out);
+      })();
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('says a pairing to an address that refuses the connection has no answer, and its token stays unknown', withHome(async (home) => {
+    // A port that was listening and no longer is: refused, and low enough (unlike port 1) not to trip fetch's blocked-port list.
+    const once = http.createServer();
+    await new Promise<void>((listening) => once.listen(0, '127.0.0.1', listening));
+    const { port } = once.address() as AddressInfo;
+    await new Promise<void>((closed) => once.close(() => closed()));
+    fs.writeFileSync(path.join(home, 'client.json'), JSON.stringify({ url: `http://127.0.0.1:${port}`, token: 't' }));
+    const out = await reportFor(home);
+    assert.ok(out.includes(`http://127.0.0.1:${port}, no answer: connection refused (client.json, unknown: connection refused)`), out);
+  }));
+
+  it('reads a slow inbox as a timeout in both probes, never as a rejected token', withHome(async (home) => {
+    // The inbox answers both calls, but after the two-second budget each probe has.
+    const slow = http.createServer((_req, res) => {
+      res.on('error', () => {});
+      setTimeout(() => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ name: 'your-attention', unread: 0, cards: [] }));
+      }, 3000).unref();
+    });
+    await new Promise<void>((listening) => slow.listen(0, '127.0.0.1', listening));
+    try {
+      const { port } = slow.address() as AddressInfo;
+      fs.writeFileSync(path.join(home, 'client.json'), JSON.stringify({ url: `http://127.0.0.1:${port}`, token: 't' }));
+      const out = await reportFor(home);
+      assert.ok(out.includes(`http://127.0.0.1:${port}, no answer: timed out after 2 seconds (client.json, unknown: timed out after 2 seconds)`), out);
+      // A timeout is not a verdict on the token: the word never shows up beside one.
+      assert.ok(!out.includes('rejected'), out);
+    } finally {
+      slow.closeAllConnections();
+      await new Promise<void>((closed) => slow.close(() => closed()));
+    }
+  }));
+
+  it('keeps saying reachable beside a token the inbox could not verify', withHome(async (home) => {
+    // The unauthenticated probe answers at once, and the authenticated read stalls past its own budget.
+    const split = http.createServer((req, res) => {
+      res.on('error', () => {});
+      if (req.url === '/v1/info') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ name: 'your-attention', id: 'split' }));
+        return;
+      }
+      setTimeout(() => res.end('{}'), 5000).unref();
+    });
+    await new Promise<void>((listening) => split.listen(0, '127.0.0.1', listening));
+    try {
+      const { port } = split.address() as AddressInfo;
+      fs.writeFileSync(path.join(home, 'client.json'), JSON.stringify({ url: `http://127.0.0.1:${port}`, token: 't' }));
+      const out = await reportFor(home);
+      // The reach of the address stands on its own observation, and the unfinished token check is unknown, not rejected.
+      assert.ok(out.includes(`http://127.0.0.1:${port}, reachable (client.json, unknown: timed out after 2 seconds)`), out);
+      assert.ok(!out.includes('rejected'), out);
+    } finally {
+      split.closeAllConnections();
+      await new Promise<void>((closed) => split.close(() => closed()));
+    }
+  }));
+
+  it('reads a pairing file with an address but no token as a file that holds no token', withHome(async (home) => {
+    fs.writeFileSync(path.join(home, 'client.json'), JSON.stringify({ url: 'http://127.0.0.1:1' }));
+    assert.ok((await reportFor(home)).includes('http://127.0.0.1:1 (client.json holds no token)'));
   }));
 
   it('reads a pairing file that parses to anything but an address as one without an address', withHome(async (home) => {

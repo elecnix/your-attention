@@ -314,7 +314,7 @@ The inbox deletes a cleared card 30 days after you clear it. It also deletes a c
 
 `clear`, `reset` and `stop` act on the inbox this machine runs. `login-url` and `open` sign in to that inbox, or, on a machine that runs none, to the inbox it paired with as owner, such as a cloud inbox: `your-attention pair <url> --role owner`.
 
-`your-attention status` says what runs here before you start or stop anything: whether the inbox on this machine answers, its address, pid, inbox id, PIN and usage setting, the home directory with its database, token files, service and log, the inboxes this machine paired with and whether each answers, and `YOUR_ATTENTION_URL` or `YOUR_ATTENTION_TOKEN` when they are set, since they win over the files. It prints the names of the token files and of those two variables, never their contents, so a secret stays out of the scrollback.
+`your-attention status` says what runs here before you start or stop anything: whether the inbox on this machine answers, its address, pid, inbox id, PIN and usage setting, the home directory with its database, token files, service and log, the inboxes this machine paired with, whether each address is `reachable` and whether each token is `approved` or `rejected`, and `YOUR_ATTENTION_URL` or `YOUR_ATTENTION_TOKEN` when they are set, since they win over the files. It prints the names of the token files and of those two variables, never their contents, so a secret stays out of the scrollback.
 
 ### Answer in a terminal
 
@@ -472,13 +472,16 @@ You need a Cloudflare account with R2 turned on once in the dashboard, a workers
 
    A hosted run ends by asking the site it deployed: it signs a fresh inbox address with the same secret the Worker checks, then requests that inbox's page and its `/v1/info`. Both have to answer 200 with the page title and a version, so a deploy that breaks the page turns red in seconds rather than being found by the first person who opens their inbox. The check reads the repository variable `WORKERS_SUBDOMAIN`, the part before `.workers.dev`.
 
-5. In single mode, open `https://app.<subdomain>.workers.dev/#token=<owner token>`. In hosted mode, add an invite code. Codes need 20 characters or more, and the last number is how many inboxes the code creates:
+5. In single mode, open `https://app.<subdomain>.workers.dev/#token=<owner token>`. In hosted mode, add an invite code. Codes need 20 characters or more, and the value is `<uses> <moment>`: how many inboxes the code creates and when it stops.
 
    ```sh
-   npx wrangler kv key put invite:$(openssl rand -hex 16) 5 --binding INVITES --remote
+   code=$(openssl rand -hex 16)
+   npx wrangler kv key put "invite:$code" "5 2027-01-01T00:00:00Z" --expiration-ttl 31536000 --binding INVITES --remote
    ```
 
-   That command doesn't print the code. Put it in a variable first if you want to give it out.
+   The registry refuses the code once the clock passes that moment, and `--expiration-ttl` gives the key its own life in KV. A value with only a count has no moment, and the registry refuses it.
+
+   That command doesn't print the code. `$code` holds it, so you can give it out.
 
 In hosted mode, each inbox writes its daily usage counts to the `your_attention_usage` Analytics Engine dataset in your account, with an id made from its invite code. `your-attention telemetry report --invites <file>` lists usage per invite and flags an invite with many clients in one inbox. Each line of the file is a code and a label. It needs `CLOUDFLARE_ACCOUNT_ID` and a `CLOUDFLARE_API_TOKEN` with Account Analytics Read.
 

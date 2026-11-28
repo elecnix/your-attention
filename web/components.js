@@ -812,15 +812,100 @@ export function PinMove({ title, up, down, onMove }) {
   return h('span', { className: 'pin-move' }, arrow('up', up), arrow('down', down));
 }
 
-/** The card's tags as chips, `topic: billing`, each with its pin, then the agent that posted it with a pin of its own. */
+/** Send one agent a card, as the All agents section and the agent chip of a card both do. The inbox keeps it until a
+ * session of that agent takes it, so an agent that is offline gets it when it connects (DP19, DP24). */
+async function sendAgentCard(agent, text) {
+  const res = await api(`${BASE}v1/send`, { agent, text });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || `the inbox answered ${res.status}`);
+  return body;
+}
+
+/** What the person reads after a send: whether a connection took the card now, or the card waits for the session. */
+function sentNotice(name, sent) {
+  return sent.deliveredAt
+    ? `Sent to ${name}: the card is on its stream now.`
+    : `Waiting for ${name}: it is offline, so the card arrives when its session connects.`;
+}
+
+/** A message to one agent, opened from that agent's chip on a card. The heading names the agent, so a person who scrolled
+ * cannot send to another one. Escape and Cancel close it without sending, a modal dialog keeps Tab inside it and gives
+ * focus back to the chip, and a send the inbox refuses stays open with what the person wrote. */
+export function AgentMessageDialog({ agent, name, onClose, onSent }) {
+  const ref = React.useRef(null);
+  const field = React.useRef(null);
+  const [text, setText] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState('');
+  React.useEffect(() => {
+    if (ref.current && !ref.current.open) ref.current.showModal();
+    field.current?.focus();
+  }, []);
+  const draft = text.trim();
+  // A modal dialog keeps Tab inside it in most browsers, but Chromium hands the last Tab to the page behind the backdrop.
+  // The form holds the only two controls of the dialog, so cycling them here keeps focus where the person is looking.
+  const cycle = (e) => {
+    if (e.key !== 'Tab') return;
+    const controls = [...ref.current.querySelectorAll('button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), a[href]')];
+    if (!controls.length) return;
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  };
+  async function send(e) {
+    e.preventDefault();
+    if (!draft || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const sent = await sendAgentCard(agent, draft);
+      // Closing hands focus back to the chip before the note lands under it.
+      ref.current?.close();
+      onSent(sentNotice(name, sent));
+    } catch (err) {
+      // The draft stays: a field that empties on a refused send loses what the person wrote, and a send that goes
+      // nowhere must say so where the person is looking.
+      setError(`The card did not go: ${String((err && err.message) || err)}`);
+      setBusy(false);
+    }
+  }
+  return h(BarDialog, { dialogRef: ref, className: 'dialog-frame send-dialog', titleId: 'send-title', title: `Send a card to ${name}`, onClose },
+    h('p', { className: 'muted' }, `Your message goes to ${name}, and arrives as a card on that agent's stream.`),
+    h('form', { className: 'agent-compose', onSubmit: send, onKeyDown: cycle },
+      h('textarea', { ref: field, rows: 3, 'aria-label': 'Message', value: text, placeholder: `Message to ${name}`,
+        onChange: (e) => setText(e.target.value),
+        // Command+Enter or Control+Enter sends, as it does on a card.
+        onKeyDown: (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(e); } }),
+      error && h('p', { className: 'note warn', role: 'alert' }, error),
+      h('div', { className: 'agent-compose-actions' },
+        h('button', { type: 'submit', className: 'btn primary', disabled: busy || !draft }, busy ? 'Sending\u2026' : 'Send'),
+        h('button', { type: 'button', className: 'btn', onClick: () => ref.current?.close() }, 'Cancel'))));
+}
+
+/** The agent chip of a card: the name reads as it always did, and a click opens a message dialog for that agent. The
+ * line under the chips repeats what the section's row says about a send, so the person reads it on the card. */
+export function AgentMessageChip({ agent, name, pinned, onTogglePin }) {
+  const [open, setOpen] = React.useState(false);
+  const [sent, setSent] = React.useState('');
+  return h(React.Fragment, null,
+    h('span', { className: 'tag agent' },
+      h('button', { type: 'button', className: 'tag-label agent-message', title: `Send ${name} a card`, 'aria-haspopup': 'dialog',
+        onClick: () => setOpen(true) }, `Agent: ${name}`),
+      h(AgentPin, { agent, name, on: pinned, onToggle: onTogglePin })),
+    open && h(AgentMessageDialog, { agent, name, onClose: () => setOpen(false), onSent: (notice) => { setSent(notice); setOpen(false); } }),
+    sent && h('p', { className: 'note ok agent-sent', role: 'status' }, sent));
+}
+
+/** The card's tags as chips, `topic: billing`, each with its pin, then the agent that posted it, whose name opens the
+ * message dialog, with a pin of its own. */
 export function CardTags({ tags, isPinned, onToggle, agent, name, agentPinned }) {
   const entries = Object.entries(tags || {}).map(([k, v]) => [k, String(v).trim()]).filter(([, v]) => v);
   if (!entries.length && !agent) return null;
   return h('div', { className: 'tags' },
     entries.map((tag) => h('span', { key: tag[0], className: 'tag' },
       h('span', { className: 'tag-label' }, `${tag[0]}: ${tag[1]}`), h(TagPin, { tag, on: isPinned(tag), onToggle }))),
-    agent && h('span', { className: 'tag agent' },
-      h('span', { className: 'tag-label' }, `Agent: ${name}`), h(AgentPin, { agent, name, on: agentPinned, onToggle })));
+    agent && h(AgentMessageChip, { agent, name, pinned: agentPinned, onTogglePin: onToggle }));
 }
 
 // How long ago the agent sent the card, roughly. It moves on at each turn of the clock's minute.
@@ -1436,7 +1521,7 @@ export function PhoneLink() {
       h(BarIcon, null,
         h('rect', { x: 4, y: 1, width: 8, height: 14, rx: 1.75 }),
         h('path', { d: 'M7 12.5h2', strokeLinecap: 'round' }))),
-    open && h(BarDialog, { dialogRef: ref, className: 'qr-dialog', titleId: 'qr-title', title: 'Open this inbox on your phone', onClose: close },
+    open && h(BarDialog, { dialogRef: ref, className: 'dialog-frame', titleId: 'qr-title', title: 'Open this inbox on your phone', onClose: close },
       h('p', null, 'Scan the code with the phone camera. The phone opens the inbox signed in.'),
       h('div', { className: 'qr' }, qr && qr.failed
         ? h('p', { className: 'qr-failed' }, 'The QR code did not load. Copy the link below instead.')
@@ -1491,7 +1576,7 @@ const bodyError = (r) => r.json().then(
   (d) => Promise.reject(new Error(d.error || `The inbox answered ${r.status}.`)),
   () => Promise.reject(new Error(`The inbox answered ${r.status}.`)));
 
-/** The frame both top-bar dialogs share: the backdrop click, the escape key and the heading. */
+/** The frame the page's dialogs share: the backdrop click, the escape key and the heading. */
 function BarDialog({ dialogRef, className, titleId, title, onClose, children }) {
   return h('dialog', { ref: dialogRef, className, onClose, onClick: (e) => { if (e.target === dialogRef.current) onClose(); }, 'aria-labelledby': titleId },
     h('h2', { id: titleId }, title), children);
@@ -1539,7 +1624,7 @@ export function DevicesLink() {
       h(BarIcon, null,
         h('circle', { cx: 5.5, cy: 8, r: 2.75 }),
         h('path', { d: 'M8.25 8H14 M12 8v2.5 M10 8v2', strokeLinecap: 'round' }))),
-    open && h(BarDialog, { dialogRef: ref, className: 'qr-dialog devices-dialog', titleId: 'devices-title', title: 'Devices signed in to this inbox', onClose: close },
+    open && h(BarDialog, { dialogRef: ref, className: 'dialog-frame devices-dialog', titleId: 'devices-title', title: 'Devices signed in to this inbox', onClose: close },
       h('p', null, 'Each browser, phone and machine holds its own key. Signing a device out ends that key, and the others keep working.'),
       error && h('p', { className: 'note warn', role: 'alert' }, error),
       !tokens && !error && h('p', { className: 'muted' }, 'Reading the list…'),
@@ -1614,18 +1699,11 @@ function AgentRow({ agent, pinned, showId, onTogglePin, writing, onWrite, onClos
     setBusy(true);
     setResult(null);
     try {
-      const res = await api(`${BASE}v1/send`, { agent: agent.id, text: sent });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(body.error || `the inbox answered ${res.status}`);
+      const body = await sendAgentCard(agent.id, sent);
       // The field empties only while it still shows what went: a message the person typed during the send stays.
       setText((current) => (current.trim() === sent ? '' : current));
       // The inbox says whether a connection took the card, so the person knows if it waits for the session.
-      setResult({
-        ok: true,
-        message: body.deliveredAt
-          ? `Sent to ${agent.name}: the card is on its stream now.`
-          : `Waiting for ${agent.name}: it is offline, so the card arrives when its session connects.`,
-      });
+      setResult({ ok: true, message: sentNotice(agent.name, body) });
     } catch (err) {
       setResult({ ok: false, message: `The card did not go: ${String((err && err.message) || err)}` });
     } finally {

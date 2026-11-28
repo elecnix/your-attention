@@ -293,6 +293,8 @@ A section of the queue, **All agents**, is folded away by default, one line of t
 
 A new card goes to each open connection that reports that agent id, as a guidance event goes to its agents. When the first send happens, the inbox sets `deliveredAt`. Until a connection reports the agent, the card waits.
 
+The agent chip of a card sends the same way. Its label, `Agent: <name>`, is a button that opens a modal dialog named for that agent, so a person who scrolled cannot send to another one. The field takes focus when the dialog opens, and Tab cycles between the field and the dialog's two buttons. Escape and **Cancel** close it, and focus returns to the chip. **Send** posts `POST /v1/send` for the agent of the card it was opened from, and the route is the one the section uses, so a message has one delivery path. When the inbox refuses a send, it keeps the draft in the field and states why, in the dialog. A send that goes closes the dialog, and the line under the card's chips says what the section's row says: that a connection took the card, or that the card waits for the session.
+
 It reaches the next session with that id as that session connects ([DP19](PRINCIPLES.md#dp19-an-answer-to-an-offline-agent-is-kept-and-agents-can-find-it)). An agent's state never stops the inbox from addressing it ([DP18](PRINCIPLES.md#dp18-each-card-shows-if-its-agent-is-listening-busy-or-not-connected)).
 
 Each send only hands the event to a socket. When the platform closes a socket without reporting it, that socket takes the event and loses it. So `deliveredAt` shows only that the inbox sent the card, never that a session holds it. Until the agent acknowledges the card, the inbox sends it again to each stream that opens. Any stream that opens hears a waiting card, but streams already open don't hear it again.
@@ -789,7 +791,7 @@ Inside the owner's `POST /v1/cards/<id>/answer`, each otp field takes `"approve"
 - An empty field doesn't get a ticket.
 - Any other value gets 400.
 
-The first decision is final. A later answer that repeats the same decision, or sends none, keeps the earlier value and doesn't create a second ticket. A later answer with the other decision gets 409. An approval in a [late answer](#late-answers) mints nothing, as the inbox drops `approval_<i>` from one. The inbox still stores the rest of that answer and delivers it, and the agent's answer text says the code was not approved because the card was closed. Dismissing the card leaves the otp field empty.
+The first decision is final. A later answer that repeats the same decision, or sends none, keeps the earlier value and doesn't create a second ticket. A later answer with the other decision gets 409. An approval in a [late answer](#late-answers) mints nothing, as the inbox drops `approval_<i>` from one. The inbox still stores the rest of that answer and delivers it, and the agent's answer text says the code was not approved because the card was closed. Dismissing the card leaves the otp field empty, and ends a ticket an earlier approval minted, so the session doesn't get a code.
 
 A ticket lasts 10 minutes. An agent with an open stream receives the answer within a second and redeems the ticket at once. The rest of the window covers an agent that is in the middle of a command, or one whose stream reconnects. A ticket older than that no longer matches when the person approved, so the agent asks again on a new card.
 
@@ -810,12 +812,12 @@ The agent stream receives the ticket, which only the posting session can redeem.
 1. The ticket exists, or the answer is 404.
 2. The token and the agent id are the ones that posted the card, or the answer is 403.
 3. The ticket is unused, or the answer is 409.
-4. The ticket hasn't expired, or the answer is 410.
+4. The ticket is unspent by a dismissal and hasn't expired, or the answer is 410.
 5. The key exists and still lists the session. Otherwise the answer is 409 or 403.
 
 Step 2's 403 reads `ticket <id> belongs to the session that posted card <card>, and only that session redeems it`.
 
-Step 3's 409 reads `ticket <id> was used at 14:03:12 UTC: a ticket gives one code. Post a new otp card for another code`.
+Step 3's 409 reads `ticket <id> was used at 14:03:12 UTC: a ticket gives one code. Post a new otp card for another code`. A ticket the person ended by dismissing its card answers 410 with `ticket <id> ended at 14:05:40 UTC: the person dismissed the card, which sends nothing. Post a new otp card for another code`.
 
 Next, the inbox reads the key and checks the SHA-256 of its bytes against the checksum taken at enrollment.
 
@@ -1425,7 +1427,7 @@ Every command reads its arguments through one parser. An unknown option, an opti
 
 `your-attention service serve|triage|bellwether --write` writes a launchd agent on macOS, at `~/Library/LaunchAgents/dev.your-attention.<name>.plist`, or a systemd user unit on Linux. The unit carries the `PATH` of the shell that wrote it, and `YOUR_ATTENTION_HOME` and `HERDR_BIN_PATH` when that shell sets them, because a service manager gives a unit a short `PATH` that finds neither `herdr` nor a secret source's tools. The launchd agent runs when it loads and restarts when it exits, and the systemd unit starts at login and restarts after 2 seconds. Loading the agent into `gui/$(id -u)` puts it in the person's desktop session, which a login at the console creates; a unit loaded from an SSH login ends with that shell.
 
-`your-attention status` reports the machine rather than changing it. The report starts with whether the inbox this machine runs answers, and gives its address, pid, inbox id, protocol, PIN state and usage setting. An address file left by a crashed inbox reads `not running`. Next come the home directory, its database size, the token files in it, the launchd or systemd unit, and `serve.log`. Each inbox this machine paired with follows, from `client.json` and `owner.json`, with whether that inbox answers. `YOUR_ATTENTION_URL` and `YOUR_ATTENTION_TOKEN` appear by name when they are set, since the client reads them before the files. The report prints the names of the three token files and of those two variables, and never a value from any of them, so a secret stays out of the scrollback. It exits 0 whether or not an inbox runs, and says which command starts one.
+`your-attention status` reports the machine rather than changing it. The report starts with whether the inbox this machine runs answers, and gives its address, pid, inbox id, protocol, PIN state and usage setting. An address file left by a crashed inbox reads `not running`. Next come the home directory, its database size, the token files in it, the launchd or systemd unit, and `serve.log`. Each inbox this machine paired with follows, from `client.json` and `owner.json`. A pairing's line says what its address does: `reachable` when `GET /v1/info` answers with the name `your-attention`, or what the probe saw instead, such as `no answer: timed out after 2 seconds` or `no answer: connection refused`. The line then says what the pairing's token does, from an authenticated `GET /v1/unread`: `approved`, `rejected: 401 unrecognised token`, or `unknown` and what stopped the call, so a timeout never makes an approved token look rejected and a refusal never hides inside a timeout. `YOUR_ATTENTION_URL` and `YOUR_ATTENTION_TOKEN` appear by name when they are set, since the client reads them before the files. The report prints the names of the three token files and of those two variables, and never a value from any of them, so a secret stays out of the scrollback. It exits 0 whether or not an inbox runs, and says which command starts one.
 
 ## The Cloudflare build
 
@@ -1437,9 +1439,9 @@ Every command reads its arguments through one parser. An unknown option, an opti
 
 With `MODE` set to `single`, the Worker serves one inbox, whose owner token is the `OWNER_TOKEN` secret. With `MODE` set to `hosted`, it serves many:
 
-- `POST /new {invite, pin?, neverAsk?}` takes one use of an invite code and returns the address of a new inbox and its owner sign-in link. `pin` is `{key, salt, iterations}`, which the landing page derives with `/pin-key.js`, as for `PUT /v1/pin`. With a `pin`, the inbox starts with that PIN, and the answer adds `unlock`, which the landing page puts in the tab's `sessionStorage` before it opens the inbox. KV keeps `invite:<code>` with the number of uses the operator allows, and a registry Durable Object counts the uses taken, one request at a time.
+- `POST /new {invite, pin?, neverAsk?}` takes one use of an invite code and returns the address of a new inbox and its owner sign-in link. `pin` is `{key, salt, iterations}`, which the landing page derives with `/pin-key.js`, as for `PUT /v1/pin`. With a `pin`, the inbox starts with that PIN, and the answer adds `unlock`, which the landing page puts in the tab's `sessionStorage` before it opens the inbox. KV keeps `invite:<code>` as `<uses> <moment>`, where the operator sets both, and a registry Durable Object counts the uses taken, one request at a time. The object reads the clock, so a code past its moment is refused even if the key is still stored.
 - Each inbox is at `/i/<id>/`. The person bookmarks the address and keeps it private. The address signs a browser in, and the PIN, when there is one, unlocks each tab.
-- The operator manages invites with `wrangler kv key put invite:<code> <uses> --binding INVITES --remote`. Codes need 20 characters or more, such as the 128 random bits of `openssl rand -hex 16`, and the Worker refuses a shorter one before any lookup.
+- The operator manages invites with `wrangler kv key put invite:<code> "<uses> <moment>" --expiration-ttl <seconds> --binding INVITES --remote`, where the moment is when the code stops, such as `2027-01-01T00:00:00Z`. The TTL gives the key its own life in KV, and the registry refuses the code past its moment as well, so a key the store kept cannot be spent. Codes need 20 characters or more, such as the 128 random bits of `openssl rand -hex 16`, and the Worker refuses a shorter one before any lookup. A value with no moment is refused, because a code minted before codes expired would otherwise create inboxes for ever.
 - An address is 20 random hex digits and 12 hex digits of an HMAC over them, keyed by the `INBOX_ID_SECRET` secret. The Worker checks the HMAC, so a guessed address costs no KV read and reaches no Durable Object. Changing the secret makes every address invalid.
 - Each inbox's sign-in cookie has the path `/i/<id>/`, so signing in to one inbox leaves another one's cookie alone.
 - Each inbox keeps its own VAPID key and push devices in its Durable Object, and the Worker serves the service worker, manifest and icons under `/i/<id>/` like the rest of the page. [Web Push](#web-push) says what pushes. A push runs under `ctx.waitUntil`, so a slow push service never delays the card, and it costs a request to the push service for each device.
@@ -1447,8 +1449,8 @@ With `MODE` set to `single`, the Worker serves one inbox, whose owner token is t
 The Worker counts each request before it reaches a Durable Object, with two Workers rate limiting bindings, and answers 429 past them. `LIMITER` counts signed-in calls per inbox and client address, 300 a minute. `ANON_LIMITER` counts calls without a token per client address, 100 a minute, including `POST /new`. So a stranger without a token can't use up the owner's budget. Both limits are approximate, since Cloudflare counts per location. The hard limits are the budgets each inbox applies itself:
 
 - 100 MB of files over the inbox's life, from `UPLOAD_LIMIT_BYTES`.
-- 20 MB of database storage, from `STORAGE_LIMIT_BYTES`. The Durable Object adds up its rows once, then adds or subtracts the size of each write.
-- 2,000 file downloads a day for each client, from `ATTACHMENT_READS_PER_DAY`.
+- 20 MB of database storage, from `STORAGE_LIMIT_BYTES`. The Durable Object adds up its rows once, then adds or subtracts the size of each write. A post holds the room its card will take from its first await, so two posts that arrive together cannot both fit under the same room.
+- 2,000 file downloads a day for each client, from `ATTACHMENT_READS_PER_DAY`. A download of a file the lifecycle rule deleted costs nothing.
 - 500 cards on show, from `SHOWN_CARDS_LIMIT`.
 
 R2 deletes each file 30 days after its upload, by the lifecycle rule in `cloudflare/main.tf`.

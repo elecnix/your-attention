@@ -307,6 +307,9 @@ export const MAX_ANSWER_IMAGE_BYTES = 10 * 1024 * 1024;
 export const MIN_FILE_CHARGE = 64 * 1024;
 /** The largest card, as stored, without its files. */
 export const MAX_CARD_BYTES = 256 * 1024;
+/** The room a post holds while it awaits: a card's JSON is at most MAX_CARD_BYTES, and its search entry holds the
+ * title and text again, so twice that covers the most a post adds. */
+const STORAGE_POST_BYTES = 2 * MAX_CARD_BYTES;
 export const MAX_SOURCE_BYTES = 64 * 1024;
 export const MAX_FROM_CHARS = 80;
 export const MAX_VERSIONS = 50;
@@ -493,6 +496,8 @@ export class Inbox {
   private readonly blobs: BlobStore;
   private readonly uploadLimit: number | undefined;
   private readonly storageLimit: number | undefined;
+  /** The bytes a post holds while it awaits, which count as stored for every other write until it commits. */
+  private storageReserved = 0;
   private readonly readsPerDay: number | undefined;
   private readonly checkDiagram: DiagramCheck | undefined;
   private readonly checkBody: ((body: string) => string[]) | undefined;
@@ -543,7 +548,8 @@ export class Inbox {
 
   /** `keepPresence` is for a platform whose sockets outlive the object, such as a Durable Object that wakes from hibernation.
    * `uploadLimitBytes` caps the bytes of every file this inbox ever stores. Deleting a file gives none back.
-   * `storageLimitBytes` caps what the inbox keeps in its storage now. A full inbox takes only writes that free space.
+   * `storageLimitBytes` caps what the inbox keeps in its storage now. A full inbox takes only writes that free space, and
+ * a post holds the room its card will take until it commits, so one that arrives meanwhile counts it as stored.
    * `attachmentReadsPerDay` caps how many files the inbox serves in a day. */
   constructor(store: Storage, now: () => number = Date.now, blobs: BlobStore = new MemoryBlobs(), opts: InboxOptions = {}) {
     // Each write to a card or an answer also writes the card's summary, which GET /v1/state reads.
@@ -1525,6 +1531,20 @@ export class Inbox {
    * then the card commits in one synchronous step, and the files it replaced are deleted. */
   async postCardWithFiles(caller: Caller, input: NewCard): Promise<Card> {
     if (!input || typeof input !== 'object') throw new InboxError(400, 'card must be an object');
+    // Hold the room this card will take from before the first await, so a post that arrives in between counts it as
+    // stored. Without it, both read a store under its limit and both commit past it. The file budget reserves its bytes
+    // the same way, and gives them back when the post fails.
+    if (this.storageFull()) throw new InboxError(507, 'this inbox is full: remove cards, templates or widgets to make room');
+    const release = this.reserveStorage();
+    try {
+      return await this.postCardWithFilesHolding(caller, input);
+    } finally {
+      release();
+    }
+  }
+
+  /** postCardWithFiles with its room held: the awaits in here are why the caller reserves before them. */
+  private async postCardWithFilesHolding(caller: Caller, input: NewCard): Promise<Card> {
     // Only herdr names a pane's agent and tab: a place the agent sent is dropped.
     // Only herdr names a pane's agent and tab: the places go around postCard, so an agent cannot supply one.
     const approvals = this.cleanApprovals(input.approvals, input.kind ?? 'ask');
@@ -1582,9 +1602,17 @@ export class Inbox {
     return card;
   }
 
-  /** Whether the inbox keeps more than its storage limit. A full inbox takes only writes that free space. */
+  /** Whether the inbox keeps more than its storage limit, counting the room each post holds until it commits. A full
+   * inbox takes only writes that free space. */
   storageFull(): boolean {
-    return this.storageLimit !== undefined && (this.store.bytes?.() ?? 0) >= this.storageLimit;
+    return this.storageLimit !== undefined && (this.store.bytes?.() ?? 0) + this.storageReserved >= this.storageLimit;
+  }
+
+  /** Hold the room a post will take, and return the refund for the commit or the failure. */
+  private reserveStorage(): () => void {
+    if (this.storageLimit === undefined) return () => {};
+    this.storageReserved += STORAGE_POST_BYTES;
+    return () => { this.storageReserved = Math.max(0, this.storageReserved - STORAGE_POST_BYTES); };
   }
 
   /** The bytes of files this inbox has stored since it was created, and its lifetime limit, if it has one. */
@@ -1601,17 +1629,35 @@ export class Inbox {
     const file = card.attachments?.find((f) => f.id === id)
       ?? [answer, ...(answer?.previous ?? [])].flatMap((a) => a?.images ?? []).find((f) => f.id === id);
     if (!file) throw new InboxError(404, 'unknown attachment');
-    // Each client has its own daily budget, so an agent's downloads never use up the owner's. A refused download reads no blob.
-    if (this.readsPerDay !== undefined) {
-      const key = `reads:${new Date(this.now()).toISOString().slice(0, 10)}:${caller.token}`;
-      const n = this.store.get<{ key: string; n: number }>('meta', key)?.n ?? 0;
-      if (n >= this.readsPerDay) throw new InboxError(429, `you downloaded ${this.readsPerDay} files from this inbox today`);
-      this.store.put('meta', key, { key, n: n + 1 });
+    // Each client has its own daily budget, so an agent's downloads never use up the owner's. The day's read is taken
+    // before the blob and given back when nothing came of it, so a download the inbox refuses costs nothing.
+    const refund = this.readsPerDay === undefined ? () => {} : this.chargeRead(caller);
+    let blob: { bytes: Uint8Array<ArrayBuffer>; type: string } | undefined;
+    try {
+      blob = await this.blobs.get(id);
+    } catch (e) {
+      refund();
+      throw e;
     }
-    const blob = await this.blobs.get(id);
     // A cloud inbox deletes files after a while, and the card keeps listing them.
-    if (!blob) throw new InboxError(410, `${file.name} is no longer stored`);
+    if (!blob) {
+      refund();
+      throw new InboxError(410, `${file.name} is no longer stored`);
+    }
     return { file, bytes: blob.bytes };
+  }
+
+  /** Take one read from the caller's day, and return the refund for a download that read no file. */
+  private chargeRead(caller: Caller): () => void {
+    const limit = this.readsPerDay ?? 0;
+    const key = `reads:${new Date(this.now()).toISOString().slice(0, 10)}:${caller.token}`;
+    const n = this.store.get<{ key: string; n: number }>('meta', key)?.n ?? 0;
+    if (n >= limit) throw new InboxError(429, `you downloaded ${limit} files from this inbox today`);
+    this.store.put('meta', key, { key, n: n + 1 });
+    return () => {
+      const taken = this.store.get<{ key: string; n: number }>('meta', key)?.n ?? 0;
+      if (taken > 0) this.store.put('meta', key, { key, n: taken - 1 });
+    };
   }
 
   /** Why the person won't see a revision of this card, when they answered it or it is closed. The page keeps such a card in
@@ -2301,7 +2347,20 @@ export class Inbox {
     const sealed = [...sealedFields(card), ...(card.privileged ?? []), ...(card.otp ?? [])];
     const values = !input.values || typeof input.values !== 'object' || Array.isArray(input.values)
       ? {} : Object.fromEntries(Object.entries(input.values as Record<string, unknown>).filter(([k]) => !sealed.includes(k)));
-    return this.closeAs(card, 'dismissed', 'Nothing was sent to the agent.', { values, comment: String(input.comment ?? '').trim(), at: this.now() });
+    const closed = this.closeAs(card, 'dismissed', 'Nothing was sent to the agent.', { values, comment: String(input.comment ?? '').trim(), at: this.now() });
+    // An approval on this card minted a ticket, and a dismissal says nothing was sent, so no code may be redeemed from
+    // it. Removing the key is the other stop, and it ends every ticket for the key.
+    this.endCardTickets(card.id);
+    return closed;
+  }
+
+  /** End the tickets an approval on this card minted, before any of them is redeemed. */
+  private endCardTickets(card: string): void {
+    const at = this.now();
+    for (const t of this.store.list<OtpTicket>('otptickets')) {
+      if (t.card !== card || t.issuedAt !== undefined || t.endedAt !== undefined) continue;
+      this.store.put<OtpTicket>('otptickets', t.id, { ...t, endedAt: at });
+    }
   }
 
   /** The person takes back a card that triage sent to its agent. The card opens again and reads as never triaged, and
@@ -2685,6 +2744,7 @@ export class Inbox {
     if (ticket.token !== caller.token || ticket.agent !== agent) throw new InboxError(403, `ticket ${id} belongs to the session that posted card ${ticket.card}, and only that session redeems it`);
     if (ticket.issuedAt !== undefined) throw new InboxError(409, `ticket ${id} was used at ${utc(ticket.issuedAt)}: a ticket gives one code. Post a new otp card for another code`);
     const at = this.now();
+    if (ticket.endedAt !== undefined && ticket.endedAt <= at) throw new InboxError(410, `ticket ${id} ended at ${utc(ticket.endedAt)}: the person dismissed the card, which sends nothing. Post a new otp card for another code`);
     if (at >= ticket.expiresAt) throw new InboxError(410, `ticket ${id} ended at ${utc(ticket.expiresAt)}, ${TICKET_MS / 60_000} minutes after the approval. Post a new otp card for another code`);
     const store = this.otpKeys;
     if (!store) throw new InboxError(502, 'this inbox no longer keeps one-time code keys');
