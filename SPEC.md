@@ -760,7 +760,7 @@ Inside the owner's `POST /v1/cards/<id>/answer`, each otp field takes `"approve"
 - An empty field doesn't get a ticket.
 - Any other value gets 400.
 
-The first decision is final. A later answer that repeats the same decision, or sends none, keeps the earlier value and doesn't create a second ticket. A later answer with the other decision gets 409. An approval in a [late answer](#late-answers) mints nothing, as the inbox drops `approval_<i>` from one. The inbox still stores the rest of that answer and delivers it, and the agent's answer text says the code was not approved because the card was closed. Dismissing the card leaves the otp field empty, and ends a ticket an earlier approval minted, so a withdrawn approval sends no code.
+The first decision is final. A later answer that repeats the same decision, or sends none, keeps the earlier value and doesn't create a second ticket. A later answer with the other decision gets 409. An approval in a [late answer](#late-answers) mints nothing, as the inbox drops `approval_<i>` from one. The inbox still stores the rest of that answer and delivers it, and the agent's answer text says the code was not approved because the card was closed. Dismissing the card leaves the otp field empty, and ends a ticket an earlier approval minted, so the session doesn't get a code.
 
 A ticket lasts 10 minutes. An agent with an open stream receives the answer within a second and redeems the ticket at once. The rest of the window covers an agent that is in the middle of a command, or one whose stream reconnects. A ticket older than that no longer matches when the person approved, so the agent asks again on a new card.
 
