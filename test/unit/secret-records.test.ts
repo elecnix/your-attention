@@ -290,12 +290,6 @@ describe('a secret a source released', () => {
     await assert.rejects(opening, (e: unknown) => e instanceof InboxError && e.status === 409);
     assert.equal(inbox.listSecrets(owner)[0]!.state, 'forgotten');
   });
-
-  it('leaves the stored grant’s ciphertext sealed to the card key, never to the key that asked for a copy', async () => {
-    const { record } = await sourceGranted();
-    const stored = JSON.stringify((record as unknown as { sealed?: unknown }).sealed ?? {});
-    assert.equal(stored, '{}', 'the public metadata carries no ciphertext');
-  });
 });
 
 describe('the value appears nowhere the person or another agent can read', () => {

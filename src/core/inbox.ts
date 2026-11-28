@@ -3083,11 +3083,14 @@ export class Inbox {
   /** Tell each open stream that holds a record that it ended, and remember which tokens heard, so a stream that was
    * closed hears first when it opens. A session ignores one for a grant it never held. */
   private tellSecretEnd(record: SecretRecord, reason: 'revoked' | 'forgotten' | 'expired'): void {
-    const holders = new Set([record.token, ...(record.openedBy ?? [])].filter(Boolean));
+    // Every open stream of the agent hears, not only those in `openedBy`: an end must reach a holder even when the
+    // record has remembered all the sessions it can, and a session that never held it ignores the event. The list
+    // only decides who hears first after a reconnect.
     const told = new Set(record.told ?? []);
     for (const [k, subs] of this.agents) {
-      const token = k.slice(0, k.indexOf('\n'));
-      if (!holders.has(token) || told.has(token)) continue;
+      const sep = k.indexOf('\n');
+      const token = k.slice(0, sep);
+      if (k.slice(sep + 1) !== record.agent || told.has(token)) continue;
       const ev: AgentEvent = { type: 'secret', id: randomId(6), secret: secretInfo(record), reason };
       for (const send of subs) send(ev);
       told.add(token);
