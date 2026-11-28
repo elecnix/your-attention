@@ -1382,12 +1382,14 @@ export class Inbox {
     this.track(this.sendPushes(to, new TextEncoder().encode(text)));
   }
 
+  /** One encrypted message to each device. A device the push service has forgotten is dropped: the person cleared the
+   * site's data, or the browser dropped the subscription. */
   private async sendPushes(to: PushDevice[], payload: Uint8Array): Promise<void> {
+    if (!to.length) return;
     let vapid: Vapid;
     try { vapid = await this.vapidKeys(); } catch { return; }
     await Promise.all(to.map(async (d) => {
       const result = await sendPush(this.fetcher, vapid, d, payload, { ...(this.pushWait ? { wait: this.pushWait } : {}) });
-      // The push service forgot this device: the person cleared the site's data, or the browser dropped the subscription.
       if (result.gone) {
         try { this.store.delete('pushes', d.id); } catch { /* the inbox closed while the push ran */ }
       }
@@ -1459,17 +1461,7 @@ export class Inbox {
     try {
       // A device hears about a close only when its page said that close() works there and that its browser takes a push
       // which shows nothing. An iPhone gets neither a push that would cost it the subscription nor a notice that hides a card.
-      const devices = this.store.list<PushDevice>('pushes').filter(mayWakeForClose);
-      if (!devices.length) return;
-      let vapid: Vapid;
-      try { vapid = await this.vapidKeys(); } catch { return; }
-      const payload = new TextEncoder().encode(JSON.stringify({ close: ids }));
-      await Promise.all(devices.map(async (d) => {
-        const result = await sendPush(this.fetcher, vapid, d, payload, { ...(this.pushWait ? { wait: this.pushWait } : {}) });
-        if (result.gone) {
-          try { this.store.delete('pushes', d.id); } catch { /* the inbox closed while the push ran */ }
-        }
-      }));
+      await this.sendPushes(this.store.list<PushDevice>('pushes').filter(mayWakeForClose), new TextEncoder().encode(JSON.stringify({ close: ids })));
     } catch {
       // A closing push is a courtesy: a store that has gone away must not fail the answer that scheduled it.
     }
