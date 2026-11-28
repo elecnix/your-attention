@@ -134,6 +134,12 @@
   .tag-pin:hover, .tag-pin:focus-visible { opacity: 1; border-color: var(--line); }
   .tag-pin svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
   .tag-pin.on svg { fill: currentColor; }
+  /* The agent's name is a button: it reads as the label it was, and it opens the dialog that sends that agent a card. */
+  .agent-message { font: inherit; color: inherit; background: none; border: 0; padding: 2px 0; margin: 0; cursor: pointer; }
+  .agent-message:hover { text-decoration: underline; }
+  .agent-message:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 4px; }
+  /* What the card says after a send takes its own line under the chips, so no chip moves and the words read whole. */
+  .tags .agent-sent { flex-basis: 100%; margin: 0; font-size: calc(12px * var(--text-scale)); }
   .queue .fold-heading .tag-pin { margin: -4px 0; }
   /* A pinned group's heading carries the arrows that move its pin. They come from nowhere: out of sight until the
      heading is hovered or a control in it has the focus, and always there where the pointer cannot hover. */
@@ -462,19 +468,19 @@
   .phone, .devices-open { display: inline-flex; color: var(--muted); background: none; border: 0; padding: 0; cursor: pointer; }
   .phone:hover, .phone:focus-visible, .devices-open:hover, .devices-open:focus-visible { color: var(--ink); }
   .muted { color: var(--muted); }
-  .qr-dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--ink); padding: 20px; width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; }
-  .qr-dialog::backdrop { background: rgb(0 0 0 / .45); }
-  .qr-dialog h2 { font-size: calc(18px * var(--text-scale)); margin: 0 0 4px; }
-  .qr-dialog p { margin: 0 0 8px; }
+  .dialog-frame { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--ink); padding: 20px; width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; }
+  .dialog-frame::backdrop { background: rgb(0 0 0 / .45); }
+  .dialog-frame h2 { font-size: calc(18px * var(--text-scale)); margin: 0 0 4px; }
+  .dialog-frame p { margin: 0 0 8px; }
   .qr { display: flex; justify-content: center; margin: 12px 0; min-height: 120px; align-items: center; }
   .qr svg { width: min(260px, 100%); height: auto; aspect-ratio: 1; border-radius: 8px; }
   .qr-address { font-family: var(--font-code); font-size: 13px; overflow-wrap: anywhere; user-select: all; }
   .signin-code-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: center; gap: 4px 12px; margin: 0 0 10px; text-align: center; }
-  .qr-dialog .signin-code { font: 600 calc(24px * var(--text-scale))/1.2 var(--font-code); letter-spacing: .12em !important; font-weight: 600 !important; user-select: all; }
+  .dialog-frame .signin-code { font: 600 calc(24px * var(--text-scale))/1.2 var(--font-code); letter-spacing: .12em !important; font-weight: 600 !important; user-select: all; }
   /* The dialog scrolls on a short screen, and its buttons stay at its bottom edge, in reach. */
   .qr-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin: 12px -20px -20px; padding: 12px 20px 20px; position: sticky; bottom: -20px; background: var(--panel); border-top: 1px solid var(--line); }
   .to-queue { display: none; }
-  .qr-dialog code { font-size: .85em; overflow-wrap: anywhere; }
+  .dialog-frame code { font-size: .85em; overflow-wrap: anywhere; }
   .devices-dialog .devices { list-style: none; margin: 10px 0 4px; padding: 0; display: flex; flex-direction: column; gap: 8px; }
   .devices-dialog .device { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
   .devices-dialog .device-what { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -482,7 +488,7 @@
   .devices-dialog .device-facts { font-size: calc(12px * var(--text-scale)); color: var(--muted); }
   .devices-dialog .device-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; flex-basis: 100%; }
   .devices-dialog .device-actions .note { font-size: calc(12px * var(--text-scale)); margin: 0; flex-basis: 100%; }
-  .qr-dialog .note, .qr-dialog .muted { font-size: calc(13px * var(--text-scale)); }
+  .dialog-frame .note, .dialog-frame .muted { font-size: calc(13px * var(--text-scale)); }
   /* All agents: one folded line of the queue, which opens into the list the person sends a card from and pins. The
      rows are the queue's own width, so the actions sit at the right and the field opens under the row it belongs to. */
   .all-agents { margin: 2px 8px 0; }
@@ -511,9 +517,9 @@
   /* A pin stays dim until the row is under the pointer or focused, as the pin on a card does. */
   .all-agents .agent-actions .tag-pin { opacity: .55; }
   .all-agents .agent-row:hover .tag-pin, .all-agents .agent-row:focus-within .tag-pin, .all-agents .tag-pin.on { opacity: 1; }
-  .all-agents .agent-compose { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 2px; }
-  .all-agents .agent-compose textarea { width: 100%; font: inherit; font-size: calc(14px * var(--text-scale)); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; resize: vertical; }
-  .all-agents .agent-compose-actions { display: flex; gap: 6px; justify-content: flex-end; }
+  .all-agents .agent-compose, .send-dialog .agent-compose { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 2px; }
+  .all-agents .agent-compose textarea, .send-dialog .agent-compose textarea { width: 100%; font: inherit; font-size: calc(14px * var(--text-scale)); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; resize: vertical; }
+  .all-agents .agent-compose-actions, .send-dialog .agent-compose-actions { display: flex; gap: 6px; justify-content: flex-end; }
   .all-agents .agent-result { margin: 4px 0 0; font-size: calc(12px * var(--text-scale)); }
   /* A phone: the bar scrolls away, the title, the status and the links share the first row, and every control is big enough for a thumb. */
   @media (max-width: 760px) {
@@ -542,7 +548,7 @@
     /* A terminal screen keeps its lines, so it scrolls sideways; smaller text and padding show more of each line. The highlighter sets both inline or as important. */
     .layout .openui-code-block-syntax-highlighter { padding: 12px !important; }
     .layout .openui-code-block-syntax-highlighter, .layout .openui-code-block-syntax-highlighter code { font-size: 11px !important; }
-    .qr-dialog { padding: 16px; }
+    .dialog-frame { padding: 16px; }
     .qr-actions { margin: 12px -16px -16px; padding: 10px 16px 16px; bottom: -16px; }
     .qr { margin: 8px 0; }
     .qr svg { width: min(220px, 60vw); }
