@@ -127,7 +127,7 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
   const home = opts.home ?? homeDir();
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const store = new SqliteStorage(path.join(home, 'inbox.sqlite'));
-  const inbox = new Inbox(store, Date.now, new FileBlobs(path.join(home, 'files')), { build: nodeBuild(), checkDiagram: checkMermaid, checkBody: bodyErrors, fallbackBody, approvals: opts.approvals ?? herdrApprovals(), fetch: opts.fetch, secretSources: opts.secretSources, privileged: opts.privileged === false ? undefined : opts.privileged ?? defaultRunners(home, log), otpKeys: fileOtpKeys(home, instanceName()), pushRule: (state, card, collapsed) => notifies(state, card, collapsed) });
+  const inbox = new Inbox(store, Date.now, new FileBlobs(path.join(home, 'files')), { build: nodeBuild(), checkDiagram: checkMermaid, checkBody: bodyErrors, fallbackBody, approvals: opts.approvals ?? herdrApprovals(), fetch: opts.fetch, secretSources: opts.secretSources, privileged: opts.privileged === false ? undefined : opts.privileged ?? defaultRunners(home, log), otpKeys: fileOtpKeys(home, instanceName()), pushRule: (state, card, collapsed) => notifies(state, card, collapsed), notice: (line) => log(line) });
   const secret = await localToken(inbox, home, 'owner');
   await localToken(inbox, home, 'agent');
   await localToken(inbox, home, 'extension');
