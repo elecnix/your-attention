@@ -106,18 +106,15 @@ export async function sweepNotices({ base, waiting, api, serviceWorker = navigat
       return false;
     }
   };
-  if (typeof registration.getNotifications !== 'function') {
-    const result = say({ before: 0, after: 0, outcome: 'no-api' });
-    await send(result);
-    return { ...result, reported: report };
-  }
+  // A report the inbox refused, such as behind a PIN this tab cannot unlock on the worker's behalf, leaves the mark
+  // unset, so the next sweep reports instead.
+  const finish = async (result) => { say(result); return { ...result, reported: await send(result) }; };
+  if (typeof registration.getNotifications !== 'function') return finish({ before: 0, after: 0, outcome: 'no-api' });
   let listed;
   try {
     listed = await registration.getNotifications();
   } catch {
-    const result = say({ before: 0, after: 0, outcome: 'threw' });
-    await send(result);
-    return { ...result, reported: report };
+    return finish({ before: 0, after: 0, outcome: 'threw' });
   }
   const stale = staleNotices(listed, waiting);
   for (const notice of stale) {
@@ -126,8 +123,5 @@ export async function sweepNotices({ base, waiting, api, serviceWorker = navigat
   // The count after the sweep is the measurement: a browser whose `close()` does nothing reports the same number twice.
   let after = listed.length - stale.length;
   try { after = (await registration.getNotifications()).length; } catch { /* keep the count the closes imply */ }
-  const result = { before: listed.length, after, outcome: sweepOutcome(listed.length, after) };
-  say(result);
-  await send(result);
-  return { ...result, reported: report };
+  return finish({ before: listed.length, after, outcome: sweepOutcome(listed.length, after) });
 }

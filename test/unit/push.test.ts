@@ -492,7 +492,7 @@ describe('a push that closes the notices of answered cards', () => {
   });
 
   it('never sends a closing push to a phone that said its browser punishes one, which is how an iPhone keeps its subscription', async () => {
-    const { inbox, owner, agent, sent, settle, flush } = setup();
+    const { inbox, owner, agent, sent, settle, flush, store } = setup();
     const phone = await device('phone');
     inbox.savePush(owner, phone);
     // A page that closed a notice, on a browser whose push that shows nothing would cost it everything.
@@ -502,7 +502,7 @@ describe('a push that closes the notices of answered cards', () => {
     await inbox.answer(card.id, { values: {} });
     await flush();
     assert.equal(sent.length, 1, 'the notice push, and no wake-up that WebKit would count against the subscription');
-    assert.equal(inbox.nextDeadline() === undefined || inbox.nextDeadline()! > Date.now(), true, 'nothing waits for the alarm');
+    assert.equal(store.get('meta', 'notice-closes'), undefined, 'nothing waits for the alarm');
   });
 
   it('hears the sweep of a phone whose close() did nothing without waking that phone again', async () => {
