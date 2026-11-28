@@ -144,7 +144,7 @@ function describePin(pin: { set: boolean; neverAsk: boolean; lockedUntil: number
 
 /** A one-time link that signs a browser in, so the owner token stays out of the address bar and the browser history.
  * It signs in to the inbox this machine runs, or else to the inbox this machine paired with, such as a cloud inbox. */
-async function signInLink(): Promise<{ link: string; short?: string; expiresAt?: number }> {
+async function signInLink(): Promise<{ link: string; own: string; short?: string; expiresAt?: number }> {
   const local = runningHere();
   const paired = local ? undefined : ownerPairing();
   const target = local ?? paired ?? fail('No inbox runs on this machine. Start one with `your-attention start`, or pair this machine with your inbox as owner: `your-attention pair <url> --role owner`.');
@@ -154,12 +154,14 @@ async function signInLink(): Promise<{ link: string; short?: string; expiresAt?:
   if (res.status === 403 && !local) fail(notOwnerAdvice(target.url));
   const { code, short, expiresAt, error } = (await res.json().catch(() => ({}))) as { code?: string; short?: unknown; expiresAt?: unknown; error?: string };
   if (!res.ok || !code) fail(`Could not make a sign-in code: ${error ?? res.status}`);
-  const link = `${target.url}/#signin=${encodeURIComponent(code)}`;
-  // A phone cannot open an address that names this computer itself, so the link, and the code a terminal draws of it,
-  // name the first network address the inbox offers. A hosted inbox, and a paired one, keep their own address.
-  const address = reachableAddress(link, await networkFor(target));
+  const own = `${target.url}/#signin=${encodeURIComponent(code)}`;
+  // A phone cannot open an address that names this computer itself, so the link a command prints, and the code a terminal
+  // draws of it, name the first network address the inbox offers. A hosted inbox, and a paired one, keep their own
+  // address. `own` stays the address this machine reaches, which is what `open` hands the browser here.
+  const link = reachableAddress(own, await networkFor(target));
   return {
-    link: address,
+    link,
+    own,
     // An inbox from before short codes answers without one, so the command prints the link alone.
     ...(typeof short === 'string' && short.length === 8 ? { short } : {}),
     ...(typeof expiresAt === 'number' ? { expiresAt } : {}),
@@ -532,7 +534,7 @@ switch (command) {
     const { values } = parseCommand(command, { args: rest, options: { link: { type: 'boolean', default: false }, qr: { type: 'boolean', default: false }, style: { type: 'string', default: 'half' } } });
     const style = qrStyle(command, values.style);
     if (values.qr && !values.link) usageError(command, '--qr draws the code of the link, so it goes with --link');
-    const { link, short } = await signInLink();
+    const { link, own, short } = await signInLink();
     if (values.link) {
       // The code above the link. On a pipe the link is in the message below already, so stderr carries only the reason.
       if (values.qr) {
@@ -544,8 +546,10 @@ switch (command) {
       if (short) console.log(`Or type this code on the sign-in page: ${short.slice(0, 4)}-${short.slice(4)}`);
       break;
     }
+    // This machine opens its own address: a browser on it reaches the inbox at the loopback name even where the
+    // computer's `.local` name does not resolve.
     const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
-    execFile(opener, [link]);
+    execFile(opener, [own]);
     break;
   }
   case 'tui': {

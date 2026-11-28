@@ -1,9 +1,12 @@
 // `your-attention login-url` and `open --link` print a one-time sign-in link, which a terminal can also draw as a QR
 // code. This test runs the real command against a real inbox, and spends the code the way a phone would.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import type { Storage } from '../../src/core/storage.ts';
-import { runCli, start } from './harness.ts';
+import { runCli, start, until } from './harness.ts';
 
 /** The long code of a sign-in link, which is the part that signs a device in. */
 const CODE = /#signin=([0-9a-f]{32})/;
@@ -42,6 +45,36 @@ describe('the sign-in link a terminal prints', () => {
       const late = await login(older);
       assert.equal(late.status, 401);
       assert.match(((await late.json()) as { error: string }).error, /expired/);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('names the address a phone opens, and hands this machine its own', async (t) => {
+    // An inbox that listens on every interface has network addresses to offer. One bound to loopback alone has none, and
+    // a machine can carry no network interface at all, as a sandbox often does.
+    const h = await start({ host: '::' });
+    try {
+      const env: NodeJS.ProcessEnv = { ...process.env, YOUR_ATTENTION_HOME: h.home };
+      delete env['YOUR_ATTENTION_URL'];
+      delete env['YOUR_ATTENTION_TOKEN'];
+      const { addresses } = (await (await h.owner('GET', '/v1/addresses')).json()) as { addresses: string[] };
+      if (!addresses.length) {
+        t.skip('this machine lists no network address for a phone');
+        return;
+      }
+      const printed = await runCli(env, 'login-url');
+      const link = /^(http\S+)$/m.exec(printed.stdout)?.[1] ?? assert.fail(`no link in ${JSON.stringify(printed.stdout)}`);
+      assert.ok(link.startsWith(`${addresses[0]}/`), `${link} names the first network address, ${addresses[0]}`);
+      assert.doesNotMatch(link, /\/\/(localhost|127\.|\[::1\]|0\.0\.0\.0)[:/]/, 'a phone cannot open an address that names this computer');
+      // The browser on this machine gets the inbox's own address, which resolves here even where the `.local` name does not.
+      if (process.platform === 'win32') return;
+      const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-opener-'));
+      const opened = path.join(bin, 'opened');
+      for (const name of ['xdg-open', 'open']) fs.writeFileSync(path.join(bin, name), `#!/bin/sh\nprintf %s "$1" > ${opened}\n`, { mode: 0o755 });
+      await runCli({ ...env, PATH: `${bin}:${process.env['PATH'] ?? ''}` }, 'open');
+      const target = await until(() => (fs.existsSync(opened) ? fs.readFileSync(opened, 'utf8') : undefined), 5000);
+      assert.ok(target.startsWith(h.server.url), `${target} is the address this machine reaches`);
     } finally {
       await h.stop();
     }
