@@ -132,18 +132,22 @@ describe('a privileged action on the laptop server', () => {
 
   it('runs nothing when the system log takes no audit line, and says so on the answer', async () => {
     logRefusal = 'the system log is read-only';
-    const marker = path.join(work, 'not-after-a-refused-line');
-    const command = commandFor(marker);
-    const client = new Client({ url: h.server.url, token: h.agentToken });
-    const ctx = { inbox: client, secrets: new SecretRequests(), agent: 'pa-no-audit', origin: async () => undefined, arrival: 'later' };
-    await runTool(ctx, 'card_post', { id: 'pa-no-audit', title: 'Create the marker?', body: placement('create_marker', command) });
-    const res = await h.owner('POST', '/v1/cards/pa-no-audit/answer', { values: { create_marker: await sealAsPage(command) } });
-    assert.equal(res.status, 200, await res.clone().text());
-    const run = (await res.json() as { values: Record<string, PrivilegedRun> }).values['create_marker']!;
-    assert.equal(run.exitCode, null);
-    assert.match(run.ended ?? '', /nothing ran on test-machine, because its system log took no audit line: the system log is read-only/);
-    assert.ok(!fs.existsSync(marker), 'the command did not run');
-    logRefusal = undefined;
+    try {
+      const marker = path.join(work, 'not-after-a-refused-line');
+      const command = commandFor(marker);
+      const client = new Client({ url: h.server.url, token: h.agentToken });
+      const ctx = { inbox: client, secrets: new SecretRequests(), agent: 'pa-no-audit', origin: async () => undefined, arrival: 'later' };
+      await runTool(ctx, 'card_post', { id: 'pa-no-audit', title: 'Create the marker?', body: placement('create_marker', command) });
+      const res = await h.owner('POST', '/v1/cards/pa-no-audit/answer', { values: { create_marker: await sealAsPage(command) } });
+      assert.equal(res.status, 200, await res.clone().text());
+      const run = (await res.json() as { values: Record<string, PrivilegedRun> }).values['create_marker']!;
+      assert.equal(run.exitCode, null);
+      assert.match(run.ended ?? '', /nothing ran on test-machine, because its system log took no audit line: the system log is read-only/);
+      assert.ok(!fs.existsSync(marker), 'the command did not run');
+    } finally {
+      // A failed assertion must not leave the log refusing lines for the tests after this one.
+      logRefusal = undefined;
+    }
   });
 
   it('refuses a command that differs from the card by one character, and runs nothing', async () => {

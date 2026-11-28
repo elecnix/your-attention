@@ -133,7 +133,7 @@ describe('a privileged action runs inside the owner answer', () => {
         'the answer text for the model': [describeAnswer(ev.card, ev.answer), received],
         'the session environment': secrets.env('s1'),
         'the log': logged,
-        'every collection in storage': (storage as unknown as { data: Map<string, Map<string, string>> }).data,
+        'every collection in storage': (() => { const s = storage as unknown as { data: Map<string, Map<string, string>>; text: Map<string, string> }; return { data: s.data, text: s.text }; })(),
       };
       for (const [where, value] of Object.entries(places)) {
         const text = typeof value === 'string' ? value : JSON.stringify(value, (_k, v: unknown) => (v instanceof Map ? Object.fromEntries(v) : v));
