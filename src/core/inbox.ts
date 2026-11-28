@@ -2296,7 +2296,20 @@ export class Inbox {
     const sealed = [...sealedFields(card), ...(card.privileged ?? []), ...(card.otp ?? [])];
     const values = !input.values || typeof input.values !== 'object' || Array.isArray(input.values)
       ? {} : Object.fromEntries(Object.entries(input.values as Record<string, unknown>).filter(([k]) => !sealed.includes(k)));
-    return this.closeAs(card, 'dismissed', 'Nothing was sent to the agent.', { values, comment: String(input.comment ?? '').trim(), at: this.now() });
+    const closed = this.closeAs(card, 'dismissed', 'Nothing was sent to the agent.', { values, comment: String(input.comment ?? '').trim(), at: this.now() });
+    // An approval on this card minted a ticket, and a dismissal says nothing was sent, so no code may be redeemed from
+    // it. Removing the key is the other stop, and it ends every ticket for the key.
+    this.endCardTickets(card.id);
+    return closed;
+  }
+
+  /** End the tickets an approval on this card minted, before any of them is redeemed. */
+  private endCardTickets(card: string): void {
+    const at = this.now();
+    for (const t of this.store.list<OtpTicket>('otptickets')) {
+      if (t.card !== card || t.issuedAt !== undefined || t.endedAt !== undefined) continue;
+      this.store.put<OtpTicket>('otptickets', t.id, { ...t, endedAt: at });
+    }
   }
 
   /** The person takes back a card that triage sent to its agent. The card opens again and reads as never triaged, and
@@ -2657,6 +2670,7 @@ export class Inbox {
     if (ticket.token !== caller.token || ticket.agent !== agent) throw new InboxError(403, `ticket ${id} belongs to the session that posted card ${ticket.card}, and only that session redeems it`);
     if (ticket.issuedAt !== undefined) throw new InboxError(409, `ticket ${id} was used at ${utc(ticket.issuedAt)}: a ticket gives one code. Post a new otp card for another code`);
     const at = this.now();
+    if (ticket.endedAt !== undefined && ticket.endedAt <= at) throw new InboxError(410, `ticket ${id} ended at ${utc(ticket.endedAt)}: the person dismissed the card, which sends nothing. Post a new otp card for another code`);
     if (at >= ticket.expiresAt) throw new InboxError(410, `ticket ${id} ended at ${utc(ticket.expiresAt)}, ${TICKET_MS / 60_000} minutes after the approval. Post a new otp card for another code`);
     const store = this.otpKeys;
     if (!store) throw new InboxError(502, 'this inbox no longer keeps one-time code keys');
