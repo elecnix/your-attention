@@ -24,14 +24,17 @@ export function staleNotices(notifications, waiting) {
 }
 
 /**
- * What a sweep saw, in one word. `closed` counts the notices it called close() on, so a sweep with nothing stale says
- * `idle` rather than `kept`: it never asked the browser to close anything, so it says nothing about close(). Only a
- * sweep that tried and watched the list stay the same reports `kept`.
+ * What a sweep saw, in one word. `asked` counts the notices it called close() on, and `gone` counts the ones the next
+ * listing no longer had, by tag, so a notice that arrives while the sweep runs cannot pass for one that stayed. A sweep
+ * with nothing stale says `idle` rather than `kept`: it never asked, so it says nothing about close().
  */
-export function sweepOutcome(before, after, closed) {
+export function sweepOutcome({ before, after, asked, gone }) {
   if (before === 0) return 'empty';
-  if (!closed) return 'idle';
-  return after < before ? 'closed' : 'kept';
+  if (!asked) return 'idle';
+  // A browser that took the closes says so by tag. Without a second listing, the count is all there is.
+  if (gone === undefined) return after < before ? 'closed' : 'kept';
+  if (gone >= asked) return 'closed';
+  return gone === 0 ? 'kept' : 'partial';
 }
 
 /**

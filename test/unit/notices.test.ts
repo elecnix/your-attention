@@ -50,20 +50,28 @@ describe('which notices a sweep closes', () => {
 
 describe('the line a sweep reports', () => {
   it('says a notice went, and how many remain', () => {
-    assert.equal(sweepOutcome(2, 0, 2), 'closed');
+    assert.equal(sweepOutcome({ before: 2, after: 0, asked: 2, gone: 2 }), 'closed');
     assert.equal(sweepLine({ before: 2, after: 0, outcome: 'closed' }), 'your-attention: closed 2 of 2 notices');
   });
 
   it('says close() did nothing only when the sweep asked it to close something', () => {
-    assert.equal(sweepOutcome(2, 2, 1), 'kept');
+    assert.equal(sweepOutcome({ before: 2, after: 2, asked: 1, gone: 0 }), 'kept');
     assert.equal(sweepLine({ before: 2, after: 2, outcome: 'kept' }), 'your-attention: close() left all 2 notices in place');
     // A notice of a card still waiting is not stale, so the sweep asked close() for nothing and close() has no verdict.
-    assert.equal(sweepOutcome(2, 2, 0), 'idle');
+    assert.equal(sweepOutcome({ before: 2, after: 2, asked: 0, gone: 0 }), 'idle');
     assert.match(sweepLine({ before: 2, after: 2, outcome: 'idle' }), /close\(\) was not tried/);
   });
 
+  it('counts the closes that took by the tag that vanished, so a card arriving mid-sweep is not read as a failed close', () => {
+    // Two notices, one closed, and a third card arrives before the second listing: the list is as long as before.
+    assert.equal(sweepOutcome({ before: 2, after: 2, asked: 1, gone: 1 }), 'closed');
+    assert.equal(sweepOutcome({ before: 2, after: 3, asked: 1, gone: 1 }), 'closed');
+    assert.equal(sweepOutcome({ before: 2, after: 2, asked: 2, gone: 1 }), 'partial', 'one took and one did not');
+    assert.equal(sweepOutcome({ before: 2, after: 1, asked: 2, gone: undefined }), 'closed', 'the count is all there is without a second listing');
+  });
+
   it('names a browser that cannot list its notices at all', () => {
-    assert.equal(sweepOutcome(0, 0, 0), 'empty');
+    assert.equal(sweepOutcome({ before: 0, after: 0, asked: 0, gone: 0 }), 'empty');
     assert.match(sweepLine({ before: 0, after: 0, outcome: 'empty' }), /no notice was waiting/);
     assert.match(sweepLine({ outcome: 'no-api' }), /cannot list its notices/);
     assert.match(sweepLine({ outcome: 'threw' }), /refused to list its notices/);

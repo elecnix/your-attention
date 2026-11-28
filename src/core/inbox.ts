@@ -1409,7 +1409,8 @@ export class Inbox {
       // A browser that cannot list its notices, or refuses to, cannot close one either. Any other sweep that asked
       // `close()` to remove a notice tells the inbox whether that worked; one that asked nothing leaves the mark.
       const unreadable = outcome === 'no-api' || outcome === 'threw';
-      closable = unreadable ? false : closed === 0 ? device.closable === true : after < before;
+      const verdict = outcome === 'closed' ? true : outcome === 'kept' ? false : undefined;
+      closable = unreadable ? false : verdict ?? (closed === 0 ? device.closable === true : after < before);
       // Only the page knows what its browser does with a push that shows nothing, and a worker that cannot read the
       // subscription does not say, so a report without the mark keeps the one this device gave before.
       silentPush = typeof input?.silent === 'boolean' ? input.silent : device.silentPush === true;

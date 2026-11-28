@@ -122,8 +122,14 @@ export async function sweepNotices({ base, waiting, api, serviceWorker = navigat
   for (const notice of stale) {
     try { await notice.close(); } catch { /* a browser that refuses one notice still gets the rest */ }
   }
-  // The count after the sweep is the measurement: a browser whose `close()` does nothing reports the same number twice.
+  // The measurement is which of the closed notices the next listing no longer has, by tag. A card that arrives while
+  // the sweep runs adds a notice, so counting the list alone would read a working close() as a broken one.
   let after = listed.length - stale.length;
-  try { after = (await registration.getNotifications()).length; } catch { /* keep the count the closes imply */ }
-  return finish({ before: listed.length, after, closed: stale.length, outcome: sweepOutcome(listed.length, after, stale.length) });
+  let gone;
+  try {
+    const still = await registration.getNotifications();
+    after = still.length;
+    gone = stale.filter((notice) => !still.some((other) => other.tag === notice.tag)).length;
+  } catch { /* no second listing: the count is all there is */ }
+  return finish({ before: listed.length, after, closed: stale.length, gone, outcome: sweepOutcome({ before: listed.length, after, asked: stale.length, gone }) });
 }

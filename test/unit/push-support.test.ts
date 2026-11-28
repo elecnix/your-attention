@@ -72,7 +72,7 @@ describe('the sweep that closes the notices of answered cards', () => {
     const [open, answered] = [listed('card:c1'), listed('card:c2')];
     const p = page({ notices: [open!, answered!] });
     const seen = await sweepNotices({ base: '/', waiting: new Set(['c1']), api: p.api, serviceWorker: p.serviceWorker as never, report: true, silent: false, log: (line) => p.lines.push(line) });
-    assert.deepEqual(seen, { before: 2, after: 1, closed: 1, outcome: 'closed', reported: true });
+    assert.deepEqual(seen, { before: 2, after: 1, closed: 1, gone: 1, outcome: 'closed', reported: true });
     assert.equal(answered!.closed, true);
     assert.equal(open!.closed, false);
     assert.deepEqual(p.lines, ['your-attention: closed 1 of 2 notices']);
@@ -94,15 +94,38 @@ describe('the sweep that closes the notices of answered cards', () => {
     assert.equal(thrown.reports.length, 1);
     const stuck = page({ notices: [listed('card:c1', true)] });
     const seen = await sweepNotices({ base: '/', waiting: new Set(), api: stuck.api, serviceWorker: stuck.serviceWorker as never, report: true });
-    assert.deepEqual(seen, { before: 1, after: 1, closed: 1, outcome: 'kept', reported: true });
+    assert.deepEqual(seen, { before: 1, after: 1, closed: 1, gone: 0, outcome: 'kept', reported: true });
     assert.equal(stuck.reports.length, 1);
     assert.equal(stuck.reports[0]!['outcome'], 'kept');
+  });
+
+  it('reads a working close() as working even when a card arrives while the sweep runs', async () => {
+    const [stale, waiting] = [listed('card:c1'), listed('card:c2')];
+    const arriving = listed('card:c3');
+    const lists = [[stale!, waiting!], [waiting!, arriving!]];
+    let call = 0;
+    const registration = {
+      getNotifications: async () => lists[Math.min(call++, 1)]!.filter((n) => !n.closed),
+      pushManager: { getSubscription: async () => ({ endpoint: 'https://push.example.invalid/send/phone' }) },
+    };
+    const reports: Record<string, unknown>[] = [];
+    const seen = await sweepNotices({
+      base: '/', waiting: new Set(['c2']),
+      api: async (path: string, body?: unknown) => { reports.push({ path, ...(body as Record<string, unknown>) }); return { ok: true } as Response; },
+      serviceWorker: { getRegistration: async () => registration } as never,
+      report: true, silent: true,
+    });
+    assert.equal(stale!.closed, true);
+    assert.equal(seen.outcome, 'closed', 'the list did not shrink, but the notice it closed is gone and another one arrived');
+    assert.equal(seen.closed, 1);
+    assert.equal(seen.after, 2);
+    assert.equal(reports.length, 1);
   });
 
   it('asks close() for nothing when every listed notice belongs to a card still waiting, and keeps its report for later', async () => {
     const waiting = page({ notices: [listed('card:c1')] });
     const seen = await sweepNotices({ base: '/', waiting: new Set(['c1']), api: waiting.api, serviceWorker: waiting.serviceWorker as never, report: true });
-    assert.deepEqual(seen, { before: 1, after: 1, closed: 0, outcome: 'idle', reported: false });
+    assert.deepEqual(seen, { before: 1, after: 1, closed: 0, gone: 0, outcome: 'idle', reported: false });
     assert.equal(waiting.reports.length, 0, 'the one report is worth more once a sweep has something to measure');
   });
 
@@ -111,7 +134,7 @@ describe('the sweep that closes the notices of answered cards', () => {
     assert.deepEqual(nowhere, { before: 0, after: 0, outcome: 'no-worker' });
     // A subscription the browser dropped still leaves the notices it showed, and they close without one.
     const off = page({ subscribed: false, notices: [listed('card:c1')] });
-    assert.deepEqual(await sweepNotices({ base: '/', waiting: new Set(), api: off.api, serviceWorker: off.serviceWorker as never, report: true }), { before: 1, after: 0, closed: 1, outcome: 'closed', reported: false });
+    assert.deepEqual(await sweepNotices({ base: '/', waiting: new Set(), api: off.api, serviceWorker: off.serviceWorker as never, report: true }), { before: 1, after: 0, closed: 1, gone: 1, outcome: 'closed', reported: false });
     assert.equal(off.notices[0]!.closed, true);
     assert.equal(off.reports.length, 0, 'and no address to report from');
   });
