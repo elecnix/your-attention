@@ -100,15 +100,17 @@ export async function sweepNotices({ base, waiting, api, serviceWorker = navigat
     if (!report) return false;
     try {
       const allowed = silent === undefined ? silentPushAllowed(navigator.userAgent, navigator.maxTouchPoints) : silent;
-      const res = await api(`${base}v1/push/report`, { via: 'page', endpoint: subscription.endpoint, before: result.before, after: result.after, outcome: result.outcome, silent: allowed }, 'POST');
+      const res = await api(`${base}v1/push/report`, { via: 'page', endpoint: subscription.endpoint, before: result.before, after: result.after, closed: result.closed ?? 0, outcome: result.outcome, silent: allowed }, 'POST');
       return !!res && res.ok;
     } catch {
       return false;
     }
   };
-  // A report the inbox refused, such as behind a PIN this tab cannot unlock on the worker's behalf, leaves the mark
-  // unset, so the next sweep reports instead.
-  const finish = async (result) => { say(result); return { ...result, reported: await send(result) }; };
+  // Only a sweep that asked `close()` to remove something, or one that found it could not ask, tells the inbox
+  // anything. The page keeps its one report for that sweep, so an empty inbox on the first open never spends it. A
+  // report the inbox refused, such as behind a PIN, leaves the mark unset, so the next sweep reports instead.
+  const worth = (result) => result.outcome === 'no-api' || result.outcome === 'threw' || (result.before > 0 && (result.closed ?? 0) > 0);
+  const finish = async (result) => { say(result); return { ...result, reported: worth(result) ? await send(result) : false }; };
   if (typeof registration.getNotifications !== 'function') return finish({ before: 0, after: 0, outcome: 'no-api' });
   let listed;
   try {
@@ -123,5 +125,5 @@ export async function sweepNotices({ base, waiting, api, serviceWorker = navigat
   // The count after the sweep is the measurement: a browser whose `close()` does nothing reports the same number twice.
   let after = listed.length - stale.length;
   try { after = (await registration.getNotifications()).length; } catch { /* keep the count the closes imply */ }
-  return finish({ before: listed.length, after, outcome: sweepOutcome(listed.length, after) });
+  return finish({ before: listed.length, after, closed: stale.length, outcome: sweepOutcome(listed.length, after, stale.length) });
 }

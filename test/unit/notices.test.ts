@@ -2,7 +2,7 @@
 // reports. These run without a browser, on the same functions the page and the worker use.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { NOTICE_TAG, noticeCardId, staleNotices, sweepLine, sweepOutcome } from '../../web/notices.js';
+import { NOTICE_TAG, noticeCardId, staleNotices, sweepKey, sweepLine, sweepOutcome } from '../../web/notices.js';
 import { WAITING_STATES, waitingIds } from '../../web/queue.js';
 
 const notice = (tag: string) => ({ tag, closed: false });
@@ -50,21 +50,46 @@ describe('which notices a sweep closes', () => {
 
 describe('the line a sweep reports', () => {
   it('says a notice went, and how many remain', () => {
-    assert.equal(sweepOutcome(2, 0), 'closed');
+    assert.equal(sweepOutcome(2, 0, 2), 'closed');
     assert.equal(sweepLine({ before: 2, after: 0, outcome: 'closed' }), 'your-attention: closed 2 of 2 notices');
   });
 
-  it('says close() did nothing, which is the answer a phone with no working close() gives', () => {
-    assert.equal(sweepOutcome(2, 2), 'kept');
+  it('says close() did nothing only when the sweep asked it to close something', () => {
+    assert.equal(sweepOutcome(2, 2, 1), 'kept');
     assert.equal(sweepLine({ before: 2, after: 2, outcome: 'kept' }), 'your-attention: close() left all 2 notices in place');
+    // A notice of a card still waiting is not stale, so the sweep asked close() for nothing and close() has no verdict.
+    assert.equal(sweepOutcome(2, 2, 0), 'idle');
+    assert.match(sweepLine({ before: 2, after: 2, outcome: 'idle' }), /close\(\) was not tried/);
   });
 
   it('names a browser that cannot list its notices at all', () => {
-    assert.equal(sweepOutcome(0, 0), 'empty');
+    assert.equal(sweepOutcome(0, 0, 0), 'empty');
     assert.match(sweepLine({ before: 0, after: 0, outcome: 'empty' }), /no notice was waiting/);
     assert.match(sweepLine({ outcome: 'no-api' }), /cannot list its notices/);
     assert.match(sweepLine({ outcome: 'threw' }), /refused to list its notices/);
     assert.match(sweepLine({ outcome: 'no-worker' }), /no worker for this inbox/);
     assert.match(sweepLine(undefined), /no notice was waiting/);
+  });
+});
+
+describe('which sweep the page owes', () => {
+  const state = (states: Record<string, string>) => ({ cards: Object.keys(states).map((id) => ({ id })), states });
+
+  it('answers nothing before a state arrives, since every notice would look stale and close a card still waiting', () => {
+    assert.equal(sweepKey(null), null);
+    assert.equal(sweepKey(undefined), null);
+    assert.equal(sweepKey({}), null);
+    assert.equal(sweepKey({ cards: undefined, states: {} }), null);
+  });
+
+  it('answers the waiting cards as one key, so the first sweep runs even when nothing waits', () => {
+    assert.equal(sweepKey(state({})), '', 'an empty inbox still sweeps, to close the notices of answered cards');
+    assert.equal(sweepKey(state({ a: 'open', b: 'closed' })), 'a');
+    assert.equal(sweepKey(state({ b: 'held', a: 'orphaned' })), 'a,b', 'sorted, so the order of the cards never matters');
+  });
+
+  it('leaves out the card just answered, which is the whole point of that sweep', () => {
+    assert.equal(sweepKey(state({ a: 'open', b: 'open' }), 'b'), 'a');
+    assert.equal(sweepKey(state({ b: 'open' }), 'b'), '');
   });
 });

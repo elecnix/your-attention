@@ -116,7 +116,7 @@ describe('the service worker', () => {
     assert.equal(other!.closed, false, 'a notice another page raised stays');
     assert.equal(w.reports.length, 1);
     assert.equal(w.reports[0]!.url, `${SCOPE}v1/push/report`);
-    assert.deepEqual(w.reports[0]!.body, { via: 'worker', endpoint: 'https://push.example.invalid/send/phone', before: 3, after: 2, outcome: 'closed' });
+    assert.deepEqual(w.reports[0]!.body, { via: 'worker', endpoint: 'https://push.example.invalid/send/phone', before: 3, after: 2, closed: 1, outcome: 'closed' });
   });
 
   it('reports once when close() leaves the notices in place, which is the answer a phone with no working close() gives', async () => {
@@ -129,6 +129,14 @@ describe('the service worker', () => {
     assert.equal(w.reports[0]!.body['after'], 2, 'the count after the close is the measurement');
     await w.fire('push', message({ close: ['c2'] }));
     assert.equal(w.reports.length, 1, 'the inbox hears one line for each outcome, not one for each answer');
+  });
+
+  it('reports nothing when the close it was sent for matched no notice, since it never asked close() to do anything', async () => {
+    const waiting = shownNotice('card:still-waiting');
+    const w = worker(SCOPE, [], { notices: [waiting] });
+    await w.fire('push', message({ close: ['answered-elsewhere'] }));
+    assert.equal(waiting.closed, false);
+    assert.equal(w.reports.length, 0);
   });
 
   it('reports nothing when the worker lists no notice, so a first open costs no message', async () => {

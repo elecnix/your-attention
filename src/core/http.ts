@@ -624,7 +624,11 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       owner();
       // What a sweep of this device's notices saw, so the inbox learns whether `close()` works there before it sends a
       // push that shows nothing. A device that cannot close its notices never gets one.
-      if (method === 'POST' && b === 'report') return json(inbox.noticeReport(me, await readJson<Record<string, unknown>>(req)));
+      if (method === 'POST' && b === 'report') {
+        const report = await readJson<Record<string, unknown> | null>(req);
+        if (!report || typeof report !== 'object' || Array.isArray(report)) throw new InboxError(400, 'send what the sweep saw: {via, endpoint?, before, after, closed, outcome, silent?}');
+        return json(inbox.noticeReport(me, report));
+      }
       if (method === 'GET') return json({ publicKey: await inbox.pushKey() });
       const body = await readJson<(PushInput & { endpoint?: unknown }) | null>(req);
       if (method === 'PUT') {

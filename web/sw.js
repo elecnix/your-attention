@@ -50,15 +50,17 @@ async function closeNotices(ids) {
     return;
   }
   const wanted = new Set(ids);
+  let asked = 0;
   for (const notice of listed) {
     if (!wanted.has(cardOf(notice.tag))) continue;
+    asked++;
     try { await notice.close(); } catch { /* a browser that refuses one notice still gets the rest */ }
   }
   // The count after the close is the measurement: a browser whose close() does nothing reports the same number twice.
   let after = 0;
   try { after = (await self.registration.getNotifications()).length; } catch { after = listed.length; }
-  const outcome = listed.length === 0 ? 'empty' : after < listed.length ? 'closed' : 'kept';
-  if (outcome === 'empty' || reported.has(outcome)) return;
+  const outcome = listed.length === 0 ? 'empty' : asked === 0 ? 'idle' : after < listed.length ? 'closed' : 'kept';
+  if (outcome === 'empty' || outcome === 'idle' || reported.has(outcome)) return;
   reported.add(outcome);
   try {
     const subscription = await self.registration.pushManager.getSubscription();
@@ -66,7 +68,7 @@ async function closeNotices(ids) {
       method: 'POST',
       credentials: 'include',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ via: 'worker', endpoint: subscription ? subscription.endpoint : '', before: listed.length, after, outcome }),
+      body: JSON.stringify({ via: 'worker', endpoint: subscription ? subscription.endpoint : '', before: listed.length, after, closed: asked, outcome }),
     });
   } catch {
     // The page reports the same sweep when it next opens, so a failed report changes nothing.

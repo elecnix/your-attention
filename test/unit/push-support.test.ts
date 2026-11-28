@@ -72,11 +72,11 @@ describe('the sweep that closes the notices of answered cards', () => {
     const [open, answered] = [listed('card:c1'), listed('card:c2')];
     const p = page({ notices: [open!, answered!] });
     const seen = await sweepNotices({ base: '/', waiting: new Set(['c1']), api: p.api, serviceWorker: p.serviceWorker as never, report: true, silent: false, log: (line) => p.lines.push(line) });
-    assert.deepEqual(seen, { before: 2, after: 1, outcome: 'closed', reported: true });
+    assert.deepEqual(seen, { before: 2, after: 1, closed: 1, outcome: 'closed', reported: true });
     assert.equal(answered!.closed, true);
     assert.equal(open!.closed, false);
     assert.deepEqual(p.lines, ['your-attention: closed 1 of 2 notices']);
-    assert.deepEqual(p.reports, [{ path: '/v1/push/report', via: 'page', endpoint: 'https://push.example.invalid/send/phone', before: 2, after: 1, outcome: 'closed', silent: false }]);
+    assert.deepEqual(p.reports, [{ path: '/v1/push/report', via: 'page', endpoint: 'https://push.example.invalid/send/phone', before: 2, after: 1, closed: 1, outcome: 'closed', silent: false }]);
   });
 
   it('is a no-op that still reports when the browser cannot list its notices, which is the iOS answer we need', async () => {
@@ -94,9 +94,16 @@ describe('the sweep that closes the notices of answered cards', () => {
     assert.equal(thrown.reports.length, 1);
     const stuck = page({ notices: [listed('card:c1', true)] });
     const seen = await sweepNotices({ base: '/', waiting: new Set(), api: stuck.api, serviceWorker: stuck.serviceWorker as never, report: true });
-    assert.deepEqual(seen, { before: 1, after: 1, outcome: 'kept', reported: true });
+    assert.deepEqual(seen, { before: 1, after: 1, closed: 1, outcome: 'kept', reported: true });
     assert.equal(stuck.reports.length, 1);
     assert.equal(stuck.reports[0]!['outcome'], 'kept');
+  });
+
+  it('asks close() for nothing when every listed notice belongs to a card still waiting, and keeps its report for later', async () => {
+    const waiting = page({ notices: [listed('card:c1')] });
+    const seen = await sweepNotices({ base: '/', waiting: new Set(['c1']), api: waiting.api, serviceWorker: waiting.serviceWorker as never, report: true });
+    assert.deepEqual(seen, { before: 1, after: 1, closed: 0, outcome: 'idle', reported: false });
+    assert.equal(waiting.reports.length, 0, 'the one report is worth more once a sweep has something to measure');
   });
 
   it('says nothing and reports nothing where this browser has no worker or no push subscription', async () => {
@@ -127,11 +134,10 @@ describe('which browser may be woken by a push that shows nothing', () => {
   });
 
   it('tells the inbox which of the two the browser allows, so a phone is never woken', async () => {
-    const [open, answered] = [listed('card:c1'), listed('card:c2')];
-    const p = page({ notices: [open!, answered!] });
-    await sweepNotices({ base: '/', waiting: new Set(['c1']), api: p.api, serviceWorker: p.serviceWorker as never, report: true, silent: silentPushAllowed(UA.iphone) });
-    assert.equal(p.reports[0]!['silent'], false);
-    await sweepNotices({ base: '/', waiting: new Set(['c1']), api: p.api, serviceWorker: p.serviceWorker as never, report: true, silent: silentPushAllowed(UA.firefox) });
-    assert.equal(p.reports[1]!['silent'], true);
+    for (const [ua, allowed] of [[UA.iphone, false], [UA.firefox, true]] as const) {
+      const p = page({ notices: [listed('card:c1'), listed('card:c2')] });
+      await sweepNotices({ base: '/', waiting: new Set(['c1']), api: p.api, serviceWorker: p.serviceWorker as never, report: true, silent: silentPushAllowed(ua) });
+      assert.equal(p.reports[0]!['silent'], allowed, ua.slice(0, 30));
+    }
   });
 });

@@ -4,7 +4,8 @@ import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api,
 import { PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
 import { Approvals, AgentPin, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState } from './components.js';
-import { after, agentName, buildQueue, movePin, notifies, reassignments, samePin, SECTION_ID, waitingIds } from './queue.js';
+import { after, agentName, buildQueue, movePin, notifies, reassignments, samePin, SECTION_ID } from './queue.js';
+import { sweepKey } from './notices.js';
 import { sweepNotices } from './push.js';
 import { cardDetails, linkIds, linkLookup, ownLinkIds, summaryOutcome } from './details.js';
 import { highlightParts, matchCard, searchTerms } from './search.js';
@@ -121,14 +122,15 @@ export function App() {
   // state shows that the card no longer waits, when the page resumes, and the moment an answer goes, unless it closed
   // the same set of waiting cards already. The first sweep that saw a notice reports what the browser did, so the inbox
   // learns whether this phone's close() works before it sends a push that shows nothing.
-  const sweptRef = React.useRef({ waiting: '', reported: false });
+  const sweptRef = React.useRef({ waiting: null, reported: false });
   const sweepNow = (snapshot, force = false, answeredId = '') => {
     if (store.get(PUSH_KEY) !== true) return;
-    const waiting = waitingIds(snapshot || { cards: [], states: {} });
-    if (answeredId) waiting.delete(answeredId);
-    const key = [...waiting].sort().join(',');
+    // No state yet means no way to tell a stale notice from one the person still has to answer, so the page waits.
+    const key = sweepKey(snapshot, answeredId);
+    if (key === null) return;
     if (!force && key === sweptRef.current.waiting) return;
     sweptRef.current.waiting = key;
+    const waiting = new Set(key === '' ? [] : key.split(','));
     const first = !sweptRef.current.reported;
     sweepNotices({ base: BASE, waiting, api, report: first, ...(first ? { log: (line) => console.log(line) } : {}) })
       .then((saw) => { if (saw.reported) sweptRef.current.reported = true; })
@@ -274,7 +276,7 @@ export function App() {
   // A page that comes back to the screen is exactly when the person answers cards, so its notices are swept then, even
   // when the state has not changed since the last sweep.
   React.useEffect(() => {
-    const onShow = () => { if (document.visibilityState === 'visible') sweepRef.current(stateRef.current, true); };
+    const onShow = () => { if (document.visibilityState === 'visible' && stateRef.current) sweepRef.current(stateRef.current, true); };
     document.addEventListener('visibilitychange', onShow);
     return () => document.removeEventListener('visibilitychange', onShow);
   }, []);

@@ -1321,7 +1321,14 @@ export class Inbox {
     if (!this.store.get('pushes', id) && this.pushCount() >= MAX_PUSH_DEVICES) {
       throw new InboxError(400, `this inbox pushes to at most ${MAX_PUSH_DEVICES} devices: turn off Notify me on one you no longer use`);
     }
-    this.store.put<PushDevice>('pushes', id, { id, endpoint, p256dh, auth, collapsed, token: caller.token, savedAt: this.now() });
+    // A page sends its subscription again on every open, so the marks this device gave must survive the save.
+    const known = this.store.get<PushDevice>('pushes', id);
+    this.store.put<PushDevice>('pushes', id, {
+      id, endpoint, p256dh, auth, collapsed, token: caller.token, savedAt: this.now(),
+      ...(known?.closable === true ? { closable: true } : {}),
+      ...(known?.silentPush === true ? { silentPush: true } : {}),
+      ...(known?.sweep ? { sweep: known.sweep } : {}),
+    });
   }
 
   deletePush(endpoint: string): void {
@@ -1377,7 +1384,7 @@ export class Inbox {
   /** What one sweep of a device's notices saw, from the page or from its worker. The inbox keeps the line for the owner,
    * and marks a device whose `close()` removed a notice as one a closing push may wake. A device that cannot close its
    * notices gets no closing push, because WebKit counts a push that shows nothing and drops the subscription after three. */
-  noticeReport(caller: Caller, input: { endpoint?: unknown; before?: unknown; after?: unknown; outcome?: unknown; via?: unknown; silent?: unknown }): { ok: true; closable: boolean; silentPush: boolean } {
+  noticeReport(caller: Caller, input: { endpoint?: unknown; before?: unknown; after?: unknown; closed?: unknown; outcome?: unknown; via?: unknown; silent?: unknown }): { ok: true; closable: boolean; silentPush: boolean } {
     if (caller.role !== 'owner') throw new InboxError(403, 'only the owner reports a notice sweep');
     const count = (value: unknown, name: string): number => {
       const n = Number(value ?? 0);
@@ -1386,6 +1393,9 @@ export class Inbox {
     };
     const before = count(input?.before, 'before');
     const after = count(input?.after, 'after');
+    // How many notices this sweep asked `close()` to remove. A sweep with nothing stale never asked, so it says nothing
+    // about `close()` and leaves the mark alone.
+    const closed = count(input?.closed, 'closed');
     const outcome = String(input?.outcome ?? '').trim().slice(0, MAX_OUTCOME_CHARS) || 'unknown';
     const via = input?.via === 'worker' ? 'worker' : 'page';
     const endpoint = typeof input?.endpoint === 'string' ? input.endpoint : '';
@@ -1396,8 +1406,10 @@ export class Inbox {
     let closable = false;
     let silentPush = false;
     if (device) {
-      // A sweep that listed nothing and removed nothing teaches the inbox nothing, so the mark stays as it was.
-      closable = after < before ? true : before > 0 ? false : device.closable === true;
+      // A browser that cannot list its notices, or refuses to, cannot close one either. Any other sweep that asked
+      // `close()` to remove a notice tells the inbox whether that worked; one that asked nothing leaves the mark.
+      const unreadable = outcome === 'no-api' || outcome === 'threw';
+      closable = unreadable ? false : closed === 0 ? device.closable === true : after < before;
       // Only the page knows what its browser does with a push that shows nothing, and a worker that cannot read the
       // subscription does not say, so a report without the mark keeps the one this device gave before.
       silentPush = typeof input?.silent === 'boolean' ? input.silent : device.silentPush === true;
