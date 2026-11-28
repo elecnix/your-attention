@@ -479,27 +479,38 @@
   .devices-dialog .device-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; flex-basis: 100%; }
   .devices-dialog .device-actions .note { font-size: calc(12px * var(--text-scale)); margin: 0; flex-basis: 100%; }
   .qr-dialog .note, .qr-dialog .muted { font-size: calc(13px * var(--text-scale)); }
-  .queue .agents-open { display: block; width: 100%; margin: 12px 0 0; }
-  .agents-dialog { width: min(640px, calc(100vw - 32px)); }
-  .agents-dialog .agents-send { display: flex; flex-direction: column; gap: 8px; margin: 10px 0 4px; }
-  .agents-dialog .agents-pick, .agents-dialog .agents-message { display: flex; flex-direction: column; gap: 4px; font-size: calc(13px * var(--text-scale)); color: var(--muted); }
-  .agents-dialog .agents-pick .agents-search, .agents-dialog .agents-message textarea { font: inherit; font-size: calc(14px * var(--text-scale)); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
-  .agents-dialog .agents-pick .agents-search::placeholder { color: var(--muted); }
-  .agents-dialog .agents-pick .agents-search:focus-visible { outline: none; border-color: var(--accent); }
-  .agents-dialog .agents-message textarea { resize: vertical; }
-  /* The agents the search kept, in the order the panel lists them. The pick takes the accent, and the list scrolls
-     rather than pushing the message out of a phone's screen. */
-  .agents-dialog .agents-matches { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; max-height: 180px; overflow: auto; }
-  .agents-dialog .agent-match { display: flex; gap: 8px; align-items: baseline; width: 100%; text-align: left; font: inherit; font-size: calc(14px * var(--text-scale)); color: var(--ink); background: none; border: 1px solid transparent; border-radius: 8px; padding: 5px 8px; cursor: pointer; }
-  .agents-dialog .agent-match:hover, .agents-dialog .agent-match:focus-visible { border-color: var(--line); }
-  .agents-dialog .agent-match.picked { border-color: var(--accent); }
-  .agents-dialog .agent-facts { display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; font-size: calc(12px * var(--text-scale)); color: var(--muted); margin: 0; }
-  /* A dotted dot marks a connected agent, so the panel reads at a glance whether a card reaches it now. */
-  .agents-dialog .agent-state.online { color: var(--ok); }
-  .agents-dialog .agent-state.online::before { content: "● "; }
-  .agents-dialog .agent-facts code { font-family: var(--font-code); font-size: .95em; overflow-wrap: anywhere; }
-  .agents-dialog .agent-match-id { font-family: var(--font-code); font-size: .85em; color: var(--muted); overflow-wrap: anywhere; }
-  .agents-dialog .note { margin: 0; }
+  /* All agents: one folded line of the queue, which opens into the list the person sends a card from and pins. The
+     rows are the queue's own width, so the actions sit at the right and the field opens under the row it belongs to. */
+  .all-agents { margin: 2px 8px 0; }
+  .all-agents h3 { margin: 8px 0 4px; }
+  .all-agents .all-agents-body { padding: 0 0 6px; }
+  .all-agents .agents-search { width: 100%; font: inherit; font-size: calc(13px * var(--text-scale)); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; }
+  .all-agents .agents-search::placeholder { color: var(--muted); }
+  .all-agents .agents-search:focus-visible { outline: none; border-color: var(--accent); }
+  .all-agents .agents-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+  .all-agents .agent-row { border: 1px solid transparent; border-radius: 8px; padding: 4px 6px; }
+  .all-agents .agent-row:hover, .all-agents .agent-row:focus-within { border-color: var(--line); }
+  .all-agents .agent-line { display: flex; align-items: center; gap: 5px; min-width: 0; }
+  .all-agents .agent-name { min-width: 0; font-size: calc(14px * var(--text-scale)); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* The line under the name says what presence reports, then where the session runs, cut to the column's width. */
+  .all-agents .agent-sub { display: flex; align-items: baseline; gap: 8px; min-width: 0; overflow: hidden; }
+  /* The state gives way to an id that tells two sessions apart and to the link that opens a pane, and a state too long
+     for the column ends in an ellipsis that its tooltip completes. */
+  .all-agents .agent-state { flex: 1 1 auto; min-width: 0; font-size: calc(11px * var(--text-scale)); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .all-agents .agent-id { flex: none; font-family: var(--font-code); font-size: calc(11px * var(--text-scale)); color: var(--muted); }
+  /* A dot marks a connected agent, so the list reads at a glance whether a card reaches it now. */
+  .all-agents .agent-state.online { color: var(--ok); }
+  .all-agents .agent-state.online::before { content: "\25cf "; }
+  .all-agents .agent-actions { display: flex; align-items: center; gap: 2px; margin-left: auto; flex: none; }
+  .all-agents .agent-send { font-size: calc(12px * var(--text-scale)); padding: 1px 7px; }
+  .all-agents .agent-sub .session-link { flex: none; margin-left: auto; font-size: calc(11px * var(--text-scale)); }
+  /* A pin stays dim until the row is under the pointer or focused, as the pin on a card does. */
+  .all-agents .agent-actions .tag-pin { opacity: .55; }
+  .all-agents .agent-row:hover .tag-pin, .all-agents .agent-row:focus-within .tag-pin, .all-agents .tag-pin.on { opacity: 1; }
+  .all-agents .agent-compose { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 2px; }
+  .all-agents .agent-compose textarea { width: 100%; font: inherit; font-size: calc(14px * var(--text-scale)); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; resize: vertical; }
+  .all-agents .agent-compose-actions { display: flex; gap: 6px; justify-content: flex-end; }
+  .all-agents .agent-result { margin: 4px 0 0; font-size: calc(12px * var(--text-scale)); }
   /* A phone: the bar scrolls away, the title, the status and the links share the first row, and every control is big enough for a thumb. */
   @media (max-width: 760px) {
     /* One page scroll on a phone: the queue grows with its cards instead of scrolling inside itself. */
