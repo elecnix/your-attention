@@ -9,10 +9,12 @@ import { parseTagsFlag } from './integrations/tags.ts';
 import type { Option, Priority, PublicSubscription } from './core/types.ts';
 import type { ReassignInbox } from './integrations/bellwether/watch.ts';
 import { homeDir, readHome, writePrivate } from './node/home.ts';
+import { reachableAddress, selfAddress } from './node/addresses.ts';
 import { choosePin, httpPinApi, offerPin, terminal } from './node/pin-prompt.ts';
 import { NOTICE, askYesNo, queryUsage, summarize } from './node/telemetry.ts';
 import { keepEvent, unackedNotice, watchLine } from './watch.ts';
 import { commandHelp, commandUsage, helpText, parseCommand, usageError } from './cli-usage.ts';
+import { expiryLine, parseQrStyle, qrPrint, QR_STYLES, type QrPrint, type QrStyle } from './qr.ts';
 
 /** The list `your-attention help` prints, from the same table as each command's --help. */
 const HELP = helpText(homeDir());
@@ -142,7 +144,7 @@ function describePin(pin: { set: boolean; neverAsk: boolean; lockedUntil: number
 
 /** A one-time link that signs a browser in, so the owner token stays out of the address bar and the browser history.
  * It signs in to the inbox this machine runs, or else to the inbox this machine paired with, such as a cloud inbox. */
-async function signInLink(): Promise<{ link: string; short?: string }> {
+async function signInLink(): Promise<{ link: string; own: string; short?: string; expiresAt?: number }> {
   const local = runningHere();
   const paired = local ? undefined : ownerPairing();
   const target = local ?? paired ?? fail('No inbox runs on this machine. Start one with `your-attention start`, or pair this machine with your inbox as owner: `your-attention pair <url> --role owner`.');
@@ -150,10 +152,50 @@ async function signInLink(): Promise<{ link: string; short?: string }> {
   if (!res) fail(local ? 'No inbox runs on this machine. Start one with `your-attention start`.' : `The inbox this machine paired with, ${target.url}, did not answer.`);
   // An agent token cannot sign a browser in: only the owner's can.
   if (res.status === 403 && !local) fail(notOwnerAdvice(target.url));
-  const { code, short, error } = (await res.json().catch(() => ({}))) as { code?: string; short?: unknown; error?: string };
+  const { code, short, expiresAt, error } = (await res.json().catch(() => ({}))) as { code?: string; short?: unknown; expiresAt?: unknown; error?: string };
   if (!res.ok || !code) fail(`Could not make a sign-in code: ${error ?? res.status}`);
-  // An inbox from before short codes answers without one, so the command prints the link alone.
-  return { link: `${target.url}/#signin=${encodeURIComponent(code)}`, ...(typeof short === 'string' && short.length === 8 ? { short } : {}) };
+  const own = `${target.url}/#signin=${encodeURIComponent(code)}`;
+  // A phone cannot open an address that names this computer itself, so the link a command prints, and the code a terminal
+  // draws of it, name the first network address the inbox offers. A hosted inbox, and a paired one, keep their own
+  // address. `own` stays the address this machine reaches, which is what `open` hands the browser here.
+  const link = reachableAddress(own, await networkFor(target));
+  return {
+    link,
+    own,
+    // An inbox from before short codes answers without one, so the command prints the link alone.
+    ...(typeof short === 'string' && short.length === 8 ? { short } : {}),
+    ...(typeof expiresAt === 'number' ? { expiresAt } : {}),
+  };
+}
+
+/** The addresses a phone on this network reaches the inbox at `url`, from the inbox's own list. It asks the owner token
+ * only, and answers none when the address is already one a phone opens, as a cloud inbox's is. */
+async function networkFor(target: { url: string; token: string }): Promise<string[]> {
+  let hostname: string;
+  try {
+    hostname = new URL(target.url).hostname;
+  } catch {
+    return [];
+  }
+  if (!selfAddress(hostname)) return [];
+  const res = await fetch(`${target.url}/v1/addresses`, { headers: { authorization: `Bearer ${target.token}` }, signal: AbortSignal.timeout(2000) }).catch(() => undefined);
+  if (!res?.ok) return [];
+  const { addresses } = (await res.json().catch(() => ({}))) as { addresses?: unknown };
+  return Array.isArray(addresses) ? addresses.filter((a): a is string => typeof a === 'string' && a !== '') : [];
+}
+
+/** The style a --style value names, or a usage mistake. */
+function qrStyle(command: string, value: unknown): QrStyle {
+  const style = parseQrStyle(String(value ?? 'half'));
+  if (!style) usageError(command, `--style is ${QR_STYLES.join(', ')}, not ${String(value)}`);
+  return style;
+}
+
+/** Draw the code of a link, or say on stderr why this stdout gets the link instead. */
+function drawQr(link: string, style: QrStyle): QrPrint {
+  const printed = qrPrint(link, style, Boolean(process.stdout.isTTY));
+  if (printed.note) console.error(printed.note);
+  return printed;
 }
 
 /** The inbox the PIN commands change: the one this machine runs, or else the one this machine paired with as owner. */
@@ -381,10 +423,27 @@ switch (command) {
     if (segment) console.log(segment);
     break;
   }
-  case 'login-url':
-    parseCommand(command, { args: rest });
-    console.log((await signInLink()).link);
+  case 'login-url': {
+    const { values } = parseCommand(command, { args: rest, options: { qr: { type: 'boolean', default: false }, style: { type: 'string', default: 'half' } } });
+    const style = qrStyle(command, values.style);
+    const { link, expiresAt } = await signInLink();
+    // Without --qr the link prints alone on its line, so a script takes it as it is.
+    if (!values.qr) { console.log(link); break; }
+    // The code, then the address it encodes, then when the link stops working. A pipe gets the link instead of the code.
+    const printed = drawQr(link, style);
+    console.log(printed.out);
+    // A drawn code carries no address of its own, so the link follows it. In a pipe the first line is the link already.
+    if (!printed.note) console.log(link);
+    if (expiresAt !== undefined) console.log(expiryLine(expiresAt));
     break;
+  }
+  case 'qr': {
+    // The code alone, so a wrapper or a script puts it wherever it belongs, and nothing follows that could be reused.
+    const { values } = parseCommand(command, { args: rest, options: { style: { type: 'string', default: 'half' } } });
+    const style = qrStyle(command, values.style);
+    console.log(drawQr((await signInLink()).link, style).out);
+    break;
+  }
   case 'pin': {
     const { positionals } = parseCommand(command, { args: rest, allowPositionals: true });
     const [sub = 'status', extra] = positionals;
@@ -472,16 +531,25 @@ switch (command) {
     break;
   }
   case 'open': {
-    const { values } = parseCommand(command, { args: rest, options: { link: { type: 'boolean', default: false } } });
-    const { link, short } = await signInLink();
+    const { values } = parseCommand(command, { args: rest, options: { link: { type: 'boolean', default: false }, qr: { type: 'boolean', default: false }, style: { type: 'string', default: 'half' } } });
+    const style = qrStyle(command, values.style);
+    if (values.qr && !values.link) usageError(command, '--qr draws the code of the link, so it goes with --link');
+    const { link, own, short } = await signInLink();
     if (values.link) {
+      // The code above the link. On a pipe the link is in the message below already, so stderr carries only the reason.
+      if (values.qr) {
+        const printed = drawQr(link, style);
+        if (!printed.note) console.log(`${printed.out}\n`);
+      }
       console.log(`Open this link in the browser to sign in. It works once, within 5 minutes:\n${link}`);
       // A Home Screen app has no address bar, so its sign-in page takes the same sign-in as a code.
       if (short) console.log(`Or type this code on the sign-in page: ${short.slice(0, 4)}-${short.slice(4)}`);
       break;
     }
+    // This machine opens its own address: a browser on it reaches the inbox at the loopback name even where the
+    // computer's `.local` name does not resolve.
     const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
-    execFile(opener, [link]);
+    execFile(opener, [own]);
     break;
   }
   case 'tui': {

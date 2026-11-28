@@ -90,6 +90,9 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => {
 });
 mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
   clientReady();
+  // Whether this call answers an ask is read first: a card_post ends the stretch, and with it the record that the turn
+  // in progress is the one an ask started, which is what marks the card.
+  const answeringAsk = asks.ours();
   // A tool call means the session is at work. In the turn an ask started it is not activity, unless it posts a card.
   if (req.params.name === 'card_post') asks.activity();
   else asks.began();
@@ -99,7 +102,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
     const place = async () => ({ ...origin, name: sessionName.read(), ...(await herdrPlace(pane)) });
     // A one-time code becomes a grant inside card_otp, and the Bash hooks read it from the socket the first grant opens.
     const deliver = async () => ((await openSecretSocket()) ? undefined : `This session could not open the socket its Bash commands read secrets from (${socketError}), so commands do not get the code. Tell the person.`);
-    return text(await runTool({ inbox: need(), secrets, agent, origin: place, arrival: 'as a channel event', deliverGrants: deliver }, req.params.name, args));
+    return text(await runTool({ inbox: need(), secrets, agent, origin: place, arrival: 'as a channel event', deliverGrants: deliver, asked: () => answeringAsk }, req.params.name, args));
   } catch (e) {
     return { ...text(String((e as Error).message)), isError: true };
   }

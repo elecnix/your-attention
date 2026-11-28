@@ -4,7 +4,7 @@ import type { Presence } from '../src/core/types.ts';
 /** What the inbox says about one agent: connected, offline, or never heard from. */
 export type ListedAgentStatus = 'online' | 'offline' | 'unknown';
 
-/** One agent, as the panel that sends it a card lists it. */
+/** One agent, as the All agents section of the queue lists it. */
 export interface ListedAgent {
   id: string;
   /** The session name its connection reported, else the name on its newest card, else its id. */
@@ -28,6 +28,3 @@ export function agentList(state: { cards?: CardSummary[]; presence?: Record<stri
 /** The agents whose name, id, working directory or pane carries the search, in the order the list has them. A match
  * reads anywhere in a field and ignores case, and an empty search keeps every agent. */
 export function searchAgents(agents: ListedAgent[], query: string): ListedAgent[];
-
-/** The agent a pick reads as: the picked one while the list still has it, else the first of the list, else null. */
-export function pickedAgent(agents: ListedAgent[], picked: string | null): ListedAgent | null;

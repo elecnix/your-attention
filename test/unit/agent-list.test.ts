@@ -1,23 +1,23 @@
-// The agents panel of the page: who the inbox knows, how the search finds one of them, and how it reads each one's
-// state.
+// The All agents section of the page: who the inbox knows, how the search finds one of them, and how it reads each
+// one's state.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { Presence } from '../../src/core/types.ts';
-import { agentList, pickedAgent, searchAgents } from '../../web/agents.js';
+import { agentList, searchAgents } from '../../web/agents.js';
 
 const HOUR = 60 * 60 * 1000;
 const NOW = 1_800_000_000_000;
 
 type Cards = Parameters<typeof agentList>[0]['cards'];
 
-/** GET /v1/state, cut to what the panel reads: the card summaries, and presence. */
+/** GET /v1/state, cut to what the section reads: the card summaries, and presence. */
 const state = (presence: Record<string, Presence>, cards: Cards = []) => ({ cards, presence });
 
-/** A card summary, cut to the fields the panel reads. */
+/** A card summary, cut to the fields the section reads. */
 const card = (agent: string, origin: { name?: string; cwd?: string }, createdAt = NOW - HOUR) =>
   ({ id: `c-${agent}`, agent, kind: 'ask', title: 'Deploy now?', priority: 'soon', deliver: 'stream', version: 1, createdAt, updatedAt: createdAt, origin, rev: 'r' }) as unknown as NonNullable<Cards>[number];
 
-describe('the agents the panel lists', () => {
+describe('the agents the section lists', () => {
   it('lists a connected agent with the name and the working directory its card reports', () => {
     const rows = agentList(state({ 'claude:s1': { agent: 'claude:s1', online: true, lastSeen: NOW - HOUR } }, [card('claude:s1', { name: 'storage', cwd: '/home/nicolas/Source/acme/api' })]), NOW);
     assert.deepEqual(rows, [{
@@ -131,37 +131,12 @@ describe('the agents a search finds', () => {
     assert.deepEqual(searchAgents(rows, 'kubernetes'), []);
   });
 
-  it('keeps every agent in the order of the panel while the search is empty', () => {
+  it('keeps every agent in the order of the section while the search is empty', () => {
     assert.deepEqual(ids(searchAgents(rows, '')), ids(rows));
     assert.deepEqual(ids(searchAgents(rows, '   ')), ids(rows));
   });
 
-  it('keeps the order of the panel among the agents it finds', () => {
+  it('keeps the order of the section among the agents it finds', () => {
     assert.deepEqual(ids(searchAgents(rows, '/')), ['claude:regal-6', 'cli:nightly']);
-  });
-
-  it('reads the one match of a search as the pick, so a person types a fragment and Enter sends', () => {
-    assert.equal(pickedAgent(searchAgents(rows, 'goph'), null)?.id, 'claude:regal-6');
-  });
-});
-
-describe('the agent the panel\'s search reads as', () => {
-  const rows = agentList(state({
-    'a:here': { agent: 'a:here', online: true, lastSeen: NOW },
-    'b:away': { agent: 'b:away', online: false, lastSeen: NOW - HOUR },
-  }), NOW);
-
-  it('keeps the agent the person picked while the list still has it', () => {
-    assert.equal(pickedAgent(rows, 'b:away')?.id, 'b:away');
-  });
-
-  it('falls back to the first agent when the picked one left the list', () => {
-    // Presence drops a session, so the pick is a name that is gone: the card goes to the first agent rather than there.
-    assert.equal(pickedAgent(rows, 'c:gone')?.id, 'a:here');
-    assert.equal(pickedAgent(rows, null)?.id, 'a:here');
-  });
-
-  it('has nothing to read as while the inbox knows no agent', () => {
-    assert.equal(pickedAgent([], 'a:here'), null);
   });
 });

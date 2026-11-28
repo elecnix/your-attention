@@ -3,7 +3,7 @@
 import { BASE, CLOSED_LABEL, ICONS, Icon, J, STATE_LABEL, VIEWER, api, h, notify, report, store, time, unlockToken, withUnlock } from './env.js';
 import { PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
-import { Approvals, AgentPin, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AgentsPanel, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState } from './components.js';
+import { Approvals, AgentPin, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AgentsPanel, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState } from './components.js';
 import { after, agentName, buildQueue, movePin, notifies, reassignments, samePin, SECTION_ID } from './queue.js';
 import { cardDetails, linkIds, linkLookup, ownLinkIds, summaryOutcome } from './details.js';
 import { highlightParts, matchCard, searchTerms } from './search.js';
@@ -649,6 +649,9 @@ export function App() {
 
   // A text with each match of the search drawn as a <mark>.
   const marked = (text) => (terms.length ? highlightParts(text, terms).map((p, i) => (p.hit ? h('mark', { key: i }, p.text) : p.text)) : text);
+  // The inbox asked this session for a card, and this one answers. A card the session chose to send carries no mark, so
+  // the chip says why this card is here. It stays quieter than the priority beside it.
+  const askedChip = () => h('span', { className: 'asked', title: 'The inbox asked this session for a card, and this one answers. A card the session chose to send carries no mark.' }, 'Asked for');
   const item = (c, dim) => {
     const s = st(c);
     const prio = h('span', { className: `prio small ${levelOf(c)}` }, label(levelOf(c)));
@@ -660,7 +663,7 @@ export function App() {
     const color = icon === hand ? (levels.find((l) => l.id === levelOf(c)) || {}).color : undefined;
     const snippet = (matches.get(c.id) || {}).snippet;
     return h('button', { key: c.id, className: `q${current && current.id === c.id ? ' focus' : ''}${dim ? ' dim' : ''}`, onClick: () => open(c.id) },
-      h('span', { className: 't' }, h('span', { className: 't-title' }, marked(c.title)), fresh[c.id] && h('span', { className: 'new' }, 'new'), waiting(s) && groupBy !== 'priority' && prio,
+      h('span', { className: 't' }, h('span', { className: 't-title' }, marked(c.title)), fresh[c.id] && h('span', { className: 'new' }, 'new'), waiting(s) && groupBy !== 'priority' && prio, c.asked && askedChip(),
         snippet && h('span', { className: 'snippet' }, h('span', { className: 'snippet-label' }, `${snippet.label}: `), snippet.before, h('mark', null, snippet.hit), snippet.after)),
       h(Icon, { name: icon, tip, cls: `s ${s}`, color }));
   };
@@ -670,7 +673,9 @@ export function App() {
     const shut = !!collapseId && collapsedGroups.has(collapseId);
     if (terms.length && !items.length) return null;
     return h(React.Fragment, { key },
-      h('h3', { className: cls },
+      // A group heading folds like the All agents section above it, so both share the fold-heading rules; the level tells
+      // the section apart from the groups of cards it holds.
+      h('h3', { className: cls ? `${cls} fold-heading` : 'fold-heading' },
         collapseId
           ? h('button', { type: 'button', className: 'fold', 'aria-expanded': !shut, onClick: () => toggleGroup(collapseId) },
             h('span', { className: 'fold-tri', 'aria-hidden': 'true' }, '▸'),
@@ -711,6 +716,8 @@ export function App() {
         h('option', { value: 'none' }, 'nothing'), h('option', { value: 'priority' }, 'priority'), h('option', { value: 'agent' }, 'agent'),
         groupTags.map((k) => h('option', { key: k, value: `tag:${k}` }, k)))),
       searchField),
+    // Every agent the inbox knows, folded away above the cards: the column holds the list, so no dialog hides it.
+    h(AllAgents, { state, pins, onTogglePin: togglePin }),
     systems.length > 0 && group('Needs your approval', systems, '', 'system', undefined, SECTION_ID.system),
     pinnedGroups.map(({ pin, title, id, items }, i) => group(title, items, 'Nothing waiting', 'pinned',
       h(React.Fragment, null,
@@ -722,8 +729,6 @@ export function App() {
     group('Sent, newest first', sent, 'Nothing sent yet', 'sent', dealt.length > 0 && h(ClearButton, { count: dealt.length }), SECTION_ID.sent),
     dealt.length > 0 && h('button', { className: 'btn clear-dealt', onClick: () => api(`${BASE}v1/archive`, {}) },
       `Clear ${dealt.length} answered or closed card${dealt.length === 1 ? '' : 's'}`),
-    // The agents this inbox knows, so the person sends one of them a card without leaving the page.
-    h(AgentsPanel, { state }),
     h(UsageToggle, { telemetry, onChange: changeTelemetry }),
     h(PinControls, { pin, onEdit: () => setPinForm('change'), onLock: () => lockTab().then(() => setAuth('locked')) }));
 
@@ -772,6 +777,7 @@ export function App() {
     } },
       h('div', { className: 'meta' },
         h('span', { className: `prio ${levelOf(current)}`, title: (levels.find((l) => l.id === levelOf(current)) || {}).definition }, label(levelOf(current))),
+        current.asked && askedChip(),
         // The tone is namespaced: a bare `done` picked up the app's own `.done` panel rule and its 24px padding.
         h('span', { className: `triage-dot tone-${triageTone}`, title: triageWhy, role: 'img', 'aria-label': triageWhy }),
         current.status && h('span', { className: 'status' }, current.status),
@@ -827,9 +833,10 @@ export function App() {
       // The secrets this agent holds, after the form that answers the card and before its receipt: an unchecked one is
       // taken back with that answer.
       !a && !current.archivedAt && h(SecretHoldings, { secrets: heldSecrets, cards: state.cards, marks: revokeSecrets, onMark: (id, on) => markSecret(current.id, id, on) }),
+      a && !a.deliveredAt && a.undelivered && h('div', { className: 'note' }, a.undelivered),
       a && h('div', { className: 'receipt' },
         h(Icon, { name: 'answered', cls: 's answered', tip: `Stored at ${time(a.savedAt)}` }),
-        h(Icon, { name: 'delivered', cls: 's delivered', dim: !a.deliveredAt, tip: a.deliveredAt ? `Delivered at ${time(a.deliveredAt)}` : 'Not delivered yet: its session is not connected' }),
+        h(Icon, { name: 'delivered', cls: 's delivered', dim: !a.deliveredAt, tip: a.deliveredAt ? `Delivered at ${time(a.deliveredAt)}` : a.undelivered || 'Not delivered yet: its session is not connected' }),
         h(Icon, { name: 'read', cls: 's read', dim: !a.readAt, tip: a.readAt ? `Read by the agent at ${time(a.readAt)}` : 'Not read by the agent yet' }),
         !a.readAt && h('button', { className: 'btn', onClick: () => api(`${BASE}v1/cards/${current.id}/force`, {}) }, a.forcedAt ? `Force-sent at ${time(a.forcedAt)}. Send again` : 'Force-send')),
       backlinks.length > 0 && h('div', { className: 'chain' }, 'Linked from ', backlinks.map((c, i) => h(React.Fragment, { key: c.id }, i ? ', ' : '', h('a', { onClick: () => open(c.id) }, c.title)))),

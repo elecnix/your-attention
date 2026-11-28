@@ -1,24 +1,23 @@
 #!/usr/bin/env bash
 # Run everystate with a memory ceiling, passing every argument through.
 #
-# Copied from bellwether/model/check.sh, and kept in step with it. The checker keeps
-# every state it has seen in memory and has no option that bounds it, so a
-# configuration whose state space has no bound grows until the machine swaps. On
-# 2026-11-27 one such run reached 19.8 GB on a 32 GB machine, filled its 16 GB of
-# swap, froze the desktop for two minutes, and ended only when the kernel's OOM
-# killer chose it. Never run everystate on these models without this wrapper.
+# The checker keeps each state it has seen in memory and has no option that
+# bounds it, so a configuration whose state space has no bound grows until the
+# machine swaps. On 2026-11-27 one such run reached 19.8 GB on a 32 GB machine,
+# filled its 16 GB of swap, froze the desktop for two minutes, and ended only
+# when the kernel's OOM killer chose it.
 #
-# EVERYSTATE_MEMORY sets the ceiling, 2G by default here because these models are
-# small, in systemd's units (K, M, G). On Linux with a systemd user session, the run
-# gets a scope of its own with no swap, so the kernel stops it at the ceiling before
-# anything else slows down. Elsewhere a watchdog sums the resident size of the
-# checker's whole process tree every half second and stops the tree past the ceiling.
-# The npm `everystate` is a node launcher that runs the native binary as a child, and
-# the child holds the states, so the launcher's own size says nothing (bellwether
-# issue #263). EVERYSTATE_CAP=watchdog picks the watchdog on Linux too.
+# EVERYSTATE_MEMORY sets the ceiling, 4G by default, in systemd's units
+# (K, M, G). On Linux with a systemd user session, the run gets a scope of its
+# own with no swap, so the kernel stops it at the ceiling before anything else
+# slows down. Elsewhere a watchdog sums the resident size of the checker's whole
+# process tree every half second and stops the tree past the ceiling. The npm
+# `everystate` is a node launcher that runs the native binary as a child, and
+# the child holds the states, so the launcher's own size says nothing (issue
+# #263). EVERYSTATE_CAP=watchdog picks the watchdog on Linux too.
 set -u
 ES=${EVERYSTATE:-everystate}
-LIMIT=${EVERYSTATE_MEMORY:-2G}
+LIMIT=${EVERYSTATE_MEMORY:-4G}
 
 kib() {
   local n=${1%[KkMmGg]} unit=${1: -1}
@@ -31,7 +30,7 @@ kib() {
 }
 LIMIT_KIB=$(kib "$LIMIT")
 if ! [[ $LIMIT_KIB =~ ^[0-9]+$ ]] || [ "$LIMIT_KIB" -le 0 ]; then
-  echo "check.sh: EVERYSTATE_MEMORY=$LIMIT is not a size such as 512M or 2G" >&2
+  echo "check.sh: EVERYSTATE_MEMORY=$LIMIT is not a size such as 512M or 4G" >&2
   exit 2
 fi
 

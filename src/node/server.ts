@@ -26,6 +26,7 @@ import { herdrApprovals } from '../integrations/herdr/approve.ts';
 import { focusHerdrPane, focusSessionLink } from '../integrations/herdr/focus.ts';
 import { notifies } from '../../web/queue.js';
 import { homeDir, writePrivate } from './home.ts';
+import { networkAddresses } from './addresses.ts';
 import { relayClient } from './links.ts';
 import { NOTICE, sendDue, telemetryEnv, type TelemetryEnv } from './telemetry.ts';
 
@@ -127,7 +128,7 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
   const home = opts.home ?? homeDir();
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const store = new SqliteStorage(path.join(home, 'inbox.sqlite'));
-  const inbox = new Inbox(store, Date.now, new FileBlobs(path.join(home, 'files')), { build: nodeBuild(), checkDiagram: checkMermaid, checkBody: bodyErrors, fallbackBody, approvals: opts.approvals ?? herdrApprovals(), fetch: opts.fetch, secretSources: opts.secretSources, privileged: opts.privileged === false ? undefined : opts.privileged ?? defaultRunners(home, log), otpKeys: fileOtpKeys(home, instanceName()), pushRule: (state, card, collapsed) => notifies(state, card, collapsed) });
+  const inbox = new Inbox(store, Date.now, new FileBlobs(path.join(home, 'files')), { build: nodeBuild(), checkDiagram: checkMermaid, checkBody: bodyErrors, fallbackBody, approvals: opts.approvals ?? herdrApprovals(), fetch: opts.fetch, secretSources: opts.secretSources, privileged: opts.privileged === false ? undefined : opts.privileged ?? defaultRunners(home, log), otpKeys: fileOtpKeys(home, instanceName()), pushRule: (state, card, collapsed) => notifies(state, card, collapsed), notice: (line) => log(line) });
   const secret = await localToken(inbox, home, 'owner');
   await localToken(inbox, home, 'agent');
   await localToken(inbox, home, 'extension');
@@ -135,26 +136,12 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
   const idFile = path.join(home, 'inbox-id');
   if (fs.existsSync(idFile) && !store.get('meta', 'inbox-id')) store.put('meta', 'inbox-id', fs.readFileSync(idFile, 'utf8').trim());
   let listening = 0;
-  // A phone on the same network reaches the inbox at the computer's .local name, or at one of its addresses.
-  const networkAddresses = (): string[] => {
-    if (!listening || !['0.0.0.0', '::'].includes(opts.host)) return [];
-    const name = os.hostname().replace(/\.local$/i, '');
-    // Tunnels, VPNs and container bridges carry addresses a phone on the same Wi-Fi never reaches.
-    const lan = Object.entries(os.networkInterfaces())
-      .filter(([iface]) => !/^(lo|utun|tun|tap|wg|ppp|ipsec|gif|stf|awdl|llw|anpi|bridge|docker|br-|veth|virbr|vmnet|vethernet|tailscale|zt)/i.test(iface))
-      .flatMap(([, list]) => list ?? [])
-      // 100.64.0.0/10 is the carrier-grade range VPNs such as Tailscale use.
-      .filter((i) => !i.internal && !/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(i.address));
-    // IPv6 first: a VPN that routes the LAN's IPv4 elsewhere often leaves IPv6 alone.
-    const v6 = opts.host === '::' ? lan.filter((i) => i.family === 'IPv6' && !/^fe80/i.test(i.address)).map((i) => `http://[${i.address}]:${listening}`) : [];
-    const v4 = lan.filter((i) => i.family === 'IPv4').map((i) => `http://${i.address}:${listening}`);
-    return [`http://${name}.local:${listening}`, ...v6, ...v4];
-  };
   const usage = opts.telemetry ?? telemetryEnv();
   const handle = createHandler(inbox, {
     openOrigin: (card) => focusHerdrPane(card),
     focusSession: (href) => focusSessionLink(href),
-    networkAddresses,
+    // Where a phone on the same network reaches this inbox, which the page's phone dialog reads.
+    networkAddresses: () => networkAddresses(opts.host, listening),
     telemetry: { source: 'laptop', destination: usage.url, blocked: () => usage.blocked },
     localFiles: { host: os.hostname(), file: localFile },
   });

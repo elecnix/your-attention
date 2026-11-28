@@ -1,179 +1,274 @@
-# Model of a granted secret record
+# A model of your-attention and Bellwether together
 
-A person grants an agent a secret. The inbox keeps a record of the grant: metadata, a deadline, and the value sealed to the session that asked for it. That session reads the sealed value with its token, and any live session of the same agent can request a fresh copy re-sealed to a key it names.
+A person grants a secret in their inbox, and a Bellwether parent hands it to the agent that asked. That value is the one thing passing between the two systems. Both keep their own rules for it, and neither repository can check what the pair allows. This folder models both in one place.
 
-A revoke by the person, a forget by the person or the agent, or the deadline can end the record. The inbox never stores the plaintext.
+Some breaches here are open defects in the code as it stands. One row depends on a placement your-attention doesn't have yet, and two are limits the Bellwether author accepts and documents. The table below says which is which.
 
-A grant opens the record, and nothing opens it again afterwards.
+Layout and scope follow `bellwether/model`: a spec per subject, a configuration per invariant, `run-all.sh`, `check.sh` with a memory ceiling, and this file with every verdict and the trace behind it. It follows your-attention at `21f2b76`, where #228 merged the #183 fix, and Bellwether at `dcdff9b`, where the sealed relay of issue #209 (pull request #316) and the relay forward of issue #310 (pull request #314) have merged. Each row names the commit it was judged against.
 
-Before any of this code exists, one question matters: which sequences of the record's actions can give the value to a principal that should not have it, or leave a ciphertext under a record that has ended? Those actions run from a read and a hand-on through a revoke, a forget and an expiry, to a session ending and a sweep.
+The two `Answer` configurations that replay `8d1ee57` say so.
 
-## The record and its actions
-
-One record is enough, because each invariant is about one record's life. A configuration chooses whether that record is source-backed, which is what makes hand-on possible.
-
-| Variable | Meaning |
-| --- | --- |
-| `state` | `"none"` before the grant, then `"live"`, `"revoked"`, `"expired"` or `"forgotten"` |
-| `ct` | whether the inbox still stores the sealed ciphertext |
-| `meta` | whether the inbox still lists the record's metadata |
-| `live` | the sessions whose key is alive, so their token authenticates |
-| `holders` | the principals that can read the plaintext `VALUE` |
-| `plain` | whether the inbox itself stores the plaintext |
-| `pendingWho`, `pendingStart` | the session whose hand-on waits on the source, and when it asked |
-| `endedAt` | when a revoke or a forget ended the record, `0` for none |
-| `lastKind`, `lastWho`, `lastStart`, `lastFinish` | the last request that returned a value |
-| `clock` | every step advances it by one |
-
-`Principals` contains the sessions, `"inbox"` and `"person"`. Membership in `holders` means that principal can read the plaintext. `holders` is a variable, so the invariants say something about who has the value rather than restating the code. `ct`, a boolean, is the ciphertext. Plaintext never appears as a string in the state. `plain` is the marker for the one thing the inbox must not store. Only the `Leaks` defect writes it.
-
-Constants fix each session's agent. `Poster` is the session that posted the card, and its token is the record's token. `SameAgent` contains the record's agent's other sessions, and `OtherAgent` contains a different agent's sessions. `Grantee` is `{Poster}` with `SameAgent`.
-
-| Action | What it does |
-| --- | --- |
-| `Grant` | the person answers the card, the source seals the value to the posting session's key, and the record appears |
-| `Read` | the posting session's token asks for the stored ciphertext, in one step, because the inbox has no await between its check and its answer |
-| `HandOnStart` | a live session of the record's agent requests a re-seal of a source-backed record to a key it names. The inbox checks liveness, then the source takes real time |
-| `HandOnAnswer` | the source answers and the inbox returns a value, after the re-check when `RecheckLiveness` is true |
-| `HandOnRefuse` | the re-check failed, so the inbox answers nothing |
-| `Revoke` | the person revokes the record |
-| `Forget` | a live session of the record's agent gives the record up, and the record reads `"forgotten"` |
-| `ForgetPerson` | the person gives the record up through the same route without an agent session, which writes `"forgotten"` too |
-| `Expire` | the clock passed the deadline and the inbox writes the dead state down |
-| `SweepCt`, `SweepMeta` | the sweep deletes a dead record's ciphertext, then its metadata |
-| `EndSession` | a session's key ends, so nothing can open the value sealed to it again. A hand-on it had in flight keeps going |
-| `LeakPlaintext` | the defect that `Leaks` enables: the inbox cached the opened value |
-| `Tick` | time passes, which lets the deadline pass while the source works |
-
-A session ending doesn't cancel its hand-on. The inbox has already asked the source. The source seals the fresh copy to the key that the session named, and the answer leaves on the request's connection. When that session has ended, nobody reads the response and the session never opens the value.
-
-The inbox doesn't store anything either way, and the model still counts the request as answered for `RevokedStopsRead` and `ExpiredNoHandOn`.
-
-Rather than store liveness, the model derives it from the clock: `Live == state = "live" /\ clock < Deadline`. Every route reads it, so the record serves nobody from the instant its deadline passes, before `Expire` writes the dead state down. `DeadHasNoCiphertext` reads the stored state, so the ending step must clear the ciphertext itself.
-
-A clock orders a trace and bounds it. `Deadline` is three steps and `MaxClock` is five. `s1` posts the card, `s2` is another session of the same agent, and `s3` belongs to another agent. A trace of four actions is the longest below, so the same bound that passes an invariant also finds the shortest breach in its sibling configuration.
-
-It also leaves out the cryptography, the card that offers the grant, the sources' own storage and the network. One hand-on runs at a time, which bounds the state count. If two ran at once, they would interleave, and each would pass or fail its own re-check.
-
-OTP keys and the privileged-action broker follow a different path, so the model leaves them out too. The record's `endedBy` field stays out as well. Each ending has its own state, and no invariant reads whether a forget came from the person or the agent.
-
-## How to run
-
-`everystate` is a TLA+ model checker written in Rust, and it runs without Java:
+## Running it
 
 ```sh
-npm install -g everystate     # or: brew install mattzcarey/tap/everystate
-./run-all.sh
+npm install -g everystate                # or set EVERYSTATE to a local build
+model/run-all.sh                         # every configuration, one verdict line each
+model/check.sh -json -workers 2 -config model/Sealed-RevokeStopsNextRead.cfg model/Sealed.tla
 ```
 
-`run-all.sh` runs every one-invariant configuration through `check.sh`. Each line gives the exit code, the invariant, the number of distinct states and the action names of the shortest trace. Exit `0` means the invariant is true at that bound, and exit `12` means a reachable state breaks it. Set `EVERYSTATE` to point at the binary's path if you keep it elsewhere.
+`check.sh` comes from `bellwether/model`, unchanged, and the ceiling matters. The checker keeps every state it has seen in memory, so a configuration without a bound grows until the machine swaps: on 2026-11-27 an unbounded run reached 19.8 GB and the kernel killed it.
 
-One configuration on its own:
+The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 GB by default. `-workers 2` keeps a loaded machine responsive. Every configuration here stayed under 500 distinct states, so a run that climbs past the ceiling has lost a guard rather than found a bigger problem. `EVERYSTATE` names the checker when `PATH` holds none. This machine keeps it at `~/.local/guards/everystate`.
 
-```sh
-EVERYSTATE_MEMORY=2G ./check.sh -json -workers 2 -config SecretGrant-RevokedStopsRead.cfg SecretGrant.tla
+`package.json` stays as it is. The model needs nothing from the package, and the package runs exactly as before.
+
+## Specs
+
+| Spec | Models | Invariants |
+| --- | --- | --- |
+| `Answer.tla` | the inbox handing an answer to the agent that posted the card | `NeverStranded`, `NoSilentDrop`, `NoStrangerGetsIt` |
+| `Sealed.tla` | the sealed secret Bellwether carries from the inbox to a child | `OnlyGranteeHolds`, `RecordCarriesNoValue`, `ExpiryTakesNoGrant`, `DeclineReachesChild`, `ValueOutOfTranscript`, `RevokeStopsRead`, `RevokeStopsNextRead`, `ExpiryEndsAvailability` |
+| `SecretGrant.tla` | the record of a granted secret, from its grant to a revoke, a forget, a deadline and a hand-on | `ValueOnlyAgent`, `ValueOnlyGrantee`, `RevokedStopsRead`, `ExpiredNoHandOn`, `DeadHasNoCiphertext`, `WrongAgentNoValue`, `PlaintextNeverStored` |
+| `Free.tla` | one parent freeing one child | `FreeEndsEvents`, `FreeEndsReports`, `FreeEndsActs`, `FreeEndsReading` |
+| `Report.tla` | a report from a child whose parent's record marks it exited | `CollectedOrRefused`, `NeverSilent`, `NoReportTwice` |
+
+`Answer.tla` covers one inbox, with the token that wrote each card and the connections a session keeps, and it models the lookup `flush` performs. `Sealed.tla` is the only spec where both systems appear at once, with the source, the answer, the parent's session, the ledger, the child's adapter and its file. Constants choose the placement and the failure to explore.
+
+`Free.tla` and `Report.tla` each model one pair of Bellwether machines.
+
+`SecretGrant.tla` follows the record the inbox keeps beside the card: who may read the value, what a revoke or a deadline does, and what a source may seal again for a live session. It is the record #154 adds, and it follows this branch rather than `21f2b76`.
+
+## Verdicts
+
+The reading column uses three answers. **Holds in the code** means the shipped code keeps the invariant. **The code breaches it** means a reachable state of the shipped code breaks it. **The model cannot decide** means the verdict turns on a scenario the code's contract leaves open, and a person has to settle it.
+
+| Invariant | Spec | Model | Reading |
+| --- | --- | --- | --- |
+| `NeverStranded` | Answer | **Breaks**, 5 states | **Holds in the code** since `21f2b76` (#228): `tokenCarries` routes an owner-written card by agent id. `Answer-NeverStranded` replays `8d1ee57`, where the answer waited under the owner token. |
+| `NoSilentDrop` | Answer | **Breaks**, 10 states | **Holds in the code** since `21f2b76`: `undeliveredBecause` and `noteUndelivered` put the reason on the answer. `AnswerSilence-NoSilentDrop` replays the route before it. |
+| `NoStrangerGetsIt` | Answer | **Holds**, 60 states | **Holds in the code** at `21f2b76`: `tokenCarries` keeps a second client of the same agent name out of an agent-written card's answer. |
+| `OnlyGranteeHolds` | Sealed | **Breaks**, 17 states | **The model cannot decide.** It depends on the `recipient` placement your-attention lacks. With it, 464 states hold. |
+| `RecordCarriesNoValue` | Sealed | **Holds**, 26 states | **Holds in the code.** `secret_seal` refuses a plain value. A daemon without that refusal puts it in the record within 23 states. |
+| `ExpiryTakesNoGrant` | Sealed | **Holds**, 464 states | **Holds in the code.** A request past `expiresAt` takes no grant (`secrets.ts`). |
+| `DeclineReachesChild` | Sealed | **Breaks**, 9 states | **The code breaches it**, which its docs name as intended. The daemon pushes a decline once and never replays it, so the request expires. |
+| `ValueOutOfTranscript` | Sealed | **Breaks**, 49 states | **The code breaches it**, which its docs name as intended. Bellwether does not mask command output, so a command that prints the file puts the value in the child's conversation. |
+| `RevokeStopsRead` | Sealed | **Breaks**, 85 states | **The code breaches it** where the relay is down: `secret_revoke` discards its failure, and the file waits for its ceiling. With the relay up the window is one parent turn, which no inbox can close. |
+| `RevokeStopsNextRead` | Sealed | **Breaks**, 90 states | **The code breaches it** as merged. The adapter writes a grant already in its hand after the revoke ran. |
+| `ExpiryEndsAvailability` | Sealed | **Breaks**, 141 states | **The code breaches it**, narrowly. The ceiling is a timer in a process. A restarted adapter deletes the file, and one that never returns leaves it. |
+| `FreeEndsEvents` | Free | **Holds**, 16 states | **Holds in the code.** `forget` drops the watcher's state and every unread event. |
+| `FreeEndsReports` | Free | **Holds**, 16 states | **Holds in the code.** The child left the registry, so the daemon refuses the report. |
+| `FreeEndsActs` | Free | **Holds**, 16 states | **The model cannot decide.** The parent's own tool refuses; the wire behind it doesn't check, and a process of the same user can ask. |
+| `FreeEndsReading` | Free | **Holds**, 16 states | **The model cannot decide**, through `relay-read`, which asks for no record at all. |
+| `CollectedOrRefused` | Report | **Holds**, 15 states | **The code breaches it** on a machine with no other link. With a link, #314 collects the report. |
+| `NeverSilent` | Report | **Holds**, 15 states | **Holds in the code.** `bellwether doctor` names each parent whose reports wait. |
+| `NoReportTwice` | Report | **Holds**, 15 states | **Holds in the code.** The receiving daemon keeps the receipt, so it drops a second copy. |
+
+## Traces
+
+### A card the owner wrote stops at the inbox, before #228
+
+This section is the code at `8d1ee57`, and `21f2b76` merged #228, which changed what it shows. `tokenCarries` now lets an owner's token carry any stream of the agent, and `undeliveredBecause` records on the answer why no connection can take it. The configurations below replay the old route, as the calibration for that fix. The shipped rule is the owner-agent route of `AnswerOwnerRoute-NeverStranded` together with the reason of `Answer-NoSilentDrop`.
+
+`Answer-NeverStranded`, 5 states:
+
+```
+Init → Connect(t1-a) → Answer(card 1)   ✗ NeverStranded
 ```
 
-I copied `check.sh` from `bellwether/model/check.sh`. It stops the checker once the process tree passes a memory ceiling: 2G here, or the size in `EVERYSTATE_MEMORY`.
+The person's own command wrote card 1 with the owner token, as the reporter of #183 did. The session connects with its paired token `t1`, and that connection is the only one. `flush` builds its key from the card's token, `owner` and a newline and the agent id, and no stream keeps that key.
 
-The checker keeps every state it has seen in memory and doesn't offer an option that bounds it, so a configuration whose state space has no bound grows until the machine swaps. On 2026-11-27 one such run reached 19.8 GB on a 32 GB machine, filled its 16 GB of swap, froze the desktop for two minutes, and ended only when the kernel's OOM killer chose it. Never run `everystate` on these models without the wrapper.
+The answer waits undelivered. The function has no logger, so nothing records why.
 
-The whole set took 4.5 seconds on this machine, the slowest configuration included. That leaves room under the 120 second budget.
+`AnswerSilence-NoSilentDrop` reaches the same state one step later, with `tried = TRUE` and `why = FALSE` for that card. Issue #183 asked for both halves of a fix, and the model priced each one; #228 shipped both.
 
-## Verdicts and traces
+`Answer-NoSilentDrop` adds the `else` branch that records why. The run holds, and a person who sees `answered` can read what happened.
 
-`EVERYSTATE_MEMORY=2G ./run-all.sh` produced this table on 2026-11-28. The state count gives distinct states, and the trace lists actions only, without the initial state.
+`AnswerOwnerRoute-NeverStranded` routes an owner-written card by agent id, the rule `deliverSent` already uses (`inbox.ts:3314`). It holds at 180 states. Agent-written cards keep the token rule, because the isolation below needs it.
 
-| Invariant | Configuration | Verdict | States | Shortest trace |
-| --- | --- | --- | --- | --- |
-| `ValueOnlyGrantee` | `SecretGrant-ValueOnlyGrantee.cfg` | **Breaks**, exit 12 | 32 | `Grant -> HandOnStart -> HandOnAnswer` |
-| `ValueOnlyGrantee` | `SecretGrantPosterOnly-ValueOnlyGrantee.cfg` | Passes, exit 0 | 527 | none |
-| `ValueOnlyAgent` | `SecretGrant-ValueOnlyAgent.cfg` | Passes, exit 0 | 1114 | none |
-| `ValueOnlyAgent` | `SecretGrantNoAgentCheck-ValueOnlyAgent.cfg` | **Breaks**, exit 12 | 42 | `Grant -> HandOnStart -> HandOnAnswer` |
-| `RevokedStopsRead` | `SecretGrant-RevokedStopsRead.cfg` | Passes, exit 0 | 1114 | none |
-| `RevokedStopsRead` | `SecretGrantNoRecheck-RevokedStopsRead.cfg` | **Breaks**, exit 12 | 140 | `Grant -> HandOnStart -> Forget -> HandOnAnswer` |
-| `RevokedStopsRead` | `SecretGrantNoRecheckRevoke-RevokedStopsRead.cfg` | **Breaks**, exit 12 | 128 | `Grant -> HandOnStart -> Revoke -> HandOnAnswer` |
-| `ExpiredNoHandOn` | `SecretGrant-ExpiredNoHandOn.cfg` | Passes, exit 0 | 1114 | none |
-| `ExpiredNoHandOn` | `SecretGrantNoRecheck-ExpiredNoHandOn.cfg` | **Breaks**, exit 12 | 80 | `Grant -> Read -> HandOnStart -> HandOnAnswer` |
-| `DeadHasNoCiphertext` | `SecretGrant-DeadHasNoCiphertext.cfg` | Passes, exit 0 | 1114 | none |
-| `DeadHasNoCiphertext` | `SecretGrantTyped-DeadHasNoCiphertext.cfg` | Passes, exit 0 | 424 | none |
-| `DeadHasNoCiphertext` | `SecretGrantSlowSweep-DeadHasNoCiphertext.cfg` | **Breaks**, exit 12 | 10 | `Grant -> Revoke` |
-| `WrongAgentNoValue` | `SecretGrant-WrongAgentNoValue.cfg` | Passes, exit 0 | 1114 | none |
-| `WrongAgentNoValue` | `SecretGrantNoAgentCheck-WrongAgentNoValue.cfg` | **Breaks**, exit 12 | 42 | `Grant -> HandOnStart -> HandOnAnswer` |
-| `PlaintextNeverStored` | `SecretGrant-PlaintextNeverStored.cfg` | Passes, exit 0 | 1114 | none |
-| `PlaintextNeverStored` | `SecretGrantLeak-PlaintextNeverStored.cfg` | **Breaks**, exit 12 | 12 | `Grant -> LeakPlaintext` |
+Routing every card by agent id costs that isolation. `AnswerAgentRoute-NoStrangerGetsIt` breaks in 21 states: client `t2` receives the answer to a card that `t1` wrote. `test/unit/inbox.test.ts` keeps that isolation, so a fix has to keep both properties.
 
-`SecretGrant.cfg` is the configuration used while writing the spec, with every invariant that the code keeps at once. `run-all.sh` skips it because its name has no invariant segment.
+### A granted value opens in the parent, not the child
 
-`ValueOnlyAgent`, `RevokedStopsRead`, `ExpiredNoHandOn`, `DeadHasNoCiphertext`, `WrongAgentNoValue` and `PlaintextNeverStored` also passed at `MaxClock = 7` and `Deadline = 4`, at 8,845 distinct states each. Those calibration runs used a temporary configuration with the same constants. The numbers in the table come from the wrapper.
+`SealedParentKey-OnlyGranteeHolds`, 17 states:
 
-## `ValueOnlyGrantee` breaks, and `ValueOnlyAgent` is the implemented property
+```
+Request → PersonGrants → Deliver → ParentOpens   ✗ OnlyGranteeHolds
+```
 
-The posting session is `s1`. `Grant` writes the record with the ciphertext sealed to `s1`'s key.
+The child's adapter made a key and asked for `OPENAI_API_KEY`. The person granted a candidate from a source. The inbox seals the answer to the key on the card, and today a card can carry only the key of the session that posted it: `SecretRequests.prepare` overwrites whatever key the caller placed (`src/integrations/secrets.ts`).
 
-`HandOnStart(s2)` requests a copy sealed to `s2`'s key, and `HandOnAnswer(s2)` adds `s2` to `holders`. Now `s2` has the value, so `holders` is not a subset of `{Poster}` and the invariant fails at 32 states.
+So the parent's session opens the value. The child receives nothing.
 
-`ValueOnlyGrantee` asks for more than the design can deliver. Hand-on exists so that a record the posting session left behind can still serve the same agent, so a session other than the poster gets the value on purpose. If "the granting session" means one session id, the invariant can't be true while hand-on exists.
+The composition leaves this breach open, not either code. The inbox already seals to any RSA key a card names, as #209 records. What is missing is a `recipient` placement that carries the child's public key and doesn't keep a private half, which #316 asks of your-attention.
 
-The property that the code keeps is `ValueOnlyAgent`: `holders` stays inside `{Poster}` with `SameAgent`, and never reaches the inbox, the person or another agent's session. That invariant passes at 1,114 states, and the sibling that drops the same-agent check breaks it at 42.
+With `CardKey = "recipient"`, `Sealed-OnlyGranteeHolds` holds in 464 states. The parent forwards a ciphertext it cannot open. Only the child's adapter writes the file.
 
-`SecretGrantPosterOnly-ValueOnlyGrantee.cfg` removes the agent's second session (`SameAgent = {}`), so hand-on can serve only the poster. `ValueOnlyGrantee` passes there at 527 states.
+The same spec shows what keeps the value out of the ledger. `Sealed-RecordCarriesNoValue` holds because `secret_seal` refuses any field that is not a sealed value, so a session that opened a card's value cannot write it into the record. Turn that refusal off in `SealedPlainForward-RecordCarriesNoValue` and the value appears in the record within 23 states.
 
-That isolates the cause: hand-on to a sibling session. No other action in the record's life adds a holder outside `{Poster}`.
+### A revoke that crosses a grant still in flight
 
-## `ValueOnlyAgent` passes
+`Sealed-RevokeStopsNextRead`, 90 states:
 
-`holders` never grows past `{s1, s2}`. `Read` adds only the poster. `HandOnAnswer` adds the asking session only while its key is alive. `EndSession` can only shrink the set.
+```
+Request → PersonGrants → Deliver → ForwardSealed → Push
+→ RevokeByPerson → CrossRevoke → WriteFile   ✗ RevokeStopsNextRead   (told = TRUE, childFile ∈ plain)
+```
 
-Dropping the same-agent check breaks the invariant at 42 states: `Grant -> HandOnStart -> HandOnAnswer`, with `s3`, a session of another agent, doing the asking. The `WrongAgentNoValue` sibling produces the same trace.
+`Push` hands the ciphertext to the child's adapter. The person revokes, and `CrossRevoke` runs the adapter's `drop`. That function looks the request up in a table the grant has not entered yet, finds nothing, and returns.
 
-## `RevokedStopsRead` passes at 1,114 states
+So the value stays on disk after the revoke, until the grant's ceiling. `revokeGrant` refuses to revoke twice, which leaves the record with one revocation and the adapter with none.
 
-A read takes one step, because the inbox has no await between its liveness check and its answer, so a revoke can't land inside one.
+The merged code does exactly this. In `src/integrations/secret-tools.ts` the handler for a delivered grant awaits `openSealed` before it writes the file and calls `hold`. The handler for a revoke calls `drop`, which returns early when `values` has no entry for the request.
 
-Hand-on has an await. `HandOnStart` records the session and the clock, `Revoke` or `Forget` can commit while the source works, and `HandOnAnswer` asks `FinishedLive` again before it answers.
+The fix belongs at the adapter: remember which requests the parent revoked, and check that set before `hold`. Delete the file again when the write already happened. The variant with that guard passes in 416 states.
 
-`lastStart < endedAt <= lastFinish` marks a value returned to a request that straddled the record's end. With the re-check in place, an answering step can't run after the record ends, so the model never records such an interval.
+`Sealed-RevokeStopsRead` states the wider claim, and it breaks with the relay up and down. With the relay up, a command runs between the person's revoke and the delete arriving at the child. The window is one model turn in the parent, and in practice as long as the parent's model takes to call `secret_revoke`. The inbox cannot close that ordering.
 
-Both breaking siblings drop `RecheckLiveness`, and together they show that the re-check is what stops the answer. The first sibling leaves the agent's `Forget` available and turns the person's forget off, and the checker finds `Grant -> HandOnStart -> Forget -> HandOnAnswer` at 140 states. While the source works, the record ends, and the answer still goes out.
+`SealedRelayDown-RevokeStopsRead` is what the code can close and doesn't. `secret_revoke` awaits the transport and discards its failure (`catch(() => {})`), so a route to the child that fails leaves the file waiting for its ceiling. The record does not report the failed revoke. It marks the grant revoked, while any process of that user can still read the value, for up to a day.
 
-The second sibling turns both forgets off, so the same breach comes through the person's revoke: `Grant -> HandOnStart -> Revoke -> HandOnAnswer`, at 128 states. That revoke is the one the requirement names.
+### A ceiling held by a process that ends
 
-`endedAt` records a `Revoke`, a `Forget` or a `ForgetPerson`. Each ends the record, and the design has no other ending. The invariant keeps the required name.
+`SealedDeadAdapter-ExpiryEndsAvailability`, 141 states:
 
-## `ExpiredNoHandOn` passes at 1,114 states
+```
+… → WriteFile → AdapterDies → CeilingMissed   ✗ ExpiryEndsAvailability
+```
 
-`HandOnAnswer` requires `FinishedLive`, which is `state = "live" /\ clock < Deadline`. The inbox refuses a hand-on that started before the deadline and finished at or after it, and that refusal is the whole point of asking liveness a second time.
+The adapter deletes the plaintext at the grant's ceiling with `setTimeout`, and that timer belongs to the process. When the child's harness ends before the ceiling, nothing deletes the file. A value granted for fifteen minutes remains on disk after its grant ended.
 
-Drop the re-check and the invariant breaks at 80 states, on `Grant -> Read -> HandOnStart -> HandOnAnswer`. At clock 2 the start passes the liveness check. Clock 3 is the deadline, and the answer leaves there. No `Expire` step appears in the trace. Liveness follows from the clock, so the deadline passes between the two steps of the await on its own, and the re-check exists for that case.
+A later adapter of the same child deletes it at its start (`clearEarlierFiles`), which covers a resume. One that never comes back leaves the file, and on the parent's own machine any process of the same user can read it.
 
-## `DeadHasNoCiphertext` passes with an immediate clear
+`Sealed-ExpiryEndsAvailability` holds in 464 states while the adapter runs to its ceiling.
 
-One write does the clear. `Revoke`, `Forget`, `ForgetPerson` and `Expire` clear `ct` in the same step that writes the dead state, so no reachable state pairs a dead record with a ciphertext. A typed configuration, with `SourceBacked = FALSE`, passes as well at 424 states, so the result doesn't depend on the hand-on feature.
+### A request that expires, a decline that goes missing, a value that prints
 
-Move the delete into a later sweep step and the invariant breaks at 10 states: `Grant -> Revoke`. That configuration turns both forgets off, so the trace ends with the person's revoke. After the revoke, `ct = TRUE` survives until `SweepCt` runs, and that one state is enough.
+`SealedExpired-ExpiryTakesNoGrant` holds in 464 states, because `secrets.ts` refuses a grant once the request's clock has run out. `SealedLateGrant-ExpiryTakesNoGrant` breaks in 8 states when a daemon skips that check, which is the guard's job.
 
-The design says the sweep deletes a dead record's ciphertext "immediately", so the model reads that as the same write as the ending. Code that leaves the delete to a background pass opens this window.
+`Sealed-DeclineReachesChild` breaks in 9 states. A decline leaves once, so an adapter that misses it never hears, and the request expires with the child still waiting. The author accepts this.
 
-## `WrongAgentNoValue` passes at 1,114 states
+`Sealed-ValueOutOfTranscript` breaks in 49 states. A command that prints the file puts the value into the child's conversation, where the harness records it. Every file, spool and tool answer carries ciphertext or a path. The value appears in the conversation.
 
-Every value that leaves the inbox goes to a session in `Grantee`. `Read` answers the poster's own token, and `HandOnStart` checks the session's agent while the record is still live. No action gives another agent's session anything, so `lastWho` always names a session in `Grantee`.
+### Freeing, at the tool and on the wire
 
-Dropping `CheckAgent` breaks the invariant at 42 states with `Grant -> HandOnStart -> HandOnAnswer`, where `s3` of the other agent asks and receives the value. The `ValueOnlyAgent` sibling removes the same step.
+`Free-FreeEndsEvents`, `Free-FreeEndsReports`, `Free-FreeEndsActs` and `Free-FreeEndsReading` hold in 16 states each. `agent_free` writes the far machine's `freed` mark first, gives each side a book with one token, and then drops the child from the registry. `forget` clears the watcher's state and its unread events.
 
-## `PlaintextNeverStored` passes at 1,114 states
+A report after a freeing gets a refusal, because no parent holds the child. A message to a freed relay record needs the pair's token.
 
-`plain` stays `FALSE`, and `"inbox"` never joins `holders`. Only `LeakPlaintext` writes either, and that action exists only where `Leaks` is true. A state that could store the plaintext marker is in the model, and no step in the design writes it.
+Refusals for the other acts belong to the parent's client, not to the daemon. `agent_restart`, `agent_retire` and `agent_read` refuse a freed child in the client (`freedNotice`), and nothing behind them checks the far record's `freed` mark. `relay-read` (`src/daemon/server.ts:1036-1044`) answers a transcript from a harness, a session and a cwd, while the parent's `freed` history keeps the child's session and cwd (`src/core/free.ts:140`).
 
-`SecretGrantLeak-PlaintextNeverStored.cfg` breaks it at 12 states with `Grant -> LeakPlaintext`: the inbox cached the opened value, as an answer path that caches it for a command's environment would. The person's own knowledge of a typed secret predates the record, so `holders` starts empty and the person never joins it. The model tracks what the inbox's flow does with the value, not what the person already knew.
+So `FreeBypass-FreeEndsActs` breaks in 9 states, and `FreeBypass-FreeEndsReading` in 10.
 
-## Design tensions
+Both rows belong to a scenario the code doesn't promise to survive. A caller that skips its own client is a process of the same user, and the same user is the boundary #209 states the daemon cannot hold.
 
-- **The implemented property is `ValueOnlyAgent`, and `ValueOnlyGrantee` is stricter than the design can hold.** Hand-on serves a sibling session on purpose, so the value leaves the granting session by design. The model reports `ValueOnlyGrantee` breaking at 32 states and `ValueOnlyAgent` passing at 1,114. The requirement's wording needs to name the agent, or hand-on needs to stay with the posting session.
-- **A source-backed hand-on asks the source again.** The inbox can't re-seal a stored ciphertext without opening it, so the model has the source release the value again, sealed to the key that the asking session named. The record's stored ciphertext stays as it was. The design says the inbox "awaits the source", and this reading follows. On its own, "re-seal" could suggest an operation on the stored bytes.
-- **"Immediately" must mean the same write.** `DeadHasNoCiphertext` is true only when the ciphertext goes in the step that ends the record. A sweep that runs a pass later breaks it, and the sibling configuration shows the state.
-- **The model runs one hand-on at a time.** If two requests ran at once, they would only interleave. Each request passes or fails its own re-check. The count never changes a verdict.
+The freed relationship then rests on the former parent's own client. A guard on the wire, the way `relayMessage` already guards a freed child's message with the pair's token, would put it where the daemon can keep it. `FreeLocal-FreeEndsReading` holds, because a child on the parent's own machine has no relay link to ask.
 
-## Scope and limits
+### A report with no collector
 
-The checker has not seen a recorded run, and it can't. The inbox's log records outcomes, not steps. Each verdict here is a statement about the model. To turn one into a statement about the code, write the test that replays its trace and watch it fail.
+`Report-CollectedOrRefused`, 5 states:
+
+```
+Init → Report → Quit   ✗ CollectedOrRefused   (outbox = "waiting", record = "exited")
+```
+
+The child's machine writes the report to its outbox. The parent's daemon then records the child's exit. That daemon dials a machine only for a child it holds there (`src/daemon/relay-links.ts:194`), so nobody comes for the report. Both orders leave the same hole, and the model finds the shorter one.
+
+`ReportForward-CollectedOrRefused` holds in 15 states, and it is the merged behaviour. Pull request #314 hands the entry to a daemon on a machine the child's machine already reaches. `routeReport` still finds the child local for an exited record, and `acceptLocalReport` writes the parent's spool without checking for an exit. The parent's spool takes the report.
+
+`ReportNoLink-CollectedOrRefused` breaks. The forward needs a link the child's machine already holds for a child of its own, and a machine whose last child there exited keeps none.
+
+`ReportRefuse-CollectedOrRefused` breaks, so the author took collection rather than refusal. Refusing `parent_report` stops the next report and does nothing for the one already in the outbox.
+
+`Report-NeverSilent` states the weaker claim #314 makes alone: `bellwether doctor` names the parent that owes the report. It breaks before #314 and holds after. `NoReportTwice` holds while the receiving daemon keeps the receipt, and `ReportNoReceipt-NoReportTwice` shows the second copy that arrives without it.
+
+## Configurations
+
+Each row is one file, named without `.cfg`, as `run-all.sh` prints it.
+
+| Configuration | Result |
+| --- | --- |
+| `Answer-NeverStranded` | **Breaks**, 5 states |
+| `AnswerSilence-NoSilentDrop` | **Breaks**, 10 states |
+| `Answer-NoSilentDrop` | **Holds**, 30 states |
+| `AnswerOwnerRoute-NeverStranded` | **Holds**, 180 states |
+| `AnswerOwnerStream-NeverStranded` | **Holds**, 30 states |
+| `Answer-NoStrangerGetsIt` | **Holds**, 60 states |
+| `AnswerOwnerRoute-NoStrangerGetsIt` | **Holds**, 180 states |
+| `AnswerAgentRoute-NoStrangerGetsIt` | **Breaks**, 21 states |
+| `AnswerAgentRoute-NeverStranded` | **Holds**, 324 states |
+| `Sealed-OnlyGranteeHolds` | **Holds**, 464 states |
+| `SealedParentKey-OnlyGranteeHolds` | **Breaks**, 17 states |
+| `Sealed-RecordCarriesNoValue` | **Holds**, 26 states |
+| `SealedPlainForward-RecordCarriesNoValue` | **Breaks**, 23 states |
+| `SealedExpired-ExpiryTakesNoGrant` | **Holds**, 464 states |
+| `SealedLateGrant-ExpiryTakesNoGrant` | **Breaks**, 8 states |
+| `Sealed-DeclineReachesChild` | **Breaks**, 9 states |
+| `SealedReplay-DeclineReachesChild` | **Holds**, 310 states |
+| `Sealed-ValueOutOfTranscript` | **Breaks**, 49 states |
+| `SealedMasked-ValueOutOfTranscript` | **Holds**, 272 states |
+| `Sealed-RevokeStopsRead` | **Breaks**, 85 states |
+| `SealedRelayDown-RevokeStopsRead` | **Breaks**, 73 states |
+| `Sealed-RevokeStopsNextRead` | **Breaks**, 90 states |
+| `Sealed-ExpiryEndsAvailability` | **Holds**, 464 states |
+| `SealedDeadAdapter-ExpiryEndsAvailability` | **Breaks**, 141 states |
+| `Free-FreeEndsEvents` | **Holds**, 16 states |
+| `Free-FreeEndsReports` | **Holds**, 16 states |
+| `Free-FreeEndsActs` | **Holds**, 16 states |
+| `Free-FreeEndsReading` | **Holds**, 16 states |
+| `FreeBypass-FreeEndsActs` | **Breaks**, 9 states |
+| `FreeBypass-FreeEndsReading` | **Breaks**, 10 states |
+| `FreeLocal-FreeEndsReading` | **Holds**, 16 states |
+| `Report-CollectedOrRefused` | **Breaks**, 5 states |
+| `Report-NeverSilent` | **Breaks**, 5 states |
+| `ReportForward-CollectedOrRefused` | **Holds**, 15 states |
+| `ReportForward-NeverSilent` | **Holds**, 15 states |
+| `ReportNoLink-CollectedOrRefused` | **Breaks**, 5 states |
+| `ReportRefuse-CollectedOrRefused` | **Breaks**, 5 states |
+| `Report-NoReportTwice` | **Holds**, 15 states |
+| `ReportNoReceipt-NoReportTwice` | **Breaks**, 11 states |
+
+Twenty configurations hold and nineteen break. The three `Report-*` rows without `Forward` model the daemon before #314, and they are the calibration for the forwarding change.
+
+## The record of a secret
+
+`SecretGrant.tla` models one record: the person grants it, the posting session reads the ciphertext, a source seals it again for a live session of the agent, and a revoke, a forget or the clock ends it. The ciphertext is a boolean, so `PlaintextNeverStored` says something about the inbox, and `holders` is a set of principals, so `ValueOnlyAgent` says who can read the value rather than restating the code. A hand-on takes two steps with a real wait between them, which is where a revoke can land.
+
+| Configuration | Result |
+| --- | --- |
+| `SecretGrant-ValueOnlyGrantee` | **Breaks**, 32 states, `Grant -> HandOnStart -> HandOnAnswer` |
+| `SecretGrantPosterOnly-ValueOnlyGrantee` | **Holds**, 527 states |
+| `SecretGrant-ValueOnlyAgent` | **Holds**, 1,114 states |
+| `SecretGrantNoAgentCheck-ValueOnlyAgent` | **Breaks**, 42 states |
+| `SecretGrant-RevokedStopsRead` | **Holds**, 1,114 states |
+| `SecretGrantNoRecheck-RevokedStopsRead` | **Breaks**, 140 states, `Grant -> HandOnStart -> Forget -> HandOnAnswer` |
+| `SecretGrantNoRecheckRevoke-RevokedStopsRead` | **Breaks**, 128 states, `Grant -> HandOnStart -> Revoke -> HandOnAnswer` |
+| `SecretGrant-ExpiredNoHandOn` | **Holds**, 1,114 states |
+| `SecretGrantNoRecheck-ExpiredNoHandOn` | **Breaks**, 80 states |
+| `SecretGrant-DeadHasNoCiphertext` | **Holds**, 1,114 states |
+| `SecretGrantTyped-DeadHasNoCiphertext` | **Holds**, 424 states |
+| `SecretGrantSlowSweep-DeadHasNoCiphertext` | **Breaks**, 10 states, `Grant -> Revoke` |
+| `SecretGrant-WrongAgentNoValue` | **Holds**, 1,114 states |
+| `SecretGrantNoAgentCheck-WrongAgentNoValue` | **Breaks**, 42 states |
+| `SecretGrant-PlaintextNeverStored` | **Holds**, 1,114 states |
+| `SecretGrantLeak-PlaintextNeverStored` | **Breaks**, 12 states, `Grant -> LeakPlaintext` |
+
+`ValueOnlyGrantee` asks that only the posting session reads the value, and it breaks by design: a hand-on exists so that a second session of the same agent can read a source-backed record, and it does. `ValueOnlyAgent`, which allows the posting session and any live session of the same agent and nobody else, is the property the code keeps. `SecretGrantPosterOnly-ValueOnlyGrantee` removes the sibling session and shows that hand-on is the only cause.
+
+`RevokedStopsRead` and `ExpiredNoHandOn` hold because the inbox checks the record again after the source answers. The two `NoRecheck` siblings drop that check, and the value then leaves after a forget, a revoke or the deadline, on traces four steps long. The stored read takes one step, so there is no window to close there. `DeadHasNoCiphertext` holds only because the ending write clears the ciphertext in the same step; `SlowSweep` moves the clear to a later pass and breaks it on the next state.
+
+`SecretGrant.tla` runs one hand-on at a time. Two would interleave, and each would pass or fail its own re-check, so no verdict depends on their number.
+
+## Limits
+
+- **The same user.** Both daemons take an adapter's identity on trust (`src/core/send.ts`, and #209's threat model). A process of the same user can claim a child id and answer a key request with its own key. It can also read a transcript by session. The `ParentBypassesTool` rows sit on that boundary, and no invariant here claims otherwise.
+- **The value inside a command.** The child's command receives the file's path, and the session can print what it reads. `ValueOutOfTranscript` states that cost, and Bellwether's docs name it.
+- **Time.** Both systems bound a grant with clocks, and the model treats a clock as a step. A ceiling that falls between two steps stays outside the model. I call `RevokeStopsRead` one turn wide rather than millisecond thin.
+- **A card beyond its answer.** `Answer.tla` stops at delivery. The rest of a card's life, including who may answer it, lives in `src/core/inbox.ts` and its unit tests.
+- **Machine failures.** No spec here crashes a daemon mid-write. `bellwether/model` covers that for Bellwether's own records, and its `Crossing.tla` covers a session moving between machines.
+
+## Fixes and owners
+
+The revoke that crosses an in-flight grant comes first. The defect is in merged Bellwether code, in `src/integrations/secret-tools.ts`, and it belongs to the maintainer who wrote #316. A revoked set the adapter checks before it writes a file closes it, and a second delete covers a write that already happened. The spec variant described above holds with that guard.
+
+The swallowed relay failure in `secret_revoke` comes second, because it reports a revocation as done while any process of that user can still read the value.
+
+The third is #183's missing `why` branch in your-attention. One `else` at `inbox.ts:3432`, and the change needs nothing else.

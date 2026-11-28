@@ -257,8 +257,10 @@ export class CardView {
       doc.gap();
     }
 
-    // The meta line: the level with its symbol, the agent's status, a warning state, presence, and the age at the right.
+    // The meta line: the level with its symbol, the ask mark, the agent's status, a warning state, presence, and the age at the right.
     const meta: Span[] = [{ text: `${g.waiting} ${sanitize(level?.label ?? q.label(sum ? q.levelOf(sum) : card.priority))}`, style: theme.level(level?.color) }];
+    // The card that answers the inbox's ask reads as asked for, in the dim color of the level's own label.
+    if (card.asked) meta.push({ text: '  ' }, { text: 'asked for', style: st.dim });
     if (card.status) meta.push({ text: '  ' }, { text: `[${sanitize(card.status)}]`, style: st.dim });
     if (['in-triage', 'held'].includes(state)) meta.push({ text: '  ' }, { text: `Warning: ${STATE_LABEL[state]}`, style: st.warn });
     const pres = presenceOf(sum ?? card, s);
@@ -366,13 +368,15 @@ export class CardView {
       doc.gap();
       const spans: Span[] = [
         { text: `${g.stored} Stored at ${time(a.savedAt)}`, style: st.ok },
-        { text: `  ${a.deliveredAt ? g.delivered : g.stored} ${a.deliveredAt ? `Delivered at ${time(a.deliveredAt)}` : 'Not delivered yet: its session is not connected'}`, style: a.deliveredAt ? st.ok : st.dim },
+        { text: `  ${a.deliveredAt ? g.delivered : g.stored} ${a.deliveredAt ? `Delivered at ${time(a.deliveredAt)}` : a.undelivered ? 'Not delivered yet' : 'Not delivered yet: its session is not connected'}`, style: a.deliveredAt ? st.ok : st.dim },
         { text: `  ${a.readAt ? g.read : g.stored} ${a.readAt ? `Read by the agent at ${time(a.readAt)}` : 'Not read by the agent yet'}`, style: a.readAt ? st.ok : st.dim },
       ];
       if (!a.readAt) {
         spans.push({ text: '  ' }, button('meta:force', a.forcedAt ? `Force-sent at ${time(a.forcedAt)}. Send again` : 'Force-send', () => this.host.act(this, { kind: 'api', path: `/v1/cards/${encodeURIComponent(card.id)}/force` })));
         stopLine(['meta:force'], spans);
       } else doc.para(spans);
+      // The person sees why no agent heard of their answer, as the page says it.
+      if (a.undelivered) doc.para([{ text: sanitize(a.undelivered), style: st.warn }]);
     }
     const backlinks = s.cards.filter((c) => c.id !== card.id && (c.links ?? []).includes(card.id));
     if (backlinks.length) {
