@@ -18,7 +18,7 @@ model/check.sh -json -workers 2 -config model/Sealed-RevokeStopsNextRead.cfg mod
 
 `check.sh` comes from `bellwether/model`, unchanged, and the ceiling matters. The checker keeps every state it has seen in memory, so a configuration without a bound grows until the machine swaps: on 2026-11-27 an unbounded run reached 19.8 GB and the kernel killed it.
 
-The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 GB by default. `-workers 2` keeps a loaded machine responsive. Every configuration here stayed under 500 distinct states, so a run that climbs past the ceiling has lost a guard rather than found a bigger problem. `EVERYSTATE` names the checker when `PATH` holds none. This machine keeps it at `~/.local/guards/everystate`.
+The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 GB by default. `-workers 2` keeps a loaded machine responsive. Every configuration here stayed under 1,200 distinct states, so a run that climbs past the ceiling has lost a guard rather than found a bigger problem. `EVERYSTATE` names the checker when `PATH` holds none. This machine keeps it at `~/.local/guards/everystate`.
 
 `package.json` stays as it is. The model needs nothing from the package, and the package runs exactly as before.
 
