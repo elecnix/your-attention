@@ -204,6 +204,9 @@ export interface InboxOptions {
   pushRule?: ((state: ReturnType<Inbox['summaryState']>, card: CardSummary, collapsed: ReadonlySet<string>) => boolean) | undefined;
   /** How long a push waits before its retry. Tests pass an instant one. */
   pushWait?: ((ms: number) => Promise<void>) | undefined;
+  /** One line for the inbox's log, such as why an answer waits for a connection that cannot carry it. Without it, nothing
+   * is logged, as on a platform that keeps no log of its own. */
+  notice?: ((line: string) => void) | undefined;
 }
 
 /** A device that gets a push for each new card: the browser's push subscription, and the groups its page has collapsed. */
@@ -527,6 +530,7 @@ export class Inbox {
   private readonly fetcher: typeof fetch;
   private readonly pushRule: InboxOptions['pushRule'];
   private readonly pushWait: InboxOptions['pushWait'];
+  private readonly notice: (line: string) => void;
   /** The VAPID key, read or made once. A promise, so two requests that ask at once make one key. */
   private vapid: Promise<Vapid> | undefined;
   /** The build this inbox runs. */
@@ -565,6 +569,7 @@ export class Inbox {
     this.fetcher = opts.fetch ?? ((input, init) => fetch(input, init));
     this.pushRule = opts.pushRule;
     this.pushWait = opts.pushWait;
+    this.notice = opts.notice ?? (() => {});
     this.build = opts.build ?? UNKNOWN_BUILD;
     this.usage = new Usage(store, now, { alwaysOn: opts.usageAlwaysOn, version: this.build.version });
     this.pin = new PinLock(store, now, opts.pinIterations);
@@ -1584,7 +1589,7 @@ export class Inbox {
   async attachment(caller: Caller, id: string): Promise<{ file: Attachment; bytes: Uint8Array<ArrayBuffer> }> {
     // A key is <card id>.<index>.<random>, and a card id may contain dots.
     const card = this.getCard(id.split('.').slice(0, -2).join('.') || id);
-    if (caller.role === 'agent' && card.token !== caller.token) throw new InboxError(403, 'another client owns this card');
+    if (caller.role === 'agent' && !this.tokenCarries(card, caller.token)) throw new InboxError(403, 'another client owns this card');
     const answer = this.store.get<Answer>('answers', card.id);
     const file = card.attachments?.find((f) => f.id === id)
       ?? [answer, ...(answer?.previous ?? [])].flatMap((a) => a?.images ?? []).find((f) => f.id === id);
@@ -3411,28 +3416,70 @@ export class Inbox {
     this.store.put<Presence>('presence', agent, { ...before, agent, online: false, lastSeen: this.now(), ...change });
   }
 
+  /** Whether a connection under `token` carries this card's events. A card the person posted belongs to no client, so it
+   * goes to the agent id whatever credential its stream uses, as a card the person sends to an agent does. A card a client
+   * posted goes only to that client's connections, so another client with the same agent name never receives it. */
+  private tokenCarries(card: Card, token: string): boolean {
+    const writer = card.token ?? '';
+    if (writer === token) return true;
+    return writer !== '' && this.store.get<Token>('tokens', writer)?.role === 'owner';
+  }
+
+  /** Every opened connection that can carry this card to `agent`, whatever token it connected with. */
+  private streamsFor(card: Card, agent: string): AgentSend[] {
+    const out: AgentSend[] = [];
+    for (const [k, subs] of this.agents) {
+      const i = k.indexOf('\n');
+      if (k.slice(i + 1) !== agent || !this.tokenCarries(card, k.slice(0, i))) continue;
+      out.push(...subs);
+    }
+    return out;
+  }
+
+  /** Why an answer waits although the agent has a connection: no connection of this agent carries the card's credential.
+   * Undefined when the agent has no connection at all, since a stream that opens later takes the answer. */
+  private undeliveredBecause(card: Card, agent: string): string | undefined {
+    const open = [...this.agents.keys()].filter((k) => k.slice(k.indexOf('\n') + 1) === agent).length;
+    if (!open) return undefined;
+    return `This answer cannot reach ${agent}: its session connected with another credential of this inbox than the one that posted the card. A session must use the same credential for its tools and for its stream.`;
+  }
+
+  /** Record on the answer why it still waits, and say so once on the inbox's log. The page reads the reason with the
+   * answer, so the person who sees `answered` learns why no agent heard of it. */
+  private noteUndelivered(card: Card, answer: Answer, reason: string): void {
+    if (answer.undelivered === reason) return;
+    this.store.put('answers', card.id, { ...answer, undelivered: reason });
+    this.notice(`card ${card.id}: the answer for ${card.agent} waits, because its connection uses another credential of this inbox than the card did, so a session must use the same credential for its tools and for its stream`);
+    this.emit({ type: 'change', card: card.id });
+  }
+
   /** Send a new agent process each answer an earlier process received but never read, such as one a session got before it restarted. */
   private resend(token: string, agent: string, send: AgentSend, instance: string): void {
     for (const answer of this.store.list<Answer>('answers')) {
       if (!answer.deliveredAt || answer.readAt || answer.deliveredTo?.includes(instance)) continue;
       const card = this.store.get<Card>('cards', answer.card);
-      if (!card || recipient(card, answer) !== agent || (card.token ?? '') !== token) continue;
+      if (!card || recipient(card, answer) !== agent || !this.tokenCarries(card, token)) continue;
       const next: Answer = { ...answer, deliveredTo: [...(answer.deliveredTo ?? []), instance] };
       this.store.put('answers', answer.card, next);
-      send({ type: 'answer', id: randomId(6), card: publicCard(card), answer: next, openCards: this.openCards(token, agent, card.id) });
+      send({ type: 'answer', id: randomId(6), card: publicCard(card), answer: next, openCards: this.openCards(card.token ?? '', agent, card.id) });
     }
   }
 
-  /** Deliver each answer the agent has not received yet. */
+  /** Deliver each answer the agent has not received yet, or record on it why no open connection can take it. */
   private flush(agent: string): void {
     for (const answer of this.store.list<Answer>('answers')) {
       if (answer.deliveredAt) continue;
       const card = this.store.get<Card>('cards', answer.card);
       if (!card || recipient(card, answer) !== agent) continue;
-      const subs = this.agents.get(this.key(card.token ?? '', agent));
-      if (!subs || subs.size === 0) continue;
-      const to = [...subs].map((f) => this.instances.get(f)).filter((x): x is string => !!x);
+      const subs = this.streamsFor(card, agent);
+      if (!subs.length) {
+        const reason = this.undeliveredBecause(card, agent);
+        if (reason) this.noteUndelivered(card, answer, reason);
+        continue;
+      }
+      const to = subs.map((f) => this.instances.get(f)).filter((x): x is string => !!x);
       const next: Answer = { ...answer, deliveredAt: this.now(), ...(to.length ? { deliveredTo: to } : {}) };
+      delete next.undelivered;
       this.store.put('answers', answer.card, next);
       const ev: AgentEvent = { type: 'answer', id: randomId(6), card: publicCard(card), answer: next, openCards: this.openCards(card.token ?? '', agent, card.id) };
       for (const send of subs) send(ev);

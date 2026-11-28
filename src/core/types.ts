@@ -505,6 +505,9 @@ export interface Answer {
   delivery: Delivery;
   savedAt: number;
   deliveredAt: number | null;
+  /** Why this answer still waits for a connection that can carry it, when one is open but connected with another
+   * credential of this inbox. The page reads it with the answer; the agent never does. */
+  undelivered?: string;
   /** The agent processes the answer went to, so a restarted process gets an answer its earlier ones never read. */
   deliveredTo?: string[];
   readAt: number | null;
