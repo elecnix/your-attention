@@ -1,0 +1,53 @@
+// Issue #259: on Windows the test job spent 12m22s of its 15-minute ceiling in the unit suite, so the integration
+// suite started with 3m18s and the job was cancelled. The suites run as separate jobs, so neither one's duration
+// decides whether the other gets a budget.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { describe, it } from 'node:test';
+import { workflowJobs } from './workflow.ts';
+
+const CI = fs.readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
+const jobs = [...workflowJobs(CI)];
+
+// Run 46196732013, in whole minutes, the Windows job: 1m40s of integration tests, and 12m22s of unit tests after 52s
+// of checkout, setup-node and npm ci. A ceiling keeps half again as much time as its suite measured, and the two
+// suites no longer share it.
+const measuredMinutes = { unit: 13, integration: 3 };
+const margin = 1.5;
+
+const jobsRunning = (script: string): [string, string][] => jobs.filter(([, block]) => block.includes(`npm run ${script}`));
+const line = (block: string, key: string): string => new RegExp(`^ {4}${key}: (.+)$`, 'm').exec(block)?.[1] ?? '';
+
+describe('the jobs that run the test suites', () => {
+  it('runs the unit suite and the integration suite as separate jobs, on every system', () => {
+    const unit = jobsRunning('test:unit');
+    const integration = jobsRunning('test:integration');
+    assert.equal(unit.length, 1, 'one job runs the unit suite');
+    assert.equal(integration.length, 1, 'one job runs the integration suite');
+    for (const [job, block] of jobs) {
+      assert.ok(!(block.includes('npm run test:unit') && block.includes('npm run test:integration')),
+        `${job} runs both suites, so the slower one decides whether the other gets a budget`);
+    }
+    for (const [job, block] of [...unit, ...integration]) {
+      assert.match(block, /os: \[ubuntu-latest, macos-latest, windows-latest\]/, `${job} covers the three systems`);
+    }
+  });
+
+  it('gives each suite a ceiling that keeps half again as much time as it measured', () => {
+    for (const [job, block] of jobsRunning('test:unit')) {
+      assert.ok(Number(line(block, 'timeout-minutes')) >= measuredMinutes.unit * margin,
+        `${job} leaves no room over the ${measuredMinutes.unit} minutes the unit suite measured`);
+    }
+    for (const [job, block] of jobsRunning('test:integration')) {
+      assert.ok(Number(line(block, 'timeout-minutes')) >= measuredMinutes.integration * margin,
+        `${job} leaves no room over the ${measuredMinutes.integration} minutes the integration suite measured`);
+    }
+  });
+
+  it('names each job by the context the ruleset of main requires', () => {
+    // A renamed job goes on reporting, under a name the ruleset does not list, so it drops out of protection with no
+    // check turning red. The name and the required checks change in the same commit.
+    assert.equal(line(jobsRunning('test:unit')[0]![1], 'name'), 'test (unit, ${{ matrix.os }})');
+    assert.equal(line(jobsRunning('test:integration')[0]![1], 'name'), 'test (integration, ${{ matrix.os }})');
+  });
+});

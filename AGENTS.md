@@ -206,6 +206,8 @@ vale sync && vale *.md   # prose rules, the same ones CI runs
 
 Set `YOUR_ATTENTION_SKIP_MDNS=1` to skip the mDNS test on a network that drops multicast.
 
+The browser suite needs system libraries that `npx playwright install --with-deps chromium` installs, and that step needs sudo. [docs/browser-tests.md](docs/browser-tests.md) gives the commands, and the machines where they run.
+
 ## Releases
 
 A release is a tag whose name carries the version `package.json` declares. `release.yml` runs on a `v*` tag and refuses one that disagrees with `package.json`. With an `NPM_TOKEN` secret in the repository, it publishes the package to npm. It always creates the GitHub release, whose tarball the Homebrew formula installs.
