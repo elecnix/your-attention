@@ -526,12 +526,12 @@ describe('a push that closes the notices of answered cards', () => {
     assert.equal(sent.length, 1, 'the notice push only: a silent push would cost this phone its subscription');
   });
 
-  it('never sends a closing push to a phone that said its browser punishes one, and sends the same close to a browser that takes it', async () => {
-    const { inbox, owner, agent, sent, settle, flush, store } = setup();
+  it('sends the close to the browser that takes one, and never to the phone that punishes it or the device that never reported', async () => {
+    const { inbox, owner, agent, sent, settle, flush, store, read } = setup();
     const phone = await device('phone');
     const browser = await device('browser');
-    inbox.savePush(owner, phone);
-    inbox.savePush(owner, browser);
+    const quiet = await device('never-reported');
+    for (const d of [phone, browser, quiet]) inbox.savePush(owner, d);
     // The phone's page closed a notice too, but a push that shows nothing would cost this phone its subscription.
     assert.deepEqual(report(inbox, owner, phone.endpoint, 1, 0, false), { ok: true, closable: true, silentPush: false });
     assert.deepEqual(report(inbox, owner, browser.endpoint, 1, 0, true), { ok: true, closable: true, silentPush: true });
@@ -540,8 +540,14 @@ describe('a push that closes the notices of answered cards', () => {
     await inbox.answer(card.id, { values: {} });
     assert.deepEqual((store.get('meta', 'notice-closes') as { ids?: string[] } | undefined)?.ids, [card.id], 'the answer waits for the alarm');
     await flush();
-    assert.equal(sent.filter((s) => s.url === phone.endpoint).length, 1, 'the notice, and nothing WebKit would count against the subscription');
-    assert.equal(sent.filter((s) => s.url === browser.endpoint).length, 2, 'the notice, then the close');
+    // What each device got, not only how much: the phone must hold a notice and never a message that closes one.
+    const to = (d: Device) => sent.filter((s) => s.url === d.endpoint);
+    assert.equal(to(phone).length, 1);
+    assert.deepEqual(await read(to(phone)[0]!, phone), { id: card.id, title: 'Answered elsewhere' }, 'the phone gets the card, never the close');
+    assert.equal(to(quiet).length, 1, 'a device that never reported that close() works there hears nothing about a close');
+    assert.deepEqual(await read(to(quiet)[0]!, quiet), { id: card.id, title: 'Answered elsewhere' });
+    assert.equal(to(browser).length, 2);
+    assert.deepEqual(await read(to(browser)[1]!, browser), { close: [card.id] }, 'the browser gets the close, and nothing else');
     assert.equal(store.get('meta', 'notice-closes'), undefined, 'the alarm took the close');
   });
 
