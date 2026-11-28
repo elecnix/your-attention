@@ -15,7 +15,7 @@
 \*   `parent_report`, with a reply that names the exit and says to re-adopt (issue #310's second
 \*   answer).
 \* - Forward: the child's machine hands a waiting report to a daemon on a machine it already
-\*   reaches, over that link (`relay-forward`, pull request #314). The parent's daemon takes it
+\*   reaches, over that link (`relay-forward`, pull request #314, merged as 94b1fc8). The parent's daemon takes it
 \*   when `routeReport` finds the child local, which it still does for an exited child, and
 \*   `acceptLocalReport` writes the parent's spool with no exit check, so a forwarded report is
 \*   collected. `DoctorNames` is the same pull request's doctor line, which names each parent

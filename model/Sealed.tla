@@ -10,12 +10,15 @@
 \* key it finds with the posting session's own (`src/integrations/secrets.ts`), so a value a
 \* card yields opens in the session that posted it and nowhere else.
 \*
-\* Bellwether (issue #209, being built in the repository's pull request #316): the child's
-\* adapter makes a key pair per request, the daemon records the public half, `secret_grant`
-\* hands the daemon a ciphertext sealed to it, the adapter opens it, writes the plaintext to
+\* Bellwether (issue #209, merged as dcdff9b): the child's adapter makes a key pair per
+\* request, the daemon records the public half, `secret_grant` hands the daemon a ciphertext
+\* sealed to it, the adapter opens it, writes the plaintext to
 \* `~/.bellwether/secrets/<child id>/<NAME>` with mode 0600 and tells the session the path.
-\* The key goes with the open. `secret_revoke` drops the ciphertext from the record and tells
-\* the adapter to delete the file; a timer in the adapter deletes it at the grant's ceiling.
+\* The key goes with the open, and the record keeps `path` and `openedAt`. `secret_revoke`
+\* drops the ciphertext from the record and tells the adapter to delete the file; a timer in
+\* the adapter deletes it at the grant's ceiling, and a later adapter of the same child
+\* deletes what an earlier process left. A request lives 10 minutes by default and at most
+\* 60, and a grant lives 15 minutes by default and at most a day (`src/core/secrets.ts`).
 \*
 \* Where the two meet: the card must carry the child's key, which is the `recipient`
 \* placement of issue #209 and is not in your-attention yet. `CardKey = "recipient"` is that
