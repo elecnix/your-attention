@@ -516,7 +516,7 @@ describe('a push that closes the notices of answered cards', () => {
   });
 
   it('sends one push for three answers in a row, naming every card and showing nothing', async () => {
-    const { inbox, owner, agent, sent, settle, flush, read, now } = setup();
+    const { inbox, owner, agent, sent, settle, flush, read, now, store } = setup();
     const a = await device('a');
     inbox.savePush(owner, a);
     report(inbox, owner, a.endpoint, 1, 0);
@@ -528,8 +528,12 @@ describe('a push that closes the notices of answered cards', () => {
     await settle();
     for (const card of cards) await inbox.answer(card.id, { values: {} });
     assert.equal(sent.length, 3, 'the three notices went out; no close has gone yet');
-    assert.ok(inbox.nextDeadline()! <= now() + 1200, 'the platform alarm is asked for the moment the burst is due');
+    const pending = store.get<{ ids: string[]; dueAt: number }>('meta', 'notice-closes');
+    assert.deepEqual([...(pending?.ids ?? [])].sort(), cards.map((c) => c.id).sort(), 'the burst names every card answered');
+    assert.equal(pending?.dueAt, now() + 1200, 'the closes wait the window, counted from the first answer');
+    assert.equal(inbox.nextDeadline(), pending?.dueAt, 'the alarm is set for that moment, and nothing else comes first');
     await flush();
+    assert.equal(store.get('meta', 'notice-closes'), undefined, 'the alarm took the closes to the phones');
     assert.equal(sent.length, 4, 'one message for the burst, not one for each answer');
     assert.deepEqual(await read(sent[3]!, a), { close: cards.map((c) => c.id) });
   });
