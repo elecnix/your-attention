@@ -104,6 +104,8 @@ On your own inbox, the server writes `owner-token` and `agent-token` to its home
 
 At most 5 requests can wait at a time, and a request that waits 10 minutes expires as denied.
 
+A session uses one credential for all its calls: the tools it calls and the stream it reads its answers from must sign in with the same token. The inbox sends an answer only to a connection of the credential that posted its card, so another client of the same agent never receives it. A card the person posted with an owner credential is the exception: its answer goes to the agent id over any credential, as a card the person sends to an agent does. When the agent has a connection the answer does not go to, the answer records why in `undelivered`, and the inbox's log says it once, so the page shows the reason instead of an `answered` card whose agent hears nothing.
+
 ## The PIN
 
 Whoever holds the inbox address or a sign-in link could answer as the person, and each answer goes straight into an agent's session. With a PIN of 4 digits set, that credential opens nothing until the browser tab types the PIN.
@@ -1170,6 +1172,8 @@ An agent opens `GET /v1/stream?agent=<id>`, and the inbox reports the agent onli
 ```json
 { "type": "answer", "id": "5f2a9c01d3e4", "card": { "id": "c1", "title": "Use SQLite?" }, "answer": { "values": { "choice": "o1" }, "comment": "yes" } }
 ```
+
+A card the person posted with an owner credential goes to the agent id whatever token the stream uses, as [Pairing](#pairing) describes. An answer whose agent has a connection it does not go to stays undelivered, with `undelivered` saying why, and the page shows that reason under the answer.
 
 The event above is trimmed to the fields an agent reads. It also carries `openCards`, the agent's other open cards as [Open cards in a reply](#open-cards-in-a-reply) describes, so the agent sees what remains after each answer. The `id` is a receipt: the Claude Code channel watches the session transcript for it before it sends the acknowledgment.
 
