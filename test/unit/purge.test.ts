@@ -1,7 +1,7 @@
 // The purge: cleared cards and unanswered cards go 30 days after their last change, or sooner to keep room in storage.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { Inbox, PURGE_AFTER_MS, PURGE_BATCH, STORAGE_HEADROOM, type Caller } from '../../src/core/inbox.ts';
+import { Inbox, InboxError, PURGE_AFTER_MS, PURGE_BATCH, STORAGE_HEADROOM, type Caller } from '../../src/core/inbox.ts';
 import { MemoryBlobs, MemoryStorage, type Collection } from '../../src/core/storage.ts';
 import type { Card } from '../../src/core/types.ts';
 
@@ -193,5 +193,29 @@ describe('a file delete that fails', () => {
     fail = false;
     await inbox.purge();
     assert.equal(await blobs.get(fileId), undefined, 'the next pass removes it');
+  });
+});
+
+describe('the storage budget', () => {
+  it('holds the room a post will take from its first await, so a second post in that window is refused', async () => {
+    const { store, blobs } = setup();
+    let open!: () => void;
+    const parked = new Promise<void>((resolve) => { open = resolve; });
+    // The file put is the last await before the card commits, so the gate stops a card post there, as a slow R2 does.
+    const slow = {
+      put: async (key: string, bytes: Uint8Array<ArrayBuffer>, type: string) => { await parked; return blobs.put(key, bytes, type); },
+      get: blobs.get.bind(blobs),
+      delete: blobs.delete.bind(blobs),
+    };
+    // A limit just over the empty store: the first post fills it, so the second has the room a post that arrived after
+    // the first committed would have, which is none.
+    const inbox = new Inbox(store, Date.now, slow, { storageLimitBytes: store.bytes() + 1 });
+    const first = inbox.postCardWithFiles(agent, { id: 'c1', agent: 's1', title: 'walrus', attachments: [file] });
+    const second = inbox.postCardWithFiles(agent, { id: 'c2', agent: 's1', title: 'narwhal' });
+    await assert.rejects(second, (e: unknown) => e instanceof InboxError && e.status === 507);
+    open();
+    assert.equal((await first).id, 'c1');
+    assert.equal(exists(inbox, 'c1'), true, 'the post that held the room still commits');
+    assert.equal(exists(inbox, 'c2'), false);
   });
 });

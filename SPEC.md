@@ -1420,7 +1420,7 @@ With `MODE` set to `single`, the Worker serves one inbox, whose owner token is t
 The Worker counts each request before it reaches a Durable Object, with two Workers rate limiting bindings, and answers 429 past them. `LIMITER` counts signed-in calls per inbox and client address, 300 a minute. `ANON_LIMITER` counts calls without a token per client address, 100 a minute, including `POST /new`. So a stranger without a token can't use up the owner's budget. Both limits are approximate, since Cloudflare counts per location. The hard limits are the budgets each inbox applies itself:
 
 - 100 MB of files over the inbox's life, from `UPLOAD_LIMIT_BYTES`.
-- 20 MB of database storage, from `STORAGE_LIMIT_BYTES`. The Durable Object adds up its rows once, then adds or subtracts the size of each write.
+- 20 MB of database storage, from `STORAGE_LIMIT_BYTES`. The Durable Object adds up its rows once, then adds or subtracts the size of each write. A post holds the room its card will take from its first await, so two posts that arrive together cannot both fit under the same room.
 - 2,000 file downloads a day for each client, from `ATTACHMENT_READS_PER_DAY`. A download of a file the lifecycle rule deleted costs nothing.
 - 500 cards on show, from `SHOWN_CARDS_LIMIT`.
 
