@@ -280,6 +280,19 @@ describe('a secret a source released', () => {
     await assert.rejects(typed.inbox.openSecret(agent, own.id, { agent: 's1', publicKey: fresh.publicKey }), (e: unknown) => e instanceof InboxError && e.status === 409);
   });
 
+  it('ends the record when a later answer declines the same access field', async () => {
+    const { inbox } = setup({ sources: standIn().sources });
+    const keys = await newSealKeys();
+    await inbox.secretLookup(agent, { name: 'DATABASE_URL' });
+    await accessCard(inbox, keys);
+    await inbox.answer('c2', { values: { DATABASE_URL: grantChoice() }, by: owner });
+    assert.equal(inbox.listSecrets(owner)[0]!.state, 'live');
+    await inbox.answer('c2', { values: { DATABASE_URL: { decline: true } }, by: owner });
+    const ended = inbox.listSecrets(owner)[0]!;
+    assert.equal(ended.state, 'revoked');
+    assert.equal(ended.endedBy, 'person');
+  });
+
   it('hands on nothing when the person revokes while the source is releasing it', async () => {
     const { inbox, record, s } = await sourceGranted();
     const fresh = await newSealKeys();

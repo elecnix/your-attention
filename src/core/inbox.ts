@@ -3100,9 +3100,10 @@ export class Inbox {
 
   /** Send the ends a token's streams have not heard yet, first when a stream opens. */
   private flushSecretEnds(caller: Caller, agent: string): void {
+    // Every ended record of this agent reaches each new connection once. A session that never held the secret ignores
+    // the event, and telling every connection means a cap on the remembered openings can never silence one.
     for (const record of this.store.list<SecretRecord>('secrets')) {
       if (record.state === 'live' || record.agent !== agent) continue;
-      if (![record.token, ...(record.openedBy ?? [])].includes(caller.token)) continue;
       this.tellSecretEnd(record, endReason(record.state));
     }
   }
@@ -3113,8 +3114,14 @@ export class Inbox {
     const now = answer.savedAt;
     for (const field of sealedFields(card)) {
       const value = Object.hasOwn(answer.values, field) ? answer.values[field] : undefined;
-      if (value === undefined) continue;
       const name = card.kind === 'secret' && card.secret ? card.secret.name : field;
+      // A decline is the newest decision about the name, so the record an earlier grant left ends with it.
+      if (value && typeof value === 'object' && (value as { decline?: unknown }).decline === true) {
+        const declined = this.store.list<SecretRecord>('secrets').find((r) => r.agent === card.agent && r.name === name && secretLive(r, now));
+        if (declined) this.endSecretRecord(declined, 'revoked', 'person', now);
+        continue;
+      }
+      if (value === undefined) continue;
       const access = isGrantValue(value) ? value : undefined;
       const sealed = access ? access.sealed : isSealed(value) ? value : undefined;
       if (!sealed) continue;
