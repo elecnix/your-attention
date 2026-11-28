@@ -18,6 +18,9 @@ export interface ToolContext {
   origin: () => Promise<Origin | undefined>;
   /** How the answer reaches this harness, for the tool result: "as a channel event". */
   arrival: string;
+  /** Whether this card answers the inbox's ask that the session post one, which the harness knows and the agent
+   * cannot say. A marker that cannot be read leaves the card unmarked. */
+  asked?: () => boolean | Promise<boolean>;
   /** Make the session's grants reach its commands, as the first grant of an answer does: pi rebuilds its bash tool and
    * Claude Code opens its socket. It answers why commands won't get them, or undefined when they will. */
   deliverGrants?: () => Promise<string | undefined>;
@@ -69,6 +72,14 @@ export async function runTool(ctx: ToolContext, name: string, args: Record<strin
   const { inbox, agent } = ctx;
   // Where the session runs only labels the card, so a failed lookup posts the card without it.
   const origin = (): Promise<Origin | undefined> => ctx.origin().catch(() => undefined);
+  // A marker that cannot be read leaves the card unmarked, since the card is what the person reads.
+  const answeringAsk = async (): Promise<boolean> => {
+    try {
+      return (await ctx.asked?.()) === true;
+    } catch {
+      return false;
+    }
+  };
   const removed = Object.hasOwn(removedTools, name) ? removedTools[name] : undefined;
   if (removed) throw new Error(removed);
   // An argument the tool does not take is a mistake to report, not to drop.
@@ -94,6 +105,8 @@ export async function runTool(ctx: ToolContext, name: string, args: Record<strin
         attachments: Array.isArray(args['attachments']) ? (args['attachments'] as { path?: string; url?: string; name?: string; alt?: string }[]).map(toAttachment) : undefined,
         template: args['template'] ? { name: String(args['template']), version: args['template_version'] === undefined ? undefined : Number(args['template_version']), vars: args['vars'] as Record<string, string> | undefined } : undefined,
         priority: str(args['priority']),
+        // The harness marks a card that answers the ask, and card_post never takes the field from the agent.
+        asked: (await answeringAsk()) ? true : undefined,
         rating: args['rating'] === undefined ? undefined : Number(args['rating']),
         expiresAt: minutes > 0 ? Date.now() + minutes * 60_000 : undefined,
         follows: str(args['follows']),

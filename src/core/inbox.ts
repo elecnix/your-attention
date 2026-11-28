@@ -887,6 +887,8 @@ export class Inbox {
       widgets,
       responses,
       priority,
+      // The card that answers the inbox's ask is marked as it is stored, like its priority, and a later patch keeps it.
+      asked: input.asked === true ? true : undefined,
       status: input.status ?? before?.status,
       expiresAt: input.expiresAt,
       rating: input.rating,
