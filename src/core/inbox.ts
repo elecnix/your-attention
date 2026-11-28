@@ -347,6 +347,9 @@ export const MAX_ANSWER_IMAGE_BYTES = 10 * 1024 * 1024;
 export const MIN_FILE_CHARGE = 64 * 1024;
 /** The largest card, as stored, without its files. */
 export const MAX_CARD_BYTES = 256 * 1024;
+/** The room a post holds while it awaits: a card's JSON is at most MAX_CARD_BYTES, and its search entry holds the
+ * title and text again, so twice that covers the most a post adds. */
+const STORAGE_POST_BYTES = 2 * MAX_CARD_BYTES;
 export const MAX_SOURCE_BYTES = 64 * 1024;
 export const MAX_FROM_CHARS = 80;
 export const MAX_VERSIONS = 50;
@@ -533,6 +536,8 @@ export class Inbox {
   private readonly blobs: BlobStore;
   private readonly uploadLimit: number | undefined;
   private readonly storageLimit: number | undefined;
+  /** The bytes a post holds while it awaits, which count as stored for every other write until it commits. */
+  private storageReserved = 0;
   private readonly readsPerDay: number | undefined;
   private readonly checkDiagram: DiagramCheck | undefined;
   private readonly checkBody: ((body: string) => string[]) | undefined;
@@ -583,7 +588,8 @@ export class Inbox {
 
   /** `keepPresence` is for a platform whose sockets outlive the object, such as a Durable Object that wakes from hibernation.
    * `uploadLimitBytes` caps the bytes of every file this inbox ever stores. Deleting a file gives none back.
-   * `storageLimitBytes` caps what the inbox keeps in its storage now. A full inbox takes only writes that free space.
+   * `storageLimitBytes` caps what the inbox keeps in its storage now. A full inbox takes only writes that free space, and
+ * a post holds the room its card will take until it commits, so one that arrives meanwhile counts it as stored.
    * `attachmentReadsPerDay` caps how many files the inbox serves in a day. */
   constructor(store: Storage, now: () => number = Date.now, blobs: BlobStore = new MemoryBlobs(), opts: InboxOptions = {}) {
     // Each write to a card or an answer also writes the card's summary, which GET /v1/state reads.
@@ -1572,15 +1578,25 @@ export class Inbox {
     return { ...rest, headers: Object.keys(headers), waiting: this.store.list<OutboxItem>('outbox').filter((d) => d.sub === s.id).length };
   }
 
-  /** Queue the answer for the webhook of its card's agent and token, and call it now. */
+  /** Queue the answer for the webhook that carries its card's agent, and call it now. */
   private queueAnswer(card: Card, answer: Answer): void {
     if (card.deliver !== 'stream') return;
-    const sub = this.store.list<Subscription>('subscriptions').find((s) => s.status === 'approved' && s.token === (card.token ?? '') && s.agent === card.agent);
+    const sub = this.subscriptionFor(card);
     if (!sub) return;
     const now = this.now();
     const key = `${sub.id}:${card.id}`;
     this.store.put<OutboxItem>('outbox', key, { key, sub: sub.id, card: card.id, savedAt: answer.savedAt, attempts: 0, firstAt: now, nextAt: now });
     this.track(this.deliverAnswers());
+  }
+
+  /** The approved webhook that carries this card's answers: one of the agent the card names, whose credential carries the
+   * card. A card a client posted has one such webhook, the one its own token asked for. A card the person posted belongs
+   * to no client, so every approved webhook of its agent carries it, and the one approved first takes it, so a retry calls
+   * the address the first answer called. */
+  private subscriptionFor(card: Card): Subscription | undefined {
+    return this.store.list<Subscription>('subscriptions')
+      .filter((s) => s.status === 'approved' && s.agent === card.agent && this.tokenCarries(card, s.token))
+      .sort((a, b) => (a.approvedAt ?? a.createdAt) - (b.approvedAt ?? b.createdAt) || (a.id < b.id ? -1 : 1))[0];
   }
 
   /** Call the webhook of each answer that is due. An answer calls it at once, and the platform alarm calls it after sweep()
@@ -1594,7 +1610,7 @@ export class Inbox {
       const card = this.store.get<Card>('cards', item.card);
       const answer = this.store.get<Answer>('answers', item.card);
       // The card went to another agent, the person changed the answer, or the agent read it already.
-      if (!sub || sub.status !== 'approved' || !card || card.agent !== sub.agent || (card.token ?? '') !== sub.token || !answer || answer.savedAt !== item.savedAt || answer.readAt) {
+      if (!sub || sub.status !== 'approved' || !card || card.agent !== sub.agent || !this.tokenCarries(card, sub.token) || !answer || answer.savedAt !== item.savedAt || answer.readAt) {
         this.store.delete('outbox', item.key);
         continue;
       }
@@ -1651,6 +1667,20 @@ export class Inbox {
    * then the card commits in one synchronous step, and the files it replaced are deleted. */
   async postCardWithFiles(caller: Caller, input: NewCard): Promise<Card> {
     if (!input || typeof input !== 'object') throw new InboxError(400, 'card must be an object');
+    // Hold the room this card will take from before the first await, so a post that arrives in between counts it as
+    // stored. Without it, both read a store under its limit and both commit past it. The file budget reserves its bytes
+    // the same way, and gives them back when the post fails.
+    if (this.storageFull()) throw new InboxError(507, 'this inbox is full: remove cards, templates or widgets to make room');
+    const release = this.reserveStorage();
+    try {
+      return await this.postCardWithFilesHolding(caller, input);
+    } finally {
+      release();
+    }
+  }
+
+  /** postCardWithFiles with its room held: the awaits in here are why the caller reserves before them. */
+  private async postCardWithFilesHolding(caller: Caller, input: NewCard): Promise<Card> {
     // Only herdr names a pane's agent and tab: a place the agent sent is dropped.
     // Only herdr names a pane's agent and tab: the places go around postCard, so an agent cannot supply one.
     const approvals = this.cleanApprovals(input.approvals, input.kind ?? 'ask');
@@ -1708,9 +1738,17 @@ export class Inbox {
     return card;
   }
 
-  /** Whether the inbox keeps more than its storage limit. A full inbox takes only writes that free space. */
+  /** Whether the inbox keeps more than its storage limit, counting the room each post holds until it commits. A full
+   * inbox takes only writes that free space. */
   storageFull(): boolean {
-    return this.storageLimit !== undefined && (this.store.bytes?.() ?? 0) >= this.storageLimit;
+    return this.storageLimit !== undefined && (this.store.bytes?.() ?? 0) + this.storageReserved >= this.storageLimit;
+  }
+
+  /** Hold the room a post will take, and return the refund for the commit or the failure. */
+  private reserveStorage(): () => void {
+    if (this.storageLimit === undefined) return () => {};
+    this.storageReserved += STORAGE_POST_BYTES;
+    return () => { this.storageReserved = Math.max(0, this.storageReserved - STORAGE_POST_BYTES); };
   }
 
   /** The bytes of files this inbox has stored since it was created, and its lifetime limit, if it has one. */
@@ -1727,17 +1765,35 @@ export class Inbox {
     const file = card.attachments?.find((f) => f.id === id)
       ?? [answer, ...(answer?.previous ?? [])].flatMap((a) => a?.images ?? []).find((f) => f.id === id);
     if (!file) throw new InboxError(404, 'unknown attachment');
-    // Each client has its own daily budget, so an agent's downloads never use up the owner's. A refused download reads no blob.
-    if (this.readsPerDay !== undefined) {
-      const key = `reads:${new Date(this.now()).toISOString().slice(0, 10)}:${caller.token}`;
-      const n = this.store.get<{ key: string; n: number }>('meta', key)?.n ?? 0;
-      if (n >= this.readsPerDay) throw new InboxError(429, `you downloaded ${this.readsPerDay} files from this inbox today`);
-      this.store.put('meta', key, { key, n: n + 1 });
+    // Each client has its own daily budget, so an agent's downloads never use up the owner's. The day's read is taken
+    // before the blob and given back when nothing came of it, so a download the inbox refuses costs nothing.
+    const refund = this.readsPerDay === undefined ? () => {} : this.chargeRead(caller);
+    let blob: { bytes: Uint8Array<ArrayBuffer>; type: string } | undefined;
+    try {
+      blob = await this.blobs.get(id);
+    } catch (e) {
+      refund();
+      throw e;
     }
-    const blob = await this.blobs.get(id);
     // A cloud inbox deletes files after a while, and the card keeps listing them.
-    if (!blob) throw new InboxError(410, `${file.name} is no longer stored`);
+    if (!blob) {
+      refund();
+      throw new InboxError(410, `${file.name} is no longer stored`);
+    }
     return { file, bytes: blob.bytes };
+  }
+
+  /** Take one read from the caller's day, and return the refund for a download that read no file. */
+  private chargeRead(caller: Caller): () => void {
+    const limit = this.readsPerDay ?? 0;
+    const key = `reads:${new Date(this.now()).toISOString().slice(0, 10)}:${caller.token}`;
+    const n = this.store.get<{ key: string; n: number }>('meta', key)?.n ?? 0;
+    if (n >= limit) throw new InboxError(429, `you downloaded ${limit} files from this inbox today`);
+    this.store.put('meta', key, { key, n: n + 1 });
+    return () => {
+      const taken = this.store.get<{ key: string; n: number }>('meta', key)?.n ?? 0;
+      if (taken > 0) this.store.put('meta', key, { key, n: taken - 1 });
+    };
   }
 
   /** Why the person won't see a revision of this card, when they answered it or it is closed. The page keeps such a card in
@@ -2394,6 +2450,14 @@ export class Inbox {
     return card;
   }
 
+  /** The card whose answer or notice the caller acknowledges. Any credential that carries the card may, since the inbox
+   * sent the event to whichever connection took it, and a card the person posted goes to any credential of its agent. */
+  private carried(caller: Caller, id: string): Card {
+    const card = this.getCard(id);
+    if (caller.role !== 'owner' && !this.tokenCarries(card, caller.token)) throw new InboxError(403, 'another client owns this card');
+    return card;
+  }
+
   private closeAs(card: Card, kind: CloseKind, outcome: string, draft?: Draft): Card {
     const current = this.getCard(card.id);
     // A card closed while triage checks it needs no verdict any more.
@@ -2429,7 +2493,20 @@ export class Inbox {
     const sealed = [...sealedFields(card), ...(card.privileged ?? []), ...(card.otp ?? [])];
     const values = !input.values || typeof input.values !== 'object' || Array.isArray(input.values)
       ? {} : Object.fromEntries(Object.entries(input.values as Record<string, unknown>).filter(([k]) => !sealed.includes(k)));
-    return this.closeAs(card, 'dismissed', 'Nothing was sent to the agent.', { values, comment: String(input.comment ?? '').trim(), at: this.now() });
+    const closed = this.closeAs(card, 'dismissed', 'Nothing was sent to the agent.', { values, comment: String(input.comment ?? '').trim(), at: this.now() });
+    // An approval on this card minted a ticket, and a dismissal says nothing was sent, so no code may be redeemed from
+    // it. Removing the key is the other stop, and it ends every ticket for the key.
+    this.endCardTickets(card.id);
+    return closed;
+  }
+
+  /** End the tickets an approval on this card minted, before any of them is redeemed. */
+  private endCardTickets(card: string): void {
+    const at = this.now();
+    for (const t of this.store.list<OtpTicket>('otptickets')) {
+      if (t.card !== card || t.issuedAt !== undefined || t.endedAt !== undefined) continue;
+      this.store.put<OtpTicket>('otptickets', t.id, { ...t, endedAt: at });
+    }
   }
 
   /** The person takes back a card that triage sent to its agent. The card opens again and reads as never triaged, and
@@ -2484,7 +2561,7 @@ export class Inbox {
     this.store.put('cards', id, next);
     this.emit({ type: 'change', card: id });
     if (to) {
-      this.sendReassignments(card.token ?? '', to, { card: id });
+      this.sendReassignments(to, { card: id });
       // An answer the retired agent never received goes to the new holder, as a claim sends it.
       this.flush(to);
     }
@@ -2495,12 +2572,15 @@ export class Inbox {
    * hands the event to a socket, which may be one the platform closed without saying so, so the inbox sends the notice
    * again to each new connection until the agent acknowledges it. `to` limits the send to the stream that just
    * connected, and `card` to the card that just moved, so the streams already open don't hear an old notice twice. */
-  private sendReassignments(token: string, agent: string, only: { to?: AgentSend; card?: string } = {}): void {
-    const subs = only.to ? [only.to] : [...(this.agents.get(this.key(token, agent)) ?? [])];
-    if (!subs.length) return;
+  private sendReassignments(agent: string, only: { card?: string } & ({ to?: undefined } | { to: AgentSend; token: string }) = {}): void {
     for (const card of only.card ? [this.getCard(only.card)] : this.store.list<Card>('cards')) {
       const last = card.reassignedFrom?.at(-1);
-      if (card.agent !== agent || (card.token ?? '') !== token || !last || last.to !== agent || last.noticeReadAt !== undefined) continue;
+      if (card.agent !== agent || !last || last.to !== agent || last.noticeReadAt !== undefined) continue;
+      // The stream a notice goes to carries the card, as an answer's streams do: a card the person posted goes to any
+      // credential of its agent, and a client's only to the client that posted it.
+      if (only.to && !this.tokenCarries(card, only.token)) continue;
+      const subs = only.to ? [only.to] : this.streamsFor(card, agent);
+      if (!subs.length) continue;
       // A notice for a card the agent no longer waits on, such as a closed one, has nothing left to say.
       if (!WAITING_STATES.has(cardState(card, this.store.get<Answer>('answers', card.id)))) continue;
       const sent: Card = last.noticeSentAt !== undefined ? card : { ...card, reassignedFrom: [...card.reassignedFrom!.slice(0, -1), { ...last, noticeSentAt: this.now() }] };
@@ -2515,7 +2595,7 @@ export class Inbox {
    * again, changes nothing. */
   ackNotice(caller: Caller, id: string, at: unknown): Card {
     if (typeof at !== 'number') throw new InboxError(400, 'at must be the time of the move the notice told of');
-    const card = this.owned(caller, id);
+    const card = this.carried(caller, id);
     const last = card.reassignedFrom?.at(-1);
     if (!card.reassignedFrom?.some((r) => r.to && r.at === at)) throw new InboxError(404, 'no notice of a change of hands at that time for this card');
     if (!last || last.at !== at || last.noticeReadAt !== undefined) return publicCard(card);
@@ -2792,6 +2872,7 @@ export class Inbox {
     if (ticket.token !== caller.token || ticket.agent !== agent) throw new InboxError(403, `ticket ${id} belongs to the session that posted card ${ticket.card}, and only that session redeems it`);
     if (ticket.issuedAt !== undefined) throw new InboxError(409, `ticket ${id} was used at ${utc(ticket.issuedAt)}: a ticket gives one code. Post a new otp card for another code`);
     const at = this.now();
+    if (ticket.endedAt !== undefined && ticket.endedAt <= at) throw new InboxError(410, `ticket ${id} ended at ${utc(ticket.endedAt)}: the person dismissed the card, which sends nothing. Post a new otp card for another code`);
     if (at >= ticket.expiresAt) throw new InboxError(410, `ticket ${id} ended at ${utc(ticket.expiresAt)}, ${TICKET_MS / 60_000} minutes after the approval. Post a new otp card for another code`);
     const store = this.otpKeys;
     if (!store) throw new InboxError(502, 'this inbox no longer keeps one-time code keys');
@@ -3002,22 +3083,23 @@ export class Inbox {
     this.store.put('answers', id, next);
     this.emit({ type: 'change', card: id });
     // With no stream open, the revoke waits, as an undelivered answer does, and goes first when one opens.
-    this.sendRevokes(card.token ?? '', card.agent);
+    this.sendRevokes(card.agent);
     return this.store.get<Answer>('answers', id) ?? next;
   }
 
-  /** Send each revoke this agent's streams have not heard yet, and record that they did. */
-  private sendRevokes(token: string, agent: string): void {
-    const subs = this.agents.get(this.key(token, agent));
-    if (!subs?.size) return;
+  /** Send each revoke this agent's streams have not heard yet, and record that they did. A card the person posted is
+   * carried by any of its agent's streams, as its answer is. */
+  private sendRevokes(agent: string): void {
     for (const answer of this.store.list<Answer>('answers')) {
       const card = this.store.get<Card>('cards', answer.card);
-      if (!card || card.agent !== agent || (card.token ?? '') !== token) continue;
+      if (!card || card.agent !== agent) continue;
       const waiting = Object.entries(answer.values).filter(([, v]) => {
         const g = v as Partial<KeptGrant> | null;
         return !!g && typeof g === 'object' && typeof g.grant === 'string' && typeof g.case === 'string' && g.revokedAt !== undefined && g.revokeSentAt === undefined;
       });
       if (!waiting.length) continue;
+      const subs = this.streamsFor(card, agent);
+      if (!subs.length) continue;
       const values = { ...answer.values };
       for (const [field] of waiting) values[field] = { ...(values[field] as object), revokeSentAt: this.now() };
       this.store.put('answers', answer.card, { ...answer, values });
@@ -3149,7 +3231,7 @@ export class Inbox {
 
   /** The model has the answer in its context. */
   ack(caller: Caller, id: string): Answer {
-    this.owned(caller, id);
+    this.carried(caller, id);
     const answer = this.store.get<Answer>('answers', id);
     if (!answer) throw new InboxError(404, 'no answer for this card');
     if (!answer.readAt) {
@@ -3180,12 +3262,14 @@ export class Inbox {
     return this.store.get<Answer>('answers', id) ?? next;
   }
 
-  /** Answers that wait for an agent that is offline. Agents query and claim them. */
+  /** Answers that wait because no open connection carries their card. An agent with no connection, and an agent whose
+   * connections use another credential than the card's, both leave the answer here: the list holds every answer that
+   * no stream can take, as `flush` decides it, and the answer's `undelivered` says why when a connection is the reason. */
   deadLetters(): { card: Card; answer: Answer }[] {
     return this.store.list<Answer>('answers')
       .filter((a) => !a.deliveredAt)
       .map((a) => ({ card: this.getCard(a.card), answer: a }))
-      .filter(({ card, answer }) => { const to = recipient(card, answer); return to !== null && !this.isOnline(to); });
+      .filter(({ card, answer }) => { const to = recipient(card, answer); return to !== null && !this.streamsFor(card, to).length; });
   }
 
   /** The answers this caller has not consumed: stored, and never acknowledged. `agent` narrows it to one agent, which
@@ -3497,9 +3581,9 @@ export class Inbox {
     this.setPresence(agent, true, opts.channelOff, opts.origin);
     if (!opts.resumed) send({ type: 'hello', agent, version: 1, guidance: this.guidance().version });
     // A revoke the agent missed goes before anything else, so its session ends the grant before its next command.
-    this.sendRevokes(caller.token, agent);
+    this.sendRevokes(agent);
     // A card the inbox gave this agent while it was away, because the agent that asked retired.
-    this.sendReassignments(caller.token, agent, { to: send });
+    this.sendReassignments(agent, { to: send, token: caller.token });
     this.flush(agent);
     // A card the person sent while this agent was away goes out as soon as it connects, as a waiting answer does, and
     // so does one no session acknowledged.

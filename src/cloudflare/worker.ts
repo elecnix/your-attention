@@ -12,7 +12,8 @@ export interface Env {
   REGISTRY: DurableObjectNamespace;
   FILES: R2Bucket;
   ASSETS: Fetcher;
-  /** Invite codes for the hosted service: "invite:<code>" holds the uses left. Inbox ids: "inbox:<id>". */
+  /** Invite codes for the hosted service: "invite:<code>" holds "<uses> <moment>", the inboxes the code may still
+   * create and the moment it stops. Inbox ids: "inbox:<id>". */
   INVITES: KVNamespace;
   MODE?: string;
   /** The commit this deployment runs, which the deploy workflow sets with `--var COMMIT:<sha>`. */

@@ -68,6 +68,8 @@ export interface OtpTicket {
   approvedAt: number;
   expiresAt: number;
   issuedAt?: number;
+  /** When the person ended the approval before it was redeemed, by dismissing the card. */
+  endedAt?: number;
 }
 
 /** An otp field's value in the answer once the person approved: the ticket, never a code. */

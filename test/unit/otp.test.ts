@@ -293,6 +293,13 @@ describe('redeeming a ticket', () => {
     await assert.rejects(inbox.otpRedeem(agent, { ticket, agent: SESSION }), rejects(410, /ended at .* UTC, 10 minutes after the approval/));
   });
 
+  it('ends an approved ticket when the person dismisses the card, so a withdrawn approval sends no code', async () => {
+    const { inbox, ticket, clock } = await approved();
+    clock.advance(60_000);
+    inbox.dismiss(owner, 'c1', { comment: 'Not this time.' });
+    await assert.rejects(inbox.otpRedeem(agent, { ticket, agent: SESSION }), rejects(410, /ended at .* UTC: the person dismissed the card, which sends nothing/));
+  });
+
   it('refuses another token, another session, and a session the person removed from the key since the approval', async () => {
     const { inbox, ticket } = await approved({ allow: [SESSION, 'twin'] });
     await assert.rejects(inbox.otpRedeem(otherToken, { ticket, agent: SESSION }), rejects(403, /belongs to the session that posted card c1/));
