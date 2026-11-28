@@ -308,7 +308,7 @@ export class Client {
   list(opts: SearchFilters = {}): Promise<{ results: { card: Card; state: CardState }[]; nextCursor?: string }> {
     return this.call('GET', `/v1/cards${filterParams(opts)}`);
   }
-  get(id: string): Promise<{ card: Card; state: string; secrets: SecretInfo[] }> { return this.call('GET', `/v1/cards/${encodeURIComponent(id)}`); }
+  get(id: string): Promise<{ card: Card; state: string; secrets?: SecretInfo[] }> { return this.call('GET', `/v1/cards/${encodeURIComponent(id)}`); }
   close(id: string, kind: CloseKind, outcome: string, ifUnanswered = false): Promise<Card> {
     return this.call('POST', `/v1/cards/${encodeURIComponent(id)}/close`, { kind, outcome, ifUnanswered });
   }

@@ -129,13 +129,13 @@ describe('a granted secret on a real inbox', () => {
       const again = (await (await server.call(agent, 'POST', '/v1/cards', { agent: 's1', title: 'A key?', body })).json()) as Card;
       await server.call(owner, 'POST', `/v1/cards/${again.id}/answer`, { values: { API_KEY: sealed }, version: again.version });
       const second = ((await (await server.call(owner, 'GET', '/v1/secrets')).json()) as { secrets: SecretInfo[] }).secrets[0]!;
+      // An agent cannot open a typed value at its source, because there is no source, and the record is still live here.
+      const open = await server.call(agent, 'POST', `/v1/secrets/${second.id}/open`, { agent: 's1', publicKey: keys.publicKey });
+      assert.equal(open.status, 409);
       assert.equal((await server.call(owner, 'DELETE', `/v1/secrets/${second.id}`)).status, 200);
       const read = (await (await server.call(agent, 'GET', `/v1/secrets/${second.id}?agent=s1`)).json()) as { secret: SecretInfo; sealed?: unknown };
       assert.equal(read.secret.state, 'forgotten');
       assert.equal(read.sealed, undefined);
-      // An agent cannot open a typed value at its source, because there is no source.
-      const open = await server.call(agent, 'POST', `/v1/secrets/${second.id}/open`, { agent: 's1', publicKey: keys.publicKey });
-      assert.equal(open.status, 409);
       // The owner's token cannot open one either.
       assert.equal((await server.call(owner, 'POST', `/v1/secrets/${second.id}/open`, { agent: 's1', publicKey: keys.publicKey })).status, 403);
     } finally {

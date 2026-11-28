@@ -215,7 +215,7 @@ function parseWhen(text: string): number {
   fail(`${text} is not a time: write 2026-12-01T09:00:00Z, or a span such as 30m, 12h or 7d`);
 }
 
-/** A time as the list shows it: the minute, in this computer's zone. */
+/** A time as the list shows it: the minute, in UTC. */
 const at = (ms: number): string => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + 'Z';
 
 async function listSecrets(agent: string | undefined): Promise<void> {
@@ -258,8 +258,12 @@ export async function secretCommand(args: string[], home: string): Promise<void>
     if (action === 'remove') { extra(1); return removeSource(home, more[0]); }
     usageError(COMMAND, `unknown subcommand source ${action}`);
   }
-  if (group === 'list') { extra(0); return listSecrets(values.agent); }
-  if (group === 'forget') { extra(1); return forgetSecret(action); }
+  // `action` holds the id for forget and expire, so only the arguments after it count against `extra`.
+  if (group === 'list') {
+    if (action !== undefined) usageError(COMMAND, 'list takes no argument; --agent names the agent');
+    return listSecrets(values.agent);
+  }
+  if (group === 'forget') { extra(0); return forgetSecret(action); }
   if (group === 'expire') { extra(1); return expireSecret(action, more[0]); }
   if (group === 'age') {
     if (action === 'dir' && more[0] === 'add') { extra(2); return addAgeDir(home, more[1]); }

@@ -103,7 +103,7 @@ The whole set took 4.5 seconds on this machine, the slowest configuration includ
 | `PlaintextNeverStored` | `SecretGrant-PlaintextNeverStored.cfg` | Passes, exit 0 | 1114 | none |
 | `PlaintextNeverStored` | `SecretGrantLeak-PlaintextNeverStored.cfg` | **Breaks**, exit 12 | 12 | `Grant -> LeakPlaintext` |
 
-`SecretGrant.cfg` is the configuration used while writing the spec, with every invariant at once. `run-all.sh` skips it because its name has no invariant segment.
+`SecretGrant.cfg` is the configuration used while writing the spec, with every invariant that the code keeps at once. `run-all.sh` skips it because its name has no invariant segment.
 
 `ValueOnlyAgent`, `RevokedStopsRead`, `ExpiredNoHandOn`, `DeadHasNoCiphertext`, `WrongAgentNoValue` and `PlaintextNeverStored` also passed at `MaxClock = 7` and `Deadline = 4`, at 8,845 distinct states each. Those calibration runs used a temporary configuration with the same constants. The numbers in the table come from the wrapper.
 
