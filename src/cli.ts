@@ -977,3 +977,5 @@ switch (command) {
     process.exit(2);
   }
 }
+
+// probe: ruleset blocks a merge
