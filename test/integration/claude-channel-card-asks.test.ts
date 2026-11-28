@@ -71,6 +71,28 @@ describe('the channel asks an inactive session for a card', () => {
     fs.rmSync(file, { force: true });
   });
 
+  it('marks the card the ask turn posts, and marks nothing from a turn the ask did not start', async () => {
+    asks.length = 0;
+    write({ since: Date.now(), asks: 0 });
+    await until(() => asks.length === 1 || undefined, 5000);
+    // The session answers the ask in the turn it started, and the card it posts carries the mark.
+    const answered = await mcp.callTool({ name: 'card_post', arguments: { id: 'asked-card', title: 'Anything to report?', text: 'The inbox asked this session for a card.' } });
+    assert.equal(answered.isError, undefined, JSON.stringify(answered.content));
+    // A stretch with no ask behind it is a turn the session started for its own reason.
+    write({ since: Date.now(), asks: 0 });
+    const chosen = await mcp.callTool({ name: 'card_post', arguments: { id: 'chosen-card', title: 'Ship the fix?', text: 'This session chose to ask.' } });
+    assert.equal(chosen.isError, undefined, JSON.stringify(chosen.content));
+    const cards = h.server.inbox.state().cards as { id: string; asked?: boolean }[];
+    assert.equal(cards.find((c) => c.id === 'asked-card')?.asked, true, 'the card the ask turn posted carries the mark');
+    assert.equal(cards.find((c) => c.id === 'chosen-card')?.asked, undefined, 'a card the session chose to send carries none');
+    // An open card of the session's own is what spares it an ask, so the next test needs these two closed.
+    for (const id of ['asked-card', 'chosen-card']) {
+      const closed = await callAt(h.server.url, h.agentToken, 'POST', `/v1/cards/${id}/close`, { kind: 'retracted', outcome: 'Posted only for this test.' });
+      assert.equal(closed.status, 200);
+    }
+    fs.rmSync(file, { force: true });
+  });
+
   it('cancels the asks when the person sends the session a card', async () => {
     asks.length = 0;
     write({ since: Date.now(), asks: 0 });

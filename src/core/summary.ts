@@ -41,6 +41,8 @@ export interface CardSummary {
   kind: Card['kind'];
   title: string;
   priority: string;
+  /** True on the card that answers the inbox's ask that this session post one, so the queue marks it and puts it last. */
+  asked?: boolean;
   status?: string;
   rating?: number;
   tags?: Record<string, string>;
@@ -86,7 +88,7 @@ export function summarize(card: Card, answer: Answer | undefined): CardSummary {
     ? { ...(o.name ? { name: o.name } : {}), ...(o.harness ? { harness: o.harness } : {}), ...(o.cwd ? { cwd: o.cwd } : {}) }
     : undefined;
   return {
-    id: card.id, agent: card.agent, kind: card.kind, title: card.title, priority: card.priority, status: card.status, rating: card.rating, tags, origin,
+    id: card.id, agent: card.agent, kind: card.kind, title: card.title, priority: card.priority, asked: card.asked, status: card.status, rating: card.rating, tags, origin,
     proposedBy: card.proposedBy, from: card.from, follows: card.follows, followedBy: card.followedBy, deliver: card.deliver, version: card.version,
     createdAt: card.createdAt, updatedAt: card.updatedAt, expiresAt: card.expiresAt,
     // The whole outcome comes with the card. Triage or the page can write a long one. A dismissal's draft stays in the card:

@@ -617,6 +617,9 @@ export function App() {
 
   // A text with each match of the search drawn as a <mark>.
   const marked = (text) => (terms.length ? highlightParts(text, terms).map((p, i) => (p.hit ? h('mark', { key: i }, p.text) : p.text)) : text);
+  // The inbox asked this session for a card, and this one answers. A card the session chose to send carries no mark, so
+  // the chip says why this card is here. It stays quieter than the priority beside it.
+  const askedChip = () => h('span', { className: 'asked', title: 'The inbox asked this session for a card, and this one answers. A card the session chose to send carries no mark.' }, 'Asked for');
   const item = (c, dim) => {
     const s = st(c);
     const prio = h('span', { className: `prio small ${levelOf(c)}` }, label(levelOf(c)));
@@ -628,7 +631,7 @@ export function App() {
     const color = icon === hand ? (levels.find((l) => l.id === levelOf(c)) || {}).color : undefined;
     const snippet = (matches.get(c.id) || {}).snippet;
     return h('button', { key: c.id, className: `q${current && current.id === c.id ? ' focus' : ''}${dim ? ' dim' : ''}`, onClick: () => open(c.id) },
-      h('span', { className: 't' }, h('span', { className: 't-title' }, marked(c.title)), fresh[c.id] && h('span', { className: 'new' }, 'new'), waiting(s) && groupBy !== 'priority' && prio,
+      h('span', { className: 't' }, h('span', { className: 't-title' }, marked(c.title)), fresh[c.id] && h('span', { className: 'new' }, 'new'), waiting(s) && groupBy !== 'priority' && prio, c.asked && askedChip(),
         snippet && h('span', { className: 'snippet' }, h('span', { className: 'snippet-label' }, `${snippet.label}: `), snippet.before, h('mark', null, snippet.hit), snippet.after)),
       h(Icon, { name: icon, tip, cls: `s ${s}`, color }));
   };
@@ -736,6 +739,7 @@ export function App() {
     } },
       h('div', { className: 'meta' },
         h('span', { className: `prio ${levelOf(current)}`, title: (levels.find((l) => l.id === levelOf(current)) || {}).definition }, label(levelOf(current))),
+        current.asked && askedChip(),
         // The tone is namespaced: a bare `done` picked up the app's own `.done` panel rule and its 24px padding.
         h('span', { className: `triage-dot tone-${triageTone}`, title: triageWhy, role: 'img', 'aria-label': triageWhy }),
         current.status && h('span', { className: 'status' }, current.status),
@@ -786,9 +790,10 @@ export function App() {
         : current.html !== undefined
         ? h(HtmlCard, { key: current.id, card: current, onSkip: skip, allowed: !!(state.settings && state.settings.allowHtml), onAnswer: (values, comment) => { const images = pastedImages.payload(current.id); return api(`${BASE}v1/cards/${current.id}/answer`, { values: { ...values, ...approvalValues(current, picksOf(current)) }, comment, version: current.version, ...(images.length ? { images } : {}) }).then(() => { clearPasted(current.id); skip(); }); }, onDismiss: (values, comment) => dismiss(current, values, comment) })
         : h(CardView, { key: `${current.id}:${a ? a.savedAt : 0}:${discarded[current.id] || 0}`, draftKey, card: current, recommendationText, onAction: (ev) => onAction(current, ev) }),
+      a && !a.deliveredAt && a.undelivered && h('div', { className: 'note' }, a.undelivered),
       a && h('div', { className: 'receipt' },
         h(Icon, { name: 'answered', cls: 's answered', tip: `Stored at ${time(a.savedAt)}` }),
-        h(Icon, { name: 'delivered', cls: 's delivered', dim: !a.deliveredAt, tip: a.deliveredAt ? `Delivered at ${time(a.deliveredAt)}` : 'Not delivered yet: its session is not connected' }),
+        h(Icon, { name: 'delivered', cls: 's delivered', dim: !a.deliveredAt, tip: a.deliveredAt ? `Delivered at ${time(a.deliveredAt)}` : a.undelivered || 'Not delivered yet: its session is not connected' }),
         h(Icon, { name: 'read', cls: 's read', dim: !a.readAt, tip: a.readAt ? `Read by the agent at ${time(a.readAt)}` : 'Not read by the agent yet' }),
         !a.readAt && h('button', { className: 'btn', onClick: () => api(`${BASE}v1/cards/${current.id}/force`, {}) }, a.forcedAt ? `Force-sent at ${time(a.forcedAt)}. Send again` : 'Force-send')),
       backlinks.length > 0 && h('div', { className: 'chain' }, 'Linked from ', backlinks.map((c, i) => h(React.Fragment, { key: c.id }, i ? ', ' : '', h('a', { onClick: () => open(c.id) }, c.title)))),

@@ -77,6 +77,11 @@ export class CardAsks {
     this.resync();
   }
 
+  /** The session runs the turn an ask started, so a card it posts answers that ask. */
+  ours(): boolean {
+    return this.o.store.load()?.ours === true;
+  }
+
   /** A turn started or a tool ran. Activity, unless the session runs the turn an ask started. */
   began(): void {
     if (this.o.store.load()?.ours) return;
