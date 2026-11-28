@@ -30,6 +30,12 @@ async function readQr(page: Page): Promise<string | undefined> {
   return jsQR(Uint8ClampedArray.from(data), width, height)?.data;
 }
 
+/** The code the QR shows at this instant, or undefined while the dialog has removed the old one and not drawn its successor. */
+async function drawnQr(page: Page): Promise<string | undefined> {
+  if (!(await page.locator('.qr svg').isVisible())) return undefined;
+  return readQr(page);
+}
+
 test('the phone button shows a QR code of the inbox address with a one-time sign-in code, never the owner token', async ({ page }) => {
   await inbox.open(page);
   const phone = page.getByRole('button', { name: 'Open this inbox on your phone' });
@@ -267,8 +273,21 @@ test.describe('the sign-in link and code in the phone dialog', () => {
     expect(await clipboard(page)).toBe(first);
     // The dialog asks for a new code 30 seconds before the five minutes end.
     await page.clock.fastForward('04:31');
-    await expect.poll(() => readQr(page)).not.toBe(first);
-    const second = await readQr(page);
+    // The jump leaves the next renewal ten seconds away, so the clock stops here and the dialog keeps the code the
+    // refresh drew while the test reads it back. Without this, a slow assertion met the code after the next one.
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000);
+    // The refresh runs on the clock the test advanced, so this waits for the repainted code rather than for the
+    // machine. A fixed five seconds measured how quickly a busy machine rasterizes and decodes an SVG, and answered
+    // "Timeout 5000ms exceeded while waiting on the predicate" while another suite shared the cores (issue #258).
+    // A missing or unreadable code means the dialog is between two codes, so the poll asks again; a refresh that
+    // never arrives still fails, at the deadline.
+    let second: string | undefined;
+    await expect.poll(async () => {
+      const code = await drawnQr(page);
+      if (code === undefined || code === first) return false;
+      second = code;
+      return true;
+    }, { timeout: 15_000 }).toBe(true);
     await expect(dialog.locator('.qr-address')).toHaveText(second!);
     await expect(dialog.locator('.signin-code')).not.toHaveText(firstShort!);
     // A copy from before the change no longer shows as copied.
