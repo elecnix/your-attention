@@ -231,6 +231,13 @@ export interface PushDevice {
   sweep?: SweepReport;
 }
 
+/** Whether a closing push may wake this device: its page watched `close()` take a notice, and its browser tolerates a push
+ * that shows none. Both facts, and nothing else. A phone that punishes a silent push would lose its subscription, and a
+ * device whose page never reported would be woken on a guess. */
+export function mayWakeForClose(device: Pick<PushDevice, 'closable' | 'silentPush'>): boolean {
+  return device.closable === true && device.silentPush === true;
+}
+
 /** The closes one burst of answers owes the phones: the cards whose notices have gone, and when the alarm sends them. */
 interface PendingCloses {
   ids: string[];
@@ -1430,7 +1437,7 @@ export class Inbox {
    * alarm, so three answers in a row cost one push, and only a device that has closed a notice before hears about it. */
   private queueNoticeSweep(card: Card): void {
     if (!card.pushed) return;
-    if (!this.store.list<PushDevice>('pushes').some((d) => d.closable === true && d.silentPush === true)) return;
+    if (!this.store.list<PushDevice>('pushes').some(mayWakeForClose)) return;
     const now = this.now();
     const waiting = this.store.get<PendingCloses>('meta', NOTICE_CLOSES);
     // The first answer of a burst sets the moment, and the answers after it join that moment rather than moving it.
@@ -1446,7 +1453,7 @@ export class Inbox {
     try {
       // A device hears about a close only when its page said that close() works there and that its browser takes a push
       // which shows nothing. An iPhone gets neither a push that would cost it the subscription nor a notice that hides a card.
-      const devices = this.store.list<PushDevice>('pushes').filter((d) => d.closable === true && d.silentPush === true);
+      const devices = this.store.list<PushDevice>('pushes').filter(mayWakeForClose);
       if (!devices.length) return;
       let vapid: Vapid;
       try { vapid = await this.vapidKeys(); } catch { return; }
