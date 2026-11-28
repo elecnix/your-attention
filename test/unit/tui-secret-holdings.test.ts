@@ -23,7 +23,7 @@ describe('the secrets an agent holds in the terminal', () => {
     assert.match(t, /Secrets this agent holds/);
     assert.match(t, /OLLAMA_API_KEY/);
     assert.match(t, /received .*from "this card", until/);
-    assert.match(t, /from\s+age on laptop/);
+    assert.match(t, /from\s+age on\s+laptop/);
     assert.match(t, /DATABASE_URL/);
     assert.doesNotMatch(t, /DATABASE_URL.*from age/);
   });
