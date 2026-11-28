@@ -484,6 +484,17 @@ describe('a push that closes the notices of answered cards', () => {
     assert.equal(kept?.sweep?.before, 2, 'and the line the phone reported stays readable');
   });
 
+  it('leaves the marks alone when a sweep watched only some of its closes take, and clears them when it watched them fail', async () => {
+    const { inbox, owner } = setup();
+    const a = await device('a');
+    inbox.savePush(owner, a);
+    report(inbox, owner, a.endpoint, 2, 0);
+    const partial = inbox.noticeReport(owner, { via: 'page', endpoint: a.endpoint, before: 2, after: 2, closed: 2, gone: 1, outcome: 'partial' });
+    assert.deepEqual(partial, { ok: true, closable: true, silentPush: true }, 'one of two took: no verdict either way');
+    const kept = inbox.noticeReport(owner, { via: 'page', endpoint: a.endpoint, before: 2, after: 2, closed: 2, gone: 0, outcome: 'kept' });
+    assert.deepEqual(kept, { ok: true, closable: false, silentPush: true }, 'none took: this device cannot close a notice');
+  });
+
   it('leaves a device its marks when a sweep had nothing to close, since close() has no verdict there', async () => {
     const { inbox, owner } = setup();
     const a = await device('a');

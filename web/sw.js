@@ -50,16 +50,26 @@ async function closeNotices(ids) {
     return;
   }
   const wanted = new Set(ids);
-  let asked = 0;
+  const asked = listed.filter((notice) => wanted.has(cardOf(notice.tag))).map((notice) => notice.tag);
   for (const notice of listed) {
     if (!wanted.has(cardOf(notice.tag))) continue;
-    asked++;
     try { await notice.close(); } catch { /* a browser that refuses one notice still gets the rest */ }
   }
-  // The count after the close is the measurement: a browser whose close() does nothing reports the same number twice.
-  let after = 0;
-  try { after = (await self.registration.getNotifications()).length; } catch { after = listed.length; }
-  const outcome = listed.length === 0 ? 'empty' : asked === 0 ? 'idle' : after < listed.length ? 'closed' : 'kept';
+  // The measurement is which of the closed notices the next listing no longer has, by tag: a card that arrives while
+  // this runs adds a notice, so the length of the list alone would read a working close() as a broken one.
+  let after = listed.length - asked.length;
+  let gone;
+  try {
+    const still = await self.registration.getNotifications();
+    after = still.length;
+    gone = asked.filter((tag) => !still.some((other) => other.tag === tag)).length;
+  } catch { /* no second listing: the count is all there is */ }
+  const outcome = listed.length === 0 ? 'empty'
+    : asked.length === 0 ? 'idle'
+    : gone === undefined ? (after < listed.length ? 'closed' : 'kept')
+    : gone >= asked.length ? 'closed'
+    : gone === 0 ? 'kept'
+    : 'partial';
   if (outcome === 'empty' || outcome === 'idle' || reported.has(outcome)) return;
   reported.add(outcome);
   try {
@@ -68,7 +78,7 @@ async function closeNotices(ids) {
       method: 'POST',
       credentials: 'include',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ via: 'worker', endpoint: subscription ? subscription.endpoint : '', before: listed.length, after, closed: asked, outcome }),
+      body: JSON.stringify({ via: 'worker', endpoint: subscription ? subscription.endpoint : '', before: listed.length, after, closed: asked.length, gone, outcome }),
     });
   } catch {
     // The page reports the same sweep when it next opens, so a failed report changes nothing.

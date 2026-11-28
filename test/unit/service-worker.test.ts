@@ -116,7 +116,7 @@ describe('the service worker', () => {
     assert.equal(other!.closed, false, 'a notice another page raised stays');
     assert.equal(w.reports.length, 1);
     assert.equal(w.reports[0]!.url, `${SCOPE}v1/push/report`);
-    assert.deepEqual(w.reports[0]!.body, { via: 'worker', endpoint: 'https://push.example.invalid/send/phone', before: 3, after: 2, closed: 1, outcome: 'closed' });
+    assert.deepEqual(w.reports[0]!.body, { via: 'worker', endpoint: 'https://push.example.invalid/send/phone', before: 3, after: 2, closed: 1, gone: 1, outcome: 'closed' });
   });
 
   it('reports once when close() leaves the notices in place, which is the answer a phone with no working close() gives', async () => {
@@ -125,6 +125,7 @@ describe('the service worker', () => {
     await w.fire('push', message({ close: ['c1'] }));
     assert.equal(w.reports.length, 1);
     assert.equal(w.reports[0]!.body['outcome'], 'kept');
+    assert.equal(w.reports[0]!.body['gone'], 0);
     assert.equal(w.reports[0]!.body['before'], 2);
     assert.equal(w.reports[0]!.body['after'], 2, 'the count after the close is the measurement');
     await w.fire('push', message({ close: ['c2'] }));

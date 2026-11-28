@@ -1384,7 +1384,7 @@ export class Inbox {
   /** What one sweep of a device's notices saw, from the page or from its worker. The inbox keeps the line for the owner,
    * and marks a device whose `close()` removed a notice as one a closing push may wake. A device that cannot close its
    * notices gets no closing push, because WebKit counts a push that shows nothing and drops the subscription after three. */
-  noticeReport(caller: Caller, input: { endpoint?: unknown; before?: unknown; after?: unknown; closed?: unknown; outcome?: unknown; via?: unknown; silent?: unknown }): { ok: true; closable: boolean; silentPush: boolean } {
+  noticeReport(caller: Caller, input: { endpoint?: unknown; before?: unknown; after?: unknown; closed?: unknown; gone?: unknown; outcome?: unknown; via?: unknown; silent?: unknown }): { ok: true; closable: boolean; silentPush: boolean } {
     if (caller.role !== 'owner') throw new InboxError(403, 'only the owner reports a notice sweep');
     const count = (value: unknown, name: string): number => {
       const n = Number(value ?? 0);
@@ -1409,8 +1409,13 @@ export class Inbox {
       // A browser that cannot list its notices, or refuses to, cannot close one either. Any other sweep that asked
       // `close()` to remove a notice tells the inbox whether that worked; one that asked nothing leaves the mark.
       const unreadable = outcome === 'no-api' || outcome === 'threw';
-      const verdict = outcome === 'closed' ? true : outcome === 'kept' ? false : undefined;
-      closable = unreadable ? false : verdict ?? (closed === 0 ? device.closable === true : after < before);
+      // `closed` says the sweep watched its closes take, `kept` says it watched them fail. `partial` and a sweep that
+      // asked for nothing give no verdict, so the mark this device already has stays.
+      closable = unreadable ? false
+        : outcome === 'closed' ? true
+        : outcome === 'kept' ? false
+        : closed === 0 || outcome === 'partial' ? device.closable === true
+        : after < before;
       // Only the page knows what its browser does with a push that shows nothing, and a worker that cannot read the
       // subscription does not say, so a report without the mark keeps the one this device gave before.
       silentPush = typeof input?.silent === 'boolean' ? input.silent : device.silentPush === true;
