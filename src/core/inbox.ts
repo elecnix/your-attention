@@ -1596,17 +1596,35 @@ export class Inbox {
     const file = card.attachments?.find((f) => f.id === id)
       ?? [answer, ...(answer?.previous ?? [])].flatMap((a) => a?.images ?? []).find((f) => f.id === id);
     if (!file) throw new InboxError(404, 'unknown attachment');
-    // Each client has its own daily budget, so an agent's downloads never use up the owner's. A refused download reads no blob.
-    if (this.readsPerDay !== undefined) {
-      const key = `reads:${new Date(this.now()).toISOString().slice(0, 10)}:${caller.token}`;
-      const n = this.store.get<{ key: string; n: number }>('meta', key)?.n ?? 0;
-      if (n >= this.readsPerDay) throw new InboxError(429, `you downloaded ${this.readsPerDay} files from this inbox today`);
-      this.store.put('meta', key, { key, n: n + 1 });
+    // Each client has its own daily budget, so an agent's downloads never use up the owner's. The day's read is taken
+    // before the blob and given back when nothing came of it, so a download the inbox refuses costs nothing.
+    const refund = this.readsPerDay === undefined ? () => {} : this.chargeRead(caller);
+    let blob: { bytes: Uint8Array<ArrayBuffer>; type: string } | undefined;
+    try {
+      blob = await this.blobs.get(id);
+    } catch (e) {
+      refund();
+      throw e;
     }
-    const blob = await this.blobs.get(id);
     // A cloud inbox deletes files after a while, and the card keeps listing them.
-    if (!blob) throw new InboxError(410, `${file.name} is no longer stored`);
+    if (!blob) {
+      refund();
+      throw new InboxError(410, `${file.name} is no longer stored`);
+    }
     return { file, bytes: blob.bytes };
+  }
+
+  /** Take one read from the caller's day, and return the refund for a download that read no file. */
+  private chargeRead(caller: Caller): () => void {
+    const limit = this.readsPerDay ?? 0;
+    const key = `reads:${new Date(this.now()).toISOString().slice(0, 10)}:${caller.token}`;
+    const n = this.store.get<{ key: string; n: number }>('meta', key)?.n ?? 0;
+    if (n >= limit) throw new InboxError(429, `you downloaded ${limit} files from this inbox today`);
+    this.store.put('meta', key, { key, n: n + 1 });
+    return () => {
+      const taken = this.store.get<{ key: string; n: number }>('meta', key)?.n ?? 0;
+      if (taken > 0) this.store.put('meta', key, { key, n: taken - 1 });
+    };
   }
 
   /** Why the person won't see a revision of this card, when they answered it or it is closed. The page keeps such a card in
