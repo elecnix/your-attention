@@ -55,12 +55,14 @@ export function sweepKey(state, id = '') {
 
 /** The one line a sweep prints, so a phone tells us which of the two the platform does. */
 export function sweepLine(result) {
-  const { before = 0, after = 0, outcome } = result || {};
+  const { before = 0, after = 0, asked = 0, gone, outcome } = result || {};
   if (outcome === 'no-api') return 'your-attention: this browser cannot list its notices, so an answered card keeps its notice';
   if (outcome === 'threw') return 'your-attention: the browser refused to list its notices, so an answered card keeps its notice';
   if (outcome === 'no-worker') return 'your-attention: this browser has no worker for this inbox, so there is no notice to close';
   if (outcome === 'closed') return `your-attention: closed ${before - after} of ${before} notices`;
   if (outcome === 'kept') return `your-attention: close() left all ${before} notices in place`;
-  if (outcome === 'idle') return `your-attention: no notice had outlived its card, so close() was not tried`;
-  return 'your-attention: no notice was waiting to be closed';
+  if (outcome === 'partial') return `your-attention: close() removed ${gone ?? before - after} of the ${asked} notices it asked about`;
+  if (outcome === 'idle') return 'your-attention: no notice had outlived its card, so close() was not tried';
+  if (outcome === 'empty') return 'your-attention: no notice was waiting to be closed';
+  return `your-attention: the sweep reported ${outcome || 'nothing'}`;
 }

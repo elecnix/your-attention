@@ -67,6 +67,7 @@ describe('the line a sweep reports', () => {
     assert.equal(sweepOutcome({ before: 2, after: 2, asked: 1, gone: 1 }), 'closed');
     assert.equal(sweepOutcome({ before: 2, after: 3, asked: 1, gone: 1 }), 'closed');
     assert.equal(sweepOutcome({ before: 2, after: 2, asked: 2, gone: 1 }), 'partial', 'one took and one did not');
+    assert.match(sweepLine({ before: 2, after: 2, asked: 2, gone: 1, outcome: 'partial' }), /removed 1 of the 2 notices it asked about/);
     assert.equal(sweepOutcome({ before: 2, after: 1, asked: 2, gone: undefined }), 'closed', 'the count is all there is without a second listing');
   });
 
@@ -76,7 +77,7 @@ describe('the line a sweep reports', () => {
     assert.match(sweepLine({ outcome: 'no-api' }), /cannot list its notices/);
     assert.match(sweepLine({ outcome: 'threw' }), /refused to list its notices/);
     assert.match(sweepLine({ outcome: 'no-worker' }), /no worker for this inbox/);
-    assert.match(sweepLine(undefined), /no notice was waiting/);
+    assert.match(sweepLine(undefined), /the sweep reported nothing/, 'an outcome this page did not name must not read as an empty inbox');
   });
 });
 
