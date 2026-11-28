@@ -594,6 +594,19 @@ describe('the upload limit', () => {
     t += 24 * 60 * 60 * 1000;
     await inbox.attachment(agent, id);
   });
+
+  it('gives back the day\'s read when the file it named is gone, so a refused download costs nothing', async () => {
+    const blobs = new MemoryBlobs();
+    const inbox = new Inbox(new MemoryStorage(), Date.now, blobs, { attachmentReadsPerDay: 1 });
+    const card = await inbox.postCardWithFiles(agent, { id: 'c1', agent: 's1', title: 'q', attachments: [file(10)] });
+    const gone = card.attachments![0]!.id!;
+    // The lifecycle rule deleted the file, and the card still lists it.
+    await blobs.delete(gone);
+    await assert.rejects(inbox.attachment(agent, gone), (e: unknown) => e instanceof InboxError && e.status === 410);
+    // The refused read took no budget, so the day's one read is still there for a file the inbox kept.
+    const other = await inbox.postCardWithFiles(agent, { id: 'c2', agent: 's1', title: 'q', attachments: [file(10)] });
+    await inbox.attachment(agent, other.attachments![0]!.id!);
+  });
 });
 
 describe('limits on what a client can store', () => {

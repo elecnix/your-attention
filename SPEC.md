@@ -1419,7 +1419,7 @@ The Worker counts each request before it reaches a Durable Object, with two Work
 
 - 100 MB of files over the inbox's life, from `UPLOAD_LIMIT_BYTES`.
 - 20 MB of database storage, from `STORAGE_LIMIT_BYTES`. The Durable Object adds up its rows once, then adds or subtracts the size of each write.
-- 2,000 file downloads a day for each client, from `ATTACHMENT_READS_PER_DAY`.
+- 2,000 file downloads a day for each client, from `ATTACHMENT_READS_PER_DAY`. A download that finds no file, because the lifecycle rule deleted it, costs nothing.
 - 500 cards on show, from `SHOWN_CARDS_LIMIT`.
 
 R2 deletes each file 30 days after its upload, by the lifecycle rule in `cloudflare/main.tf`.
