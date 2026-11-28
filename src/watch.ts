@@ -92,7 +92,7 @@ export interface WatchFilter {
 export function keepEvent(event: AgentEvent | OwnerEvent, filter: WatchFilter): boolean {
   if (filter.types && !filter.types.includes(event.type)) return false;
   if (filter.agent === undefined || event.type === 'hello') return true;
-  const agent = 'card' in event && event.card && typeof event.card === 'object' ? event.card.agent : 'agent' in event ? event.agent : undefined;
+  const agent = 'card' in event && event.card && typeof event.card === 'object' ? event.card.agent : 'secret' in event ? event.secret.agent : 'agent' in event ? event.agent : undefined;
   return agent === filter.agent;
 }
 

@@ -2987,7 +2987,8 @@ export class Inbox {
     if (at <= now) throw new InboxError(400, 'expiresAt must be later than now; forget the secret to end it now');
     const latest = record.receivedAt + MAX_RETENTION_MS;
     if (at > latest) throw new InboxError(400, `expiresAt is at most ${new Date(latest).toISOString()}, 30 days after the grant`);
-    if (caller.role === 'agent' && at > record.ceiling) throw new InboxError(403, `an agent may only shorten its own secret, to ${new Date(record.ceiling).toISOString()} or earlier`);
+    // An agent may not undo a deadline the person set, so the current deadline is its bound, not the ceiling the grant began with.
+    if (caller.role === 'agent' && at > record.expiresAt) throw new InboxError(403, `an agent may only shorten its own secret, to ${new Date(record.expiresAt).toISOString()} or earlier`);
     const next = { ...record, expiresAt: at };
     this.store.put('secrets', id, next);
     this.touchCard(record.card);
