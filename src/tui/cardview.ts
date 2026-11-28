@@ -255,8 +255,10 @@ export class CardView {
       doc.gap();
     }
 
-    // The meta line: the level with its symbol, the agent's status, a warning state, presence, and the age at the right.
+    // The meta line: the level with its symbol, the ask mark, the agent's status, a warning state, presence, and the age at the right.
     const meta: Span[] = [{ text: `${g.waiting} ${sanitize(level?.label ?? q.label(sum ? q.levelOf(sum) : card.priority))}`, style: theme.level(level?.color) }];
+    // The card that answers the inbox's ask reads as asked for, in the dim color of the level's own label.
+    if (card.asked) meta.push({ text: '  ' }, { text: 'asked for', style: st.dim });
     if (card.status) meta.push({ text: '  ' }, { text: `[${sanitize(card.status)}]`, style: st.dim });
     if (['in-triage', 'held'].includes(state)) meta.push({ text: '  ' }, { text: `Warning: ${STATE_LABEL[state]}`, style: st.warn });
     const pres = presenceOf(sum ?? card, s);
