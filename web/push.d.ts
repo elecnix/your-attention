@@ -8,7 +8,7 @@ type Api = (path: string, body?: unknown, method?: string) => Promise<Response>;
 export function enablePush(opts: { base: string; collapsed: Iterable<string>; api: Api; notification?: typeof Notification; serviceWorker?: ServiceWorkerContainer }): Promise<PushSubscription>;
 export function disablePush(opts: { base: string; api: Api; serviceWorker?: ServiceWorkerContainer }): Promise<void>;
 export function hasPushSubscription(opts: { base: string; serviceWorker?: ServiceWorkerContainer }): Promise<boolean>;
-export type SweepResult = { before: number; after: number; closed?: number; outcome: string; reported?: boolean };
+export type SweepResult = { before: number; after: number; closed?: number; gone?: number; outcome: string; reported?: boolean };
 export function sweepNotices(opts: {
   base: string;
   waiting: ReadonlySet<string>;
