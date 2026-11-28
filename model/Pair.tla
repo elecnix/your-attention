@@ -27,7 +27,7 @@ EXTENDS Naturals
 CONSTANTS Swept,        \* TRUE: the sweep runs, which expires a pending request and drops an uncollected secret
           Strips,       \* TRUE: a collect removes the secret, as the code does
           PollCode,     \* TRUE: a poll must present the code before it collects
-          MintsOnAsk,   \* TRUE: only an approval mints a token
+          MintsOnAsk,   \* FALSE: only an approval mints a token; TRUE is the calibration that mints on the ask
           SharedStore   \* TRUE: one token table for every inbox
 
 Inboxes == 1..2

@@ -21,17 +21,19 @@ EXTENDS Naturals
 
 CONSTANTS PinSet,          \* TRUE: the inbox has a PIN
           Bounded,         \* TRUE: each try counts before the hash, as the code does
-          AttachmentOpen,  \* TRUE: a inLockout tab may fetch a file by its id, as the code allows
-          ExemptSkips      \* TRUE: a pinExempt owner token skips the gate, as the code does
+          AttachmentOpen,  \* TRUE: a locked tab may fetch a file by its id, as the code allows
+          ExemptSkips,     \* TRUE: a pinExempt owner token skips the gate, as the code does
+          GateOnPage       \* TRUE: the handler refuses a locked tab, as the code does
 
 MAXTRIES == 5
 Tabs == 1..2
 
-VARIABLES unlocked, tries, lockouts, inLockout, since, didRead, didAnswer, filed
+VARIABLES unlocked, exempt, tries, lockouts, inLockout, since, didRead, didAnswer, filed
 
-vars == <<unlocked, tries, lockouts, inLockout, since, didRead, didAnswer, filed>>
+vars == <<unlocked, exempt, tries, lockouts, inLockout, since, didRead, didAnswer, filed>>
 
 Init == /\ unlocked = FALSE
+        /\ exempt = FALSE
         /\ tries = 0
         /\ lockouts = 0
         /\ inLockout = FALSE
@@ -52,52 +54,60 @@ Guess(n) == /\ n \in Tabs
            /\ lockouts' = (IF Count(n) >= MAXTRIES THEN lockouts + 1 ELSE lockouts)
            /\ inLockout' = (Count(n) >= MAXTRIES)
            /\ since' = (IF Count(n) >= MAXTRIES THEN 0 ELSE since + n)
-           /\ UNCHANGED <<unlocked, didRead, didAnswer, filed>>
+           /\ UNCHANGED <<unlocked, exempt, didRead, didAnswer, filed>>
 
 Unlock == /\ ~inLockout
           /\ unlocked' = TRUE
           /\ tries' = 0
           /\ since' = 0
-          /\ UNCHANGED <<lockouts, inLockout, didRead, didAnswer, filed>>
+          /\ UNCHANGED <<exempt, lockouts, inLockout, didRead, didAnswer, filed>>
 
 \* The lockout ends, and the person may type again.
 Expire == inLockout /\ inLockout' = FALSE
-          /\ UNCHANGED <<unlocked, tries, lockouts, since, didRead, didAnswer, filed>>
+          /\ UNCHANGED <<unlocked, exempt, tries, lockouts, since, didRead, didAnswer, filed>>
 
-\* A tab that has typed the PIN reads a card.
-Read == /\ (PinSet => unlocked)
+\* The token the tab signed in with, such as the `owner-token` file of this machine.
+AdoptExempt == /\ ExemptSkips /\ ~exempt
+              /\ exempt' = TRUE
+              /\ UNCHANGED <<unlocked, tries, lockouts, inLockout, since, didRead, didAnswer, filed>>
+
+\* The tab needs a live unlock token: the inbox has a PIN, its token is not one that skips the
+\* gate, and the page is the one asking.
+Gated == PinSet /\ ~(ExemptSkips /\ exempt)
+
+\* A tab asks for a card. `GateOnPage = FALSE` is a build that answers anyway.
+Read == /\ GateOnPage => (Gated => unlocked)
        /\ didRead' = TRUE
-       /\ UNCHANGED <<unlocked, tries, lockouts, inLockout, since, didAnswer, filed>>
+       /\ UNCHANGED <<unlocked, exempt, tries, lockouts, inLockout, since, didAnswer, filed>>
 
-\* A tab that has typed the PIN answers a card.
-Answer == /\ (PinSet => unlocked)
+\* A tab answers a card.
+Answer == /\ GateOnPage => (Gated => unlocked)
           /\ didAnswer' = TRUE
-          /\ UNCHANGED <<unlocked, tries, lockouts, inLockout, since, didRead, filed>>
+          /\ UNCHANGED <<unlocked, exempt, tries, lockouts, inLockout, since, didRead, filed>>
 
-\* A gated tab fetches a file by its id while the inbox is inLockout.
-ReadFile == /\ PinSet
-           /\ ~unlocked
-           /\ AttachmentOpen
+\* A tab fetches a file by its id. The attachment route is the one page route the gate lets
+\* through while the tab is locked, and that is the exception this configuration prices.
+ReadFile == /\ GateOnPage => (~Gated \/ unlocked \/ AttachmentOpen)
            /\ filed' = TRUE
-           /\ UNCHANGED <<unlocked, tries, lockouts, inLockout, since, didRead, didAnswer>>
+           /\ UNCHANGED <<unlocked, exempt, tries, lockouts, inLockout, since, didRead, didAnswer>>
 
 Next == \/ \E n \in Tabs : Guess(n)
-        \/ Unlock \/ Expire \/ Read \/ Answer \/ ReadFile
+        \/ Unlock \/ Expire \/ AdoptExempt \/ Read \/ Answer \/ ReadFile
 Spec == Init /\ [][Next]_vars
 
 \* ---- Invariants ----
 
-\* 3. A request without the PIN cannot didRead through the page's routes.
+\* 3. A request without the PIN cannot read through the page's routes.
 LockedPageReadsNoCard ==
-  PinSet /\ ~unlocked => ~didRead
+  Gated /\ ~unlocked => ~didRead
 
 \* 3. A request without the PIN cannot answer through the page's routes.
 LockedPageAnswersNothing ==
-  PinSet /\ ~unlocked => ~didAnswer
+  Gated /\ ~unlocked => ~didAnswer
 
-\* 3. The one page route a inLockout tab may take hands it a file, not a card.
+\* 3. The one page route a locked tab may take hands it a file, not a card.
 LockedPageReadsNoFile ==
-  PinSet /\ ~unlocked => ~filed
+  Gated /\ ~unlocked => ~filed
 
 \* 3. A guess count never lets a guesser run unbounded: the wrong keys tried between one
 \* lockout and the next, counted over every try that was actually spent, never pass MAXTRIES.

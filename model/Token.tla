@@ -44,7 +44,7 @@ Requires == [r \in Routes |->
   IF r \in OwnerOnly THEN {"owner"}
   ELSE IF r \in AgentOrOwner THEN {"owner", "agent"}
   ELSE IF r \in OwnerOrExtension THEN {"owner", "extension"}
-  ELSE Actors]
+  ELSE {"owner", "agent", "extension"}]
 
 VARIABLES
   acted,   \* per actor, the routes it was served on

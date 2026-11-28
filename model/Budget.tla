@@ -87,8 +87,8 @@ WriteBudgetNotExceeded ==
 RefusedWriteLeavesNothing ==
   writeRefused => used <= LIMIT
 
-\* 5. A refused download leaves nothing behind either: the day's counter charges only what was
-\* handed over. One download may be in flight, so at most one unit is charged ahead.
+\* 5. A refused download leaves nothing behind either: the day's counter charges only what the
+\* inbox handed over. A step is atomic, so no download sits in flight between two states.
 RefusedReadSpendsNothing ==
-  charged <= delivered + 1
+  charged <= delivered
 ====
