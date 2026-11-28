@@ -25,7 +25,7 @@ npm run test:browser
 error while loading shared libraries: libnspr4.so: cannot open shared object file: No such file or directory
 ```
 
-A machine that ran the plain `install` shows that line on the first spec, and Playwright reports the launch as a failure rather than a missing library. `--with-deps` adds the step that installs the libraries, through the distribution's package manager.
+A machine that ran the plain `install` hits this on the first spec. Playwright reports `Error: browserType.launch: Target page, context or browser has been closed`, and the loader's line sits under it, so the failure reads as a dead browser until you look at the stderr. `--with-deps` adds the step that installs the libraries, through the distribution's package manager.
 
 ## The sudo requirement
 
