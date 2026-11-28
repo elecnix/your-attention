@@ -80,6 +80,7 @@ describe('which sweep the page owes', () => {
     assert.equal(sweepKey(undefined), null);
     assert.equal(sweepKey({}), null);
     assert.equal(sweepKey({ cards: undefined, states: {} }), null);
+    assert.equal(sweepKey({ cards: [{ id: 'a' }] }), null, 'a state without its map of card states cannot say what waits');
   });
 
   it('answers the waiting cards as one key, so the first sweep runs even when nothing waits', () => {

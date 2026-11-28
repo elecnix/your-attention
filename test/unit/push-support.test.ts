@@ -109,9 +109,11 @@ describe('the sweep that closes the notices of answered cards', () => {
   it('says nothing and reports nothing where this browser has no worker or no push subscription', async () => {
     const nowhere = await sweepNotices({ base: '/other', waiting: new Set(), api: async () => ({ ok: true }) as Response, serviceWorker: page().serviceWorker as never, report: true });
     assert.deepEqual(nowhere, { before: 0, after: 0, outcome: 'no-worker' });
-    const off = page({ subscribed: false });
-    assert.deepEqual(await sweepNotices({ base: '/', waiting: new Set(), api: off.api, serviceWorker: off.serviceWorker as never, report: true }), { before: 0, after: 0, outcome: 'no-push', reported: false });
-    assert.equal(off.reports.length, 0);
+    // A subscription the browser dropped still leaves the notices it showed, and they close without one.
+    const off = page({ subscribed: false, notices: [listed('card:c1')] });
+    assert.deepEqual(await sweepNotices({ base: '/', waiting: new Set(), api: off.api, serviceWorker: off.serviceWorker as never, report: true }), { before: 1, after: 0, closed: 1, outcome: 'closed', reported: false });
+    assert.equal(off.notices[0]!.closed, true);
+    assert.equal(off.reports.length, 0, 'and no address to report from');
   });
 });
 

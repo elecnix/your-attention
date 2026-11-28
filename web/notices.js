@@ -40,8 +40,9 @@ export function sweepOutcome(before, after, closed) {
  * close the notices of cards the person still has to answer. The first sweep always runs, even when nothing waits.
  */
 export function sweepKey(state, id = '') {
-  if (!state || !Array.isArray(state.cards)) return null;
-  const states = state.states || {};
+  // A state without its map of card states cannot say which cards wait, and reading it as none would close them all.
+  if (!state || !Array.isArray(state.cards) || !state.states || typeof state.states !== 'object') return null;
+  const states = state.states;
   return state.cards
     .filter((c) => WAITING_STATES.includes(states[c.id]) && c.id !== id)
     .map((c) => c.id)

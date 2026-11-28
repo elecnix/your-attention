@@ -93,11 +93,11 @@ export async function sweepNotices({ base, waiting, api, serviceWorker = navigat
   };
   const registration = await serviceWorker.getRegistration(base).catch(() => undefined);
   if (!registration) return say({ before: 0, after: 0, outcome: 'no-worker' });
-  // A worker with no subscription has shown no notice, so there is nothing to sweep and nothing to learn.
+  // A device whose subscription the browser dropped still has the notices that subscription showed, and
+  // getNotifications() lists them whether or not one exists now. Only the report needs an address.
   const subscription = await registration.pushManager.getSubscription().catch(() => undefined);
-  if (!subscription) return { before: 0, after: 0, outcome: 'no-push', reported: false };
   const send = async (result) => {
-    if (!report) return false;
+    if (!report || !subscription) return false;
     try {
       const allowed = silent === undefined ? silentPushAllowed(navigator.userAgent, navigator.maxTouchPoints) : silent;
       const res = await api(`${base}v1/push/report`, { via: 'page', endpoint: subscription.endpoint, before: result.before, after: result.after, closed: result.closed ?? 0, outcome: result.outcome, silent: allowed }, 'POST');
