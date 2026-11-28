@@ -306,6 +306,9 @@ export const MAX_ANSWER_IMAGE_BYTES = 10 * 1024 * 1024;
 export const MIN_FILE_CHARGE = 64 * 1024;
 /** The largest card, as stored, without its files. */
 export const MAX_CARD_BYTES = 256 * 1024;
+/** The room a post holds while it awaits: a card's JSON is at most MAX_CARD_BYTES, and its search entry holds the
+ * title and text again, so twice that covers the most a post adds. */
+const STORAGE_POST_BYTES = 2 * MAX_CARD_BYTES;
 export const MAX_SOURCE_BYTES = 64 * 1024;
 export const MAX_FROM_CHARS = 80;
 export const MAX_VERSIONS = 50;
@@ -492,6 +495,8 @@ export class Inbox {
   private readonly blobs: BlobStore;
   private readonly uploadLimit: number | undefined;
   private readonly storageLimit: number | undefined;
+  /** The bytes a post holds while it awaits, which count as stored for every other write until it commits. */
+  private storageReserved = 0;
   private readonly readsPerDay: number | undefined;
   private readonly checkDiagram: DiagramCheck | undefined;
   private readonly checkBody: ((body: string) => string[]) | undefined;
@@ -542,7 +547,8 @@ export class Inbox {
 
   /** `keepPresence` is for a platform whose sockets outlive the object, such as a Durable Object that wakes from hibernation.
    * `uploadLimitBytes` caps the bytes of every file this inbox ever stores. Deleting a file gives none back.
-   * `storageLimitBytes` caps what the inbox keeps in its storage now. A full inbox takes only writes that free space.
+   * `storageLimitBytes` caps what the inbox keeps in its storage now. A full inbox takes only writes that free space, and
+ * a post holds the room its card will take until it commits, so one that arrives meanwhile counts it as stored.
    * `attachmentReadsPerDay` caps how many files the inbox serves in a day. */
   constructor(store: Storage, now: () => number = Date.now, blobs: BlobStore = new MemoryBlobs(), opts: InboxOptions = {}) {
     // Each write to a card or an answer also writes the card's summary, which GET /v1/state reads.
@@ -1520,6 +1526,20 @@ export class Inbox {
    * then the card commits in one synchronous step, and the files it replaced are deleted. */
   async postCardWithFiles(caller: Caller, input: NewCard): Promise<Card> {
     if (!input || typeof input !== 'object') throw new InboxError(400, 'card must be an object');
+    // Hold the room this card will take from before the first await, so a post that arrives in between counts it as
+    // stored. Without it, both read a store under its limit and both commit past it. The file budget reserves its bytes
+    // the same way, and gives them back when the post fails.
+    if (this.storageFull()) throw new InboxError(507, 'this inbox is full: remove cards, templates or widgets to make room');
+    const release = this.reserveStorage();
+    try {
+      return await this.postCardWithFilesHolding(caller, input);
+    } finally {
+      release();
+    }
+  }
+
+  /** postCardWithFiles with its room held: the awaits in here are why the caller reserves before them. */
+  private async postCardWithFilesHolding(caller: Caller, input: NewCard): Promise<Card> {
     // Only herdr names a pane's agent and tab: a place the agent sent is dropped.
     // Only herdr names a pane's agent and tab: the places go around postCard, so an agent cannot supply one.
     const approvals = this.cleanApprovals(input.approvals, input.kind ?? 'ask');
@@ -1577,9 +1597,17 @@ export class Inbox {
     return card;
   }
 
-  /** Whether the inbox keeps more than its storage limit. A full inbox takes only writes that free space. */
+  /** Whether the inbox keeps more than its storage limit, counting the room each post holds until it commits. A full
+   * inbox takes only writes that free space. */
   storageFull(): boolean {
-    return this.storageLimit !== undefined && (this.store.bytes?.() ?? 0) >= this.storageLimit;
+    return this.storageLimit !== undefined && (this.store.bytes?.() ?? 0) + this.storageReserved >= this.storageLimit;
+  }
+
+  /** Hold the room a post will take, and return the refund for the commit or the failure. */
+  private reserveStorage(): () => void {
+    if (this.storageLimit === undefined) return () => {};
+    this.storageReserved += STORAGE_POST_BYTES;
+    return () => { this.storageReserved = Math.max(0, this.storageReserved - STORAGE_POST_BYTES); };
   }
 
   /** The bytes of files this inbox has stored since it was created, and its lifetime limit, if it has one. */
