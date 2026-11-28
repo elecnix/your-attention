@@ -4,7 +4,9 @@ A person grants a secret in their inbox, and a Bellwether parent hands it to the
 
 Some breaches here are open defects in the code as it stands. One row depends on a placement your-attention doesn't have yet, and two are limits the Bellwether author accepts and documents. The table below says which is which.
 
-Layout and scope follow `bellwether/model`: a spec per subject, a configuration per invariant, `run-all.sh`, `check.sh` with a memory ceiling, and this file with every verdict and the trace behind it. It follows your-attention at `21f2b76`, where #228 merged the #183 fix, and Bellwether at `dcdff9b`, where the sealed relay of issue #209 (pull request #316) and the relay forward of issue #310 (pull request #314) have merged. Each row names the commit it was judged against.
+Seven more specs cover the inbox's security surface: which token reaches which route, who may pair, what the PIN gates, what an invite buys, which budget a write may spend, what a code needs before it is computed, and who approves a password. Each names the claim it holds or breaks, and the calibration configuration that prices the guard it removes.
+
+Layout and scope follow `bellwether/model`: a spec per subject, a configuration per invariant, `run-all.sh`, `check.sh` with a memory ceiling, and this file with every verdict and the trace behind it. It follows your-attention at `87b1df1`, where #228 and #234 have merged and the security specs were added, and Bellwether at `dcdff9b`, where the sealed relay of issue #209 (pull request #316) and the relay forward of issue #310 (pull request #314) have merged. Each row names the commit it was judged against.
 
 The two `Answer` configurations that replay `8d1ee57` say so.
 
@@ -18,7 +20,7 @@ model/check.sh -json -workers 2 -config model/Sealed-RevokeStopsNextRead.cfg mod
 
 `check.sh` comes from `bellwether/model`, unchanged, and the ceiling matters. The checker keeps every state it has seen in memory, so a configuration without a bound grows until the machine swaps: on 2026-11-27 an unbounded run reached 19.8 GB and the kernel killed it.
 
-The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 GB by default. `-workers 2` keeps a loaded machine responsive. Every configuration here stayed under 500 distinct states, so a run that climbs past the ceiling has lost a guard rather than found a bigger problem. `EVERYSTATE` names the checker when `PATH` holds none. This machine keeps it at `~/.local/guards/everystate`.
+The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 GB by default. `-workers 2` keeps a loaded machine responsive. The five `Pair` configurations reach 4,764 distinct states and the rest stay under 1,600, so a run that climbs past the ceiling has lost a guard rather than found a bigger problem. `EVERYSTATE` names the checker when `PATH` holds none. This machine keeps it at `~/.local/guards/everystate`.
 
 `package.json` stays as it is. The model needs nothing from the package, and the package runs exactly as before.
 
@@ -30,6 +32,13 @@ The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 G
 | `Sealed.tla` | the sealed secret Bellwether carries from the inbox to a child | `OnlyGranteeHolds`, `RecordCarriesNoValue`, `ExpiryTakesNoGrant`, `DeclineReachesChild`, `ValueOutOfTranscript`, `RevokeStopsRead`, `RevokeStopsNextRead`, `ExpiryEndsAvailability` |
 | `Free.tla` | one parent freeing one child | `FreeEndsEvents`, `FreeEndsReports`, `FreeEndsActs`, `FreeEndsReading` |
 | `Report.tla` | a report from a child whose parent's record marks it exited | `CollectedOrRefused`, `NeverSilent`, `NoReportTwice` |
+| `Token.tla` | which role reaches which route, and what a webhook or hook is handed | `NoRoleEscalation`, `AgentNeverActsAsOwner`, `SealedNeverForwarded`, `OnlyOwnCards` |
+| `Pair.tla` | a pairing request, the person's approval, and the one collect | `UnapprovedReadsNothing`, `ApprovedReadsOnce`, `ExpiryEndsTheRequest`, `OwnInboxOnly`, `CodeProvesClient` |
+| `Pin.tla` | a gated browser tab, its unlock token, and the guess count | `LockedPageReadsNoCard`, `LockedPageAnswersNothing`, `LockedPageReadsNoFile`, `GuessesBounded` |
+| `Invite.tla` | a hosted invite code and the address it hands out | `SpendsOnce`, `ExpiresAtAll`, `OnlyItsOwnInbox` |
+| `Budget.tla` | the storage budget, the file budget and the day's downloads | `WriteBudgetNotExceeded`, `RefusedWriteLeavesNothing`, `RefusedReadSpendsNothing` |
+| `Otp.tla` | an approved one-time-code ticket and the key behind it | `TicketEndsWithTheCard`, `TicketOnce`, `KeyStaysInTheStore` |
+| `Approve.tla` | a privileged action, its password and its pane | `ApprovalFromPerson`, `OneCommandOnOneMachine`, `PasswordStaysWithTheBroker`, `NoAgentReachesThePane` |
 
 `Answer.tla` covers one inbox, with the token that wrote each card and the connections a session keeps, and it models the lookup `flush` performs. `Sealed.tla` is the only spec where both systems appear at once, with the source, the answer, the parent's session, the ledger, the child's adapter and its file. Constants choose the placement and the failure to explore.
 
@@ -59,6 +68,33 @@ The reading column uses three answers. **Holds in the code** means the shipped c
 | `CollectedOrRefused` | Report | **Holds**, 15 states | **The code breaches it** on a machine with no other link. With a link, #314 collects the report. |
 | `NeverSilent` | Report | **Holds**, 15 states | **Holds in the code.** `bellwether doctor` names each parent whose reports wait. |
 | `NoReportTwice` | Report | **Holds**, 15 states | **Holds in the code.** The receiving daemon keeps the receipt, so it drops a second copy. |
+
+| `NoRoleEscalation` |Token| **Holds**, 1,536 states | **Holds in the code.** Every route an actor reached named its role: the handler tests the page's routes, and the `Inbox` method tests the rest, so a second caller of the method cannot slip past a guard only the handler had. |
+| `AgentNeverActsAsOwner` |Token| **Holds**, 1,536 states | **Holds in the code.** No owner-only route was reachable by an agent token. `TokenMintUnguarded-AgentNeverActsAsOwner` breaks in 10 states with the role test removed from `createSignInCode`. |
+| `SealedNeverForwarded` |Token| **Holds**, 1,536 states | **Holds in the code.** The answer webhook and the `answer.saved` hook are handed `withoutSealed` (`inbox.ts:1230`). `TokenRaw-SealedNeverForwarded` breaks in 57 states when a payload carries the answer as stored. |
+| `OnlyOwnCards` |Token| **Holds**, 1,536 states | **Holds in the code.** A subscriber hears the answers to cards its own token wrote. |
+| `UnapprovedReadsNothing` |Pair| **Holds**, 4,764 states | **Holds in the code.** Only `resolvePairing` on the person's approve mints a token, and it marks the request approved before the `await`. `PairMintsOnAsk-UnapprovedReadsNothing` breaks in 2 states when a request mints on the ask. |
+| `ApprovedReadsOnce` |Pair| **Holds**, 4,764 states | **Holds in the code.** `collectPairing` returns the secret and writes the request back without it in one synchronous step. `PairNoStrip-ApprovedReadsOnce` breaks in 76 states without that strip. |
+| `ExpiryEndsTheRequest` |Pair| **Holds**, 4,764 states | **Holds in the code**, through `sweep` and the alarm `nextDeadline` arms, not through `collectPairing`, which reads no clock. `PairNoSweep-ExpiryEndsTheRequest` breaks in 230 states with the sweep off. |
+| `OwnInboxOnly` |Pair| **Holds**, 4,764 states | **Holds in the code.** Each inbox holds the SHA-256 of its own tokens. `PairShared-OwnInboxOnly` breaks in 80 states with one table for every inbox. |
+| `CodeProvesClient` |Pair| **Breaks**, 25 states | **The model cannot decide.** The inbox never asks for the code; the person's comparison is the whole check, and the pairing id is the secret. Safe while the id stays with the client that asked, and nothing says it must. |
+| `LockedPageReadsNoCard` |Pin| **Holds**, 494 states | **Holds in the code.** A gated caller without a live unlock token gets 423 on every route but the PIN routes and the attachments. |
+| `LockedPageAnswersNothing` |Pin| **Holds**, 494 states | **Holds in the code.** `POST /v1/cards/<id>/answer` calls `owner()`, and the gate runs before it. |
+| `LockedPageReadsNoFile` |Pin| **Breaks**, 6 states | **The code breaches it**, by design: SPEC.md names `GET /v1/attachments/<id>` as the exception, because an `<img>` cannot send a header. `PinShut-LockedPageReadsNoFile` holds in 475 states with the route gated. |
+| `GuessesBounded` |Pin| **Holds**, 494 states | **Holds in the code.** `check` writes the next count with no `await` before the hash, so tries sent at once all count. `PinLateCount-GuessesBounded` breaks in 33 states when the count is written only on a failed verify. |
+| `SpendsOnce` |Invite| **Holds**, 164 states | **Holds in the code.** The registry's `get` and `put` queue behind each other in the Durable Object. |
+| `ExpiresAtAll` |Invite| **Breaks**, 14 states | **The code breaches it.** Nothing gives a code a life: no `expirationTtl` on the KV entry, and no clock in the registry. `InviteExpiring-ExpiresAtAll` holds in 84 states with one. |
+| `OnlyItsOwnInbox` |Invite| **Holds**, 164 states | **Holds in the code.** The address is the inbox id and an HMAC over it, which the Worker checks before any lookup. `InviteLoose-OnlyItsOwnInbox` breaks in 11 states with an address that is only the id. |
+| `WriteBudgetNotExceeded` |Budget| **Breaks**, 6 states | **The code breaches it** for the storage budget: `storageFull` answers at the door, and the row commits after `describePanes`, `checkCard` and `blobs.put`. `BudgetReserve-WriteBudgetNotExceeded` holds in 30 states with the reservation the file budget already makes. |
+| `RefusedWriteLeavesNothing` |Budget| **Breaks**, 6 states | **Holds in the code.** The file budget refunds its reservation when a put fails (`postCardWithFiles`). |
+| `RefusedReadSpendsNothing` |Budget| **Breaks**, 5 states | **The code breaches it.** The day's download counter is charged before the blob is read, so a 410 for a file the lifecycle rule deleted still spends. `BudgetRefund-RefusedReadSpendsNothing` holds in 36 states with the charge given back. |
+| `TicketEndsWithTheCard` |Otp| **Breaks**, 11 states | **The code breaches it.** `dismiss` closes the card with "Nothing was sent to the agent" and leaves the ticket; `decideOtp` refuses a changed decision with 409. `OtpCancel-TicketEndsWithTheCard` holds in 88 states when a close drops the card's tickets. |
+| `TicketOnce` |Otp| **Holds**, 96 states | **Holds in the code.** `issuedAt` refuses a second redemption, and `claimedTickets` covers the window inside one call. `OtpReplay-TicketOnce` breaks in 31 states without the mark. |
+| `KeyStaysInTheStore` |Otp| **Holds**, 96 states | **Holds in the code.** The record keeps the label, allowlist and checksum. `OtpLeak-KeyStaysInTheStore` breaks in 13 states with the bytes in the record. |
+| `ApprovalFromPerson` |Approve| **Holds**, 41 states | **Holds in the code.** The answer route calls `owner()`, and `openPrivileged` runs only inside it. `ApproveAgent-ApprovalFromPerson` breaks in 27 states without that call. |
+| `OneCommandOnOneMachine` |Approve| **Holds**, 41 states | **Holds in the code.** `commandDifference` and `machineDifference` refuse the run on the first differing character. `ApproveNoCheck-OneCommandOnOneMachine` breaks in 11 states without them. |
+| `PasswordStaysWithTheBroker` |Approve| **Holds**, 41 states | **Holds in the code.** The page seals to the key `GET /v1/privileged/key` answers, and `openPrivileged` deletes the field from `values` before it runs anything. `ApproveAgentKey-PasswordStaysWithTheBroker` breaks in 2 states when the page seals to the key on the card. |
+| `NoAgentReachesThePane` |Approve| **Holds**, 41 states | **Holds in the code.** `sendApprovals` returns early unless the answer came from an owner. |
 
 ## Traces
 
@@ -177,59 +213,186 @@ The child's machine writes the report to its outbox. The parent's daemon then re
 
 `Report-NeverSilent` states the weaker claim #314 makes alone: `bellwether doctor` names the parent that owes the report. It breaks before #314 and holds after. `NoReportTwice` holds while the receiving daemon keeps the receipt, and `ReportNoReceipt-NoReportTwice` shows the second copy that arrives without it.
 
+## What the inbox decides before a card is answered
+
+`Token.tla`, `Pair.tla`, `Pin.tla`, `Invite.tla`, `Budget.tla`, `Otp.tla` and `Approve.tla` cover the checks that stand between a request and an answer. `Sealed.tla` already covers the sealed value, so nothing here repeats it: `RecordCarriesNoValue`, `RevokeStopsRead`, `RevokeStopsNextRead` and `ExpiryEndsAvailability` are its rows, and they still speak for this code.
+
+### A budget checked at the door, and spent after the awaits
+
+`Budget-WriteBudgetNotExceeded`, 6 states:
+
+```
+Post → Post   ✗ WriteBudgetNotExceeded
+```
+
+`storageFull` reads the store's size, and the handler answers 507 before it routes (`src/core/http.ts:337`). A card with an attachment then awaits `describePanes`, `checkCard` and `blobs.put` before `postCard` commits the row (`src/core/inbox.ts:1533-1580`). A second request that arrives in that window reads a store under its limit too, and it commits as well.
+
+The file budget shows the pattern this repository already has. `postCardWithFiles` counts the bytes and writes `meta:uploaded-bytes` with no `await` between the read and the write, and its comment says why: `so two posts at once cannot both fit under the limit`. `BudgetReserve-WriteBudgetNotExceeded` holds in 30 states with the storage budget reserved the same way. DP33 states the rule, and `AGENTS.md` repeats it: never put an `await` between a read and the write that depends on it.
+
+The storage budget belongs to the hosted build alone (`storageLimitBytes`, from `STORAGE_LIMIT_BYTES`), and the Durable Object adds each write's size to the total it read once. So the race needs two writes that carry an attachment, which is the case the file budget was hardened for and the row budget was not.
+
+### A download charged before it is known to exist
+
+`Budget-RefusedReadSpendsNothing`, 14 states:
+
+```
+Download → Download   ✗ RefusedReadSpendsNothing
+```
+
+`attachment` charges the day's counter and then reads the blob (`src/core/inbox.ts:1599-1608`). A cloud inbox deletes a file thirty days after its upload, and the card keeps listing it, so the read ends in 410. The charge stays, and the comment beside it claims the opposite: `A refused download reads no blob`. A client that retries a dead attachment, or a page that draws one, spends the day's two thousand downloads on refusals the inbox knew about before it charged.
+
+`BudgetRefund-RefusedReadSpendsNothing` holds in 36 states with the charge moved after the blob, or given back when the read is refused.
+
+### An invite code with no life
+
+`Invite-ExpiresAtAll`, 14 states:
+
+```
+Tick → Tick → Redeem   ✗ ExpiresAtAll
+```
+
+SPEC.md says a code is spent once and short-lived. The operator writes `invite:<code>` with `wrangler kv key put` and no `expirationTtl`, and the registry reads no clock (`src/cloudflare/inbox-object.ts:69-90`). A code keeps its uses until someone overwrites it. Single use does hold, because the registry's two storage calls queue behind each other, and `Invite-SpendsOnce` holds in 164 states.
+
+`InviteExpiring-ExpiresAtAll` holds in 84 states with an expiry on the KV entry, or a clock in the registry.
+
+### A ticket that outlives the card
+
+`Otp-TicketEndsWithTheCard`, 11 states:
+
+```
+Approve → Dismiss   ✗ TicketEndsWithTheCard
+```
+
+An approval mints a ticket that redeems for ten minutes (`TICKET_MS`). `dismiss` closes the card, and its outcome says `Nothing was sent to the agent` (`src/core/inbox.ts:2291-2300`). `decideOtp` refuses a changed decision with 409, `the person already approved this code, and that answer is final`. The ticket stays live, so the session that posted the card still collects a code. Removing the key stops it, and stops every ticket for that key with it.
+
+`OtpCancel-TicketEndsWithTheCard` holds in 88 states when a close or a dismissal drops the card's tickets. Issue #186 set the rule that the answer to an `otp` card is final. It did not say what ends the ticket.
+
+### The pairing code is decoration
+
+`Pair-CodeProvesClient`, 25 states:
+
+```
+Ask → Approve → Collect   ✗ CodeProvesClient
+```
+
+The six digits exist so the person can compare two screens (SPEC.md, "Pairing", step 3). `collectPairing` asks for no code and checks no clock: whoever polls `GET /v1/pair/<id>` after the approval takes the token (`src/core/inbox.ts:757-766`). That is safe while the id stays with the client that asked, because `POST /v1/pair` returns it over the same connection. Every other pairing claim holds: `UnapprovedReadsNothing`, `ApprovedReadsOnce`, `ExpiryEndsTheRequest` and `OwnInboxOnly` hold in 4,764 states each.
+
+`PairPollNeedsCode-CodeProvesClient` holds in 2,580 states when the poll presents the code the card shows. The row is worth having because the id, not the code, is the secret, and nothing says so.
+
+### A PIN that gates the cards and not the files
+
+`Pin-LockedPageReadsNoFile`, 5 states:
+
+```
+ReadFile   ✗ LockedPageReadsNoFile
+```
+
+A gated tab is refused every route except the PIN routes and `GET /v1/attachments/<id>` (`src/core/http.ts:330-334`). SPEC.md names the exception and gives the reason: an `<img>` tag cannot send a header. Reading a card holds (`Pin-LockedPageReadsNoCard`, 190 states), and so does answering, so the exception hands out bytes and not answers, and only for an id the tab already knows. `PinShut-LockedPageReadsNoFile` holds in 475 states with the route gated.
+
+The attempt count holds. `check` writes the next count before the hash runs, so tries sent at once all count (`src/core/pin.ts:154-175`), and `Pin-GuessesBounded` holds in 494 states. `PinLateCount-GuessesBounded` breaks in 21 when the count is written only on a failed verify, which is the order that comment warns about.
+
+### Where the guard sits, and what removing it costs
+
+`Token.tla` holds every claim it states at 384 states. No route a token reached named a role other than its own, no agent token reached an owner-only route, no webhook or hook payload held a sealed field, and no subscriber heard another client's card. The handler tests the page's routes and the `Inbox` method tests the rest, and the model checks that the two agree. Removing one `owner()` call breaks it in 8 states.
+
+`Approve.tla` holds at 41 states. Only an owner's answer started a run, the command and the machine that ran were the card's, the password went to the broker alone, and no agent path typed into a pane. Each of the four breaks when its own guard goes: `ApproveAgent-` skips the role check, `ApproveNoCheck-` drops the two comparisons, `ApproveAgentKey-` seals to the card's key, `ApproveKeepPassword-` makes the record keep the password, and `ApproveAgentTypes-` types an agent's sentence into a pane.
+
 ## Configurations
 
 Each row is one file, named without `.cfg`, as `run-all.sh` prints it.
 
 | Configuration | Result |
 | --- | --- |
-| `Answer-NeverStranded` | **Breaks**, 5 states |
-| `AnswerSilence-NoSilentDrop` | **Breaks**, 10 states |
-| `Answer-NoSilentDrop` | **Holds**, 30 states |
-| `AnswerOwnerRoute-NeverStranded` | **Holds**, 180 states |
-| `AnswerOwnerStream-NeverStranded` | **Holds**, 30 states |
-| `Answer-NoStrangerGetsIt` | **Holds**, 60 states |
-| `AnswerOwnerRoute-NoStrangerGetsIt` | **Holds**, 180 states |
-| `AnswerAgentRoute-NoStrangerGetsIt` | **Breaks**, 21 states |
 | `AnswerAgentRoute-NeverStranded` | **Holds**, 324 states |
-| `Sealed-OnlyGranteeHolds` | **Holds**, 464 states |
-| `SealedParentKey-OnlyGranteeHolds` | **Breaks**, 17 states |
-| `Sealed-RecordCarriesNoValue` | **Holds**, 26 states |
-| `SealedPlainForward-RecordCarriesNoValue` | **Breaks**, 23 states |
-| `SealedExpired-ExpiryTakesNoGrant` | **Holds**, 464 states |
-| `SealedLateGrant-ExpiryTakesNoGrant` | **Breaks**, 8 states |
-| `Sealed-DeclineReachesChild` | **Breaks**, 9 states |
-| `SealedReplay-DeclineReachesChild` | **Holds**, 310 states |
-| `Sealed-ValueOutOfTranscript` | **Breaks**, 49 states |
-| `SealedMasked-ValueOutOfTranscript` | **Holds**, 272 states |
-| `Sealed-RevokeStopsRead` | **Breaks**, 85 states |
-| `SealedRelayDown-RevokeStopsRead` | **Breaks**, 73 states |
-| `Sealed-RevokeStopsNextRead` | **Breaks**, 90 states |
-| `Sealed-ExpiryEndsAvailability` | **Holds**, 464 states |
-| `SealedDeadAdapter-ExpiryEndsAvailability` | **Breaks**, 141 states |
-| `Free-FreeEndsEvents` | **Holds**, 16 states |
-| `Free-FreeEndsReports` | **Holds**, 16 states |
-| `Free-FreeEndsActs` | **Holds**, 16 states |
-| `Free-FreeEndsReading` | **Holds**, 16 states |
+| `AnswerAgentRoute-NoStrangerGetsIt` | **Breaks**, 21 states |
+| `Answer-NeverStranded` | **Breaks**, 5 states |
+| `Answer-NoSilentDrop` | **Holds**, 30 states |
+| `Answer-NoStrangerGetsIt` | **Holds**, 60 states |
+| `AnswerOwnerRoute-NeverStranded` | **Holds**, 180 states |
+| `AnswerOwnerRoute-NoStrangerGetsIt` | **Holds**, 180 states |
+| `AnswerOwnerStream-NeverStranded` | **Holds**, 30 states |
+| `AnswerSilence-NoSilentDrop` | **Breaks**, 10 states |
+| `ApproveAgent-ApprovalFromPerson` | **Breaks**, 27 states |
+| `ApproveAgentKey-PasswordStaysWithTheBroker` | **Breaks**, 2 states |
+| `ApproveAgentTypes-NoAgentReachesThePane` | **Breaks**, 28 states |
+| `Approve-ApprovalFromPerson` | **Holds**, 41 states |
+| `ApproveKeepPassword-PasswordStaysWithTheBroker` | **Breaks**, 7 states |
+| `ApproveNoCheck-OneCommandOnOneMachine` | **Breaks**, 11 states |
+| `BudgetRefund-RefusedReadSpendsNothing` | **Holds**, 36 states |
+| `Budget-RefusedReadSpendsNothing` | **Breaks**, 5 states |
+| `BudgetReserve-WriteBudgetNotExceeded` | **Holds**, 30 states |
+| `Budget-WriteBudgetNotExceeded` | **Breaks**, 6 states |
 | `FreeBypass-FreeEndsActs` | **Breaks**, 9 states |
 | `FreeBypass-FreeEndsReading` | **Breaks**, 10 states |
+| `Free-FreeEndsActs` | **Holds**, 16 states |
+| `Free-FreeEndsEvents` | **Holds**, 16 states |
+| `Free-FreeEndsReading` | **Holds**, 16 states |
+| `Free-FreeEndsReports` | **Holds**, 16 states |
 | `FreeLocal-FreeEndsReading` | **Holds**, 16 states |
+| `Invite-ExpiresAtAll` | **Breaks**, 14 states |
+| `InviteExpiring-ExpiresAtAll` | **Holds**, 84 states |
+| `InviteLoose-OnlyItsOwnInbox` | **Breaks**, 11 states |
+| `Invite-OnlyItsOwnInbox` | **Holds**, 164 states |
+| `Invite-SpendsOnce` | **Holds**, 164 states |
+| `OtpCancel-TicketEndsWithTheCard` | **Holds**, 88 states |
+| `Otp-KeyStaysInTheStore` | **Holds**, 96 states |
+| `OtpLeak-KeyStaysInTheStore` | **Breaks**, 13 states |
+| `OtpReplay-TicketOnce` | **Breaks**, 31 states |
+| `Otp-TicketEndsWithTheCard` | **Breaks**, 11 states |
+| `Otp-TicketOnce` | **Holds**, 96 states |
+| `Pair-CodeProvesClient` | **Breaks**, 25 states |
+| `Pair-ExpiryEndsTheRequest` | **Holds**, 4,764 states |
+| `PairMintsOnAsk-UnapprovedReadsNothing` | **Breaks**, 2 states |
+| `PairNoStrip-ApprovedReadsOnce` | **Breaks**, 76 states |
+| `PairNoSweep-ExpiryEndsTheRequest` | **Breaks**, 230 states |
+| `Pair-OwnInboxOnly` | **Holds**, 4,764 states |
+| `PairPollNeedsCode-CodeProvesClient` | **Holds**, 2,580 states |
+| `PairShared-OwnInboxOnly` | **Breaks**, 80 states |
+| `Pair-UnapprovedReadsNothing` | **Holds**, 4,764 states |
+| `Pin-GuessesBounded` | **Holds**, 494 states |
+| `PinLateCount-GuessesBounded` | **Breaks**, 33 states |
+| `Pin-LockedPageReadsNoCard` | **Holds**, 494 states |
+| `Pin-LockedPageReadsNoFile` | **Breaks**, 6 states |
+| `PinShut-LockedPageReadsNoFile` | **Holds**, 475 states |
+| `PinUngated-LockedPageReadsNoCard` | **Breaks**, 6 states |
 | `Report-CollectedOrRefused` | **Breaks**, 5 states |
-| `Report-NeverSilent` | **Breaks**, 5 states |
 | `ReportForward-CollectedOrRefused` | **Holds**, 15 states |
 | `ReportForward-NeverSilent` | **Holds**, 15 states |
+| `Report-NeverSilent` | **Breaks**, 5 states |
 | `ReportNoLink-CollectedOrRefused` | **Breaks**, 5 states |
-| `ReportRefuse-CollectedOrRefused` | **Breaks**, 5 states |
-| `Report-NoReportTwice` | **Holds**, 15 states |
 | `ReportNoReceipt-NoReportTwice` | **Breaks**, 11 states |
+| `Report-NoReportTwice` | **Holds**, 15 states |
+| `ReportRefuse-CollectedOrRefused` | **Breaks**, 5 states |
+| `SealedDeadAdapter-ExpiryEndsAvailability` | **Breaks**, 141 states |
+| `Sealed-DeclineReachesChild` | **Breaks**, 9 states |
+| `SealedExpired-ExpiryTakesNoGrant` | **Holds**, 464 states |
+| `Sealed-ExpiryEndsAvailability` | **Holds**, 464 states |
+| `SealedLateGrant-ExpiryTakesNoGrant` | **Breaks**, 8 states |
+| `SealedMasked-ValueOutOfTranscript` | **Holds**, 272 states |
+| `Sealed-OnlyGranteeHolds` | **Holds**, 464 states |
+| `SealedParentKey-OnlyGranteeHolds` | **Breaks**, 17 states |
+| `SealedPlainForward-RecordCarriesNoValue` | **Breaks**, 23 states |
+| `Sealed-RecordCarriesNoValue` | **Holds**, 26 states |
+| `SealedRelayDown-RevokeStopsRead` | **Breaks**, 73 states |
+| `SealedReplay-DeclineReachesChild` | **Holds**, 310 states |
+| `Sealed-RevokeStopsNextRead` | **Breaks**, 90 states |
+| `Sealed-RevokeStopsRead` | **Breaks**, 85 states |
+| `Sealed-ValueOutOfTranscript` | **Breaks**, 49 states |
+| `TokenMintUnguarded-AgentNeverActsAsOwner` | **Breaks**, 10 states |
+| `Token-NoRoleEscalation` | **Holds**, 1,536 states |
+| `TokenRaw-SealedNeverForwarded` | **Breaks**, 57 states |
+| `Token-SealedNeverForwarded` | **Holds**, 1,536 states |
+| `TokenUnguarded-NoRoleEscalation` | **Breaks**, 10 states |
 
-Twenty configurations hold and nineteen break. The three `Report-*` rows without `Forward` model the daemon before #314, and they are the calibration for the forwarding change.
+Thirty-eight configurations hold and Forty-two break. The three `Report-*` rows without `Forward` model the daemon before #314, and they are the calibration for the forwarding change. A row the sections above do not name is a calibration: it restores one guard, or drops one, so the invariant beside it has a price.
 
 ## Limits
 
 - **The same user.** Both daemons take an adapter's identity on trust (`src/core/send.ts`, and #209's threat model). A process of the same user can claim a child id and answer a key request with its own key. It can also read a transcript by session. The `ParentBypassesTool` rows sit on that boundary, and no invariant here claims otherwise.
 - **The value inside a command.** The child's command receives the file's path, and the session can print what it reads. `ValueOutOfTranscript` states that cost, and Bellwether's docs name it.
-- **Time.** Both systems bound a grant with clocks, and the model treats a clock as a step. A ceiling that falls between two steps stays outside the model. I call `RevokeStopsRead` one turn wide rather than millisecond thin.
+- **Time.** Both systems bound a grant with clocks, and the model treats a clock as a step. A ceiling that falls between two steps stays outside the model. I call `RevokeStopsRead` one turn wide rather than millisecond thin. The pairing's ten minutes, the ticket's ten minutes and the PIN's doubling lockout are clocks too: each is a step the sweep takes, or one it never takes.
+- **What the security specs leave out.** All nine subjects have a row above; these are the invariants I dropped, and why. The sealed value is `Sealed.tla`'s, unchanged. An invite carries no inbox id when it is issued, so "never grants an inbox it was not issued for" can only mean that one redemption makes one inbox and that its address opens that one, which `SpendsOnce` and `OnlyItsOwnInbox` state. The key store's own file and the Worker secret are outside any model: `KeyStaysInTheStore` covers the record and the answer. The audit line and the far side's `uname -n` check are a shell script that runs or exits 97 or 98, so a model would restate the script. The PIN's lockout ceiling, a day after eleven doublings, is a clock.
+- **The same user, again.** `Approve.tla` holds for an agent's path. A process of the same user holds the `owner-token` file, which is `pinExempt`, so it can answer a card and approve a command on the inbox's own machine. That is the boundary #209 states, and no invariant here claims otherwise.
 - **A card beyond its answer.** `Answer.tla` stops at delivery. The rest of a card's life, including who may answer it, lives in `src/core/inbox.ts` and its unit tests.
 - **Machine failures.** No spec here crashes a daemon mid-write. `bellwether/model` covers that for Bellwether's own records, and its `Crossing.tla` covers a session moving between machines.
 
