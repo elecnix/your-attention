@@ -8,7 +8,7 @@ import { SESSION_LINK, codeBlock, renderInline, renderMarkdown } from './markdow
 import { copyText, installCopy } from './copy.js';
 import { groupCode, readSignIn } from './sign-in.js';
 import { naturalSize, zoomSize, zoomedSvg } from './zoom.js';
-import { CEILINGS, DEFAULT_CEILING, clock, DISMISS, GRANT_IDLE_MS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
+import { CEILINGS, CLOSED_SECRET, DEFAULT_CEILING, clock, DISMISS, GRANT_IDLE_MS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
 
 import { agentName, presenceOf, triageState } from './queue.js';
 import { agentList, searchAgents } from './agents.js';
@@ -292,8 +292,8 @@ export function CardView({ draftKey, card, onAction, recommendationText }) {
   if (values.length) rec.choice = { values, note: text && recommendationText ? recommendationText(text) : null };
   // A one-time code field shows who asks and which inbox holds the key, which the inbox sets and the agent cannot.
   const otp = { holder: card.otpHolder || '', asker: agentName(card.agent, [card]), host: card.origin?.host || '', version: card.version };
-  return h(React.Fragment, null, checker, h(SecretScope.Provider, { value: card.id }, h(OtpScope.Provider, { value: otp }, h(Recommended.Provider, { value: rec },
-    h(CardBody, { draftKey, response: cardSource(fallback !== undefined ? { ...card, body: fallback } : card), broken: fallback !== undefined, onAction })))));
+  return h(React.Fragment, null, checker, h(SecretScope.Provider, { value: card.id }, h(SealedClosed.Provider, { value: !!card.closed && card.closed.kind !== 'dismissed' }, h(OtpScope.Provider, { value: otp }, h(Recommended.Provider, { value: rec },
+    h(CardBody, { draftKey, response: cardSource(fallback !== undefined ? { ...card, body: fallback } : card), broken: fallback !== undefined, onAction }))))));
 }
 
 function CardBody({ draftKey, response, broken, onAction }) {
@@ -420,12 +420,16 @@ export function DismissButton({ onClick }) {
 // memory, out of the form state and so out of every saved draft, until Send answer seals it with the agent's public key.
 // The inbox then stores only ciphertext.
 const SecretScope = React.createContext('');
+// Whether the card on screen is one its agent closed, which took its request back. A value sealed on it now would open in
+// no session, so its secret fields say that in place of their input, and the inbox refuses one a stale tab sends anyway.
+const SealedClosed = React.createContext(false);
 const typedSecrets = new Map(); // card id -> Map(field name -> {publicKey, value})
 const sealFailures = new Map(); // card id -> Map(field name -> why it could not be sealed)
 const secretWatchers = new Set();
 const secretsChanged = () => { for (const f of secretWatchers) f(); };
 function SecretInput({ props }) {
   const card = React.useContext(SecretScope);
+  const closed = React.useContext(SealedClosed);
   const name = String(props.name ?? '');
   const publicKey = String(props.publicKey ?? '');
   const [value, setValue] = React.useState(() => typedSecrets.get(card)?.get(name)?.value ?? '');
@@ -434,6 +438,7 @@ function SecretInput({ props }) {
   const failure = sealFailures.get(card)?.get(name);
   // A revision of the card brings a new key: a value typed before it seals with the new one.
   React.useEffect(() => { const typed = typedSecrets.get(card)?.get(name); if (typed) typed.publicKey = publicKey; }, [card, name, publicKey]);
+  if (closed) return h('div', { className: 'note' }, CLOSED_SECRET);
   if (!window.isSecureContext || !crypto.subtle) {
     return h('div', { className: 'note warn' }, 'This page cannot seal a secret over plain HTTP from another machine. Open the inbox on the machine that runs it, or over HTTPS.');
   }
@@ -453,6 +458,7 @@ function SecretInput({ props }) {
 const minutes = (ms) => `${Math.round(ms / 60_000)} minutes`;
 function SecretAccess({ props }) {
   const card = React.useContext(SecretScope);
+  const closed = React.useContext(SealedClosed);
   const name = String(props.name ?? '');
   const publicKey = String(props.publicKey ?? '');
   const candidates = React.useMemo(() => accessCandidates(String(props.candidates ?? '')), [props.candidates]);
@@ -464,6 +470,8 @@ function SecretAccess({ props }) {
   React.useEffect(() => { if (entry) { entry.publicKey = publicKey; entry.candidates = candidates; } }, [entry, publicKey, candidates]);
   const failure = sealFailures.get(card)?.get(name);
   const canSeal = !!(window.isSecureContext && crypto.subtle);
+  // The close took the request back, so there is nothing to grant here, and the field says so instead of asking.
+  if (closed) return h('div', { className: 'note' }, CLOSED_SECRET);
   const change = (next) => {
     if (sealFailures.get(card)?.delete(name)) secretsChanged();
     const fields = typedSecrets.get(card) ?? new Map();

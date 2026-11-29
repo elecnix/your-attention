@@ -51,6 +51,27 @@ describe('the secrets socket of the Claude Code channel', { skip: process.platfo
     }
   });
 
+  it('says which channel of a session still serves its socket, so a channel that holds a grant can take it back', async () => {
+    const dir = runtime();
+    const env = { XDG_RUNTIME_DIR: dir };
+    const first = await serveSecrets(new SecretRequests(), 'claude:s7', 's7', env);
+    const second = await serveSecrets(new SecretRequests(), 'claude:s7', 's7', env);
+    const again = await serveSecrets(new SecretRequests(), 'claude:s7', 's7', env);
+    try {
+      // The commands read one path, so the last channel to open is the one they reach.
+      assert.equal(first.owns(), false);
+      assert.equal(second.owns(), false);
+      assert.equal(again.owns(), true);
+      // A channel that finds another one on its path takes it, and the earlier one learns it lost it.
+      assert.deepEqual(await ask(again.path, { op: 'token' }), {});
+    } finally {
+      again.close();
+      second.close();
+      first.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('refuses an unknown token with a line that fails, and writes one export per variable and the masker', () => {
     assert.match(exportLines({ error: 'this token is unknown, used or expired' }, ['node', 'm.ts']), /did not reach the command: this token is unknown, used or expired' >&2; false$/);
     assert.equal(exportLines({ env: { API_KEY: "it's-not-real", 'BAD NAME': 'x' } }, ['node', 'm.ts']), "export API_KEY='it'\\''s-not-real'\nexec > >('node' 'm.ts' 'API_KEY') 2>&1\ntrue");

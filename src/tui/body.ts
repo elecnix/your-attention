@@ -3,7 +3,7 @@
 // value in a store shaped like the page renderer's, {form: {field: {value}}}, so web/answers.js turns it into the
 // same answer the page sends. A component the terminal cannot draw says so, with the card's address in the browser.
 import type { ElementNode, ParseResult } from '@openuidev/lang-core';
-import { CEILINGS, DEFAULT_CEILING, GRANT_IDLE_MS, accessCandidates, candidateDetail, candidateGroups, candidateKey, type AccessCandidate, type AccessChoice } from '../../web/answers.js';
+import { CEILINGS, CLOSED_SECRET, DEFAULT_CEILING, GRANT_IDLE_MS, accessCandidates, candidateDetail, candidateGroups, candidateKey, type AccessCandidate, type AccessChoice } from '../../web/answers.js';
 import { Doc, type Span } from './doc.ts';
 import { editKey, editPaste, editRows, cursorPos, indexAt, type EditState } from './edit.ts';
 import type { KeyEvent } from './input.ts';
@@ -88,6 +88,9 @@ export interface BodyContext {
   address: string;
   /** Which inbox holds the keys of the card's one-time codes, as the inbox set it on the card. */
   otpHolder?: string | undefined;
+  /** Whether the card's agent closed it, which took its request back: a value sealed on it now would open in no session,
+   * so a secret field says that instead of drawing an input. */
+  closed?: boolean | undefined;
   /** The values of the options the card recommends, by field name: its `choice` field with the recommendation to show inside the one it recommends, and each question's field. */
   recommended?: Record<string, { values: string[]; text?: string | undefined }>;
 }
@@ -307,10 +310,12 @@ export class BodyRenderer {
         this.textField(n, form ?? '', n.typeName === 'TextArea');
         return;
       case 'SecretInput':
+        if (this.ctx.closed) { doc.para([{ text: CLOSED_SECRET, style: s.warn }], { first: this.pad() }); return; }
         this.ctx.secrets.set(str(p['name']), str(p['publicKey']));
         this.textField(n, form ?? '', false, undefined, true);
         return;
       case 'SecretAccess':
+        if (this.ctx.closed) { doc.para([{ text: CLOSED_SECRET, style: s.warn }], { first: this.pad() }); return; }
         this.access(n, form ?? '');
         return;
       case 'PrivilegedAction':

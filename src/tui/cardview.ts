@@ -335,6 +335,7 @@ export class CardView {
       theme, md, store: this.store, ui: this.ui, errors: this.errors, focused: this.focus, widgets: this.widgets, secrets: this.secrets, access: this.access,
       address: this.host.address(card.id),
       otpHolder: card.otpHolder,
+      closed: !!card.closed && card.closed.kind !== 'dismissed',
       onAction: (action) => this.host.act(this, action),
       recommended: {
         ...Object.fromEntries(Object.entries(questionRecommendations(card)).map(([name, values]) => [name, { values }])),

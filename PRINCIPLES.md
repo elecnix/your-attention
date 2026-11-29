@@ -136,6 +136,8 @@ Your workflow will need states nobody listed here, and the agent that posted a c
 
 When an agent no longer needs an answer, it retracts the card or closes it with its own answer and a one-line outcome. The card changes state in the inbox at once, and the outcome stays on the card. You can still answer a closed card, and the agent receives your answer. If the agent needs more, it posts a new card that follows the closed one ([DP4](#dp4-a-follow-up-is-a-new-card-linked-both-ways-to-the-one-before)). An answer from an agent is always marked as the agent's, and it is never shown as yours.
 
+One value an answer can carry is refused on a closed card: a secret sealed on a secret field. Only the process that posted the card can open such a value. The close took the request back, so a value sealed now would remain in storage while you believed you had handed it over. The refusal gives that reason, and the agent posts a new card when it still needs the value ([SPEC.md](SPEC.md#late-answers)).
+
 Agents often find the answer on their own, and you must always see who answered.
 
 ### DP22: Cards change in front of you, with a trace

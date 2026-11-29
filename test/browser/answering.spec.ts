@@ -189,6 +189,18 @@ test('a secret typed in a field that a revision renamed is neither sealed nor se
   expect(Object.keys(ev.answer.values)).toEqual([]);
 });
 
+test('a closed card says no session would receive a value, and draws no secret field', async ({ page }) => {
+  const id = await askSecret(new SecretRequests(), { agent: 's-secret-closed', name: 'CLOSED_TOKEN', title: 'Token for a card taken back', priority: 'now' });
+  await inbox.open(page);
+  await page.locator('.q', { hasText: 'Token for a card taken back' }).click();
+  // The agent closes the card before the person seals anything: the close took its request back.
+  await inbox.agent.close(id, 'self-answered', 'Found another way.');
+  const show = page.getByRole('button', { name: 'Show card' });
+  if (await show.isVisible()) await show.click();
+  await expect(page.getByText('This card is closed, so no session would receive the value. Ask the agent to post the card again.')).toBeVisible();
+  await expect(page.getByLabel('CLOSED_TOKEN')).toHaveCount(0);
+});
+
 test('a secret field sits beside the other questions of a card', async ({ page }) => {
   const secrets = new SecretRequests();
   const sealing = await secrets.prepare([

@@ -276,15 +276,17 @@ let secretSocket: Awaited<ReturnType<typeof serveSecrets>> | undefined;
 let socketError = '';
 // An answer and a card_otp call can ask at the same moment, so they share one open rather than start two sockets.
 let opening: Promise<boolean> | undefined;
+/** The socket the session's Bash commands read secrets from, and whether this process serves it. A resumed session in
+ * another terminal replaces that socket with one that holds none of this process's grants, so a grant checks rather
+ * than assumes: the process that holds the values serves the socket, and takes the path back from one that holds none. */
 const openSecretSocket = (): Promise<boolean> => {
-  if (secretSocket) return Promise.resolve(true);
-  opening ??= serveSecrets(secrets, agent, session).then((s) => { secretSocket = s; return true; }, (e: unknown) => {
+  if (secretSocket?.owns()) return Promise.resolve(true);
+  opening ??= serveSecrets(secrets, agent, session).then((s) => { secretSocket = s; socketError = ''; return s.owns(); }, (e: unknown) => {
     socketError = (e as Error).message;
     log('no socket for secrets:', socketError);
     // A failed open may succeed later, such as once a folder exists, so the next grant tries again.
-    opening = undefined;
     return false;
-  });
+  }).finally(() => { opening = undefined; });
   return opening;
 };
 const quit = (): void => { stop.abort(); asks.stop(); secretSocket?.close(); process.exit(0); };

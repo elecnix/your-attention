@@ -39,8 +39,9 @@ function privateDir(dir: string): void {
 
 type Request = { op: 'token' } | { op: 'env'; token: string } | { op: 'mask'; value: unknown };
 
-/** Serve the grants of `agent` on the socket of `session`, until `close`. */
-export async function serveSecrets(secrets: SecretRequests, agent: string, session: string, env: NodeJS.ProcessEnv = process.env): Promise<{ path: string; close: () => void }> {
+/** Serve the grants of `agent` on the socket of `session`, until `close`. `owns` says whether this server's socket is
+ * still the one at its path: another channel of the same session replaces it with one that holds none of these grants. */
+export async function serveSecrets(secrets: SecretRequests, agent: string, session: string, env: NodeJS.ProcessEnv = process.env): Promise<{ path: string; close: () => void; owns: () => boolean }> {
   const file = socketPath(session, env);
   // macOS refuses a socket path past 104 bytes with a bare EINVAL, so the reason is said here.
   if (Buffer.byteLength(file) > 103) throw new Error(`the socket path ${file} is longer than the 103 bytes a socket path may take; set XDG_RUNTIME_DIR to a shorter folder`);
@@ -100,14 +101,15 @@ export async function serveSecrets(secrets: SecretRequests, agent: string, sessi
   // The inode alone is not enough: a file system hands a freed inode number to the next file it makes.
   const identity = (): string => { const st = fs.statSync(file, { bigint: true }); return `${st.ino}:${st.ctimeNs}`; };
   const mine = identity();
+  // Whether the path still holds this server's socket. Another channel of the same session, such as a resume in another
+  // terminal, replaces it, and then this process's grants reach none of the session's commands.
+  const owns = (): boolean => {
+    try { return identity() === mine; } catch { return false; }
+  };
   // libuv removes the socket's path when the server closes, whichever socket the path holds by then. So once another
   // channel's socket sits there, close leaves the server open: its handle ends with this process, which exits next.
-  const close = (): void => {
-    let ours = false;
-    try { ours = identity() === mine; } catch { /* already gone */ }
-    if (ours) server.close();
-  };
-  return { path: file, close };
+  const close = (): void => { if (owns()) server.close(); };
+  return { path: file, close, owns };
 }
 
 /** Ask the channel at `file` one question. Undefined when no channel answers there. */

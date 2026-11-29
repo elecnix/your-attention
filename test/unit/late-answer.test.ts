@@ -6,8 +6,10 @@ import { describe, it } from 'node:test';
 import { describeAnswer } from '../../src/client.ts';
 import { createHandler } from '../../src/core/http.ts';
 import { Inbox, cardState, type ApprovalSender } from '../../src/core/inbox.ts';
+import { newSealKeys } from '../../src/core/sealed.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import type { AgentEvent } from '../../src/core/types.ts';
+import { seal } from '../../web/sealed.js';
 import { agent, owner, postAs } from './fixture.ts';
 
 function stub(): ApprovalSender & { sent: [string, string][] } {
@@ -92,6 +94,22 @@ describe('a late answer', () => {
     assert.equal(after?.approvalResults, undefined);
     const ev = answers(heard)[0]!;
     assert.match(describeAnswer(ev.card, ev.answer), /Approval 1 for pane w6P:p2, "Yes, push it\.": not sent, because the card was closed/);
+  });
+
+  it('refuses a sealed value, because the close took the request back and no session would receive it', async () => {
+    const { inbox } = setup();
+    const keys = await newSealKeys();
+    // A secret_access field with no candidate takes a decline besides a sealed value, which pins both sides of the rule.
+    const widget = JSON.stringify({ name: 'API_KEY', publicKey: JSON.stringify(keys.publicKey), candidates: '[]' });
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Need the demo key?', body: `root = Card([k])\nk = widget secret_access ${widget}` });
+    inbox.close(agent, 'c1', 'self-answered', 'Found another way.');
+    const sealed = await seal(keys.publicKey, 'never-sent');
+    await assert.rejects(inbox.answer('c1', { values: { API_KEY: sealed } }), (e: Error & { status?: number }) => e.status === 409 && /this card is closed, so no session would receive the value/.test(e.message));
+    assert.equal(inbox.state().answers['c1'], undefined, 'nothing is stored');
+    assert.deepEqual(inbox.listSecrets(owner), [], 'no record of a value nobody could open');
+    // A decline is no value: it is the newest decision about the name, and the agent still hears it.
+    const declined = await inbox.answer('c1', { values: { API_KEY: { decline: true } } });
+    assert.deepEqual(declined.values['API_KEY'], { decline: true });
   });
 
   it('is not late after a dismissal, which the agent never heard of', async () => {
