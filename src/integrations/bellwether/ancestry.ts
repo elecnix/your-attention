@@ -18,7 +18,7 @@
 //   which a card reads orphaned counts as running, which is the rule the watcher had when it read Bellwether's files. A
 //   level with no such presence is not a destination, and a card can still wait on the person for an hour it might have
 //   been taken at once.
-import { ORPHAN_MS } from '../../core/inbox.ts';
+import { leftWithoutAgent, ORPHAN_MS } from '../../core/inbox.ts';
 import type { Presence, Reassignment } from '../../core/types.ts';
 
 /** One level of the answer: an agent, and what Bellwether can say about it. The fields not read here are dropped. */
@@ -137,13 +137,6 @@ export function planFromAncestry(input: {
     moves.push({ card: card.id, from: card.agent, ...(to ? { to } : {}), why: `${nameOf(levels[retired]!)} retired` });
   }
   return moves;
-}
-
-/** The reassignment that left this card without an agent: its agent retired and no ancestor of it was alive. A claim
- * gives the card another agent, and the card no longer reads orphaned for this reason. */
-export function leftWithoutAgent(c: { agent: string; reassignedFrom?: Reassignment[]; lastReassignment?: Reassignment }): Reassignment | undefined {
-  const last = c.lastReassignment ?? c.reassignedFrom?.at(-1);
-  return last && !last.to && last.from === c.agent ? last : undefined;
 }
 
 /** A card is planned only while no session of its agent has an open stream: a stream that is open proves the session

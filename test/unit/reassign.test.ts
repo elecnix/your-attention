@@ -121,15 +121,12 @@ describe('reassigning a card whose agent retired', () => {
     assert.equal(inbox.ackNotice(far, 'c1', inbox.getCard('c1').reassignedFrom?.[0]?.at).id, 'c1');
   });
 
-  it('gives a claimed card the credential its new agent last connected with', async () => {
+  it('gives a claimed card the credential its new agent last connected with', () => {
     const { inbox, agent, owner } = setup();
-    const far: Caller = { token: 'tb', role: 'agent' };
     inbox.postCard(agent, { id: 'c1', agent: 'claude:child', title: 'Which schema?' });
-    await inbox.answer('c1', { values: { choice: 'a' } });
-    const heard: AgentEvent[] = [];
-    inbox.connect(far, 'claude:other', (ev) => heard.push(ev));
+    inbox.connect({ token: 'tb', role: 'agent' }, 'claude:other', () => {});
     inbox.claim(owner, 'c1', 'claude:other');
-    assert.ok(heard.some((e) => e.type === 'answer' && e.card.id === 'c1'));
+    assert.equal(inbox.getCard('c1').token, 'tb', 'the card follows the credential that connected');
   });
 
   it('keeps the posting client on a move to an agent that never connected, and never sends a connection credential to a page', () => {
