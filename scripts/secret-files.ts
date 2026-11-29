@@ -66,7 +66,9 @@ export function secretFiles(home: string): SecretFile[] {
     }
   };
   walk(root, []);
-  return found;
+  // A file system lists a folder in whatever order it likes, and Windows and APFS disagree. The report reads the same on
+  // every system when the paths are in one order, and a test can hold the whole list.
+  return found.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 }
 
 /** The card id a card folder names, or the folder as it stands when it does not decode. */
@@ -145,7 +147,7 @@ export function staleFiles(home: string, opts: { grants?: SecretRecord[]; agents
       stale.push({ file: file.file, kind: 'pre-#193 leftover', why: 'the path follows the layout #193 removed, and no live grant names it' });
     }
   }
-  return stale;
+  return stale.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 }
 
 /** The lines that report a stale file, and nothing of what the file holds. */
