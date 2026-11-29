@@ -1,25 +1,25 @@
-// `your-attention bellwether`: read each retirement Bellwether appends to retire.log, and hand the cards of the retired
-// agent, and of its descendants that no longer run, to the nearest living ancestor.
+// `your-attention bellwether`: ask Bellwether which ancestor of a waiting card's agent still runs, and hand the card to
+// the nearest one, or to the person when none does.
 //
 // Only a retirement triggers a move. A stream that disconnects is not one: a parent that closes a laptop, or a daemon
 // that restarts, looks the same to the inbox as a child that finished, and only Bellwether knows the difference.
 //
-// The seam is Bellwether's files: the parent records under parents/ and the append-only retire.log. A command,
-// `bellwether ancestry <agent> --json`, would be the better one, because its daemon also knows whether a root session is
-// connected, which no file records. Until that command exists, the watcher reads the files, and a root counts as alive
-// while the inbox shows its session connected or gone less than the hour after which a card reads orphaned.
-import fs from 'node:fs';
-import path from 'node:path';
+// The seam is one command, `bellwether ancestry <agent> --json`, whose answer Bellwether documents and keeps stable.
+// Nothing here reads Bellwether's home: its parent records and its retire.log can change in any release, and a watcher
+// bound to that layout breaks with no warning. The command also knows whether a root session is connected, which no file
+// records. Its answer sorts out two records on one session the way Bellwether itself does, and reports what it cannot
+// judge as `stale` or `alive: null`, which ancestry.ts decides on.
+//
+// The command reports a tree, not an event, so the watcher asks it about each waiting card whose agent has no open
+// stream. A retirement is read as a level with `retiredAt` set, which is the same moment Bellwether appends a line to
+// its retire.log. A card whose agent's session merely ends, without a retirement, stays where it is.
+import { execFileSync } from 'node:child_process';
 import type { CardState, Presence } from '../../core/types.ts';
-import { planRetirement, Tree, type BellwetherParent, type Move, type PlannedCard } from './ancestry.ts';
+import { planFromAncestry, worthAsking, type AncestryAnswer, type Move, type PlannedCard } from './ancestry.ts';
 
-/** One line of retire.log. */
-export interface Retirement {
-  at: string;
-  parent: string;
-  child: string;
-  name: string;
-}
+/** How long the command may take before its answer counts as stale. Bellwether answers from its daemon, or reads its
+ * registry itself, and either takes a fraction of a second. */
+const COMMAND_TIMEOUT_MS = 5_000;
 
 /** The owner calls the watcher makes, over HTTP or on the inbox itself. */
 export interface ReassignInbox {
@@ -27,79 +27,42 @@ export interface ReassignInbox {
   reassign(id: string, input: { to: string | null; why: string }): Promise<unknown>;
 }
 
-/** Bellwether's home: BELLWETHER_HOME, or ~/.bellwether. */
-export function bellwetherHome(env: NodeJS.ProcessEnv = process.env, home = env['HOME'] ?? ''): string {
-  return env['BELLWETHER_HOME'] || path.join(home, '.bellwether');
+/** A stale answer, which moves nothing: the command did not print one this module can read. */
+function stale(agent: string, why: string): AncestryAnswer {
+  return { schema: 1, query: agent, stale: true, staleReason: why, source: 'registry', status: 'unknown', agent: null, chain: [], nearestAlive: null, top: 'root' };
 }
 
-/** Every parent record in the home. A file that does not parse, such as one Bellwether is writing, is left out. */
-export function readParents(home: string): BellwetherParent[] {
-  const dir = path.join(home, 'parents');
-  let names: string[];
+/** The words the watcher passes the command: `bellwether ancestry <agent> --json`. */
+export function ancestryArgs(agent: string): string[] {
+  return ['ancestry', agent, '--json'];
+}
+
+/** The command's answer, read from what it printed. A program that wraps the command may print a warning first, so the
+ * answer is everything from the first `{` to the last `}`. Anything else, including nothing, reads as stale. */
+export function parseAncestry(out: string, agent: string): AncestryAnswer {
+  const from = out.indexOf('{');
+  const to = out.lastIndexOf('}');
+  if (from === -1 || to < from) return stale(agent, 'the command printed no answer');
   try {
-    names = fs.readdirSync(dir).filter((n) => n.endsWith('.json'));
+    const a = JSON.parse(out.slice(from, to + 1)) as AncestryAnswer;
+    return a && typeof a === 'object' && typeof a.query === 'string' ? a : stale(agent, 'the command printed no answer');
   } catch {
-    return [];
+    return stale(agent, 'the command printed no answer');
   }
-  const out: BellwetherParent[] = [];
-  for (const name of names) {
-    try {
-      const r = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')) as BellwetherParent;
-      if (r && typeof r.id === 'string' && Array.isArray(r.children)) out.push(r);
-    } catch {
-      // Bellwether rewrites a record whole, so the next read gets it.
-    }
-  }
-  return out;
 }
 
-/** Where the watcher stopped reading retire.log: the file's inode and the byte after the last whole line. */
-export interface Cursor {
-  ino: number;
-  offset: number;
-}
-
-/** The retirements appended after `cursor`, and the cursor after them. A log that was rotated, or that shrank, is read
- * from its start. A line still being written waits for the next read. */
-export function readRetirements(home: string, cursor: Cursor | undefined): { retirements: Retirement[]; cursor: Cursor } {
-  const file = path.join(home, 'retire.log');
-  let stat: fs.Stats;
+/** Ask Bellwether for the tree above one agent. `command` is the executable, `bellwether` on PATH unless `BELLWETHER`
+ * names another, as a test does. The command exits 0 whenever it prints an answer, `unknown` and `stale` included, so a
+ * non-zero exit is a failure. */
+export function bellwetherAncestry(agent: string, command = process.env['BELLWETHER'] || 'bellwether'): AncestryAnswer {
+  let out: string;
   try {
-    stat = fs.statSync(file);
-  } catch {
-    return { retirements: [], cursor: cursor ?? { ino: 0, offset: 0 } };
+    out = execFileSync(command, ancestryArgs(agent), { encoding: 'utf8', timeout: COMMAND_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (e: unknown) {
+    const { code, message } = e as { code?: string; message?: string };
+    return stale(agent, code === 'ENOENT' ? 'bellwether is not installed' : `the command failed: ${message ?? 'no output'}`);
   }
-  const from = cursor && cursor.ino === stat.ino && cursor.offset <= stat.size ? cursor.offset : 0;
-  if (from === stat.size) return { retirements: [], cursor: { ino: stat.ino, offset: from } };
-  const fd = fs.openSync(file, 'r');
-  let text: string;
-  try {
-    const buf = Buffer.alloc(stat.size - from);
-    fs.readSync(fd, buf, 0, buf.length, from);
-    text = buf.toString('utf8');
-  } finally {
-    fs.closeSync(fd);
-  }
-  const end = text.lastIndexOf('\n') + 1;
-  const retirements: Retirement[] = [];
-  for (const line of text.slice(0, end).split('\n')) {
-    if (!line.trim()) continue;
-    try {
-      const r = JSON.parse(line) as Partial<Retirement>;
-      if (typeof r.child === 'string' && typeof r.name === 'string') retirements.push({ at: String(r.at ?? ''), parent: String(r.parent ?? ''), child: r.child, name: r.name });
-    } catch {
-      // A line that is not JSON names no child.
-    }
-  }
-  return { retirements, cursor: { ino: stat.ino, offset: from + Buffer.byteLength(text.slice(0, end)) } };
-}
-
-/** Apply one retirement: read the tree and the inbox now, plan, and reassign each card. Answers the moves it made. */
-export async function applyRetirement(inbox: ReassignInbox, home: string, retired: Pick<Retirement, 'child' | 'name'>, now: number): Promise<Move[]> {
-  const { cards, states, presence } = await inbox.state();
-  const moves = planRetirement({ tree: new Tree(readParents(home)), retired, cards, states, presence, now });
-  for (const m of moves) await inbox.reassign(m.card, { to: m.to ?? null, why: m.why });
-  return moves;
+  return parseAncestry(out, agent);
 }
 
 /** One line for a move, as the watcher logs it. */
@@ -107,53 +70,54 @@ export function describeMove(m: Move): string {
   return m.to ? `card ${m.card}: ${m.from} to ${m.to}, because ${m.why}` : `card ${m.card}: left to the person, because ${m.why} and no ancestor of ${m.from} is alive`;
 }
 
-/** Read the cursor the watcher saved, or none. */
-function loadCursor(file: string): Cursor | undefined {
-  try {
-    const c = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<Cursor>;
-    return typeof c.ino === 'number' && typeof c.offset === 'number' ? { ino: c.ino, offset: c.offset } : undefined;
-  } catch {
-    return undefined;
+/** One pass over the inbox: ask about each waiting card's agent once, plan, and reassign each card. Answers the moves it
+ * made. A card already with the person plans nothing the second time. An answer the watcher cannot read, because the
+ * daemon is down or the layout is newer than this watcher, says so once per agent and pass, and moves nothing. */
+export async function applyPass(inbox: ReassignInbox, ancestry: (agent: string) => AncestryAnswer, now = Date.now(), log?: (line: string) => void): Promise<Move[]> {
+  const { cards, states, presence } = await inbox.state();
+  const asked = new Map<string, AncestryAnswer>();
+  const cards_ = cards.filter((c) => worthAsking(c, presence[c.agent], states));
+  for (const card of cards_) {
+    if (asked.has(card.agent)) continue;
+    const answer = ancestry(card.agent);
+    // An answer this watcher cannot read is planned as stale, so the plan moves nothing for that agent and the log says
+    // why. A layout newer than this watcher is the case a `schema` raise announces.
+    if (answer.schema !== 1) {
+      log?.(`bellwether ancestry ${card.agent}: the answer is layout ${String(answer.schema)}, which this watcher does not know, so no card moves`);
+      asked.set(card.agent, stale(card.agent, 'a layout this watcher does not know'));
+      continue;
+    }
+    asked.set(card.agent, answer);
+    if (answer.stale) log?.(`bellwether ancestry ${card.agent}: ${answer.staleReason ?? 'a stale answer'}, so no card moves`);
   }
+  const moves = planFromAncestry({ cards: cards_, states, presence, now, ancestry: (agent) => asked.get(agent) ?? stale(agent, 'no answer') });
+  for (const m of moves) await inbox.reassign(m.card, { to: m.to ?? null, why: m.why });
+  return moves;
 }
 
-function saveCursor(file: string, cursor: Cursor): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify(cursor), { mode: 0o600 });
-  fs.renameSync(tmp, file);
-}
-
-/** Read retire.log from where the last run stopped, apply each retirement, and save the cursor after the pass. A pass
- * that fails, as when the inbox does not answer, starts again from the same place, and a retirement it already applied
- * plans no move the second time. The first run reads the whole log for the same reason. With `once`, return after one
- * pass. */
-export async function watchRetirements(opts: {
+/** Ask Bellwether every interval, and apply each pass. A pass that fails, as when the inbox does not answer, is logged
+ * and tried again. With `once`, return after one pass. */
+export async function runWatch(opts: {
   inbox: ReassignInbox;
-  home: string;
-  cursorFile: string;
+  ancestry: (agent: string) => AncestryAnswer;
   signal: AbortSignal;
   log: (line: string) => void;
+  moved?: (move: Move) => void;
   now?: () => number;
   intervalMs?: number;
   once?: boolean;
 }): Promise<void> {
-  const now = opts.now ?? Date.now;
-  let cursor = loadCursor(opts.cursorFile);
   const pass = async (): Promise<void> => {
-    const read = readRetirements(opts.home, cursor);
-    for (const r of read.retirements) {
-      const moves = await applyRetirement(opts.inbox, opts.home, r, now());
-      for (const m of moves) opts.log(describeMove(m));
+    for (const m of await applyPass(opts.inbox, opts.ancestry, (opts.now ?? Date.now)(), opts.log)) {
+      opts.log(describeMove(m));
+      opts.moved?.(m);
     }
-    cursor = read.cursor;
-    saveCursor(opts.cursorFile, cursor);
   };
   if (opts.once) return pass();
   while (!opts.signal.aborted) {
-    await pass().catch((e: unknown) => opts.log(`retire.log: ${(e as Error).message}`));
+    await pass().catch((e: unknown) => opts.log(`bellwether ancestry: ${(e as Error).message}`));
     await new Promise<void>((resolve) => {
-      const t = setTimeout(resolve, opts.intervalMs ?? 2000);
+      const t = setTimeout(resolve, opts.intervalMs ?? 10_000);
       opts.signal.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
     });
   }
