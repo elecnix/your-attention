@@ -1,45 +1,22 @@
 ---- MODULE Otp ----
-\* One-time codes, from enrollment to the code an agent holds, in both deployments.
+\* One-time codes, from enrollment to a code in an agent's hand, in both deployments.
 \*
-\* Actors: the person, who enrolls a key, reads a card and approves or declines it from a device
-\* that holds an owner credential; the inbox, which stores the key and the tickets and computes a
-\* code; and two agent sessions on one machine, `Agent`, which the enrollment allows, and `Stray`,
-\* which it does not. Both sessions hold the machine's one agent token (`server.json` or
-\* `client.json`), so the token never tells them apart. Each session holds the private half of
-\* the key pair it put on its own card, in memory.
+\* Actors: the person, who enrolls a key and approves a card; the inbox, which stores the key and
+\* the tickets and computes a code; and two agent sessions on one machine, `Agent`, which the
+\* enrollment allows, and `Stray`, which it does not. Both sessions hold the machine's one agent
+\* token, so the token never tells them apart.
 \*
-\* The code, at 6c875f4:
-\* - `otpEnroll` (src/core/inbox.ts:2961) is owner-only, checks a current code, and saves the key
-\*   in the key store: `otp-keys.json` at mode 0600 for your own inbox (src/node/otp-keys.ts), or
-\*   AES-GCM under a key HKDF derives from the Worker secret `OTP_KEY_SECRET` for the hosted one
-\*   (src/cloudflare/otp-keys.ts). Enrolling a label again replaces its bytes and keeps its
-\*   allowlist.
-\* - `checkOtp` (:2888) runs on every post and patch: the key is enrolled and its allowlist names
-\*   the agent id the card carries. `postCard` takes that id from the request (:899), so a
-\*   session names any id it likes (SPEC.md, "The allowlist").
-\* - `readOtp` (:2901) refuses an approval from any role but owner. `decideOtp` (:2917) makes
-\*   the first decision final, refuses an approval for a version the reader did not see, and
-\*   mints a ticket bound to the card's token, its agent id and the key's label. The page and the
-\*   terminal client send the version they showed.
-\* - `dismiss` (:2584) ends the card's unredeemed tickets (`endCardTickets`, :2601, #252).
-\* - `otpRemove` (:2993) deletes the record, then the key. `otpAllow` (:2981) edits the list.
-\* - `otpRedeem` (:3004) checks the ticket, the token and id, `issuedAt`, `endedAt`, the clock,
-\*   the record and the allowlist, claims the ticket in memory (`claimedTickets`), then awaits
-\*   `store.load`, `issueCode` and `sealValue` (:3025-3028). Its comment says "From here on
-\*   nothing awaits" (:3033), which is true of the writes it does next and false of the three
-\*   awaits it just did: it re-checks none of those conditions afterwards. A restart loses
-\*   `claimedTickets` and any call in flight.
+\* The code is at `1cfd505`: `otpEnroll` (:2961) is owner-only, `checkOtp` (:2888) accepts the agent
+\* id the card carries, `readOtp` (:2901) refuses an approval from any role but owner, `decideOtp`
+\* (:2917) mints one ticket and makes the first decision final, `dismiss` (:2584) ends a card's
+\* tickets, `otpRemove` (:2993) and `otpAllow` (:2981) change a key, and `otpRedeem` (:3004) checks
+\* the ticket (:3006-3019), awaits (:3025-3030), and asks `redeemLive` (:3056) again after each
+\* await. `SPEC.md` has the contract and `model/README.md` has the argument behind each invariant.
 \*
-\* RedeemStart is everything before the first await and RedeemFinish everything after, so a
-\* dismissal, a removal or an allowlist change can land between them. `Recheck` makes the finish ask
-\* again, which `redeemLive` does after each await; without it the finish answers on the strength of
-\* the first check, which is the build before #302.
-\*
-\* `AgentReadsOwnerToken` says the agent's user can read an owner credential: `owner-token` in
-\* your own inbox's home, or `owner.json` on a machine paired as owner, which `otp enroll` from
-\* the command line needs. Both are PIN-exempt. `AgentReadsKeyStore` says the agent's user can
-\* read `otp-keys.json`, which holds each key as base32 text. An agent that runs as the inbox's
-\* own user reads both.
+\* `RedeemStart` is everything before the first await and `RedeemFinish` everything after the last,
+\* so a dismissal, a removal or an allowlist change can land between them. `Recheck` makes the
+\* finish ask again, which `redeemLive` does; without it the finish answers on the strength of the
+\* first check, which is the build before #302.
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS Agent, Stray,          \* the allowed session and another session on the same machine
