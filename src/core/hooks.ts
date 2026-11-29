@@ -1,7 +1,7 @@
 // Hook points and their contract. Extensions use these messages, which are
 // separate from the messages agents and cards exchange, so the extension
 // contract can change without touching the agent protocol.
-import type { Answer, Card, PersonPresence } from './types.ts';
+import type { Answer, Card, CardState, PersonPresence } from './types.ts';
 
 export const HOOK_VERSION = 1;
 
@@ -11,6 +11,9 @@ export const HOOKS = {
   'card.created': { verdicts: ['pass', 'hold', 'return'] as const, defaultTimeoutMs: 30_000 },
   /** After the person saves an answer. Observe only. */
   'answer.saved': { verdicts: [] as const, defaultTimeoutMs: 10_000 },
+  /** Each time a card changes, from its post through its answer to its close. A card that changes many at once, as the page's clear does, sends none. Observe only, and the extension may send that card back to its agent
+   * with `POST /v1/cards/<id>/return` while the card still waits for the person. */
+  'card.changed': { verdicts: [] as const, defaultTimeoutMs: 10_000 },
   /** When the person opens or closes the inbox, comes back to it, or moves to another card. Observe only. */
   'person.changed': { verdicts: [] as const, defaultTimeoutMs: 10_000 },
 } as const;
@@ -23,6 +26,7 @@ export type FailurePolicy = 'fail-open' | 'fail-closed';
 export type HookEvent =
   | { type: 'hook'; version: number; id: string; hook: 'card.created'; card: Card; deadline: number; person: PersonPresence }
   | { type: 'hook'; version: number; id: string; hook: 'answer.saved'; card: Card; answer: Answer }
+  | { type: 'hook'; version: number; id: string; hook: 'card.changed'; card: Card; state: CardState }
   | { type: 'hook'; version: number; id: string; hook: 'person.changed'; person: PersonPresence };
 
 /** Which cards a connection screens beyond the new ones: `new` leaves the open cards alone, and `open` screens them

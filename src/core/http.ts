@@ -332,7 +332,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     if (gate.locked && !pinRoute && !fileRoute) return json({ error: 'this inbox is locked: type its PIN to open it', locked: true }, 423);
     const me: Caller = { token: who.token.id, role: who.token.role };
     // A full inbox takes the writes that free space or answer cards, and the reply route, which writes nothing, and refuses the rest.
-    const frees = method === 'DELETE' || pinRoute || (method === 'POST' && (a === 'reset' || a === 'archive' || a === 'logout' || a === 'person' || c === 'close' || c === 'dismiss' || c === 'answer' || c === 'reply' || c === 'file-ticket' || c === 'revoke' || a === 'secrets'));
+    const frees = method === 'DELETE' || pinRoute || (method === 'POST' && (a === 'reset' || a === 'archive' || a === 'logout' || a === 'person' || c === 'close' || c === 'dismiss' || c === 'return' || c === 'answer' || c === 'reply' || c === 'file-ticket' || c === 'revoke' || a === 'secrets'));
     if (method !== 'GET' && !frees && inbox.storageFull()) return json({ error: 'this inbox is full: remove cards, templates or widgets to make room' }, 507);
     // A message that arrives over two links, or again after a retry, is applied once: the inbox
     // keeps the first result for each x-message-id, per client.
@@ -809,6 +809,9 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
           return json(publicCard(inbox.reassign(me, b, body ?? {})));
         case 'draw-fault':
           return json(publicCard(inbox.drawFault(me, b, body)));
+        case 'return':
+          // An extension on card.changed sends an open card back to its agent, with the change that broke it.
+          return json(publicCard(inbox.returnCard(me, b, String(body?.['name'] ?? ''), String(body?.['reason'] ?? ''))));
         case 'force':
           owner(); return json(inbox.force(b));
         case 'release':

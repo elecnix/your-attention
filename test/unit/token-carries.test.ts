@@ -10,17 +10,13 @@ import type { SecretSources } from '../../src/core/secret-sources.ts';
 import { MemoryStorage } from '../../src/core/storage.ts';
 import type { AccessGrant } from '../../src/core/secret-sources.ts';
 import type { AgentEvent, AnswerEvent, NewCard } from '../../src/core/types.ts';
-
-interface Sent { url: string; body: string }
+import { recordingFetch, type RecordedCall } from '../fetch-calls.ts';
 
 /** An inbox whose tokens have rows, so a card's token has the role the inbox looks up, and whose webhook calls a test reads. */
 async function setup() {
   let t = 1_000_000;
-  const sent: Sent[] = [];
-  const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
-    sent.push({ url: String(url), body: String(init?.body) });
-    return new Response(null, { status: 200 });
-  }) as typeof fetch;
+  const sent: RecordedCall[] = [];
+  const fetcher = recordingFetch(sent, { status: 200 });
   // The source a secret_access card releases from, so an answer can hold a grant the person later revokes.
   const candidate = { id: 'db-staging', label: 'Staging database', source: 'age', instance: 'laptop', type: 'file' };
   const secretSources: SecretSources = {
