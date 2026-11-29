@@ -96,11 +96,12 @@ Each page opens a WebSocket at `/v1/ws?page=1&viewer=<page id>&unlock=<unlock to
 
 ## Clients and tokens
 
-Each client sends `Authorization: Bearer <token>`. A token has one of three roles:
+Each client sends `Authorization: Bearer <token>`. A token has one of four roles:
 
 - `owner` reads every card and answers them. The built-in page and other front-ends use it.
 - `agent` posts cards and receives the answers to them. It can also search past answers.
 - `extension` reads every card and the presence of the person, and answers hook calls. Triage uses it.
+- `peer` is a contact's inbox, which posts a card here and answers one this inbox sent it. It reaches the relay routes and nothing else ([A peer token](#a-peer-token)).
 
 The inbox stores a SHA-256 hash of each token, never the token. The page signs in with `POST /v1/login {token}`, which sets an `HttpOnly`, `SameSite=Strict` cookie. A write that uses the cookie must also send the `x-your-attention: 1` header, which a cross-site form can't set.
 
@@ -189,7 +190,7 @@ Only the token in a card's `token` field can change it. Until a move writes the 
 
 ### Open cards in a reply
 
-`POST /v1/cards` also replies with `openCards`, the other cards that the same agent of the same token still waits on, as `{at, total, cards}`. A card counts while its state is `in-triage`, `held`, `open`, `orphaned`, `answered` or `delivered`. An answer the agent hasn't read yet counts, because the agent still has to act on it. A `read` or `closed` card doesn't count, and neither do the inbox's own `system` cards or the posted card itself. Another agent's cards stay out of the list, even under the same token, because the reply goes to one session. `cards` holds the oldest 10, oldest first, each as `{id, title, state, priority, createdAt}`, and `total` counts all of them. `at` is the inbox's clock, so a client reads each card's age without trusting its own clock. The inbox lists them in the request that stores the card, with no further round trip.
+`POST /v1/cards` also replies with `openCards`, the other cards that the same agent of the same token still waits on, as `{at, total, cards}`. A card counts while its state is `in-triage`, `held`, `open`, `relayed`, `orphaned`, `answered` or `delivered`. An answer the agent hasn't read yet counts, because the agent still has to act on it. A `read` or `closed` card doesn't count, and neither do the inbox's own `system` cards or the posted card itself. Another agent's cards stay out of the list, even under the same token, because the reply goes to one session. `cards` holds the oldest 10, oldest first, each as `{id, title, state, priority, createdAt}`, and `total` counts all of them. `at` is the inbox's clock, so a client reads each card's age without trusting its own clock. The inbox lists them in the request that stores the card, with no further round trip.
 
 `card_post` ends its reply with one line per card, and the pi, OpenCode and Claude Code integrations end each answer they relay with the same lines:
 
@@ -918,6 +919,79 @@ Features belong in extensions ([DP25](PRINCIPLES.md#dp25-the-core-is-small-and-f
 
 The approval and its ticket happen inside the owner's answer. The code is computed and sealed later, when the session redeems the ticket. Both steps run in the inbox's single writer ([DP33](PRINCIPLES.md#dp33-each-inbox-has-one-writer)), as the grant of a secret source does. In `src/core/otp.ts`, the generator runs to about 40 lines of Web Crypto.
 
+## Cards to another person
+
+An agent can ask someone other than the person who runs its inbox, such as a colleague who approves a deploy. The person keeps an address book, and a card goes to a name in that book. A person who has not accepted an invitation receives nothing from this inbox ([DP46](PRINCIPLES.md#dp46-a-card-goes-to-another-person-only-through-an-accepted-invite)). This section describes version 1 of [#152](https://github.com/elecnix/your-attention/issues/152).
+
+### An invitation, and what it grants
+
+`POST /v1/invites {name, title, url}` takes the name an agent uses for the person, as `alice`, the name this inbox gives itself to them, as `Nicolas`, and the address this inbox answers on. Only the owner makes an invitation, and the answer is `{invite, code, link}`, with `link` as `<url>/#invite=<code>`. The code is in the fragment, which no server receives; it is shown once, and the inbox stores its SHA-256 alone.
+
+An invitation works once, until 24 hours after it was made. Its code is 32 hex characters, 128 bits, so no attempt limit is needed: guessing one is infeasible. A second invitation for an inbox that is already in the address book refreshes that contact: the new code proves the person, and the token from the earlier invitation stops working.
+
+`GET /v1/invites` lists the invitations, newest first, and the codes stay out of it. `DELETE /v1/invites/<id>` drops one that nobody accepted, and answers 409 for one that was accepted, since removing the contact then stops it.
+
+Another inbox accepts a link with `POST /v1/invites/accept {link, url, title}`, which needs its owner. Here `url` is that inbox's own address, and `title` is the name that inbox gives itself. That call creates a peer token in the accepting inbox, and then calls the inviter: `POST /v1/invites/redeem {code, url, title, token, inbox}`, without a credential, because the code is the credential and it travels in the body, so no request log stores it. The inviter answers `{token, title, url, name, inbox}` with a peer token of its own.
+
+The acceptance fills both books, in one direction. The inviter's contact reads `{name, title, url, token, canSend: true, canReceive: false}`, and the invitee's reads `{name: <the inviter's title>, title, url, token, canSend: false, canReceive: true}`. Cards from the inviter go to the invitee, and the invitee's own cards do not use that entry. An inbox holds at most 50 contacts.
+
+A wrong code, a spent one and an expired one answer 404 with the same sentence, so a stranger learns nothing about which one it was.
+
+`GET /v1/contacts` answers `{contacts}` to the owner alone. An entry reads `{id, name, title, url, inbox?, canSend, canReceive, createdAt, lastError?}`, and the entries come in the order of acceptance. The entry omits both tokens. `DELETE /v1/contacts/<id or name>` takes back the token that this inbox created for that person, and forgets the contact. Each card that waits on them here closes with `expired` and a reason. A peer token gets 403 on these routes.
+
+### A card for another person
+
+The `card_post` tool takes `to`, the name of a contact this inbox may send to, and a card gives one contact or none. The inbox answers 400 for a name in nobody's book, and the sentence lists the names a card here may use. A card that came from another inbox includes no `to`, so a card never continues to a third person.
+
+A card for another person takes text, options, questions, tags and a body that the page draws. The inbox answers 400, naming what it found, when the body places a secret, a password or a one-time code, or when the card includes HTML, an approval or a pasted file. A secret would go to a key on the other person's machine. A password would run a command here, and an approval would type into a session here. Each of those stays with the inbox where the person is. A file at an https address travels instead, since its bytes are already somewhere both people can fetch them.
+
+The card leaves this person's queue. Its state is `relayed`, and this queue passes over it. An answer, a dismissal and a revision are refused here, and the routes below say how. `POST /v1/cards/<id>/answer` answers 403 on it, `dismiss` answers 409, and a patch answers 409 with the sentence that the card waits on someone who reads the copy on their own inbox. The triage of this inbox does not screen it, and no push tells this person about it.
+
+Storing the card comes first. The inbox then posts that card to the contact at `POST /v1/relay`, with the token that contact minted and the `x-message-id` header. A lost response stores the card once, not twice:
+
+```json
+{ "v": 1, "agent": "claude:release", "cardId": "5f2a9c01",
+  "card": { "title": "Ship 2.0 today?", "text": "The build is green.", "options": [{"id": "o1", "label": "Ship it"}, {"id": "o2", "label": "Wait"}], "priority": "soon" },
+  "from": { "inbox": "3f9a1c0b", "title": "Nicolas", "name": "the release agent" } }
+```
+
+The relay includes the title, the text, the recommendation, the options with their ids, `multiple`, the questions, the body, the priority, the rating, the tags, the pull requests, `expiresAt`, and the files at https addresses. It includes neither the origin, nor the template, nor a `file:` address. A relay that fails records `relayError {at, reason}` on the card, and the contact's `lastError` for the person to read.
+
+The recipient posts it as any card, with its own card id and its own triage, so a card of another person meets the same checks as a local one. The relay copies the option ids, so an answer's pick means the same on both sides. A `relayedFrom` of `{inbox, url, title, card, agent, contact, name?}` says where it came from: `card` is the id here, and `contact` specifies the sender in this inbox's book. One contact may leave at most 25 of its cards unanswered here. Past that, the inbox answers 429, so one address cannot fill the queue. The limit guards against a flood, and it does not bound a burst: calls already in flight may leave one or two more.
+
+### The answer, and what returns
+
+The person answers the card on their own inbox as any card. The answer stores there with `fromPerson`, the name of the other person. Its card reads `answered` until the other inbox takes the answer; then it reads `delivered`, and `read` once the agent acknowledges it. The inbox then relays the answer to the poster's `POST /v1/relay/answer {card, answer: {version, values, comment, delivery}}`, with the token that the poster created.
+
+The poster takes it only from the contact named on the card, and it also checks the contact id it recorded when the relay stored the card there, so two contacts of one name answer nothing of each other's. It stores the answer as the answer to its own card, with `fromPerson`, so every state, every delivery state and the agent stream see it as any answer. The answer includes each remark the person anchored to the text. An image the person pasted into the answer stays on their inbox, as a file of that machine, and the relay sends the form values and the comment. A card for another person keeps version 1, since it cannot be revised.
+
+When the agent acknowledges the answer with `POST /v1/cards/<id>/ack`, the poster relays `POST /v1/relay/ack {card}` to the recipient. The card there then reads `read`. When the agent closes its card with `POST /v1/cards/<id>/close`, the poster relays `POST /v1/relay/close {card, kind, outcome}`. The copy closes with the same kind and outcome. When the recipient's triage sends a card back, its inbox relays the same close with `returned`, and the agent hears the return there, as it does for a card this inbox posts. A dismissal tells nobody, so a card for another person cannot be dismissed on either side. The card ends at its answer, at its close, at its expiry, or when the person removes the contact.
+
+Every relay a sender owes waits in storage, in the order it was queued, and the alarm calls it again after a failure with the same growing wait as an answer webhook. The wait starts at 5 seconds and doubles, to a maximum of an hour. A day after the first attempt, the inbox stops. A 401, 403, 404 or 409 is final: the other inbox will not take this card, and the card and the contact both record why. A 401 or 403 in answer to a relay of this inbox says that the person removed this inbox from their book: `Alice no longer accepts cards from this inbox`.
+
+### A peer token
+
+A token of the `peer` role reaches four routes of the inbox that created it, and every other route answers 403 with `a contact reaches the relay routes of this inbox, and nothing else`:
+
+| Route | At | What it does |
+| -- | -- | -- |
+| `POST /v1/relay` | the recipient | posts a card from its contact |
+| `POST /v1/relay/answer` | the poster | answers a card the poster sent to its contact |
+| `POST /v1/relay/ack` | the recipient | marks an answer read |
+| `POST /v1/relay/close` | either | closes a card that the contact sent, or one that waits on the recipient |
+
+A peer token stands for one contact. A call about a card that the contact did not send, or one the poster sent to a different contact, answers 403. The state, the cards, the search and the address book are closed to it, and it cannot answer a card of its own inbox. A token whose contact was removed answers 403.
+
+### What version 1 leaves out
+
+- A card to a group, or to several people.
+- A secret, a password, a one-time code, HTML, an approval or a pasted file, on a card for another person.
+- Revising a card after it was sent, and dismissing one.
+- A served file, which stays on the machine that named it.
+- An answer typed on the poster's inbox for a card that went to someone else.
+- A hosted inbox that pushes cards while it cannot be called. This inbox makes one call, the acceptance, and the other inbox dials it for each card, answer and acknowledgement.
+- A rate limit beyond 25 unanswered cards per contact, and an audit log of each card that went to another person.
+
 ## Follow-ups
 
 An agent follows up on a card by posting a new card with `follows` set to the id of the earlier card. The card tools do this with `card_post` and `follows: "<card id>"`. The inbox sets `followedBy` on the earlier card, so the chain links both ways. The page shows **Followed by** on the earlier card. On the new card it shows a fold labeled **The card before this one, and your answer**.
@@ -1202,6 +1276,7 @@ A hosted inbox writes its own reports to the `TELEMETRY` binding at its next req
 | `delivered` | The harness received the answer. |
 | `read` | The model has the answer in its context: the agent called `POST /v1/cards/<id>/ack`. |
 | `closed` | The agent retracted the card or answered it itself, with `POST /v1/cards/<id>/close {kind, outcome}`, the person dismissed it with `POST /v1/cards/<id>/dismiss`, or the card expired. The inbox also closes its own system cards, a pairing request, a priority proposal or a guidance proposal, once it applies the person's answer. |
+| `relayed` | The card went to another person, and waits on them. Its state here moves to `answered` when their answer comes back. Nothing on this inbox answers it. |
 | `in-triage` | An extension on the `card.created` hook is checking the card. |
 | `held` | A fail-closed hook timed out, or an extension stopped the card. The card shows which extension and why. |
 | `orphaned` | The card is open, and its agent has been offline for more than an hour. Another session can claim it. The card shows this as **Not connected**, in the one notice that also says the answer waits for the session to reconnect. A card whose agent retired with no living ancestor is `orphaned` at once, and its notice says **No agent left** with the reason, as [A card whose agent retired](#a-card-whose-agent-retired) describes. |

@@ -66,6 +66,7 @@ export const cardTools: CardTool[] = [
             { type: 'array', minItems: 1, maxItems: 20, items: { type: 'object', properties: { owner: { type: 'string', description: 'The GitHub owner or organization, such as elecnix.' }, repo: { type: 'string', description: 'The repository name alone, without the owner and without a slash.' }, number: { type: 'integer', minimum: 1, description: 'The pull request number.' } }, required: ['owner', 'repo', 'number'], additionalProperties: false } },
           ],
         },
+        to: { type: 'string', description: 'Optional. The name of a person in the address book, such as "alice", when the card is for someone other than the person who runs this inbox. Only a person who accepted an invite is in the book. A card for another person carries no secret, no password, no one-time code, no HTML, no approval and no pasted file, and its agent here cannot revise it.' },
         id: { type: 'string', description: 'Reuse an id to revise your own card.' },
         from: { type: 'string', description: 'Optional. The name you give yourself, such as "the release agent", shown on the card. The card already shows your session name and where you run.' },
         attachments: {

@@ -47,6 +47,15 @@ function page(list, extra = {}) {
   return root;
 }
 
+// A card that went to another person waits in a section of its own, and the card that came back from one says where.
+export const AnotherPerson = {
+  render: () => page([
+    card({ id: 'r1', title: 'Ship the release?', text: 'Alice approves the deploy for the client.', to: 'alice', toTitle: 'Alice', state: 'relayed' }),
+    card({ id: 'r3', title: 'Rotate the staging key?', text: 'Alice holds the staging key.', to: 'alice', toTitle: 'Alice', state: 'answered' }),
+    card({ id: 'r2', agent: 'claude:review', title: 'Approve the Friday deploy', text: 'The release window opens at 14:00.', relayedFrom: { inbox: 'abc123', url: 'http://office-pc.local:4815', title: 'Alice', card: 'c7', agent: 'claude:review', contact: 'k2', name: 'the release agent' } }),
+  ], { answers: { r3: { card: 'r3', version: 1, values: {}, comment: 'I rotated it on my side.', delivery: 'default', savedAt: Date.now() - 60_000, deliveredAt: Date.now() - 50_000, readAt: null, forcedAt: null, previous: [], fromPerson: 'Alice' } } }),
+};
+
 export const Queue = {
   render: () => page([
     card({ id: 'q1', title: 'Store sessions in SQLite or Postgres?', text: 'The laptop build needs one file.', recommendation: 'SQLite.', options: [{ id: 'o1', label: 'SQLite' }, { id: 'o2', label: 'Postgres' }], origin: { harness: 'claude-code', host: 'laptop', name: 'storage' }, tags: { topic: 'storage', repo: 'acme/api' } }),

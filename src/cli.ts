@@ -1133,6 +1133,16 @@ switch (command) {
     process.stdout.write(sudoersRule(m));
     break;
   }
+  case 'invite': {
+    const { peopleCommand } = await import('./people-cli.ts');
+    await peopleCommand('invite', rest);
+    break;
+  }
+  case 'contact': {
+    const { peopleCommand } = await import('./people-cli.ts');
+    await peopleCommand('contact', rest);
+    break;
+  }
   case 'secret': {
     const { secretCommand } = await import('./secrets/cli.ts');
     await secretCommand(rest, homeDir());

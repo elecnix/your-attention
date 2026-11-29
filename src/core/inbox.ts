@@ -26,6 +26,7 @@ import type {
   Reassignment, AgentEvent, AnchoredComment, Answer, AnswerEvent, Approval, ApprovalPlace, ApprovalResult, AskQuestion, Broadcast, Card, CardGuidance, CardState, CardVersion, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
   Attachment, NewAttachment, SentImage, Option, PersonPresence, Pin, PinChange, PresenceOrigin, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, Role, SentCard, Settings, Subscription, TagCount, Template, Token,
   FeedbackFinding, FeedbackVerdict, LateAnswer, OpenCards, Sealed, TriageFeedback, TriagePushback, SecretInfo, SecretRecord,
+  Contact, ContactInfo, Invite, InviteInfo, RelayItem,
 } from './types.ts';
 
 /** A sign-in code as the inbox keeps it in `meta`. A code made before short codes has no `short`. */
@@ -110,7 +111,7 @@ export interface SearchPage {
 }
 
 /** Every state a card can be in, for a filter that names one. */
-const CARD_STATES = new Set<CardState>(['in-triage', 'held', 'open', 'orphaned', 'answered', 'delivered', 'read', 'closed']);
+const CARD_STATES = new Set<CardState>(['in-triage', 'held', 'open', 'relayed', 'orphaned', 'answered', 'delivered', 'read', 'closed']);
 /** The most results one search or listing call returns, so a cursor reads the rest. */
 export const MAX_SEARCH_LIMIT = 100;
 
@@ -324,6 +325,21 @@ const INBOX: Caller = { token: '', role: 'owner' };
 const PAIRING_TTL_MS = 10 * 60 * 1000;
 const MAX_PENDING_PAIRINGS = 5;
 const CLOSE_KINDS = new Set<CloseKind>(['retracted', 'self-answered', 'answered-in-terminal', 'resolved']);
+/** How long an invite link works. It travels through a chat or an email, so it lives a day, where a sign-in code lives
+ * minutes. It works once. */
+export const INVITE_TTL_MS = 24 * 60 * 60 * 1000;
+/** The close kinds another inbox may relay here: the agent's own closes, and the return a triage sends. A dismissal
+ * tells nobody, so it is not one of them. */
+const PEER_CLOSE_KINDS = new Set<CloseKind>(['retracted', 'self-answered', 'answered-in-terminal', 'resolved', 'returned']);
+/** The most people one address book holds. */
+const MAX_CONTACTS = 50;
+/** The most cards one contact may leave unanswered here, so one address cannot fill the queue. */
+const RELAY_OPEN_LIMIT = 25;
+/** How long one call to another inbox may take, and the lease it holds while it runs, so a retry never doubles it. */
+const RELAY_TIMEOUT_MS = 10_000;
+const RELAY_LEASE_MS = RELAY_TIMEOUT_MS + 5_000;
+/** The header that makes a relay's POST idempotent on the other inbox, so a lost response does not store a card twice. */
+const MESSAGE_HEADER = 'x-message-id';
 const HISTORY_LIMIT = 20;
 /** How many triage pushbacks a card keeps, newest last. With full feedback on each, they stay under about 300 KB, a cap
  * of their own beside the card's, as history has. */
@@ -384,7 +400,7 @@ export const UNREAD_ID_LIMIT = 20;
 /** How many open cards a post reply or an answer event lists. Past it, the count says how many more. */
 export const OPEN_CARDS_LIMIT = 10;
 /** The states of a card its agent still waits on: the person has not answered it, or the agent has not read the answer. */
-const WAITING_STATES = new Set<CardState>(['in-triage', 'held', 'open', 'orphaned', 'answered', 'delivered']);
+const WAITING_STATES = new Set<CardState>(['in-triage', 'held', 'open', 'relayed', 'orphaned', 'answered', 'delivered']);
 // The images of one answer share a byte budget, because the route reads a body of 16 MB and base64 costs four thirds:
 // ten images of 8 MB each would make a body no route accepts.
 export const MAX_ANSWER_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -468,11 +484,13 @@ function waitingSent(s: SentCard): boolean {
 }
 
 /** A card's state follows from its closure and its answer. */
-export function cardState(card: Pick<Card, 'closed' | 'triage'> | CardSummary, answer: Pick<Answer, 'savedAt' | 'readAt' | 'deliveredAt'> | undefined): CardState {
+export function cardState(card: Pick<Card, 'closed' | 'triage' | 'to'> | CardSummary, answer: Pick<Answer, 'savedAt' | 'readAt' | 'deliveredAt'> | undefined): CardState {
   // An answer saved after the agent closed the card still goes to the agent.
   if (card.closed && !(answer && answer.savedAt > card.closed.at)) return 'closed';
   if (!answer && card.triage?.state === 'pending') return 'in-triage';
   if (!answer && card.triage?.state === 'held') return 'held';
+  // A card posted for another person waits on them, not on this one.
+  if (!answer && card.to) return 'relayed';
   if (!answer) return 'open';
   if (answer.readAt) return 'read';
   if (answer.deliveredAt) return 'delivered';
@@ -493,6 +511,8 @@ export function linkOutcome(card: Pick<Card, 'closed' | 'triage'>, answer: Pick<
 /** The agent an answer goes to, or null for none. A guidance card closes as the person answers it, and its answer
  * still goes to the agent that proposed the text. */
 function recipient(card: Card, answer: Answer): string | null {
+  // A card another person sent answers on their inbox: the relay carries it, and no stream here takes it.
+  if (card.relayedFrom) return null;
   if (card.kind === 'system' && card.broadcast) return card.broadcast.from && card.token ? card.broadcast.from : null;
   // A rule proposal travels the same way: the person answers it, and the agent that proposed it hears the outcome.
   if (card.kind === 'system' && card.requireCard) return card.requireCard.from && card.token ? card.requireCard.from : null;
@@ -722,6 +742,7 @@ export class Inbox {
     const closes = this.store.get<PendingCloses>('meta', NOTICE_CLOSES);
     if (closes) times.push(closes.dueAt);
     for (const d of this.store.list<OutboxItem>('outbox')) times.push(d.nextAt);
+    for (const r of this.store.list<RelayItem>('relays')) times.push(r.nextAt);
     for (const s of this.store.list<SentCard>('sent')) times.push(s.sentAt + SENT_KEEP_MS);
     for (const r of this.store.list<SecretRecord>('secrets')) {
       if (r.state === 'live') times.push(r.expiresAt);
@@ -895,11 +916,380 @@ export class Inbox {
     }
   }
 
+  // ---- another person's inbox ----
+
+  /** An invite link, its code shown once. The address book entry comes when another inbox accepts it. */
+  async createInvite(caller: Caller, input: { name?: unknown; title?: unknown; url?: unknown }): Promise<{ invite: InviteInfo; code: string; link: string }> {
+    if (caller.role !== 'owner') throw new InboxError(403, 'only the owner invites another person');
+    const name = contactName(input.name);
+    const title = personTitle(input.title);
+    const base = inboxBase(input.url);
+    if (this.store.list<Contact>('contacts').some((c) => c.name.toLowerCase() === name.toLowerCase())) throw new InboxError(409, `${name} is already in the address book`);
+    const code = randomId(16);
+    const now = this.now();
+    const invite: Invite = { id: randomId(8), hash: await sha256(code), name, title, url: base, createdAt: now, expiresAt: now + INVITE_TTL_MS };
+    this.store.put('invites', invite.id, invite);
+    this.store.put('meta', 'owner-title', title);
+    return { invite: inviteInfo(invite), code, link: `${base}/#invite=${code}` };
+  }
+
+  /** The name this inbox gives another person, as the first invite told it, or a plain one when no invite went out. */
+  private ownerTitle(): string {
+    const kept = this.store.get<unknown>('meta', 'owner-title');
+    return typeof kept === 'string' && kept.trim() ? kept : 'the person who runs this inbox';
+  }
+
+  /** The invites this inbox made, newest first, without their codes. */
+  listInvites(caller: Caller): InviteInfo[] {
+    if (caller.role !== 'owner') throw new InboxError(403, 'only the owner reads the invites');
+    return this.store.list<Invite>('invites').sort((a, b) => b.createdAt - a.createdAt).map(inviteInfo);
+  }
+
+  /** Drop an invite nobody accepted. */
+  revokeInvite(caller: Caller, id: string): void {
+    if (caller.role !== 'owner') throw new InboxError(403, 'only the owner drops an invite');
+    const invite = this.store.get<Invite>('invites', id);
+    if (!invite) throw new InboxError(404, 'unknown invite');
+    if (invite.usedAt !== undefined) throw new InboxError(409, 'this invite was accepted, so removing the contact is how the person stops it');
+    this.store.delete('invites', id);
+  }
+
+  /** Another inbox accepts an invite: it hands over its address, its name, and the token this inbox presents there.
+   * This is the one call that fills an address book, and it answers the token this inbox will present there. */
+  async takeInvite(code: string, input: { url?: unknown; title?: unknown; token?: unknown; inbox?: unknown }): Promise<{ token: string; title: string; url: string; name: string; inbox: string }> {
+    const hash = /^[0-9a-f]{16,128}$/.test(String(code ?? '')) ? await sha256(String(code)) : '';
+    const invite = hash ? this.store.list<Invite>('invites').find((i) => i.hash === hash) : undefined;
+    // One sentence for a wrong code, a spent one and an expired one, so a stranger learns nothing about which it is.
+    if (!invite || invite.usedAt !== undefined || invite.expiresAt <= this.now()) throw new InboxError(404, 'this invite is not valid any more: it was accepted already, or it expired');
+    const url = inboxBase(input.url);
+    const title = personTitle(input.title);
+    // A token is the other inbox's own secret, in whatever form its build mints. Anything a header cannot carry is refused.
+    const token = String(input.token ?? '').trim();
+    if (!/^[\w.:-]{20,200}$/.test(token)) throw new InboxError(400, 'token must be the secret the other inbox minted for this one');
+    const inbox = String(input.inbox ?? '').trim().slice(0, 40);
+    if (this.store.list<Contact>('contacts').filter((c) => c.url !== url).length >= MAX_CONTACTS) throw new InboxError(429, `the address book holds ${MAX_CONTACTS} people, the most it holds`);
+    // Spend the code before the await, so two calls that arrive at once cannot both redeem it.
+    this.store.put('invites', invite.id, { ...invite, usedAt: this.now() });
+    const { token: minted, secret } = await this.createToken(invite.name, 'peer');
+    const known = this.store.list<Contact>('contacts').find((c) => c.url === url);
+    // A second invite from an inbox already in the book refreshes that contact: the new code proves the person, and the
+    // token the old invitation minted stops working.
+    if (known && this.hasToken(known.peer)) this.revokeToken(known.peer);
+    const contact = this.putContact({
+      id: known?.id ?? randomId(8), name: invite.name, title, url, token, peer: minted.id, canSend: true, canReceive: false,
+      createdAt: known?.createdAt ?? this.now(), ...(inbox ? { inbox } : {}),
+    });
+    // The token stands for this contact, and for no other: a second invitation mints a new one.
+    this.store.put('tokens', minted.id, { ...minted, contact: contact.id });
+    this.store.put('invites', invite.id, { ...invite, usedAt: this.now(), contact: contact.id });
+    return { token: secret, title: invite.title, url: invite.url, name: invite.name, inbox: this.id() };
+  }
+
+  /** Accept another person's invite: the other inbox enters this address book as a sender, and this inbox answers with
+   * the token it mints there. Both sides keep one token each, and neither reads the other's. */
+  async acceptInvite(caller: Caller, input: { link?: unknown; url?: unknown; title?: unknown }): Promise<ContactInfo> {
+    if (caller.role !== 'owner') throw new InboxError(403, 'only the owner accepts an invite');
+    const { base, code } = inviteLink(input.link);
+    const url = inboxBase(input.url);
+    const title = personTitle(input.title);
+    const { token: mined, secret } = await this.createToken(title, 'peer');
+    let answer: { token?: unknown; title?: unknown; url?: unknown; name?: unknown; inbox?: unknown };
+    try {
+      answer = await this.relayCall(base, '/v1/invites/redeem', { code, url, title, token: secret, inbox: this.id() });
+    } catch (e) {
+      this.store.delete('tokens', mined.id);
+      throw e;
+    }
+    const theirs = String(answer.token ?? '').trim();
+    if (!/^[\w.:-]{20,200}$/.test(theirs)) {
+      this.store.delete('tokens', mined.id);
+      throw new InboxError(502, `${base} accepted the invite but sent no token to answer with`);
+    }
+    // At this inbox, the contact is the person who invited it, so both its name and its title come from the inviter.
+    const name = String(answer.title ?? '').trim() || String(answer.name ?? '').trim() || 'the person who invited you';
+    // An invitation accepted twice leaves one contact: the second acceptance refreshes it and retires the first token.
+    const known = this.store.list<Contact>('contacts').find((c) => c.url === base);
+    if (known && this.hasToken(known.peer)) this.revokeToken(known.peer);
+    const contact = this.putContact({
+      id: known?.id ?? randomId(8), name, title: name, url: base, token: theirs, peer: mined.id,
+      canSend: false, canReceive: true, createdAt: known?.createdAt ?? this.now(), ...(answer.inbox ? { inbox: String(answer.inbox).slice(0, 40) } : {}),
+    });
+    this.store.put('tokens', mined.id, { ...mined, contact: contact.id });
+    return contactInfo(contact);
+  }
+
+  /** The address book: the people whose inboxes this one may send to, and the people whose cards this one accepts. */
+  contacts(caller: Caller): ContactInfo[] {
+    if (caller.role !== 'owner') throw new InboxError(403, 'only the owner reads the address book');
+    return this.store.list<Contact>('contacts').sort((a, b) => a.createdAt - b.createdAt).map(contactInfo);
+  }
+
+  /** Remove a person: this inbox takes back the token it minted for them, and stops sending. A card still waiting on
+   * them here closes, since nobody can answer it any more. */
+  removeContact(caller: Caller, idOrName: string): Contact {
+    if (caller.role !== 'owner') throw new InboxError(403, 'only the owner removes a person from the address book');
+    const contact = this.findContact(idOrName);
+    if (!contact) throw new InboxError(404, `${String(idOrName)} is in nobody address book`);
+    if (this.hasToken(contact.peer)) this.revokeToken(contact.peer);
+    this.store.delete('contacts', contact.id);
+    const now = this.now();
+    for (const card of this.store.list<Card>('cards')) {
+      if (card.to !== contact.name || card.closed || this.store.get('answers', card.id)) continue;
+      this.store.put('cards', card.id, { ...card, relayError: { at: now, reason: `${contact.title} was removed from the address book, and nobody answers this card here.` } });
+      this.closeAs(card, 'expired', `Removed ${contact.title} from the address book, so the card went no further.`);
+    }
+    for (const item of this.store.list<RelayItem>('relays')) if (item.contact === contact.id) this.store.delete('relays', item.key);
+    return contact;
+  }
+
+  /** A card relayed in by a contact. Only the relay route calls this, and only a peer token reaches it. */
+  async relayPost(caller: Caller, body: unknown): Promise<Card> {
+    const contact = this.peerContact(caller);
+    if (!contact.canReceive) throw new InboxError(403, `${contact.title} sends no cards to this inbox`);
+    const b = relayBody(body);
+    const carried = relayCarried(b.card);
+    if (carried) throw new InboxError(400, carried);
+    if (this.relayedOpen(contact) >= RELAY_OPEN_LIMIT) throw new InboxError(429, `${contact.title} already has ${RELAY_OPEN_LIMIT} cards waiting here, the most this inbox takes from one person`);
+    const now = this.now();
+    const card = await this.postCardWithFiles(caller, { ...b.card, agent: b.agent, to: undefined }, { relayedFrom: { inbox: b.from.inbox, url: contact.url, title: b.from.title, card: b.cardId, agent: b.agent, contact: contact.id, ...(b.from.name ? { name: b.from.name } : {}) } });
+    return card;
+  }
+
+  /** The answer to a card this inbox posted elsewhere, as the contact's inbox sends it back. Stored here as an answer
+   * is, so every delivery state, a late answer and the stream see it as usual. */
+  async relayAnswer(caller: Caller, body: { card?: unknown; answer?: unknown }): Promise<Answer> {
+    const contact = this.peerContact(caller);
+    const id = String(body?.card ?? '');
+    const card = this.store.get<Card>('cards', id);
+    // The card names this contact, and the copy it landed on was this one's, so two contacts of one name answer nothing
+    // of each other's.
+    if (!card || card.to !== contact.name || (card.relayedTo !== undefined && card.relayedTo.contact !== contact.id)) {
+      throw new InboxError(403, `${contact.title} answers a card this inbox did not send them`);
+    }
+    const a = (body?.answer && typeof body.answer === 'object' ? body.answer : {}) as { values?: unknown; comment?: unknown; comments?: unknown; delivery?: unknown; version?: unknown };
+    return this.answer(id, {
+      values: a.values && typeof a.values === 'object' && !Array.isArray(a.values) ? (a.values as Record<string, unknown>) : {},
+      comment: typeof a.comment === 'string' ? a.comment : '',
+      delivery: a.delivery as Delivery | undefined,
+      version: a.version === undefined ? 1 : Number(a.version),
+      // `answer` checks each remark, so a malformed list is refused there as one from the page would be.
+      comments: a.comments as AnchoredComment[] | undefined,
+      by: caller,
+      fromPerson: contact.title,
+    });
+  }
+
+  /** The agent read the answer: tell the inbox the person answered on, so their card says so too. */
+  relayAck(caller: Caller, body: { card?: unknown }): void {
+    const contact = this.peerContact(caller);
+    const id = String(body?.card ?? '');
+    const card = this.store.get<Card>('cards', id);
+    if (!card || card.relayedFrom?.contact !== contact.id) throw new InboxError(403, `${contact.title} acknowledges a card this inbox never took from them`);
+    if (!this.store.get('answers', id)) throw new InboxError(409, 'no answer yet, so there is nothing to acknowledge');
+    this.ack(caller, id);
+  }
+
+  /** A card closed on the inbox that holds it. The agent retracted it here, or the other inbox sent it back. */
+  relayClose(caller: Caller, body: { card?: unknown; kind?: unknown; outcome?: unknown }): Card {
+    const contact = this.peerContact(caller);
+    const id = String(body?.card ?? '');
+    const card = this.store.get<Card>('cards', id);
+    if (!card) throw new InboxError(404, 'unknown card');
+    const mine = card.relayedFrom?.contact === contact.id;
+    if (!mine && card.to !== contact.name) throw new InboxError(403, `${contact.title} closes a card this inbox never sent them`);
+    const kind = String(body?.kind ?? 'retracted') as CloseKind;
+    if (!PEER_CLOSE_KINDS.has(kind)) throw new InboxError(400, `kind must be one of ${[...PEER_CLOSE_KINDS].join(', ')}`);
+    if (card.closed) return card;
+    const outcome = String(body?.outcome ?? '').slice(0, 2000) || 'The inbox that held the card closed it.';
+    const closed = this.closeAs(card, kind, outcome);
+    // A return from the other inbox reaches the agent here, as a return from this inbox's own triage does.
+    if (!mine && kind === 'returned') this.tellAgent(card, { type: 'returned', id: randomId(6), card: publicCard(closed), reason: outcome, by: `${contact.title}'s triage` });
+    return closed;
+  }
+
+  /** Send each relay that is due. A card, an answer or an acknowledgement waits here until the contact's inbox takes
+   * it, and the alarm calls this again after a failure, as it does for an answer webhook. */
+  async deliverRelays(): Promise<void> {
+    const now = this.now();
+    const calls: Promise<void>[] = [];
+    for (const item of this.store.list<RelayItem>('relays')) {
+      if (item.nextAt > now) continue;
+      const contact = this.store.get<Contact>('contacts', item.contact);
+      if (!contact) { this.store.delete('relays', item.key); continue; }
+      // Hold the relay before the await, so the alarm's retry and this call never send it twice.
+      this.store.put('relays', item.key, { ...item, nextAt: now + RELAY_LEASE_MS, calling: true });
+      calls.push(this.sendRelay(contact, item).then((got) => this.calledRelay(contact, item, got)));
+    }
+    // A call that fails to record its result, such as on a store that closed, must not stop the alarm's other work.
+    await Promise.allSettled(calls);
+  }
+
+  /** One POST to a contact's inbox, with the token that inbox minted for this one. */
+  private async sendRelay(contact: Contact, item: RelayItem): Promise<{ ok: boolean; status: number; reason?: string; body?: unknown }> {
+    try {
+      const res = await this.fetcher(`${contact.url}${item.path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${contact.token}`, [MESSAGE_HEADER]: item.key.replace(/[^\w-]/g, '-').slice(0, 64) },
+        body: JSON.stringify(item.body),
+        signal: AbortSignal.timeout(RELAY_TIMEOUT_MS),
+      });
+      const text = await res.text();
+      let parsed: unknown;
+      try { parsed = text ? JSON.parse(text) : undefined; } catch { parsed = undefined; }
+      if (res.ok) return { ok: true, status: res.status, body: parsed };
+      const said = (parsed as { error?: unknown })?.error;
+      return { ok: false, status: res.status, reason: typeof said === 'string' ? said : `${contact.title} answered ${res.status}` };
+    } catch (e) {
+      return { ok: false, status: 0, reason: `this inbox could not reach ${contact.title} at ${contact.url}: ${reasonOf(e)}` };
+    }
+  }
+
+  /** Record how a relay went: a 2xx drops it, a refusal that will not change drops it and says so, and anything else
+   * waits for the next attempt until a day has passed. */
+  private calledRelay(contact: Contact, item: RelayItem, got: { ok: boolean; status: number; reason?: string; body?: unknown }): void {
+    const now = this.now();
+    const current = this.store.get<RelayItem>('relays', item.key);
+    // A newer relay took this slot while the call ran, so this result says nothing about it.
+    if (!current || current.firstAt !== item.firstAt) return;
+    if (got.ok) {
+      this.store.delete('relays', item.key);
+      this.clearContactError(contact.id);
+      if (item.card) this.setRelayError(item.card, undefined);
+      // A card post answers the id the card took there, so a later answer names the right card.
+      // The other inbox took the answer: the card here shows it delivered, and its agent's acknowledgement makes it read.
+      if (item.path === '/v1/relay/answer' && item.card) {
+        const answer = this.store.get<Answer>('answers', item.card);
+        if (answer && !answer.deliveredAt) {
+          this.store.put('answers', item.card, { ...answer, deliveredAt: now });
+          this.emit({ type: 'change', card: item.card });
+        }
+      }
+      if (item.path === '/v1/relay' && item.card) {
+        const there = (got.body as { id?: unknown })?.id;
+        const card = this.store.get<Card>('cards', item.card);
+        if (card && typeof there === 'string') this.store.put('cards', card.id, { ...card, relayedTo: { contact: contact.id, card: there, url: contact.url }, relayError: undefined });
+      }
+      return;
+    }
+    const reason = got.reason ?? `${contact.title} refused the relay`;
+    // A token the other inbox no longer honours, or a card it will never take, is not a reason to try again.
+    const final = got.status === 401 || got.status === 403 || got.status === 404 || got.status === 409;
+    if (final) {
+      this.store.delete('relays', item.key);
+      const said = got.status === 401 || got.status === 403 ? `${contact.title} no longer accepts cards from this inbox: they removed this inbox from their address book, or signed its token out.` : `${contact.title} refused the relay: ${reason}`;
+      this.store.put('contacts', contact.id, { ...contact, lastError: { at: now, reason: said } });
+      if (item.card) this.setRelayError(item.card, said);
+      return;
+    }
+    if (now - item.firstAt >= RETRY_GIVE_UP_MS) {
+      this.store.delete('relays', item.key);
+      const said = `this inbox stopped trying to reach ${contact.title} after 24 hours: ${reason}`;
+      this.store.put('contacts', contact.id, { ...contact, lastError: { at: now, reason: said } });
+      if (item.card) this.setRelayError(item.card, said);
+      return;
+    }
+    const attempts = item.attempts + 1;
+    const said = `the card did not reach ${contact.title}: ${reason}`;
+    this.store.put('contacts', contact.id, { ...contact, lastError: { at: now, reason: said } });
+    if (item.card) this.setRelayError(item.card, said);
+    const { calling: _calling, ...waiting } = current;
+    this.store.put('relays', item.key, { ...waiting, attempts, nextAt: now + Math.min(RETRY_FIRST_MS * 2 ** (attempts - 1), RETRY_MAX_MS) });
+  }
+
+  /** Hold a relay for a contact, replacing an earlier one of the same key. A card post holds one, and an answer holds
+   * the newest answer alone. */
+  private queueRelay(contact: Contact, path: string, body: unknown, card?: string, key?: string): void {
+    const now = this.now();
+    const k = key ?? `${path}:${card ?? randomId(4)}`;
+    // The newest decision about a card wins: a second answer replaces the one that has not gone.
+    for (const item of this.store.list<RelayItem>('relays')) {
+      if (item.contact === contact.id && card && item.card === card && item.path === path) this.store.delete('relays', item.key);
+    }
+    this.store.put<RelayItem>('relays', k, { key: k, contact: contact.id, path, body, ...(card ? { card } : {}), attempts: 0, firstAt: now, nextAt: now });
+    this.track(this.deliverRelays());
+  }
+
+  /** A relay answered nothing, or answered a failure: the card here says why. */
+  private setRelayError(card: string, reason: string | undefined): void {
+    const current = this.store.get<Card>('cards', card);
+    if (!current) return;
+    if (!reason) {
+      if (current.relayError) this.store.put('cards', card, { ...current, relayError: undefined });
+      return;
+    }
+    this.store.put('cards', card, { ...current, relayError: { at: this.now(), reason } });
+    this.emit({ type: 'change', card });
+  }
+
+  private clearContactError(id: string): void {
+    const contact = this.store.get<Contact>('contacts', id);
+    if (contact?.lastError) this.store.put('contacts', id, { ...contact, lastError: undefined });
+  }
+
+  /** The cards of one contact that wait here unanswered: what a flood would fill. */
+  private relayedOpen(contact: Contact): number {
+    return this.store.list<Card>('cards').filter((c) => c.relayedFrom?.contact === contact.id && !c.closed && !this.store.get('answers', c.id)).length;
+  }
+
+  /** The contact a peer token stands for, and the only one it may reach. */
+  private peerContact(caller: Caller): Contact {
+    if (caller.role !== 'peer') throw new InboxError(403, 'only the inbox of a contact does this');
+    const token = this.store.get<Token>('tokens', caller.token);
+    const contact = token?.contact ? this.store.get<Contact>('contacts', token.contact) : undefined;
+    if (!contact) throw new InboxError(403, 'this token stands for no contact any more: the person removed it');
+    return contact;
+  }
+
+  /** The contact a card names, or the refusal that lists who it could name. */
+  private sendableContact(name: unknown): Contact {
+    const asked = String(name ?? '').trim();
+    const found = this.store.list<Contact>('contacts').filter((c) => c.canSend);
+    const contact = found.find((c) => c.name.toLowerCase() === asked.toLowerCase());
+    if (contact) return contact;
+    const names = found.map((c) => c.name);
+    throw new InboxError(400, `there is no contact named ${JSON.stringify(asked)}: the person adds one by accepting an invite${names.length ? `. The cards here may go to ${names.join(', ')}` : ', and nobody has accepted one yet'}`);
+  }
+
+  private findContact(idOrName: string): Contact | undefined {
+    const asked = String(idOrName ?? '').trim();
+    return this.store.get<Contact>('contacts', asked) ?? this.store.list<Contact>('contacts').find((c) => c.name.toLowerCase() === asked.toLowerCase());
+  }
+
+  private putContact(contact: Contact): Contact {
+    this.store.put('contacts', contact.id, contact);
+    return contact;
+  }
+
+  /** One call to another inbox, with the token it minted for this one. Used to accept an invite, before a contact holds it. */
+  private async relayCall(base: string, path: string, body: unknown): Promise<{ token?: unknown; title?: unknown; url?: unknown; name?: unknown; inbox?: unknown }> {
+    let res: Response;
+    try {
+      res = await this.fetcher(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(RELAY_TIMEOUT_MS) });
+    } catch (e) {
+      throw new InboxError(502, `this inbox could not reach ${base}: ${reasonOf(e)}`);
+    }
+    const text = await res.text();
+    let parsed: unknown;
+    try { parsed = text ? JSON.parse(text) : undefined; } catch { parsed = undefined; }
+    if (!res.ok) {
+      const said = (parsed as { error?: unknown })?.error;
+      if (res.status === 404) throw new InboxError(404, 'this invite is not valid any more: it was accepted already, or it expired');
+      throw new InboxError(502, `${base} answered ${res.status}${typeof said === 'string' ? `: ${said}` : ''}`);
+    }
+    return (parsed && typeof parsed === 'object' ? parsed : {}) as Record<string, unknown>;
+  }
+
+  /** Resolve once every delivery this inbox started has finished, so a caller reads what the other inboxes wrote. */
+  async settle(): Promise<void> {
+    while (this.deliveries.size) await Promise.allSettled([...this.deliveries]);
+  }
+
+
   // ---- cards ----
 
   /** `checked` holds what checkCard found for the card's diagrams. A card with a diagram it does not hold is refused.
    * `opts.revise` marks a patch, which edits one field and keeps the tags the card already carries. */
-  postCard(caller: Caller, input: NewCard, storedFiles?: Set<string>, checked?: CheckedDiagrams, places?: (Approval['place'] | undefined)[], opts: { revise?: boolean } = {}): Card {
+  postCard(caller: Caller, input: NewCard, storedFiles?: Set<string>, checked?: CheckedDiagrams, places?: (Approval['place'] | undefined)[], opts: { revise?: boolean; relayedFrom?: Card['relayedFrom']; now?: number } = {}): Card {
     if (!input || typeof input !== 'object') throw new InboxError(400, 'card must be an object');
     const title = String(input.title ?? '').trim();
     if (!title) throw new InboxError(400, 'title is required');
@@ -928,6 +1318,14 @@ export class Inbox {
     if (kind === 'secret' && before?.kind !== 'secret') throw new InboxError(400, 'the secret card kind was removed. Place the secret widget in the card body instead: key = widget secret {"name": "API_KEY"}. The card_post tool fills its public key. A session that started before this change must restart to load that tool');
     const now = this.now();
     if (before && before.token !== caller.token && caller.role !== 'owner') throw new InboxError(403, 'another client owns this card');
+    // A card for another person: the address book holds the name, and nothing that must not cross goes with it.
+    const to = input.to === undefined || input.to === null ? undefined : this.sendableContact(input.to);
+    if (to && before?.to && before.to !== to.name) throw new InboxError(409, `this card waits on ${before.toTitle ?? before.to}, and a card reaches one other person only: post a new card for ${to.name}`);
+    if (to) {
+      if (opts.relayedFrom) throw new InboxError(400, 'a card that came from another inbox reaches no third one');
+      const carried = relayCarried(input);
+      if (carried) throw new InboxError(400, carried);
+    }
     // A card that carries an answer or a draft already names an option by its label. An id derived now would leave
     // that pick pointing at no option, so the card keeps its options as they are.
     const picked = !!this.store.get<Answer>('answers', id) || !!before?.closed?.draft;
@@ -937,6 +1335,11 @@ export class Inbox {
       return kept ? { ...a, place: kept } : a;
     });
     const { body, template, expanded } = this.cardBody(input);
+    // A template or a widget fills the body after the first check, so the body that will be stored gets its own.
+    if (to) {
+      const carried = relayCarried({ ...input, body });
+      if (carried) throw new InboxError(400, carried);
+    }
     // The page drops what it cannot read of a body without a word, so the agent hears it here.
     const bodyProblems = body === undefined || !this.checkBody || this.clientChecks ? [] : this.checkBody(String(body));
     if (bodyProblems.length) throw new InboxError(400, bodyProblemsMessage(bodyProblems));
@@ -1019,6 +1422,9 @@ export class Inbox {
       // A revision keeps the record of who set each tag for the keys the card still carries. A client never sends it.
       tagFrom: keptTagFrom(before?.tagFrom, mergedTags.tags),
       pullRequests,
+      // A repost keeps the contact the card went to, so a later answer still finds the card it belongs to.
+      ...(to ? { to: to.name, toTitle: to.title } : before?.to ? { to: before.to, toTitle: before.toTitle } : {}),
+      ...(opts.relayedFrom ? { relayedFrom: opts.relayedFrom } : {}),
       follows: input.follows ?? before?.follows,
       followedBy: before?.followedBy,
       deliver: input.deliver ?? 'stream',
@@ -1034,9 +1440,11 @@ export class Inbox {
     // History and pushback have caps of their own, and the replies of older cards are stored data the card cap leaves out.
     const size = new TextEncoder().encode(JSON.stringify({ ...card, history: undefined, replies: undefined, pushback: undefined })).length;
     if (size > MAX_CARD_BYTES) throw new InboxError(413, `the card is ${size} bytes, over the limit of ${MAX_CARD_BYTES}. Attach large content as a file`);
-    // A card no triage hook screens reaches the person at once. An agent's ask or secret card waits for the hook.
-    const screened = (kind === 'ask' || kind === 'secret') && caller.token !== '';
-    const shown = screened ? { card, first: false } : this.reached(card);
+    // A card no triage hook screens reaches the person at once. An agent's ask or secret card waits for the hook, and a
+    // card for another person is not this person's to screen.
+    const screened = !to && (kind === 'ask' || kind === 'secret') && caller.token !== '';
+    // A card for another person never reaches this person, so it is not news here and pushes to nobody.
+    const shown = to || screened ? { card, first: false } : this.reached(card);
     this.store.put('cards', id, shown.card);
     this.store.index(id, searchText(card));
     if (card.version === 1 && caller.token !== '') {
@@ -1051,6 +1459,8 @@ export class Inbox {
       }
     }
     this.emit({ type: 'change', card: id });
+    // The card goes to the other person once it is stored, and the alarm retries what the other inbox did not take.
+    if (to) this.queueRelay(to, '/v1/relay', relayCardBody(this.store.get<Card>('cards', id) ?? card, { inbox: this.id(), title: this.ownerTitle() }), id, `post:${id}`);
     // Agent cards go through the card.created hook before the person sees them, and push once it lets them through.
     if (screened) return this.requestTriage(card);
     if (shown.first) this.pushNew(shown.card);
@@ -1159,6 +1569,8 @@ export class Inbox {
    * `pushback` the record the card keeps for a judgement by one, so the agent's client delivers that notice once. */
   private sendBack(card: Card, reason: string, by: string, extension?: string, pushback?: string): Card {
     this.closeAs(card, 'returned', reason);
+    const from = card.relayedFrom ? this.store.get<Contact>('contacts', card.relayedFrom.contact) : undefined;
+    if (card.relayedFrom && from) this.queueRelay(from, '/v1/relay/close', { card: card.relayedFrom.card, kind: 'returned', outcome: reason }, card.id, `close:${card.id}`);
     this.tellAgent(card, { type: 'returned', id: randomId(6), card: publicCard(card), reason, by, ...(extension ? { extension } : {}), ...(pushback ? { pushback } : {}) });
     return this.getCard(card.id);
   }
@@ -1782,7 +2194,7 @@ export class Inbox {
 
   /** Post a card whose attachments include data: URLs. The bytes go to the blob store first,
    * then the card commits in one synchronous step, and the files it replaced are deleted. */
-  async postCardWithFiles(caller: Caller, input: NewCard): Promise<Card> {
+  async postCardWithFiles(caller: Caller, input: NewCard, opts: { relayedFrom?: Card['relayedFrom']; now?: number } = {}): Promise<Card> {
     if (!input || typeof input !== 'object') throw new InboxError(400, 'card must be an object');
     // Hold the room this card will take from before the first await, so a post that arrives in between counts it as
     // stored. Without it, both read a store under its limit and both commit past it. The file budget reserves its bytes
@@ -1790,21 +2202,21 @@ export class Inbox {
     if (this.storageFull()) throw new InboxError(507, 'this inbox is full: remove cards, templates or widgets to make room');
     const release = this.reserveStorage();
     try {
-      return await this.postCardWithFilesHolding(caller, input);
+      return await this.postCardWithFilesHolding(caller, input, opts);
     } finally {
       release();
     }
   }
 
   /** postCardWithFiles with its room held: the awaits in here are why the caller reserves before them. */
-  private async postCardWithFilesHolding(caller: Caller, input: NewCard): Promise<Card> {
+  private async postCardWithFilesHolding(caller: Caller, input: NewCard, opts: { relayedFrom?: Card['relayedFrom']; now?: number } = {}): Promise<Card> {
     // Only herdr names a pane's agent and tab: a place the agent sent is dropped.
     // Only herdr names a pane's agent and tab: the places go around postCard, so an agent cannot supply one.
     const approvals = this.cleanApprovals(input.approvals, input.kind ?? 'ask');
     const places = approvals ? await this.describePanes(approvals) : undefined;
     const checked = await this.checkCard(input);
     const files = input.attachments;
-    if (!Array.isArray(files) || !files.some((f) => /^data:/.test(String(f?.src ?? '')))) return this.postCard(caller, input, undefined, checked, places);
+    if (!Array.isArray(files) || !files.some((f) => /^data:/.test(String(f?.src ?? '')))) return this.postCard(caller, input, undefined, checked, places, opts);
     if (files.length > MAX_ATTACHMENTS) throw new InboxError(400, `a card takes at most ${MAX_ATTACHMENTS} attachments`);
     const id = input.id ? String(input.id) : randomId(8);
     // Check the id before it goes into a blob key.
@@ -1845,7 +2257,7 @@ export class Inbox {
     try {
       // Read the card again right before the commit, with no await between: another update may have landed meanwhile.
       prior = this.store.get<Card>('cards', id);
-      card = this.postCard(caller, { ...input, id, attachments: resolved }, new Set(stored.map((f) => f.id ?? '')), checked, places);
+      card = this.postCard(caller, { ...input, id, attachments: resolved }, new Set(stored.map((f) => f.id ?? '')), checked, places, opts);
     } catch (e) {
       await refund();
       throw e;
@@ -1937,6 +2349,9 @@ export class Inbox {
 
   /** patchCard, with the diagrams of the patched card checked first. */
   async patchCardChecked(caller: Caller, id: string, edits: { old: string; new: string }[], field?: string, pullRequests?: PullRequest | PullRequest[] | null): Promise<Card> {
+    const target = this.getCard(id);
+    if (target.to) throw new InboxError(409, `this card waits on ${target.toTitle ?? target.to}, who reads the copy on their own inbox: post a new card instead of revising this one`);
+    if (target.relayedFrom) throw new InboxError(409, 'this card came from another person, so its agent revises its own copy: this one keeps the words it was sent');
     const checked = await this.checkCard(this.patched(caller, id, edits, field, pullRequests).input);
     return this.patchCard(caller, id, edits, field, checked, pullRequests);
   }
@@ -2601,7 +3016,10 @@ export class Inbox {
     if (!CLOSE_KINDS.has(kind)) throw new InboxError(400, 'unknown close kind');
     const answer = this.store.get<Answer>('answers', id);
     if (ifUnanswered && answer) throw new InboxError(409, 'the person already answered this card');
-    return this.closeAs(card, kind, String(outcome || '').slice(0, 2000) || 'No outcome given.');
+    const closed = this.closeAs(card, kind, String(outcome || '').slice(0, 2000) || 'No outcome given.');
+    const there = closed.relayedTo ? this.store.get<Contact>('contacts', closed.relayedTo.contact) : undefined;
+    if (closed.relayedTo && there) this.queueRelay(there, '/v1/relay/close', { card: closed.relayedTo.card, kind, outcome: closed.closed?.outcome ?? '' }, id, `close:${id}`);
+    return closed;
   }
 
   /** The person dismisses a card: it closes without the agent hearing anything, and the form values and the comment on
@@ -2611,6 +3029,10 @@ export class Inbox {
     if (caller.role !== 'owner') throw new InboxError(403, 'only the owner dismisses a card');
     const card = this.getCard(id);
     if (card.closed) throw new InboxError(409, 'this card is already closed');
+    // A dismissal tells the agent nothing, and an agent on another inbox waits on the answer: that card ends by its
+    // answer, its expiry or its agent instead.
+    if (card.to) throw new InboxError(409, `this card waits on ${card.toTitle ?? card.to}, in another inbox: dismiss it there, or let it expire`);
+    if (card.relayedFrom) throw new InboxError(409, 'this card came from another person, who waits on the answer: answer it, or let it expire');
     // A secret field holds the secret itself, and a dismissal is not an answer to seal it, so it stays out of the record.
     // The other fields and the comment are the person's own words about the card, so they stay.
     const sealed = [...sealedFields(card), ...(card.privileged ?? []), ...(card.otp ?? [])];
@@ -2739,8 +3161,10 @@ export class Inbox {
 
   // ---- answers ----
 
-  async answer(id: string, input: { values?: Record<string, unknown>; comment?: string; comments?: AnchoredComment[]; delivery?: Delivery; version?: number; images?: (NewAttachment & { field?: string })[]; by?: Caller; revokeSecrets?: string[] }): Promise<Answer> {
+  async answer(id: string, input: { values?: Record<string, unknown>; comment?: string; comments?: AnchoredComment[]; delivery?: Delivery; version?: number; images?: (NewAttachment & { field?: string })[]; by?: Caller; revokeSecrets?: string[]; fromPerson?: string }): Promise<Answer> {
     const posted = this.getCard(id);
+    // A card posted for another person is theirs to answer: this inbox takes only the relay of their answer.
+    if (posted.to && input.by?.role !== 'peer') throw new InboxError(403, `this card waits on ${posted.toTitle ?? posted.to}, in another inbox, and only that person answers it here`);
     // The version the person read decides the IDs the agent gets back with each value, so it must be one the card had.
     const version = Number(input.version ?? posted.version);
     if (!Number.isInteger(version) || version < 1 || version > posted.version) throw new InboxError(400, `version must be a version the card had, from 1 to ${posted.version}`);
@@ -2867,6 +3291,7 @@ export class Inbox {
       deliveredAt: null,
       readAt: null,
       forcedAt: null,
+      ...(input.fromPerson ? { fromPerson: input.fromPerson } : {}),
       previous: before ? [...before.previous, { ...before, previous: undefined } as Omit<Answer, 'previous'>] : [],
     };
     // The record of each secret this answer grants, so the person can list it on the card and take it back later.
@@ -2902,6 +3327,12 @@ export class Inbox {
       const saved = this.store.get<Answer>('answers', id) ?? answer;
       this.observeAnswer(card, saved);
       this.queueAnswer(card, saved);
+      // A card another inbox sent waits for an answer there: this one hands it back, and the inbox that posted the card
+      // takes the delivery states from its own stream.
+      const from = card.relayedFrom ? this.store.get<Contact>('contacts', card.relayedFrom.contact) : undefined;
+      if (card.relayedFrom && from) {
+        this.queueRelay(from, '/v1/relay/answer', { card: card.relayedFrom.card, answer: { version: 1, values: saved.values, comment: saved.comment, ...(saved.comments === undefined ? {} : { comments: saved.comments }), delivery: saved.delivery } }, id, `answer:${id}:${saved.savedAt}`);
+      }
     }
     // A card the person answered keeps its notice on a phone whose page is closed, so the devices that can close one hear.
     this.queueNoticeSweep(card);
@@ -3666,13 +4097,16 @@ export class Inbox {
 
   /** The model has the answer in its context. */
   ack(caller: Caller, id: string): Answer {
-    this.carried(caller, id);
+    const card = this.carried(caller, id);
     const answer = this.store.get<Answer>('answers', id);
     if (!answer) throw new InboxError(404, 'no answer for this card');
     if (!answer.readAt) {
       const next = { ...answer, readAt: this.now(), deliveredAt: answer.deliveredAt ?? this.now() };
       this.store.put('answers', id, next);
       this.emit({ type: 'change', card: id });
+      // The card waits on the other person's inbox, which shows the answer as read only when it hears this.
+      const there = card.relayedTo ? this.store.get<Contact>('contacts', card.relayedTo.contact) : undefined;
+      if (card.relayedTo && there) this.queueRelay(there, '/v1/relay/ack', { card: card.relayedTo.card }, id, `ack:${id}`);
       return next;
     }
     return answer;
@@ -4262,6 +4696,8 @@ export class Inbox {
    * resolves late hook calls, and expires pairing requests and cards. */
   sweep(): void {
     const now = this.now();
+    // A relay that waits for its retry goes now that it is due, as an answer webhook does.
+    this.track(this.deliverRelays());
     // The closes one burst of answers owes the phones go together, as one push that shows nothing.
     const closes = this.store.get<PendingCloses>('meta', NOTICE_CLOSES);
     if (closes && closes.dueAt <= now) {
@@ -4908,6 +5344,137 @@ export function publicCard(card: Card): Card {
   if (!rest.closed?.draft) return rest;
   const { kind, outcome, at } = rest.closed;
   return { ...rest, closed: { kind, outcome, at } };
+}
+
+/** Why a call failed, in the words a person reads on the card. */
+function reasonOf(e: unknown): string {
+  const message = e instanceof Error ? e.message : String(e);
+  return message === 'fetch failed' || message === '' ? 'nothing answered' : message;
+}
+
+/** The name an agent gives in `to`, checked so a card can name it and a person can read it. */
+function contactName(value: unknown): string {
+  const name = typeof value === 'string' ? value.trim() : '';
+  if (!/^[\w][\w .-]{0,39}$/.test(name)) throw new InboxError(400, 'name must be 1 to 40 letters, digits, spaces, dots, dashes or underscores, starting with a letter, digit or underscore');
+  return name;
+}
+
+/** The name a person goes by on another inbox, such as "Nicolas". */
+function personTitle(value: unknown): string {
+  const title = typeof value === 'string' ? value.trim() : '';
+  if (!title) throw new InboxError(400, 'title is required: it says who this inbox belongs to');
+  if (title.length > 80) throw new InboxError(400, 'title must be at most 80 characters');
+  return title;
+}
+
+/** The address of an inbox, without a trailing slash, so a route and a link join onto it: http://office-pc:4815. */
+function inboxBase(value: unknown): string {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  let url: URL;
+  try { url = new URL(raw); } catch { throw new InboxError(400, 'url must be the address of an inbox, such as http://office-pc.local:4815'); }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new InboxError(400, 'url must start with http:// or https://');
+  if (url.search || url.hash) throw new InboxError(400, 'url is the address of the inbox alone: no query and no fragment');
+  return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
+}
+
+/** The inbox address and the code an invite link carries. The code rides in the fragment, which no server receives. */
+function inviteLink(value: unknown): { base: string; code: string } {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  let url: URL;
+  try { url = new URL(raw); } catch { throw new InboxError(400, 'link must be the whole invite link, with its #invite= code') }
+  const code = new URLSearchParams(url.hash.replace(/^#/, '')).get('invite') ?? '';
+  if (!/^[0-9a-f]{16,128}$/.test(code)) throw new InboxError(400, 'this link carries no invite: copy the whole link, including its #invite= code');
+  url.hash = '';
+  return { base: inboxBase(url.toString()), code };
+}
+
+function inviteInfo(invite: Invite): InviteInfo {
+  const { hash: _hash, ...rest } = invite;
+  return rest;
+}
+
+function contactInfo(contact: Contact): ContactInfo {
+  const { token: _token, peer: _peer, ...rest } = contact;
+  return rest;
+}
+
+
+/** The files of a card that live at an https address, which cross as the addresses they are. A file this inbox stored
+ * stays here: its bytes are not another person's to read. */
+function httpsFiles(files: Card['attachments']): { src: string; name: string; alt?: string }[] | undefined {
+  const kept = (files ?? []).filter((f) => /^https:\/\//.test(String(f.url ?? '')));
+  return kept.length ? kept.map((f) => ({ src: String(f.url), name: f.name, ...(f.alt ? { alt: f.alt } : {}) })) : undefined;
+}
+
+/** The card as another inbox posts it, with the option ids kept, so an answer's pick means the same on both sides. */
+function relayCardBody(card: Card, from: { inbox: string; title: string }): Record<string, unknown> {
+  return {
+    v: 1,
+    agent: card.agent,
+    cardId: card.id,
+    card: {
+      title: card.title,
+      ...(card.text === undefined ? {} : { text: card.text }),
+      ...(card.recommendation === undefined ? {} : { recommendation: card.recommendation }),
+      ...(card.options === undefined ? {} : { options: card.options }),
+      ...(card.multiple === undefined ? {} : { multiple: card.multiple }),
+      ...(card.questions === undefined ? {} : { questions: card.questions }),
+      ...(card.body === undefined ? {} : { body: card.body }),
+      ...(card.priority === undefined ? {} : { priority: card.priority }),
+      ...(card.rating === undefined ? {} : { rating: card.rating }),
+      ...(card.tags === undefined ? {} : { tags: card.tags }),
+      ...(card.pullRequests === undefined ? {} : { pullRequests: card.pullRequests }),
+      ...(card.expiresAt === undefined ? {} : { expiresAt: card.expiresAt }),
+      ...(httpsFiles(card.attachments) === undefined ? {} : { attachments: httpsFiles(card.attachments) }),
+    },
+    from: { inbox: from.inbox, title: from.title, ...(card.from === undefined ? {} : { name: card.from }) },
+  };
+}
+
+/** What another inbox sends to post a card here: the card, the agent that posted it, and where it came from. */
+interface RelayBody { v: number; agent: string; cardId: string; card: NewCard; from: { inbox: string; title: string; name?: string } }
+
+function relayBody(value: unknown): RelayBody {
+  if (!value || typeof value !== 'object') throw new InboxError(400, 'a relay is an object with v, agent, card and from');
+  const b = value as Record<string, unknown>;
+  if (b['v'] !== 1) throw new InboxError(400, 'a relay names its version as v: 1');
+  const agent = typeof b['agent'] === 'string' ? b['agent'].trim() : '';
+  if (!agent || agent.length > MAX_AGENT_CHARS) throw new InboxError(400, `agent must be 1 to ${MAX_AGENT_CHARS} characters`);
+  const card = b['card'];
+  if (!card || typeof card !== 'object' || Array.isArray(card)) throw new InboxError(400, 'a relay carries the card as an object');
+  const cardId = typeof b['cardId'] === 'string' && /^[\w.:-]{1,80}$/.test(b['cardId']) ? b['cardId'] : '';
+  if (!cardId) throw new InboxError(400, 'cardId must be the id the card has on the inbox that sent it');
+  const from = b['from'];
+  if (!from || typeof from !== 'object') throw new InboxError(400, 'a relay says where it came from, as from: {inbox, url, title}');
+  const f = from as Record<string, unknown>;
+  const title = personTitle(f['title']);
+  const inbox = String(f['inbox'] ?? '').trim().slice(0, 40);
+  if (!inbox) throw new InboxError(400, 'a relay names the inbox that sent it');
+  const name = typeof f['name'] === 'string' ? f['name'].trim().slice(0, MAX_AGENT_CHARS) : undefined;
+  return { v: 1, agent, cardId, card: card as NewCard, from: { inbox, title, ...(name ? { name } : {}) } };
+}
+
+/** The component each secret-bearing widget places, so a body that places one is found whether or not this inbox
+ * checked it yet. */
+const PLACED_CALLS: Record<string, string> = { secret: 'SecretInput', secret_access: 'SecretAccess', privileged_action: 'PrivilegedAction', otp: 'OneTimeCode' };
+
+/** What a card for another person may not carry, as one sentence, or undefined when it carries none of it. */
+function relayCarried(card: NewCard): string | undefined {
+  const body = typeof card.body === 'string' ? card.body : '';
+  const places = (name: string): boolean => new RegExp(`\\bwidget\\s+${name}\\b|\\b${PLACED_CALLS[name]}\\s*\\(`).test(body);
+  if ((card as { secret?: unknown }).secret || places('secret') || places('secret_access') || secretInputs(body).length || secretAccesses(body).length) {
+    return 'a card for another person carries no secret: the value would leave this inbox for a key on theirs. Ask for a value on a card this person answers, and hand nothing across.';
+  }
+  if (places('privileged_action') || privilegedActions(body).length) {
+    return 'a card for another person carries no password: only the inbox of a machine runs a privileged action, and this inbox does not run another person\'s.';
+  }
+  if (places('otp') || oneTimeCodes(body).length) {
+    return 'a card for another person carries no one-time code: the keys live on this inbox, and a code that left it would be a code anyone holding the card can read.';
+  }
+  if (card.html) return 'a card for another person carries no HTML: its scripts would run in the other person\'s page. Send a body the page draws instead.';
+  if (card.approvals?.length) return 'a card for another person carries no approval: the inbox types that sentence into a session on this machine, and the other person\'s answer must not type here.';
+  if (card.attachments?.some((f) => !f || f.ref !== undefined || /^data:/.test(String(f.src ?? '')))) return 'a card for another person carries no pasted file, since its bytes would leave this inbox. Attach an https address instead.';
+  return undefined;
 }
 
 /** A presence row without the id of the token its agent last connected with, which stays on the server as a card's

@@ -322,6 +322,14 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       return json({ id: p.id, code: p.code }, 201);
     }
     if (method === 'GET' && a === 'pair' && b) return json(inbox.collectPairing(b));
+    // Another inbox accepts an invite: the code is the credential, and it travels in the body, so no request log
+    // keeps it. The call fills both address books.
+    if (method === 'POST' && a === 'invites' && b === 'redeem' && !c) {
+      if (inbox.storageFull()) return json({ error: 'this inbox is full' }, 507);
+      // A JSON body of `null` is no body, as every other route that reads one treats it.
+      const body = (await readJson<{ code?: unknown; url?: unknown; title?: unknown; token?: unknown; inbox?: unknown }>(req, BODY_LIMIT.open)) ?? {};
+      return json(await inbox.takeInvite(String(body.code ?? ''), body), 201);
+    }
     if (method === 'POST' && a === 'login') {
       const body = await readJson<{ token?: string; code?: string }>(req, BODY_LIMIT.open);
       // A sign-in code from the phone dialog becomes the device's own owner token.
@@ -460,6 +468,17 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     return warning ? { ...card, warning } : card;
   };
 
+  /** A contact's inbox posts a card, hands back an answer, acknowledges one, or closes a card. Every call names the
+   * contact through the token alone, so one contact never reaches another's card. */
+  async function relayRoutes(req: Request, url: URL, me: Caller, b: string | undefined, c: string | undefined, method: string): Promise<Response> {
+    if ((url.pathname.split('/').filter(Boolean)[1] ?? '') !== 'relay') throw new InboxError(403, 'a contact reaches the relay routes of this inbox, and nothing else');
+    if (method === 'POST' && b === undefined && c === undefined) return json(publicCard(await inbox.relayPost(me, await readJson(req, BODY_LIMIT.card))), 201);
+    if (method === 'POST' && b === 'answer' && c === undefined) return json(await inbox.relayAnswer(me, await readJson<{ card?: unknown; answer?: unknown }>(req, BODY_LIMIT.card)));
+    if (method === 'POST' && b === 'ack' && c === undefined) { inbox.relayAck(me, await readJson<{ card?: unknown }>(req)); return json({ ok: true }); }
+    if (method === 'POST' && b === 'close' && c === undefined) return json(publicCard(inbox.relayClose(me, await readJson<{ card?: unknown; kind?: unknown; outcome?: unknown }>(req))));
+    return json({ error: 'not found' }, 404);
+  }
+
   async function routeAuthed(req: Request, url: URL, me: Caller, gate: { gated: boolean; locked: boolean; unlock?: string }): Promise<Response> {
     const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
     const [, a, b, c] = parts;
@@ -467,6 +486,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     const owner = (): void => {
       if (me.role !== 'owner') throw new InboxError(403, 'only the owner can do this');
     };
+    // The inbox of a contact reaches the relay routes and nothing else here.
+    if (me.role === 'peer') return relayRoutes(req, url, me, b, c, method);
 
     if (method === 'GET' && a === 'state') { owner(); return json(inbox.summaryState()); }
     if (method === 'POST' && a === 'archive' && !b) return json(inbox.archive(me));
@@ -601,6 +622,17 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     }
     // One rule, read or changed per session or for the whole inbox. A change for the whole inbox is a card the person
     // answers, because holding every agent to a card is not one agent's decision.
+    // An invite link to another person, and the address book an accepted invite fills.
+    if (a === 'invites') {
+      if (method === 'GET' && !b) { owner(); return json({ invites: inbox.listInvites(me) }); }
+      if (method === 'POST' && !b) { owner(); return json(await inbox.createInvite(me, (await readJson(req, BODY_LIMIT.open)) ?? {}), 201); }
+      if (method === 'POST' && b === 'accept') { owner(); return json(await inbox.acceptInvite(me, (await readJson(req, BODY_LIMIT.open)) ?? {}), 201); }
+      if (method === 'DELETE' && b) { owner(); inbox.revokeInvite(me, b); return json({ ok: true }); }
+    }
+    if (a === 'contacts') {
+      if (method === 'GET' && !b) { owner(); return json({ contacts: inbox.contacts(me) }); }
+      if (method === 'DELETE' && b) { owner(); inbox.removeContact(me, b); return json({ ok: true }); }
+    }
     if (a === 'settings' && b === 'require-card') {
       if (method === 'GET') return json(inbox.requireCardView(url.searchParams.get('agent') ?? ''));
       if (method === 'POST') {

@@ -4,7 +4,7 @@ A person grants a secret in their inbox, and a Bellwether parent hands it to the
 
 Some breaches here are open defects in the code as it stands. One row depends on a placement your-attention doesn't have yet, and two are limits the Bellwether author accepts and documents. The table below says which is which.
 
-Seven more specs cover the inbox's security surface: which token reaches which route, who may pair, what the PIN gates, what an invite buys, which budget a write may spend, what a code needs before it is computed, and who approves a password. Each names the claim it holds or breaks, and the calibration configuration that prices the guard it removes.
+Seven more specs cover the inbox's security surface: which token reaches which route, who may pair, what the PIN gates, what an invite buys, which budget a write may spend, what a code needs before it is computed, and who approves a password. Each names the claim it holds or breaks, and the calibration configuration that prices the guard it removes. `Relay.tla` follows a card to another person and the answer back, and it names its verdicts the same way.
 
 Layout and scope follow `bellwether/model`: a spec per subject, a configuration per invariant, `run-all.sh`, `check.sh` with a memory ceiling, and this file with every verdict and the trace behind it. It follows your-attention at `87b1df1`, where #228 and #234 have merged and the security specs were added, and Bellwether at `dcdff9b`, where the sealed relay of issue #209 (pull request #316) and the relay forward of issue #310 (pull request #314) have merged. Each row names the commit it was judged against.
 
@@ -40,6 +40,15 @@ The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 G
 | `Budget.tla` | the storage budget, the file budget and the day's downloads | `WriteBudgetNotExceeded`, `RefusedWriteLeavesNothing`, `RefusedReadSpendsNothing` |
 | `Otp.tla` | an approved one-time-code ticket and the key behind it | `TicketEndsWithTheCard`, `TicketOnce`, `KeyStaysInTheStore` |
 | `Approve.tla` | a privileged action, its password and its pane | `ApprovalFromPerson`, `OneCommandOnOneMachine`, `PasswordStaysWithTheBroker`, `NoAgentReachesThePane` |
+| `Relay.tla` | an invite, the acceptance, the two peer tokens, a card for another person and its answer | `OnlyAcceptedReceives`, `SpendsOnceInv`, `ExpiresAtAll`, `OwnerMakesInvite`, `AnswerOnlyFromContact`, `NoSecretCrosses`, `PeerReachesRelayOnly`, `RemovalStopsRelay` |
+| `OnlyAcceptedReceives` | Relay | **Holds**, 315 states | **Holds in the code** at `710ef82`: a card crosses only for a contact an acceptance wrote into the address book. `RelaySpendsOnce-OnlyAcceptedReceives` prices the acceptance that fills a book without spending the code, and breaks it in 36 states. |
+| `SpendsOnceInv` | Relay | **Holds**, 315 states | **Holds in the code**: `takeInvite` stores the used invite and the contact in one synchronous step, so a second acceptance of one code finds it spent. `RelaySpendsOnce-SpendsOnceInv` lets the code stay live and takes a second redemption, which breaks it in 10 states. |
+| `ExpiresAtAll` | Relay | **Holds**, 315 states | **Holds in the code**: `takeInvite` compares `expiresAt` with the clock, and `createInvite` writes a day past `createdAt`. `RelayExpires-ExpiresAtAll` drops the check, and a code past its day redeems, in 11 states. |
+| `OwnerMakesInvite` | Relay | **Holds**, 315 states | **Holds in the code**: `createInvite` answers 403 to any role but `owner`. `RelayChecksOwner-OwnerMakesInvite` lets an agent make a link, in 3 states. |
+| `AnswerOnlyFromContact` | Relay | **Holds**, 315 states | **Holds in the code**: `relayAnswer` compares `card.to` with the contact its token stands for, so a second contact's token answers nothing. `RelayAnswersAnywhere-AnswerOnlyFromContact` drops the comparison, and a stranger answers in 63 states. |
+| `NoSecretCrosses` | Relay | **Holds**, 315 states | **Holds in the code**: `relayCarried` refuses a card whose body places a secret, a password or a one-time code, and a card with HTML, an approval or a pasted file, before it is stored. `RelayCarriesSecret-NoSecretCrosses` copies a secret widget onto the card, in 20 states. |
+| `PeerReachesRelayOnly` | Relay | **Holds**, 315 states | **Holds in the code**: the router sends a `peer` token to the four relay routes before any other, and every other route answers 403. `RelayPeerRoutes-PeerReachesRelayOnly` lets a peer token read the state, in 4 states. |
+| `RemovalStopsRelay` | Relay | **Holds**, 315 states | **Holds in the code**: `removeContact` deletes the token this inbox minted, so the next relay answers 401 and `calledRelay` records it as final. `RelayRevokeStops-RemovalStopsRelay` keeps the token, and a card crosses after the removal, in 39 states. |
 
 `Answer.tla` covers one inbox, with the token that wrote each card and the connections a session keeps, and it models the lookup `flush` performs. `Sealed.tla` is the only spec where both systems appear at once, with the source, the answer, the parent's session, the ledger, the child's adapter and its file. Constants choose the placement and the failure to explore.
 
@@ -407,8 +416,24 @@ Each row is one file, named without `.cfg`, as `run-all.sh` prints it.
 | `TokenRaw-SealedNeverForwarded` | **Breaks**, 57 states |
 | `Token-SealedNeverForwarded` | **Holds**, 1,536 states |
 | `TokenUnguarded-NoRoleEscalation` | **Breaks**, 10 states |
+| `Relay-AnswerOnlyFromContact` | **Holds**, 315 states |
+| `Relay-ExpiresAtAll` | **Holds**, 315 states |
+| `Relay-NoSecretCrosses` | **Holds**, 315 states |
+| `Relay-OnlyAcceptedReceives` | **Holds**, 315 states |
+| `Relay-OwnerMakesInvite` | **Holds**, 315 states |
+| `Relay-PeerReachesRelayOnly` | **Holds**, 315 states |
+| `Relay-RemovalStopsRelay` | **Holds**, 315 states |
+| `Relay-SpendsOnceInv` | **Holds**, 315 states |
+| `RelayAnswersAnywhere-AnswerOnlyFromContact` | **Breaks**, 63 states |
+| `RelayCarriesSecret-NoSecretCrosses` | **Breaks**, 20 states |
+| `RelayChecksOwner-OwnerMakesInvite` | **Breaks**, 3 states |
+| `RelayExpires-ExpiresAtAll` | **Breaks**, 11 states |
+| `RelayPeerRoutes-PeerReachesRelayOnly` | **Breaks**, 4 states |
+| `RelayRevokeStops-RemovalStopsRelay` | **Breaks**, 39 states |
+| `RelaySpendsOnce-OnlyAcceptedReceives` | **Breaks**, 36 states |
+| `RelaySpendsOnce-SpendsOnceInv` | **Breaks**, 10 states |
 
-Forty-one configurations hold and Forty-five break. The three `Report-*` rows without `Forward` model the daemon before #314, and they are the calibration for the forwarding change. A row the sections above do not name is a calibration: it restores one guard, or drops one, so the invariant beside it has a price.
+Forty-nine configurations hold and Fifty-three break. The three `Report-*` rows without `Forward` model the daemon before #314, and they are the calibration for the forwarding change. A row the sections above do not name is a calibration: it restores one guard, or drops one, so the invariant beside it has a price.
 
 ## The record of a secret
 

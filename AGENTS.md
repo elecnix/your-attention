@@ -55,16 +55,20 @@ test/browser/      Playwright on the page, two people in two browser contexts, a
 | `in-triage` | a hook holds, returns, or times out | `held` or `closed` |
 | `held` | the owner releases it | `open` |
 | `open` | the person answers | `answered` |
+| none | the agent posts it for another person, with `to` | `relayed` |
+| `relayed` | the contact answers on their own inbox, and the answer relays back | `answered` |
 | `answered` | an agent stream receives the answer | `delivered` |
 | `delivered` | the agent acknowledges | `read` |
 | any | the agent closes it, or it expires | `closed` |
-| any but `closed` | the person dismisses it, and the agent hears nothing | `closed` |
+| any but `closed` and `relayed` | the person dismisses it, and the agent hears nothing | `closed` |
 | `open` | the person answers a system card, and the inbox applies the answer | `closed` |
 | `closed` | the person answers after the close | `answered` |
 | any but `closed` and `read` | its agent retires, and an ancestor runs | the same state, held by that ancestor |
 | `open` | its agent retires, and no ancestor runs | `orphaned` |
 
 `orphaned` reads a card in `open` whose agent has been offline for an hour, or whose agent retired with no living ancestor, and another session may then claim it. A card moves to another agent only after Bellwether reports a retirement, and a closed stream doesn't move it ([SPEC.md](SPEC.md#a-card-whose-agent-retired)).
+
+A card for another person takes text, options, questions and a body the page draws, and the inbox answers 400 when that body places a secret, a password or a one-time code, or when the card includes HTML, an approval or a pasted file ([DP46](PRINCIPLES.md#dp46-a-card-goes-to-another-person-only-through-an-accepted-invite), [SPEC.md](SPEC.md#cards-to-another-person)). Its state here is `relayed` until the answer comes back, and here it takes no answer, revision or dismissal.
 
 The inbox derives the state from the card and its answer on every read. `answered` and `delivered` both mean the person answered and no agent has acknowledged yet, so the page's outbox holds your answer waiting for its agent, not a card waiting for you ([DP23](PRINCIPLES.md#dp23-answered-cards-go-to-an-outbox-then-to-sent)).
 
@@ -93,7 +97,7 @@ flowchart TB
     ET["extension-token: extension"]
   end
   subgraph INBOX["inbox: your own, on a Node server, or hosted on a Durable Object at /i/inbox-id/"]
-    DB[("SHA-256 of each token, SHA-256 of the PIN key, PIN salt, sign-in codes, pairings, answer webhook headers and signing secrets, the VAPID private key, the push subscriptions of the owner's devices, each one-time code key's label, allowlist and SHA-256 checksum, with its tickets, and each secret record: ciphertext sealed to the session that received it, with its agent, name, deadline and how it ended, each passkey's credential id and public key with the origin it was made on, and one one-time challenge for a passkey sign-in")]
+    DB[("SHA-256 of each token, SHA-256 of the PIN key, PIN salt, sign-in codes, pairing codes, invite codes, the address book: each contact's url and the token the other inbox minted for presentation there, answer webhook headers and signing secrets, the VAPID private key, the push subscriptions of the owner's devices, each one-time code key's label, allowlist and SHA-256 checksum, with its tickets, each passkey's credential id and public key with the origin it was made on, and one one-time challenge for a passkey sign-in, and each secret record: ciphertext sealed to the session that received it, with its agent, name, deadline and how it ended")]
   end
   subgraph OTPK["one-time code keys"]
     OK["your own inbox: otp-keys.json, mode 0600, beside owner-token. Hosted: AES-GCM under the Worker secret OTP_KEY_SECRET"]
@@ -110,6 +114,9 @@ flowchart TB
   subgraph CLIENT["paired machine: ~/.your-attention"]
     CJ["client.json: agent token"]
     OJ["owner.json: owner token, PIN-exempt"]
+  end
+  subgraph OTHER["another person's inbox, accepted an invite"]
+    PN["contact: the token that inbox minted here, and the one this inbox minted there"]
   end
   PERSON(("person"))
   LF[("inbox machine's files, each one a card from this machine contains as a file: address")]
@@ -140,6 +147,12 @@ flowchart TB
   CJ -- "system card: webhook url and headers" --> INBOX
   INBOX -- "signing secret, once" --> CJ
   INBOX -- "after the person approves: each answer, signed, with the headers" --> HOOK
+  OJ -- "POST /v1/invites: name, url, then the link carries #invite=code" --> PERSON
+  PERSON -- "the link, to the other person" --> OTHER
+  OTHER -- "POST /v1/invites/accept: its url, its name, a token it minted" --> INBOX
+  INBOX -- "POST /v1/invites/redeem, code in the body: the token this inbox minted, once" --> OTHER
+  INBOX -- "POST /v1/relay: a card, with a peer token" --> OTHER
+  OTHER -- "POST /v1/relay/answer, /ack, /close, with a peer token" --> INBOX
   SRC[("secret sources of the inbox machine: their stores and keys")]
   INBOX -- "inside the owner's answer only: release a granted candidate to the card's public key" --> SRC
   CLIENT -- "GET /v1/secrets, PATCH, DELETE: metadata only, for an agent's own records" --> INBOX

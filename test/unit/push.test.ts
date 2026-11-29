@@ -267,6 +267,24 @@ describe('which cards push, the rules the open page follows', () => {
     assert.equal((await read(sent[0]!, quiet))['title'], 'Right now');
   });
 
+  it('pushes nothing for a card that went to another person, which this person cannot answer', async () => {
+    const { inbox, owner, agent, store, sent, settle } = setup();
+    const phone = await device('phone');
+    inbox.savePush(owner, { ...phone });
+    // The contact an acceptance makes: a peer token standing for it, and an address book entry that may send.
+    const { token } = await inbox.createToken('alice', 'peer');
+    store.put('contacts', 'k1', { id: 'k1', name: 'alice', title: 'Alice', url: 'http://a.test', token: 'x', peer: token.id, canSend: true, canReceive: false, createdAt: 1 });
+    store.put('tokens', token.id, { ...token, contact: 'k1' });
+    const pushes = (): number => sent.filter((x) => x.url.startsWith('https://push.example.invalid')).length;
+    inbox.postCard(agent, { id: 'to-alice', agent: 's1', title: 'Ship it?', text: 'For alice.', to: 'alice' });
+    await settle();
+    assert.equal(pushes(), 0, 'a card that waits on another person raises no notice here');
+    // A card for this person still pushes, so the rule is about `to` and not about pushes in general.
+    inbox.postCard(agent, { id: 'for-me', agent: 's1', title: 'Ship it?', text: 'For me.' });
+    await settle();
+    assert.equal(pushes(), 1);
+  });
+
   it('gives the push rule the device zone, so a last-modified group is the calendar that collapsed it', async () => {
     const seen: unknown[] = [];
     const sent: string[] = [];
@@ -285,6 +303,7 @@ describe('which cards push, the rules the open page follows', () => {
     // The push runs on its own, so the test waits for the send the inbox tracked.
     while (inbox.deliveries.size) await Promise.all([...inbox.deliveries]);
     assert.equal(sent.length, 1);
+
   });
 
   it('applies the same rule on the page and on the server', () => {
@@ -299,6 +318,8 @@ describe('which cards push, the rules the open page follows', () => {
     assert.equal(notifies(state as never, card as never, new Set(['tag: topic: search'])), true);
     // The page passes the Group by and pins it shows, which can be newer than the settings it fetched.
     assert.equal(notifies(state as never, card as never, new Set(['tag: topic: billing']), 'none', []), true);
+    // A card that went to another person raises no notice here, in any group: nobody at this inbox answers it.
+    assert.equal(notifies(state as never, { ...card, to: 'alice' } as never, new Set()), false);
   });
 
   it('pushes the inbox own cards, such as a pairing request, which are at the highest level even when their section is collapsed', async () => {
