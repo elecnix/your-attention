@@ -688,7 +688,9 @@ export function describeAdvice(ev: Extract<AgentEvent, { type: 'advice' }>): str
 export function describeSentCard(ev: Extract<AgentEvent, { type: 'card' }>, base?: string): string {
   const text = ev.card.text ? `:\n${ev.card.text}` : '.';
   const images = (ev.card.images ?? []).map((image) => {
-    const url = image.url ? (base ? new URL(image.url, base).toString() : image.url) : '';
+    // A hosted inbox lives under its own path, so the card's root-relative path is resolved against the inbox's own
+    // trailing slash: `new URL('/v1/...', base)` would drop `/i/<inbox>/` and address the worker's root instead.
+    const url = image.url ? (base ? new URL(image.url.replace(/^\//, ''), `${base.replace(/\/$/, '')}/`).toString() : image.url) : '';
     const until = image.expiresAt ? new Date(image.expiresAt).toISOString() : '';
     return `- ${image.name ?? 'an image'}${url ? `: ${url}` : ''}${until ? ` (expires ${until})` : ''}`;
   });

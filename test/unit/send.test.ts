@@ -185,3 +185,16 @@ describe('an image the person sends with a card', () => {
     assert.equal(cardEvents(events)[0]?.card.title, 'Image: pane.png');
   });
 });
+
+describe('the address an agent is given for a sent image', () => {
+  it('keeps the path prefix of a hosted inbox', async () => {
+    const { describeSentCard } = await import('../../src/client.ts');
+    const event = {
+      type: 'card' as const, id: 'c1', sentAt: NOW,
+      card: { id: 'c1', agent: 'claude:s1', kind: 'ask' as const, title: 'Look', priority: 'now', replies: [], deliver: 'stream' as const, version: 1, createdAt: NOW, updatedAt: NOW,
+        images: [{ id: 'c1.s0.abc', name: 'pane.png', type: 'image/png', url: '/v1/send-images/c1/c1.s0.abc?ticket=t', expiresAt: NOW + 900_000 }] },
+    };
+    const text = describeSentCard(event, 'https://inbox.example/i/abc123');
+    assert.match(text, /https:\/\/inbox\.example\/i\/abc123\/v1\/send-images\/c1\/c1\.s0\.abc\?ticket=t/, 'the hosted prefix stays in the address');
+  });
+});

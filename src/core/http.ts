@@ -775,7 +775,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     // The person sends a card to an agent: it waits for the agent's stream, and goes out as soon as one opens.
     if (method === 'POST' && a === 'send' && !b) {
       owner();
-      return json(await inbox.sendCard(me, await readJson<{ agent?: unknown; text?: unknown; images?: unknown }>(req)), 201);
+      // A message with images is as large as an answer with images, whose body the route already reads at the card limit.
+      return json(await inbox.sendCard(me, await readJson<{ agent?: unknown; text?: unknown; images?: unknown }>(req, BODY_LIMIT.card)), 201);
     }
     // The session of the agent took the card, so the inbox stops sending it to each new connection.
     if (method === 'POST' && a === 'send' && b && c === 'ack') return json(inbox.ackSent(me, b, await readJson<{ agent?: unknown }>(req)));

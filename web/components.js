@@ -13,7 +13,7 @@ import { CEILINGS, CLOSED_SECRET, DEFAULT_CEILING, clock, DISMISS, GRANT_IDLE_MS
 import { agentName, presenceOf, triageState } from './queue.js';
 import { agentList, searchAgents } from './agents.js';
 import { linkOutcome } from './details.js';
-import { drawStrips, pastedImages } from './paste-images.js';
+import { drawStrips, onPastedChange, pastedImages } from './paste-images.js';
 
 export { agentName, answerValues, approvalValues, cardSource, describe, formValues, parseSource, presenceOf, recommendedOptions, secretFieldsOf, triageState };
 
@@ -862,17 +862,24 @@ function sentNotice(name, sent) {
 export function AgentMessageDialog({ agent, name, onClose, onSent }) {
   const ref = React.useRef(null);
   const field = React.useRef(null);
-  const [text, setText] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
   // The draft of this composer belongs to the agent, so a dialog closed by Escape and opened again still holds what the
-  // person pasted and typed.
+  // person pasted and typed. The typed part lives in the page's store, and the images live until the card goes.
   const draftId = `send:${agent}`;
+  const draftKey = `send-draft:${agent}`;
+  const [text, setText] = React.useState(() => store.get(draftKey) || '');
+  const [, redraw] = React.useReducer((n) => n + 1, 0);
   React.useEffect(() => {
     if (ref.current && !ref.current.open) ref.current.showModal();
     field.current?.focus();
     drawStrips(draftId);
+    return onPastedChange(redraw);
   }, []);
+  const type = (value) => {
+    setText(value);
+    if (value.trim()) store.set(draftKey, value); else store.del(draftKey);
+  };
   const draft = text.trim();
   const pasted = pastedImages.list(draftId);
   // A modal dialog keeps Tab inside it in most browsers, but Chromium hands the last Tab to the page behind the backdrop.
@@ -894,6 +901,7 @@ export function AgentMessageDialog({ agent, name, onClose, onSent }) {
     try {
       const sent = await sendAgentCard(agent, draft, pastedImages.payload(draftId).map(({ src, name: file }) => ({ src, name: file })));
       pastedImages.clear(draftId);
+      store.del(draftKey);
       // Closing hands focus back to the chip before the note lands under it.
       ref.current?.close();
       onSent(sentNotice(name, sent));
@@ -908,11 +916,11 @@ export function AgentMessageDialog({ agent, name, onClose, onSent }) {
     h('p', { className: 'muted' }, `Your message goes to ${name}, and arrives as a card on that agent's stream.`),
     h('form', { className: 'agent-compose', onSubmit: send, onKeyDown: cycle },
       h('textarea', { ref: field, rows: 9, 'aria-label': 'Message', value: text, placeholder: `Message to ${name}`,
-        onChange: (e) => setText(e.target.value),
+        onChange: (e) => type(e.target.value),
         // Command+Enter or Control+Enter sends, as it does on a card.
         onKeyDown: (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(e); } }),
       h('p', { className: 'compose-hint muted' }, 'Paste an image with \u2318V, or drop one here. It goes as an attachment, not as text.'),
-      h('div', { 'data-pasted-strip': 'message', className: 'pasted-strip' }),
+      h('div', { 'data-pasted-strip': 'message', 'data-draft': draftId, className: 'pasted-strip' }),
       error && h('p', { className: 'note warn', role: 'alert' }, error),
       h('div', { className: 'agent-compose-actions' },
         h('button', { type: 'submit', className: 'btn primary', disabled: busy || (!draft && !pasted.length) }, busy ? 'Sending\u2026' : 'Send'),
@@ -1773,7 +1781,7 @@ function AgentRow({ agent, pinned, showId, onTogglePin, writing, onWrite, onClos
     writing && h('form', { className: 'agent-compose', onSubmit: send },
       h('textarea', {
         rows: 2, 'aria-label': 'Message', value: text, placeholder: `Message to ${agent.name}`,
-        onChange: (e) => setText(e.target.value),
+        onChange: (e) => type(e.target.value),
         // Command+Enter or Control+Enter sends, as it does on a card.
         onKeyDown: (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(e); },
       }),

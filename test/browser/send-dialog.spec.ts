@@ -101,3 +101,39 @@ test('at 390 pixels Cancel closes the composer, with the actions pinned to its b
   await dialog(page).getByRole('button', { name: 'Cancel' }).click();
   await expect(dialog(page)).toHaveCount(0);
 });
+
+test('Send is enabled for a message that is only an image', async ({ page }) => {
+  await openComposer(page);
+  const send = dialog(page).getByRole('button', { name: 'Send', exact: true });
+  await expect(send).toBeDisabled();
+  await putImage(page, 'paste');
+  await expect(dialog(page).locator('.pasted-thumb img')).toHaveCount(1);
+  await expect(send).toBeEnabled();
+});
+
+test('typed text survives Cancel, as a pasted image does', async ({ page }) => {
+  await openComposer(page);
+  await dialog(page).getByRole('textbox', { name: 'Message' }).fill('A message I am still writing.');
+  await dialog(page).getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog(page)).toHaveCount(0);
+  await heading(page).getByRole('button', { name: 'Send Send target a card' }).click();
+  await expect(dialog(page).getByRole('textbox', { name: 'Message' })).toHaveValue('A message I am still writing.');
+});
+
+test('a card keeps its pasted image while the composer holds one too', async ({ page }) => {
+  await inbox.open(page);
+  await page.locator('.q', { hasText: 'Deploy the preview?' }).click();
+  const card = page.locator('.focus-card');
+  await card.locator('textarea').evaluate((el, body) => {
+    const data = new DataTransfer();
+    data.items.add(new File([Uint8Array.from(atob(body), (c) => c.charCodeAt(0))], 'card.png', { type: 'image/png' }));
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  }, PNG);
+  await expect(card.locator('.pasted-thumb img')).toHaveCount(1);
+  await heading(page).getByRole('button', { name: 'Send Send target a card' }).click();
+  await putImage(page, 'paste');
+  await page.keyboard.press('Escape');
+  await expect(dialog(page)).toHaveCount(0);
+  // The composer's paste drew its own strip and left the card's alone.
+  await expect(card.locator('.pasted-thumb img')).toHaveCount(1);
+});

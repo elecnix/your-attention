@@ -4310,7 +4310,11 @@ export class Inbox {
   async reset(caller: Caller): Promise<{ removed: number }> {
     if (caller.role !== 'owner') throw new InboxError(403, 'only the owner resets the inbox');
     const cards = this.store.list<Card>('cards');
-    for (const sent of this.store.list<SentCard>('sent')) this.store.delete('sent', sent.id);
+    for (const sent of this.store.list<SentCard>('sent')) {
+      this.store.delete('sent', sent.id);
+      // A sent card's images live in the blob store beside it, so a reset takes those bytes too.
+      await Promise.all((sent.images ?? []).map((f) => this.blobs.delete(f.id ?? '')));
+    }
     for (const card of cards) await Promise.all(this.drop(card).map((f) => this.blobs.delete(f)));
     this.emit({ type: 'change', card: '' });
     return { removed: cards.length };

@@ -95,3 +95,16 @@ describe('an image the person sends with a card', () => {
     assert.equal(((await bare.json()) as SentCard).card.title, 'Image: pane.png');
   });
 });
+
+describe('the body limit of a send with an image', () => {
+  it('accepts a message larger than a card post, up to the same limit as an answer with an image', async () => {
+    // A little over one megabyte, base64 makes the body about 1.6 MB: a card post's 1 MB route would refuse it.
+    const big = `data:image/png;base64,${Buffer.alloc(1_200_000, 7).toString('base64')}`;
+    const res = await h.owner('POST', '/v1/send', { agent: 'claude:big-image', text: 'A large one.', images: [{ src: big, name: 'large.png' }] });
+    assert.equal(res.status, 201);
+    const sent = (await res.json()) as SentCard;
+    assert.equal(sent.images?.[0]?.size, 1_200_000);
+    const served = await fetch(`${h.server.url}/v1/send-images/${sent.id}/${sent.images?.[0]?.id}?ticket=wrong`);
+    assert.equal(served.status, 403, 'the ticket, not the size, decides who reads it');
+  });
+});
