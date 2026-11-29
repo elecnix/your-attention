@@ -87,7 +87,7 @@ describe('PIN keys', () => {
 describe('the PIN lock', () => {
   it('starts with no PIN, and remembers "never ask"', async () => {
     const { pin, store } = setup();
-    assert.deepEqual(pin.status(), { set: false, salt: null, iterations: 1000, newIterations: 1000, neverAsk: false, lockedUntil: null, triesLeft: PIN_TRIES });
+    assert.deepEqual(pin.status(), { set: false, passkeys: 0, salt: null, iterations: 1000, newIterations: 1000, neverAsk: false, lockedUntil: null, triesLeft: PIN_TRIES });
     pin.setNeverAsk(true);
     assert.equal(new PinLock(store, Date.now, 1000).status().neverAsk, true, 'the choice is in storage');
   });
@@ -135,7 +135,7 @@ describe('the PIN lock', () => {
     assert.equal(again.status().lockedUntil, now() + 2 * FIRST_LOCKOUT_MS, 'the second lockout is twice as long');
     tick(2 * FIRST_LOCKOUT_MS);
     assert.equal((await again.unlockPin('2468', 'o')).ok, true);
-    assert.deepEqual({ ...again.status(), salt: null }, { set: true, salt: null, iterations: 1000, newIterations: 1000, neverAsk: false, lockedUntil: null, triesLeft: PIN_TRIES }, 'the right PIN clears the count');
+    assert.deepEqual({ ...again.status(), salt: null }, { set: true, passkeys: 0, salt: null, iterations: 1000, newIterations: 1000, neverAsk: false, lockedUntil: null, triesLeft: PIN_TRIES }, 'the right PIN clears the count');
   });
 
   it('caps the lockout at a day', async () => {
