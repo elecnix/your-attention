@@ -79,8 +79,11 @@ describe('recency groups', () => {
   });
 
   it('reads an empty zone as this runtime\'s, which Intl refuses to take as a name', () => {
-    assert.equal(recencyGroup(NOW - 61 * MIN, { now: NOW, timeZone: '', firstDay: MONDAY }), 'Today');
-    assert.equal(recencyGroup(NOW - 61 * MIN, { now: NOW, timeZone: null as unknown as string, firstDay: MONDAY }), 'Today');
+    // Compared with the runtime's own name, so the claim holds whatever zone the machine runs in.
+    const zone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const expected = recencyGroup(NOW - 61 * MIN, { now: NOW, timeZone: zone, firstDay: MONDAY });
+    assert.equal(recencyGroup(NOW - 61 * MIN, { now: NOW, timeZone: '', firstDay: MONDAY }), expected);
+    assert.equal(recencyGroup(NOW - 61 * MIN, { now: NOW, timeZone: null as unknown as string, firstDay: MONDAY }), expected);
   });
 
   it('takes the first day of the week from the locale, and Monday when the locale says nothing', () => {
@@ -130,6 +133,15 @@ describe('Group by last modified', () => {
 
     const quiet = buildQueue(state([card('mon', at('2026-11-23T09:00:00-05:00')), card('now1', NOW - 40 * MIN)]), 'recency', [], new Set(), opts);
     assert.deepEqual(quiet.groups.map(([title]) => title), ['Last hour', 'This week']);
+  });
+
+  it('keeps an asked card below the cards the session chose, newest first among asked cards', () => {
+    const q = buildQueue(state([
+      card('chosen', NOW - 40 * MIN),
+      card('asked-old', NOW - 50 * MIN, { asked: true }),
+      card('asked-new', NOW - 20 * MIN, { asked: true }),
+    ]), 'recency', [], new Set(), opts);
+    assert.deepEqual(ids(q.order), ['chosen', 'asked-new', 'asked-old']);
   });
 
   it('moves a card up when its agent sets a status', () => {
