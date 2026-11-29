@@ -6,16 +6,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { Client as McpClient } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { DEFAULT_GUIDANCE, DEFAULT_GUIDANCE_VERSION } from '../../src/core/inbox.ts';
 import type { Card } from '../../src/core/types.ts';
 import { seal } from '../../web/sealed.js';
-import { ROOT, runHook, start, until, type Harness } from './harness.ts';
+import { connectChannel, type ChannelNote } from './channel-harness.ts';
+import { runHook, start, until, type Harness } from './harness.ts';
 import { filesHolding } from '../files-holding.ts';
 
 let h: Harness;
 let mcp: McpClient;
-const notes: { content: string; meta: { card_id: string; receipt: string } }[] = [];
+const notes: ChannelNote[] = [];
 const SESSION = 'test-session-1';
 /** The runtime folder of the channel's socket, so the test leaves nothing in the system's. macOS's temp folder is long
  * enough that a socket path under a folder made inside it passes the 104 bytes macOS allows, as XDG_RUNTIME_DIR would
@@ -24,30 +24,12 @@ const RUNTIME = fs.mkdtempSync(path.join(process.platform === 'darwin' ? '/tmp' 
 
 /** A resumed session in another terminal starts a second channel of the same session, with the same home, token and
  * session id, so its socket takes the path the session's commands read. */
-async function secondChannel(heard: string[]): Promise<McpClient> {
-  const client = new McpClient({ name: 'second', version: '1' });
-  client.fallbackNotificationHandler = async (n) => { if (n.method === 'notifications/claude/channel') heard.push((n.params as { content: string }).content); };
-  await client.connect(new StdioClientTransport({
-    command: process.execPath,
-    args: ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'src/cli.ts'), 'claude-channel'],
-    env: { ...process.env, YOUR_ATTENTION_HOME: h.home, HOME: h.home, USERPROFILE: h.home, CLAUDE_CODE_SESSION_ID: SESSION, HERDR_PANE_ID: '', XDG_RUNTIME_DIR: RUNTIME } as Record<string, string>,
-    stderr: 'ignore',
-  }));
-  return client;
-}
+const secondChannel = (heard: string[]): Promise<McpClient> =>
+  connectChannel(h, SESSION, { XDG_RUNTIME_DIR: RUNTIME }, (note) => heard.push(note.content));
 
 before(async () => {
   h = await start();
-  mcp = new McpClient({ name: 'test', version: '1' });
-  mcp.fallbackNotificationHandler = async (n) => {
-    if (n.method === 'notifications/claude/channel') notes.push(n.params as (typeof notes)[number]);
-  };
-  await mcp.connect(new StdioClientTransport({
-    command: process.execPath,
-    args: ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'src/cli.ts'), 'claude-channel'],
-    env: { ...process.env, YOUR_ATTENTION_HOME: h.home, HOME: h.home, USERPROFILE: h.home, CLAUDE_CODE_SESSION_ID: SESSION, HERDR_PANE_ID: '', XDG_RUNTIME_DIR: RUNTIME } as Record<string, string>,
-    stderr: 'ignore',
-  }));
+  mcp = await connectChannel(h, SESSION, { XDG_RUNTIME_DIR: RUNTIME }, (note) => notes.push(note));
 });
 after(async () => {
   await mcp.close();
