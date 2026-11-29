@@ -194,7 +194,7 @@ export class PrWatches {
         return;
       }
       this.deps.log(`${prRef(run.pr)}: gh monitor exited, so the watch restarts in ${RESTART_MS / 1000} s`);
-      await new Promise((r) => setTimeout(r, RESTART_MS).unref());
+      await new Promise((r) => setTimeout(r, RESTART_MS));
       this.spawn(cardId, ref, run);
     });
   }
@@ -247,6 +247,13 @@ export function startGhWatch(gh: string[], pr: PullRequest, onEvent: (ev: Monito
   let stopped = false;
   let lines = 0;
   let buf = '';
+  const read = (line: string): void => {
+    if (stopped || lines >= MAX_LINES) return;
+    const [ev] = monitorEvents(line);
+    if (!ev) return;
+    lines++;
+    onEvent(ev);
+  };
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', (chunk: string) => {
     buf += chunk;
@@ -254,17 +261,18 @@ export function startGhWatch(gh: string[], pr: PullRequest, onEvent: (ev: Monito
     while ((at = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, at);
       buf = buf.slice(at + 1);
-      if (stopped || lines >= MAX_LINES) continue;
-      const [ev] = monitorEvents(line);
-      if (!ev) continue;
-      lines++;
-      onEvent(ev);
+      read(line);
     }
   });
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', (chunk: string) => { const why = String(chunk).trim(); if (why) log(`${prRef(pr)}: ${why.slice(0, 300)}`); });
   child.on('error', (e: Error) => { if (!stopped) { log(`${prRef(pr)}: could not run ${program} (${e.message})`); onExit(); } });
-  child.on('close', (code) => { if (!stopped) { if (code !== 0) log(`${prRef(pr)}: gh monitor exited with ${code}`); onExit(); } });
+  child.on('close', (code) => {
+    // A last line without its newline is still an event.
+    if (buf) read(buf);
+    buf = '';
+    if (!stopped) { if (code !== 0) log(`${prRef(pr)}: gh monitor exited with ${code}`); onExit(); }
+  });
   return () => {
     stopped = true;
     endProcessTree(child);
