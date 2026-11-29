@@ -4,7 +4,7 @@
 export const CLOSED_LABEL = { retracted: 'Retracted by agent', 'self-answered': 'Answered by agent', 'answered-in-terminal': 'Answered in the terminal', resolved: 'No longer waiting', expired: 'Expired', returned: 'Sent back to its agent', dismissed: 'Dismissed' };
 export const STATE_LABEL = { open: 'to answer', 'in-triage': 'being checked by triage', held: 'held by an extension', orphaned: 'not connected', answered: 'stored', delivered: 'delivered', read: 'read', closed: 'closed' };
 /** The ids of the sections that every Group by choice shows, so a collapsed one keeps its state across the choices. */
-export const SECTION_ID = { system: 'section: system', outbox: 'section: outbox', sent: 'section: sent' };
+export const SECTION_ID = { system: 'section: system', someone: 'section: someone', outbox: 'section: outbox', sent: 'section: sent' };
 
 // A group's id is its kind and value, such as tag: topic: billing. The ':' and '%' of a part are escaped, because an
 // agent picks tag keys and values: without the escape, a tag named `section: outbox` would take the outbox's id.
@@ -138,6 +138,8 @@ export function buildQueue(state, groupBy, pins = [], collapsed = new Set()) {
   }));
   const unpinned = others.filter((c) => pinOf(c) < 0);
   const sentAt = (c) => (c.closed ? c.closed.at : answers[c.id] ? answers[c.id].savedAt : 0);
+  // Cards another person answers: they wait on someone else, not on this person, so they sit in a section of their own.
+  const someone = visible.filter((c) => st(c) === 'relayed').sort((a, b) => b.createdAt - a.createdAt);
   const outbox = visible.filter((c) => ['answered', 'delivered'].includes(st(c))).sort((a, b) => sentAt(b) - sentAt(a));
   const sent = visible.filter((c) => ['read', 'closed'].includes(st(c))).sort((a, b) => sentAt(b) - sentAt(a));
   // No grouping by default. The choices follow the properties the cards carry.
@@ -162,6 +164,7 @@ export function buildQueue(state, groupBy, pins = [], collapsed = new Set()) {
   for (const c of systems) groupOf[c.id] = SECTION_ID.system;
   for (const p of pinned) for (const c of p.items) groupOf[c.id] = p.id;
   for (const [, items, , id] of groups) for (const c of items) groupOf[c.id] = id;
+  for (const c of someone) groupOf[c.id] = SECTION_ID.someone;
   for (const c of outbox) groupOf[c.id] = SECTION_ID.outbox;
   for (const c of sent) groupOf[c.id] = SECTION_ID.sent;
   // A collapsed group keeps its heading and its cards, for the count, but its cards leave the queue order: Skip for
@@ -172,7 +175,7 @@ export function buildQueue(state, groupBy, pins = [], collapsed = new Set()) {
     ...pinned.flatMap((p) => (collapsed.has(p.id) ? [] : p.items)),
     ...groups.flatMap(([, items, , id]) => (collapsed.has(id) ? [] : items)),
   ];
-  return { byId, st, levelOf, label, waiting, pending, systems, pinned, outbox, sent, tagKeys, dealt, groups, groupOf, hidden, order };
+  return { byId, st, levelOf, label, waiting, pending, systems, pinned, someone, outbox, sent, tagKeys, dealt, groups, groupOf, hidden, order };
 }
 
 /** Whether a card that just arrived raises a notification. A card in a collapsed group raises none, unless it is at the highest

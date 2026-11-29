@@ -273,7 +273,7 @@ Several links make the inbox reachable, but they must never show you a card twic
 
 ### DP42: One inbox for all agents
 
-Cards from all sessions, harnesses and machines go to one inbox. You never open a session to find its question.
+Cards from all sessions, harnesses and machines go to one inbox. You never open a session to find its question. A card that another person answers goes to their inbox instead, through an accepted invite ([DP46](#dp46-a-card-reaches-another-person-only-through-an-accepted-invite)), and the answer comes back to this one.
 
 You run about 100 sessions. A view per session does not work at that count.
 
@@ -302,3 +302,13 @@ Every secret an agent has is a record the person can see, with the variable's na
 A value given once and never listed is a value nobody can take back. After twenty sessions, the person who typed a database password cannot remember which agent has it, and the agent that has it has no reason to say.
 
 The inbox cannot take back what a command already read, printed or wrote. A revoke ends the grant; it does not rotate the key, and the card says so in one line, so the person does not think it did.
+
+## Cards to another person
+
+### DP46: A card reaches another person only through an accepted invite
+
+An agent can post a card for someone else, and that card reaches only a person who accepted an invitation to receive cards from this inbox. The invitation works once, expires within a day, and adds each person to the other's address book in the direction it names: the person who made it sends cards, and the person who accepted answers them. Removing a contact stops the next card both ways, and the inbox that went unreachable records why on the card it could not deliver.
+
+A card for another person carries no secret, no password and no one-time code, opens no file on this machine, and types nothing here. Each of those belongs to the inbox the person is at, and a card that carried one would hand another person a key, a run, or a command in a session that is not theirs. The person who accepted can remove the sender at any time, and the next card or answer the sender relays says so on the card that failed.
+
+A name in a card is one the person wrote into an address book, and one invitation cannot turn into an open channel to anyone else. Nothing reaches a stranger: not a card, not a question, not a decision.

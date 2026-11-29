@@ -502,7 +502,7 @@ export function App() {
   const terms = searchTerms(query);
   const matches = new Map();
   if (terms.length) for (const c of state.cards) { const m = matchCard(terms, c, details.get(c)); if (m) matches.set(c.id, m); }
-  const { systems, pinned: pinnedGroups, outbox, sent, groups, order } = terms.length
+  const { systems, pinned: pinnedGroups, someone, outbox, sent, groups, order } = terms.length
     ? buildQueue({ ...state, cards: state.cards.filter((c) => matches.has(c.id)) }, groupBy, pins, collapsedGroups)
     : all;
   const visible = state.cards;
@@ -764,6 +764,7 @@ export function App() {
         pinControl(pin, true)),
       id, id)),
     groups.length ? groups.map(([title, items, tag, id]) => group(title, items, 'Nothing waiting', undefined, tag && h(TagPin, { tag, on: false, onToggle: togglePin }), id)) : group('Waiting for you', [], 'Nothing waiting'),
+    group('Waiting on someone else', someone, 'Nobody else', 'sent', undefined, SECTION_ID.someone),
     group('Outbox: not read by the agent yet', outbox, 'Empty', 'sent', undefined, SECTION_ID.outbox),
     group('Sent, newest first', sent, 'Nothing sent yet', 'sent', dealt.length > 0 && h(ClearButton, { count: dealt.length }), SECTION_ID.sent),
     dealt.length > 0 && h('button', { className: 'btn clear-dealt', onClick: () => api(`${BASE}v1/archive`, {}) },
@@ -836,6 +837,12 @@ export function App() {
       // takes no answer, since the outbox would never show one.
       current.archivedAt && h('div', { className: 'note' }, `Cleared on ${new Date(current.archivedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}. It takes no answer.`),
       current.from && h('div', { className: 'from' }, `From ${current.from}`),
+      // A card another inbox relayed says where it came from, and which agent asked: the other person's, not one here.
+      current.relayedFrom && h('div', { className: 'note relayed' },
+        `Sent by ${current.relayedFrom.name || current.agent} from ${current.relayedFrom.title}'s inbox, where it is answered.`),
+      // A card that went to another person waits on them: nobody here answers it.
+      current.to && !a && h('div', { className: 'note relayed' },
+        `Waiting for ${current.toTitle || current.to}, who answers on their own inbox. The answer comes back here, and the agent hears it then.`),
       // A card that changed hands says so, each time, with why: one that moved silently would read as the new agent's own.
       reassignments(current, state.cards, state.presence).map((r) => h('div', { className: 'note reassigned', key: `reassigned-${r.at}` }, `${r.text} · ${time(r.at)}`)),
       (o.harness || o.host || o.herdrWorkspace || o.herdrTab) && h('div', { className: 'origin' },
@@ -863,7 +870,7 @@ export function App() {
       h(TriagePushback, { card: current }),
       // Approvals on a closed card are never sent, so a card closed before a live answer offers none.
       current.approvals && current.approvals.length > 0 && !(current.closed && (!a || a.late)) && h(Approvals, { card: current, answer: a, picks: picksOf(current), onToggle: (i, on) => toggleApproval(current, i, on) }),
-      current.archivedAt ? null
+      current.archivedAt || (current.to && !a) ? null
         : current.broadcast && !current.closed
         ? h(BroadcastForm, { key: current.id, card: current, cards: state.cards, presence: state.presence, guidance: state.guidance, onDone: skip, onSkip: skip, onDismiss: (comment) => dismiss(current, {}, comment) })
         : current.html !== undefined

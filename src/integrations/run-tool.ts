@@ -113,6 +113,7 @@ export async function runTool(ctx: ToolContext, name: string, args: Record<strin
         tags: args['tags'] as Record<string, string> | undefined,
         pullRequests: args['pullRequests'] as PullRequest | PullRequest[] | undefined,
         from: str(args['from']),
+        to: str(args['to']),
         origin: await origin(),
       };
       // A card with nothing to read shows the person a title and nothing under it. Refuse it here, where every agent's

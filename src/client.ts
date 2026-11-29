@@ -10,7 +10,7 @@ import { bodyProblemsMessage, checkDiagrams, findDiagrams } from './core/diagram
 import { InboxError, type SearchFilters, type SearchPage, type TriageFeedbackRecord } from './core/inbox.ts';
 import { isSealed, secretAccesses } from './core/sealed.ts';
 import type { AccessGrant, Candidate, SecretQuery, SourceInfo } from './core/secret-sources.ts';
-import type { AgentEvent, Answer, Card, CardGuidance, CardState, CloseKind, DefaultTags, DefaultTagsWrite, FeedbackFinding, FeedbackVerdict, GuidanceEdit, NewCard, OpenCards, Origin, PublicSubscription, PullRequest, Sealed, SecretInfo, SentCard, Template } from './core/types.ts';
+import type { AgentEvent, Answer, Card, CardGuidance, CardState, CloseKind, ContactInfo, DefaultTags, DefaultTagsWrite, FeedbackFinding, FeedbackVerdict, GuidanceEdit, InviteInfo, NewCard, OpenCards, Origin, PublicSubscription, PullRequest, Sealed, SecretInfo, SentCard, Template } from './core/types.ts';
 import { homeDir } from './node/home.ts';
 import { questionLines } from '../web/answers.js';
 import { answerFields, cardAt, cardFields, describeFields, type FieldId } from '../web/field-ids.js';
@@ -216,6 +216,15 @@ export class Client {
   /** The posted card. A revision the person won't see carries `warning`, `inheritedTags` names the keys the card
    * took from the agent's default tags, and `openCards` lists the agent's other open cards. */
   /** Post a card. The reply carries `fields`, the IDs of its forms, fields and options at the version saved. */
+  /** An invite link for another person, with the code shown once. */
+  createInvite(input: { name: string; title: string; url: string }): Promise<{ invite: InviteInfo; code: string; link: string }> { return this.call('POST', '/v1/invites', input); }
+  invites(): Promise<{ invites: InviteInfo[] }> { return this.call('GET', '/v1/invites'); }
+  revokeInvite(id: string): Promise<{ ok: true }> { return this.call('DELETE', `/v1/invites/${encodeURIComponent(id)}`); }
+  /** Accept another inbox's invite here: the other person joins this address book as a sender. */
+  acceptInvite(input: { link: string; url: string; title: string }): Promise<ContactInfo> { return this.call('POST', '/v1/invites/accept', input); }
+  contacts(): Promise<{ contacts: ContactInfo[] }> { return this.call('GET', '/v1/contacts'); }
+  removeContact(idOrName: string): Promise<{ ok: true }> { return this.call('DELETE', `/v1/contacts/${encodeURIComponent(idOrName)}`); }
+
   async post(card: NewCard): Promise<Card & { warning?: string; inheritedTags?: string[]; openCards?: OpenCards; fields: FieldId[] }> {
     await this.checkFirst('POST /v1/cards', { card: { ...card, attachments: undefined } });
     const posted = await this.call<Card & { warning?: string; inheritedTags?: string[]; openCards?: OpenCards }>('POST', '/v1/cards', card);

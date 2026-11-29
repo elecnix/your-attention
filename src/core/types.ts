@@ -14,9 +14,9 @@ export type Priority = string;
 /** `secret` is a card an older inbox stored. The inbox refuses a new one: a body asks for a secret with the secret widget. */
 export type CardKind = 'ask' | 'blocked' | 'system' | 'secret';
 export type CloseKind = 'retracted' | 'self-answered' | 'answered-in-terminal' | 'resolved' | 'expired' | 'returned' | 'dismissed';
-export type CardState = 'in-triage' | 'held' | 'open' | 'orphaned' | 'answered' | 'delivered' | 'read' | 'closed';
+export type CardState = 'in-triage' | 'held' | 'open' | 'relayed' | 'orphaned' | 'answered' | 'delivered' | 'read' | 'closed';
 export type Delivery = 'default' | 'steer' | 'followUp' | 'force';
-export type Role = 'owner' | 'agent' | 'extension';
+export type Role = 'owner' | 'agent' | 'extension' | 'peer';
 
 export interface Option {
   /** The id a pick names in the answer. An agent may post an option with only a label, which the `card_post` tool
@@ -486,6 +486,17 @@ export interface Card {
   /** The GitHub pull requests the card is about, as the caller gave them: one object when it named one, an array when it
    * named several. Only the identifier is stored; the `pr` tag keeps its own text beside this field. */
   pullRequests?: PullRequest | PullRequest[];
+  /** The contact this card was posted for, when it belongs to another person. It leaves this person's queue, and only
+   * that contact's inbox takes its answer. */
+  to?: string;
+  /** The name the contact goes by, so the page can say who the card waits on without reading the address book. */
+  toTitle?: string;
+  /** Where the card landed on the contact's inbox, once it did. */
+  relayedTo?: { contact: string; card: string; url: string };
+  /** Why this card did not reach its contact, or its answer did not come back. */
+  relayError?: { at: number; reason: string };
+  /** On a card another inbox relayed here: who sent it, so the page says where it came from. */
+  relayedFrom?: { inbox: string; url: string; title: string; card: string; agent: string; contact: string; name?: string };
   /** The card this one follows, and the card that follows it. */
   follows?: string;
   followedBy?: string;
@@ -557,6 +568,8 @@ export interface Answer {
   deliveredTo?: string[];
   readAt: number | null;
   forcedAt: number | null;
+  /** The person who answered, when the card went to another person: their name on that person's inbox, never a token. */
+  fromPerson?: string;
   previous: Omit<Answer, 'previous'>[];
 }
 
@@ -569,6 +582,74 @@ export interface Token {
   createdAt: number;
   /** An owner token kept on a machine, such as the owner-token file of your own inbox or a paired client, which acts without the PIN. A token that can travel as a link or a cookie never has it. */
   pinExempt?: boolean;
+  /** On a peer token: the contact of this inbox it stands for, and the only card that may reach it. */
+  contact?: string;
+}
+
+/** A person's other inbox, as this inbox knows it: the address book entry an accepted invite made. */
+export interface Contact {
+  id: string;
+  /** The name an agent gives in card_post's `to`, unique here. At the inbox that accepted, it is how the inviter shows itself. */
+  name: string;
+  /** The name the other person goes by, as they gave it when accepting, or as the inviter gave it. */
+  title: string;
+  /** Where the other inbox answers, such as http://office-pc.local:4815. */
+  url: string;
+  /** The other inbox's own id, when it said. */
+  inbox?: string;
+  /** The token the other inbox minted for this one, which this inbox presents there. Never sent to a client. */
+  token: string;
+  /** The id of the token this inbox minted for the other one, which it presents here. Never sent to a client. */
+  peer: string;
+  /** This inbox may send its cards to the contact. */
+  canSend: boolean;
+  /** The contact may send its cards here, and this inbox relays the answers. */
+  canReceive: boolean;
+  createdAt: number;
+  /** Why the last relay this inbox made, or answered, did not reach the contact. */
+  lastError?: { at: number; reason: string };
+}
+
+/** A contact as a client reads it: no token either way. */
+export type ContactInfo = Omit<Contact, 'token' | 'peer'>;
+
+/** An invitation to another person to receive cards from this inbox. Stored once, with the code hashed. */
+export interface Invite {
+  id: string;
+  /** SHA-256 of the code, hex. The code itself is shown once, in the link. */
+  hash: string;
+  /** The address book name the person will answer to here. */
+  name: string;
+  /** How the inviter shows itself to the person who accepts. */
+  title: string;
+  /** Where the invite link points: this inbox's address, as the person's client gave it. */
+  url: string;
+  createdAt: number;
+  expiresAt: number;
+  /** Set when another inbox accepted it, and the contact it made. */
+  usedAt?: number;
+  contact?: string;
+}
+
+/** An invite as a client reads it: never its code or its hash. */
+export type InviteInfo = Omit<Invite, 'hash'>;
+
+/** A relay this inbox still owes another one: a card, an answer or an acknowledgement. */
+export interface RelayItem {
+  key: string;
+  /** The contact whose inbox takes it. */
+  contact: string;
+  /** The path on the contact's inbox, such as /v1/relay. */
+  path: string;
+  /** The JSON body. */
+  body: unknown;
+  /** The card here that waits on it, so a failure is recorded where the person sees it. */
+  card?: string;
+  attempts: number;
+  firstAt: number;
+  nextAt: number;
+  /** A call in flight, which takes the relay until its lease runs out. */
+  calling?: boolean;
 }
 
 /** What a client asks of the inbox on a system card. */
@@ -735,6 +816,9 @@ export interface NewCard {
   /** True when the card answers the ask: the inbox asked this session for a card. Only `true` marks it, and the harness
    * sets it, never the agent. */
   asked?: boolean;
+  /** The contact of this inbox the card is for, by name. The card leaves this person's queue, and that person's answer
+   * comes back here. */
+  to?: string;
   status?: string;
   expiresAt?: number;
   rating?: number;

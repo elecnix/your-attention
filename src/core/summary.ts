@@ -52,6 +52,8 @@ export interface CardSummary {
   /** On a system card an agent's request made: that agent, whose session the origin names. */
   proposedBy?: string;
   from?: string;
+  /** The contact a card waits on, when it went to another person. */
+  to?: string;
   follows?: string;
   followedBy?: string;
   deliver: Card['deliver'];
