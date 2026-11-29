@@ -312,6 +312,17 @@ function CardBody({ draftKey, response, broken, onAction }) {
     h('div', { className: broken ? 'body-source' : 'card-body' }, h(Renderer, { response, library, initialState, ...handlers })));
 }
 
+// A body drawn on its own, as the person would see it on a card: a template filled in, or a widget placed. It takes no
+// answer, since a preview is a saved part and not a card. A body that does not read whole says so, with its fault.
+export function BodyPreview({ body }) {
+  const [own, setOwn] = React.useState(null);
+  const mine = own && own.body === body ? own : null;
+  return h(React.Fragment, null,
+    !mine && h(BodyCheck, { key: 'check', body, onParsed: (p) => setOwn({ body, faults: bodyFaults(body, p) }) }),
+    mine && mine.faults.length > 0 && h('div', { className: 'note warn body-preview-fault' }, 'Part of this body does not draw. Its first fault reads: ', mine.faults[0]),
+    h('div', { className: 'card-body body-preview' }, h(Renderer, { response: body, library, onAction: () => {} })));
+}
+
 // A card the agent closed while you looked at it, or one you dismissed: it collapses to its outcome, and opens again on
 // demand. A dismissal also shows the draft the person had on screen, which no agent reads. A card its agent took back
 // shows the answer the person had typed and not sent, with a button that sends it anyway and one that discards it.
@@ -1593,18 +1604,18 @@ const bodyError = (r) => r.json().then(
   () => Promise.reject(new Error(`The inbox answered ${r.status}.`)));
 
 /** The frame the page's dialogs share: the backdrop click, the escape key and the heading. */
-function BarDialog({ dialogRef, className, titleId, title, onClose, children }) {
+export function BarDialog({ dialogRef, className, titleId, title, onClose, children }) {
   return h('dialog', { ref: dialogRef, className, onClose, onClick: (e) => { if (e.target === dialogRef.current) onClose(); }, 'aria-labelledby': titleId },
     h('h2', { id: titleId }, title), children);
 }
 
 /** A top-bar button that shows an icon, named for a screen reader and on hover. */
-function BarIconButton({ className, label, onClick, children }) {
+export function BarIconButton({ className, label, onClick, children }) {
   return h('button', { type: 'button', className, onClick, 'aria-label': label, title: label }, children);
 }
 
 /** The 22-pixel icon of a top-bar button, drawn with the stroke every one of them shares. */
-function BarIcon({ children }) {
+export function BarIcon({ children }) {
   return h('svg', { viewBox: '0 0 16 16', width: 22, height: 22, 'aria-hidden': 'true', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 }, children);
 }
 
