@@ -86,18 +86,25 @@ describe('a plaintext secret file in a home', () => {
     } finally { done(); }
   });
 
-  it('answers nothing for a home with no secrets folder, and lists a file without following a symlink out of the home', () => {
+  it('answers nothing for a home with no secrets folder', () => {
     const { home: dir, root, done } = home([]);
     try {
       assert.deepEqual(secretFiles(dir), []);
       assert.equal(check(dir, root).stale.length, 0);
+    } finally { done(); }
+  });
+
+  // Windows needs a privilege for a symlink, and the check never follows one on any system.
+  it('lists a linked folder as one entry, and walks no further', { skip: process.platform === 'win32' ? 'a symlink needs a privilege that a test runner lacks' : false }, () => {
+    const { home: dir, root, done } = home([]);
+    try {
       const outside = path.join(dir, 'outside');
       fs.mkdirSync(outside);
       fs.writeFileSync(path.join(outside, 'VALUE'), MARKER);
       fs.mkdirSync(path.join(dir, 'secrets', 'agent'), { recursive: true });
       fs.symlinkSync(outside, path.join(dir, 'secrets', 'agent', 'linked'));
-      const listed = secretFiles(dir).map((f) => f.file);
-      assert.deepEqual(listed, ['secrets/agent/linked'], 'a linked folder is listed as one entry and never walked');
+      assert.deepEqual(secretFiles(dir).map((f) => f.file), ['secrets/agent/linked']);
+      assert.equal(check(dir, root).stale.length, 1, 'the link is reported, and the file it points at is never read');
     } finally { done(); }
   });
 });
