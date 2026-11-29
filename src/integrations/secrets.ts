@@ -184,7 +184,9 @@ export class SecretRequests {
     // A name behind an escaped dollar is text the shell leaves alone. A single-quoted span is text to the shell that
     // runs the command, but any other shell, an `eval` or a `source` expands it again, so the span comes out only when
     // the command names none of those.
-    const nested = /\b(?:ba|z|k|da)?sh\b|\beval\b|\bsource\b/.test(command);
+    // A shell word at the start of a command, after a separator, or behind a path: `bash`, `/bin/sh`, `| sh`, `$(zsh`.
+    // A filename such as `deploy.sh` names no shell.
+    const nested = /(?:^|[\s;&|(`])(?:[^\s]*\/)?(?:ba|z|k|da)?sh\b|(?:^|[\s;&|(`])(?:eval|source)\b/.test(command);
     // A nested command may hand the child a real reference where this shell saw an escaped dollar, and may expand a
     // quoted span again, so its text stays as it is.
     const expands = nested ? command : command.replace(/\\\$/g, '').replace(/'[^']*'/g, '');
@@ -199,6 +201,11 @@ export class SecretRequests {
     }
     if (!asks.length) return undefined;
     return `This command reads ${asks.join(' and ')}, so it would run without the value. It did not run.`;
+  }
+
+  /** Drops every request `card` made, for a card the agent closed or answered for good. */
+  forgetCard(card: string): void {
+    for (const name of [...this.asked.keys()]) this.forget(name, card);
   }
 
   /** Drops the request `card` made for `name`, and no other card's. */

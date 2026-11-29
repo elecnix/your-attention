@@ -231,6 +231,8 @@ export async function runTool(ctx: ToolContext, name: string, args: Record<strin
     }
     case 'card_close':
       await inbox.close(String(args['card_id']), args['kind'] as CloseKind, String(args['outcome'] ?? ''));
+      // A card the agent takes back asks for nothing more, so a command that reads its name stops waiting on it.
+      ctx.secrets.forgetCard(String(args['card_id']));
       return 'Closed.';
     case 'card_triage_feedback': {
       const findings = Array.isArray(args['findings']) ? (args['findings'] as FeedbackFinding[]) : undefined;

@@ -63,6 +63,17 @@ describe('a command that reads a secret the session asked for', () => {
     assert.match(secrets.missingIn("echo 'printf %s \"$DEPLOY_TOKEN\"' | sh", AGENT) ?? '', /waiting on card card-DEPLOY_TOKEN/);
     assert.match(secrets.missingIn('eval "printf %s \\"$DEPLOY_TOKEN\\""', AGENT) ?? '', /waiting on card card-DEPLOY_TOKEN/);
     assert.equal(secrets.missingIn("printf '%s' '$DEPLOY_TOKEN'", AGENT), undefined);
+    // A filename that ends in sh names no shell, so its single-quoted arguments stay text.
+    assert.equal(secrets.missingIn("deploy.sh --token '$DEPLOY_TOKEN'", AGENT), undefined);
+    assert.match(secrets.missingIn("deploy.sh --token '$DEPLOY_TOKEN' | sh", AGENT) ?? '', /waiting on card/);
+  });
+
+  it('drops a request whose card the agent closed', async () => {
+    const secrets = new SecretRequests(() => NOW);
+    const { card } = await asked(secrets, 'DEPLOY_TOKEN', 'the release deploy');
+    assert.match(secrets.missingIn('printf %s "$DEPLOY_TOKEN"', AGENT) ?? '', /waiting on card/);
+    secrets.forgetCard(card.id);
+    assert.equal(secrets.missingIn('printf %s "$DEPLOY_TOKEN"', AGENT), undefined);
   });
 
   it('keeps whichever card still waits on a name when the other one is declined', async () => {
