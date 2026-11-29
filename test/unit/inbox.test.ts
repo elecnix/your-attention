@@ -468,3 +468,25 @@ describe('presence pruning', () => {
   });
 });
 
+
+describe('saved templates and widgets', () => {
+  it('records the agent that saved each version, so the page can name it', () => {
+    const { inbox } = setup();
+    inbox.saveTemplate('plan', 'root = TextContent("one")', 'Make it shorter', { agent: 'claude:planner' });
+    const saved = inbox.saveTemplate('plan', 'root = TextContent("two")', undefined, { agent: 'pi:planner' });
+    assert.deepEqual(saved.versions.map((v) => v.agent), ['claude:planner', 'pi:planner']);
+    const widget = inbox.saveWidget('pr', 'root = Card([])', undefined, { agent: 'claude:reviewer', when: 'When a card reviews a pull request.' });
+    assert.equal(widget.versions[0]!.agent, 'claude:reviewer');
+    assert.equal(widget.versions[0]!.when, 'When a card reviews a pull request.');
+  });
+
+  it('keeps a version no agent signed as one with no agent, as an older inbox wrote it', () => {
+    const { inbox } = setup();
+    assert.equal(inbox.saveTemplate('bare', 'root = TextContent("x")').versions[0]!.agent, undefined);
+  });
+
+  it('refuses an agent longer than the inbox keeps on a card', () => {
+    const { inbox } = setup();
+    assert.throws(() => inbox.saveTemplate('long', 'root = TextContent("x")', undefined, { agent: 'a'.repeat(81) }), InboxError);
+  });
+});

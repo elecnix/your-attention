@@ -501,8 +501,8 @@
   .resizer:hover::after, .resizer:focus-visible::after, .resizer.dragging::after { background: var(--accent); }
   .resizer:focus-visible { outline: none; }
   .clear-dealt { display: block; margin: 16px 0 4px; }
-  .phone, .devices-open { display: inline-flex; color: var(--muted); background: none; border: 0; padding: 0; cursor: pointer; }
-  .phone:hover, .phone:focus-visible, .devices-open:hover, .devices-open:focus-visible { color: var(--ink); }
+  .phone, .devices-open, .templates-open { display: inline-flex; color: var(--muted); background: none; border: 0; padding: 0; cursor: pointer; }
+  .phone:hover, .phone:focus-visible, .devices-open:hover, .devices-open:focus-visible, .templates-open:hover, .templates-open:focus-visible { color: var(--ink); }
   .muted { color: var(--muted); }
   .dialog-frame { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--ink); padding: 20px; width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; }
   .dialog-frame::backdrop { background: rgb(0 0 0 / .45); }
@@ -525,6 +525,31 @@
   .devices-dialog .device-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; flex-basis: 100%; }
   .devices-dialog .device-actions .note { font-size: calc(12px * var(--text-scale)); margin: 0; flex-basis: 100%; }
   .dialog-frame .note, .dialog-frame .muted { font-size: calc(13px * var(--text-scale)); }
+  /* Saved templates and widgets: a wider dialog than the rest, since a version is drawn beside its source. */
+  .saved-dialog { width: min(960px, calc(100vw - 32px)); }
+  .saved-dialog h3 { font-size: calc(15px * var(--text-scale)); margin: 14px 0 6px; }
+  .saved-dialog .saved-detail-title { font-size: calc(17px * var(--text-scale)); font-weight: 600 !important; margin: 2px 0 2px; }
+  /* The page sets every element's weight and family with !important, so a heavier line of the dialog says so too. */
+  .saved-dialog h4 { font-size: calc(13px * var(--text-scale)); margin: 0 0 6px; color: var(--muted); font-weight: 600 !important; }
+  .saved-section:first-of-type h3 { margin-top: 10px; }
+  .saved-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .saved-row { display: flex; align-items: baseline; gap: 6px 10px; flex-wrap: wrap; width: 100%; text-align: left; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; cursor: pointer; }
+  .saved-row:hover, .saved-row:focus-visible { border-color: var(--accent); }
+  .saved-name { font-family: var(--font-code) !important; font-size: calc(14px * var(--text-scale)); overflow-wrap: anywhere; }
+  /* The facts of a row give way last, so a long name never hides the version or the agent that saved it. */
+  .saved-facts { font-size: calc(12px * var(--text-scale)); color: var(--muted); }
+  .saved-kind { margin-left: auto; font-size: calc(11px * var(--text-scale)); color: var(--muted); text-transform: uppercase; letter-spacing: .06em !important; }
+  .saved-picker { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; margin: 8px 0 4px; }
+  .saved-version { font: inherit; font-size: calc(13px * var(--text-scale)); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; cursor: pointer; }
+  .saved-version.on { border-color: var(--accent); color: var(--accent); font-weight: 600 !important; }
+  .saved-note { font-size: calc(13px * var(--text-scale)); overflow-wrap: anywhere; }
+  .saved-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 10px 0 4px; align-items: start; }
+  .saved-pane { min-width: 0; }
+  .saved-pane .body-preview, .saved-pane .body-preview-fault { border: 1px solid var(--line); border-radius: 8px; padding: 10px; background: var(--bg); }
+  .saved-source { margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); overflow: auto; max-height: 60vh; }
+  .saved-source code { font-family: var(--font-code); font-size: calc(12px * var(--text-scale)); white-space: pre; }
+  .saved-dialog .qr-actions { gap: 8px; }
+  .saved-dialog .saved-back { margin-right: auto; }
   /* All agents: one folded line of the queue, which opens into the list the person sends a card from and pins. The
      rows are the queue's own width, so the actions sit at the right and the field opens under the row it belongs to. */
   .all-agents { margin: 2px 8px 0; }
@@ -566,6 +591,14 @@
     .bar h1 { order: 0; }
     .status-pill { order: 1; }
     .phone, .devices-open, .repo { order: 1; min-width: 44px; min-height: 44px; align-items: center; justify-content: center; }
+    /* Four icons and the title do not fit one row of a phone: the templates button shares the row the notify switch has, so the
+       title, the status dot and the links keep the row they have. */
+    .templates-open { order: 3; min-width: 44px; min-height: 44px; align-items: center; justify-content: center; }
+    /* A version drawn beside its source needs a wider screen: on a phone the source sits under the drawing. */
+    .saved-grid { grid-template-columns: 1fr; }
+    /* The section heading already says which kind a row is, and a phone needs the line it would take. */
+    .saved-kind { display: none; }
+    .saved-source { max-height: 40vh; }
     .bar-inner::after { content: ""; order: 2; flex-basis: 100%; height: 0; }
     .queue-head .search-field { order: 2; flex: 1 1 100%; margin: 4px 0; height: 36px; font-size: 16px; }
     .notify { order: 3; min-height: 40px; }
