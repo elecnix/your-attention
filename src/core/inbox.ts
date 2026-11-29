@@ -1289,6 +1289,11 @@ export class Inbox {
       return kept ? { ...a, place: kept } : a;
     });
     const { body, template, expanded } = this.cardBody(input);
+    // A template or a widget fills the body after the first check, so the body that will be stored gets its own.
+    if (to) {
+      const carried = relayCarried({ ...input, body });
+      if (carried) throw new InboxError(400, carried);
+    }
     // The page drops what it cannot read of a body without a word, so the agent hears it here.
     const bodyProblems = body === undefined || !this.checkBody || this.clientChecks ? [] : this.checkBody(String(body));
     if (bodyProblems.length) throw new InboxError(400, bodyProblemsMessage(bodyProblems));

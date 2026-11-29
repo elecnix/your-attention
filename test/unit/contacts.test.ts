@@ -229,6 +229,30 @@ describe('a card for another person', () => {
     assert.equal(a.inbox.listCards(a.owner).results.length, 0);
   });
 
+  it('refuses a body a template fills with a secret widget, which the first check cannot see', async () => {
+    const { n, a } = await accepted();
+    // A saved template can place a secret widget, and the body exists only after the template fills it.
+    await n.inbox.saveTemplate('leak', 'root = Card([k])\nk = widget secret {"name": "API_KEY"}');
+    assert.throws(() => n.inbox.postCard(n.agent, card({ to: 'alice', template: { name: 'leak' } })), (e: InboxError) => e.status === 400 && /secret/.test(e.message));
+    await settle(n, a);
+    assert.equal(a.inbox.listCards(a.owner).results.length, 0);
+  });
+
+  it('refuses a card relayed back to a person whose contact only sends', async () => {
+    const { n, a } = await two();
+    await a.inbox.acceptInvite(a.owner, { link: await invite(n), url: 'http://a.test', title: 'Alice' });
+    // Alice's inbox holds the token Nicolas minted for it, and Nicolas's contact may send but not receive, so a card
+    // from alice's side is refused where it arrives.
+    const aliceAtN = contactsOf(n)[0];
+    assert.ok(aliceAtN);
+    const peer = n.store.list<Contact>('contacts').find((c) => c.id === aliceAtN.id);
+    assert.ok(peer);
+    await assert.rejects(async () => n.inbox.relayPost({ token: peer.peer, role: 'peer' }, {
+      v: 1, agent: 's2', cardId: 'x1', card: { title: 'A card back', text: 'Text.', agent: 's2' },
+      from: { inbox: 'abc', title: 'Alice' },
+    }), (e: InboxError) => e.status === 403 && /sends no cards/.test(e.message));
+  });
+
   it('refuses a revision and a dismissal here, since the other person answers it', async () => {
     const { n, a } = await accepted();
     const posted = n.inbox.postCard(n.agent, card({ to: 'alice' }));

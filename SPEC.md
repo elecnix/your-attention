@@ -94,11 +94,12 @@ Each page opens a WebSocket at `/v1/ws?page=1&viewer=<page id>&unlock=<unlock to
 
 ## Clients and tokens
 
-Each client sends `Authorization: Bearer <token>`. A token has one of three roles:
+Each client sends `Authorization: Bearer <token>`. A token has one of four roles:
 
 - `owner` reads every card and answers them. The built-in page and other front-ends use it.
 - `agent` posts cards and receives the answers to them. It can also search past answers.
 - `extension` reads every card and the presence of the person, and answers hook calls. Triage uses it.
+- `peer` is a contact's inbox, which posts a card here and answers one this inbox sent it. It reaches the relay routes and nothing else ([A peer token](#a-peer-token)).
 
 The inbox stores a SHA-256 hash of each token, never the token. The page signs in with `POST /v1/login {token}`, which sets an `HttpOnly`, `SameSite=Strict` cookie. A write that uses the cookie must also send the `x-your-attention: 1` header, which a cross-site form can't set.
 
@@ -929,7 +930,7 @@ The recipient posts it as any card, with its own card id and its own triage, so 
 
 ### The answer, and what returns
 
-The person answers the card on their own inbox as any card. The answer stores there with `fromPerson`, the name of the other person; its card waits in `delivered` until the other inbox takes the answer, and in `read` once the agent acknowledges it. The inbox then relays the answer to the poster's `POST /v1/relay/answer {card, answer: {version, values, comment, delivery}}`, with the token that the poster created.
+The person answers the card on their own inbox as any card. The answer stores there with `fromPerson`, the name of the other person. Its card reads `answered` until the other inbox takes the answer; then it reads `delivered`, and `read` once the agent acknowledges it. The inbox then relays the answer to the poster's `POST /v1/relay/answer {card, answer: {version, values, comment, delivery}}`, with the token that the poster created.
 
 The poster takes it only from the contact that the card named, and stores it as the answer to its own card, with `fromPerson`, so every state, every delivery state and the agent stream see it as any answer. A card for another person keeps version 1, since it cannot be revised.
 

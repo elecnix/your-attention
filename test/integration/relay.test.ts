@@ -9,8 +9,14 @@ import { runCli, serveForTest, start, type Harness } from './harness.ts';
 /** Two inboxes side by side, both stopped however a test ends. */
 async function two(): Promise<{ n: Harness; a: Harness; done: () => Promise<void> }> {
   const n = await start();
-  const a = await start();
-  return { n, a, done: async () => { await Promise.all([n.stop(), a.stop()]); } };
+  try {
+    const a = await start();
+    return { n, a, done: async () => { await Promise.all([n.stop(), a.stop()]); } };
+  } catch (e) {
+    // A second inbox that fails to start leaves the first running, and the test process alive.
+    await n.stop();
+    throw e;
+  }
 }
 
 /** Wait for a condition over the two inboxes, since each answer travels as an HTTP call they make to each other. */
