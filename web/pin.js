@@ -66,7 +66,8 @@ export async function passkeyEnrol(current, label) {
     return { status: 0, body: { error: cancelled(e) ? 'The passkey was cancelled or timed out. Nothing changed.' : `This browser could not make a passkey: ${(e && e.message) || 'the prompt failed'}.` } };
   }
   const r = credential.response;
-  return send('POST', 'v1/passkeys', { clientDataJSON: b64url(r.clientDataJSON), attestationObject: b64url(r.attestationObject), transports: typeof r.getTransports === 'function' ? r.getTransports() : [], label });
+  // The register call proves the same PIN as the options call, so neither half of an enrolment rests on a session alone.
+  return send('POST', 'v1/passkeys', { clientDataJSON: b64url(r.clientDataJSON), attestationObject: b64url(r.attestationObject), transports: typeof r.getTransports === 'function' ? r.getTransports() : [], label, current });
 }
 
 /** The passkeys enrolled at this inbox, as the owner's route lists them. */

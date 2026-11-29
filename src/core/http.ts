@@ -702,6 +702,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       }
       if (method === 'POST' && !b) {
         const body = (await readJson<Partial<Registration> & { current?: unknown } | null>(req, BODY_LIMIT.other)) ?? {};
+        const refusal = await currentPin(body.current, gate.gated);
+        if (refusal) return refusal;
         try { return json({ passkey: await inbox.passkeys.register(me.token, req.headers.get('origin'), body) }); } catch (e) { return refusedPasskey(e); }
       }
       if (method === 'DELETE' && b) {

@@ -170,7 +170,8 @@ async function enrol(s: PasskeyPage, page: { unlock: string; current: () => Prom
   const options = await s.json<CreationOptions>(await s.call('POST', '/v1/passkeys/options', { cookie: s.link, unlock: page.unlock, body: { current: await page.current() }, origin }));
   assert.ok(options.challenge, 'the inbox hands out a challenge');
   const attestation = await fake.create(origin, options);
-  const res = await s.call('POST', '/v1/passkeys', { cookie: s.link, unlock: page.unlock, body: attestation, origin });
+  // The register call proves the same PIN as the options call.
+  const res = await s.call('POST', '/v1/passkeys', { cookie: s.link, unlock: page.unlock, body: { ...attestation, current: await page.current() }, origin });
   const body = await s.json<{ passkey?: { id: string }; error?: string }>(res);
   assert.equal(res.status, 200, body.error);
   return { fake, id: body.passkey?.id ?? '', options, createdAt: clock.at };
@@ -406,7 +407,7 @@ describe('a passkey beside the PIN', () => {
     const good = await fake.create(ORIGIN, options);
     // A CBOR map whose `fmt` value is a one-byte text string of 0xff, which no UTF-8 decoder takes.
     const broken = new Uint8Array([0xa1, 0x63, 0x66, 0x6d, 0x74, 0x61, 0xff]);
-    const res = await s.call('POST', '/v1/passkeys', { cookie: s.link, unlock: page.unlock, body: { ...good, attestationObject: toB64url(broken) } });
+    const res = await s.call('POST', '/v1/passkeys', { cookie: s.link, unlock: page.unlock, body: { ...good, attestationObject: toB64url(broken), current: await page.current() } });
     assert.equal(res.status, 400);
     assert.match(((await s.json<{ error?: string }>(res)).error ?? ''), /UTF-8/);
   });
@@ -416,13 +417,24 @@ describe('a passkey beside the PIN', () => {
     const page = await s.page();
     const rsa = await FakeAuthenticator.make(crypto.getRandomValues(new Uint8Array(32)), 'rsa');
     const options = await s.json<CreationOptions>(await s.call('POST', '/v1/passkeys/options', { cookie: s.link, unlock: page.unlock, body: { current: await page.current() } }));
-    const res = await s.call('POST', '/v1/passkeys', { cookie: s.link, unlock: page.unlock, body: await rsa.create(ORIGIN, options) });
+    const res = await s.call('POST', '/v1/passkeys', { cookie: s.link, unlock: page.unlock, body: { ...(await rsa.create(ORIGIN, options)), current: await page.current() } });
     assert.equal(res.status, 200, JSON.stringify(await s.json(res)));
     const lock = await locked(rsa, s);
     assert.equal(lock.status, 200);
     const open = await s.call('POST', '/v1/unlock/passkey', { cookie: s.link, body: lock.assertion });
     assert.equal(open.status, 200);
     assert.ok((await s.json<{ unlock?: string }>(open)).unlock);
+  });
+
+  it('needs the PIN on the register call, not only on the options call', async () => {
+    const s = await setup();
+    const page = await s.page();
+    const fake = await FakeAuthenticator.make();
+    const options = await s.json<CreationOptions>(await s.call('POST', '/v1/passkeys/options', { cookie: s.link, unlock: page.unlock, body: { current: await page.current() } }));
+    const attestation = await fake.create(ORIGIN, options);
+    assert.equal((await s.call('POST', '/v1/passkeys', { cookie: s.link, unlock: page.unlock, body: attestation })).status, 403);
+    assert.equal((await s.call('POST', '/v1/passkeys', { cookie: s.link, unlock: page.unlock, body: { ...attestation, current: await s.key('1111') } })).status, 401);
+    assert.equal((await s.call('POST', '/v1/passkeys', { cookie: s.link, unlock: page.unlock, body: { ...attestation, current: await page.current() } })).status, 200);
   });
 
   it('refuses an agent token every passkey route', async () => {

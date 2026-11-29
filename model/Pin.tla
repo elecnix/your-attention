@@ -124,11 +124,12 @@ ReadFile == /\ GateOnPage => (~Gated \/ unlocked \/ AttachmentOpen)
            /\ UNCHANGED <<unlocked, exempt, tries, lockouts, inLockout, since, didRead, didAnswer,
                           asked, spent, passUnlocks, held, everUnlocked>>
 
-\* A locked tab asks for a one-time challenge. Asking spends no PIN try.
+\* A locked tab asks for a one-time challenge. Asking spends no PIN try, and a new challenge is fresh.
 Ask == /\ asked < MAXASKS
        /\ asked' = asked + 1
+       /\ spent' = FALSE
        /\ UNCHANGED <<unlocked, exempt, tries, lockouts, inLockout, since, didRead, didAnswer, filed,
-                      spent, passUnlocks, held, everUnlocked>>
+                      passUnlocks, held, everUnlocked>>
 
 \* The authenticator answers the outstanding challenge, and the inbox spends it whatever comes of the
 \* answer. It opens the tab only when the challenge was unused, the origin is the inbox's own, and the
