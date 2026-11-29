@@ -143,7 +143,13 @@ export function matches(file: string, glob: string): boolean {
 /** The pattern that makes Cite skip `file`, or undefined when Cite reviews it. `paths_ignore` adds to Cite's own skip
  * list, which this check does not restate: it answers what the repository file adds. */
 export function skipPattern(file: string, ignore: string[]): string | undefined {
-  return ignore.find((glob) => matches(file, glob));
+  return ignore.find((glob) => {
+    try {
+      return matches(file, glob);
+    } catch (e) {
+      throw new Error(`the pattern ${glob} does not compile: ${(e as Error).message}`);
+    }
+  });
 }
 
 /** The paths Cite reviews out of `files`. */
@@ -170,11 +176,18 @@ if (isMain) {
     console.error(`cite-scope: ${(e as Error).message}`);
     process.exit(2);
   }
+  // A pattern that reads but does not compile fails the same way, and the whole run answers 2 so no caller mistakes a
+  // broken config for an empty scope.
   let reviewed = 0;
-  for (const file of paths) {
-    const glob = skipPattern(file, scope.ignore);
-    if (glob === undefined) { console.log(`review ${file}`); reviewed += 1; }
-    else console.log(`skip ${file} (${glob})`);
+  try {
+    for (const file of paths) {
+      const glob = skipPattern(file, scope.ignore);
+      if (glob === undefined) { console.log(`review ${file}`); reviewed += 1; }
+      else console.log(`skip ${file} (${glob})`);
+    }
+  } catch (e) {
+    console.error(`cite-scope: ${(e as Error).message}`);
+    process.exit(2);
   }
   process.exit(paths.length && !reviewed ? 1 : 0);
 }

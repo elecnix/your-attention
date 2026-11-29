@@ -2,6 +2,8 @@
 // reviewed. The settings come from `.github/cite.yml`, which is the file Cite reads, not a copy of it.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { matches, readCiteConfig, reviewable, skipPattern } from '../../scripts/cite-scope.ts';
@@ -80,6 +82,13 @@ describe('Cite leaves the TLA+ specifications out of its scope', () => {
     const missing = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'scripts', 'cite-scope.ts'), '--config', path.join(ROOT, 'test', 'fixtures', 'cite-absent.yml'), 'model/Otp.tla'], { encoding: 'utf8' });
     assert.equal(missing.status, 2, 'a config that cannot be read is not "nothing to review"');
     assert.match(missing.stderr, /cite-scope: /);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cite-scope-'));
+    const broken = path.join(dir, 'cite.yml');
+    fs.writeFileSync(broken, 'paths_ignore: ["[z-a]"]\n');
+    const invalid = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'scripts', 'cite-scope.ts'), '--config', broken, 'src/core/http.ts'], { encoding: 'utf8' });
+    fs.rmSync(dir, { recursive: true, force: true });
+    assert.equal(invalid.status, 2, 'a pattern that does not compile is a config failure, not an empty scope');
+    assert.match(invalid.stderr, /does not compile/);
   });
 
   it('adds no pattern when the config names none', () => {
