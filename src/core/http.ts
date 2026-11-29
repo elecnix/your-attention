@@ -673,8 +673,14 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
 
     // A lookup answers metadata, never a value: a value leaves a source only inside the owner's answer.
     if (a === 'secrets') {
+      const agent = url.searchParams.get('agent') ?? undefined;
       if (method === 'POST' && b === 'lookup' && !c) return json(await inbox.secretLookup(me, await readJson<unknown>(req, BODY_LIMIT.open)));
       if (method === 'GET' && b === 'sources' && !c) return json({ sources: await inbox.secretSourceList(me) });
+      if (method === 'GET' && !b) return json({ secrets: inbox.listSecrets(me, agent) });
+      if (method === 'POST' && b && c === 'open') return json(await inbox.openSecret(me, b, (await readJson<{ agent?: unknown; publicKey?: unknown }>(req, BODY_LIMIT.open)) ?? {}));
+      if (method === 'GET' && b && !c) return json(inbox.getSecret(me, b, agent));
+      if (method === 'PATCH' && b && !c) return json({ secret: inbox.expireSecret(me, b, (await readJson<{ expiresAt?: unknown }>(req, BODY_LIMIT.open)) ?? {}) });
+      if (method === 'DELETE' && b && !c) return json({ secret: inbox.forgetSecret(me, b, agent) });
       return json({ error: 'not found' }, 404);
     }
     // The broker's key seals the password of a privileged action in the page, and the audit says who approved what.
@@ -762,6 +768,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
             delivery: body['delivery'] as Delivery | undefined,
             version: body['version'] as number | undefined,
             by: me,
+            revokeSecrets: body['revokeSecrets'] as string[] | undefined,
           });
           // The owner's answer types each approval it turned on into its pane, and the reply says how each went.
           return json((await inbox.sendApprovals(me, b)) ?? saved);

@@ -656,6 +656,58 @@ export function GrantRevoke({ card, answer }) {
     errors[field] && h('div', { className: 'note warn', role: 'alert' }, `${field} is not revoked: ${errors[field]}`))));
 }
 
+/** When a secret's deadline falls, as the person reads it: the hour alone on the day it ends, the day and the hour
+ * of this machine's zone after that. The hover of the row gives the whole moment. */
+const deadline = (t) => {
+  const d = new Date(t);
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', timeZoneName: 'short' });
+  return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${time}`;
+};
+
+/** What one held secret says after its name: when it arrived, the card it came from, its deadline, and the source that
+ * released it. `cards` holds the state's summaries, so a record from another card of the agent names that card's title,
+ * and one whose card the state leaves out falls back to the card's id. */
+function holdingFacts(record, cards, now) {
+  const origin = (cards || []).find((c) => c.id === record.card);
+  const source = record.source ? `, from ${record.source.name} on ${record.source.instance}` : '';
+  return `received ${cardAge(now - record.receivedAt)}, from "${origin ? origin.title : record.card}", until ${deadline(record.expiresAt)}${source}`;
+}
+
+/** The secrets one agent holds, at the end of the card the person is reading. `secrets` is the card reply's list, which
+ * holds the live records alone. A card that waits for an answer draws a checkbox per row, checked while the person
+ * keeps the secret: unchecking one marks it to be revoked with that answer, and `onMark(id, on)` keeps the marks. A card
+ * already answered passes `onForget` instead, which draws the same list read-only with a Forget button per row; that call
+ * ends the record there and then and answers with a reason or null. A card whose agent holds nothing draws nothing. */
+export function SecretHoldings({ secrets, cards, marks = [], onMark, onForget }) {
+  const [busy, setBusy] = React.useState({});
+  const [errors, setErrors] = React.useState({});
+  if (!Array.isArray(secrets) || !secrets.length) return null;
+  const now = Date.now();
+  const forget = async (id) => {
+    setBusy((b) => ({ ...b, [id]: true }));
+    setErrors((e) => ({ ...e, [id]: null }));
+    let why = null;
+    try { why = await onForget(id); } catch (e) { why = String(e.message || e); }
+    setBusy((b) => ({ ...b, [id]: false }));
+    setErrors((e) => ({ ...e, [id]: why || null }));
+  };
+  return h('fieldset', { className: 'secret-holdings' },
+    h('legend', null, 'Secrets this agent holds'),
+    secrets.map((s) => (onForget
+      ? h('div', { key: s.id, className: 'holding-row' },
+        h('span', { className: 'holding-text' },
+          h('span', { className: 'holding-name' }, s.name),
+          h('span', { className: 'holding-facts', title: new Date(s.expiresAt).toLocaleString() }, holdingFacts(s, cards, now))),
+        h('button', { type: 'button', className: 'btn', disabled: !!busy[s.id], onClick: () => forget(s.id) }, `Forget ${s.name}`))
+      : h('label', { key: s.id, className: 'holding-row' },
+        h('input', { type: 'checkbox', checked: !marks.includes(s.id), 'aria-label': `Keep ${s.name}: uncheck to take it back with your answer`, onChange: (e) => onMark(s.id, e.target.checked) }),
+        h('span', { className: 'holding-text' },
+          h('span', { className: 'holding-name' }, s.name),
+          h('span', { className: 'holding-facts', title: new Date(s.expiresAt).toLocaleString() }, holdingFacts(s, cards, now)))))),
+    !onForget && h('p', { className: 'holding-why' }, 'An unchecked secret is taken back when you send your answer, not before. A checked one stays with this agent until its deadline.'),
+    Object.entries(errors).filter(([, why]) => why).map(([id, why]) => h('div', { key: id, className: 'note warn', role: 'alert' }, `Not forgotten: ${why}`)));
+}
+
 /** The secrets typed on a card, each sealed with the public key its field shows, by field name. `names` lists the
  * card's secret fields now: a value typed in a field that a revision dropped or renamed is forgotten, never sent. It
  * throws when a value cannot be sealed, and that field says why. */

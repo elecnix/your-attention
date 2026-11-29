@@ -116,6 +116,13 @@ describe('the watcher filters', () => {
     for (const ev of [change, other, { type: 'code' } as const, { type: 'hello', role: 'owner' } as const]) assert.equal(keepEvent(ev, {}), true);
   });
 
+  it('keeps a secret end for the agent --agent names', () => {
+    const secret = { id: 'k1', agent: 'cli:watch', name: 'API_KEY', card: 'c1', field: 'API_KEY', receivedAt: 0, expiresAt: 1, ceiling: 1, opens: 0, scope: 'session' as const, case: 'ab12', state: 'revoked' as const, endedAt: 1, endedBy: 'person' as const };
+    const ended = { type: 'secret' as const, id: 'e1', secret, reason: 'revoked' as const };
+    assert.equal(keepEvent(ended, { agent: 'cli:watch' }), true);
+    assert.equal(keepEvent(ended, { agent: 'cli:other' }), false);
+  });
+
   it('keeps the cards and presence of the agent --agent names, and the hello lines', () => {
     const filter = { agent: 'cli:watch' };
     assert.equal(keepEvent(change, filter), true);

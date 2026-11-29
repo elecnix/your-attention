@@ -7,7 +7,7 @@ import { accessValue, answerValues, cardSource, changeSteps, describe, formValue
 import { cardAge } from '../../web/age.js';
 import { CLOSED_LABEL, STATE_LABEL, agentName, presenceOf, reassignments, type InboxState, type Queue } from '../../web/queue.js';
 import type { CardSummary } from '../core/summary.ts';
-import type { Answer, Attachment, Card, Presence } from '../core/types.ts';
+import type { Answer, Attachment, Card, Presence, SecretInfo } from '../core/types.ts';
 import { BodyRenderer, FormStore, parse, type Action, type BodyContext, type Widget } from './body.ts';
 import { Doc, type Span } from './doc.ts';
 import type { KeyEvent } from './input.ts';
@@ -82,6 +82,8 @@ export class CardView {
   private readonly everSecret = new Set<string>();
   /** Each secret_access field on the card, by field name, as the last draw found them. */
   readonly access: BodyContext['access'] = new Map();
+  /** The secrets this agent holds, as GET /v1/cards/<id> lists them: metadata only, and live records only. */
+  holdings: SecretInfo[] = [];
   focus: string | undefined;
   /** Where the focus goes at the first draw, when the card was entered before it had stops. */
   private pendingFocus: 'first' | 'last' | undefined;
@@ -348,6 +350,18 @@ export class CardView {
       this.renderer.render(result);
       for (const name of this.secrets.keys()) this.everSecret.add(name);
       linkStops();
+    }
+
+    // What this agent holds, so the person sees it on the card they are already reading. The terminal lists it; the
+    // page and `your-attention secret list` take one back.
+    if (this.holdings.length) {
+      doc.gap();
+      doc.para([{ text: 'Secrets this agent holds', style: { ...st.dim, bold: true } }]);
+      for (const held of this.holdings) {
+        const from = held.card === card.id ? 'this card' : s.cards.find((c) => c.id === held.card)?.title ?? held.card;
+        const source = held.source ? `, from ${sanitize(held.source.name)} on ${sanitize(held.source.instance)}` : '';
+        doc.para([{ text: `${sanitize(held.name)}  received ${time(held.receivedAt)}, from "${sanitize(from)}", until ${time(held.expiresAt)}${source}`, style: st.dim }], { first: [{ text: '  • ', style: st.dim }] });
+      }
     }
 
     if (a) {

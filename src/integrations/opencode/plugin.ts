@@ -138,6 +138,11 @@ export function createPlugin(z: unknown) {
           if (secrets.revoke(ev.case)) await send(session, `[your-attention] The person revoked ${ev.field} on card ${ev.card.id} (case ${ev.case}). Commands no longer get $${ev.field}.`);
           return;
         }
+        if (ev.type === 'secret') {
+          const note = secrets.ended(ev.secret, ev.reason);
+          if (note) await send(session, `[your-attention] ${note}`);
+          return;
+        }
         if (ev.type !== 'answer') return;
         pending.set(ev.id, () => box.ack(ev.card.id));
         const sealed = await secrets.receive(ev.card, ev.answer);

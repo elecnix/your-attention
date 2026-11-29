@@ -30,6 +30,7 @@ The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 G
 | --- | --- | --- |
 | `Answer.tla` | the inbox handing an answer to the agent that posted the card | `NeverStranded`, `NoSilentDrop`, `NoStrangerGetsIt` |
 | `Sealed.tla` | the sealed secret Bellwether carries from the inbox to a child | `OnlyGranteeHolds`, `RecordCarriesNoValue`, `ExpiryTakesNoGrant`, `DeclineReachesChild`, `ValueOutOfTranscript`, `RevokeStopsRead`, `RevokeStopsNextRead`, `ExpiryEndsAvailability` |
+| `SecretGrant.tla` | the record of a granted secret, from its grant to a revoke, a forget, a deadline and a hand-on | `ValueOnlyAgent`, `ValueOnlyGrantee`, `RevokedStopsRead`, `ExpiredNoHandOn`, `DeadHasNoCiphertext`, `WrongAgentNoValue`, `PlaintextNeverStored` |
 | `Free.tla` | one parent freeing one child | `FreeEndsEvents`, `FreeEndsReports`, `FreeEndsActs`, `FreeEndsReading` |
 | `Report.tla` | a report from a child whose parent's record marks it exited | `CollectedOrRefused`, `NeverSilent`, `NoReportTwice` |
 | `Token.tla` | which role reaches which route, and what a webhook or hook is handed | `NoRoleEscalation`, `AgentNeverActsAsOwner`, `SealedNeverForwarded`, `OnlyOwnCards` |
@@ -43,6 +44,8 @@ The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 G
 `Answer.tla` covers one inbox, with the token that wrote each card and the connections a session keeps, and it models the lookup `flush` performs. `Sealed.tla` is the only spec where both systems appear at once, with the source, the answer, the parent's session, the ledger, the child's adapter and its file. Constants choose the placement and the failure to explore.
 
 `Free.tla` and `Report.tla` each model one pair of Bellwether machines.
+
+`SecretGrant.tla` follows the record the inbox keeps beside the card: who may read the value, what a revoke or a deadline does, and what a source may seal again for a live session. It is the record #154 adds, and it follows this branch rather than `21f2b76`.
 
 ## Verdicts
 
@@ -385,6 +388,35 @@ Each row is one file, named without `.cfg`, as `run-all.sh` prints it.
 | `TokenUnguarded-NoRoleEscalation` | **Breaks**, 10 states |
 
 Thirty-eight configurations hold and Forty-two break. The three `Report-*` rows without `Forward` model the daemon before #314, and they are the calibration for the forwarding change. A row the sections above do not name is a calibration: it restores one guard, or drops one, so the invariant beside it has a price.
+
+## The record of a secret
+
+`SecretGrant.tla` models one record: the person grants it, the posting session reads the ciphertext, a source seals it again for a live session of the agent, and a revoke, a forget or the clock ends it. The ciphertext is a boolean, so `PlaintextNeverStored` says something about the inbox, and `holders` is a set of principals, so `ValueOnlyAgent` says who can read the value rather than restating the code. A hand-on takes two steps with a real wait between them, which is where a revoke can land.
+
+| Configuration | Result |
+| --- | --- |
+| `SecretGrant-ValueOnlyGrantee` | **Breaks**, 32 states, `Grant -> HandOnStart -> HandOnAnswer` |
+| `SecretGrantPosterOnly-ValueOnlyGrantee` | **Holds**, 527 states |
+| `SecretGrant-ValueOnlyAgent` | **Holds**, 1,114 states |
+| `SecretGrantNoAgentCheck-ValueOnlyAgent` | **Breaks**, 42 states |
+| `SecretGrant-RevokedStopsRead` | **Holds**, 1,114 states |
+| `SecretGrantNoRecheck-RevokedStopsRead` | **Breaks**, 140 states, `Grant -> HandOnStart -> Forget -> HandOnAnswer` |
+| `SecretGrantNoRecheckRevoke-RevokedStopsRead` | **Breaks**, 128 states, `Grant -> HandOnStart -> Revoke -> HandOnAnswer` |
+| `SecretGrant-ExpiredNoHandOn` | **Holds**, 1,114 states |
+| `SecretGrantNoRecheck-ExpiredNoHandOn` | **Breaks**, 80 states |
+| `SecretGrant-DeadHasNoCiphertext` | **Holds**, 1,114 states |
+| `SecretGrantTyped-DeadHasNoCiphertext` | **Holds**, 424 states |
+| `SecretGrantSlowSweep-DeadHasNoCiphertext` | **Breaks**, 10 states, `Grant -> Revoke` |
+| `SecretGrant-WrongAgentNoValue` | **Holds**, 1,114 states |
+| `SecretGrantNoAgentCheck-WrongAgentNoValue` | **Breaks**, 42 states |
+| `SecretGrant-PlaintextNeverStored` | **Holds**, 1,114 states |
+| `SecretGrantLeak-PlaintextNeverStored` | **Breaks**, 12 states, `Grant -> LeakPlaintext` |
+
+`ValueOnlyGrantee` asks that only the posting session reads the value. The code's open route accepts only the token that posted the card, and `SecretGrantPosterOnly-ValueOnlyGrantee` models that guard by removing the sibling session: it holds at 527 states. The generic `SecretGrant-ValueOnlyGrantee`, with a sibling in `SameAgent`, breaks at 32, which is the cost of lifting the guard rather than a description of the code. `ValueOnlyAgent` holds in both, so no session of another agent ever reads the value.
+
+`RevokedStopsRead` and `ExpiredNoHandOn` hold because the inbox checks the record again after the source answers. The two `NoRecheck` siblings drop that check, and the value then leaves after a forget, a revoke or the deadline, on traces four steps long. The stored read takes one step, so there is no window to close there. `DeadHasNoCiphertext` holds only because the ending write clears the ciphertext in the same step; `SlowSweep` moves the clear to a later pass and breaks it on the next state.
+
+`SecretGrant.tla` runs one hand-on at a time. Two would interleave, and each would pass or fail its own re-check, so no verdict depends on their number.
 
 ## Limits
 

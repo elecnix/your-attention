@@ -1,4 +1,4 @@
-import { Attachments, BroadcastForm, rememberMachines, CardView, GrantRevoke, Changes, ClosedCard, HtmlCard, LinkedText, TriagePushback } from '../components.js';
+import { Attachments, BroadcastForm, rememberMachines, CardView, GrantRevoke, Changes, ClosedCard, HtmlCard, LinkedText, SecretHoldings, TriagePushback } from '../components.js';
 import { h } from '../env.js';
 import { installPaste } from '../paste-images.js';
 import { PNG, card, dataUrl, mount } from './render.js';
@@ -227,6 +227,25 @@ export const SecretAccessGranted = {
     return mount(h(RevokeStandIn, null, h(GrantRevoke, { card: card({ id: 'access-granted' }), answer })));
   },
 };
+
+// The secrets an agent holds, at the end of the card the person is reading: one a source on the laptop released, and
+// one the person typed on another card. The rows take their card titles from the state's summaries.
+const HELD_SECRETS = (() => {
+  const now = Date.now();
+  return [
+    { id: 'h1', agent: 'claude:demo', name: 'OLLAMA_API_KEY', card: 'setup', field: 'OLLAMA_API_KEY', receivedAt: now - 3 * 24 * 3600_000, expiresAt: now + 5 * 24 * 3600_000, ceiling: now + 30 * 24 * 3600_000, opens: 2, lastOpenedAt: now - 3600_000, scope: 'agent', source: { name: 'age', instance: 'laptop', candidate: '/home/me/.secrets/ollama.age' }, case: 'K7Q2', state: 'live' },
+    { id: 'h2', agent: 'claude:demo', name: 'DATABASE_URL', card: 'migrate', field: 'DATABASE_URL', receivedAt: now - 2 * 3600_000, expiresAt: now + 90 * 60_000, ceiling: now + 24 * 3600_000, opens: 0, scope: 'session', case: 'M4TR', state: 'live' },
+  ];
+})();
+const HELD_CARDS = () => [card({ id: 'setup', title: 'Set up the local model' }), card({ id: 'migrate', title: 'Run the migration' })];
+// On a card that waits for an answer, the rows are checkboxes the story keeps, as the page keeps them.
+function Holdings() {
+  const [marks, setMarks] = React.useState([]);
+  return h(SecretHoldings, { secrets: HELD_SECRETS, cards: HELD_CARDS(), marks, onMark: (id, on) => setMarks((m) => (on ? m.filter((x) => x !== id) : [...m, id])) });
+}
+export const SecretHoldingsHeld = { render: () => mount(h(Holdings)) };
+// The same list on a card already answered: read-only, with a Forget button per row that ends the record on the spot.
+export const SecretHoldingsAnswered = { render: () => mount(h(SecretHoldings, { secrets: HELD_SECRETS, cards: HELD_CARDS(), onForget: async () => null })) };
 
 // A revision marks the picked candidate's source off: the pick loses its ceiling, and Send answer would send nothing.
 export const SecretAccessRevised = {
