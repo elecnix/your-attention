@@ -251,8 +251,10 @@ export interface TriageFeedback {
  * across revisions, so the reason stays beside the feedback that answers it. */
 export interface TriagePushback {
   /** The record's own id, so a notice names the judgement it carries: a copy of that notice is the same judgement even
-   * when the card has moved to a newer version, and two judgements at one version stay apart. */
-  id: string;
+   * when the card has moved to a newer version, and two judgements at one version stay apart. A record an inbox stored
+   * before this field keeps none, and no notice is ever sent for it again: the inbox sends a pushback notice when it
+   * writes the record. */
+  id?: string;
   kind: 'returned' | 'advice';
   /** The extension that pushed back. */
   by: string;
