@@ -276,15 +276,26 @@ let secretSocket: Awaited<ReturnType<typeof serveSecrets>> | undefined;
 let socketError = '';
 // An answer and a card_otp call can ask at the same moment, so they share one open rather than start two sockets.
 let opening: Promise<boolean> | undefined;
+/** The socket the session's Bash commands read secrets from, and whether this process serves it. A resumed session in
+ * another terminal replaces that socket with one that holds none of this process's grants, so a grant checks rather
+ * than assumes: the process that is about to hold a value takes the path, and serves it. */
 const openSecretSocket = (): Promise<boolean> => {
-  if (secretSocket) return Promise.resolve(true);
-  opening ??= serveSecrets(secrets, agent, session).then((s) => { secretSocket = s; return true; }, (e: unknown) => {
+  if (secretSocket?.owns()) return Promise.resolve(true);
+  // The work starts inside the dedupe, so two grants that arrive together share one rebind instead of two that unlink
+  // each other's socket.
+  opening ??= (secretSocket
+    ? secretSocket.rebind()
+    : serveSecrets(secrets, agent, session).then((s) => { secretSocket = s; return s.owns(); })
+  ).then((owns) => {
+    // A path taken again between the open and the check is the reason, not an empty one.
+    socketError = owns ? '' : `another channel of the session serves the socket at ${secretSocket?.path ?? session}`;
+    return owns;
+  }, (e: unknown) => {
     socketError = (e as Error).message;
     log('no socket for secrets:', socketError);
     // A failed open may succeed later, such as once a folder exists, so the next grant tries again.
-    opening = undefined;
     return false;
-  });
+  }).finally(() => { opening = undefined; });
   return opening;
 };
 const quit = (): void => { stop.abort(); asks.stop(); secretSocket?.close(); process.exit(0); };

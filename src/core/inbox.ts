@@ -466,6 +466,12 @@ function recipient(card: Card, answer: Answer): string | null {
   return card.deliver === 'stream' && cardState(card, answer) !== 'closed' ? card.agent : null;
 }
 
+/** Whether the agent closed this card, so an answer to it is a late answer. A dismissal is the person's own close, which
+ * the agent never heard of, and a system card applies its own answer, so neither is one. */
+export function agentClosed(card: Card): boolean {
+  return card.kind !== 'system' && card.closed !== undefined && card.closed.kind !== 'dismissed';
+}
+
 /** One answer waiting for its webhook call, keyed by subscription and card, so a new answer replaces one still waiting. */
 interface OutboxItem {
   key: string;
@@ -2678,6 +2684,10 @@ export class Inbox {
       const offered = access.get(field);
       if (v === undefined || v === null || v === '') delete values[field];
       else if (offered && isDecline(v)) values[field] = { decline: true };
+      // A sealed value opens only in the process that posted the card: the key pair that opens it lives in that process's
+      // memory and nowhere else. The agent closed this card, which took the request back, so a value sealed on it could be
+      // stored and never opened, and the person would believe they granted something. A decline is no value, so it stays.
+      else if (agentClosed(posted)) throw new InboxError(409, `${field}: this card is closed, so the inbox takes no value for this field. Ask the agent to post the card again.`);
       else if (offered && isGrantChoice(v)) {
         if (!offered.candidates.some((c) => c.id === v.grant && c.source === v.source && c.instance === v.instance)) {
           throw new InboxError(400, `${field}: ${v.grant} from ${v.source} on ${v.instance} is not one the card offers`);
@@ -2729,7 +2739,7 @@ export class Inbox {
     const before = this.store.get<Answer>('answers', id);
     // An answer after the agent closed the card is late. A dismissal is the person's own close, which the agent never
     // heard of, so an answer after one is not. A system card applies its answer itself, so it has no late answer.
-    const late: LateAnswer | undefined = card.kind !== 'system' && card.closed && card.closed.kind !== 'dismissed'
+    const late: LateAnswer | undefined = agentClosed(card) && card.closed
       ? { kind: card.closed.kind, outcome: card.closed.outcome, at: card.closed.at } : undefined;
     // Approvals on a closed card are never sent, so a late answer does not keep any as approved.
     if (late) for (const k of Object.keys(values)) if (/^approval_\d+$/.test(k)) delete values[k];

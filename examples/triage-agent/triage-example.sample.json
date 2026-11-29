@@ -8,11 +8,17 @@
     "acceptVerdicts": ["ACCEPT"],
     "timeoutMs": 300000
   },
+  "prStatus": {
+    "gh": ["gh"],
+    "timeoutMs": 30000
+  },
   "policy": {
     "valeErrors": "block",
     "valeWarnings": "advise",
     "classifierMissingContext": "block",
-    "prVerdictBlockBelow": 0.5
+    "prVerdictBlockBelow": 0.5,
+    "prStatusBroken": "block",
+    "prStatusChangesRequested": "advise"
   },
   "maxReturns": 3,
   "screen": "new",

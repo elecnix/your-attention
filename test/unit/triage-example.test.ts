@@ -50,8 +50,9 @@ const complete = (): ReturnType<typeof stub> => stub('classifier', print({ verdi
 const missing = '/nonexistent/command-for-this-test';
 
 function config(over: Partial<ExampleConfig>): ExampleConfig {
-  // Every test writes its rulings log into the temp dir, never the default in the home directory.
-  return { ...DEFAULTS, vale: valeClean().argv, classifier: complete().argv, logFile: path.join(dir, `rulings-${n++}.jsonl`), ...over };
+  // Every test writes its rulings log into the temp dir, never the default in the home directory. PR status is off
+  // unless the test asks for it, so no test runs the gh on the machine.
+  return { ...DEFAULTS, vale: valeClean().argv, classifier: complete().argv, logFile: path.join(dir, `rulings-${n++}.jsonl`), prStatus: false, ...over };
 }
 function logger(): { log: (...a: unknown[]) => void; lines: string[] } {
   const lines: string[] = [];
@@ -275,6 +276,104 @@ describe('the example triage agent asks a PR-verdict command about a pull reques
   for (const [what, argv, why, timeoutMs] of failures) itFailsOpen(what, pr, () => withVerdict(argv(), timeoutMs ? { timeoutMs } : {}), why);
 });
 
+describe('the example triage agent re-checks a pull request as it stands now', () => {
+  const prCard: Card = { ...card, pullRequests: { owner: 'acme', repo: 'api', number: 42 } };
+  const withStatus = (over: Partial<NonNullable<ExampleConfig['prStatus']>> = {}): Partial<ExampleConfig> => ({ prStatus: { gh: ['gh'], timeoutMs: 5_000, ...over } });
+  interface FakeGh { run: RunCommand; calls: string[][] }
+  type Answer = { code?: number; stdout?: string; stderr?: string };
+  /** A runner that answers gh monitor's one-off check and gh pr checks with what the test gives, and records each call. */
+  const fakeGh = (monitor: Answer, required: Answer = { stdout: '[]' }): FakeGh => {
+    const calls: string[][] = [];
+    return {
+      calls,
+      run: async (argv) => {
+        calls.push(argv);
+        const a = argv[1] === 'monitor' ? monitor : required;
+        return { code: a.code ?? 0, stdout: a.stdout ?? '', stderr: a.stderr ?? '' };
+      },
+    };
+  };
+  const events = (...ev: Record<string, unknown>[]): string => ev.map((e) => JSON.stringify({ pr_label: 'acme/api#42', timestamp: '2026-11-28T00:00:00Z', ...e })).join('\n');
+
+  it('returns a card whose pull request conflicts, before the person sees it', async () => {
+    const gh = fakeGh({ stdout: events({ type: 'conflict', message: 'Merge conflicts detected on acme/api#42' }) });
+    const ruling = await checkCard(prCard, config(withStatus()), logger().log, { run: gh.run });
+    assert.equal(ruling.verdict, 'return');
+    assert.match(ruling.reason, /PR status, must fix:[\s\S]*acme\/api#42 has a merge conflict with its base branch/);
+    const monitor = gh.calls.find((c) => c[1] === 'monitor') ?? [];
+    assert.deepEqual(monitor.slice(1, 3), ['monitor', 'https://github.com/acme/api/pull/42']);
+    assert.ok(monitor.includes('--once'));
+  });
+
+  it('blocks on a failing check the ruleset requires, and only advises on one it does not', async () => {
+    // The pull request reports the unrequired check first, and the notice still puts the block before the advice.
+    const gh = fakeGh(
+      { stdout: events({ type: 'new-failing-checks', failing_checks: ['preview', 'test'] }) },
+      { stdout: JSON.stringify([{ name: 'preview', bucket: 'pending' }, { name: 'test', bucket: 'fail' }]) },
+    );
+    const ruling = await checkCard(prCard, config(withStatus()), logger().log, { run: gh.run });
+    assert.equal(ruling.verdict, 'return');
+    const block = ruling.reason.indexOf('PR status, must fix:');
+    const advice = ruling.reason.indexOf('PR status, advice:');
+    assert.ok(block >= 0 && advice > block, 'the block comes before the advice');
+    assert.match(ruling.reason, /fails a check its ruleset requires: test\./);
+    assert.match(ruling.reason, /failing check the ruleset does not require: preview/);
+    assert.ok(gh.calls.find((c) => c[1] === 'pr')?.includes('--required'));
+  });
+
+  it('passes the card with the review that asks for changes as advice', async () => {
+    const gh = fakeGh({ stdout: events({ type: 'review-changes-requested', message: '⛔ octocat requested changes on acme/api#42' }) });
+    const ruling = await checkCard(prCard, config(withStatus()), logger().log, { run: gh.run });
+    assert.equal(ruling.verdict, 'pass');
+    assert.match(ruling.advice ?? '', /acme\/api#42: ⛔ octocat requested changes on acme\/api#42/);
+  });
+
+  it('reads the pr tag as well, when the card has no pullRequests field', async () => {
+    const gh = fakeGh({ stdout: events({ type: 'conflict' }) });
+    assert.equal((await checkCard({ ...card, tags: { pr: 'acme/api#42' } }, config(withStatus()), logger().log, { run: gh.run })).verdict, 'return');
+  });
+
+  it('skips a card that names no pull request, without running a command', async () => {
+    const gh = fakeGh({ stdout: '' });
+    const { log, lines } = logger();
+    assert.equal((await checkCard(card, config(withStatus()), log, { run: gh.run })).verdict, 'pass');
+    assert.deepEqual(gh.calls.filter((c) => c[0] === 'gh'), []);
+    assert.match(lines.join('\n'), /PR status did not run: the card names no pull request/);
+  });
+
+  it('skips the check when the local config turns it off', async () => {
+    const { log, lines } = logger();
+    assert.equal((await checkCard(prCard, config({ prStatus: false }), log)).verdict, 'pass');
+    assert.match(lines.join('\n'), /PR status is off: the local config turns it off/);
+  });
+
+  it('passes the card and logs why when gh monitor cannot answer', async () => {
+    const gh = fakeGh({ code: 1, stderr: 'unknown command "monitor" for "gh"' });
+    const { log, lines } = logger();
+    assert.equal((await checkCard(prCard, config(withStatus()), log, { run: gh.run })).verdict, 'pass');
+    assert.match(lines.join('\n'), /PR status acme\/api#42 could not be read \(gh monitor exited with 1: unknown command "monitor" for "gh"\)/);
+  });
+
+  it('gives the failing checks as advice when it cannot tell which the ruleset requires', async () => {
+    const gh = fakeGh({ stdout: events({ type: 'new-failing-checks', failing_checks: ['test'] }) }, { code: 1, stderr: 'HTTP 502' });
+    const ruling = await checkCard(prCard, config(withStatus()), logger().log, { run: gh.run });
+    assert.equal(ruling.verdict, 'pass');
+    assert.match(ruling.advice ?? '', /fails test, and triage could not read which of them the ruleset requires \(gh pr checks exited with 1: HTTP 502\)/);
+  });
+
+  it('reads prStatus from the local config, and takes false to turn it off', () => {
+    const file = path.join(dir, `pr-status-${n++}.json`);
+    fs.writeFileSync(file, '{}');
+    assert.deepEqual(loadConfig(file).prStatus, { gh: ['gh'], timeoutMs: 30_000 });
+    fs.writeFileSync(file, JSON.stringify({ prStatus: { gh: ['/opt/gh', '--hostname', 'github.example'], timeoutMs: 5_000 } }));
+    assert.deepEqual(loadConfig(file).prStatus, { gh: ['/opt/gh', '--hostname', 'github.example'], timeoutMs: 5_000 });
+    fs.writeFileSync(file, JSON.stringify({ prStatus: false }));
+    assert.equal(loadConfig(file).prStatus, false);
+    fs.writeFileSync(file, JSON.stringify({ prStatus: { timeoutMs: 0 } }));
+    assert.throws(() => loadConfig(file), /prStatus.timeoutMs must be a positive number of milliseconds/);
+  });
+});
+
 describe('the example triage agent reads its local config', () => {
   it('uses the defaults, with no PR-verdict command, when the file does not exist', () => {
     const cfg = loadConfig(path.join(dir, 'absent.json'));
@@ -313,7 +412,7 @@ describe('the example triage agent reads its local config', () => {
     const file = path.join(dir, 'policy.json');
     fs.writeFileSync(file, JSON.stringify({ policy: { classifierMissingContext: 'advise', linksNotClickable: 'advise', prVerdictBlockBelow: 0.3 }, maxReturns: 5 }));
     const cfg = loadConfig(file);
-    assert.deepEqual(cfg.policy, { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'advise', linksNotClickable: 'advise', prVerdictBlockBelow: 0.3 });
+    assert.deepEqual(cfg.policy, { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'advise', linksNotClickable: 'advise', prVerdictBlockBelow: 0.3, prStatusBroken: 'block', prStatusChangesRequested: 'advise' });
     assert.equal(cfg.maxReturns, 5);
   });
 
@@ -638,7 +737,7 @@ describe('the example triage agent logs every ruling as one JSON line', () => {
     assert.deepEqual(entry['returns'], { count: 1, max: 3 });
     assert.equal(typeof entry['ms'], 'number');
     const checks = entry['checks'] as Record<string, any>[];
-    assert.deepEqual(checks.map((c) => c['name']), ['Vale', 'Card classifier', 'PR verdict', 'Links']);
+    assert.deepEqual(checks.map((c) => c['name']), ['Vale', 'Card classifier', 'PR verdict', 'PR status', 'Links']);
     const byName = Object.fromEntries(checks.map((c) => [c['name'], c]));
     assert.deepEqual(byName['Vale']['sections'], []);
     assert.deepEqual(byName['Vale']['detail'], { vale: [] });

@@ -1,6 +1,9 @@
 import type { Answer, Card } from '../src/core/types.ts';
 /** The tooltip and accessible label of the icon button that dismisses a card, which sits at the end of its buttons row. */
 export const DISMISS: string;
+/** What a secret field says in place of its input on a card its agent closed, since a value sealed on it would open in no
+ * session. The inbox answers the same sentence to an answer a stale tab sends anyway. */
+export const CLOSED_SECRET: string;
 /** OpenUI Lang for a card: its own body with the page's answer footer, or a form built from its options and questions. */
 export function cardSource(card: Card): string;
 /** The statements of OpenUI Lang source, by name. */
