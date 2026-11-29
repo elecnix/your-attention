@@ -264,6 +264,8 @@ describe('which cards push, the rules the open page follows', () => {
     assert.equal(notifies(state as never, card as never, new Set(['tag: topic: search'])), true);
     // The page passes the Group by and pins it shows, which can be newer than the settings it fetched.
     assert.equal(notifies(state as never, card as never, new Set(['tag: topic: billing']), 'none', []), true);
+    // A card that went to another person raises no notice here, in any group: nobody at this inbox answers it.
+    assert.equal(notifies(state as never, { ...card, to: 'alice' } as never, new Set()), false);
   });
 
   it('pushes the inbox own cards, such as a pairing request, which are at the highest level even when their section is collapsed', async () => {

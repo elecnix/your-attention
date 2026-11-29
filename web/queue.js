@@ -182,6 +182,8 @@ export function buildQueue(state, groupBy, pins = [], collapsed = new Set()) {
  * level: muting a group must never hide an urgent card. The page decides this for the Notification API, and the inbox for
  * each device it pushes to, so both follow one rule. `groupBy` and `pins` default to the inbox's settings. */
 export function notifies(state, card, collapsed = new Set(), groupBy = (state.settings || {}).groupBy || 'none', pins = (state.settings || {}).pins || []) {
+  // A card posted for another person waits on them: nobody at this inbox answers it, so it raises no notice there.
+  if (card.to) return false;
   if (!collapsed.size) return true;
   const q = buildQueue(state, groupBy, pins, collapsed);
   const top = (state.levels || [])[0];
