@@ -72,8 +72,10 @@ describe('recency groups', () => {
   });
 
   it('takes the first day from the runtime locale when the caller names none', () => {
+    // The boundary itself is covered above, under Sunday and under Monday. This claim is only that a caller who names no
+    // first day reads the runtime's, whatever that day is, so the same moment groups as it does with that day passed in.
     const sundayNoon = at('2026-11-22T12:00:00-05:00');
-    assert.equal(recencyGroup(sundayNoon, { now: NOW, timeZone: TORONTO }), firstDayOfWeek() === 0 ? 'This week' : 'Earlier');
+    assert.equal(recencyGroup(sundayNoon, { now: NOW, timeZone: TORONTO }), group(sundayNoon, NOW, firstDayOfWeek()));
   });
 
   it('takes the first day of the week from the locale, and Monday when the locale says nothing', () => {
