@@ -179,7 +179,7 @@ function secretCalls(body: string): { name: string; publicKey: string; candidate
 }
 
 /** Refuse a key that is not an RSA public key as JSON Web Key text, naming the field as `what`. */
-function checkPublicKey(what: string, key: string): void {
+export function checkPublicKey(what: string, key: string): void {
   if (!key) throw new InboxError(400, `${what} needs the public key that card_post fills in. Post the card with the card_post tool of a Claude Code, pi or opencode session, which keeps the private key`);
   let jwk: Record<string, unknown>;
   try { jwk = JSON.parse(key) as Record<string, unknown>; } catch { throw new InboxError(400, `${what}: the public key must be an RSA key as JSON Web Key text`); }

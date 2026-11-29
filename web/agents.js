@@ -1,4 +1,4 @@
-// The agents this inbox knows, as the All agents section of the queue lists them: the name each connection reported, the
+// The agents this inbox knows, as the Agents section of the queue lists them: the name each connection reported, the
 // working directory a card carried, the pane presence reported, and when the inbox last saw it. Only presence says an
 // agent is connected, so an agent that went offline reads as offline, whatever its cards say.
 import { cardAge } from './age.js';
@@ -50,6 +50,20 @@ function newestCwd(cards, id) {
     if (o.cwd && when >= at) { cwd = o.cwd; at = when; }
   }
   return cwd;
+}
+
+/** The rows the section shows. While the search is empty it lists the agents presence reports online now, because the
+ * list is where a card is sent and only a connection takes one. A search reads every agent the inbox knows, offline
+ * ones included, so a person still finds a session that left by its name, id, directory or pane. `keep` names the
+ * agent whose message field is open: presence that moves can take it offline while the person writes, and its row
+ * must not vanish with the draft. */
+export function visibleAgents(agents, query, keep = null) {
+  const shown = query.trim() ? searchAgents(agents, query) : agents.filter((a) => a.online);
+  if (!keep || shown.some((a) => a.id === keep)) return shown;
+  // The row whose field is open stays even when the search does not name it, so a query typed while the person
+  // writes does not take the draft with it.
+  const ids = new Set(shown.map((a) => a.id));
+  return agents.filter((a) => ids.has(a.id) || a.id === keep);
 }
 
 /** The agents whose name, id, working directory or pane carries this search, in the order the list has them, so the

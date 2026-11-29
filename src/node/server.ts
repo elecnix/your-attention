@@ -128,7 +128,7 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
   const home = opts.home ?? homeDir();
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const store = new SqliteStorage(path.join(home, 'inbox.sqlite'));
-  const inbox = new Inbox(store, Date.now, new FileBlobs(path.join(home, 'files')), { build: nodeBuild(), checkDiagram: checkMermaid, checkBody: bodyErrors, fallbackBody, approvals: opts.approvals ?? herdrApprovals(), fetch: opts.fetch, secretSources: opts.secretSources, privileged: opts.privileged === false ? undefined : opts.privileged ?? defaultRunners(home, log), otpKeys: fileOtpKeys(home, instanceName()), pushRule: (state, card, collapsed) => notifies(state, card, collapsed), notice: (line) => log(line) });
+  const inbox = new Inbox(store, Date.now, new FileBlobs(path.join(home, 'files')), { build: nodeBuild(), checkDiagram: checkMermaid, checkBody: bodyErrors, fallbackBody, approvals: opts.approvals ?? herdrApprovals(), fetch: opts.fetch, secretSources: opts.secretSources, privileged: opts.privileged === false ? undefined : opts.privileged ?? defaultRunners(home, log), otpKeys: fileOtpKeys(home, instanceName()), pushRule: (state, card, collapsed, clock) => notifies(state, card, collapsed, (state.settings || {}).groupBy || 'none', (state.settings || {}).pins || [], clock), notice: (line) => log(line) });
   const secret = await localToken(inbox, home, 'owner');
   await localToken(inbox, home, 'agent');
   await localToken(inbox, home, 'extension');
@@ -215,8 +215,9 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
       const gate = await inbox.pinGate(t, !auth?.startsWith('Bearer '), u.searchParams.get('unlock'));
       if (gate.locked) { socket.end('HTTP/1.1 423 Locked\r\n\r\n'); return; }
       const viewer = u.searchParams.get('viewer') ?? undefined;
+      const device = u.searchParams.get('device') ?? undefined;
       wss.handleUpgrade(req, socket, head, (ws) => {
-        const conn = pageSocket(inbox, { send: (text) => ws.send(text), close: (c, r) => ws.close(c, r) }, viewer && /^[\w-]{4,64}$/.test(viewer) ? viewer : undefined, gate.gated ? { unlock: gate.unlock } : undefined);
+        const conn = pageSocket(inbox, { send: (text) => ws.send(text), close: (c, r) => ws.close(c, r) }, viewer && /^[\w-]{4,64}$/.test(viewer) ? viewer : undefined, gate.gated ? { unlock: gate.unlock } : undefined, device);
         ws.on('message', (d) => conn.message(String(d)));
         ws.on('close', () => conn.close());
       });

@@ -36,7 +36,7 @@ function setup(status: (url: string, n: number) => number | Promise<number> = ()
   const store = new MemoryStorage();
   const inbox = new Inbox(store, () => t, undefined, {
     fetch: fetcher,
-    pushRule: (s, c, collapsed) => notifies(s, c, collapsed),
+    pushRule: (s, c, collapsed, clock) => notifies(s, c, collapsed, (s.settings || {}).groupBy || 'none', (s.settings || {}).pins || [], clock),
     pushWait: async () => {},
     notice: (line) => lines.push(line),
   });
@@ -75,7 +75,22 @@ describe('push subscriptions', () => {
     assert.throws(() => inbox.savePush(owner, { ...a, keys: { ...a.keys, p256dh: 'AAAA' } }), rejects(400, /p256dh/));
     assert.throws(() => inbox.savePush(owner, { ...a, keys: { ...a.keys, auth: 'AAAA' } }), rejects(400, /auth/));
     assert.throws(() => inbox.savePush(owner, { ...a, collapsed: 'nope' as unknown as string[] }), rejects(400, /collapsed/));
+    assert.throws(() => inbox.savePush(owner, { ...a, timeZone: 'Mars/Olympus' }), rejects(400, /timeZone/));
+    assert.throws(() => inbox.savePush(owner, { ...a, firstDay: 7 }), rejects(400, /firstDay/));
+    assert.throws(() => inbox.savePush(owner, { ...a, firstDay: 1.5 }), rejects(400, /firstDay/));
     assert.equal(inbox.pushCount(), 0);
+  });
+
+  it('keeps the device zone and first weekday across a save that does not repeat them', async () => {
+    const { inbox, owner, store } = setup();
+    const a = await device('zoned');
+    inbox.savePush(owner, { ...a, timeZone: 'Asia/Tokyo', firstDay: 0 });
+    // The page saves again whenever its collapsed groups change, and it sends only what changed.
+    inbox.savePush(owner, { ...a, collapsed: ['recency: Today'] });
+    const saved = store.list<{ id: string; timeZone?: string; firstDay?: number; collapsed: string[] }>('pushes')[0];
+    assert.deepEqual([saved?.timeZone, saved?.firstDay, saved?.collapsed], ['Asia/Tokyo', 0, ['recency: Today']]);
+    inbox.savePush(owner, { ...a, timeZone: 'Europe/Paris' });
+    assert.equal(store.list<{ timeZone?: string }>('pushes')[0]?.timeZone, 'Europe/Paris', 'a page that moves keeps its new zone');
   });
 
   it('answers 400, not a crash, for a key that is not valid base64url', async () => {
@@ -250,6 +265,26 @@ describe('which cards push, the rules the open page follows', () => {
     await settle();
     assert.equal(sent.length, 1);
     assert.equal((await read(sent[0]!, quiet))['title'], 'Right now');
+  });
+
+  it('gives the push rule the device zone, so a last-modified group is the calendar that collapsed it', async () => {
+    const seen: unknown[] = [];
+    const sent: string[] = [];
+    const fetcher = (async (url: string) => { sent.push(url); return new Response(null, { status: 201 }); }) as unknown as typeof fetch;
+    const inbox = new Inbox(new MemoryStorage(), () => 1_800_000_000_000, undefined, {
+      fetch: fetcher,
+      pushRule: (_state, _card, collapsed, clock) => { seen.push([...collapsed], clock); return true; },
+      pushWait: async () => {},
+    });
+    inbox.setSettings({ groupBy: 'recency' });
+    const owner = { token: 'to', role: 'owner' as const };
+    const agent = { token: 'ta', role: 'agent' as const };
+    inbox.savePush(owner, { ...(await device('tokyo')), collapsed: ['recency: Today'], timeZone: 'Asia/Tokyo', firstDay: 0 });
+    inbox.postCard(agent, { agent: 's1', title: 'Which day is it?' });
+    assert.deepEqual(seen, [['recency: Today'], { timeZone: 'Asia/Tokyo', firstDay: 0 }]);
+    // The push runs on its own, so the test waits for the send the inbox tracked.
+    while (inbox.deliveries.size) await Promise.all([...inbox.deliveries]);
+    assert.equal(sent.length, 1);
   });
 
   it('applies the same rule on the page and on the server', () => {

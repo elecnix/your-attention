@@ -1,4 +1,5 @@
 // The message model, version 1. SPEC.md describes each field and rule.
+import type { OtpMint } from './otp.ts';
 
 export const PROTOCOL_VERSION = 1;
 
@@ -250,6 +251,11 @@ export interface TriageFeedback {
 /** One time triage pushed back on a card: it sent the card back, or passed it with advice. The card keeps each one
  * across revisions, so the reason stays beside the feedback that answers it. */
 export interface TriagePushback {
+  /** The record's own id, so a notice names the judgement it carries: a copy of that notice is the same judgement even
+   * when the card has moved to a newer version, and two judgements at one version stay apart. A record an inbox stored
+   * before this field keeps none, and no notice is ever sent for it again: the inbox sends a pushback notice when it
+   * writes the record. */
+  id?: string;
   kind: 'returned' | 'advice';
   /** The extension that pushed back. */
   by: string;
@@ -473,6 +479,9 @@ export interface Card {
   asked?: boolean;
   /** A state label the agent sets, such as "waiting on CI". */
   status?: string;
+  /** When the agent set the current state label, in epoch milliseconds. A revision keeps the card's `updatedAt`, so a
+   * passive read such as the last-modified grouping needs its own moment for a label. */
+  statusAt?: number;
   /** When the card stops waiting for an answer, in epoch milliseconds. */
   expiresAt?: number;
   /** How much the agent thinks the card matters, from 1 to 5. */
@@ -723,9 +732,10 @@ export type AgentEvent =
   | { type: 'settings'; id: string; requireCard: RequireCardSettings }
   /** `by` names who sent the card back: triage, or the inbox page when it could not draw the card. `extension` names
    * the triage extension, and only a card it sent back takes feedback. */
-  | { type: 'returned'; id: string; card: Card; reason: string; by?: string; extension?: string }
-  /** A triage extension passed this agent's card to the person, with advice for the agent. `by` names the extension. */
-  | { type: 'advice'; id: string; card: Card; advice: string; by: string }
+  | { type: 'returned'; id: string; card: Card; reason: string; by?: string; extension?: string; pushback?: string }
+  /** A triage extension passed this agent's card to the person, with advice for the agent. `by` names the extension, and
+   * `pushback` is the id of the record the card keeps, which a client uses to deliver one judgement once. */
+  | { type: 'advice'; id: string; card: Card; advice: string; by: string; pushback?: string }
   /** A card the person sent to this agent, as the panel in the page sends it. */
   | { type: 'card'; id: string; card: Card; sentAt: number }
   /** The person revoked the grant of a secret_access field. `case` is the grant's case id. An inbox keeps a revoke for
@@ -738,12 +748,14 @@ export type AgentEvent =
   /** The inbox gave this agent a card whose agent retired, because this agent is its nearest living ancestor. */
   | { type: 'reassigned'; id: string; card: Card; from: string; why: string; at: number };
 
-/** What pages receive. They refetch state on "change". */
+/** What pages receive. They refetch state on "change". A page that holds a device's key also receives that device's
+ * code requests. */
 export type PageEvent =
   | { type: 'change'; card: string }
   | { type: 'presence'; agent: string; online: boolean }
   | { type: 'code' }
-  | { type: 'beat'; at: number };
+  | { type: 'beat'; at: number }
+  | OtpMint;
 
 export interface NewCard {
   id?: string;
