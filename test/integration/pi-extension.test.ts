@@ -273,6 +273,30 @@ describe('a pi whose bash tool another extension owns', { skip: process.platform
     }
   });
 
+  it('keeps a one-time ticket when only the background tool of another extension loses the value', async () => {
+    // The code the person approved goes to a command through `bash`, which keeps the spawn hook, so a background tool
+    // without the grants must not refuse the ticket.
+    const stand = piWithAnotherBash('pi-session-bg-refused');
+    stand.registered.delete('bash');
+    yourAttention(stand.api as never, async () => piTools);
+    const saved = process.env['XDG_RUNTIME_DIR'];
+    process.env['XDG_RUNTIME_DIR'] = path.join(os.tmpdir(), 'x'.repeat(120));
+    await stand.on.get('session_start')?.({}, stand.context);
+    try {
+      await until(async () => (await state()).presence['pi:pi-session-bg-refused']?.online);
+      const msg = await answerSecret(stand, 'bg-refused-key', 'NPM_OTP', 'otp-value-not-real');
+      assert.match(msg, /The commands you run through bash_bg do not get the value where the answer says it goes: .*The `bash` tool still does\./);
+      assert.equal(await stand.run('bash', { command: 'printf "%s" "$NPM_OTP"' }), '[secret NPM_OTP]');
+      const refused = await stand.registered.get('card_otp')!.execute('call', { ticket: 'a-ticket' }, undefined, undefined, stand.context).then((r) => `answered ${r.content[0]!.text}`, (e: Error) => e.message);
+      assert.match(refused, /this session has no key for ticket a-ticket/);
+      assert.doesNotMatch(refused, /do not get the value/);
+    } finally {
+      if (saved === undefined) delete process.env['XDG_RUNTIME_DIR'];
+      else process.env['XDG_RUNTIME_DIR'] = saved;
+      await stand.on.get('session_shutdown')?.({}, stand.context);
+    }
+  });
+
   it('reaches the background tool of another extension while its own bash keeps the spawn hook', async () => {
     // pi-bg-tasks' `bash_bg` is registered, and this extension's own `bash` is the one pi runs, so a foreground command
     // keeps its environment from the spawn hook and a background job reads the socket.
