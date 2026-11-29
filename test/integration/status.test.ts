@@ -89,6 +89,22 @@ function inboxHome(home: string, url: string): void {
 
 /** A port that was listening and no longer is: a connection is refused there, and unlike port 1 it is not one that fetch
  * blocks, so the report reaches a real refusal. */
+/** One case against a machine home whose own inbox is a stand-in: `stall` is the route that answers past the two seconds
+ * the report allows, `answers` replaces the body of any route, and `agentPairing` writes the pairing the agents of this
+ * machine use. `check` reads the report, and the home and the stand-in go afterwards. */
+async function reportOfStandIn(opts: { stall?: string; answers?: Record<string, unknown>; agentPairing?: boolean }, check: (out: string) => void): Promise<void> {
+  const inbox = await standIn(opts.stall, opts.answers ?? {});
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-status-'));
+  try {
+    inboxHome(home, inbox.url);
+    if (opts.agentPairing) fs.writeFileSync(path.join(home, 'client.json'), JSON.stringify({ url: inbox.url, token: 'ya-agent-stand-in' }));
+    check(await reportFor(home));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    await inbox.close();
+  }
+}
+
 async function closedPort(): Promise<number> {
   const once = http.createServer();
   await new Promise<void>((listening) => once.listen(0, '127.0.0.1', listening));
@@ -223,80 +239,37 @@ describe('your-attention status', () => {
 
   // A call that times out is not a section with nothing to report: each of these keeps its row, and the row carries the
   // reason. A row that vanished, or that read as no PIN and no answers, would be a claim the report never made.
-  it('keeps the PIN row, with its reason, when GET /v1/pin times out', withHome(async (home) => {
-    const inbox = await standIn('/v1/pin');
-    try {
-      inboxHome(home, inbox.url);
-      const out = await reportFor(home);
-      assert.match(out, /state\s+running/);
-      assert.match(out, /PIN\s+unknown: timed out after 2 seconds/);
-      // The sections beside it still read their own facts, so the reason sits on one row alone.
-      assert.match(out, /usage counts\s+off: this machine sends none \(a stand-in sends nothing\)/);
-    } finally {
-      await inbox.close();
-    }
+  it('keeps the PIN row, with its reason, when GET /v1/pin times out', () => reportOfStandIn({ stall: '/v1/pin' }, (out) => {
+    assert.match(out, /state\s+running/);
+    assert.match(out, /PIN\s+unknown: timed out after 2 seconds/);
+    // The sections beside it still read their own facts, so the reason sits on one row alone.
+    assert.match(out, /usage counts\s+off: this machine sends none \(a stand-in sends nothing\)/);
   }));
 
-  it('carries the reason to the usage counts row when GET /v1/telemetry times out', withHome(async (home) => {
-    const inbox = await standIn('/v1/telemetry');
-    try {
-      inboxHome(home, inbox.url);
-      const out = await reportFor(home);
-      assert.match(out, /usage counts\s+unknown: timed out after 2 seconds/);
-      // A PIN that answered is still read, so the timeout is the only unknown here.
-      assert.match(out, /PIN\s+none; set one with/);
-    } finally {
-      await inbox.close();
-    }
+  it('carries the reason to the usage counts row when GET /v1/telemetry times out', () => reportOfStandIn({ stall: '/v1/telemetry' }, (out) => {
+    assert.match(out, /usage counts\s+unknown: timed out after 2 seconds/);
+    // A PIN that answered is still read, so the timeout is the only unknown here.
+    assert.match(out, /PIN\s+none; set one with/);
   }));
 
-  it('keeps the unread answers section, with its reason, when GET /v1/unread times out', withHome(async (home) => {
-    const inbox = await standIn('/v1/unread');
-    try {
-      inboxHome(home, inbox.url);
-      // The section is the one an agent runs the command to see, so it needs the pairing this machine's agents use.
-      fs.writeFileSync(path.join(home, 'client.json'), JSON.stringify({ url: inbox.url, token: 'ya-agent-stand-in' }));
-      const out = await reportFor(home);
-      assert.match(out, /Answers this machine has not read/);
-      assert.match(out, /not read\s+unknown: timed out after 2 seconds/);
-    } finally {
-      await inbox.close();
-    }
+  it('keeps the unread answers section, with its reason, when GET /v1/unread times out', () => reportOfStandIn({ stall: '/v1/unread', agentPairing: true }, (out) => {
+    // The section is the one an agent runs the command to see, so it needs the pairing this machine's agents use.
+    assert.match(out, /Answers this machine has not read/);
+    assert.match(out, /not read\s+unknown: timed out after 2 seconds/);
   }));
 
-  it('keeps the answer webhooks section, with its reason, when GET /v1/subscriptions times out', withHome(async (home) => {
-    const inbox = await standIn('/v1/subscriptions');
-    try {
-      inboxHome(home, inbox.url);
-      const out = await reportFor(home);
-      assert.match(out, /Answer webhooks/);
-      assert.match(out, /not read\s+unknown: timed out after 2 seconds/);
-    } finally {
-      await inbox.close();
-    }
+  it('keeps the answer webhooks section, with its reason, when GET /v1/subscriptions times out', () => reportOfStandIn({ stall: '/v1/subscriptions' }, (out) => {
+    assert.match(out, /Answer webhooks/);
+    assert.match(out, /not read\s+unknown: timed out after 2 seconds/);
   }));
 
-  it('says it cannot read a usage setting the inbox sends as null, rather than crashing on it', withHome(async (home) => {
-    // A body of `null` parses without an error, so a read that checked only the status would hand the row `null`.
-    const inbox = await standIn(undefined, { '/v1/telemetry': null });
-    try {
-      inboxHome(home, inbox.url);
-      const out = await reportFor(home);
-      assert.match(out, /usage counts\s+unknown: answered 200 with a body this report cannot read/);
-    } finally {
-      await inbox.close();
-    }
+  // A body of `null` parses without an error, so a read that checked only the status would hand the row `null`.
+  it('says it cannot read a usage setting the inbox sends as null, rather than crashing on it', () => reportOfStandIn({ answers: { '/v1/telemetry': null } }, (out) => {
+    assert.match(out, /usage counts\s+unknown: answered 200 with a body this report cannot read/);
   }));
 
-  it('says it cannot read a PIN state the inbox sends as null, rather than crashing on it', withHome(async (home) => {
-    const inbox = await standIn(undefined, { '/v1/pin': null });
-    try {
-      inboxHome(home, inbox.url);
-      const out = await reportFor(home);
-      assert.match(out, /PIN\s+unknown: answered 200 with a body this report cannot read/);
-    } finally {
-      await inbox.close();
-    }
+  it('says it cannot read a PIN state the inbox sends as null, rather than crashing on it', () => reportOfStandIn({ answers: { '/v1/pin': null } }, (out) => {
+    assert.match(out, /PIN\s+unknown: answered 200 with a body this report cannot read/);
   }));
 
   it('says it cannot tell whether its own inbox runs when the probe times out, never that it is not running', withHome(async (home) => {
