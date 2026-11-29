@@ -560,8 +560,9 @@
   .saved-source code { font-family: var(--font-code); font-size: calc(12px * var(--text-scale)); white-space: pre; }
   .saved-dialog .qr-actions { gap: 8px; }
   .saved-dialog .saved-back { margin-right: auto; }
-  /* All agents: one folded line of the queue, which opens into the list the person sends a card from and pins. The
-     rows are the queue's own width, so the actions sit at the right and the field opens under the row it belongs to. */
+  /* Agents: one folded line of the queue, which opens into the list of agents online now that the person sends a card
+     from and pins. The rows are the queue's own width, so the actions sit at the right and the field opens under the
+     row it belongs to. */
   .all-agents { margin: 2px 8px 0; }
   .all-agents .fold-heading { margin: 8px 0 4px; }
   .all-agents .all-agents-body { padding: 0 0 6px; }
@@ -573,6 +574,9 @@
   .all-agents .agent-row:hover, .all-agents .agent-row:focus-within { border-color: var(--line); }
   .all-agents .agent-line { display: flex; align-items: center; gap: 5px; min-width: 0; }
   .all-agents .agent-name { min-width: 0; font-size: calc(14px * var(--text-scale)); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* A row the search found for an agent that is not online recedes: the search reads every agent, and the muted name
+     says at a glance which rows a card waits for. */
+  .all-agents .agent-row.offline .agent-name { color: var(--muted); }
   /* The line under the name says what presence reports, then where the session runs, cut to the column's width. */
   .all-agents .agent-sub { display: flex; align-items: baseline; gap: 8px; min-width: 0; overflow: hidden; }
   /* The state gives way to an id that tells two sessions apart and to the link that opens a pane, and a state too long

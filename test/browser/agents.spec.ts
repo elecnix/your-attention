@@ -1,5 +1,6 @@
-// The All agents section of the queue: every agent the inbox knows, folded away by default, with the search, the send
-// and the pin each row carries. The panel that hid the list behind a dialog is gone, so these tests read the column.
+// The Agents section of the queue: the agents an inbox knows, folded away by default, with the search, the send and
+// the pin each row carries. Expanded with an empty search it lists the agents online now, and the search reads every
+// agent, offline ones included. The panel that hid the list behind a dialog is gone, so these tests read the column.
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { cardEvents } from '../unit/fixture.ts';
 import { startInbox, type TestInbox } from './inbox.ts';
@@ -24,46 +25,62 @@ async function expand(page: Page): Promise<Locator> {
   return section(page);
 }
 
-test('starts folded, one line of the column, and lists every agent once when the person opens it', async ({ page }) => {
-  // A card from that session is where the inbox learns the name it reports and where it runs.
+test('says Agents on its folded line, opens into the agents that are online now, and finds an offline one through the search', async ({ page }) => {
+  // Many agents, few of them connected: a card from each session names it, and two sessions hold a connection open.
   await inbox.agent.post({ agent: 'claude:s1', title: 'Deploy the preview?', origin: { harness: 'claude-code', name: 'storage', cwd: '/home/nicolas/Source/acme/api' } });
-  // Another card reports a session that holds no connection, so the list has a second name beside the live one.
   await inbox.agent.post({ agent: 'pi:away', title: 'Which region first?', origin: { harness: 'pi', name: 'release' } });
-  // Two sessions hold a stream open, as the integration does while the session runs, and one posts no card of its own.
+  await inbox.agent.post({ agent: 'cli:nightly', title: 'The nightly finished.', origin: { harness: 'cli', name: 'nightly' } });
   const live = inbox.listen('claude:s1');
   const stream = inbox.listen('pi:solo');
   await expect.poll(() => inbox.server.inbox.isOnline('claude:s1')).toBe(true);
   await expect.poll(() => inbox.server.inbox.isOnline('pi:solo')).toBe(true);
   await inbox.open(page);
 
-  // Folded by default: the column shows the section's heading and none of its rows.
+  // Folded by default: the column shows the section's name and none of its rows.
   await expect(fold(page)).toBeVisible();
   await expect(fold(page)).toHaveAttribute('aria-expanded', 'false');
-  await expect(section(page)).toContainText('All agents');
+  await expect(section(page)).toContainText('Agents');
+  await expect(section(page)).not.toContainText('All agents');
   await expect(rows(page)).toHaveCount(0);
   // The card in the queue still reads above the section's own line.
   await expect(page.locator('.queue .q', { hasText: 'Deploy the preview?' })).toBeVisible();
 
   await fold(page).click();
-  // Every agent the inbox knows, each exactly once: the session with a card and a connection, the one with a card
-  // alone, and the one with a connection alone.
-  await expect(rows(page)).toHaveCount(3);
+  // Only the connected sessions, each exactly once: the cards of the agents away leave no row.
+  await expect(rows(page)).toHaveCount(2);
   const ids = await rows(page).evaluateAll((els) => els.map((el) => el.getAttribute('data-agent')));
-  expect(new Set(ids).size).toBe(3);
-  expect(ids.sort()).toEqual(['claude:s1', 'pi:away', 'pi:solo']);
-  // The connected one reads as connected, and the one that never connected says so.
+  expect(ids.sort()).toEqual(['claude:s1', 'pi:solo']);
   await expect(row(page, 'storage')).toContainText('Connected now');
+  await expect(rows(page).filter({ hasText: 'release' })).toHaveCount(0);
+
+  // The search reads every agent the inbox knows, so an offline session is still findable, and its row reads offline.
+  await search(page).fill('release');
+  await expect(rows(page)).toHaveCount(1);
   await expect(row(page, 'release')).toContainText('Never connected');
-  // The folded line keeps the count, so the column answers how many agents run without opening the list.
+  await expect(row(page, 'release')).toHaveClass(/offline/);
+  // An offline row's name takes the muted color the state line uses, so the results say which rows a card waits for.
+  const colors = await row(page, 'release').evaluate((el) => [
+    getComputedStyle(el.querySelector('.agent-name') as Element).color,
+    getComputedStyle(el.querySelector('.agent-state') as Element).color,
+  ]);
+  expect(colors[0]).toBe(colors[1]);
+
+  // Emptying the field puts the connected agents back.
+  await search(page).fill('');
+  await expect(rows(page)).toHaveCount(2);
+
+  // The folded line keeps a count of the agents online now.
   await fold(page).click();
-  await expect(fold(page)).toContainText('All agents (3)');
+  await expect(fold(page)).toContainText('Agents (2)');
   live.stop();
   stream.stop();
 });
 
-test('filters the rows from the field in its header, and puts every agent back when the field empties', async ({ page }) => {
+test('filters the rows from the field in its header, reads an offline agent through it, and puts the online rows back when the field empties', async ({ page }) => {
   await inbox.agent.post({ agent: 'claude:s1', title: 'Deploy the preview?', origin: { harness: 'claude-code', name: 'storage', cwd: '/home/nicolas/Source/acme/api' } });
   await inbox.agent.post({ agent: 'pi:away', title: 'Which region first?', origin: { harness: 'pi', name: 'release' } });
+  const live = inbox.listen('claude:s1');
+  await expect.poll(() => inbox.server.inbox.isOnline('claude:s1')).toBe(true);
   await expand(page);
 
   // A fragment from the middle of a session name leaves that one agent.
@@ -71,14 +88,21 @@ test('filters the rows from the field in its header, and puts every agent back w
   await expect(rows(page)).toHaveCount(1);
   await expect(rows(page)).toContainText('storage');
 
+  // The search reaches an agent that is not online, which an empty field leaves out.
+  await search(page).fill('release');
+  await expect(rows(page)).toHaveCount(1);
+  await expect(row(page, 'release')).toContainText('Never connected');
+
   // A word that names no agent says so, rather than an empty column.
   await search(page).fill('kubernetes');
   await expect(rows(page)).toHaveCount(0);
   await expect(section(page)).toContainText('No agent matches this search.');
 
   await search(page).fill('');
-  await expect(rows(page)).toHaveCount(2);
+  await expect(rows(page)).toHaveCount(1);
+  await expect(rows(page)).toContainText('storage');
   await expect(section(page)).not.toContainText('No agent matches this search.');
+  live.stop();
 });
 
 test('sends a card from a row, and says whether a connection took it', async ({ page }) => {
@@ -126,6 +150,9 @@ test('says a card waits for an agent that is offline, hands it over when the ses
   await inbox.agent.post({ agent: 'pi:away', title: 'Which region first?', origin: { harness: 'pi', name: 'release', cwd: '/home/nicolas/Source/acme/release' } });
   await expand(page);
 
+  // An agent that is not online waits for the search, which reads every agent the inbox knows.
+  await expect(rows(page)).toHaveCount(0);
+  await search(page).fill('release');
   await expect(row(page, 'release')).toContainText('Never connected');
   await row(page, 'release').getByRole('button', { name: 'Send release a card' }).click();
   await message(page).fill('Ping me when the run is done.');
@@ -147,6 +174,9 @@ test('pins an agent from its row, top of the queue, and unpins it there', async 
   await inbox.agent.post({ id: 'ap-beta', agent: 's-beta', title: 'Ship the beta fix?', priority: 'now', origin: { name: 'Beta session' } });
   await inbox.agent.post({ id: 'ap-alpha', agent: 's-alpha', title: 'Ship the alpha fix?', priority: 'later', origin: { name: 'Alpha session' } });
   await expand(page);
+  // Neither session holds a connection, so the pin comes from a search result, which reads every agent.
+  await search(page).fill('session');
+  await expect(rows(page)).toHaveCount(2);
 
   // The alpha card reads below the beta card until its agent is pinned.
   await expect(page.locator('.queue .q .t-title').first()).toHaveText('Ship the beta fix?');
@@ -175,6 +205,8 @@ test('opens the pane presence reports for an agent, and offers no pane where pre
 
   const pane = row(page, 'release agent').getByRole('link', { name: 'Open pane' });
   await expect(pane).toHaveAttribute('href', 'https://herdr.invalid/v1/pane/w7:p2');
+  // The agent that never connected is reachable only through the search, and its row offers no pane.
+  await search(page).fill('pi:away');
   await expect(rows(page).locator('[data-agent="pi:away"]').getByRole('link', { name: 'Open pane' })).toHaveCount(0);
   stream.stop();
 });
