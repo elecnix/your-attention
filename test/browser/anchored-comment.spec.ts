@@ -230,6 +230,41 @@ test('a phrase that ends the card text selects cleanly', async ({ page }) => {
   await expect(form(page).locator('.anchor-quote')).toHaveText('before you start.');
 });
 
+test('the form stays while the field has focus and the person types', async ({ page }) => {
+  const card = await textCard();
+  await inbox.open(page);
+  await focus(page, card.title);
+  await dragOver(page, '.focus-card .card-text', 'keep a rollback that has been rehearsed');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  const field = form(page).getByRole('textbox');
+  await field.click();
+  // Focusing the field collapses the selection, and the page reads the selection after it settles. The form keeps the
+  // quote it opened with, so nothing about the field or its words goes.
+  await page.waitForTimeout(500);
+  await expect(form(page)).toBeVisible();
+  await field.fill('Who rehearses it, and when?');
+  await page.waitForTimeout(500);
+  await expect(form(page)).toBeVisible();
+  await expect(field).toHaveValue('Who rehearses it, and when?');
+});
+
+test('the revision diff and the agent replies take no remark', async ({ page }) => {
+  posted += 1;
+  const id = `anchor-revised-${posted}`;
+  const title = `Ship the release? ${posted}`;
+  await inbox.agent.post({ id, agent: 's-anchor', title, text: 'Ship on Thursday after the backup.', priority: 'now' });
+  await inbox.agent.patch(id, [{ old: 'Ship on Thursday after the backup.', new: 'Ship on a weekday after the backup.' }], 'text');
+  await inbox.open(page);
+  await focus(page, title);
+  // The diff shows the words a revision removed. It opens on a click, as the page draws it.
+  await page.locator('.focus-card details.changes summary').click();
+  await expect(page.locator('.focus-card details.changes[open]')).toBeVisible();
+  await setSelection(page, '.focus-card .changes', 'Ship on Thursday');
+  await page.waitForTimeout(400);
+  await expect(icon(page)).toHaveCount(0);
+});
+
 test('a link under the selection is never what the icon acts on', async ({ page }) => {
   const card = await textCard();
   await inbox.open(page);

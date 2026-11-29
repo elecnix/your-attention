@@ -11,7 +11,7 @@ export const MAX_QUOTE = 200;
 /** The longest remark, which the inbox refuses past this and the form's text box caps. */
 export const MAX_REMARK = 1000;
 /** Where a selection may start and end: the card's own words, wherever the page draws them. */
-const TEXT = '.card-title, .card-text, .recommendation, .card-body, .body-source, .reply-msg, .changes';
+const TEXT = '.card-title, .card-text, .recommendation, .card-body, .body-source';
 /** What a selection must stay out of: the card's fields and buttons, the receipt, and this module's own parts. */
 const NOT_TEXT = 'form, textarea, input, select, button, .anchors, .note.ok, .receipt, .meta';
 /** How long a selection must hold still before the icon shows. A phone moves a selection with a drag of a handle, so it
@@ -112,7 +112,9 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = [] }) {
   // to what the selection said, not to where it was drawn, and it stays: a field that focuses can scroll the page, and a
   // phone scrolls as its keyboard opens.
   const [iconShown, setIconShown] = React.useState(false);
-  const [open, setOpen] = React.useState(false);
+  // The form's own copy of the anchor, taken when the icon opens it. The selection collapses as the field takes focus, and
+  // a scroll or a click elsewhere may clear the icon, but neither may take the form and its words away.
+  const [draft, setDraft] = React.useState(null);
   const [away, setAway] = React.useState([]);
   React.useEffect(() => { setList(readRemarks(card.id)); }, [card.id, resetAt]);
 
@@ -140,7 +142,7 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = [] }) {
   }, [boxRef, list, sent, card.version]);
 
   React.useEffect(() => {
-    if (!enabled) { setAnchor(null); setOpen(false); return; }
+    if (!enabled) { setAnchor(null); setIconShown(false); setDraft(null); return; }
     const box = boxRef.current;
     if (!box) return;
     let timer = 0;
@@ -153,7 +155,7 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = [] }) {
       if (e.target instanceof Element && e.target.closest('.anchors')) return;
       setAnchor(null);
       setIconShown(false);
-      setOpen(false);
+      setDraft(null);
     };
     // A release ends a drag with a selection already made, which changes no selection again.
     const up = () => later(settle, () => show(anchorIn(box)));
@@ -197,18 +199,24 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = [] }) {
   }, [enabled, boxRef, card.id]);
 
   const iconRef = React.useRef(null);
-  // A cancel or an Escape puts focus back on the icon, so a keyboard reaches the card again where it left off. The icon
-  // comes back with the selection, which the person still has.
-  const close = () => { setOpen(false); setIconShown(true); iconRef.current?.focus(); };
+  // Closing the form reads the selection again, so the icon comes back only while the person still has one.
+  const close = () => {
+    setDraft(null);
+    const a = boxRef.current ? anchorIn(boxRef.current) : undefined;
+    setAnchor(a);
+    setIconShown(!!a);
+    if (a) setTimeout(() => iconRef.current?.focus(), 0);
+  };
   const add = (remark) => {
     const text = remark.trim();
-    if (!anchor || !text) return;
-    const next = [...list, { quote: anchor.quote, text }];
+    if (!draft || !text) return;
+    const next = [...list, { quote: draft.quote, text }];
     writeRemarks(card.id, next);
     setList(next);
-    setOpen(false);
+    setDraft(null);
     // The person has said what they had to say about those words, so the selection goes with the form.
     setAnchor(null);
+    setIconShown(false);
     window.getSelection()?.removeAllRanges();
   };
   const remove = (i) => {
@@ -218,9 +226,9 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = [] }) {
   };
 
   return h('div', { className: 'anchors' },
-    anchor && iconShown && enabled && h(AnchorIcon, { anchor, iconRef, onClick: () => setOpen(true) }),
-    open && anchor && h(AnchorForm, {
-      quote: anchor.quote, left: anchor.formLeft, top: anchor.formTop, width: anchor.formWidth,
+    anchor && iconShown && enabled && h(AnchorIcon, { anchor, iconRef, onClick: () => setDraft(anchor) }),
+    draft && enabled && h(AnchorForm, {
+      quote: draft.quote, left: draft.formLeft, top: draft.formTop, width: draft.formWidth,
       onAdd: add, onClose: close,
     }),
     enabled && h(AnchorList, { list, away, onRemove: remove, head: list.length === 1 ? 'Your comment on the text, waiting with the answer' : `Your ${list.length} comments on the text, waiting with the answer` }),
