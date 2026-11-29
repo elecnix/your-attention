@@ -341,12 +341,36 @@ describe('your-attention status', () => {
   }));
 
   it('reads an address file no server could listen at as no inbox, and offers the start', withHome(async (home) => {
-    // fetch builds no request for an address without a URL scheme, so no inbox wrote one, and a start must not wait on it.
-    fs.writeFileSync(path.join(home, 'server.json'), JSON.stringify({ url: '127.0.0.1:4815', pid: 1 }));
-    const out = await reportFor(home);
-    assert.match(out, /state\s+not running; \S+server\.json is left from an earlier run/);
-    assert.match(out, /address\s+127\.0\.0\.1:4815, no answer: the address is not a URL this machine can open/);
-    assert.match(out, /start it\s+your-attention start/);
+    // fetch builds no request for an address without a scheme, nor for one whose scheme is `localhost:`, so no inbox
+    // wrote either, and a start must not wait on one.
+    for (const url of ['127.0.0.1:4815', 'localhost:4815']) {
+      fs.writeFileSync(path.join(home, 'server.json'), JSON.stringify({ url, pid: 1 }));
+      const out = await reportFor(home);
+      assert.match(out, /state\s+not running; \S+server\.json is left from an earlier run/, url);
+      assert.ok(out.includes(`${url}, no answer: `), out);
+      assert.match(out, /start it\s+your-attention start/, url);
+    }
+  }));
+
+  it('says it cannot tell whether its own inbox runs when the body does not arrive', withHome(async (home) => {
+    // The status arrives and the body stalls past the deadline, so the probe did not finish and the verdict stays open.
+    const body = http.createServer((_req, res) => {
+      res.on('error', () => {});
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.write('{"name":"your-attention"');
+      setTimeout(() => res.end('}'), 5000).unref();
+    });
+    await new Promise<void>((listening) => body.listen(0, '127.0.0.1', listening));
+    try {
+      const { port } = body.address() as AddressInfo;
+      inboxHome(home, `http://127.0.0.1:${port}`);
+      const out = await reportFor(home);
+      assert.match(out, /state\s+could not tell whether it is running/);
+      assert.ok(!out.includes('not running'), out);
+    } finally {
+      body.closeAllConnections();
+      await new Promise<void>((closed) => body.close(() => closed()));
+    }
   }));
 
   it('reads a server.json that holds no address as no inbox, not a crash', withHome(async (home) => {

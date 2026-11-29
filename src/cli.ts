@@ -82,17 +82,25 @@ type Reach =
 async function probeReach(url: string): Promise<Reach> {
   // fetch builds no request for an address that is not a URL, nor for a port on its blocked list, so it connects to
   // neither: no inbox wrote such an address, and an address file another program left behind must not keep a start
-  // blocked for ever.
-  let target: string;
+  // blocked for ever. An inbox answers on http or https, so a string whose scheme is `localhost:` names no inbox either.
+  let target: URL;
   try {
-    target = new URL(`${url}/v1/info`).href;
+    target = new URL(`${url}/v1/info`);
   } catch {
     return { kind: 'absent', sentence: 'no answer: the address is not a URL this machine can open' };
+  }
+  if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+    return { kind: 'absent', sentence: `no answer: an inbox answers on http or https, not ${target.protocol}` };
   }
   try {
     const res = await fetch(target, { signal: AbortSignal.timeout(2000) });
     if (!res.ok) return { kind: 'absent', sentence: `answered ${res.status}` };
-    const info = (await res.json().catch(() => undefined)) as { name?: unknown; id?: unknown; protocol?: unknown } | undefined;
+    // A body that arrived and is not JSON is an answer from something that is not an inbox. A body that did not arrive,
+    // such as one the deadline stopped halfway, leaves the probe unfinished, and that is not an absence.
+    const info = (await res.json().catch((e: unknown) => {
+      if (e instanceof SyntaxError) return undefined;
+      throw e;
+    })) as { name?: unknown; id?: unknown; protocol?: unknown } | undefined;
     if (info?.name !== 'your-attention') return { kind: 'absent', sentence: 'answered, but not an inbox' };
     return {
       kind: 'inbox',
