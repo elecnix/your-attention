@@ -80,9 +80,15 @@ export async function applyPass(inbox: ReassignInbox, ancestry: (agent: string) 
   for (const card of cards_) {
     if (asked.has(card.agent)) continue;
     const answer = ancestry(card.agent);
+    // An answer this watcher cannot read is planned as stale, so the plan moves nothing for that agent and the log says
+    // why. A layout newer than this watcher is the case a `schema` raise announces.
+    if (answer.schema !== 1) {
+      log?.(`bellwether ancestry ${card.agent}: the answer is layout ${String(answer.schema)}, which this watcher does not know, so no card moves`);
+      asked.set(card.agent, stale(card.agent, 'a layout this watcher does not know'));
+      continue;
+    }
     asked.set(card.agent, answer);
     if (answer.stale) log?.(`bellwether ancestry ${card.agent}: ${answer.staleReason ?? 'a stale answer'}, so no card moves`);
-    else if (answer.schema !== 1) log?.(`bellwether ancestry ${card.agent}: the answer is layout ${String(answer.schema)}, which this watcher does not know, so no card moves`);
   }
   const moves = planFromAncestry({ cards: cards_, states, presence, now, ancestry: (agent) => asked.get(agent) ?? stale(agent, 'no answer') });
   for (const m of moves) await inbox.reassign(m.card, { to: m.to ?? null, why: m.why });

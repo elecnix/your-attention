@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { ORPHAN_MS } from '../../src/core/inbox.ts';
 import type { AgentEvent } from '../../src/core/types.ts';
-import { ancestryOf, type AncestryAnswer, type AncestryLevel, type Move } from '../../src/integrations/bellwether/ancestry.ts';
+import { ancestryOf, planFromAncestry, type AncestryAnswer, type AncestryLevel, type Move } from '../../src/integrations/bellwether/ancestry.ts';
 import { ancestryArgs, bellwetherAncestry, parseAncestry, runWatch, type ReassignInbox } from '../../src/integrations/bellwether/watch.ts';
 import { presenceOf } from '../../web/queue.js';
 import { setup } from './fixture.ts';
@@ -210,8 +210,17 @@ describe('the answer the command gives', () => {
     assert.equal(ancestryOf(unknown('claude:kid')), undefined);
   });
 
-  it('names each level by the agent id a card carries, for every harness that posts cards', () => {
-    for (const agent of ['claude:abc', 'pi:abc', 'opencode:abc']) assert.equal(level(agent).agent, agent);
+  it('moves the card of a harness other than Claude, on the agent id the answer gives', () => {
+    const t = setup();
+    t.inbox.postCard(t.agent, { id: 'c-pi', agent: 'pi:kid', title: 'q' });
+    const moves = planFromAncestry({
+      cards: [{ id: 'c-pi', agent: 'pi:kid', kind: 'ask', deliver: 'stream' }],
+      states: { 'c-pi': 'open' },
+      presence: {},
+      now: Date.now(),
+      ancestry: bellwether(answer('pi:kid', { name: 'pi kid', retired: true }, [level('pi:root', { alive: true })])),
+    });
+    assert.deepEqual(moves, [{ card: 'c-pi', from: 'pi:kid', to: 'pi:root', why: 'pi kid retired' }]);
   });
 });
 
