@@ -76,12 +76,21 @@ type Reach =
   | { kind: 'unknown'; sentence: string };
 
 /** Probe GET /v1/info at this address within the two seconds the report allows. Another program on the address could
- * answer 200 with JSON of its own, so the name has to match and each field has to hold what the report can print. Only a
- * refused connection or a name that does not resolve proves that nothing answers there: a timeout, a reset and any other
- * failure leave the question open. */
+ * answer 200 with JSON of its own, so the name has to match and each field has to hold what the report can print. A
+ * refused connection, a name that does not resolve, and an address `fetch` will not open prove that nothing answers
+ * there: a timeout, a reset and any other failure leave the question open. */
 async function probeReach(url: string): Promise<Reach> {
+  // fetch builds no request for an address that is not a URL, nor for a port on its blocked list, so it connects to
+  // neither: no inbox wrote such an address, and an address file another program left behind must not keep a start
+  // blocked for ever.
+  let target: string;
   try {
-    const res = await fetch(`${url}/v1/info`, { signal: AbortSignal.timeout(2000) });
+    target = new URL(`${url}/v1/info`).href;
+  } catch {
+    return { kind: 'absent', sentence: 'no answer: the address is not a URL this machine can open' };
+  }
+  try {
+    const res = await fetch(target, { signal: AbortSignal.timeout(2000) });
     if (!res.ok) return { kind: 'absent', sentence: `answered ${res.status}` };
     const info = (await res.json().catch(() => undefined)) as { name?: unknown; id?: unknown; protocol?: unknown } | undefined;
     if (info?.name !== 'your-attention') return { kind: 'absent', sentence: 'answered, but not an inbox' };
@@ -96,7 +105,7 @@ async function probeReach(url: string): Promise<Reach> {
   } catch (e) {
     const reason = whyNoAnswer(e);
     const sentence = `no answer: ${reason}`;
-    return reason === 'connection refused' || reason === 'no such host' ? { kind: 'absent', sentence } : { kind: 'unknown', sentence };
+    return reason === 'connection refused' || reason === 'no such host' || reason === 'bad port' ? { kind: 'absent', sentence } : { kind: 'unknown', sentence };
   }
 }
 

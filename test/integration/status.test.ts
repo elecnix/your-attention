@@ -340,6 +340,15 @@ describe('your-attention status', () => {
     }
   }));
 
+  it('reads an address file no server could listen at as no inbox, and offers the start', withHome(async (home) => {
+    // fetch builds no request for an address without a URL scheme, so no inbox wrote one, and a start must not wait on it.
+    fs.writeFileSync(path.join(home, 'server.json'), JSON.stringify({ url: '127.0.0.1:4815', pid: 1 }));
+    const out = await reportFor(home);
+    assert.match(out, /state\s+not running; \S+server\.json is left from an earlier run/);
+    assert.match(out, /address\s+127\.0\.0\.1:4815, no answer: the address is not a URL this machine can open/);
+    assert.match(out, /start it\s+your-attention start/);
+  }));
+
   it('reads a server.json that holds no address as no inbox, not a crash', withHome(async (home) => {
     // Another program, or a file written halfway, can leave anything in the address file.
     const file = path.join(home, 'server.json');

@@ -111,6 +111,20 @@ describe('your-attention start next to another server', () => {
     }
   });
 
+  it('starts the inbox when the address file holds an address no server could listen at', async () => {
+    const { home, env, inbox } = sandbox();
+    try {
+      fs.mkdirSync(inbox, { recursive: true });
+      fs.writeFileSync(path.join(inbox, 'server.json'), JSON.stringify({ url: '127.0.0.1:4815', pid: 1 }));
+      const start = await run(['start', '--port', '0', '--host', '127.0.0.1', '--no-mdns'], env);
+      assert.equal(start.status, 0, start.stderr);
+      assert.match(start.stdout, /Started the inbox/);
+    } finally {
+      await run(['stop'], env);
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('starts the inbox when its old address now belongs to a server that is not an inbox', async () => {
     const { home, env, inbox } = sandbox();
     const http = await import('node:http');
