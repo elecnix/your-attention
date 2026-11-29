@@ -123,10 +123,13 @@ export class PrWatches {
   }
 
   /** End every watch without stopping the watcher: a dropped connection lists the cards again when it reopens, so no
-   * watch outlives the card it follows while the service cannot hear that the card moved. */
+   * watch outlives the card it follows while the service cannot hear that the card moved. The drop runs after the card
+   * calls already queued, so a start that waits on its first read cannot put its watch back once that read answers. */
   dropAll(): void {
-    for (const runs of this.perCard.values()) for (const run of runs.values()) run.end();
-    this.perCard.clear();
+    this.queue(async () => {
+      for (const runs of this.perCard.values()) for (const run of runs.values()) run.end();
+      this.perCard.clear();
+    });
   }
 
   private queue(task: () => Promise<void>): void {
@@ -179,6 +182,8 @@ export class PrWatches {
   private event(cardId: string, ref: string, run: Running, ev: MonitorEvent): void {
     this.queue(async () => {
       if (run.ended || this.stopped) return;
+      // An event proves the watch is alive, so a run of exits hours apart is not the crash loop the counter bounds.
+      run.restarts = 0;
       const { state, action } = await onMonitorEvent(run.pr, run.state, ev, (names) => this.deps.required(run.pr, names));
       if (run.ended) return;
       run.state = state;

@@ -192,6 +192,17 @@ describe('the watcher follows the cards it hears about', () => {
     assert.deepEqual(s.started, [pr, pr], 'the reconnect lists the card again, so its watch comes back');
   });
 
+  it('ends a watch a card call started while the connection dropped, so no start outlives the drop', async () => {
+    const other = { owner: 'acme', repo: 'web', number: 7 };
+    const s = watcher();
+    const seed = s.watcher.seed([{ card: { ...card, pullRequests: [pr, other] }, state: 'open' as CardState }]);
+    s.watcher.dropAll();
+    await seed;
+    await s.watcher.settled();
+    assert.equal(s.started.length, 2, 'the call started both watches before the drop ran');
+    assert.equal(s.stopped.length, 2, 'the queued drop ends every watch the call started');
+  });
+
   it('reads the cards still open when it reconnects, and keeps the watches it already has', async () => {
     const s = watcher();
     await s.watcher.seed([{ card, state: 'open' }]);

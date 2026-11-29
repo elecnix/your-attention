@@ -108,7 +108,7 @@ export async function runCardHook(cfg: CardHookConfig, check: CardCheck, signal:
     }
   };
   await runExtensionStream({
-    url: cfg.url, token: cfg.token, name: cfg.name, hooks: ['card.created'], timeoutMs: cfg.timeoutMs, screen: cfg.screen,
+    url: cfg.url, token: cfg.token, name: cfg.name, hooks: ['card.created'], timeoutMs: cfg.timeoutMs, screen: cfg.screen ?? 'new',
     log, fetcher: cfg.fetcher, signal,
   }, (ev) => { if (ev.type === 'hook' && ev.hook === 'card.created') void decide(ev); });
 }
