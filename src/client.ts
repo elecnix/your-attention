@@ -185,12 +185,18 @@ export class Client {
     throw new Error(`${method} ${route}: no link answered (${(lastError as Error)?.message ?? 'none tried'})`);
   }
 
-  /** True the first time an answer, a notice or a sent card is seen, false for a copy from another link or a replay. The
-   * inbox sends a notice of a change of hands, and a card the person sent, to each connection until the session
-   * acknowledges it, so a reconnect may bring it twice. */
+  /** True the first time a notice reaches this process, false for a copy from another link or a replay. The inbox sends
+   * a notice of a change of hands, and a card the person sent, to each connection until the session acknowledges it, so
+   * a reconnect may bring it twice. A triage pushback is one judgement of one record, so its notice is keyed to that
+   * record: a re-notification that arrives after the card reached a newer version is the same judgement, not a new one. */
   private fresh(ev: AgentEvent): boolean {
-    if (ev.type !== 'answer' && ev.type !== 'reassigned' && ev.type !== 'card') return true;
-    const key = ev.type === 'answer' ? `${ev.card.id}:${ev.answer.savedAt}:${ev.answer.forcedAt ?? 0}` : ev.type === 'card' ? sentKey(ev) : noticeKey(ev);
+    const key = ev.type === 'answer'
+      ? `${ev.card.id}:${ev.answer.savedAt}:${ev.answer.forcedAt ?? 0}`
+      : ev.type === 'card' ? sentKey(ev)
+        : ev.type === 'reassigned' ? noticeKey(ev)
+          : ev.type === 'returned' || ev.type === 'advice' ? pushbackNoticeKey(ev)
+            : undefined;
+    if (key === undefined) return true;
     if (this.seen.has(key)) return false;
     this.seen.add(key);
     return true;
@@ -652,6 +658,14 @@ function sentKey(ev: Extract<AgentEvent, { type: 'card' }>): string {
 /** The key that tells one change of hands from another: the card and the time of its last move. */
 function noticeKey(ev: Extract<AgentEvent, { type: 'reassigned' }>): string {
   return `reassigned:${ev.card.id}:${ev.at}`;
+}
+
+/** The key that tells one triage pushback from another: the card and the record the inbox wrote, never the card's
+ * version, since a card that moved on still carries the same judgement and one version can hold several of them. A
+ * return the page or an extension on card.changed made appends no record, and every copy of that one send carries the
+ * same event id. */
+function pushbackNoticeKey(ev: Extract<AgentEvent, { type: 'returned' | 'advice' }>): string {
+  return `pushback:${ev.card.id}:${ev.pushback ?? ev.id}`;
 }
 
 /** The address parameters of a search or a cards listing, by the filter each one carries. `format=page` tells the

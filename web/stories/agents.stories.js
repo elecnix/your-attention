@@ -1,4 +1,4 @@
-// The All agents section of the queue: who the inbox knows, folded away until the person opens it, with the search in
+// The Agents section of the queue: who the inbox knows, folded away until the person opens it, with the search in
 // its header and a send, a pin and a pane on each row.
 import { AllAgents } from '../components.js';
 import { h } from '../env.js';
@@ -20,14 +20,15 @@ function state() {
     ],
     presence: {
       'claude:demo': { agent: 'claude:demo', online: true, lastSeen: NOW, origin: { name: 'storage', herdrPane: 'w7:p2' } },
+      'cli:nightly': { agent: 'cli:nightly', online: true, lastSeen: NOW },
       'pi:5f2a': { agent: 'pi:5f2a', online: false, lastSeen: NOW - 3 * HOUR },
     },
   };
 }
 
-// A story opens the section, since nothing clicks in a story. Its search starts empty, so the list shows the three
-// agents in the order of the state, the connected one first, and the pin of the second reads unpinned.
+// A story opens the section, since nothing clicks in a story. Its search starts empty, so the list shows the two agents
+// that are online, the connected one first, and the pin of the second reads unpinned. The agent away waits for a search.
 export const AllAgentsExpanded = { render: () => mount(h(AllAgents, { state: state(), open: true })) };
 
-// The section as the column shows it most of the time: one line, with how many agents the inbox knows.
+// The section as the column shows it most of the time: one line, with how many agents are online now.
 export const AllAgentsFolded = { render: () => mount(h(AllAgents, { state: state() })) };

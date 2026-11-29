@@ -251,6 +251,11 @@ export interface TriageFeedback {
 /** One time triage pushed back on a card: it sent the card back, or passed it with advice. The card keeps each one
  * across revisions, so the reason stays beside the feedback that answers it. */
 export interface TriagePushback {
+  /** The record's own id, so a notice names the judgement it carries: a copy of that notice is the same judgement even
+   * when the card has moved to a newer version, and two judgements at one version stay apart. A record an inbox stored
+   * before this field keeps none, and no notice is ever sent for it again: the inbox sends a pushback notice when it
+   * writes the record. */
+  id?: string;
   kind: 'returned' | 'advice';
   /** The extension that pushed back. */
   by: string;
@@ -727,9 +732,10 @@ export type AgentEvent =
   | { type: 'settings'; id: string; requireCard: RequireCardSettings }
   /** `by` names who sent the card back: triage, or the inbox page when it could not draw the card. `extension` names
    * the triage extension, and only a card it sent back takes feedback. */
-  | { type: 'returned'; id: string; card: Card; reason: string; by?: string; extension?: string }
-  /** A triage extension passed this agent's card to the person, with advice for the agent. `by` names the extension. */
-  | { type: 'advice'; id: string; card: Card; advice: string; by: string }
+  | { type: 'returned'; id: string; card: Card; reason: string; by?: string; extension?: string; pushback?: string }
+  /** A triage extension passed this agent's card to the person, with advice for the agent. `by` names the extension, and
+   * `pushback` is the id of the record the card keeps, which a client uses to deliver one judgement once. */
+  | { type: 'advice'; id: string; card: Card; advice: string; by: string; pushback?: string }
   /** A card the person sent to this agent, as the panel in the page sends it. */
   | { type: 'card'; id: string; card: Card; sentAt: number }
   /** The person revoked the grant of a secret_access field. `case` is the grant's case id. An inbox keeps a revoke for

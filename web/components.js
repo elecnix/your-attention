@@ -12,7 +12,7 @@ import { naturalSize, zoomSize, zoomedSvg } from './zoom.js';
 import { CEILINGS, CLOSED_SECRET, DEFAULT_CEILING, clock, DISMISS, GRANT_IDLE_MS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
 
 import { agentName, presenceOf, triageState } from './queue.js';
-import { agentList, searchAgents } from './agents.js';
+import { agentList, searchAgents, visibleAgents } from './agents.js';
 import { linkOutcome } from './details.js';
 import { drawStrips, onPastedChange, pastedImages } from './paste-images.js';
 
@@ -841,7 +841,7 @@ export function PinMove({ title, up, down, onMove }) {
   return h('span', { className: 'pin-move' }, arrow('up', up), arrow('down', down));
 }
 
-/** Send one agent a card, as the All agents section and the agent chip of a card both do. The inbox keeps it until a
+/** Send one agent a card, as the Agents section and the agent chip of a card both do. The inbox keeps it until a
  * session of that agent takes it, so an agent that is offline gets it when it connects (DP19, DP24). */
 async function sendAgentCard(agent, text, images = []) {
   const res = await api(`${BASE}v1/send`, { agent, text, ...(images.length ? { images } : {}) });
@@ -1808,13 +1808,15 @@ export function OneTimeCodesLink({ onDevice = () => {}, startOpen = false, devic
 }
 
 /** What the section's heading says, so the person and a test find the same words. */
-export const AGENTS_LABEL = 'All agents';
+export const AGENTS_LABEL = 'Agents';
 
-/** Every agent the inbox knows, in a section of the queue: folded away by default, and one row per agent once opened.
- * A message is a card addressed to that agent, which it receives on its stream: the section invents no other channel,
- * and the agent replies with a card of its own (DP24). Its search sits in the section's own header, beside the list it
- * filters, and each row carries what the list is for: send that agent a card, pin it to the top of the queue, and open
- * its pane when presence reported one. The column holds the list, so no dialog hides it. */
+/** Every agent the inbox knows, in a section of the queue: folded away by default, and while the search is empty a row
+ * for each agent that presence reports online now. A search reads every agent the inbox knows, offline ones included,
+ * so a session that left is still found by its name, id, directory or pane, and its row reads offline. A message is a
+ * card addressed to that agent, which it receives on its stream: the section invents no other channel, and the agent
+ * replies with a card of its own (DP24). Its search sits in the section's own header, beside the list it filters, and
+ * each row carries what the list is for: send that agent a card, pin it to the top of the queue, and open its pane when
+ * presence reported one. The column holds the list, so no dialog hides it. */
 export function AllAgents({ state, pins = [], onTogglePin = () => {}, open: startOpen = false }) {
   // A story opens the section, since nothing clicks there.
   const [open, setOpen] = React.useState(startOpen);
@@ -1823,7 +1825,10 @@ export function AllAgents({ state, pins = [], onTogglePin = () => {}, open: star
   const [writing, setWriting] = React.useState(null);
   // The list comes from the state the page already reads, so presence that moves reaches it as the page redraws.
   const agents = agentList(state);
-  const matches = searchAgents(agents, query);
+  // The folded line counts the agents a card can go to now, which is the ones presence reports online.
+  const online = agents.filter((a) => a.online);
+  // The agent whose field is open keeps its row, so a draft stays when its session goes offline mid-write.
+  const matches = visibleAgents(agents, query, writing);
   const pinnedAgent = (id) => pins.some((p) => !Array.isArray(p) && p.agent === id);
   // Two sessions can report one name, such as two release agents of one project, and only then does the id earn a place
   // in the row: it is what tells those two apart. The name keeps the id as its tooltip either way.
@@ -1833,7 +1838,7 @@ export function AllAgents({ state, pins = [], onTogglePin = () => {}, open: star
     h('h2', { className: 'fold-heading' },
       h('button', { type: 'button', className: 'fold', 'aria-expanded': open, onClick: () => setOpen((was) => !was) },
         h('span', { className: 'fold-tri', 'aria-hidden': 'true' }, '\u25b8'),
-        h('span', { className: 'fold-name', id: 'all-agents-title' }, AGENTS_LABEL, !open && agents.length > 0 && ` (${agents.length})`))),
+        h('span', { className: 'fold-name', id: 'all-agents-title' }, AGENTS_LABEL, !open && online.length > 0 && ` (${online.length})`))),
     open && h('div', { className: 'all-agents-body' },
       h('input', {
         type: 'search', className: 'agents-search', value: query, disabled: !agents.length, autoComplete: 'off', spellCheck: false,
@@ -1845,7 +1850,9 @@ export function AllAgents({ state, pins = [], onTogglePin = () => {}, open: star
           key: a.id, agent: a, pinned: pinnedAgent(a.id), showId: sameName(a), onTogglePin,
           writing: writing === a.id, onWrite: () => setWriting((now) => (now === a.id ? null : a.id)), onClose: () => setWriting(null),
         })))
-        : h('p', { className: 'note muted' }, 'No agent matches this search.')),
+        : h('p', { className: 'note muted' }, query.trim()
+          ? 'No agent matches this search.'
+          : 'No agent is online now. The search finds one that is offline.')),
       !agents.length && h('p', { className: 'note muted' }, 'Nobody to send to: no agent has connected to this inbox yet.')));
 }
 
@@ -1875,7 +1882,7 @@ function AgentRow({ agent, pinned, showId, onTogglePin, writing, onWrite, onClos
       setBusy(false);
     }
   }
-  return h('li', { className: 'agent-row', 'data-agent': agent.id },
+  return h('li', { className: agent.online ? 'agent-row' : 'agent-row offline', 'data-agent': agent.id },
     // One line names the agent and holds its two controls, and the line under it says what presence reports and where
     // the session runs, so a row stays two lines of the column however narrow it is.
     h('div', { className: 'agent-line' },

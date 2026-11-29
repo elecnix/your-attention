@@ -1189,10 +1189,11 @@ export class Inbox {
     return this.sendBack(card, why, ext.reg.name);
   }
 
-  /** Close a card as returned and tell its agent why. `extension` names the triage extension that sent it back. */
-  private sendBack(card: Card, reason: string, by: string, extension?: string): Card {
+  /** Close a card as returned and tell its agent why. `extension` names the triage extension that sent it back, and
+   * `pushback` the record the card keeps for a judgement by one, so the agent's client delivers that notice once. */
+  private sendBack(card: Card, reason: string, by: string, extension?: string, pushback?: string): Card {
     this.closeAs(card, 'returned', reason);
-    this.tellAgent(card, { type: 'returned', id: randomId(6), card: publicCard(card), reason, by, ...(extension ? { extension } : {}) });
+    this.tellAgent(card, { type: 'returned', id: randomId(6), card: publicCard(card), reason, by, ...(extension ? { extension } : {}), ...(pushback ? { pushback } : {}) });
     return this.getCard(card.id);
   }
 
@@ -1282,9 +1283,10 @@ export class Inbox {
     const now = this.now();
     if (verdict === 'return') {
       const reason = clean || 'Triage sent the card back.';
-      const pushback = [...(card.pushback ?? []), { kind: 'returned' as const, by: ext.reg.name, reason, version: card.version, at: now }].slice(-PUSHBACK_LIMIT);
+      const record: TriagePushback = { id: randomId(6), kind: 'returned', by: ext.reg.name, reason, version: card.version, at: now };
+      const pushback = [...(card.pushback ?? []), record].slice(-PUSHBACK_LIMIT);
       this.store.put('cards', card.id, { ...card, pushback, triage: { ...card.triage, state: 'returned', by: ext.reg.name, reason: clean, waiting: [], advice: undefined, bypass: undefined, at: now } });
-      return this.sendBack(card, reason, 'Triage', ext.reg.name);
+      return this.sendBack(card, reason, 'Triage', ext.reg.name, record.id);
     }
     const tip = verdict === 'pass' ? String(advice ?? '').trim().slice(0, MAX_HOOK_TEXT) : '';
     // Advice waits on the card until every extension has passed it, since another one may still hold it or send it back.
@@ -1307,11 +1309,13 @@ export class Inbox {
    * give feedback on it. `first` says the card reached the person for the first time, so the caller pushes it. */
   private passWithAdvice(card: Card, advice: { by: string; text: string }[]): { card: Card; first: boolean } {
     const at = this.now();
-    const pushback = advice.length ? [...(card.pushback ?? []), ...advice.map((a) => ({ kind: 'advice' as const, by: a.by, reason: a.text, version: card.version, at }))].slice(-PUSHBACK_LIMIT) : card.pushback;
+    // Each entry keeps an id of its own, since one pass can write several at one version and one time.
+    const records: TriagePushback[] = advice.map((a) => ({ id: randomId(6), kind: 'advice', by: a.by, reason: a.text, version: card.version, at }));
+    const pushback = records.length ? [...(card.pushback ?? []), ...records].slice(-PUSHBACK_LIMIT) : card.pushback;
     const withAdvice = { ...card, ...(pushback ? { pushback } : {}) };
     const shown = card.triage?.state === 'passed' ? this.reached(withAdvice) : { card: withAdvice, first: false };
     this.store.put('cards', card.id, shown.card);
-    for (const a of advice) this.tellAgent(card, { type: 'advice', id: randomId(6), card: publicCard(shown.card), advice: a.text, by: a.by });
+    for (const r of records) this.tellAgent(card, { type: 'advice', id: randomId(6), card: publicCard(shown.card), advice: r.reason, by: r.by, pushback: r.id });
     return shown;
   }
 

@@ -4,7 +4,7 @@ import type { Presence } from '../src/core/types.ts';
 /** What the inbox says about one agent: connected, offline, or never heard from. */
 export type ListedAgentStatus = 'online' | 'offline' | 'unknown';
 
-/** One agent, as the All agents section of the queue lists it. */
+/** One agent, as the Agents section of the queue lists it. */
 export interface ListedAgent {
   id: string;
   /** The session name its connection reported, else the name on its newest card, else its id. */
@@ -24,6 +24,11 @@ export interface ListedAgent {
 }
 
 export function agentList(state: { cards?: CardSummary[]; presence?: Record<string, Presence> }, now?: number): ListedAgent[];
+
+/** The rows the section shows: the agents online now while the search is empty, and every agent the inbox knows when a
+ * search reads names, ids, directories and panes, offline ones included. `keep` names the agent whose message field
+ * is open, whose row stays even after it goes offline. */
+export function visibleAgents(agents: ListedAgent[], query: string, keep?: string | null): ListedAgent[];
 
 /** The agents whose name, id, working directory or pane carries the search, in the order the list has them. A match
  * reads anywhere in a field and ignores case, and an empty search keeps every agent. */
