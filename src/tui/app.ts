@@ -355,13 +355,13 @@ export async function runTui(opts: TuiOptions): Promise<number> {
 
   // ---- input ----
   const quit = (code = 0) => { stop(); done(code); };
-  const groups = (): string[] => ['none', 'priority', 'agent', ...(m.queue?.tagKeys ?? []).map((k) => `tag:${k}`)];
+  const groups = (): string[] => ['none', 'priority', 'agent', 'recency', ...(m.queue?.tagKeys ?? []).map((k) => `tag:${k}`)];
   /** The inbox keeps Group by, so the page and the terminal client group the same way. */
   const cycleGroup = () => {
     const g = groups();
     m.groupBy = g[(g.indexOf(m.groupBy) + 1) % g.length] ?? 'none';
     if (m.state) m.queue = buildQueue(m.state, m.groupBy, pins, m.collapsed) as Queue;
-    status(`Group by ${m.groupBy === 'none' ? 'nothing' : m.groupBy.replace(/^tag:/, '')}.`);
+    status(`Group by ${m.groupBy === 'none' ? 'nothing' : m.groupBy === 'recency' ? 'last modified' : m.groupBy.replace(/^tag:/, '')}.`);
     saveSettings({ groupBy: m.groupBy }, (e) => status(`The inbox did not keep the grouping: ${e.message}`, 'warn'));
   };
   /** Pin the open card's value of the queue's grouping, or unpin it, as a heading's pin does on the page: a tag value
@@ -564,7 +564,12 @@ export async function runTui(opts: TuiOptions): Promise<number> {
 
   // ---- start and stop ----
   let stopLive: () => void = () => {};
-  const tick = setInterval(schedule, 60_000);
+  // Under Group by last modified, a card crosses a boundary as the clock moves, so the minute tick rebuilds the queue
+  // before it redraws. Under every other choice the tick only redraws.
+  const tick = setInterval(() => {
+    if (m.state && m.groupBy === 'recency') m.queue = buildQueue(m.state, m.groupBy, pins, m.collapsed) as Queue;
+    schedule();
+  }, 60_000);
   function stop(): void {
     clearInterval(tick);
     clearTimeout(statusTimer);
