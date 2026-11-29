@@ -20,7 +20,7 @@ model/check.sh -json -workers 2 -config model/Sealed-RevokeStopsNextRead.cfg mod
 
 `check.sh` comes from `bellwether/model`, unchanged, and the ceiling matters. The checker keeps every state it has seen in memory, so a configuration without a bound grows until the machine swaps: on 2026-11-27 an unbounded run reached 19.8 GB and the kernel killed it.
 
-The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 GB by default. `-workers 2` keeps a loaded machine responsive. The five `Pair` configurations reach 4,764 distinct states, the `Pin` configurations 3,610, and the `Otp` ones at most 136,200. Everything else stays under 1,600, so a run that climbs past these has lost a guard rather than found a bigger problem. The largest `Otp` run holds about 43 MB at its peak, measured with `/usr/bin/time -l`, far under the ceiling. `EVERYSTATE` names the checker when `PATH` holds none. This machine keeps it at `~/.local/guards/everystate`.
+The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 GB by default. `-workers 2` keeps a loaded machine responsive. The five `Pair` configurations reach 4,764 distinct states, the `Pin` configurations 3,610, and the `Otp` ones at most 127,720. Everything else stays under 1,600, so a run that climbs past these has lost a guard rather than found a bigger problem. The largest `Otp` run holds about 43 MB at its peak, measured with `/usr/bin/time -l`, far under the ceiling. `EVERYSTATE` names the checker when `PATH` holds none. This machine keeps it at `~/.local/guards/everystate`.
 
 `package.json` stays as it is. The model needs nothing from the package, and the package runs exactly as before.
 
@@ -293,7 +293,7 @@ Enroll → Post → Approve → RedeemStart → RedeemFinish   ✗ NoCodeWithout
 
 The agent posts its own card, then answers it with the owner token it read from `owner.json`. `readOtp` (`src/core/inbox.ts:2901`) checks the role on the token, and the token is an owner token. The person never saw the card. A hosted inbox whose only owner credential is a browser does not have this path: `OtpHostedBrowser-NoCodeWithoutApproval` holds in 14,976 states.
 
-`NoCodeToUnauthorizedAgent`, 858 states, either hosted deployment:
+`NoCodeToUnauthorizedAgent`, 858 states in the hosted browser deployment and 572 in the owner-file one:
 
 ```
 Enroll → Post(a2 claims a1) → Read → Approve → RedeemStart → RedeemFinish
@@ -443,7 +443,7 @@ Each row is one file, named without `.cfg`, as `run-all.sh` prints it.
 | `OtpLocalSameUser-OneCodePerApproval` | **Holds**, 127,720 states |
 | `OtpNoAllow-NoCodeToUnauthorizedAgent` | **Breaks**, 876 states |
 | `OtpNoClaim-OneCodePerApproval` | **Breaks**, 4,109 states |
-| `OtpNoClock-NoCodeAfterEnd` | **Breaks**, 1,849 states |
+| `OtpNoClock-NoCodeAfterEnd` | **Breaks**, 3,639 states |
 | `OtpNoOnce-OneCodePerApproval` | **Breaks**, 3,776 states |
 | `OtpNoOwnerCheck-NoCodeWithoutApproval` | **Breaks**, 519 states |
 | `OtpNoOwnerCheckNoFile-NoCodeWithoutApproval` | **Breaks**, 519 states |

@@ -54,7 +54,7 @@ CONSTANTS Agent, Stray,          \* the allowed session and another session on t
           OnceOnly,              \* issuedAt refuses a ticket already used
           CancelEnds,            \* dismiss ends the card's tickets
           Recheck,               \* RedeemFinish checks the ticket, the key and the allowlist again, as `redeemLive` does
-          ClockCheck,            \* RedeemStart refuses a ticket past its ten minutes
+          ClockCheck,            \* a redemption refuses a ticket past its ten minutes, at the start and after each await
           AllowCheck,            \* RedeemStart refuses a session the key's allowlist dropped
           LeaksKey               \* the record keeps the key's bytes
 
@@ -176,7 +176,7 @@ RedeemStart(p, n) ==
 Breaks(p, r) ==
      (IF approval.by /= "person" THEN {"NoCodeWithoutApproval"} ELSE {})
   \cup (IF p \notin allow[ticket.key] THEN {"NoCodeToUnauthorizedAgent"} ELSE {})
-  \cup (IF ticket.st = "ended" \/ mat[ticket.key] = 0 THEN {"NoCodeAfterEnd"} ELSE {})
+  \cup (IF ticket.st = "ended" \/ mat[ticket.key] = 0 \/ now >= ticket.at + TTL THEN {"NoCodeAfterEnd"} ELSE {})
   \cup (IF approval.key /= ticket.key THEN {"ApprovalBindsTheKey"} ELSE {})
 
 \* otpRedeem after its awaits: issuedAt, then the sealed code. Only the poster holds the private
@@ -185,7 +185,8 @@ Breaks(p, r) ==
 RedeemFinish(r) ==
   /\ r \in inflight
   /\ inflight' = inflight \ {r}
-  /\ IF Recheck /\ ~(ticket.st \in {"live", "issued"} /\ Allowed(card.claim, ticket.key) /\ mat[ticket.key] /= 0)
+  /\ IF Recheck /\ ~(ticket.st \in {"live", "issued"} /\ Allowed(card.claim, ticket.key) /\ mat[ticket.key] /= 0
+                        /\ (ClockCheck => now < ticket.at + TTL))
        THEN UNCHANGED <<ticket, codes, bad, keyAt>>
        ELSE /\ ticket' = [ticket EXCEPT !.st = IF @ = "ended" THEN "ended" ELSE "issued"]
             /\ codes' = IF r.p = card.poster THEN codes + 1 ELSE codes
