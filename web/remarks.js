@@ -1,0 +1,263 @@
+// A comment anchored to the text it is about. The page shows a small comment icon at the end of a selection; a click opens
+// a short form under it, and the remark then waits on the card with the text it quotes, until the answer carries both to
+// the agent. The page only reads the selection and never cancels a pointer event: on a phone the browser's own selection
+// handles stay in charge, and the icon sits below them, so a thumb never fights a handle.
+import { h, store } from './env.js';
+
+const { React } = window.__OpenUI;
+
+/** The longest quote the inbox stores, which the page cuts the same way. */
+export const MAX_QUOTE = 200;
+/** The longest remark, which the inbox refuses past this and the form's text box caps. */
+export const MAX_REMARK = 1000;
+/** Where a selection may start and end: the card's own words, wherever the page draws them. */
+const TEXT = '.card-title, .card-text, .recommendation, .card-body, .body-source, .reply-msg, .changes';
+/** What a selection must stay out of: the card's fields and buttons, the receipt, and this module's own parts. */
+const NOT_TEXT = 'form, textarea, input, select, button, .anchors, .note.ok, .receipt, .meta';
+/** How long a selection must hold still before the icon shows. A phone moves a selection with a drag of a handle, so it
+ * waits longer there than a mouse release needs. */
+const SETTLE_MS = 120;
+const SETTLE_TOUCH_MS = 350;
+const LABEL = 'Comment on the selected text';
+
+export const remarksKey = (id) => `remarks:${id}`;
+
+/** The remarks this device keeps for a card and has not sent: each one a quote and what the person said about it. */
+export function readRemarks(id) {
+  const list = store.get(remarksKey(id));
+  if (!Array.isArray(list)) return [];
+  return list.filter((r) => r && typeof r.quote === 'string' && typeof r.text === 'string' && r.quote && r.text)
+    .map((r) => ({ quote: r.quote, text: r.text }));
+}
+
+export function writeRemarks(id, list) {
+  if (list.length) store.set(remarksKey(id), list);
+  else store.del(remarksKey(id));
+}
+
+/** Forget the remarks a card waited with: its answer carried them, or it closed. */
+export const clearRemarks = (id) => store.del(remarksKey(id));
+
+/** A selection as the inbox stores it: one line of plain text, since a selection spans the line breaks the page wrapped it
+ * at, and no longer than a quote it keeps. */
+export const quoteOf = (text) => String(text || '').replace(/\s+/g, ' ').trim().slice(0, MAX_QUOTE);
+
+const coarse = () => (typeof matchMedia === 'function' ? matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0 : false);
+
+/** The element a range end sits in, or undefined for one the page does not treat as the card's text. */
+function textAt(node, box) {
+  const el = node.nodeType === 1 ? node : node.parentElement;
+  if (!el || !box.contains(el)) return undefined;
+  if (!el.closest(TEXT) || el.closest(NOT_TEXT)) return undefined;
+  return el;
+}
+
+/** The selection as an anchor to draw the icon at, or undefined when the page should offer nothing: no selection, one
+ * outside the card's text, or one that is only a link. */
+function anchorIn(box) {
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return undefined;
+  const range = selection.getRangeAt(0);
+  const start = textAt(range.startContainer, box);
+  const end = textAt(range.endContainer, box);
+  if (!start || !end) return undefined;
+  // A link is not the remark's subject: a drag over a link's own text offers no icon, and no release over it is taken.
+  const link = start.closest('a');
+  if (link && link === end.closest('a')) return undefined;
+  const quote = quoteOf(selection.toString());
+  if (!quote) return undefined;
+  const rects = [...range.getClientRects()].filter((r) => r.width > 0 || r.height > 0);
+  const last = rects[rects.length - 1] || range.getBoundingClientRect();
+  const frame = box.getBoundingClientRect();
+  const size = coarse() ? 44 : 32;
+  // Below the last line, far enough on a touch screen that the handles the browser draws there keep their own space.
+  const gap = coarse() ? 34 : 14;
+  const width = Math.min(360, frame.width - 8);
+  return {
+    quote,
+    size,
+    left: clamp(last.right - frame.left - size / 2, 2, frame.width - size - 2),
+    top: last.bottom - frame.top + gap,
+    formLeft: clamp(last.left - frame.left, 4, frame.width - width - 4),
+    formTop: last.bottom - frame.top + gap + size + 6,
+    formWidth: width,
+  };
+}
+
+const clamp = (v, low, high) => Math.max(low, Math.min(v, Math.max(low, high)));
+
+/** Every word the card draws, as one line, leaving out this module's own parts: the quotes a remark keeps are not the
+ * text it is about. */
+function drawnText(box) {
+  const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+  let out = '';
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.parentElement && node.parentElement.closest('.anchors')) continue;
+    out += `${node.textContent} `;
+  }
+  return quoteOf(out);
+}
+
+/** The remarks of a card, and the icon and form over a selection that adds one. `enabled` is false once the card closed or
+ * left the inbox, and `resetAt` changes when an answer is sent, which clears what the device kept. */
+export function Anchors({ card, boxRef, enabled, resetAt = 0 }) {
+  const [list, setList] = React.useState(() => readRemarks(card.id));
+  const [anchor, setAnchor] = React.useState(null);
+  const [open, setOpen] = React.useState(false);
+  const [away, setAway] = React.useState([]);
+  React.useEffect(() => { setList(readRemarks(card.id)); }, [card.id, resetAt]);
+
+  // The words a remark quotes may leave the card when its agent revises it. The remark keeps its quote either way, and
+  // says on the card that the words are gone.
+  React.useEffect(() => {
+    const box = boxRef.current;
+    if (!box || !list.length) { setAway([]); return; }
+    let frame = 0;
+    const measure = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const drawn = drawnText(box);
+        const next = list.map((r) => !drawn.includes(r.quote));
+        // The same answer keeps the old array, so a mutation elsewhere on the card redraws nothing here.
+        setAway((old) => (old.length === next.length && old.every((v, i) => v === next[i]) ? old : next));
+      });
+    };
+    measure();
+    const watch = typeof MutationObserver === 'function' ? new MutationObserver(measure) : null;
+    watch?.observe(box, { childList: true, subtree: true, characterData: true });
+    return () => { cancelAnimationFrame(frame); watch?.disconnect(); };
+  }, [boxRef, list, card.version]);
+
+  React.useEffect(() => {
+    if (!enabled) { setAnchor(null); setOpen(false); return; }
+    const box = boxRef.current;
+    if (!box) return;
+    let timer = 0;
+    const settle = coarse() ? SETTLE_TOUCH_MS : SETTLE_MS;
+    const later = (ms, f) => { clearTimeout(timer); timer = setTimeout(f, ms); };
+    const read = () => later(settle, () => setAnchor(anchorIn(box)));
+    // A pointer that lands outside this module starts over: a click elsewhere drops the icon, and a drag builds a new one.
+    const down = (e) => {
+      if (e.target instanceof Element && e.target.closest('.anchors')) return;
+      setAnchor(null);
+      setOpen(false);
+    };
+    // A release ends a drag with a selection already made, which changes no selection again.
+    const up = () => later(settle, () => setAnchor(anchorIn(box)));
+    // The page scrolls under the selection, so a position read before the scroll would point at other words.
+    const scrolled = () => setAnchor(null);
+    // A browser that selects nothing collapses the selection as its click finishes, sometimes without a selectionchange
+    // of its own. Then what the icon was over is gone, and the icon goes with it.
+    const clicked = (e) => {
+      if (e.target instanceof Element && e.target.closest('.anchors')) return;
+      setTimeout(() => {
+        const selection = window.getSelection();
+        if (!selection || selection.isCollapsed) setAnchor(null);
+      }, 0);
+    };
+    const swallow = (e) => {
+      // The release of a drag that began on a link lands on it, and the browser would follow it. A selection says the
+      // person meant those words, not the address.
+      const selection = window.getSelection();
+      if (!selection || selection.isCollapsed) return;
+      if (e.target instanceof Element && e.target.closest('a')) { e.preventDefault(); e.stopPropagation(); }
+    };
+    document.addEventListener('selectionchange', read);
+    document.addEventListener('pointerdown', down, true);
+    document.addEventListener('pointerup', up, true);
+    document.addEventListener('click', clicked, true);
+    window.addEventListener('scroll', scrolled, true);
+    box.addEventListener('click', swallow, true);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('selectionchange', read);
+      document.removeEventListener('pointerdown', down, true);
+      document.removeEventListener('pointerup', up, true);
+      document.removeEventListener('click', clicked, true);
+      window.removeEventListener('scroll', scrolled, true);
+      box.removeEventListener('click', swallow, true);
+    };
+  }, [enabled, boxRef, card.id]);
+
+  const iconRef = React.useRef(null);
+  // A cancel or an Escape puts focus back on the icon, so a keyboard reaches the card again where it left off.
+  const close = () => { setOpen(false); iconRef.current?.focus(); };
+  const add = (remark) => {
+    const text = remark.trim();
+    if (!anchor || !text) return;
+    const next = [...list, { quote: anchor.quote, text }];
+    writeRemarks(card.id, next);
+    setList(next);
+    setOpen(false);
+    // The person has said what they had to say about those words, so the selection goes with the form.
+    setAnchor(null);
+    window.getSelection()?.removeAllRanges();
+  };
+  const remove = (i) => {
+    const next = list.filter((_, j) => j !== i);
+    writeRemarks(card.id, next);
+    setList(next);
+  };
+
+  return h('div', { className: 'anchors' },
+    anchor && enabled && h(AnchorIcon, { anchor, iconRef, onClick: () => setOpen(true) }),
+    open && anchor && h(AnchorForm, {
+      quote: anchor.quote, left: anchor.formLeft, top: anchor.formTop, width: anchor.formWidth,
+      onAdd: add, onClose: close,
+    }),
+    enabled && h(AnchorList, { list, away, onRemove: remove, head: list.length === 1 ? 'Your comment on the text, sent with the answer' : undefined }));
+}
+
+/** The icon the page offers over a selection: a click opens the form, and the pointer that clicks it never takes the
+ * selection away. */
+export function AnchorIcon({ anchor, onClick, iconRef }) {
+  return h('button', {
+    type: 'button', className: 'anchor-icon', 'aria-label': LABEL, title: LABEL, ref: iconRef,
+    style: { left: anchor.left, top: anchor.top, width: anchor.size, height: anchor.size },
+    onPointerDown: (e) => e.preventDefault(),
+    onClick,
+  }, h(Icon, null));
+}
+
+/** The form under the selection: the words it is about, a text box, and Add comment or Cancel. Escape closes it with
+ * nothing saved, and a cancel leaves the selection where it is, so the icon can be clicked again without a new drag. */
+export function AnchorForm({ quote, left, top, width, onAdd, onClose, draft = '' }) {
+  const [text, setText] = React.useState(draft);
+  const send = () => { if (text.trim()) onAdd(text); };
+  const key = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose(); return; }
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); }
+  };
+  return h('div', {
+    className: 'anchor-form', role: 'dialog', 'aria-label': LABEL, onKeyDown: key,
+    style: { left, top, width },
+  },
+    h('div', { className: 'anchor-quote' }, quote),
+    h('textarea', {
+      className: 'anchor-input', autoFocus: true, rows: 2, maxLength: MAX_REMARK, value: text,
+      placeholder: 'What about these words?', 'aria-label': 'Your comment on the selected text',
+      onChange: (e) => setText(e.target.value), onKeyDown: key,
+    }),
+    h('div', { className: 'anchor-buttons' },
+      h('button', { type: 'button', className: 'btn primary', disabled: !text.trim(), onClick: send }, 'Add comment'),
+      h('button', { type: 'button', className: 'btn', onClick: onClose }, 'Cancel')));
+}
+
+/** The remarks a card waits with, each under the words it quotes. A remark whose words the agent revised away says so,
+ * and keeps its quote: the agent still reads which words the comment was about. */
+export function AnchorList({ list, away = [], onRemove = () => {}, head }) {
+  if (!list.length) return null;
+  return h('div', { className: 'anchor-list' },
+    h('div', { className: 'anchor-head' }, head ?? `Your ${list.length} comments on the text, sent with the answer`),
+    list.map((r, i) => h('div', { className: 'anchor-item', key: `${i}:${r.quote}` },
+      h('div', { className: 'anchor-quote' }, r.quote),
+      h('div', { className: 'anchor-text' }, r.text),
+      away[i] && h('div', { className: 'anchor-gone' }, 'These words are no longer on the card. Your comment keeps the quote, and the agent reads it with the text it was about.'),
+      h('button', { type: 'button', className: 'btn small', 'aria-label': `Remove the comment on "${r.quote.length > 40 ? `${r.quote.slice(0, 40)}…` : r.quote}"`, onClick: () => onRemove(i) }, 'Remove'))));
+}
+
+/** The comment icon: a speech bubble, the way a document editor shows one. */
+function Icon() {
+  return h('svg', { viewBox: '0 0 24 24', width: 20, height: 20, 'aria-hidden': 'true', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' },
+    h('path', { d: 'M21 15a3 3 0 0 1-3 3H8l-5 4V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3z' }));
+}

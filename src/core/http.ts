@@ -7,7 +7,7 @@ import type { FailurePolicy, HookName, ScreenMode, Verdict } from './hooks.ts';
 import { Inbox, InboxError, MAX_ATTACHMENT_BYTES, attachmentType, publicCard, type Caller, type PushInput, type SearchFilters } from './inbox.ts';
 import { UNLOCK_HEADER, UNLOCK_IDLE_MS, pinKeyError, validKey, type PinKey } from './pin.ts';
 import type { Source } from './telemetry.ts';
-import type { AgentEvent, Card, CloseKind, Delivery, GuidanceEdit, NewCard, PriorityLevel, PullRequest, Role, Settings, Token } from './types.ts';
+import type { AgentEvent, AnchoredComment, Card, CloseKind, Delivery, GuidanceEdit, NewCard, PriorityLevel, PullRequest, Role, Settings, Token } from './types.ts';
 import { PROTOCOL_VERSION } from './types.ts';
 
 export const COOKIE = 'ya_token';
@@ -768,6 +768,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
             images: body['images'] as Parameters<Inbox['answer']>[1]['images'],
             values: body['values'] as Record<string, unknown> | undefined,
             comment: body['comment'] as string | undefined,
+            comments: body['comments'] as AnchoredComment[] | undefined,
             delivery: body['delivery'] as Delivery | undefined,
             version: body['version'] as number | undefined,
             by: me,

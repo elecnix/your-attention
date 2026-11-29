@@ -530,6 +530,15 @@ export interface LateAnswer {
   at: number;
 }
 
+/** A remark the person anchored to selected text on a card: the text they selected, then what they said about it. The
+ * quote travels with the remark, so the agent reads which words of the card the remark is about. */
+export interface AnchoredComment {
+  /** The selected text as one line of plain text, at most 200 characters. */
+  quote: string;
+  /** What the person said about it, as they typed it. */
+  text: string;
+}
+
 export interface Answer {
   card: string;
   /** The card version the person answered. */
@@ -537,6 +546,9 @@ export interface Answer {
   /** Form values by field name. Every field is optional. */
   values: Record<string, unknown>;
   comment: string;
+  /** The remarks the person anchored to text on the card, in the order they sent them. Each one keeps the quote it is
+   * about, so a card the agent revised later still says which words the remark was about. */
+  comments?: AnchoredComment[];
   /** Images the person pasted into the answer. The bytes are at GET /v1/attachments/<id>. */
   images?: Attachment[];
   /** For each of the card's approvals, by index, what the inbox did with it. */

@@ -91,7 +91,9 @@
   /* The code block sets white-space inline, so wrapping the source of a body that did not draw needs !important. */
   .body-source .openui-code-block-syntax-highlighter, .body-source .openui-code-block-syntax-highlighter code { white-space: pre-wrap !important; overflow-wrap: anywhere; }
   .closed-line .o { overflow-wrap: anywhere; }
-  .focus-card { min-width: 0; overflow-x: hidden; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  /* clip, not hidden: hidden would make the card a scroll container, and a field the page focuses, such as the comment
+     form under a selection, would scroll the card's own text out of view. */
+  .focus-card { min-width: 0; overflow-x: clip; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; position: relative; }
   /* A card's body reads in a dim text color, 5% brighter than the cards you sent, so it reads well without glare. The title, headings, bold words, card
      headers and question labels keep the bright one, so they stand out. The choices under a question read as body text. OpenUI's own text takes the same colors. */
   .focus-card { --openui-text-neutral-primary: var(--body-text); --openui-text-neutral-secondary: var(--body-text); }
@@ -310,6 +312,28 @@
   /* A list nested in an item hangs under the item's text, as tight as its parent, and the browser picks a bullet per level. */
   .markdown li > :is(ul, ol) { margin: 2px 0 0; padding-left: 24px; }
   .recommendation { border-left: 3px solid var(--accent); padding: 2px 0 2px 12px; margin: 0 0 12px; }
+  /* A comment anchored to the text it is about. The icon sits at the end of the selection, past the line and past the
+     handles a phone draws under it, so a thumb reaches it without a fight. The form opens under the same words, and the
+     remarks wait below the text until the answer carries each quote with its comment. */
+  .anchor-icon { position: absolute; z-index: 6; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 1px solid var(--line); border-radius: 50%; background: var(--panel); color: var(--accent); box-shadow: 0 2px 8px rgba(0, 0, 0, .22); cursor: pointer; }
+  .anchor-icon:hover, .anchor-icon:focus-visible { border-color: var(--accent); }
+  .anchor-icon svg { width: 18px; height: 18px; }
+  .anchor-form { position: absolute; z-index: 7; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); box-shadow: 0 6px 24px rgba(0, 0, 0, .28); }
+  .anchor-quote { color: var(--muted); border-left: 3px solid var(--line); padding-left: 8px; font-size: calc(13px * var(--text-scale)); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .anchor-form .anchor-quote { max-height: 4.5em; overflow: hidden; }
+  .anchor-list .anchor-quote { max-height: 4.5em; overflow: hidden; }
+  .anchor-form textarea { field-sizing: content; box-sizing: border-box; width: 100%; min-height: 3.5em; max-height: 12em; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; font-size: calc(15px * var(--text-scale)); resize: vertical; }
+  .anchor-form textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .anchor-buttons { display: flex; gap: 8px; justify-content: flex-end; }
+  .anchor-list { margin: 12px 0 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+  .anchor-head { margin-bottom: 4px; color: var(--muted); font-size: calc(13px * var(--text-scale)); }
+  .anchor-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; align-items: start; padding: 8px 0; border-top: 1px solid var(--line); }
+  .anchor-item:first-of-type { border-top: 0; padding-top: 0; }
+  .anchor-item > .anchor-quote, .anchor-item > .anchor-text, .anchor-item > .anchor-gone { grid-column: 1; }
+  .anchor-item > .btn { grid-column: 2; grid-row: 1 / span 4; }
+  .anchor-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .anchor-gone { color: var(--warn); font-size: calc(13px * var(--text-scale)); }
+  @media (pointer: coarse) { .anchor-icon svg { width: 22px; height: 22px; } .anchor-form textarea { font-size: 16px; } }
   .check-with-text .row { display: flex; align-items: center; gap: 8px; }
   .check-with-text .reveal { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; text-decoration: underline dotted; text-underline-offset: 3px; cursor: pointer; text-align: left; }
   .check-with-text .revealed { margin-top: 8px; }
