@@ -648,8 +648,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     // The owner's devices that get a push for each new card. The key is the inbox's own, made on the first ask.
     if (a === 'push' && (!b || b === 'report' || b === 'devices')) {
       owner();
-      // What each device last reported about its notices, which the owner cannot read anywhere else. A device that never
-      // reported answers `sweep: null`, not an empty sweep.
+      // What each device last reported about its notices, which the owner cannot read anywhere else. A page that opens
+      // with nothing to close reports that sweep too, so a device that answers `sweep: null` never ran the sweep.
       if (method === 'GET' && b === 'devices') return json({ devices: inbox.listDevices(me) });
       // What a sweep of this device's notices saw, so the inbox learns whether `close()` works there before it sends a
       // push that shows nothing. A device that cannot close its notices never gets one.
