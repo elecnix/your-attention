@@ -83,6 +83,29 @@ describe('a command that reads a secret the session asked for', () => {
     assert.equal(second.missingIn('printf %s "$DEPLOY_TOKEN"', AGENT), undefined);
   });
 
+  it('reports a later card as waiting after an earlier card\'s grant of the name ended', async () => {
+    let now = NOW;
+    const secrets = new SecretRequests(() => now);
+    const first = await asked(secrets, 'DEPLOY_TOKEN', 'the release deploy', 'card-first');
+    await secrets.receiveDetail(first.card, { card: 'card-first', version: 1, comment: '', savedAt: NOW, values: { DEPLOY_TOKEN: await sealValue(first.publicKey, 'a-deploy-token-not-real') } } as unknown as Answer);
+    now += 2 * 60 * 60_000;
+    assert.match(secrets.missingIn('printf %s "$DEPLOY_TOKEN"', AGENT) ?? '', /whose grant on card card-first ended/);
+    // A new card asks for the same name; the ended grant is the older card's, so this one waits.
+    const later = await asked(secrets, 'DEPLOY_TOKEN', 'the nightly deploy', 'card-later');
+    assert.match(secrets.missingIn('printf %s "$DEPLOY_TOKEN"', AGENT) ?? '', /waiting on card card-later for the nightly deploy/);
+    // The purpose in the grant's line is the answered card's own, even with a newer card waiting on the name.
+    now = NOW;
+    const line = (await secrets.receiveDetail(later.card, { card: 'card-later', version: 1, comment: '', savedAt: now, values: { DEPLOY_TOKEN: await sealValue(later.publicKey, 'another-deploy-token-not-real') } } as unknown as Answer)).text;
+    assert.match(line, /The card asked for it for the nightly deploy/);
+  });
+
+  it('reports nothing waiting once an answer sends no value for the field', async () => {
+    const secrets = new SecretRequests(() => NOW);
+    const { card } = await asked(secrets, 'DEPLOY_TOKEN', 'the release deploy');
+    await secrets.receiveDetail(card, { card: card.id, version: 1, comment: '', savedAt: NOW, values: {} } as unknown as Answer);
+    assert.equal(secrets.missingIn('printf %s "$DEPLOY_TOKEN"', AGENT), undefined);
+  });
+
   it('reports nothing waiting once the person declines the card', async () => {
     const secrets = new SecretRequests(() => NOW);
     const { card } = await asked(secrets, 'DEPLOY_TOKEN', 'the release deploy');

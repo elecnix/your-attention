@@ -32,9 +32,9 @@ export class SecretRequests {
   /** name -> the cards that asked for it, newest first, with the purpose each gave, for every sealed field this session
    * posted. A name can wait on more than one card, and each card the person decides comes out of the list alone. */
   private readonly asked = new Map<string, { card: string; purpose?: string }[]>();
-  /** Every name this session has held a grant for, so a command that outlived one hears that it ended rather than that
-   * the person never answered. */
-  private readonly granted = new Set<string>();
+  /** name -> the card whose grant this session held, so a command that outlived that grant hears it ended, while a later
+   * card waiting on the same name still hears that it waits. */
+  private readonly granted = new Map<string, string>();
 
   constructor(now: () => number = Date.now) {
     this.now = now;
@@ -130,7 +130,12 @@ export class SecretRequests {
       }
       const access = isAccessGrant(value) ? value : undefined;
       const sealed = access ? access.sealed : value;
-      if (!isSealed(sealed)) { lines.push(`The person did not send ${name} on card ${card.id}.`); continue; }
+      if (!isSealed(sealed)) {
+        // The card came back without a value for this field, so it asks for nothing more.
+        this.forget(name, card.id);
+        lines.push(`The person did not send ${name} on card ${card.id}.`);
+        continue;
+      }
       if (access?.revokedAt !== undefined) { this.grants.end(card.agent, name); lines.push(`The person revoked ${name} on card ${card.id} (case ${access.case}), so this session has no ${name}.`); continue; }
       if (!ENV_NAME.test(name)) { lines.push(`The person sent ${name} on card ${card.id}, but a shell variable can't take that name. Ask again with a name of letters, digits and underscores.`); continue; }
       const plain = await this.open(card.id, sealed);
@@ -164,8 +169,8 @@ export class SecretRequests {
       const mask = plain.length < MIN_MASKED
         ? `${name} is shorter than ${MIN_MASKED} characters, so output that shows it is not masked.`
         : `Output that shows the value reads [secret ${name}].`;
-      this.granted.add(name);
-      const purpose = this.asked.get(name)?.[0]?.purpose;
+      this.granted.set(name, card.id);
+      const purpose = this.asked.get(name)?.find((e) => e.card === card.id)?.purpose;
       const forWhat = purpose ? ` The card asked for it for ${purpose}, so give it to the one command that does that.` : '';
       lines.push(`${this.grants.describe(grant)}${forWhat} Every command you run gets it as $${name} in its environment: write "$${name}" in the command, and never print the value or write it to a file. ${mask}`);
     }
@@ -180,14 +185,15 @@ export class SecretRequests {
     // runs the command, but any other shell, an `eval` or a `source` expands it again, so the span comes out only when
     // the command names none of those.
     const nested = /\b(?:ba|z|k|da)?sh\b|\beval\b|\bsource\b/.test(command);
-    const unescaped = command.replace(/\\\$/g, '');
-    const expands = nested ? unescaped : unescaped.replace(/'[^']*'/g, '');
+    // A nested command may hand the child a real reference where this shell saw an escaped dollar, and may expand a
+    // quoted span again, so its text stays as it is.
+    const expands = nested ? command : command.replace(/\\\$/g, '').replace(/'[^']*'/g, '');
     const held = new Set(this.names(agent));
     const asks: string[] = [];
     for (const [name, waiters] of this.asked) {
       const { card, purpose } = waiters[0]!;
       if (held.has(name) || !new RegExp(`\\$\\{?${name}(?![A-Za-z0-9_])`).test(expands)) continue;
-      asks.push(this.granted.has(name)
+      asks.push(this.granted.get(name) === card
         ? `${name}, whose grant on card ${card} ended`
         : `${name}, waiting on card ${card}${purpose ? ` for ${purpose}` : ''}`);
     }
