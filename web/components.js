@@ -438,6 +438,8 @@ function SecretInput({ props }) {
   const failure = sealFailures.get(card)?.get(name);
   // A revision of the card brings a new key: a value typed before it seals with the new one.
   React.useEffect(() => { const typed = typedSecrets.get(card)?.get(name); if (typed) typed.publicKey = publicKey; }, [card, name, publicKey]);
+  // A value typed before the close goes nowhere, so the field forgets it and Send answer seals nothing for it.
+  React.useEffect(() => { if (closed) rememberTyped(card, name, undefined); }, [closed, card, name]);
   if (closed) return h('div', { className: 'note' }, CLOSED_SECRET);
   if (!window.isSecureContext || !crypto.subtle) {
     return h('div', { className: 'note warn' }, 'This page cannot seal a secret over plain HTTP from another machine. Open the inbox on the machine that runs it, or over HTTPS.');
@@ -470,6 +472,8 @@ function SecretAccess({ props }) {
   React.useEffect(() => { if (entry) { entry.publicKey = publicKey; entry.candidates = candidates; } }, [entry, publicKey, candidates]);
   const failure = sealFailures.get(card)?.get(name);
   const canSeal = !!(window.isSecureContext && crypto.subtle);
+  // A choice or a value from before the close goes nowhere either, so the field forgets it.
+  React.useEffect(() => { if (closed) rememberTyped(card, name, undefined); }, [closed, card, name]);
   const change = (next) => {
     if (sealFailures.get(card)?.delete(name)) secretsChanged();
     const fields = typedSecrets.get(card) ?? new Map();

@@ -693,7 +693,8 @@ export class BodyRenderer {
       doc.end(cid);
       doc.para([{ text: `Access also ends after ${Math.round(GRANT_IDLE_MS / 60_000)} minutes without use, and use never moves the end later. Left and right change it.`, style: s.dim }], { first: [...this.pad(), { text: '  ' }] });
     }
-    if (pick() === 'type') this.textField(n, form, false, undefined, true);
+    // A pick of Type from before the close draws no field: the closed card takes no value.
+    if (!closed && pick() === 'type') this.textField(n, form, false, undefined, true);
   }
 
   private select(n: ElementNode, form: string): void {

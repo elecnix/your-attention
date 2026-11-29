@@ -286,7 +286,11 @@ const openSecretSocket = (): Promise<boolean> => {
   opening ??= (secretSocket
     ? secretSocket.rebind()
     : serveSecrets(secrets, agent, session).then((s) => { secretSocket = s; return s.owns(); })
-  ).then((owns) => { socketError = ''; return owns; }, (e: unknown) => {
+  ).then((owns) => {
+    // A path taken again between the open and the check is the reason, not an empty one.
+    socketError = owns ? '' : `another channel of the session serves the socket at ${secretSocket?.path ?? session}`;
+    return owns;
+  }, (e: unknown) => {
     socketError = (e as Error).message;
     log('no socket for secrets:', socketError);
     // A failed open may succeed later, such as once a folder exists, so the next grant tries again.
