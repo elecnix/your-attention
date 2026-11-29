@@ -3,7 +3,7 @@
 // 2. ~/.your-attention/client.json, written by `your-attention pair`
 // 3. the inbox running on this machine, with its local agent token
 import type { PrivilegedRun } from './core/privileged.ts';
-import { isOtpApproval, isOtpDecline, TICKET_MS, utc, type OtpKeyInfo } from './core/otp.ts';
+import { isOtpApproval, isOtpDecline, TICKET_MS, utc, type OtpDeviceInfo, type OtpKeyInfo } from './core/otp.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { bodyProblemsMessage, checkDiagrams, findDiagrams } from './core/diagrams.ts';
@@ -266,13 +266,29 @@ export class Client {
     return this.call('POST', '/v1/otp/redeem', { ticket, agent });
   }
 
-  /** The one-time code keys of the inbox, and which inbox holds them. The owner only. */
-  otpKeys(): Promise<{ holder: string; keys: OtpKeyInfo[] }> {
+  /** The one-time code keys of the inbox, which inbox holds them, and how. The owner only. */
+  otpKeys(): Promise<{ mode: 'file' | 'device'; holder: string; keys: OtpKeyInfo[] }> {
     return this.call('GET', '/v1/otp/keys');
   }
 
-  /** Enroll a key with the current code of the person's authenticator. The owner only. */
-  otpEnroll(label: string, input: { key: string; code: string; allow?: string[] }): Promise<OtpKeyInfo> {
+  /** The devices that store a sealed key, each with the keys it stores the only wrap of. The owner only. */
+  otpDevices(): Promise<{ devices: OtpDeviceInfo[] }> {
+    return this.call('GET', '/v1/otp/devices');
+  }
+
+  /** Register a device's public key. The owner only, and a hosted inbox only. */
+  otpDeviceAdd(id: string, input: { name?: string; publicKey: string }): Promise<OtpDeviceInfo> {
+    return this.call('PUT', `/v1/otp/devices/${encodeURIComponent(id)}`, input);
+  }
+
+  /** Remove a device and the wraps it stores, unless that leaves a key unusable. The owner only. */
+  otpDeviceRemove(id: string): Promise<{ ok: true }> {
+    return this.call('DELETE', `/v1/otp/devices/${encodeURIComponent(id)}`);
+  }
+
+  /** Enroll a key with the current code of the person's authenticator. Your own inbox checks the code; a hosted one
+   * takes the wrap a device made of the key's bytes, which the enrolling client seals. The owner only. */
+  otpEnroll(label: string, input: { key?: string; code?: string; allow?: string[]; device?: string; wrapped?: Sealed; checksum?: string }): Promise<OtpKeyInfo> {
     return this.call('PUT', `/v1/otp/keys/${encodeURIComponent(label)}`, input);
   }
 

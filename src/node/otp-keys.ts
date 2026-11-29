@@ -5,12 +5,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { base32Decode, base32Encode, type OtpKeyStore } from '../core/otp.ts';
+import { base32Decode, base32Encode, type FileOtpKeys } from '../core/otp.ts';
 import { writePrivate } from './home.ts';
 
 export const OTP_KEYS_FILE = 'otp-keys.json';
 
-export function fileOtpKeys(home: string, machine: string): OtpKeyStore {
+export function fileOtpKeys(home: string, machine: string): FileOtpKeys {
   const file = path.join(home, OTP_KEYS_FILE);
   const shown = home === path.join(os.homedir(), '.your-attention') ? `~/.your-attention/${OTP_KEYS_FILE}` : file;
   const read = (): Record<string, string> => {
@@ -38,6 +38,7 @@ export function fileOtpKeys(home: string, machine: string): OtpKeyStore {
     }
   };
   return {
+    mode: 'file',
     holder: `your own inbox on ${machine}, in ${shown}, which only its user reads`,
     save: async (label, key) => { writePrivate(file, `${JSON.stringify({ ...forWrite(), [label]: base32Encode(key) }, null, 2)}\n`); },
     load: async (label) => {

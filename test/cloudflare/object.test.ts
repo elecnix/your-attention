@@ -5,86 +5,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
-
-class FakeSocket {
-  sent: string[] = [];
-  attachment: unknown;
-  closed: number | undefined;
-  lastPong: Date | null = new Date();
-  send(t: string) { this.sent.push(t); }
-  close(code: number) { this.closed = code; }
-  serializeAttachment(a: unknown) { this.attachment = structuredClone(a); }
-  deserializeAttachment() { return structuredClone(this.attachment); }
-  events() { return this.sent.map((s) => JSON.parse(s) as { type: string; card?: { id: string } }); }
-}
-
-const g = globalThis as Record<string, unknown>;
-g['WebSocketRequestResponsePair'] = class {};
-g['WebSocketPair'] = class { 0 = new FakeSocket(); 1 = new FakeSocket(); };
-// Node's Response refuses status 101, which a Worker uses to hand over a WebSocket.
-const NodeResponse = Response;
-g['Response'] = class extends NodeResponse {
-  webSocket: unknown;
-  constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: unknown }) {
-    super(body, init?.status === 101 ? { ...init, status: 200 } : init);
-    this.webSocket = init?.webSocket;
-  }
-};
+import { FakeSocket, NodeResponse, call, init, openSocket, runtime } from './object-harness.ts';
 
 const { InboxObject, RegistryObject, uploadLimit } = await import('../../src/cloudflare/inbox-object.ts');
 const { PURGE_AFTER_MS } = await import('../../src/core/inbox.ts');
 const webpush = await import('../../src/core/webpush.ts');
-
-function runtime(extra: Record<string, unknown> = {}) {
-  const db = new DatabaseSync(':memory:');
-  const sockets: FakeSocket[] = [];
-  const socketTags = new Map<FakeSocket, string[]>();
-  const blobs = new Map<string, { bytes: Uint8Array; type: string }>();
-  let alarm: number | undefined;
-  const waits: Promise<unknown>[] = [];
-  const ctx = {
-    waitUntil: (p: Promise<unknown>) => { waits.push(p); },
-    id: { toString: () => 'object-1' },
-    storage: {
-      // Like SqlStorage.exec: the statement runs at once, and the cursor holds its rows.
-      sql: { exec: (q: string, ...b: unknown[]) => {
-        const stmt = db.prepare(q);
-        const rows = /^\s*select/i.test(q) ? stmt.all(...(b as never[])) as Record<string, unknown>[] : (stmt.run(...(b as never[])), []);
-        return { toArray: () => rows };
-      } },
-      setAlarm: async (t: number) => { alarm = t; },
-    },
-    acceptWebSocket: (ws: FakeSocket, tags: string[] = []) => { sockets.push(ws); socketTags.set(ws, tags); },
-    getTags: (ws: FakeSocket) => socketTags.get(ws) ?? [],
-    getWebSockets: () => sockets.filter((s) => s.closed === undefined),
-    setWebSocketAutoResponse: () => {},
-    getWebSocketAutoResponseTimestamp: (ws: FakeSocket) => ws.lastPong,
-  };
-  const env = {
-    FILES: {
-      put: async (k: string, v: Uint8Array, o: { httpMetadata: { contentType: string } }) => { blobs.set(k, { bytes: v, type: o.httpMetadata.contentType }); },
-      get: async (k: string) => { const b = blobs.get(k); return b ? { arrayBuffer: async () => b.bytes.slice().buffer, httpMetadata: { contentType: b.type } } : null; },
-      // R2 answers later, so a delete nobody awaits leaves the file in place when the caller returns.
-      delete: async (k: string) => { await new Promise((r) => setImmediate(r)); blobs.delete(k); },
-    },
-  };
-  const make = () => new InboxObject(ctx as never, { ...env, ...extra } as never);
-  return { make, sockets, blobs, alarm: () => alarm, waits };
-}
-
-async function call(obj: InstanceType<typeof InboxObject>, method: string, path: string, token?: string, body?: unknown) {
-  return obj.fetch(new Request(`https://inbox${path}`, { method, headers: token ? { authorization: `Bearer ${token}` } : {}, body: body === undefined ? undefined : JSON.stringify(body) }));
-}
-
-/** Create the inbox and return its owner token. */
-async function init(obj: InstanceType<typeof InboxObject>): Promise<string> {
-  return ((await (await call(obj, 'POST', '/_init', undefined, {})).json()) as { owner: string }).owner;
-}
-
-/** Open an agent socket, signed in with a header when `token` is given. */
-function openSocket(obj: InstanceType<typeof InboxObject>, query: string, token?: string): Promise<Response> {
-  return obj.fetch(new Request(`https://inbox/v1/ws?${query}`, { headers: { upgrade: 'websocket', ...(token ? { authorization: `Bearer ${token}` } : {}) } }));
-}
 
 /** A new inbox with one agent socket open, signed in with a header unless `signedIn` is false. */
 async function oneSocket(query: string, signedIn = true) {
