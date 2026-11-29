@@ -40,8 +40,9 @@ function privateDir(dir: string): void {
 type Request = { op: 'token' } | { op: 'env'; token: string } | { op: 'mask'; value: unknown };
 
 /** Serve the grants of `agent` on the socket of `session`, until `close`. `owns` says whether this server's socket is
- * still the one at its path: another channel of the same session replaces it with one that holds none of these grants. */
-export async function serveSecrets(secrets: SecretRequests, agent: string, session: string, env: NodeJS.ProcessEnv = process.env): Promise<{ path: string; close: () => void; owns: () => boolean }> {
+ * still the one at its path: another channel of the same session replaces it with one that holds none of these grants, and
+ * `rebind` takes the path back for a channel that is about to hold one. */
+export async function serveSecrets(secrets: SecretRequests, agent: string, session: string, env: NodeJS.ProcessEnv = process.env): Promise<{ path: string; close: () => void; owns: () => boolean; rebind: () => Promise<boolean> }> {
   const file = socketPath(session, env);
   // macOS refuses a socket path past 104 bytes with a bare EINVAL, so the reason is said here.
   if (Buffer.byteLength(file) > 103) throw new Error(`the socket path ${file} is longer than the 103 bytes a socket path may take; set XDG_RUNTIME_DIR to a shorter folder`);
@@ -88,28 +89,43 @@ export async function serveSecrets(secrets: SecretRequests, agent: string, sessi
     });
     sock.on('error', () => {});
   });
-  const old = process.umask(0o177);
-  try {
-    await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(file, () => resolve()); });
-  } finally {
-    process.umask(old);
-  }
-  fs.chmodSync(file, 0o600);
-  server.unref();
+  // The listening part, for a first start and for taking the path back after another channel of the session took it.
+  const listen = async (): Promise<void> => {
+    const old = process.umask(0o177);
+    try {
+      await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(file, () => resolve()); });
+    } finally {
+      process.umask(old);
+    }
+    fs.chmodSync(file, 0o600);
+    server.unref();
+  };
+  await listen();
   // A later channel of the same session, such as a resume in another terminal, replaces this socket with its own, so
   // close removes the file only while it is still the one this server made.
   // The inode alone is not enough: a file system hands a freed inode number to the next file it makes.
   const identity = (): string => { const st = fs.statSync(file, { bigint: true }); return `${st.ino}:${st.ctimeNs}`; };
-  const mine = identity();
+  let mine = identity();
   // Whether the path still holds this server's socket. Another channel of the same session, such as a resume in another
   // terminal, replaces it, and then this process's grants reach none of the session's commands.
   const owns = (): boolean => {
     try { return identity() === mine; } catch { return false; }
   };
+  /** Take the path back from whichever channel holds it, and serve on it again. The commands read one path, so the process
+   * that holds the values is the one that serves it. Closing the server first releases its descriptor, and libuv removes
+   * whatever socket sits at the path with it, which a takeover replaces anyway. */
+  const rebind = async (): Promise<boolean> => {
+    await new Promise<void>((resolve) => { server.close(() => resolve()); });
+    fs.rmSync(file, { force: true });
+    await listen();
+    mine = identity();
+    return owns();
+  };
   // libuv removes the socket's path when the server closes, whichever socket the path holds by then. So once another
-  // channel's socket sits there, close leaves the server open: its handle ends with this process, which exits next.
+  // channel's socket sits there, close leaves the server open: another channel serves that path now, and its socket must
+  // stay.
   const close = (): void => { if (owns()) server.close(); };
-  return { path: file, close, owns };
+  return { path: file, close, owns, rebind };
 }
 
 /** Ask the channel at `file` one question. Undefined when no channel answers there. */

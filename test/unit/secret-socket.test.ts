@@ -35,26 +35,27 @@ describe('the secrets socket of the Claude Code channel', { skip: process.platfo
     }
   });
 
-  it('leaves the socket of a later channel of the same session in place when the earlier one closes, and says which one serves it', async () => {
+  it('leaves the socket of a later channel in place, and gives the path back to the channel that takes it', async () => {
     const dir = runtime();
     const env = { XDG_RUNTIME_DIR: dir };
-    const first = await serveSecrets(new SecretRequests(), 'claude:s2', 's2', env);
-    const second = await serveSecrets(new SecretRequests(), 'claude:s2', 's2', env);
+    const first = await serveSecrets(new SecretRequests(), 'claude:s7', 's7', env);
+    const second = await serveSecrets(new SecretRequests(), 'claude:s7', 's7', env);
     try {
-      // The commands read one path, so the last channel to open is the one they reach, and the earlier one knows it lost it.
+      // The commands read one path, so the channel that opened last is the one they reach.
       assert.equal(first.owns(), false);
       assert.equal(second.owns(), true);
-      first.close();
-      assert.ok(fs.existsSync(second.path), 'the later channel keeps its socket');
-      assert.deepEqual(await ask(second.path, { op: 'token' }), {}, 'and it still answers');
-      // The channel that holds a grant takes the path back, and then the earlier channel's close leaves nothing behind.
-      const again = await serveSecrets(new SecretRequests(), 'claude:s2', 's2', env);
+      // The channel that is about to hold a grant takes the path back on the server it already has, rather than start a
+      // second one that would keep its descriptor for the rest of the session.
+      assert.equal(await first.rebind(), true);
       assert.equal(second.owns(), false);
-      assert.equal(again.owns(), true);
-      again.close();
-    } finally {
+      assert.deepEqual(await ask(first.path, { op: 'token' }), {});
+      // A channel that lost the path leaves the winner's socket alone when it closes.
       second.close();
-      assert.equal(fs.existsSync(second.path), false);
+      assert.ok(fs.existsSync(first.path), 'the channel that serves the path keeps its socket');
+    } finally {
+      first.close();
+      second.close();
+      assert.equal(fs.existsSync(first.path), false);
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

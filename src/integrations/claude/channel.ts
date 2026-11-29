@@ -278,10 +278,13 @@ let socketError = '';
 let opening: Promise<boolean> | undefined;
 /** The socket the session's Bash commands read secrets from, and whether this process serves it. A resumed session in
  * another terminal replaces that socket with one that holds none of this process's grants, so a grant checks rather
- * than assumes: the process that holds the values serves the socket, and takes the path back from one that holds none. */
+ * than assumes: the process that is about to hold a value takes the path, and serves it. */
 const openSecretSocket = (): Promise<boolean> => {
   if (secretSocket?.owns()) return Promise.resolve(true);
-  opening ??= serveSecrets(secrets, agent, session).then((s) => { secretSocket = s; socketError = ''; return s.owns(); }, (e: unknown) => {
+  const served = secretSocket
+    ? secretSocket.rebind()
+    : serveSecrets(secrets, agent, session).then((s) => { secretSocket = s; return s.owns(); });
+  opening ??= served.then((owns) => { socketError = ''; return owns; }, (e: unknown) => {
     socketError = (e as Error).message;
     log('no socket for secrets:', socketError);
     // A failed open may succeed later, such as once a folder exists, so the next grant tries again.
