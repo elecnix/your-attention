@@ -1715,7 +1715,8 @@ export function AllAgents({ state, pins = [], onTogglePin = () => {}, open: star
   const agents = agentList(state);
   // The folded line counts the agents a card can go to now, which is the ones presence reports online.
   const online = agents.filter((a) => a.online);
-  const matches = visibleAgents(agents, query);
+  // The agent whose field is open keeps its row, so a draft stays when its session goes offline mid-write.
+  const matches = visibleAgents(agents, query, writing);
   const pinnedAgent = (id) => pins.some((p) => !Array.isArray(p) && p.agent === id);
   // Two sessions can report one name, such as two release agents of one project, and only then does the id earn a place
   // in the row: it is what tells those two apart. The name keeps the id as its tooltip either way.

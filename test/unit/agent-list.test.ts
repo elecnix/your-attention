@@ -122,6 +122,12 @@ describe('the agents the section shows', () => {
     const away = rows.filter((a) => !a.online);
     assert.deepEqual(visibleAgents(away, ''), []);
   });
+
+  it('keeps the row whose message field is open after that agent goes offline', () => {
+    assert.deepEqual(ids(visibleAgents(rows, '', 'pi:gone')), ['pi:here', 'claude:here', 'pi:gone']);
+    assert.deepEqual(ids(visibleAgents(rows, '', 'pi:here')), ['pi:here', 'claude:here'], 'a connected field keeps one row, never two');
+    assert.deepEqual(ids(visibleAgents(rows, 'release', 'pi:gone')), ['pi:gone'], 'a search already reads the offline row');
+  });
 });
 
 describe('the agents a search finds', () => {

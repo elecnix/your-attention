@@ -54,9 +54,12 @@ function newestCwd(cards, id) {
 
 /** The rows the section shows. While the search is empty it lists the agents presence reports online now, because the
  * list is where a card is sent and only a connection takes one. A search reads every agent the inbox knows, offline
- * ones included, so a person still finds a session that left by its name, id, directory or pane. */
-export function visibleAgents(agents, query) {
-  return query.trim() ? searchAgents(agents, query) : agents.filter((a) => a.online);
+ * ones included, so a person still finds a session that left by its name, id, directory or pane. `keep` names the
+ * agent whose message field is open: presence that moves can take it offline while the person writes, and its row
+ * must not vanish with the draft. */
+export function visibleAgents(agents, query, keep = null) {
+  if (query.trim()) return searchAgents(agents, query);
+  return agents.filter((a) => a.online || a.id === keep);
 }
 
 /** The agents whose name, id, working directory or pane carries this search, in the order the list has them, so the
