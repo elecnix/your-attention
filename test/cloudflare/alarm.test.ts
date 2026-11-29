@@ -76,6 +76,28 @@ describe('the alarm of the Durable Object', () => {
     assert.ok(after.runs <= 2, `the woken object woke ${after.runs} times in a simulated minute`);
   });
 
+  it('fires a due deadline though a client sends a message faster than the floor', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
+    const timers = t.mock.timers as unknown as { tick: (ms: number) => void };
+    const rt = runtime();
+    const obj = rt.make();
+    await init(obj);
+    // A socket whose sign-in deadline has passed, and a client that asks the inbox something every 400 ms.
+    await openSocket(obj, 'agent=s1&instance=i1');
+    const server = rt.sockets[0]! as FakeSocket;
+    timers.tick(11_000);
+    let runs = 0;
+    for (let i = 0; i < 150; i++) {
+      timers.tick(400);
+      await call(obj, 'GET', '/v1/info');
+      // The platform fires the alarm as soon as its moment arrives, between two requests.
+      const at = rt.alarm();
+      if (at !== undefined && at <= Date.now()) { runs++; await obj.alarm(); }
+    }
+    assert.equal(server.closes, 1, 'the late socket closed though the client kept sending requests');
+    assert.ok(runs >= 1, `the inbox woke ${runs} times in a simulated minute of requests`);
+  });
+
   it('drains a full inbox in one run, though the sweep throws before it, instead of waking every 50 ms', async (t) => {
     t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
     const extra: Record<string, unknown> = {};

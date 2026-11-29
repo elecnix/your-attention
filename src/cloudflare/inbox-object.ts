@@ -213,7 +213,8 @@ export class InboxObject {
 
   /** Set the alarm for the next moment `sweep()` has work or a socket reaches its deadline. `runAt` is the moment the
    * alarm that calls this started: a deadline that was already due then and still stands is stuck, so it waits
-   * ALARM_RETRY_MS, and a run that leaves one logs the fact. No run is sooner than ALARM_FLOOR_MS after the last one. */
+   * ALARM_RETRY_MS, and a run that leaves one logs the fact. No run is sooner than ALARM_FLOOR_MS after the last one,
+   * which is the floor's only clock: a client that sends a request every 100 ms must not push a due alarm out of reach. */
   private async schedule(runAt?: number): Promise<void> {
     this.sendUsage();
     const now = Date.now();
@@ -226,8 +227,9 @@ export class InboxObject {
     else if (runAt !== undefined) this.overdue = 0;
     const candidates = stuck.length ? [...later, now + ALARM_RETRY_MS] : later;
     if (!candidates.length) return;
-    let at = Math.min(...candidates);
-    at = Math.max(at, now + ALARM_FLOOR_MS, (this.lastAlarmRun ?? -Infinity) + ALARM_FLOOR_MS);
+    // The floor counts from the last run alone. Measured from this call's clock, a client that asked often enough
+    // would move a due alarm out of reach, and the socket it should close would stay open.
+    const at = Math.max(Math.min(...candidates), (this.lastAlarmRun ?? -Infinity) + ALARM_FLOOR_MS);
     await this.ctx.storage.setAlarm(at);
   }
 
