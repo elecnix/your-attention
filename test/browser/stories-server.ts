@@ -4,7 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 
 export const STORIES_DIR = path.resolve('storybook-static');
-const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
+const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.woff2': 'font/woff2' };
 
 /** Start the server and answer its address and a way to stop it. The page imports sealed.js next to itself, and the
  * stories serve the page's files under /web, so /sealed.js answers that file. */
