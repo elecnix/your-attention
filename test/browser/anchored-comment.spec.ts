@@ -1,0 +1,407 @@
+// A remark anchored to the text it is about: the icon over a selection, the form a click opens, the list the card keeps,
+// and the answer the agent reads. A laptop drags with the mouse; a phone selects with the browser's own handles, which the
+// page never intercepts, and gets a target big enough for a thumb.
+import { expect, test, type Page } from '@playwright/test';
+import { startInbox, type TestInbox } from './inbox.ts';
+
+let inbox: TestInbox;
+const TEXT = 'Ship the migration on Friday. Take a backup first, and keep a rollback that has been rehearsed. Read https://example.com/runbook before you start.';
+const TABLE_BODY = [
+  'root = Card([table])',
+  'table = Table([Col("Step", ["Back up", "Migrate"]), Col("Owner", ["Ana", "Bilal"])])',
+].join('\n');
+
+test.beforeAll(async () => { inbox = await startInbox(); });
+test.afterAll(async () => { await inbox.close(); });
+
+/** Post a card of this test's own, so one test's answer never shows on the next one's card. */
+let posted = 0;
+async function textCard(text = TEXT): Promise<{ id: string; title: string }> {
+  posted += 1;
+  const id = `anchor-text-${posted}`;
+  const title = `Ship the migration? ${posted}`;
+  await inbox.agent.post({ id, agent: 's-anchor', title, text, priority: 'now' });
+  return { id, title };
+}
+
+/** One page function over the text of `selector`: `whole` selects `needle`, and `first` or `last` answer the pixel inside
+ * its first or last character. The text is drawn in more than one node around a link, so the needle is found by its offset
+ * in the whole element. A pixel inside a glyph only, since Chromium leaves the caret where it is when the point falls
+ * between two of them, and a drag from such a point selects nothing at all. */
+async function textAt(page: Page, selector: string, needle: string, which: 'whole' | 'first' | 'last'): Promise<{ x?: number; y?: number; bottom?: number; right?: number }> {
+  return page.evaluate(({ selector, needle, which }) => {
+    const root = document.querySelector(selector);
+    if (!root) throw new Error(`no ${selector}`);
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const nodes: { node: Node; start: number; length: number }[] = [];
+    let text = '';
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      nodes.push({ node, start: text.length, length: (node.textContent || '').length });
+      text += node.textContent || '';
+    }
+    const at = text.indexOf(needle);
+    if (at < 0) throw new Error(`${needle} is not drawn in ${selector}`);
+    // A start at a node's boundary takes the next node, and an end takes the node it closes, so a selection that ends on a
+    // link's last character still ends inside the link.
+    const place = (offset: number, end: boolean) => {
+      for (const n of nodes) {
+        if (offset < n.start + n.length) return { node: n.node, offset: offset - n.start };
+        if (end && offset === n.start + n.length) return { node: n.node, offset: n.length };
+      }
+      // An offset at the end of the text is the end of its last node, so the loop returns for every offset the text holds.
+      // A trailing empty node would otherwise have no offset to give, and the last node's end answers it either way.
+      const last = nodes[nodes.length - 1];
+      if (last) return { node: last.node, offset: last.length };
+      throw new Error(`${selector} has no text`);
+    };
+    const start = which === 'last' ? at + needle.length - 1 : at;
+    const finish = which === 'whole' ? at + needle.length : start + 1;
+    const from = place(start, false);
+    const to = place(finish, which === 'whole');
+    const range = document.createRange();
+    range.setStart(from.node, from.offset);
+    range.setEnd(to.node, to.offset);
+    if (which === 'whole') {
+      const selection = window.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+      return {};
+    }
+    const r = range.getBoundingClientRect();
+    return { x: Math.round(which === 'last' ? r.right - 1 : r.left + 1), y: Math.round(r.y + r.height / 2), bottom: Math.round(r.bottom), right: Math.round(r.right) };
+  }, { selector, needle, which });
+}
+
+/** The middle of the first or last character of `needle`, as the page draws it in that element. */
+async function char(page: Page, selector: string, needle: string, which: 'first' | 'last' = 'first'): Promise<{ x: number; y: number; bottom: number; right: number }> {
+  const { x, y, bottom, right } = await textAt(page, selector, needle, which);
+  return { x: x!, y: y!, bottom: bottom!, right: right! };
+}
+
+/** Open a card and wait until it is drawn where it will stay: its fonts loaded and two frames painted, since a drag read
+ * before a reflow would start over other words than the ones it measured. */
+async function focus(page: Page, title: string): Promise<void> {
+  await page.locator('.queue .q', { hasText: title }).click();
+  await expect(page.locator('.focus-card .card-title')).toHaveText(title);
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(undefined)))));
+}
+
+/** Drag over `needle` as a person does with a mouse. */
+async function dragOver(page: Page, selector: string, needle: string): Promise<void> {
+  const [from, to] = await Promise.all([char(page, selector, needle), char(page, selector, needle, 'last')]);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 12 });
+  await page.mouse.up();
+}
+
+/** Select `needle` the way a phone's own handles leave it, and let the page see the selection. */
+const setSelection = (page: Page, selector: string, needle: string): Promise<void> => textAt(page, selector, needle, 'whole').then(() => undefined);
+
+const icon = (page: Page) => page.getByRole('button', { name: 'Comment on the selected text' });
+const form = (page: Page) => page.getByRole('dialog', { name: 'Comment on the selected text' });
+
+test('a drag over the text offers the icon, and the form opens at the selection', async ({ page }) => {
+  const card = await textCard();
+  await inbox.open(page);
+  await focus(page, card.title);
+  const text = page.locator('.focus-card .card-text');
+  await dragOver(page, '.focus-card .card-text', 'keep a rollback that has been rehearsed');
+  await expect(icon(page)).toBeVisible();
+  // The icon sits at the end of the selection and below the line it ends on, so it covers none of the selected words.
+  const selectionEnd = await char(page, '.focus-card .card-text', 'keep a rollback that has been rehearsed', 'last');
+  const placed = await icon(page).boundingBox();
+  expect(placed!.x).toBeGreaterThan(selectionEnd.right - placed!.width - 1);
+  expect(placed!.y).toBeGreaterThanOrEqual(selectionEnd.bottom - 1);
+
+  await icon(page).click();
+  await expect(form(page)).toBeVisible();
+  // The form shows the words it is about, and a text box ready for the thumb or the keyboard.
+  await expect(form(page).locator('.anchor-quote')).toHaveText('keep a rollback that has been rehearsed');
+  await expect(form(page).getByRole('textbox')).toBeFocused();
+  await form(page).getByRole('textbox').fill('Who rehearses it, and when?');
+  await form(page).getByRole('button', { name: 'Add comment' }).click();
+  await expect(form(page)).toBeHidden();
+  // The selection ends with the form, and the remark waits on the card with its quote above it.
+  expect(await page.evaluate(() => window.getSelection()!.isCollapsed)).toBe(true);
+  const list = page.locator('.anchors .anchor-list');
+  await expect(list).toBeVisible();
+  await expect(list.locator('.anchor-item')).toHaveCount(1);
+  await expect(list.locator('.anchor-quote')).toHaveText('keep a rollback that has been rehearsed');
+  await expect(list.locator('.anchor-text')).toHaveText('Who rehearses it, and when?');
+  // The heading is the list's first child, so the remark under it starts without the separator the others get.
+  expect(await list.locator('.anchor-item').first().evaluate((el) => getComputedStyle(el).borderTopWidth)).toBe('0px');
+  // The list sits below the text of the card.
+  const [textBox, listBox] = await Promise.all([text.boundingBox(), list.boundingBox()]);
+  expect(listBox!.y).toBeGreaterThan(textBox!.y);
+
+  await page.getByRole('button', { name: 'Send answer' }).click();
+  await expect.poll(async () => (await inbox.detail(card.id)).answer?.comments).toEqual([
+    { quote: 'keep a rollback that has been rehearsed', text: 'Who rehearses it, and when?' },
+  ]);
+  // The answer the person reads repeats the quote beside the remark, so what the agent reads is on the card.
+  await expect(page.locator('.focus-card .note.ok')).toContainText('Comment on "keep a rollback that has been rehearsed": Who rehearses it, and when?');
+  // Nothing waits any more, and the card still lists the remark below its text, marked as sent and with nothing to remove.
+  await expect(page.locator('.anchors .anchor-head')).toHaveText('Your comment on the text, sent with the answer');
+  await expect(page.locator('.anchors .anchor-item')).toHaveCount(1);
+  await expect(page.locator('.anchors .anchor-quote')).toHaveText('keep a rollback that has been rehearsed');
+  await expect(page.locator('.anchors .anchor-item .btn')).toHaveCount(0);
+});
+
+test('Escape closes the form with nothing saved, and leaves the card open', async ({ page }) => {
+  const card = await textCard();
+  await inbox.open(page);
+  await focus(page, card.title);
+  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await form(page).getByRole('textbox').fill('Nothing comes of this.');
+  await page.keyboard.press('Escape');
+  await expect(form(page)).toBeHidden();
+  await expect(page.locator('.anchors .anchor-item')).toHaveCount(0);
+  // Nothing was sent either: the card is still the person's to answer.
+  await expect(page.locator('.focus-card .note.ok')).toHaveCount(0);
+  await expect(page.locator('.focus-card .card-title')).toHaveText(card.title);
+  expect((await inbox.detail(card.id)).answer).toBeUndefined();
+});
+
+test('the form stays when the page scrolls under it, and the icon goes', async ({ page }) => {
+  const card = await textCard(['Ship the migration on Friday.', ...Array.from({ length: 40 }, (_, i) => `Line ${i + 1} of the plan.`)].join('\n\n'));
+  await inbox.open(page);
+  await focus(page, card.title);
+  await dragOver(page, '.focus-card .card-text', 'Ship the migration on Friday');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await expect(form(page)).toBeVisible();
+  await form(page).getByRole('textbox').fill('Keep the form open through this.');
+  // A phone scrolls as its keyboard opens, and a field the page focuses can scroll it too. The icon points at words whose
+  // place on the page the scroll changed, so it goes; the form reads the words themselves, so it stays.
+  await page.evaluate(() => window.scrollTo(0, 160));
+  await expect(form(page)).toBeVisible();
+  await expect(form(page).getByRole('textbox')).toHaveValue('Keep the form open through this.');
+  await expect(icon(page)).toHaveCount(0);
+});
+
+test('a refused answer keeps the remarks', async ({ page }) => {
+  const card = await textCard();
+  await inbox.open(page);
+  await focus(page, card.title);
+  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await form(page).getByRole('textbox').fill('Check that it restores.');
+  await form(page).getByRole('button', { name: 'Add comment' }).click();
+  await expect(page.locator('.anchors .anchor-item')).toHaveCount(1);
+  // The inbox refuses the answer, so nothing of it went: the remark waits with its quote for the next try.
+  await page.route('**/v1/cards/*/answer', (route) => route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'the inbox answered 409' }) }));
+  await page.getByRole('button', { name: 'Send answer' }).click();
+  await expect(page.locator('.anchors .anchor-head')).toHaveText('Your comment on the text, waiting with the answer');
+  await expect(page.locator('.anchors .anchor-quote')).toHaveText('Take a backup first');
+  await expect(page.locator('.anchors .anchor-text')).toHaveText('Check that it restores.');
+  expect(await page.evaluate((id) => localStorage.getItem(`remarks:${id}`), card.id)).toContain('Check that it restores.');
+  expect((await inbox.detail(card.id)).answer).toBeUndefined();
+});
+
+test('a remark on words past 200 characters of card text is not called gone', async ({ page }) => {
+  // The card's words run well past the length a quote keeps, and the phrase the remark quotes sits after that point.
+  const card = await textCard([`${'Background paragraph. '.repeat(20)}The zebra benchmark favours Redis.`, 'before you start.'].join('\n\n'));
+  await inbox.open(page);
+  await focus(page, card.title);
+  await dragOver(page, '.focus-card .card-text', 'The zebra benchmark favours Redis.');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await form(page).getByRole('textbox').fill('Check the quokka numbers before you rely on it.');
+  await form(page).getByRole('button', { name: 'Add comment' }).click();
+  await expect(page.locator('.anchors .anchor-item')).toHaveCount(1);
+  // The words are on the card, so the remark says nothing about them being gone. The list measures the card a frame after
+  // it draws, so the assertion polls that measure rather than reading before it.
+  await expect(page.locator('.anchors .anchor-gone')).toHaveCount(0);
+  await page.waitForTimeout(250);
+  await expect(page.locator('.anchors .anchor-gone')).toHaveCount(0);
+});
+
+test('a phrase that ends the card text selects cleanly', async ({ page }) => {
+  const card = await textCard();
+  await inbox.open(page);
+  await focus(page, card.title);
+  await setSelection(page, '.focus-card .card-text', 'before you start.');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await expect(form(page).locator('.anchor-quote')).toHaveText('before you start.');
+});
+
+test('the form stays while the field has focus and the person types', async ({ page }) => {
+  const card = await textCard();
+  await inbox.open(page);
+  await focus(page, card.title);
+  await dragOver(page, '.focus-card .card-text', 'keep a rollback that has been rehearsed');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  const field = form(page).getByRole('textbox');
+  await field.click();
+  // Focusing the field collapses the selection, and the page reads the selection after it settles. The form keeps the
+  // quote it opened with, so nothing about the field or its words goes.
+  await page.waitForTimeout(500);
+  await expect(form(page)).toBeVisible();
+  await field.fill('Who rehearses it, and when?');
+  await page.waitForTimeout(500);
+  await expect(form(page)).toBeVisible();
+  await expect(field).toHaveValue('Who rehearses it, and when?');
+  // A long remark scrolls inside the field instead of clipping its first lines behind the card's hidden overflow.
+  await field.fill(Array.from({ length: 24 }, (_, i) => `Line ${i + 1} of the remark.`).join('\n'));
+  const fieldBox = await field.evaluate((el) => ({ overflow: getComputedStyle(el).overflowY, scroll: el.scrollHeight, client: el.clientHeight }));
+  expect(fieldBox.overflow).toBe('auto');
+  expect(fieldBox.scroll).toBeGreaterThan(fieldBox.client);
+});
+
+test('Cancel brings the icon back over the words it quoted', async ({ page }) => {
+  const card = await textCard();
+  await inbox.open(page);
+  await focus(page, card.title);
+  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  // The field takes focus and ends the selection, so the icon must come back from the words the form opened with.
+  await form(page).getByRole('textbox').click();
+  await page.waitForTimeout(400);
+  await form(page).getByRole('button', { name: 'Cancel' }).click();
+  await expect(form(page)).toBeHidden();
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await expect(form(page).locator('.anchor-quote')).toHaveText('Take a backup first');
+});
+
+test('a quote that crosses an inline element is still on the card', async ({ page }) => {
+  const card = await textCard('Run `npm test`.');
+  await inbox.open(page);
+  await focus(page, card.title);
+  // The selection starts inside the code span and ends on the period after it, with no space at either side.
+  await dragOver(page, '.focus-card .card-text', 'npm test.');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await form(page).getByRole('textbox').fill('And check the coverage report.');
+  await form(page).getByRole('button', { name: 'Add comment' }).click();
+  await expect(page.locator('.anchors .anchor-item')).toHaveCount(1);
+  // Every word is still drawn, so the remark says nothing about them being gone.
+  await page.waitForTimeout(250);
+  await expect(page.locator('.anchors .anchor-gone')).toHaveCount(0);
+});
+
+test('the revision diff and the agent replies take no remark', async ({ page }) => {
+  posted += 1;
+  const id = `anchor-revised-${posted}`;
+  const title = `Ship the release? ${posted}`;
+  await inbox.agent.post({ id, agent: 's-anchor', title, text: 'Ship on Thursday after the backup.', priority: 'now' });
+  await inbox.agent.patch(id, [{ old: 'Ship on Thursday after the backup.', new: 'Ship on a weekday after the backup.' }], 'text');
+  await inbox.open(page);
+  await focus(page, title);
+  // The diff shows the words a revision removed. It opens on a click, as the page draws it.
+  await page.locator('.focus-card details.changes summary').click();
+  await expect(page.locator('.focus-card details.changes[open]')).toBeVisible();
+  await setSelection(page, '.focus-card .changes', 'Ship on Thursday');
+  await page.waitForTimeout(400);
+  await expect(icon(page)).toHaveCount(0);
+});
+
+test('a link under the selection is never what the icon acts on', async ({ page }) => {
+  const card = await textCard();
+  await inbox.open(page);
+  await focus(page, card.title);
+  const popups: string[] = [];
+  page.on('popup', (p) => popups.push(p.url()));
+  // Dragging from inside the link drags no address and selects no words: the browser keeps that gesture, and the page
+  // leaves it alone.
+  const link = await char(page, '.focus-card .card-text', 'https://example.com/runbook');
+  await page.mouse.move(link.x, link.y);
+  await page.mouse.down();
+  await page.mouse.move(link.x + 80, link.y, { steps: 10 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  await expect(icon(page)).toHaveCount(0);
+  expect(popups).toEqual([]);
+
+  // A selection that is only the link offers no icon either: the address is not the remark's subject.
+  await setSelection(page, '.focus-card .card-text', 'https://example.com/runbook');
+  await page.waitForTimeout(400);
+  await expect(icon(page)).toHaveCount(0);
+
+  // A selection with the link among other words takes a remark, and opening the form follows neither the link nor its tab.
+  await setSelection(page, '.focus-card .card-text', 'Read https://example.com/runbook before');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await expect(form(page)).toBeVisible();
+  await expect(form(page).locator('.anchor-quote')).toHaveText('Read https://example.com/runbook before');
+  expect(popups).toEqual([]);
+  await page.waitForTimeout(200);
+  expect(page.url()).not.toContain('example.com');
+});
+
+test('a table in a card body takes a remark too', async ({ page }) => {
+  posted += 1;
+  const id = `anchor-body-${posted}`;
+  const title = `Who owns each step? ${posted}`;
+  await inbox.agent.post({ id, agent: 's-anchor', title, body: TABLE_BODY, priority: 'soon' });
+  await inbox.open(page);
+  await focus(page, title);
+  await dragOver(page, '.focus-card .card-body', 'Back up');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await form(page).getByRole('textbox').fill('Ana is away that week.');
+  await form(page).getByRole('button', { name: 'Add comment' }).click();
+  await expect(page.locator('.anchors .anchor-quote')).toHaveText('Back up');
+  await page.getByRole('button', { name: 'Send answer' }).click();
+  await expect.poll(async () => (await inbox.detail(id)).answer?.comments).toEqual([{ quote: 'Back up', text: 'Ana is away that week.' }]);
+});
+
+test('a remark says so when the agent revises away the text it quotes', async ({ page }) => {
+  const card = await textCard('Ship on Thursday after the backup.');
+  await inbox.open(page);
+  await focus(page, card.title);
+  await dragOver(page, '.focus-card .card-text', 'Ship on Thursday');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await form(page).getByRole('textbox').fill('Not this week.');
+  await form(page).getByRole('button', { name: 'Add comment' }).click();
+  await expect(page.locator('.anchors .anchor-item')).toHaveCount(1);
+  await expect(page.locator('.anchors .anchor-gone')).toHaveCount(0);
+  // The agent revises the card under the person, dropping the words the remark is about.
+  await inbox.agent.patch(card.id, [{ old: 'Ship on Thursday after the backup.', new: 'Ship on a weekday after the backup.' }], 'text');
+  await expect(page.locator('.anchors .anchor-gone')).toBeVisible();
+  await expect(page.locator('.anchors .anchor-gone')).toContainText('no longer on the card');
+  // The remark keeps its quote, so the agent still reads which words it was about.
+  await page.getByRole('button', { name: 'Send answer' }).click();
+  await expect.poll(async () => (await inbox.detail(card.id)).answer?.comments).toEqual([{ quote: 'Ship on Thursday', text: 'Not this week.' }]);
+});
+
+test.describe('on a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test('the icon clears the selection handles and the form fits the screen', async ({ page }) => {
+    const card = await textCard();
+    await inbox.open(page);
+    await focus(page, card.title);
+    await setSelection(page, '.focus-card .card-text', 'keep a rollback');
+    await expect(icon(page)).toBeVisible();
+    const placed = (await icon(page).boundingBox())!;
+    const line = await page.evaluate(() => {
+      const r = window.getSelection()!.getRangeAt(0).getBoundingClientRect();
+      return { x: r.x, y: r.y, bottom: r.bottom };
+    });
+    // A thumb needs 44 pixels, and the handles hang below the line, so the icon sits below them.
+    expect(placed.width).toBeGreaterThanOrEqual(44);
+    expect(placed.height).toBeGreaterThanOrEqual(44);
+    expect(placed.y).toBeGreaterThanOrEqual(line.bottom + 16);
+    expect(placed.x).toBeGreaterThanOrEqual(0);
+    expect(placed.x + placed.width).toBeLessThanOrEqual(390);
+    await icon(page).tap();
+    await expect(form(page)).toBeVisible();
+    const box = (await form(page).boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+    await form(page).getByRole('textbox').fill('Ask Ana first.');
+    await form(page).getByRole('button', { name: 'Add comment' }).tap();
+    await expect(page.locator('.anchors .anchor-text')).toHaveText('Ask Ana first.');
+  });
+});
