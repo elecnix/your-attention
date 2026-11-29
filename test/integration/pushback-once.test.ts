@@ -1,5 +1,5 @@
-// A card triage sends back tells its agent once. The agent's process holds two connections when a link reconnects, and
-// the inbox sends each event to every open connection, so the client must drop the second copy of a judgement.
+// A card triage sends back tells its agent once. The agent's process has two connections when a link reconnects, and
+// the inbox sends a pushback notice to every open connection, so the client must drop the second copy of a judgement.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
