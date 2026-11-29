@@ -91,7 +91,7 @@ describe('a hosted inbox and its one-time code keys', () => {
     assert.ok(isSealed(wraps['page-1']), 'the store keeps a sealed value');
     const all = dump(storage);
     assert.ok(!all.includes(KEY_TEXT), `the dump holds the key text`);
-    assert.ok(!all.includes(JSON.stringify(RFC_KEY)), 'the dump holds the key bytes');
+    assert.ok(!all.includes(String.fromCharCode(...RFC_KEY)), 'the dump holds the key bytes as text');
     assert.ok(all.includes('RSA-OAEP-256+A256GCM'), 'the dump holds the sealed wrap, so the search is not vacuous');
     // A key pair that is not the device's opens nothing, and the holder says so on every card.
     const other = await newSealKeys();

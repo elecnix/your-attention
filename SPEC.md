@@ -767,7 +767,7 @@ The `ssh` key the broker uses is the inbox user's, which an agent running as tha
 
 An npm publish with two-factor authentication requires a six-digit code, and a staged publish requires two. Until now, the person read each code off a phone and typed it into a terminal. With the `otp` widget, the inbox keeps the authenticator key, and the person approves a card instead. The person never reads the digits, and the digits don't appear in a transcript, a log, card history, a hook, a webhook or the page.
 
-A hosted inbox never holds the key itself. The inbox receives each key only as a wrap that one of the person's devices made, and the storage keeps only that ciphertext, which the Worker's own credentials cannot open. A device that stores a wrap computes each code, so a redemption needs one of the person's devices online at that moment, and neither a storage dump nor the Worker's environment yields a code. This cost is deliberate: a code while the device is asleep cannot happen. An operator who alters the page script the Worker serves can still collect the next code a device computes, which is the limit `docs/hosted-inbox-encryption.md` states.
+A hosted inbox never holds the key itself. The inbox receives each key only as a wrap that one of the person's devices made, and the storage keeps only that ciphertext, which the Worker's own credentials cannot open. A device that stores a wrap computes each code, so a redemption needs one of the person's devices online at that moment, and neither a storage dump nor the Worker's environment yields a code from a key a device sealed, though `OTP_KEY_SECRET` still opens a key the old scheme enrolled, until the person enrolls it again. This cost is deliberate: a code while the device is asleep cannot happen. An operator who alters the page script the Worker serves can still collect the next code a device computes, which is the limit `docs/hosted-inbox-encryption.md` states.
 
 ### Enrolling a key
 
@@ -799,7 +799,7 @@ Only the owner can call these routes. An agent or an extension gets 403.
 - `DELETE /v1/otp/devices/<id>` removes a device and the wraps it made. A device that stores a key's only wrap gets 409, and the refusal specifies the key.
 - `POST /v1/otp/mint {request, device, sealed}` is a device's answer to a code request: the code sealed to the card's public key, or `{request, device, error}` with a sentence the inbox relays to the session.
 
-`your-attention otp list`, `devices`, `enroll`, `allow`, `disallow` and `remove` call these routes. `enroll` takes `--device <id>` to seal the key to named devices; without it, it seals to every device that is registered.
+`your-attention otp list`, `devices`, `enroll`, `allow`, `disallow` and `remove` call these routes. `enroll` seals the key to the public key that `GET /v1/otp/devices` answers for each device. It takes `--device <id>` to name them; without it, it seals to every device that is registered.
 
 An inbox without a key store answers 404 on these routes.
 
