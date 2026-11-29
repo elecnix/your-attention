@@ -943,7 +943,7 @@ export class Inbox {
     const secrets = body === undefined ? [] : secretInputs(String(body));
     if (body !== undefined && secrets.length) this.checkCandidates(String(body), before?.body);
     const privileged = body === undefined ? [] : this.checkPrivileged(privilegedActions(String(body)), secrets);
-    const otp = body === undefined ? [] : this.checkOtp(oneTimeCodes(String(body)), agent, [...secrets, ...privileged]);
+    const otp = body === undefined ? [] : this.checkOtp(oneTimeCodes(String(body)), agent, [...secrets, ...privileged], caller);
     let widgets = before?.widgets;
     let responses = before?.responses;
     if (expanded) {
@@ -2907,8 +2907,11 @@ export class Inbox {
   // ---- one-time codes ----
 
   /** The OneTimeCode fields of a body, checked against the keys this inbox holds and the posting session: their names. */
-  private checkOtp(fields: OtpField[], agent: string, taken: string[]): string[] {
+  private checkOtp(fields: OtpField[], agent: string, taken: string[], caller: Caller): string[] {
     if (!fields.length) return [];
+    // A card names a session, and the credential that connected the session is the one that may name it. Without this,
+    // a second credential posts a card saying a session the person trusts, and receives the code that session asked for.
+    if (!this.ownsAgent(caller, agent)) throw new InboxError(403, `${agent} belongs to another credential, so this credential cannot name it on a card. Post the card as a session this credential connected`);
     if (!this.otpKeys) throw new InboxError(400, 'this inbox keeps no one-time code keys, so it cannot compute a code. Your own inbox keeps them, and a hosted one does once its operator sets OTP_KEY_SECRET');
     for (const f of fields) {
       if (taken.includes(f.name)) throw new InboxError(400, `${f.name} names both a one-time code and another sealed field: give each its own name`);
@@ -2917,6 +2920,16 @@ export class Inbox {
       if (!record.allow.includes(agent)) throw new InboxError(403, otpNotAllowed(agent, f.key));
     }
     return fields.map((f) => f.name);
+  }
+
+  /** Whether `caller` may act for the agent id `agent`. The connection that id last reported belongs to the caller's
+   * token, or no live credential claims the id. A token the owner revoked leaves a presence row, and that row owns
+   * nothing, so the agent's next credential can post for it. */
+  private ownsAgent(caller: Caller, agent: string): boolean {
+    if (caller.role === 'owner' || caller.token === '') return true;
+    const row = this.store.get<Presence>('presence', agent);
+    if (!row?.token || row.token === caller.token) return true;
+    return !this.store.get<Token>('tokens', row.token);
   }
 
   /** The decision on each one-time code field of an answer, taken out of `values`: undefined for an empty field. */
@@ -3029,6 +3042,9 @@ export class Inbox {
     const ticket = this.store.get<OtpTicket>('otptickets', id);
     if (!ticket) throw new InboxError(404, `no ticket ${id}: a ticket comes in the answer to an otp card the person approved`);
     if (ticket.token !== caller.token || ticket.agent !== agent) throw new InboxError(403, `ticket ${id} belongs to the session that posted card ${ticket.card}, and only that session redeems it`);
+    // The ticket names a session, and the credential that posted the card must still own that session at redemption:
+    // another credential that took the id over is the one the person's approval would reach.
+    if (!this.ownsAgent(caller, ticket.agent)) throw new InboxError(403, `${ticket.agent} belongs to another credential now, so ticket ${id} was posted by a credential that no longer owns the session. Post a new otp card`);
     if (ticket.issuedAt !== undefined) throw new InboxError(409, `ticket ${id} was used at ${utc(ticket.issuedAt)}: a ticket gives one code. Post a new otp card for another code`);
     const at = this.now();
     if (ticket.endedAt !== undefined && ticket.endedAt <= at) throw new InboxError(410, `ticket ${id} ended at ${utc(ticket.endedAt)}: the person dismissed the card, which sends nothing. Post a new otp card for another code`);
