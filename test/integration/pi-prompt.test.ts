@@ -7,17 +7,19 @@ import os from 'node:os';
 import path from 'node:path';
 import yourAttention from '../../src/integrations/pi/extension.ts';
 import type { Card } from '../../src/core/types.ts';
+import { setHome } from '../home-env.ts';
 import { start, until, type Harness } from './harness.ts';
 
 let h: Harness;
 const savedPane = process.env['HERDR_PANE_ID'];
 const savedBin = process.env['HERDR_BIN_PATH'];
-before(async () => { h = await start(); process.env['YOUR_ATTENTION_HOME'] = h.home; });
+let restoreHome = (): void => {};
+before(async () => { h = await start(); restoreHome = setHome(h.home); });
 after(async () => {
   // The last session's stream keeps retrying a closed inbox, so it is shut down before the inbox goes.
   await handlers.get('session_shutdown')?.({}, ctx);
   await h.stop();
-  delete process.env['YOUR_ATTENTION_HOME'];
+  restoreHome();
   if (savedPane === undefined) delete process.env['HERDR_PANE_ID']; else process.env['HERDR_PANE_ID'] = savedPane;
   if (savedBin === undefined) delete process.env['HERDR_BIN_PATH']; else process.env['HERDR_BIN_PATH'] = savedBin;
 });

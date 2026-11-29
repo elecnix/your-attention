@@ -587,6 +587,7 @@ Version 1 has no answer for these cases, and no file holds the value for them:
 - A process the harness didn't start for the command. In Claude Code, the tools other than Bash don't get the variables. Nor does an MCP server that started before the grant, or a script that `your-attention watch` runs.
 
 The `secret` widget delivers the same way: its sealed value becomes a grant of one hour, and no integration writes `~/.your-attention/secrets/` any more.
+A test writes none either. `scripts/node-test.ts` and the browser suite give every run a temporary home, and `npm run check:secrets` fails when it finds a plaintext secret file in a home, unless a live grant names it.
 
 ## Secret grants
 
