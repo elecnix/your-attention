@@ -47,6 +47,7 @@
     "cloudflare:check": "npm run cloudflare:build && wrangler deploy --dry-run --outdir .cloudflare/dist",
     "cpu-budget": "node --disable-warning=ExperimentalWarning scripts/cpu-budget.ts",
     "check:principles": "node --disable-warning=ExperimentalWarning scripts/check-principle-links.ts",
+    "check:secrets": "node --disable-warning=ExperimentalWarning scripts/check-secret-files.ts",
     "test:cloudflare": "npm run cloudflare:build && node --disable-warning=ExperimentalWarning scripts/node-test.ts --test-concurrency=1 --disable-warning=ExperimentalWarning -- \"test/cloudflare/**/*.test.ts\"",
     "prepack": "node scripts/pack-sources.js"
   },

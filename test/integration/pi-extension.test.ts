@@ -8,6 +8,7 @@ import path from 'node:path';
 import yourAttention from '../../src/integrations/pi/extension.ts';
 import type { Card } from '../../src/core/types.ts';
 import { seal } from '../../web/sealed.js';
+import { setHome } from '../home-env.ts';
 import { start, until, type Harness } from './harness.ts';
 
 let h: Harness;
@@ -18,16 +19,17 @@ process.env['YOUR_ATTENTION_CARD_ASK_MINUTE_MS'] = String(MINUTE);
 // in this process, so the pane of the terminal that runs the tests would reach the inbox, and herdr with it.
 const savedPane = process.env['HERDR_PANE_ID'];
 delete process.env['HERDR_PANE_ID'];
+let restoreHome = (): void => {};
 before(async () => {
   h = await start();
-  process.env['YOUR_ATTENTION_HOME'] = h.home;
+  restoreHome = setHome(h.home);
 });
 after(() => {
   if (savedPane !== undefined) process.env['HERDR_PANE_ID'] = savedPane;
 });
 after(async () => {
   await handlers.get('session_shutdown')?.({}, ctx);
-  delete process.env['YOUR_ATTENTION_HOME'];
+  restoreHome();
   await h.stop();
 });
 
