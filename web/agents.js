@@ -8,10 +8,12 @@ import { agentName } from './queue.js';
 const SYSTEM_AGENT = 'system';
 
 /** The state's presence with the rows a server search found folded under it: a session that left days ago keeps its row
- * on the server, and GET /v1/state leaves it out, so the search's rows are what make that agent a row of the list. */
+ * on the server, and GET /v1/state leaves it out, so a found row is what makes that agent a row of the list. A row the
+ * state sends wins, because the state is the later read: an agent that reconnects while a query stands reads online. */
 export function withPresence(presence = {}, rows = []) {
-  if (!rows.length) return presence;
-  return { ...presence, ...Object.fromEntries(rows.filter((p) => p && p.agent).map((p) => [p.agent, p])) };
+  const missing = rows.filter((p) => p && p.agent && !(p.agent in presence));
+  if (!missing.length) return presence;
+  return { ...presence, ...Object.fromEntries(missing.map((p) => [p.agent, p])) };
 }
 
 /** The agents of GET /v1/state, connected ones first, then the one seen most recently, then by the name each reports. */

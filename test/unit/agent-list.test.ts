@@ -188,4 +188,10 @@ describe('the rows a search found', () => {
     assert.equal(rows[1]?.name, 'release', 'the found row names its agent, though the state sent none');
     assert.equal(rows[1]?.label, 'Last seen 1 h ago');
   });
+
+  it('never replaces a row the state sends, so an agent that reconnects while a query stands reads online', () => {
+    const live = { 'pi:here': { agent: 'pi:here', online: true, lastSeen: NOW } } as Record<string, Presence>;
+    const stale = { agent: 'pi:here', online: false, lastSeen: NOW - HOUR } as Presence;
+    assert.equal(withPresence(live, [stale]), live, 'the state is the later read, and its row wins');
+  });
 });
