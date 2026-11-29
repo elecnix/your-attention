@@ -1,4 +1,5 @@
-// Draws one PNG per Storybook story, at the size the operator reads the inbox, in dark mode.
+// Draws one PNG per Storybook story, at the size the operator reads the inbox, in dark mode. A phone story is drawn at
+// the phone's own size.
 // Run it after the stories are built: npm run storybook:build, then
 //   node --disable-warning=ExperimentalWarning scripts/story-shot.ts OUT_DIR [STORY_ID ...]
 // The stories it draws by default are the ones of the send-dialog mockup.
@@ -13,9 +14,13 @@ const STORIES = [
   'send-dialog--empty-composer',
   'send-dialog--open-over-page',
   'send-dialog--pasted-image-and-text',
+  'send-dialog--phone-composer',
 ];
-const WIDTH = 1440;
-const HEIGHT = 900;
+// The size each story is drawn at, and the laptop size for every story not named here.
+const SIZES: Record<string, { width: number; height: number }> = {
+  'send-dialog--phone-composer': { width: 390, height: 844 },
+};
+const LAPTOP = { width: 1440, height: 900 };
 
 const [outDir, ...given] = process.argv.slice(2);
 if (!outDir) {
@@ -28,7 +33,7 @@ const storybook = await serveStories();
 const browser = await chromium.launch();
 try {
   for (const id of given.length ? given : STORIES) {
-    const page = await browser.newPage({ viewport: { width: WIDTH, height: HEIGHT }, colorScheme: 'dark' });
+    const page = await browser.newPage({ viewport: SIZES[id] ?? LAPTOP, colorScheme: 'dark' });
     await page.goto(`${storybook.base}/iframe.html?id=${id}&viewMode=story`);
     await page.locator('#storybook-root > *').first().waitFor();
     // The page's fonts decide the width of a heading, and an attachment draws once its picture decodes.

@@ -34,3 +34,18 @@
 
 /* A story fills the frame: the preview's padding would hold the page away from the edges a real window has. */
 .mock-page { background: var(--bg); color: var(--ink); min-height: 100vh; }
+
+/* The composer on a phone, at the 390 pixel width he answers cards from. Nearly the whole screen goes to the dialog,
+   the field keeps 16 pixel type so iOS never zooms into it, and the actions stay at the bottom edge while the body
+   scrolls, so Cancel is always one tap away. The 16 pixel margin either side is the tap-outside target. */
+@media (max-width: 480px) {
+  .dialog-frame.send-dialog-lg { width: calc(100vw - 32px); padding: 16px; }
+  .send-dialog-lg .agent-compose textarea { min-height: 140px; font-size: 16px; }
+  .send-dialog-lg .compose-hint { font-size: 12px; }
+  .send-dialog-lg .pasted-thumb img { max-width: 124px; max-height: 88px; }
+  .send-dialog-lg .agent-compose-actions {
+    position: sticky; bottom: -16px; margin: 0 -16px -16px; padding: 12px 16px 16px;
+    background: var(--panel); border-top: 1px solid var(--line);
+  }
+  .send-dialog-lg .agent-compose-actions .btn { flex: 1 1 0; min-height: 44px; padding: 10px 16px; }
+}

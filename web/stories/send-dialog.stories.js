@@ -180,6 +180,17 @@ export const EmptyComposer = { ...fullscreen, render: () => mountPage(h(SendDial
 // The same dialog open over the page it came from: the header, and the composer for that agent.
 export const OpenOverPage = { ...fullscreen, render: () => mountPage(h(React.Fragment, null, h(React.Fragment, null, h(Bar), h('div', { className: 'layout', style: { '--queue-w': '290px' } }, h(Queue, { send: true, open: true, hot: true }), h(FocusCard))), h(SendDialog, null))) };
 
+// The same composer at 390 pixels, the width of the phone he reads cards on: nearly the full screen, a field that keeps
+// 16 pixel type so iOS never zooms into it, and an action bar that stays at the dialog's bottom edge while the body
+// scrolls, so Cancel never leaves reach.
+export const PhoneComposer = {
+  parameters: { layout: 'fullscreen' },
+  render: () => mountPage(h(React.Fragment, null, h(React.Fragment, null, h(Bar), h('div', { className: 'layout', style: { '--queue-w': '290px' } }, h(Queue, { send: true, open: true }), h(FocusCard))), h(SendDialog, {
+    attached: true,
+    text: 'The pinned heading now carries the plane. Keep the field this tall on a phone, so a screenshot and a paragraph fit above the buttons.',
+  }))),
+};
+
 // A message with the annotated pane pasted into it: the image is an attachment with a thumbnail and a remove button,
 // and the text stays text.
 export const PastedImageAndText = {
