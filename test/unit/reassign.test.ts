@@ -2,7 +2,7 @@
 // card that waits on the person, and what the page says about each.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { InboxError } from '../../src/core/inbox.ts';
+import { InboxError, type Caller } from '../../src/core/inbox.ts';
 import type { AgentEvent, Card } from '../../src/core/types.ts';
 import { presenceOf, reassignments } from '../../web/queue.js';
 import { httpInbox, setup } from './fixture.ts';
@@ -104,6 +104,44 @@ describe('reassigning a card whose agent retired', () => {
     inbox.reassign(owner, 'c1', { to: 'claude:parent', why: 'fix-login retired' });
     connect('claude:parent');
     assert.ok(events.some((e) => e.type === 'answer' && e.card.id === 'c1'));
+  });
+
+  it('gives the card the credential its new agent last connected with, so an ancestor paired from another machine receives it', async () => {
+    const { inbox, agent, owner } = setup();
+    // The ancestor runs on another machine, whose pairing gave it another agent token.
+    const far: Caller = { token: 'tb', role: 'agent' };
+    inbox.postCard(agent, { id: 'c1', agent: 'claude:child', title: 'Which schema?' });
+    await inbox.answer('c1', { values: { choice: 'a' } });
+    const heard: AgentEvent[] = [];
+    inbox.connect(far, 'claude:parent', (ev) => heard.push(ev));
+    inbox.reassign(owner, 'c1', { to: 'claude:parent', why: 'fix-login retired' });
+    assert.deepEqual(reassignedEvents(heard).map((e) => e.card.id), ['c1'], 'the notice reaches the connection of the other token');
+    assert.ok(heard.some((e) => e.type === 'answer' && e.card.id === 'c1'), 'and so does the answer the retired agent never received');
+    // The card now belongs to that client: its acknowledgment counts, and the client that posted the card no longer owns it.
+    assert.equal(inbox.ackNotice(far, 'c1', inbox.getCard('c1').reassignedFrom?.[0]?.at).id, 'c1');
+  });
+
+  it('gives a claimed card the credential its new agent last connected with', async () => {
+    const { inbox, agent, owner } = setup();
+    const far: Caller = { token: 'tb', role: 'agent' };
+    inbox.postCard(agent, { id: 'c1', agent: 'claude:child', title: 'Which schema?' });
+    await inbox.answer('c1', { values: { choice: 'a' } });
+    const heard: AgentEvent[] = [];
+    inbox.connect(far, 'claude:other', (ev) => heard.push(ev));
+    inbox.claim(owner, 'c1', 'claude:other');
+    assert.ok(heard.some((e) => e.type === 'answer' && e.card.id === 'c1'));
+  });
+
+  it('keeps the posting client on a move to an agent that never connected, and never sends a connection credential to a page', () => {
+    const { inbox, agent, owner, events, connect } = setup();
+    inbox.postCard(agent, { id: 'c1', agent: 'claude:child', title: 'Which schema?' });
+    inbox.connect({ token: 'tb', role: 'agent' }, 'claude:far', () => {});
+    inbox.reassign(owner, 'c1', { to: 'claude:parent', why: 'fix-login retired' });
+    connect('claude:parent');
+    assert.equal(reassignedEvents(events).length, 1, 'with no connection on record, the card keeps the token that posted it');
+    for (const p of [...Object.values(inbox.summaryState().presence), ...Object.values(inbox.state().presence)]) {
+      assert.equal((p as { token?: string }).token, undefined, `the presence of ${p.agent} leaves out its token`);
+    }
   });
 
   it('with no living ancestor, leaves the card where it is, orphaned, and says why', () => {

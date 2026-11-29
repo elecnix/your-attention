@@ -83,7 +83,7 @@ describe('principles', () => {
     // DP34: presence comes from the connections an inbox holds, so the name and the pane a session reports arrive with
     // the connection, and a session with no card in the inbox still has a name.
     const source = read('inbox.ts');
-    assert.match(source, /this\.setPresence\(agent, true, opts\.channelOff, opts\.origin\);/, 'connect passes the origin it was given to the presence');
+    assert.match(source, /this\.setPresence\(agent, true, opts\.channelOff, opts\.origin, caller\.token\);/, 'connect passes the origin it was given to the presence, and the token it connected with');
     assert.match(source, /connectionOrigin\(reported\) \?\? before\?\.origin/, 'a connection that reports none keeps the origin the row had');
   });
 
