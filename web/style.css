@@ -504,19 +504,20 @@
   /* Saved templates and widgets: a wider dialog than the rest, since a version is drawn beside its source. */
   .saved-dialog { width: min(960px, calc(100vw - 32px)); }
   .saved-dialog h3 { font-size: calc(15px * var(--text-scale)); margin: 14px 0 6px; }
-  .saved-dialog .saved-detail-title { font-size: calc(17px * var(--text-scale)); font-weight: 600; margin: 2px 0 2px; }
-  .saved-dialog h4 { font-size: calc(13px * var(--text-scale)); margin: 0 0 6px; color: var(--muted); font-weight: 600; }
+  .saved-dialog .saved-detail-title { font-size: calc(17px * var(--text-scale)); font-weight: 600 !important; margin: 2px 0 2px; }
+  /* The page sets every element's weight and family with !important, so a heavier line of the dialog says so too. */
+  .saved-dialog h4 { font-size: calc(13px * var(--text-scale)); margin: 0 0 6px; color: var(--muted); font-weight: 600 !important; }
   .saved-section:first-of-type h3 { margin-top: 10px; }
   .saved-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
   .saved-row { display: flex; align-items: baseline; gap: 6px 10px; flex-wrap: wrap; width: 100%; text-align: left; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; cursor: pointer; }
   .saved-row:hover, .saved-row:focus-visible { border-color: var(--accent); }
-  .saved-name { font-family: var(--font-code); font-size: calc(14px * var(--text-scale)); overflow-wrap: anywhere; }
+  .saved-name { font-family: var(--font-code) !important; font-size: calc(14px * var(--text-scale)); overflow-wrap: anywhere; }
   /* The facts of a row give way last, so a long name never hides the version or the agent that saved it. */
   .saved-facts { font-size: calc(12px * var(--text-scale)); color: var(--muted); }
-  .saved-kind { margin-left: auto; font-size: calc(11px * var(--text-scale)); color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+  .saved-kind { margin-left: auto; font-size: calc(11px * var(--text-scale)); color: var(--muted); text-transform: uppercase; letter-spacing: .06em !important; }
   .saved-picker { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; margin: 8px 0 4px; }
   .saved-version { font: inherit; font-size: calc(13px * var(--text-scale)); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; cursor: pointer; }
-  .saved-version.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .saved-version.on { border-color: var(--accent); color: var(--accent); font-weight: 600 !important; }
   .saved-note { font-size: calc(13px * var(--text-scale)); overflow-wrap: anywhere; }
   .saved-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 10px 0 4px; align-items: start; }
   .saved-pane { min-width: 0; }
