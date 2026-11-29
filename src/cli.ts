@@ -618,16 +618,19 @@ switch (command) {
     try {
       if (sub === 'status') {
         console.log(s.set ? 'This inbox has a PIN. Each new browser tab types it before it opens the inbox.' : s.neverAsk ? 'This inbox has no PIN, and it does not ask for one. Set one with: your-attention pin set' : 'This inbox has no PIN. Set one with: your-attention pin set');
+        // A passkey sits beside the PIN, so the count says what else opens a tab, and says where one comes from.
+        const n = s.passkeys ?? 0;
+        if (n) console.log(`${n} ${n === 1 ? 'passkey opens' : 'passkeys open'} a tab here too, after the fingerprint or face of the device that holds one. Remove one on the page, below the card list.`);
         if (s.lockedUntil) console.log(`Wrong PINs locked the page until ${new Date(s.lockedUntil).toLocaleTimeString()}. \`your-attention pin reset\` lifts it.`);
       } else if (sub === 'set' || sub === 'reset') {
         if (sub === 'set' && s.set) fail('This inbox has a PIN. Replace it with `your-attention pin reset`, which needs no current PIN.');
         const pin = await choosePin(t);
         if (!pin && sub === 'set') fail('No PIN set.');
         if (pin) await api.set(pin); else await api.clear();
-        console.log(pin ? `PIN ${sub === 'set' ? 'set' : 'reset'}. Every open tab types it again.` : 'The PIN is gone, and so is the lockout. The page asks for a new PIN when it opens.');
+        console.log(pin ? `PIN ${sub === 'set' ? 'set' : 'reset'}. Every open tab types it again.` : 'The PIN is gone, and so are its passkeys and its lockout. The page asks for a new PIN when it opens.');
       } else if (sub === 'clear') {
         await api.clear();
-        console.log('The PIN is gone. The inbox page opens without one.');
+        console.log('The PIN is gone, and every passkey with it. The inbox page opens without one.');
       }
     } catch (e) {
       fail(`The inbox refused: ${(e as Error).message}`);

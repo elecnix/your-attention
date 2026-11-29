@@ -30,6 +30,8 @@ interface Unlock { key: string; hash: string; token: string; seen: number }
 
 export interface PinStatus {
   set: boolean;
+  /** How many passkeys open a tab at this inbox beside the PIN. `Inbox` fills it in. */
+  passkeys: number;
   /** What a client derives the key of the PIN that is set with: its salt, or null, and its iterations. */
   salt: string | null;
   iterations: number;
@@ -87,6 +89,9 @@ export class PinLock {
   /** The PBKDF2 iterations a new PIN's key must use. */
   readonly iterations: number;
   private readonly listeners = new Set<() => void>();
+  private readonly clearListeners = new Set<() => void>();
+  /** The passkeys enrolled beside this PIN, counted by the inbox that holds them. */
+  passkeyCount: () => number = () => 0;
 
   constructor(store: Storage, now: () => number = Date.now, iterations = PIN_ITERATIONS) {
     this.store = store;
@@ -113,7 +118,7 @@ export class PinLock {
     const locked = t.until > this.now();
     const set = this.isSet();
     return {
-      set, salt: set ? r.salt ?? null : null, iterations: set ? r.iterations ?? this.iterations : this.iterations, newIterations: this.iterations,
+      set, passkeys: this.passkeyCount(), salt: set ? r.salt ?? null : null, iterations: set ? r.iterations ?? this.iterations : this.iterations, newIterations: this.iterations,
       neverAsk: r.neverAsk === true, lockedUntil: locked ? t.until : null, triesLeft: locked ? 0 : PIN_TRIES - t.failures,
     };
   }
@@ -122,6 +127,12 @@ export class PinLock {
   onChange(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /** Runs when the PIN goes: a passkey opens a tab beside the PIN, so it goes with it. */
+  onClear(listener: () => void): () => void {
+    this.clearListeners.add(listener);
+    return () => this.clearListeners.delete(listener);
   }
 
   /** Set a PIN typed in this process, such as at the terminal of the computer that runs the inbox. Clients send the key to setKey instead. */
@@ -145,6 +156,7 @@ export class PinLock {
     this.store.put<PinRecord>('meta', 'pin', neverAsk ? { neverAsk } : {});
     this.store.delete('meta', 'pin-tries');
     this.dropUnlocks();
+    for (const l of this.clearListeners) l();
   }
 
   setNeverAsk(neverAsk: boolean): void {

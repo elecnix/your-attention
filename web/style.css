@@ -223,6 +223,13 @@
   .pin-help { color: var(--muted); }
   .pin-help code { white-space: nowrap; }
   .pin-controls { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px; }
+  /* The passkey offer above the PIN field: the PIN stays the fallback, so the button sits beside its help line. */
+  .pin-passkey { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin: 8px 0; }
+  .passkeys { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 8px; }
+  .passkey { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+  .passkey-label { font-weight: 600; }
+  .passkey-facts { color: var(--muted); font-size: calc(13px * var(--text-scale)); flex: 1; }
+  .passkey-name { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); width: 12em; }
   .html-answer { display: grid; gap: 12px; margin-top: 14px; }
   .secret { display: grid; gap: 6px; }
   .html-answer-actions { display: flex; flex-wrap: wrap; gap: 8px; }

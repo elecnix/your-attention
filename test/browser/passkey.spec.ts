@@ -1,0 +1,81 @@
+// A passkey beside the PIN, on the page: enrolling one on this browser, opening a second tab with it, and a cancelled
+// prompt leaving the PIN where it was. The authenticator is Chromium's virtual one: no real credential is involved.
+import { expect, test, type Page } from '@playwright/test';
+import { startInbox, type TestInbox } from './inbox.ts';
+
+let inbox: TestInbox;
+test.beforeEach(async () => { inbox = await startInbox({ pinPrompt: true }); });
+test.afterEach(async () => { await inbox.close(); });
+
+/** The inbox at localhost, which is an RP ID: WebAuthn refuses an IP address, and localhost counts as secure. */
+const at = (hash = '') => `${inbox.server.url.replace('127.0.0.1', 'localhost')}/${hash}`;
+const signIn = (page: Page) => page.goto(at(`#token=${inbox.server.ownerToken}`));
+
+/** Playwright's virtual authenticator for the whole context, so every tab of it meets the same one. */
+const virtualAuthenticator = (page: Page) => page.context().credentials.install();
+
+/** Set the PIN on a signed-in tab, which also enrols a passkey of the virtual authenticator. */
+async function enrolPasskey(page: Page) {
+  await signIn(page);
+  await page.getByLabel('New PIN').fill('2468');
+  await page.getByLabel('Again').fill('2468');
+  await page.getByRole('button', { name: 'Set PIN' }).click();
+  await expect(page.getByRole('form', { name: 'Set a PIN' })).toBeHidden();
+  await page.getByRole('button', { name: 'Passkeys' }).click();
+  const panel = page.getByRole('form', { name: 'Passkeys' });
+  await expect(panel).toBeVisible();
+  await panel.getByLabel('Current PIN').fill('2468');
+  await panel.getByRole('button', { name: 'Add a passkey' }).click();
+  await expect(panel.locator('.passkey-label')).toHaveText('This browser');
+  await panel.getByRole('button', { name: 'Close' }).click();
+}
+
+test('a passkey opens a new tab, and the PIN still opens one', async ({ page }) => {
+  await virtualAuthenticator(page);
+  await enrolPasskey(page);
+  // The credential the page made is a discoverable passkey of this origin.
+  const kept = await page.context().credentials.get({ rpId: 'localhost' });
+  expect(kept.map((c) => c.rpId)).toEqual(['localhost']);
+  expect(kept[0]?.signCount).toBe(0);
+
+  // A new tab of the same browser shares the cookie but not its unlock token, so it asks for the lock.
+  const tab = await page.context().newPage();
+  await tab.goto(at());
+  await expect(tab.getByRole('heading', { name: 'Unlock your inbox' })).toBeVisible();
+  await tab.getByRole('button', { name: 'Use a passkey' }).click();
+  await expect(tab.locator('.bar .pill.on')).toBeVisible();
+  await expect(tab.getByRole('heading', { name: 'Unlock your inbox' })).toBeHidden();
+
+  // The passkey the tab used has counted its assertions.
+  expect((await page.context().credentials.get({ rpId: 'localhost' }))[0]?.signCount).toBeGreaterThan(0);
+
+  // A third tab, with the passkeys removed, types the PIN.
+  await page.getByRole('button', { name: 'Passkeys' }).click();
+  const panel = page.getByRole('form', { name: 'Passkeys' });
+  await panel.getByRole('button', { name: 'Remove' }).click();
+  await expect(panel.getByText('This inbox holds no passkey yet.')).toBeVisible();
+  const third = await page.context().newPage();
+  await third.goto(at());
+  await expect(third.getByRole('button', { name: 'Use a passkey' })).toBeHidden();
+  await third.getByLabel('PIN').fill('2468');
+  await third.getByRole('button', { name: 'Unlock' }).click();
+  await expect(third.locator('.bar .pill.on')).toBeVisible();
+});
+
+test('a cancelled passkey leaves the PIN working, with a message and no wait', async ({ page }) => {
+  await virtualAuthenticator(page);
+  await enrolPasskey(page);
+
+  // The person dismisses the sheet: the browser rejects with NotAllowedError, as a cancel or a timeout does.
+  const tab = await page.context().newPage();
+  await tab.addInitScript(() => {
+    navigator.credentials.get = () => Promise.reject(new DOMException('The operation either timed out or was not allowed.', 'NotAllowedError'));
+  });
+  await tab.goto(at());
+  await tab.getByRole('button', { name: 'Use a passkey' }).click();
+  await expect(tab.getByText('The passkey was cancelled or timed out. Type the PIN instead.')).toBeVisible();
+  // No wrong PIN was counted, so the lock is not a lockout, and the PIN opens the tab.
+  await tab.getByLabel('PIN').fill('2468');
+  await tab.getByRole('button', { name: 'Unlock' }).click();
+  await expect(tab.locator('.bar .pill.on')).toBeVisible();
+});
