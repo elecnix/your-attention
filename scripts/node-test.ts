@@ -8,7 +8,10 @@
 // `npm run test:unit -- --test-name-pattern=card` reaches `node --test`. A flag given there needs its value after `=`.
 // Both go to `node --test` as written, so Node expands the patterns exactly as it did before.
 import { spawnSync } from 'node:child_process';
-import { globSync } from 'node:fs';
+import fs, { globSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { check, homeOf } from './secret-files.ts';
 
 const args = process.argv.slice(2);
 const split = args.indexOf('--');
@@ -26,6 +29,35 @@ if (empty.length > 0) {
   process.exit(1);
 }
 
-const run = spawnSync(process.execPath, ['--test', ...flags, ...patterns], { stdio: 'inherit' });
+const run = spawnSync(process.execPath, ['--test', ...flags, ...patterns], { stdio: 'inherit', env: testEnv() });
 if (run.error) throw run.error;
-process.exit(run.status ?? 1);
+// A suite that failed already says why, so its status stands and this report is a second line in the log.
+const leftover = stale();
+if (run.status !== 0) process.exit(run.status);
+process.exit(leftover > 0 ? 1 : 0);
+
+// A test that resolves a home for itself must not find the real one. The suite gets a folder of its own here, and
+// `stale` reads it afterwards: a plaintext secret file in it is a test that wrote a value to disk instead of into the
+// memory of a command (#275). A `YOUR_ATTENTION_HOME` that a person exported is replaced too, because the marker says
+// this run made the folder.
+function testEnv(): NodeJS.ProcessEnv {
+  const marker = 'YOUR_ATTENTION_TEST_HOME';
+  process.env[marker] ??= fs.mkdtempSync(path.join(os.tmpdir(), 'ya-test-home-'));
+  return { ...process.env, YOUR_ATTENTION_HOME: process.env[marker] };
+}
+
+/** Report what the suite left in a home that is not a test's, and answer how many files that is. The second home is the
+ * one a person exported, which is the inbox that serves this machine, and the default one when nothing is exported. */
+function stale(): number {
+  const test = process.env['YOUR_ATTENTION_TEST_HOME'];
+  const homes = [...new Set([test, homeOf()].filter((home): home is string => home !== undefined))];
+  let count = 0;
+  for (const home of homes) {
+    const result = check(home);
+    count += result.stale.length;
+    // The folder this run made goes, whatever the suite left in it: a value a test wrote there must not outlive the run.
+    if (home === test) fs.rmSync(home, { recursive: true, force: true });
+    for (const line of result.lines) console.error(line);
+  }
+  return count;
+}
