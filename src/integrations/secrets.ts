@@ -68,7 +68,14 @@ export class SecretRequests {
       }
       return { publicKey: key };
     });
-    const access = addToPlacements(sealedOnly.body, 'secret_access', (_vars, i) => ({ publicKey: key, ...(found[i] === undefined ? {} : { candidates: found[i] }) }));
+    const access = addToPlacements(sealedOnly.body, 'secret_access', (vars, i) => {
+      const name = vars['name'];
+      if (typeof name === 'string' && ENV_NAME.test(name)) {
+        const purpose = typeof vars['purpose'] === 'string' ? vars['purpose'].trim() : '';
+        asked.push({ name, ...(purpose ? { purpose } : {}) });
+      }
+      return { publicKey: key, ...(found[i] === undefined ? {} : { candidates: found[i] }) };
+    });
     // A one-time code is sealed to the same key, when the session redeems the ticket the person's approval gave it.
     const codes = addToPlacements(access.body, 'otp', { publicKey: key });
     const count = sealedOnly.count + access.count + codes.count;

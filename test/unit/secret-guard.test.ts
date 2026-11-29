@@ -48,6 +48,13 @@ describe('a command that reads a secret the session asked for', () => {
     assert.match(secrets.missingIn('deploy --token "$DEPLOY_TOKEN"', AGENT) ?? '', /ended/);
   });
 
+  it('covers a candidate a secret_access field offers, on the same terms', async () => {
+    const secrets = new SecretRequests(() => NOW);
+    const sealing = await secrets.prepare('root = Form("DB", b, [f])\nb = Buttons([])\nf = widget secret_access {"name": "DATABASE_URL", "purpose": "the release deploy", "candidates": []}');
+    sealing.keep('card-db');
+    assert.match(secrets.missingIn('psql "$DATABASE_URL"', AGENT) ?? '', /DATABASE_URL, waiting on card card-db for the release deploy/);
+  });
+
   it('reports nothing waiting once the person declines the card', async () => {
     const secrets = new SecretRequests(() => NOW);
     const { card } = await asked(secrets, 'DEPLOY_TOKEN', 'the release deploy');
