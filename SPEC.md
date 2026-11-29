@@ -74,9 +74,9 @@ An agent sends its feedback with `POST /v1/cards/<id>/triage-feedback`:
 
 ```json
 {
-  "verdict": "partly",
-  "comment": "The goal was in the title.",
-  "findings": [{ "index": 1, "verdict": "disagree", "comment": "The title says it." }, { "quote": "Option B has no description", "verdict": "agree" }]
+ "verdict": "partly",
+ "comment": "The goal was in the title.",
+ "findings": [{ "index": 1, "verdict": "disagree", "comment": "The title says it." }, { "quote": "Option B has no description", "verdict": "agree" }]
 }
 ```
 
@@ -516,10 +516,10 @@ your-attention secret source add file:///home/me/your-attention-secret-dev --nam
 your-attention secret source remove dev
 your-attention secret age dir add ~/.secrets
 your-attention secret age dir remove ~/.secrets
-your-attention secret age passphrase ~/.secrets   # reads the folder's passphrase on stdin, and stores it in an envelope
-your-attention secret list [--agent s1]           # the secrets each agent holds, live and ended
-your-attention secret forget <id>                 # ends a secret now, and tells its session
-your-attention secret expire <id> 7d              # moves the deadline, or takes an ISO 8601 time
+your-attention secret age passphrase ~/.secrets  # reads the folder's passphrase on stdin, and stores it in an envelope
+your-attention secret list [--agent s1]      # the secrets each agent holds, live and ended
+your-attention secret forget <id>         # ends a secret now, and tells its session
+your-attention secret expire <id> 7d       # moves the deadline, or takes an ISO 8601 time
 ```
 
 The source commands change files in the home folder, and a running `serve` reads them again when it starts. `list`, `forget` and `expire` talk to the inbox with the owner token, found as the other commands find one: `YOUR_ATTENTION_URL` with `YOUR_ATTENTION_TOKEN` first, then the inbox this machine runs, then the owner pairing in `owner.json` or `client.json`. `list` prints the id, name, agent, when it was received, and its deadline or how it ended. `expire` takes a span such as `30m`, `12h` or `7d`, or an ISO 8601 time, and an agent may only shorten its own record through the route.
@@ -577,7 +577,7 @@ Hooks, answer webhooks and triage get the answer without these fields, as for th
 
 The integration opens the sealed value in memory. The session's grant store, `src/secrets/grant.ts`, keeps it with the idle window, the ceiling from `until` and the inbox's `case`, or for the `secret` widget a case id the session makes, and nothing writes it to a file. The model reads a line with the secret's name, the case id and both deadlines, and the placement's purpose when it gave one. That line says that every command it runs gets `$NAME`, and it never shows the value or a path. While the grant lives, the harness adds the variable to the environment of each command it starts. Each command counts as a use.
 
-When no live grant holds a name that a card of the session asked for and has not decided, a command that reads that name fails before it runs. The refusal reports the card, whether it waits for an answer or the grant ended, and the purpose its placement gave. A shell that expands a missing name sends, say, an Authorization header with nothing in it, and the error that follows reads as an expired login rather than as an absent value, which is what the refusal prevents. The check is best effort, and it reads the command text. When the text passes the name to another interpreter it doesn't name, as `perl -e`, `python -c`, `node -e` or a script file does, the command runs with the variable empty, which is the failure it would have had without the check. Such a spelling cannot leak a value, since the session receives none until its grant arrives, and each command gets only the grants that live when it starts. That absence is the protection, so the match reports the absent value early rather than keeping a value in. pi refuses in its `tool_call` handler, for `bash` and `bash_bg`. Claude Code refuses in its `secret-pre` hook, and the channel opens the session's socket as soon as a card requests a sealed value, rather than at the first grant, so the first refused command finds it. A `secret_access` field is covered on the same terms once the card's placement gave the field a name. A card the person declined ends its refusal, and so does one the person revoked, since their decision is the answer to that name.
+When no live grant holds a name that a card of the session asked for, a command that reads that name fails before it runs, whether the card still waits for an answer or the person answered and the grant ended. A card the person declined, a card that closed, and a field the person answered with no value end that card's refusal, since the person's decision is the answer to that name. The refusal reports the card, whether it waits for an answer or the grant ended, and the purpose its placement gave. A shell that expands a missing name sends, say, an Authorization header with nothing in it, and the error that follows reads as an expired login rather than as an absent value, which is what the refusal prevents. The check is best effort, and it reads the command text. When the text passes the name to another interpreter it doesn't name, as `perl -e`, `python -c`, `node -e` or a script file does, the command runs with the variable empty, which is the failure it would have had without the check. Such a spelling cannot leak a value, since the session receives none until its grant arrives, and each command gets only the grants that live when it starts. That absence is the protection, so the match reports the absent value early rather than keeping a value in. pi refuses in its `tool_call` handler, for `bash` and `bash_bg`. Claude Code refuses in its `secret-pre` hook, and the channel opens the session's socket as soon as a card requests a sealed value, rather than at the first grant, so the first refused command finds it. A `secret_access` field is covered on the same terms once the card's placement gave the field a name. 
 
 A deploy tool that accepts only a path reads the value from a process substitution: `deploy --token-file <(printf %s "$DEPLOY_TOKEN")`. That is a pipe rather than a file. It serves the one read, and the bytes stay in memory, so a deploy killed before it finishes doesn't leave a copy behind.
 
@@ -726,7 +726,7 @@ Each word of the command is in single quotes, so the far shell gets the same wor
 The password goes from the page, sealed, to the inbox's memory. The broker holds it until the far side prints its mark, which it does only after it checked its own name and wrote the audit line. Then the broker writes it to the standard input of `ssh`. A far side that is another machine exits before the mark, so it doesn't receive any of the password. `ssh` sends it through its encrypted channel to the far `sshd`, which hands it to the login shell's standard input. By then the shell has only `exec sudo` left to run, so `sudo` reads the password through `-S`. No argument list, environment variable or file on either machine holds it. While the command runs, `ps` shows these processes:
 
 - On the inbox's machine, `ssh` with the arguments above. The line contains the command, the audit id, the card and the approver, but not the password.
-- On the far machine, `sshd: deploy@notty` and the shell that runs the line. Then `exec` turns the shell into `sudo -k -S -p  -- /usr/bin/systemctl restart nginx`, and its child is the command, running as root.
+- On the far machine, `sshd: deploy@notty` and the shell that runs the line. Then `exec` turns the shell into `sudo -k -S -p -- /usr/bin/systemctl restart nginx`, and its child is the command, running as root.
 
 `sudo -S` reads the password only when the sudoers rule requires one. When a broader rule on a `password` machine, such as `NOPASSWD: ALL`, also covers the command, `sudo` skips the read, and the password stays on the command's standard input. The broker masks it in what the command prints. List such a machine as `approval`.
 
@@ -1026,16 +1026,16 @@ The page adds six components to OpenUI's. `Mermaid(source)` draws a diagram, as 
 A card draws [Mermaid](https://mermaid.js.org) diagrams in two places:
 
 - In `text` and `recommendation`, a fenced block whose first line is ```` ```mermaid ```` draws its lines as a diagram.
-- In `body`, the `Mermaid(source)` component draws one. Its source must be a string literal in double or single quotes, such as `flow = Mermaid("flowchart TD\n  A --> B")`, and the inbox refuses a reference to another statement. The inbox reads the body as OpenUI does, so it skips a call in a `//` or `#` comment. A `Card`, `SectionItem`, `TabItem`, `AccordionItem` or `Carousel` can hold it, as for a `CodeBlock`.
+- In `body`, the `Mermaid(source)` component draws one. Its source must be a string literal in double or single quotes, such as `flow = Mermaid("flowchart TD\n A --> B")`, and the inbox refuses a reference to another statement. The inbox reads the body as OpenUI does, so it skips a call in a `//` or `#` comment. A `Card`, `SectionItem`, `TabItem`, `AccordionItem` or `Carousel` can hold it, as for a `CodeBlock`.
 
-Every inbox has five built-in widgets. `secret` asks for a sealed value, as [Secret widget](#secret-widget) describes. `secret_access` asks the person to grant a secret from a source, as [Secret sources](#secret-sources) describes. `privileged_action` asks the person to run a command with their password, as [Privileged actions](#privileged-actions) describes. `otp` asks the person to approve one code from an enrolled key, as [One-time codes](#one-time-codes) describes. The widget `mermaid`, version 1, places `Mermaid` with its `source` value: `flow = widget mermaid {"source": "flowchart TD\n  A --> B"}`. `GET /v1/widgets` lists them first, with `builtin: true`, and the catalog in `GET /v1/guidance` lists them with the saved widgets. Saving a widget named `mermaid`, `secret`, `secret_access`, `privileged_action` or `otp` answers 400.
+Every inbox has five built-in widgets. `secret` asks for a sealed value, as [Secret widget](#secret-widget) describes. `secret_access` asks the person to grant a secret from a source, as [Secret sources](#secret-sources) describes. `privileged_action` asks the person to run a command with their password, as [Privileged actions](#privileged-actions) describes. `otp` asks the person to approve one code from an enrolled key, as [One-time codes](#one-time-codes) describes. The widget `mermaid`, version 1, places `Mermaid` with its `source` value: `flow = widget mermaid {"source": "flowchart TD\n A --> B"}`. `GET /v1/widgets` lists them first, with `builtin: true`, and the catalog in `GET /v1/guidance` lists them with the saved widgets. Saving a widget named `mermaid`, `secret`, `secret_access`, `privileged_action` or `otp` answers 400.
 
 When an agent posts or patches a card, your own inbox parses each diagram with mermaid 11.17.2, after it fills a template and places widgets. That covers `POST /v1/cards`, `card_patch`, and a widget or template that expands into a diagram. The inbox refuses a diagram that does not parse with 400. Its message names where the diagram is and quotes mermaid's error. For a dotted link with text and a pipe label, mermaid's error reads:
 
 ```
 The Mermaid diagram in text, the diagram on line 3 does not parse, so the inbox did not take the card. Mermaid 11.17.2 says:
 Parse error on line 2:
-...t TD  A -. text .->|label| B
+...t TD A -. text .->|label| B
 ----------------------^
 Expecting 'AMP', 'COLON', 'DOWN', 'DEFAULT', 'NUM', 'COMMA', 'NODE_STRING', 'BRKT', 'MINUS', 'MULT', 'UNICODE_TEXT', got 'PIPE'
 ```
@@ -1108,20 +1108,20 @@ An ask starts a turn of the session's own, which is not activity. A tool call in
 
 ```mermaid
 stateDiagram-v2
-  direction LR
-  state "Working" as W
-  state "Inactive, no ask yet" as I0
-  state "Asked once" as I1
-  state "Asked twice" as I2
-  state "Asked three times" as I3
-  W --> I0: "turn ends"
-  I0 --> I1: "2 minutes after the turn ended"
-  I1 --> I2: "5 minutes after the turn ended"
-  I2 --> I3: "10 minutes after the turn ended"
-  I0 --> W: "person, answer, tool call or card"
-  I1 --> W: "person, answer, tool call or card"
-  I2 --> W: "person, answer, tool call or card"
-  I3 --> W: "person, answer, tool call or card"
+ direction LR
+ state "Working" as W
+ state "Inactive, no ask yet" as I0
+ state "Asked once" as I1
+ state "Asked twice" as I2
+ state "Asked three times" as I3
+ W --> I0: "turn ends"
+ I0 --> I1: "2 minutes after the turn ended"
+ I1 --> I2: "5 minutes after the turn ended"
+ I2 --> I3: "10 minutes after the turn ended"
+ I0 --> W: "person, answer, tool call or card"
+ I1 --> W: "person, answer, tool call or card"
+ I2 --> W: "person, answer, tool call or card"
+ I3 --> W: "person, answer, tool call or card"
 ```
 
 The long-lived process beside the session asks, on a timer, so no ask holds a turn open:
@@ -1141,13 +1141,13 @@ Each inbox counts how much it was used per UTC day, and sends one report for eac
 
 ```json
 {
-  "schema": 1,
-  "source": "laptop",
-  "installId": "0b5e8c1e-6f0a-4d43-9a7e-3f1d2c4b5a69",
-  "invite": "",
-  "version": "0.1.0",
-  "day": "2026-10-28",
-  "counts": { "cards": 3, "answers": 2, "pairings": 0, "pages": 1, "agents": 2, "instances": 2, "tokens": 1 }
+ "schema": 1,
+ "source": "laptop",
+ "installId": "0b5e8c1e-6f0a-4d43-9a7e-3f1d2c4b5a69",
+ "invite": "",
+ "version": "0.1.0",
+ "day": "2026-10-28",
+ "counts": { "cards": 3, "answers": 2, "pairings": 0, "pages": 1, "agents": 2, "instances": 2, "tokens": 1 }
 }
 ```
 
@@ -1291,14 +1291,14 @@ An agent that only runs when something calls it, such as a hosted bot or a CI jo
 
 ```json
 {
-  "kind": "system",
-  "agent": "cli:deploy",
-  "title": "Send the answers for cli:deploy to a webhook",
-  "system": {
-    "type": "subscribe",
-    "webhook": { "url": "https://example.com/hooks/abc", "headers": { "Authorization": "Bearer <token>" } },
-    "events": ["answer"]
-  }
+ "kind": "system",
+ "agent": "cli:deploy",
+ "title": "Send the answers for cli:deploy to a webhook",
+ "system": {
+  "type": "subscribe",
+  "webhook": { "url": "https://example.com/hooks/abc", "headers": { "Authorization": "Bearer <token>" } },
+  "events": ["answer"]
+ }
 }
 ```
 
