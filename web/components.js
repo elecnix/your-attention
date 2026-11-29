@@ -236,6 +236,21 @@ function MarkdownTable(args) {
   const renderNode = (n) => (n && n.type === MD_CELL ? h(React.Fragment, null, renderInline(h, n.text)) : args.renderNode(n));
   return PlainTable({ ...args, props: { ...args.props, columns }, renderNode });
 }
+// A body's prose draws the Markdown the card's text draws: card links, diagrams and file chips. The page provides the
+// renderer, since it holds the cards a link opens and the files this card may show; without one, OpenUI's own Markdown
+// draws, as a story that shows a card body alone does.
+export const CardProse = React.createContext(null);
+const PlainTextContent = openuiChatLibrary.components.TextContent.component;
+// The text tokens of OpenUI's TextContent, by the size it takes. A size it does not know draws at the default one.
+const TEXT_SIZE = { small: '--openui-text-body-sm', large: '--openui-text-body-lg', 'small-heavy': '--openui-text-body-sm-heavy', 'large-heavy': '--openui-text-body-lg-heavy' };
+function ProseTextContent(args) {
+  const prose = React.useContext(CardProse);
+  if (!prose) return h(PlainTextContent, args);
+  const drawn = prose(String(args.props?.text ?? ''));
+  const token = TEXT_SIZE[args.props?.size];
+  // A size the statement asks for stays the size it asked for, by the same token OpenUI's own TextContent sets.
+  return token ? h('div', { style: { font: `var(${token})` } }, drawn) : drawn;
+}
 // An icon button's name is its accessible label in OpenUI, and the page shows it as a tooltip too. Every card's row of
 // buttons ends with Dismiss, whose name says what it does to the agent.
 const PlainIconButton = openuiChatLibrary.components.IconButton.component;
@@ -251,6 +266,7 @@ const library = extendLibrary(openuiChatLibrary, {
   FormControl: MarkdownFormControl,
   OptionCards: RecommendingOptionCards,
   Table: MarkdownTable,
+  TextContent: ProseTextContent,
   IconButton: TitledIconButton,
 });
 /** The page's component list, as the inbox reads it from src/adapters/openui-library.ts. */
@@ -315,13 +331,16 @@ function CardBody({ draftKey, response, broken, onAction }) {
 
 // A body drawn on its own, as the person would see it on a card: a template filled in, or a widget placed. It takes no
 // answer, since a preview is a saved part and not a card. A body that does not read whole says so, with its fault.
+// Its prose draws as a card's does, without the cards this preview has no way to look up.
+const previewProse = (text) => h(LinkedText, { byId: {}, open: () => {}, text, headings: 0 });
 export function BodyPreview({ body }) {
   const [own, setOwn] = React.useState(null);
   const mine = own && own.body === body ? own : null;
   return h(React.Fragment, null,
     !mine && h(BodyCheck, { key: 'check', body, onParsed: (p) => setOwn({ body, faults: bodyFaults(body, p) }) }),
     mine && mine.faults.length > 0 && h('div', { className: 'note warn body-preview-fault' }, 'Part of this body does not draw. Its first fault reads: ', mine.faults[0]),
-    h('div', { className: 'card-body body-preview' }, h(Renderer, { response: body, library, onAction: () => {} })));
+    h(CardProse.Provider, { value: previewProse },
+      h('div', { className: 'card-body body-preview' }, h(Renderer, { response: body, library, onAction: () => {} }))));
 }
 
 // A card the agent closed while you looked at it, or one you dismissed: it collapses to its outcome, and opens again on
@@ -1035,7 +1054,7 @@ export function FileChip({ card, path }) {
 const OUTCOME_ICON = { answered: 'link-answered', 'taken-back': 'link-taken-back', dismissed: 'dismissed', expired: 'link-expired', returned: 'link-taken-back' };
 const outcomeMarker = (o) => o && h('span', { className: 'link-outcome', 'data-outcome': o.key }, chipIcon(OUTCOME_ICON[o.key] || 'circle'), o.word);
 
-export function LinkedText({ text, byId, open, diagrams = true, files, lookup = () => undefined, outcomeOf = () => undefined }) {
+export function LinkedText({ text, byId, open, diagrams = true, files, lookup = () => undefined, outcomeOf = () => undefined, headings = 2 }) {
   const hover = (...lines) => lines.filter(Boolean).join('\n\n').slice(0, 600);
   // A card the state leaves out: a cleared one keeps its muted look and adds its outcome; an unknown id shows as text.
   const leftOutHover = (other, o) => {
@@ -1071,7 +1090,7 @@ export function LinkedText({ text, byId, open, diagrams = true, files, lookup = 
     const title = other ? leftOutHover(other, o) : hover(o && o.title, preview) || undefined;
     return h('a', { key, href, className: other && other.archivedAt ? 'cleared-link' : 'card-link', title, onClick: (e) => { e.preventDefault(); open(id); } }, label, outcomeMarker(o));
   };
-  return h('div', { className: 'card-text markdown' }, renderMarkdown(h, text, { cardLink, breaks: true, diagram, fileLink, link }));
+  return h('div', { className: 'card-text markdown' }, renderMarkdown(h, text, { cardLink, breaks: true, diagram, fileLink, link, headingShift: headings }));
 }
 
 export const isImage = (t) => /^image\/(png|jpeg|gif|webp)$/.test(t);

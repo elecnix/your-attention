@@ -1,4 +1,4 @@
-// A card's body draws its paragraphs, list items and form labels at the size of a card's plain text, in both color schemes.
+// A card's body draws its prose at the size of a card's plain text, as it draws its form labels, in both color schemes.
 import { expect, test, type Page } from '@playwright/test';
 import { startInbox, type TestInbox } from './inbox.ts';
 
@@ -24,9 +24,9 @@ for (const scheme of ['dark', 'light'] as const) {
     await page.locator('.q', { hasText: 'Plain text card' }).click();
     const plain = await fontSize(page, '.focus-card .card-text');
     await page.locator('.q', { hasText: 'Body card' }).click();
-    await expect(page.locator('.focus-card .openui-text-content-markdown p')).toBeVisible();
-    expect(await fontSize(page, '.focus-card .openui-text-content-markdown p')).toBe(plain);
-    expect(await fontSize(page, '.focus-card .openui-text-content-markdown li')).toBe(plain);
+    await expect(page.locator('.focus-card .card-body .card-text p')).toBeVisible();
+    expect(await fontSize(page, '.focus-card .card-body .card-text p')).toBe(plain);
+    expect(await fontSize(page, '.focus-card .card-body .card-text li')).toBe(plain);
     expect(await fontSize(page, '.focus-card .openui-label')).toBe(plain);
     expect(await fontSize(page, '.focus-card .openui-radio-item-label')).toBe(plain);
   });

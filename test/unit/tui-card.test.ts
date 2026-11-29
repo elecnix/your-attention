@@ -35,6 +35,18 @@ s1 = Select("merge13", [SelectItem("yes", "Merge it"), SelectItem("no", "Wait")]
 flags = SwitchGroup("flags13", [SwitchItem("Deploy after merge", "", "deploy")])
 note = Input("ticket", "Ticket")`;
 
+// The same shape as FORMS, with prose on both sides of every widget and a link and a diagram in the middle prose.
+const SEQUENCE = [
+  'root = Card([intro, risks, mid, pick, outro])',
+  'intro = TextContent("The intro names [[linked]].")',
+  'risks = Table([Col("Risk", ["Duplicate uploads"]), Col("Likelihood", ["low"])])',
+  'mid = TextContent("The middle prose.\\n\\n```mermaid\\nflowchart LR\\n  A --> B\\n```")',
+  'pick = Form("pick", none, [merge])',
+  'none = Buttons([])',
+  'merge = FormControl("Merge #12?", RadioGroup("merge12", [RadioItem("Merge it", "", "yes"), RadioItem("Wait", "", "no")]))',
+  'outro = TextContent("The last prose, after the form.")',
+].join('\n');
+
 describe('the card pane of a card whose agent has no connection', () => {
   it('shows one notice, worded as the connection the inbox knows, and adds that another session can take an orphaned card', () => {
     const c = card({ id: 'orph', title: 'Ship it?', text: 'A card.' });
@@ -67,6 +79,19 @@ describe('the card pane', () => {
     t.focus('field:yaAnswer/comment'); t.type('Merge #12 first.');
     assert.deepEqual(t.view.answer(), { values: { merge12: 'yes', checks12: { ci: true, review: false }, flags13: { deploy: true }, ticket: 'T-7' }, comment: 'Merge #12 first.' });
     assert.ok(t.text().includes('(•) Merge it'));
+  });
+
+  it('draws a body as a sequence of prose and widgets, and reads a body link and diagram as the card text does', () => {
+    const linked = card({ id: 'linked', title: 'Pick the database', text: 'SQLite or Postgres.' });
+    const seq = card({ id: 'seq', title: 'Prose and widgets together', body: SEQUENCE });
+    const drawn = setup(seq, { cards: [summarize(seq, undefined), summarize(linked, undefined)] }).text();
+    const at = (needle: string) => { const i = drawn.indexOf(needle); assert.ok(i >= 0, `missing ${needle}\n${drawn}`); return i; };
+    // The order is the one the body places: prose, a table, prose with a diagram, a form, prose.
+    assert.ok(at('The intro names Pick the database.') < at('Duplicate uploads'), drawn);
+    assert.ok(at('Duplicate uploads') < at('The middle prose.'), drawn);
+    assert.ok(at('The middle prose.') < at('Merge #12?'), drawn);
+    assert.ok(at('Merge #12?') < at('The last prose, after the form.'), drawn);
+    assert.match(drawn, /A diagram, drawn on the page in the browser/);
   });
 
   it('joins a body comment field and the page comment box, the body first', () => {
