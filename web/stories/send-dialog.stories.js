@@ -175,6 +175,12 @@ function mountPage(tree) {
 }
 
 const page = (queue) => h(React.Fragment, null, h(Bar), h('div', { className: 'layout', style: { '--queue-w': '290px' } }, queue, h(FocusCard)));
+
+/** The page with a dialog open over it, which is how every opened-composer story draws: the queue as the person left it,
+ * a card in the focus pane, and the composer in front. */
+const overPage = (dialog, { hot = false } = {}) => mountPage(h(React.Fragment, null,
+  page(h(Queue, { send: true, open: true, hot })), dialog));
+
 const fullscreen = { parameters: { layout: 'fullscreen' } };
 
 // The header as the page draws it today, for the before-and-after of the pull request: a pin to move the group, and
@@ -188,26 +194,26 @@ export const EntryWithSendClosed = { ...fullscreen, render: () => mountPage(page
 export const EmptyComposer = { ...fullscreen, render: () => mountPage(h(SendDialog, null)) };
 
 // The same dialog open over the page it came from: the header, and the composer for that agent.
-export const OpenOverPage = { ...fullscreen, render: () => mountPage(h(React.Fragment, null, h(React.Fragment, null, h(Bar), h('div', { className: 'layout', style: { '--queue-w': '290px' } }, h(Queue, { send: true, open: true, hot: true }), h(FocusCard))), h(SendDialog, null))) };
+export const OpenOverPage = { ...fullscreen, render: () => overPage(h(SendDialog, null), { hot: true }) };
 
 // The composer for the phone he reads cards on. A modal centers on the window it opens in, so scripts/story-shot.ts
 // draws this story at 390 by 844, and the block for 480 pixels and under in send-dialog.css holds the phone's facts:
 // nearly the full screen goes to the dialog, the field keeps 16 pixel type so iOS never zooms into it, and the action
 // bar stays at the dialog's bottom edge while the body scrolls, so Cancel never leaves reach.
 export const PhoneComposer = {
-  parameters: { layout: 'fullscreen' },
-  render: () => mountPage(h(React.Fragment, null, h(React.Fragment, null, h(Bar), h('div', { className: 'layout', style: { '--queue-w': '290px' } }, h(Queue, { send: true, open: true }), h(FocusCard))), h(SendDialog, {
+  ...fullscreen,
+  render: () => overPage(h(SendDialog, {
     attached: true,
     text: 'The pinned heading now carries the plane. Keep the field this tall on a phone, so a screenshot and a paragraph fit above the buttons.',
-  }))),
+  })),
 };
 
 // A message with the annotated pane pasted into it: the image is an attachment with a thumbnail and a remove button,
 // and the text stays text.
 export const PastedImageAndText = {
   ...fullscreen,
-  render: () => mountPage(h(React.Fragment, null, h(React.Fragment, null, h(Bar), h('div', { className: 'layout', style: { '--queue-w': '290px' } }, h(Queue, { send: true, open: true }), h(FocusCard))), h(SendDialog, {
+  render: () => overPage(h(SendDialog, {
     attached: true,
     text: 'The left column buries the pinned agent under the agent list. The plane after the name opens this composer, and the pasted picture below shows where it should sit.\n\nKeep the field as large as this, so a plan or a screenshot fits without scrolling.',
-  }))),
+  })),
 };
