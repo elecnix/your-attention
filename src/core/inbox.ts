@@ -307,6 +307,9 @@ const CLOSE_KINDS = new Set<CloseKind>(['retracted', 'self-answered', 'answered-
 /** How long an invite link works. It travels through a chat or an email, so it lives a day, where a sign-in code lives
  * minutes. It works once. */
 export const INVITE_TTL_MS = 24 * 60 * 60 * 1000;
+/** The close kinds another inbox may relay here: the agent's own closes, and the return a triage sends. A dismissal
+ * tells nobody, so it is not one of them. */
+const PEER_CLOSE_KINDS = new Set<CloseKind>(['retracted', 'self-answered', 'answered-in-terminal', 'resolved', 'returned']);
 /** The most people one address book holds. */
 const MAX_CONTACTS = 50;
 /** The most cards one contact may leave unanswered here, so one address cannot fill the queue. */
@@ -1051,9 +1054,13 @@ export class Inbox {
     const mine = card.relayedFrom?.contact === contact.id;
     if (!mine && card.to !== contact.name) throw new InboxError(403, `${contact.title} closes a card this inbox never sent them`);
     const kind = String(body?.kind ?? 'retracted') as CloseKind;
-    if (!CLOSE_KINDS.has(kind) || kind === 'dismissed') throw new InboxError(400, `kind must be one of ${[...CLOSE_KINDS].join(', ')}`);
+    if (!PEER_CLOSE_KINDS.has(kind)) throw new InboxError(400, `kind must be one of ${[...PEER_CLOSE_KINDS].join(', ')}`);
     if (card.closed) return card;
-    return this.closeAs(card, kind, String(body?.outcome ?? '').slice(0, 2000) || 'The inbox that held the card closed it.');
+    const outcome = String(body?.outcome ?? '').slice(0, 2000) || 'The inbox that held the card closed it.';
+    const closed = this.closeAs(card, kind, outcome);
+    // A return from the other inbox reaches the agent here, as a return from this inbox's own triage does.
+    if (!mine && kind === 'returned') this.tellAgent(card, { type: 'returned', id: randomId(6), card: publicCard(closed), reason: outcome, by: `${contact.title}'s triage` });
+    return closed;
   }
 
   /** Send each relay that is due. A card, an answer or an acknowledgement waits here until the contact's inbox takes

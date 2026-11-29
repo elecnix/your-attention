@@ -279,6 +279,28 @@ describe('the answer', () => {
   });
 });
 
+describe('a return from the other inbox', () => {
+  it('closes the card here as returned, and the agent hears why', async () => {
+    const { n, a } = await two();
+    await a.inbox.acceptInvite(a.owner, { link: await invite(n), url: 'http://a.test', title: 'Alice' });
+    const posted = n.inbox.postCard(n.agent, card({ to: 'alice' }));
+    await settle(n, a);
+    const [there] = a.inbox.listCards(a.owner).results;
+    assert.ok(there);
+    const events: AgentEvent[] = [];
+    n.inbox.connect(n.agent, 's1', (ev) => events.push(ev));
+    // The triage of the inbox that holds the card sends it back, and the inbox that posted it hears the reason.
+    a.inbox.connectExtension({ token: 'te', role: 'extension' }, { name: 'triage', hooks: ['card.changed'] }, () => {});
+    a.inbox.returnCard({ token: 'te', role: 'extension' }, there.card.id, 'triage', 'the card gives no goal');
+    await settle(n, a);
+    assert.equal(n.inbox.getCard(posted.id).closed?.kind, 'returned');
+    assert.equal(n.inbox.getCard(posted.id).closed?.outcome, 'the card gives no goal');
+    const said = events.find((e) => e.type === 'returned');
+    assert.ok(said && said.type === 'returned');
+    assert.equal(said.reason, 'the card gives no goal');
+  });
+});
+
 describe('a peer token', () => {
   it('reaches the relay routes of its contact and reads nothing of the inbox it dials', async () => {
     const { n, a } = await accepted();
