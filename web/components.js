@@ -842,7 +842,7 @@ export function PinMove({ title, up, down, onMove }) {
 
 /** Send one agent a card, as the All agents section and the agent chip of a card both do. The inbox keeps it until a
  * session of that agent takes it, so an agent that is offline gets it when it connects (DP19, DP24). */
-async function sendAgentCard(agent, text, images) {
+async function sendAgentCard(agent, text, images = []) {
   const res = await api(`${BASE}v1/send`, { agent, text, ...(images.length ? { images } : {}) });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(body.error || `the inbox answered ${res.status}`);
