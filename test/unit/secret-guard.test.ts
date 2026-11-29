@@ -3,7 +3,7 @@
 // person reading that debugs the wrong thing for an hour.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { sealValue } from '../../src/core/sealed.ts';
+import { sealedFields, sealValue } from '../../src/core/sealed.ts';
 import { SecretRequests } from '../../src/integrations/secrets.ts';
 import type { Answer, Card } from '../../src/core/types.ts';
 
@@ -66,6 +66,21 @@ describe('a command that reads a secret the session asked for', () => {
     // A filename that ends in sh names no shell, so its single-quoted arguments stay text.
     assert.equal(secrets.missingIn("deploy.sh --token '$DEPLOY_TOKEN'", AGENT), undefined);
     assert.match(secrets.missingIn("deploy.sh --token '$DEPLOY_TOKEN' | sh", AGENT) ?? '', /waiting on card/);
+    // Every shell a command can hand a script to expands its single-quoted text again.
+    for (const shell of ['ash', 'mksh', 'csh', 'tcsh', 'yash', 'fish', 'busybox sh', '/usr/bin/fish']) {
+      assert.match(secrets.missingIn(`${shell} -c 'printf %s "$DEPLOY_TOKEN"'`, AGENT) ?? '', /waiting on card/, shell);
+    }
+  });
+
+  it('reads a reference that a single quote inside double quotes leaves to the shell', async () => {
+    const secrets = new SecretRequests(() => NOW);
+    await asked(secrets, 'DEPLOY_TOKEN');
+    // Inside double quotes a single quote is a plain character, so the reference between two of them expands.
+    assert.match(secrets.missingIn(`printf "it's %s, and it's set" "$DEPLOY_TOKEN"`, AGENT) ?? '', /waiting on card/);
+    assert.match(secrets.missingIn(`deploy --note "don't wait $DEPLOY_TOKEN don't"`, AGENT) ?? '', /waiting on card/);
+    // A real single-quoted span outside double quotes stays text, and so does a dollar escaped inside double quotes.
+    assert.equal(secrets.missingIn(`printf "%s\n" 'it is $DEPLOY_TOKEN'`, AGENT), undefined);
+    assert.equal(secrets.missingIn(`printf "a \\$DEPLOY_TOKEN b"`, AGENT), undefined);
   });
 
   it('drops a request whose name a revision of the card removed', async () => {
@@ -74,6 +89,15 @@ describe('a command that reads a secret the session asked for', () => {
     assert.match(secrets.missingIn('printf %s "$DEPLOY_TOKEN"', AGENT) ?? '', /waiting on card/);
     secrets.keepOnly(card.id, []);
     assert.equal(secrets.missingIn('printf %s "$DEPLOY_TOKEN"', AGENT), undefined);
+  });
+
+  it('keeps a request whose card still carries the field, and an older secret card\'s one field', async () => {
+    const secrets = new SecretRequests(() => NOW);
+    const { card } = await asked(secrets, 'DEPLOY_TOKEN', 'the release deploy');
+    // A revision that keeps the field keeps the guard, and a card stored before the field list keeps its one field.
+    secrets.keepOnly(card.id, ['DEPLOY_TOKEN']);
+    assert.match(secrets.missingIn('printf %s "$DEPLOY_TOKEN"', AGENT) ?? '', /waiting on card/);
+    assert.deepEqual(sealedFields({ kind: 'secret' }), ['sealed']);
   });
 
   it('drops a request whose card the agent closed', async () => {

@@ -13,6 +13,30 @@ import { MIN_MASKED, Redactor, type StreamMask } from '../secrets/redact.ts';
 /** A name the shells read as a variable. */
 export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
+/** The command as the shell reads it when it runs no other shell: the text of each single-quoted span outside double
+ * quotes becomes nothing, because the shell leaves it alone, and a dollar behind a backslash becomes nothing for the
+ * same reason. Inside double quotes a single quote is an ordinary character, and a backslash escapes only `$`, a
+ * backtick, a quote and itself, so the two kinds of quote take two different readings. */
+function unquoted(command: string): string {
+  let out = '';
+  let quote: '' | "'" | '"' = '';
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i]!;
+    if (c === '\\' && quote !== "'") {
+      // A backslash escapes the next character, and a dollar behind it is text the shell never expands.
+      const next = command[i + 1] ?? '';
+      if (next === '$') { i++; continue; }
+      out += c;
+      continue;
+    }
+    if (c === "'" && quote !== '"') { quote = quote === "'" ? '' : "'"; continue; }
+    if (c === '"' && quote !== "'") { quote = quote === '"' ? '' : '"'; continue; }
+    if (quote === "'") continue;
+    out += c;
+  }
+  return out;
+}
+
 const isDecline = (v: unknown): boolean => Boolean(v && typeof v === 'object' && (v as { decline?: unknown }).decline === true);
 const isAccessGrant = (v: unknown): v is AccessGrant => {
   if (!v || typeof v !== 'object') return false;
@@ -181,15 +205,16 @@ export class SecretRequests {
    * every name it reads is held. A shell that expands a name with no value sends, say, an Authorization header with
    * nothing in it, and the failure that follows reads as an expired login, so the command fails here instead. */
   missingIn(command: string, agent: string): string | undefined {
-    // A name behind an escaped dollar is text the shell leaves alone. A single-quoted span is text to the shell that
-    // runs the command, but any other shell, an `eval` or a `source` expands it again, so the span comes out only when
-    // the command names none of those.
+    // A name behind an escaped dollar is text the shell leaves alone. A single-quoted span outside double quotes is text
+    // to the shell that runs the command, but any other shell, an `eval` or a `source` expands it again, so the span
+    // comes out only when the command names none of those.
     // A shell word at the start of a command, after a separator, or behind a path: `bash`, `/bin/sh`, `| sh`, `$(zsh`.
-    // A filename such as `deploy.sh` names no shell.
-    const nested = /(?:^|[\s;&|(`])(?:[^\s]*\/)?(?:ba|z|k|da)?sh\b|(?:^|[\s;&|(`])(?:eval|source)\b/.test(command);
+    // A filename such as `deploy.sh` names no shell, and a shell that is not one of these words is not a shell here.
+    const shellWords = 'sh|ash|bash|dash|ksh|mksh|pdksh|oksh|lksh|zsh|fish|csh|tcsh|yash|posh|hush|elvish|xonsh';
+    const nested = new RegExp(`(?:^|[\\s;&|(\`])(?:[^\\s]*/)?(?:${shellWords})\\b|(?:^|[\\s;&|(\`])(?:eval|source)\\b`, 'i').test(command);
     // A nested command may hand the child a real reference where this shell saw an escaped dollar, and may expand a
     // quoted span again, so its text stays as it is.
-    const expands = nested ? command : command.replace(/\\\$/g, '').replace(/'[^']*'/g, '');
+    const expands = nested ? command : unquoted(command);
     const held = new Set(this.names(agent));
     const asks: string[] = [];
     for (const [name, waiters] of this.asked) {
