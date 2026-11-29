@@ -3,7 +3,7 @@
 import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api, h, notify, report, store, time, unlockToken, withUnlock } from './env.js';
 import { PasskeyForm, PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
-import { Approvals, AgentPin, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState } from './components.js';
+import { Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState } from './components.js';
 import { after, agentName, buildQueue, movePin, notifies, reassignments, samePin, SECTION_ID } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
 import { sweepNotices } from './push.js';
@@ -92,8 +92,21 @@ export function App() {
   // Group by and the pins are the inbox's settings, so every page and the terminal client share them.
   // This page reads them from GET /v1/state and changes them with PUT /v1/settings.
   const [groupBy, setGroupBy] = React.useState('none');
+  // Under Group by last modified, cards cross a boundary as the clock passes an hour, local midnight or the start of the
+  // week. A tick once a minute redraws the list under the same keys, so a card that stays in its group keeps its place.
+  const [, setMinute] = React.useState(0);
+  React.useEffect(() => {
+    if (groupBy !== 'recency') return undefined;
+    const timer = setInterval(() => setMinute((n) => n + 1), 60_000);
+    return () => clearInterval(timer);
+  }, [groupBy]);
   // The pins, oldest first: a tag pin as [key, value], an agent pin as {agent}.
   const [pins, setPins] = React.useState([]);
+  // What the inbox said after a send from a pinned heading, shown under that heading until the next one.
+  const [sentNotes, setSentNotes] = React.useState({});
+  // The agent a pinned heading's paper plane writes to, while its composer is open. The dialog renders beside the
+  // queue rather than inside the heading, so it does not inherit the heading's small uppercase type.
+  const [sendTo, setSendTo] = React.useState(null);
   // The groups the person muted, by the group's kind and value, kept on this device next to the pins.
   const [collapsedGroups, setCollapsedGroups] = React.useState(() => storedCollapsedGroups());
   const toggleGroup = (id) => setCollapsedGroups((groups) => {
@@ -723,7 +736,7 @@ export function App() {
   };
   // A group heading is a button: a triangle at the left of its name opens or collapses the group, and a collapsed
   // group keeps its heading and its count while its cards hide.
-  const group = (title, items, empty, cls, action, collapseId, key = title) => {
+  const group = (title, items, empty, cls, action, collapseId, key = title, note) => {
     const shut = !!collapseId && collapsedGroups.has(collapseId);
     if (terms.length && !items.length) return null;
     return h(React.Fragment, { key },
@@ -736,6 +749,7 @@ export function App() {
             h('span', { className: 'fold-name' }, title, shut && items.length > 0 && ` (${items.length})`))
           : title,
         action),
+      note && h('p', { className: 'note ok agent-sent', role: 'status' }, note),
       // The cards you sent are done with: they read dimmer than the ones that wait for you.
       !shut && (items.length ? items.map((c) => item(c, cls === 'sent')) : h('div', { className: 'empty' }, empty)));
   };
@@ -768,6 +782,7 @@ export function App() {
       h('label', { className: 'group-by' }, 'Group by ',
       h('select', { value: groupBy, onChange: (e) => { setGroupBy(e.target.value); saveSettings({ groupBy: e.target.value }); } },
         h('option', { value: 'none' }, 'nothing'), h('option', { value: 'priority' }, 'priority'), h('option', { value: 'agent' }, 'agent'),
+        h('option', { value: 'recency' }, 'last modified'),
         groupTags.map((k) => h('option', { key: k, value: `tag:${k}` }, k)))),
       searchField),
     // Every agent the inbox knows, folded away above the cards: the column holds the list, so no dialog hides it.
@@ -775,9 +790,12 @@ export function App() {
     systems.length > 0 && group('Needs your approval', systems, '', 'system', undefined, SECTION_ID.system),
     pinnedGroups.map(({ pin, title, id, items }, i) => group(title, items, 'Nothing waiting', 'pinned',
       h(React.Fragment, null,
+        // A tag pin names a value, and only an agent pin has a session to write to, so only it carries the paper plane.
+        !Array.isArray(pin) && h(AgentSendIcon, { agent: pin.agent, name: title, onOpen: setSendTo }),
         h(PinMove, { title, up: i > 0, down: i < pinnedGroups.length - 1, onMove: (delta) => movePinBy(pin, delta) }),
         pinControl(pin, true)),
-      id, id)),
+      id, id,
+      !Array.isArray(pin) && sentNotes[pin.agent])),
     groups.length ? groups.map(([title, items, tag, id]) => group(title, items, 'Nothing waiting', undefined, tag && h(TagPin, { tag, on: false, onToggle: togglePin }), id)) : group('Waiting for you', [], 'Nothing waiting'),
     group('Waiting on someone else', someone, 'Nobody else', 'sent', undefined, SECTION_ID.someone),
     group('Outbox: not read by the agent yet', outbox, 'Empty', 'sent', undefined, SECTION_ID.outbox),
@@ -947,7 +965,12 @@ export function App() {
       queue, h(QueueResizer, { width: queueWidth, onResize: setQueueWidth }), h('main', null,
         // On a phone the queue sits below the card, so a button above the card says how many wait and jumps there.
         main && pending.length > 0 && h('button', { type: 'button', className: 'btn to-queue', onClick: () => document.querySelector('.queue')?.scrollIntoView({ behavior: 'smooth' }) }, `${pending.length} waiting · show the queue`),
-        main)));
+        main)),
+    sendTo && h(AgentMessageDialog, {
+      agent: sendTo.agent, name: sendTo.name,
+      onClose: () => setSendTo(null),
+      onSent: (notice) => { setSentNotes((all) => ({ ...all, [sendTo.agent]: notice })); setSendTo(null); },
+    }));
 }
 
 const IDLE_RELOAD_MS = 3000;

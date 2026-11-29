@@ -44,6 +44,8 @@ export interface CardSummary {
   /** True on the card that answers the inbox's ask that this session post one, so the queue marks it and puts it last. */
   asked?: boolean;
   status?: string;
+  /** When the agent set its state label, which the last-modified grouping reads. */
+  statusAt?: number;
   rating?: number;
   tags?: Record<string, string>;
   /** The session name, for the agent's name in the list, its harness, which priority rules read, and the working
@@ -92,7 +94,7 @@ export function summarize(card: Card, answer: Answer | undefined): CardSummary {
     ? { ...(o.name ? { name: o.name } : {}), ...(o.harness ? { harness: o.harness } : {}), ...(o.cwd ? { cwd: o.cwd } : {}) }
     : undefined;
   return {
-    id: card.id, agent: card.agent, kind: card.kind, title: card.title, priority: card.priority, asked: card.asked, status: card.status, rating: card.rating, tags, origin,
+    id: card.id, agent: card.agent, kind: card.kind, title: card.title, priority: card.priority, asked: card.asked, status: card.status, statusAt: card.statusAt, rating: card.rating, tags, origin,
     proposedBy: card.proposedBy, from: card.from, follows: card.follows, followedBy: card.followedBy, deliver: card.deliver, version: card.version,
     // A card that waits on another person says so in the summary too, since the page's queue and its notices read the summary.
     to: card.to, toTitle: card.toTitle,

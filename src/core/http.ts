@@ -301,6 +301,17 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     const [, a, b, c] = parts;
     const method = req.method;
 
+    // The image a card the person sent carries: its ticket is the credential, and its clock is the expiry, so a session
+    // fetches it without the owner's token and keeps no lasting address to it.
+    if (method === 'GET' && a === 'send-images' && b && c) {
+      const { file, bytes } = await inbox.sentImage(b, c, url.searchParams.get('ticket'));
+      const type = attachmentType(file);
+      const headers = fileHeaders(INLINE_TYPES.has(type) ? type : 'application/octet-stream', INLINE_TYPES.has(type), file.name, 'no-store');
+      // The address carries the ticket, so a link the page follows must not send it on.
+      headers['referrer-policy'] = 'no-referrer';
+      return new Response(bytes, { headers });
+    }
+
     // Routes open to any client on the network.
     // `checks` says what the inbox checks itself. A posting client checks the rest before it posts.
     if (method === 'GET' && a === 'info') return json({ name: 'your-attention', ...inbox.build, protocol: PROTOCOL_VERSION, id: inbox.id(), pair: '/v1/pair', checks: inbox.checks() });
@@ -796,7 +807,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     // The person sends a card to an agent: it waits for the agent's stream, and goes out as soon as one opens.
     if (method === 'POST' && a === 'send' && !b) {
       owner();
-      return json(inbox.sendCard(me, await readJson<{ agent?: unknown; text?: unknown }>(req)), 201);
+      // A message with images is as large as an answer with images, whose body the route already reads at the card limit.
+      return json(await inbox.sendCard(me, await readJson<{ agent?: unknown; text?: unknown; images?: unknown }>(req, BODY_LIMIT.card)), 201);
     }
     // The session of the agent took the card, so the inbox stops sending it to each new connection.
     if (method === 'POST' && a === 'send' && b && c === 'ack') return json(inbox.ackSent(me, b, await readJson<{ agent?: unknown }>(req)));

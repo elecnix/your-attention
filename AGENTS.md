@@ -161,6 +161,8 @@ flowchart TB
   INBOX -- "hand-on: the source seals it again to that key, and the inbox re-checks the record" --> SRC
   SRC -- "the value, sealed to the card's public key" --> INBOX
   INBOX -- "agent stream: the sealed grant, which only the posting session opens" --> CLIENT
+  INBOX -- "agent stream: a sent card's images, each a URL with a ticket that answers for 15 minutes" --> CLIENT
+  CLIENT -- "GET /v1/send-images/id/image?ticket=: the bytes that URL buys, no token needed" --> INBOX
   UT -- "POST /v1/cards/id/file-ticket" --> FT["folder ticket: one card's file, its folder for HTML, until the card is cleared or the unlock ends"]
   FT -- "new tab and its assets: GET /v1/files/ticket/path" --> LF
   LF -- "sandboxed" --> BROWSER

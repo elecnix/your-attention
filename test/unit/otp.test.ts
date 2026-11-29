@@ -254,6 +254,38 @@ describe('the otp card', () => {
   });
 });
 
+describe('the credential a card names', () => {
+  const credential = async (inbox: Inbox, name: string): Promise<Caller> => ({ token: (await inbox.createToken(name, 'agent')).token.id, role: 'agent' });
+
+  it('refuses an otp card that names a session another credential connected as', async () => {
+    const { inbox, session } = await setup({ allow: [SESSION, 'second-session'] });
+    const first = await credential(inbox, 'first');
+    const second = await credential(inbox, 'second');
+    // The first credential's session connects as SESSION, so that credential owns the id.
+    inbox.connect(first, SESSION, () => {});
+    const card: NewCard = { id: 'c2', agent: SESSION, title: 'Publish 1.4.0 to npm?', body: otpBody(session.publicKey) };
+    // A second credential names SESSION: the person would read a card saying a session that never asked.
+    await assert.rejects(async () => inbox.postCard(second, card), rejects(403, new RegExp(`${SESSION}.*belongs to another credential`)));
+    // The owning credential still posts, and the second credential's own id is not on the allowlist.
+    assert.equal((await inbox.postCard(first, { ...card, id: 'c4' })).agent, SESSION);
+    inbox.connect(second, 'third-session', () => {});
+    await assert.rejects(async () => inbox.postCard(second, { ...card, id: 'c3', agent: 'third-session' }), rejects(403, /`your-attention otp allow npm third-session`/));
+  });
+
+  it('refuses the redemption of a card whose session another credential connected as since', async () => {
+    const { inbox, session } = await setup();
+    const first = await credential(inbox, 'first');
+    const second = await credential(inbox, 'second');
+    inbox.connect(first, SESSION, () => {});
+    await inbox.postCard(first, { id: 'c1', agent: SESSION, title: 'Publish 1.4.0 to npm?', body: otpBody(session.publicKey) });
+    const answer = await inbox.answer('c1', { values: { NPM_OTP: 'approve' }, by: owner });
+    const ticket = (answer.values['NPM_OTP'] as OtpApproval).ticket;
+    // Another credential takes the id over, as a second machine paired as the same session would.
+    inbox.connect(second, SESSION, () => {});
+    await assert.rejects(inbox.otpRedeem(first, { ticket, agent: SESSION }), rejects(403, new RegExp(`${SESSION}.*another credential now`)));
+  });
+});
+
 describe('redeeming a ticket', () => {
   async function approved(opts: { allow?: string[] } = {}) {
     const s = await setup(opts);
@@ -306,6 +338,31 @@ describe('redeeming a ticket', () => {
     await assert.rejects(inbox.otpRedeem(agent, { ticket, agent: 'twin' }), rejects(403, /belongs to the session that posted card c1/));
     await assert.rejects(inbox.otpRedeem(agent, { ticket: 'nope', agent: SESSION }), rejects(404, /no ticket nope/));
     inbox.otpAllow(owner, 'npm', { remove: [SESSION] });
+    await assert.rejects(inbox.otpRedeem(agent, { ticket, agent: SESSION }), rejects(403, /`your-attention otp allow npm release-session`/));
+  });
+
+  it('sends no code when the person dismisses the card while the inbox computes it', async () => {
+    const { inbox, keys, ticket } = await approved();
+    const load = keys.load;
+    // The dismissal lands inside the first await, as a second request does while the inbox computes the code.
+    keys.load = async (label) => { inbox.dismiss(owner, 'c1', { values: { NPM_OTP: 'approve' } }); return load(label); };
+    await assert.rejects(inbox.otpRedeem(agent, { ticket, agent: SESSION }), rejects(410, /ended at .* UTC while the inbox computed the code: the person dismissed the card, which sends nothing/));
+    assert.equal(storedAnswer(inbox, 'c1').values['NPM_OTP'] && (storedAnswer(inbox, 'c1').values['NPM_OTP'] as OtpApproval).issuedAt, undefined, 'the answer says no code was issued');
+    assert.equal(inbox.otpKeyList(owner).keys[0]?.lastIssuedAt, undefined, 'the record says no code was issued');
+  });
+
+  it('sends no code when the person removes the key while the inbox computes it', async () => {
+    const { inbox, keys, ticket } = await approved();
+    const load = keys.load;
+    // The inbox read the bytes, and the removal lands before it answers, so it holds a key its record no longer has.
+    keys.load = async (label) => { const key = await load(label); await inbox.otpRemove(owner, label); return key; };
+    await assert.rejects(inbox.otpRedeem(agent, { ticket, agent: SESSION }), rejects(409, /the key npm is no longer enrolled, so the inbox sent no code/));
+  });
+
+  it('sends no code when the person removes the session from the key while the inbox computes it', async () => {
+    const { inbox, keys, ticket } = await approved({ allow: [SESSION] });
+    const load = keys.load;
+    keys.load = async (label) => { inbox.otpAllow(owner, label, { remove: [SESSION] }); return load(label); };
     await assert.rejects(inbox.otpRedeem(agent, { ticket, agent: SESSION }), rejects(403, /`your-attention otp allow npm release-session`/));
   });
 

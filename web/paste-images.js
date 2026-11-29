@@ -43,6 +43,14 @@ export function draftProblem(have, file) {
 
 const drafts = new Map(); // card id -> [{key, name, field, src, url, size}], where url is the blob address a new tab opens
 let counter = 0;
+// The composer is React state around a plain map, so it subscribes: a paste that adds or removes an image redraws it,
+// which is what enables Send for a message that is only an image.
+const listeners = new Set();
+const announce = () => { for (const fn of listeners) fn(); };
+export function onPastedChange(fn) {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
 
 export const pastedImages = {
   list: (cardId) => drafts.get(cardId) || [],
@@ -63,23 +71,26 @@ export const pastedImages = {
     if (late) return late;
     counter += 1;
     drafts.set(cardId, [...have, { key: `img${counter}`, type: file.type, name: file.name && file.name !== 'image.png' ? file.name : `pasted-${counter}.${EXTENSION[file.type] ?? 'bin'}`, field, src, url: URL.createObjectURL(file), size: file.size }]);
+    announce();
     return null;
   },
   remove(cardId, key) {
     const have = drafts.get(cardId) || [];
     for (const i of have) if (i.key === key) URL.revokeObjectURL(i.url);
     drafts.set(cardId, have.filter((i) => i.key !== key));
+    announce();
   },
   clear(cardId) {
     for (const i of drafts.get(cardId) || []) URL.revokeObjectURL(i.url);
     drafts.delete(cardId);
+    announce();
   },
   /** What the answer route takes. */
   payload: (cardId) => (drafts.get(cardId) || []).map(({ src, name, field }) => ({ src, name, field })),
 };
 
 /** The strip under a field's own box, where its thumbnails and any refusal show. */
-function stripAfter(el, field) {
+function stripAfter(el, field, draft) {
   const box = el.closest('label') || el;
   let strip = box.nextElementSibling;
   if (!(strip && strip.matches('[data-pasted-strip]'))) {
@@ -88,6 +99,8 @@ function stripAfter(el, field) {
     strip.className = 'pasted-strip';
     box.insertAdjacentElement('afterend', strip);
   }
+  // A strip belongs to one draft, so drawing the composer never removes a card's thumbnails, or the other way round.
+  strip.setAttribute('data-draft', draft);
   return strip;
 }
 
@@ -95,6 +108,7 @@ function stripAfter(el, field) {
 export function drawStrips(cardId) {
   const items = pastedImages.list(cardId);
   for (const strip of document.querySelectorAll('[data-pasted-strip]')) {
+    if (strip.getAttribute('data-draft') !== cardId) continue;
     const field = strip.getAttribute('data-pasted-strip');
     const mine = items.filter((i) => i.field === field);
     const note = strip.getAttribute('data-note') || '';
@@ -144,20 +158,35 @@ export function drawStrips(cardId) {
 /** Remove every strip and forget the card's draft, after the answer is sent. */
 export function clearPasted(cardId) {
   pastedImages.clear(cardId);
-  for (const strip of document.querySelectorAll('[data-pasted-strip]')) strip.remove();
+  for (const strip of document.querySelectorAll(`[data-pasted-strip][data-draft="${CSS.escape(cardId)}"]`)) strip.remove();
 }
 
-/** The text field of the card on screen that an event landed on, or null. */
+/** The draft a field belongs to: the card on screen, or the composer a pinned agent's heading opened, whose dialog
+ * names the agent it sends to. */
+function draftOf(el, currentCard) {
+  const dialog = el.closest('dialog.send-dialog');
+  if (dialog) {
+    const agent = dialog.getAttribute('data-agent');
+    return agent ? `send:${agent}` : null;
+  }
+  return currentCard();
+}
+
+/** The text field of the card on screen, or of an open composer, that an event landed on; null for any other field. */
 function fieldOf(e, currentCard) {
   const el = e.target instanceof Element ? e.target.closest('textarea, input') : null;
-  if (!el || !currentCard() || !el.closest('.focus-card') || (el.type && !['text', 'search', 'url', 'email', 'textarea'].includes(el.type))) return null;
+  if (!el || (el.type && !['text', 'search', 'url', 'email', 'textarea'].includes(el.type))) return null;
+  const card = el.closest('.focus-card');
+  const composer = el.closest('dialog.send-dialog');
+  if (!card && !composer) return null;
+  if (card && !currentCard()) return null;
   return el;
 }
 
 /** Add the files to the card's draft under the field they landed on, and show thumbnails or the refusal. */
 async function take(el, cardId, files) {
   const field = el.getAttribute('name') || el.id || 'answer';
-  const strip = stripAfter(el, field);
+  const strip = stripAfter(el, field, cardId);
   // A count, not a flag: two pastes on one field decode at once, and the first to finish must not let the strip go
   // while the second is still on its way.
   const decoding = (by) => {
@@ -186,7 +215,7 @@ export function installPaste(currentCard) {
     const files = el ? imageFiles(e.clipboardData) : [];
     if (!files.length) return;
     if (![...e.clipboardData.items].some((i) => i.kind === 'string' && i.type === 'text/plain')) e.preventDefault();
-    take(el, currentCard(), files);
+    take(el, draftOf(el, currentCard), files);
   });
   // A field only receives a drop when dragover is cancelled, and the browser would otherwise open the file.
   const dragsFiles = (e) => [...((e.dataTransfer && e.dataTransfer.types) || [])].includes('Files');
@@ -198,6 +227,6 @@ export function installPaste(currentCard) {
     if (!el) return;
     e.preventDefault();
     const files = [...e.dataTransfer.files];
-    if (files.length) take(el, currentCard(), files);
+    if (files.length) take(el, draftOf(el, currentCard), files);
   });
 }

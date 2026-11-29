@@ -360,7 +360,7 @@ function listen(client: Client): void {
       // The inbox sends the card again on each connection until this session acknowledges it, so the card takes the
       // notice's path below.
       log('sent card', ev.card.id);
-      await pushUntilSeen('sent card', ev.card.id, ev.id, describeSentCard(ev), () => client.ackSent(ev), () => client.releaseSent(ev));
+      await pushUntilSeen('sent card', ev.card.id, ev.id, describeSentCard(ev, client.url), () => client.ackSent(ev), () => client.releaseSent(ev));
       return;
     }
     if (ev.type === 'reassigned') {
