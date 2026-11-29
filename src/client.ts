@@ -683,10 +683,19 @@ export function describeAdvice(ev: Extract<AgentEvent, { type: 'advice' }>): str
 }
 
 /** What an integration tells the agent about a card the person sent it from the inbox page. It asks for no answer:
- * the agent replies with a card of its own, and the person finds it in the queue. */
-export function describeSentCard(ev: Extract<AgentEvent, { type: 'card' }>): string {
+ * the agent replies with a card of its own, and the person finds it in the queue. An image the card carries is listed
+ * with the address that answers while its ticket lasts, resolved against the inbox `base`. */
+export function describeSentCard(ev: Extract<AgentEvent, { type: 'card' }>, base?: string): string {
   const text = ev.card.text ? `:\n${ev.card.text}` : '.';
-  return `The person sent this session a card, ${ev.card.id}: "${ev.card.title}"${text} Reply with a card of your own if there is something to say, and carry on with what you were doing.`;
+  const images = (ev.card.images ?? []).map((image) => {
+    // A hosted inbox lives under its own path, so the card's root-relative path is resolved against the inbox's own
+    // trailing slash: `new URL('/v1/...', base)` would drop `/i/<inbox>/` and address the worker's root instead.
+    const url = image.url ? (base ? new URL(image.url.replace(/^\//, ''), `${base.replace(/\/$/, '')}/`).toString() : image.url) : '';
+    const until = image.expiresAt ? new Date(image.expiresAt).toISOString() : '';
+    return `- ${image.name ?? 'an image'}${url ? `: ${url}` : ''}${until ? ` (expires ${until})` : ''}`;
+  });
+  const appendix = images.length ? `\n\nThe address of each image answers until it expires:\n${images.join('\n')}` : '';
+  return `The person sent this session a card, ${ev.card.id}: "${ev.card.title}"${text}${appendix} Reply with a card of your own if there is something to say, and carry on with what you were doing.`;
 }
 
 /** The one line a session hears when the inbox gives it a card whose agent retired. */

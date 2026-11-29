@@ -124,7 +124,7 @@ export function createPlugin(z: unknown) {
         if (ev.type === 'card') {
           const receipt = `card ${ev.id}`;
           pending.set(receipt, () => box.ackSent(ev));
-          await send(session, `[your-attention ${receipt}] ${describeSentCard(ev)}`);
+          await send(session, `[your-attention ${receipt}] ${describeSentCard(ev, box.url)}`);
           return;
         }
         if (ev.type === 'reassigned') {

@@ -669,3 +669,35 @@
   .approval-place, .approval-result { color: var(--muted); margin-top: 4px; }
   .approval-result { color: var(--ok); }
   .approval-result.failed { color: var(--bad); }
+
+/* The paper plane after a pinned agent's name: the size and rhythm of the pin beside it, in the accent color because it
+   is the action of that heading rather than a preference. */
+.queue .fold-heading .send-open {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; padding: 0; margin: -4px 0;
+  border: 0; border-radius: 6px; background: none; color: var(--accent); cursor: pointer;
+}
+.send-open svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.queue .fold-heading .send-open:hover { color: var(--ink); background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.queue .fold-heading .send-open:focus-visible { color: var(--ink); background: color-mix(in srgb, var(--accent) 18%, transparent); outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* The composer a pinned heading opens: a field that takes a paragraph, the hint that an image is a paste not text, and
+   the page's own strip for what was pasted. */
+.dialog-frame.send-dialog { width: min(720px, calc(100vw - 32px)); }
+.send-dialog .agent-compose textarea { min-height: 210px; padding: 10px 12px; font-size: calc(15px * var(--text-scale)); line-height: 1.5; }
+.send-dialog .compose-hint { margin: 0; font-size: calc(12px * var(--text-scale)); }
+.send-dialog .pasted-strip { margin: 2px 0 0; }
+.send-dialog .pasted-thumb img { max-width: 180px; max-height: 128px; }
+.send-dialog .agent-compose-actions { padding-top: 6px; }
+.send-dialog .agent-compose-actions .btn { padding: 7px 18px; }
+
+/* On a phone the composer takes nearly the whole screen, the field keeps 16 pixel type so iOS never zooms into it, and
+   the actions stick to the dialog's bottom edge so Cancel never leaves reach. */
+@media (max-width: 480px) {
+  .dialog-frame.send-dialog { width: calc(100vw - 32px); padding: 16px; }
+  .send-dialog .agent-compose textarea { min-height: 140px; font-size: 16px; }
+  .send-dialog .compose-hint { font-size: 12px; }
+  .send-dialog .pasted-thumb img { max-width: 124px; max-height: 88px; }
+  .send-dialog .agent-compose-actions { position: sticky; bottom: -16px; margin: 0 -16px -16px; padding: 12px 16px 16px; background: var(--panel); border-top: 1px solid var(--line); }
+  .send-dialog .agent-compose-actions .btn { flex: 1 1 0; min-height: 44px; padding: 10px 16px; }
+}

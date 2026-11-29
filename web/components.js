@@ -13,6 +13,7 @@ import { CEILINGS, CLOSED_SECRET, DEFAULT_CEILING, clock, DISMISS, GRANT_IDLE_MS
 import { agentName, presenceOf, triageState } from './queue.js';
 import { agentList, searchAgents } from './agents.js';
 import { linkOutcome } from './details.js';
+import { drawStrips, onPastedChange, pastedImages } from './paste-images.js';
 
 export { agentName, answerValues, approvalValues, cardSource, describe, formValues, parseSource, presenceOf, recommendedOptions, secretFieldsOf, triageState };
 
@@ -841,8 +842,8 @@ export function PinMove({ title, up, down, onMove }) {
 
 /** Send one agent a card, as the All agents section and the agent chip of a card both do. The inbox keeps it until a
  * session of that agent takes it, so an agent that is offline gets it when it connects (DP19, DP24). */
-async function sendAgentCard(agent, text) {
-  const res = await api(`${BASE}v1/send`, { agent, text });
+async function sendAgentCard(agent, text, images = []) {
+  const res = await api(`${BASE}v1/send`, { agent, text, ...(images.length ? { images } : {}) });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(body.error || `the inbox answered ${res.status}`);
   return body;
@@ -861,14 +862,26 @@ function sentNotice(name, sent) {
 export function AgentMessageDialog({ agent, name, onClose, onSent }) {
   const ref = React.useRef(null);
   const field = React.useRef(null);
-  const [text, setText] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
+  // The draft of this composer belongs to the agent, so a dialog closed by Escape and opened again still holds what the
+  // person pasted and typed. The typed part lives in the page's store, and the images live until the card goes.
+  const draftId = `send:${agent}`;
+  const draftKey = `send-draft:${agent}`;
+  const [text, setText] = React.useState(() => store.get(draftKey) || '');
+  const [, redraw] = React.useReducer((n) => n + 1, 0);
   React.useEffect(() => {
     if (ref.current && !ref.current.open) ref.current.showModal();
     field.current?.focus();
+    drawStrips(draftId);
+    return onPastedChange(redraw);
   }, []);
+  const type = (value) => {
+    setText(value);
+    if (value.trim()) store.set(draftKey, value); else store.del(draftKey);
+  };
   const draft = text.trim();
+  const pasted = pastedImages.list(draftId);
   // A modal dialog keeps Tab inside it in most browsers, but Chromium hands the last Tab to the page behind the backdrop.
   // The form holds the only two controls of the dialog, so cycling them here keeps focus where the person is looking.
   const cycle = (e) => {
@@ -882,11 +895,13 @@ export function AgentMessageDialog({ agent, name, onClose, onSent }) {
   };
   async function send(e) {
     e.preventDefault();
-    if (!draft || busy) return;
+    if ((!draft && !pasted.length) || busy) return;
     setBusy(true);
     setError('');
     try {
-      const sent = await sendAgentCard(agent, draft);
+      const sent = await sendAgentCard(agent, draft, pastedImages.payload(draftId).map(({ src, name: file }) => ({ src, name: file })));
+      pastedImages.clear(draftId);
+      store.del(draftKey);
       // Closing hands focus back to the chip before the note lands under it.
       ref.current?.close();
       onSent(sentNotice(name, sent));
@@ -897,17 +912,28 @@ export function AgentMessageDialog({ agent, name, onClose, onSent }) {
       setBusy(false);
     }
   }
-  return h(BarDialog, { dialogRef: ref, className: 'dialog-frame send-dialog', titleId: 'send-title', title: `Send a card to ${name}`, onClose },
+  return h(BarDialog, { dialogRef: ref, className: 'dialog-frame send-dialog', titleId: 'send-title', title: `Send a card to ${name}`, onClose, data: { 'data-agent': agent } },
     h('p', { className: 'muted' }, `Your message goes to ${name}, and arrives as a card on that agent's stream.`),
     h('form', { className: 'agent-compose', onSubmit: send, onKeyDown: cycle },
-      h('textarea', { ref: field, rows: 3, 'aria-label': 'Message', value: text, placeholder: `Message to ${name}`,
-        onChange: (e) => setText(e.target.value),
+      h('textarea', { ref: field, rows: 9, 'aria-label': 'Message', value: text, placeholder: `Message to ${name}`,
+        onChange: (e) => type(e.target.value),
         // Command+Enter or Control+Enter sends, as it does on a card.
         onKeyDown: (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(e); } }),
+      h('p', { className: 'compose-hint muted' }, 'Paste an image with \u2318V, or drop one here. It goes as an attachment, not as text.'),
+      h('div', { 'data-pasted-strip': 'message', 'data-draft': draftId, className: 'pasted-strip' }),
       error && h('p', { className: 'note warn', role: 'alert' }, error),
       h('div', { className: 'agent-compose-actions' },
-        h('button', { type: 'submit', className: 'btn primary', disabled: busy || !draft }, busy ? 'Sending\u2026' : 'Send'),
+        h('button', { type: 'submit', className: 'btn primary', disabled: busy || (!draft && !pasted.length) }, busy ? 'Sending\u2026' : 'Send'),
         h('button', { type: 'button', className: 'btn', onClick: () => ref.current?.close() }, 'Cancel'))));
+}
+
+/** The paper plane at the end of a pinned agent's name: a click opens the composer for that agent, so the person writes
+ * to the session that just answered without finding one of its cards first. */
+export function AgentSendIcon({ agent, name, onOpen }) {
+  return h('button', {
+    type: 'button', className: 'send-open', title: `Send ${name} a card`, 'aria-label': `Send ${name} a card`,
+    'aria-haspopup': 'dialog', onClick: () => onOpen({ agent, name }),
+  }, h('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, ICONS.delivered.map((d) => h('path', { key: d, d }))));
 }
 
 /** The agent chip of a card: the name reads as it always did, and a click opens a message dialog for that agent. The
@@ -1604,8 +1630,8 @@ const bodyError = (r) => r.json().then(
   () => Promise.reject(new Error(`The inbox answered ${r.status}.`)));
 
 /** The frame the page's dialogs share: the backdrop click, the escape key and the heading. */
-export function BarDialog({ dialogRef, className, titleId, title, onClose, children }) {
-  return h('dialog', { ref: dialogRef, className, onClose, onClick: (e) => { if (e.target === dialogRef.current) onClose(); }, 'aria-labelledby': titleId },
+export function BarDialog({ dialogRef, className, titleId, title, onClose, data, children }) {
+  return h('dialog', { ref: dialogRef, className, onClose, onClick: (e) => { if (e.target === dialogRef.current) onClose(); }, 'aria-labelledby': titleId, ...data },
     h('h2', { id: titleId }, title), children);
 }
 
