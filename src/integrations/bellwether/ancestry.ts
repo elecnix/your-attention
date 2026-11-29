@@ -1,132 +1,65 @@
-// The chain of ancestors of an agent, read from the parent records Bellwether writes, and the plan that hands each card
-// of a retired agent to its nearest living ancestor. Nothing here reads a file or calls the inbox: watch.ts does both.
+// The chain of ancestors of an agent, as `bellwether ancestry <agent> --json` reports it, and the plan that hands each
+// card of a retired agent to its nearest living ancestor. Nothing here reads a file or calls the inbox: watch.ts does
+// both, and this module holds the decision a test can read without either.
 //
-// Identity: a card names its agent as `<harness>:<session id>` (`claude:…`, `pi:…`, `opencode:…`), the session the
-// harness itself reports. Bellwether writes the same session on each child record (`session.value`, a path for pi whose
-// file name ends in the id) and on each parent record (`session`). So the match is on the harness and the session id,
-// and needs no new field on either side. A child's name, its `agentName` and a handle such as `cc-swift-koala-42` are
-// labels that two children can share, and a card never carries Bellwether's own child id.
-
+// Identity: a card names its agent as `<harness>:<session id>` (`claude:…`, `pi:…`, `opencode:…`), which is exactly the
+// shape the command takes and answers with. A child's name and a handle such as `cc-swift-koala-42` are labels that two
+// sessions can share, and a card never carries Bellwether's own child id, so the agent id is the key on both sides.
+//
+// Bellwether's fields, and what this module does with each, are in its docs/tools.md under "The agent tree". Two of them
+// need a decision here, and this module makes it:
+//
+// - `stale: true`: the daemon did not answer, and the command read Bellwether's registry instead. The registry records
+//   exits but not which sessions run, so every level without a recorded exit reads `alive: null`. No card moves on a
+//   stale answer: the watcher asks again on its next pass, and the card stays where it is, and reads `orphaned` after
+//   the hour like any card whose agent is gone.
+// - `alive: null` on a level: no running service watches that session, so Bellwether cannot say whether it runs. The
+//   inbox can: a session with an open stream runs, and one whose stream has been closed for less than the hour after
+//   which a card reads orphaned counts as running, which is the rule the watcher had when it read Bellwether's files. A
+//   level with no such presence is not a destination, and a card can still wait on the person for an hour it might have
+//   been taken at once.
 import { leftWithoutAgent, ORPHAN_MS } from '../../core/inbox.ts';
 import type { Presence, Reassignment } from '../../core/types.ts';
 
-/** A child as Bellwether records it in its parent's file: the fields this module reads. */
-export interface BellwetherChild {
-  id: string;
-  name: string;
-  harness?: string;
-  session?: { kind: string; value: string };
-  startedAt?: string;
-  resumedAt?: string;
-  exitedAt?: string;
-  retiredAt?: string;
-}
-
-/** One file under ~/.bellwether/parents: a session that started children, and the child id it has itself, if any. */
-export interface BellwetherParent {
-  id: string;
+/** One level of the answer: an agent, and what Bellwether can say about it. The fields not read here are dropped. */
+export interface AncestryLevel {
+  agent: string | null;
   harness: string;
   session: string;
-  childId?: string;
-  children: BellwetherChild[];
+  childId: string | null;
+  childName: string | null;
+  host: string;
+  depth: number;
+  alive: boolean | null;
+  /** How Bellwether knows: `connected`, `watched`, `exited`, `disconnected`, `unwatched` or `stale`. */
+  evidence: string;
+  since: string | null;
+  retiredAt: string | null;
 }
 
-/** One agent in a chain, from the card's agent upward. `alive` is what Bellwether says about a child: true until it
- * exits. A root session is no one's child, so Bellwether's files do not say whether it still runs, and `alive` is
- * undefined: the caller decides with the inbox's own presence. */
-export interface Link {
-  agent: string;
-  /** The name the parent gave the child. A root has none. */
-  name?: string;
-  /** Bellwether's id for the child. A root has none. */
-  childId?: string;
-  alive?: boolean;
+/** The whole answer of `bellwether ancestry <agent> --json`, with only the fields this module reads. */
+export interface AncestryAnswer {
+  schema: number;
+  query: string;
+  stale: boolean;
+  staleReason?: string;
+  source: 'daemon' | 'registry';
+  status: 'known' | 'unknown';
+  /** The agent itself, or null when Bellwether has no record of it. */
+  agent: AncestryLevel | null;
+  /** Its ancestors, nearest first. A root has an empty chain. */
+  chain: AncestryLevel[];
+  /** The index in `chain` of the nearest level that runs, or null. */
+  nearestAlive: number | null;
+  /** Where the chain stops: `root` at a session with no parent, or `outside` at a session whose parent is on another
+   * machine, whose registry this one cannot read. An unknown agent has none. */
+  top: 'root' | 'outside' | null;
 }
 
-const HARNESS_PREFIX: Record<string, string> = { 'claude-code': 'claude', pi: 'pi', opencode: 'opencode' };
-
-/** The session id a child record names. Pi records the session file, whose name ends in `_<id>.jsonl`. */
-export function sessionId(session: { kind: string; value: string } | undefined): string | undefined {
-  if (!session?.value) return undefined;
-  if (session.kind !== 'path') return session.value;
-  const file = session.value.split('/').pop() ?? '';
-  return file.replace(/\.jsonl$/, '').split('_').pop() || undefined;
-}
-
-/** The agent id a card carries for a harness session, or undefined for a harness without an integration. */
-export function agentOf(harness: string | undefined, session: string | undefined): string | undefined {
-  const prefix = harness ? HARNESS_PREFIX[harness] : undefined;
-  return prefix && session ? `${prefix}:${session}` : undefined;
-}
-
-interface Entry {
-  child: BellwetherChild;
-  parent: BellwetherParent;
-}
-
-const startedOf = (c: BellwetherChild): number => Date.parse(c.resumedAt ?? c.startedAt ?? '') || 0;
-
-/** The record that answers to an agent id when more than one does, as a session resumed or moved under a new record:
- * the one Bellwether shows running, then the one started or resumed last. Bellwether refuses to run one session in two
- * panes, so two running records for one session do not occur. */
-function pick(entries: Entry[]): Entry | undefined {
-  return [...entries].sort((a, b) => Number(!a.child.exitedAt) - Number(!b.child.exitedAt) || startedOf(a.child) - startedOf(b.child)).pop();
-}
-
-/** An index of the tree, by agent id and by child id. */
-export class Tree {
-  private readonly byAgent = new Map<string, Entry[]>();
-  private readonly byChildId = new Map<string, Entry>();
-  private readonly roots = new Map<string, BellwetherParent>();
-
-  constructor(parents: BellwetherParent[]) {
-    for (const parent of parents) {
-      const self = agentOf(parent.harness, parent.session);
-      if (self) this.roots.set(self, parent);
-      for (const child of parent.children ?? []) {
-        const entry = { child, parent };
-        this.byChildId.set(child.id, entry);
-        const agent = agentOf(child.harness, sessionId(child.session));
-        if (agent) this.byAgent.set(agent, [...(this.byAgent.get(agent) ?? []), entry]);
-      }
-    }
-  }
-
-  /** The child record of an agent, and the record of its parent. */
-  private entryOf(agent: string, childId?: string): Entry | undefined {
-    return (childId ? this.byChildId.get(childId) : undefined) ?? pick(this.byAgent.get(agent) ?? []);
-  }
-
-  /** The chain from the agent up to the root of its tree, or undefined when Bellwether does not know the agent. */
-  ancestry(agent: string): Link[] | undefined {
-    if (!this.byAgent.has(agent) && !this.roots.has(agent)) return undefined;
-    const chain: Link[] = [];
-    const seen = new Set<string>();
-    let current: string | undefined = agent;
-    let childId: string | undefined;
-    while (current && !seen.has(current)) {
-      seen.add(current);
-      const entry = this.entryOf(current, childId);
-      if (!entry) {
-        chain.push({ agent: current });
-        break;
-      }
-      const { child, parent } = entry;
-      chain.push({ agent: current, name: child.name, childId: child.id, alive: !child.exitedAt && !child.retiredAt });
-      current = agentOf(parent.harness, parent.session);
-      childId = parent.childId;
-    }
-    return chain;
-  }
-}
-
-/** Whether the inbox counts a root as alive: its stream is connected, or left less than the hour after which the inbox
- * reads its cards as orphaned. This chooses where a card goes and never triggers anything: only a retirement does. */
-export function presentRoot(p: Presence | undefined, now: number): boolean {
-  if (!p) return false;
-  // A closed connection keeps the row online for a short grace, with the moment it left in `leftAt`.
-  if (p.online && p.leftAt === undefined) return true;
-  return now - (p.leftAt ?? p.lastSeen) <= ORPHAN_MS;
+/** The answer, when it is one this module can read: a layout it knows, and an agent Bellwether has a record of. */
+export function ancestryOf(a: AncestryAnswer): AncestryAnswer | undefined {
+  if (a.schema !== 1 || a.status !== 'known' || !a.agent) return undefined;
+  return a;
 }
 
 /** A card the plan reads, whole or as the summary GET /v1/state sends. */
@@ -149,29 +82,70 @@ export interface Move {
 
 const WAITING = new Set(['in-triage', 'held', 'open', 'orphaned', 'answered', 'delivered']);
 
-/** The moves one retirement makes. A card moves when its agent is the retired child or a descendant of it, and its own
- * agent no longer runs. It goes to the nearest living ancestor above that agent, and with none, it waits on the person. */
-export function planRetirement(input: {
-  tree: Tree;
-  retired: { child: string; name: string };
+/** The name a retired level carries: the one its parent gave the child, or, for a level that no file names, its own
+ * agent id, which is still a label the person can match to a card. */
+function nameOf(level: AncestryLevel): string {
+  return level.childName || level.agent || 'its agent';
+}
+
+/** Whether the inbox counts a root as alive: its stream is connected, or left less than the hour after which the inbox
+ * reads its cards as orphaned. This chooses where a card goes and never triggers anything: only a retirement does. */
+export function presentRoot(p: Presence | undefined, now: number): boolean {
+  if (!p) return false;
+  // A closed connection keeps the row online for a short grace, with the moment it left in `leftAt`.
+  if (p.online && p.leftAt === undefined) return true;
+  return now - (p.leftAt ?? p.lastSeen) <= ORPHAN_MS;
+}
+
+/** Whether a level runs. A level Bellwether retired never runs, whatever its presence row still says: the worktree and
+ * the branch are gone, and a stream that closed less than an hour ago does not bring them back. Otherwise Bellwether's
+ * own answer decides where it has one, and the inbox's presence decides where it does not: an open stream proves the
+ * session runs, and a session no service watches reads `alive: null`. */
+function running(level: AncestryLevel, presence: Record<string, Presence>, now: number): boolean {
+  if (level.retiredAt) return false;
+  if (level.alive !== null) return level.alive;
+  return level.agent ? presentRoot(presence[level.agent], now) : false;
+}
+
+/** The moves one pass makes. A card moves when its agent's chain says that Bellwether retired a level at or above it,
+ * that the card's own agent no longer runs, and that an ancestor above that retirement still runs. With none, it waits
+ * on the person. A descendant that still runs keeps its card, and an answer that cannot be trusted moves nothing. */
+export function planFromAncestry(input: {
   cards: PlannedCard[];
   states: Record<string, string>;
   presence: Record<string, Presence>;
   now: number;
+  ancestry: (agent: string) => AncestryAnswer;
 }): Move[] {
-  const { tree, retired, cards, states, presence, now } = input;
-  const alive = (l: Link): boolean => l.alive ?? presentRoot(presence[l.agent], now);
+  const { cards, states, presence, now, ancestry } = input;
   const moves: Move[] = [];
   for (const card of cards) {
     if (card.kind === 'system' || card.deliver !== 'stream' || !WAITING.has(states[card.id] ?? '')) continue;
     // A card already left to the person for this agent stays there: a retirement read twice changes nothing.
     if (leftWithoutAgent(card)) continue;
-    const chain = tree.ancestry(card.agent);
-    if (!chain || !chain.some((l) => l.childId === retired.child)) continue;
-    // A descendant that still runs keeps its card: its parent retiring changes nothing for it.
-    if (chain[0]!.alive) continue;
-    const to = chain.slice(1).find(alive)?.agent;
-    moves.push({ card: card.id, from: card.agent, ...(to ? { to } : {}), why: `${retired.name} retired` });
+    const answer = ancestry(card.agent);
+    if (answer.stale) continue;
+    const known = ancestryOf(answer);
+    if (!known || !known.agent) continue;
+    // A descendant that still runs keeps its card: the retirement of a session above it changes nothing for it.
+    if (running(known.agent, presence, now)) continue;
+    // The levels from the card's own agent upward. The level that retired is the card's agent itself, or an ancestor whose
+    // retirement ended the session above it, and it is the reason the card moves.
+    const levels = [known.agent, ...known.chain];
+    const retired = levels.findIndex((l) => l.retiredAt);
+    if (retired === -1) continue;
+    // The nearest ancestor of the card's own agent that runs. A level that retired never runs, so the card passes one
+    // without stopping there, and a running ancestor between the card and the retirement still takes it.
+    const to = levels.slice(1).find((l) => running(l, presence, now))?.agent ?? undefined;
+    moves.push({ card: card.id, from: card.agent, ...(to ? { to } : {}), why: `${nameOf(levels[retired]!)} retired` });
   }
   return moves;
+}
+
+/** A card is planned only while no session of its agent has an open stream: a stream that is open proves the session
+ * runs, and no subprocess is worth starting to hear what the stream already says. */
+export function worthAsking(card: PlannedCard, presence: Presence | undefined, states: Record<string, string>): boolean {
+  if (card.kind === 'system' || card.deliver !== 'stream' || !WAITING.has(states[card.id] ?? '')) return false;
+  if (leftWithoutAgent(card)) return false;
+  return !(presence?.online && presence.leftAt === undefined);
 }

@@ -966,7 +966,7 @@ switch (command) {
     break;
   }
   case 'bellwether': {
-    const { values } = parseCommand(command, { args: rest, options: { once: { type: 'boolean', default: false }, home: { type: 'string' } } });
+    const { values } = parseCommand(command, { args: rest, options: { once: { type: 'boolean', default: false } } });
     const target = ownerConfig() ?? fail('This machine runs no inbox and is not paired with one as owner. Pair it as owner with `your-attention pair <url> --role owner`, or start an inbox with `your-attention start`.');
     const { InboxApi, ApiError } = await import('./tui/api.ts');
     const api = new InboxApi(target);
@@ -977,12 +977,11 @@ switch (command) {
     };
     // A pairing as agent reaches the routes, and the inbox answers that only the owner reads the state.
     await inbox.state().catch((e: unknown) => fail(e instanceof ApiError && e.status === 403 ? notOwnerAdvice(target.url) : `The inbox at ${target.url} refused: ${(e as Error).message}`));
-    const home = values.home ?? bw.bellwetherHome();
     const stop = new AbortController();
     process.on('SIGTERM', () => stop.abort());
     process.on('SIGINT', () => stop.abort());
-    if (!values.once) console.error(`[bellwether] reading ${path.join(home, 'retire.log')} for retirements`);
-    await bw.watchRetirements({ inbox, home, cursorFile: path.join(homeDir(), 'bellwether.json'), signal: stop.signal, once: values.once, log: (line) => console.log(line) });
+    if (!values.once) console.error('[bellwether] asking `bellwether ancestry <agent> --json` about each waiting card whose agent is offline');
+    await bw.runWatch({ inbox, ancestry: bw.bellwetherAncestry, signal: stop.signal, once: values.once, log: (line) => console.log(line) });
     break;
   }
   case 'service': {
