@@ -630,9 +630,10 @@ export function App() {
   // An answer opens the card after the answered one as soon as the inbox has it, so a card you skipped stays skipped.
   // Nothing it draws waits for the answer's reply: the next card is on screen, and its whole copy arrives ahead of time.
   const answered = (id, taken = true) => {
-    // The answer goes first, and its notice goes with it, without waiting for the state to catch up. An answer the inbox
-    // refused leaves the card waiting, so its notice stays.
-    if (taken) sweepRef.current(stateRef.current, true, id);
+    // An answer the inbox refused leaves the card waiting, with what the person typed, so its notice stays and nothing moves.
+    if (!taken) return;
+    // The answer goes first, and its notice goes with it, without waiting for the state to catch up.
+    sweepRef.current(stateRef.current, true, id);
     const then = nextRef.current(id);
     if (focusRef.current !== id) return;
     pinnedRef.current = null;
