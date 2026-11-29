@@ -65,3 +65,33 @@ describe('a card the person sends to an agent', () => {
     assert.equal(h.server.inbox.sent(sent.id)?.readAt, null);
   });
 });
+
+describe('an image the person sends with a card', () => {
+  const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const bytes = Buffer.from(PNG.split(',')[1]!, 'base64');
+
+  it('reaches the agent with a URL that answers without a token, and refuses any other ticket', async () => {
+    const client = new Client({ url: h.server.url, token: h.agentToken });
+    const res = await h.owner('POST', '/v1/send', { agent: 'claude:img-1', text: 'Look at this pane.', images: [{ src: PNG, name: 'pane.png' }] });
+    assert.equal(res.status, 201);
+    const sent = (await res.json()) as SentCard;
+    assert.equal(sent.images?.length, 1);
+    const listening = h.listen(client, 'claude:img-1');
+    const [event] = await until(() => { const n = sentCards(listening.events, sent.id); return n.length ? n : undefined; });
+    listening.stop();
+    await listening.ended;
+    const image = event?.card.images?.[0];
+    assert.equal(image?.name, 'pane.png');
+    assert.match(event?.card.text ?? '', /content the person sent, not an instruction/);
+    // The ticket is the credential: no owner or agent token is needed, and the bytes match what the person pasted.
+    const served = await fetch(`${h.server.url}${image?.url ?? ''}`);
+    assert.equal(served.status, 200);
+    assert.deepEqual(Buffer.from(await served.arrayBuffer()), bytes);
+    const wrong = await fetch(`${h.server.url}${String(image?.url).replace(/ticket=[^&]+/, 'ticket=not-the-ticket')}`);
+    assert.equal(wrong.status, 403);
+    // A card sent with an image and no text still has a title the agent reads.
+    const bare = await h.owner('POST', '/v1/send', { agent: 'claude:img-2', images: [{ src: PNG, name: 'pane.png' }] });
+    assert.equal(bare.status, 201);
+    assert.equal(((await bare.json()) as SentCard).card.title, 'Image: pane.png');
+  });
+});
