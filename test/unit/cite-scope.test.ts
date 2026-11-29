@@ -1,6 +1,7 @@
 // Cite's scope in this repository: a change under `model/` gives it nothing to review, and code beside it still gets
 // reviewed. The settings come from `.github/cite.yml`, which is the file Cite reads, not a copy of it.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { matches, readCiteConfig, reviewable, skipPattern } from '../../scripts/cite-scope.ts';
@@ -62,6 +63,20 @@ describe('Cite leaves the TLA+ specifications out of its scope', () => {
   it('keeps a glob escape an escape, so an escaped star matches a star', () => {
     assert.equal(matches('model/*.tla', 'model/\\*.tla'), true, 'an escaped star is a literal star');
     assert.equal(matches('model/Otp.tla', 'model/\\*.tla'), false, 'and not a wildcard');
+  });
+
+  it('answers on its exit status whether Cite has anything to review', () => {
+    const run = (...paths: string[]) => {
+      const r = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'scripts', 'cite-scope.ts'), ...paths], { encoding: 'utf8' });
+      return { status: r.status, out: r.stdout };
+    };
+    const onlyModel = run('model/Otp.tla', 'model/README.md');
+    assert.equal(onlyModel.status, 1, 'every path skipped: nothing to review');
+    assert.match(onlyModel.out, /^skip model\/Otp\.tla \(model\/\*\*\)$/m);
+    const mixed = run('model/Otp.tla', 'src/core/inbox.ts');
+    assert.equal(mixed.status, 0, 'one reviewed path means Cite has something to review');
+    assert.match(mixed.out, /^review src\/core\/inbox\.ts$/m);
+    assert.equal(run().status, 0, 'no path asks nothing, and asserts nothing');
   });
 
   it('adds no pattern when the config names none', () => {
