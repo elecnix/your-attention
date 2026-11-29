@@ -4,7 +4,7 @@ A person grants a secret in their inbox, and a Bellwether parent hands it to the
 
 Some breaches here are open defects in the code as it stands. One row depends on a placement your-attention doesn't have yet, and two are limits the Bellwether author accepts and documents. The table below says which is which.
 
-Seven more specs cover the inbox's security surface: which token reaches which route, who may pair, what the PIN gates, what an invite buys, which budget a write may spend, what a code needs before it is computed, and who approves a password. Each names the claim it holds or breaks, and the calibration configuration that prices the guard it removes.
+Eight more specs cover the inbox's security surface: which token reaches which route, who may pair, what the PIN gates, what an invite buys, which budget a write may spend, what a code needs before it is computed, and who approves a password. Each names the claim it holds or breaks, and the calibration configuration that prices the guard it removes.
 
 Layout and scope follow `bellwether/model`: a spec per subject, a configuration per invariant, `run-all.sh`, `check.sh` with a memory ceiling, and this file with every verdict and the trace behind it. It follows your-attention at `87b1df1`, where #228 and #234 have merged and the security specs were added, and Bellwether at `dcdff9b`, where the sealed relay of issue #209 (pull request #316) and the relay forward of issue #310 (pull request #314) have merged. Each row names the commit it was judged against.
 
@@ -133,7 +133,7 @@ The answer waits undelivered. The function has no logger, so nothing records why
 
 `AnswerOwnerRoute-NeverStranded` routes an owner-written card by agent id, the rule `deliverSent` already uses (`inbox.ts:3314`). It holds at 180 states. Agent-written cards keep the token rule, because the isolation below needs it.
 
-Routing every card by agent id costs that isolation. `AnswerAgentRoute-NoStrangerGetsIt` breaks in 20 states: client `t2` receives the answer to a card that `t1` wrote. `test/unit/inbox.test.ts` keeps that isolation, so a fix has to keep both properties.
+Routing every card by agent id costs that isolation. `AnswerAgentRoute-NoStrangerGetsIt` breaks in 21 states: client `t2` receives the answer to a card that `t1` wrote. `test/unit/inbox.test.ts` keeps that isolation, so a fix has to keep both properties.
 
 ### A granted value opens in the parent, not the child
 
@@ -416,8 +416,24 @@ Each row is one file, named without `.cfg`, as `run-all.sh` prints it.
 | `TokenRaw-SealedNeverForwarded` | **Breaks**, 57 states |
 | `Token-SealedNeverForwarded` | **Holds**, 1,536 states |
 | `TokenUnguarded-NoRoleEscalation` | **Breaks**, 10 states |
+| `Relay-AnswerOnlyFromContact` | **Holds**, 315 states |
+| `Relay-ExpiresAtAll` | **Holds**, 315 states |
+| `Relay-NoSecretCrosses` | **Holds**, 315 states |
+| `Relay-OnlyAcceptedReceives` | **Holds**, 315 states |
+| `Relay-OwnerMakesInvite` | **Holds**, 315 states |
+| `Relay-PeerReachesRelayOnly` | **Holds**, 315 states |
+| `Relay-RemovalStopsRelay` | **Holds**, 315 states |
+| `Relay-SpendsOnceInv` | **Holds**, 315 states |
+| `RelayAnswersAnywhere-AnswerOnlyFromContact` | **Breaks**, 63 states |
+| `RelayCarriesSecret-NoSecretCrosses` | **Breaks**, 20 states |
+| `RelayChecksOwner-OwnerMakesInvite` | **Breaks**, 3 states |
+| `RelayExpires-ExpiresAtAll` | **Breaks**, 11 states |
+| `RelayPeerRoutes-PeerReachesRelayOnly` | **Breaks**, 4 states |
+| `RelayRevokeStops-RemovalStopsRelay` | **Breaks**, 39 states |
+| `RelaySpendsOnce-OnlyAcceptedReceives` | **Breaks**, 36 states |
+| `RelaySpendsOnce-SpendsOnceInv` | **Breaks**, 10 states |
 
-Forty-one configurations hold and Forty-five break. The three `Report-*` rows without `Forward` model the daemon before #314, and they are the calibration for the forwarding change. A row the sections above do not name is a calibration: it restores one guard, or drops one, so the invariant beside it has a price.
+Forty-nine configurations hold and Fifty-three break. The three `Report-*` rows without `Forward` model the daemon before #314, and they are the calibration for the forwarding change. A row the sections above do not name is a calibration: it restores one guard, or drops one, so the invariant beside it has a price.
 
 ## The record of a secret
 

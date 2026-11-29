@@ -915,7 +915,7 @@ An agent can ask someone other than the person who runs its inbox, such as a col
 
 `POST /v1/invites {name, title, url}` takes the name an agent uses for the person, as `alice`, the name this inbox gives itself to them, as `Nicolas`, and the address this inbox answers on. Only the owner makes an invitation, and the answer is `{invite, code, link}`, with `link` as `<url>/#invite=<code>`. The code is in the fragment, which no server receives; it is shown once, and the inbox stores its SHA-256 alone.
 
-An invitation works once, until 24 hours after it was made. A second invitation for an inbox that is already in the address book refreshes that contact: the new code proves the person, and the token from the earlier invitation stops working.
+An invitation works once, until 24 hours after it was made. Its code is 32 hex characters, 128 bits, so no attempt limit is needed: guessing one is infeasible. A second invitation for an inbox that is already in the address book refreshes that contact: the new code proves the person, and the token from the earlier invitation stops working.
 
 `GET /v1/invites` lists the invitations, newest first, and the codes stay out of it. `DELETE /v1/invites/<id>` drops one that nobody accepted, and answers 409 for one that was accepted, since removing the contact then stops it.
 
@@ -951,7 +951,7 @@ The recipient posts it as any card, with its own card id and its own triage, so 
 
 The person answers the card on their own inbox as any card. The answer stores there with `fromPerson`, the name of the other person. Its card reads `answered` until the other inbox takes the answer; then it reads `delivered`, and `read` once the agent acknowledges it. The inbox then relays the answer to the poster's `POST /v1/relay/answer {card, answer: {version, values, comment, delivery}}`, with the token that the poster created.
 
-The poster takes it only from the contact that the card named, and stores it as the answer to its own card, with `fromPerson`, so every state, every delivery state and the agent stream see it as any answer. A card for another person keeps version 1, since it cannot be revised.
+The poster takes it only from the contact that the card named, and stores it as the answer to its own card, with `fromPerson`, so every state, every delivery state and the agent stream see it as any answer. An image the person pasted into the answer stays on their inbox, as a file of that machine, and the relay sends the form values and the comment. A card for another person keeps version 1, since it cannot be revised.
 
 When the agent acknowledges the answer with `POST /v1/cards/<id>/ack`, the poster relays `POST /v1/relay/ack {card}` to the recipient. The card there then reads `read`. When the agent closes its card with `POST /v1/cards/<id>/close`, the poster relays `POST /v1/relay/close {card, kind, outcome}`. The copy closes with the same kind and outcome. When the recipient's triage sends a card back, its inbox relays the same close with `returned`, and the agent hears the return there, as it does for a card this inbox posts. A dismissal tells nobody, so a card for another person cannot be dismissed on either side. The card ends at its answer, at its close, at its expiry, or when the person removes the contact.
 

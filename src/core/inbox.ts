@@ -1127,7 +1127,8 @@ export class Inbox {
   private calledRelay(contact: Contact, item: RelayItem, got: { ok: boolean; status: number; reason?: string; body?: unknown }): void {
     const now = this.now();
     const current = this.store.get<RelayItem>('relays', item.key);
-    if (!current) return;
+    // A newer relay took this slot while the call ran, so this result says nothing about it.
+    if (!current || current.firstAt !== item.firstAt) return;
     if (got.ok) {
       this.store.delete('relays', item.key);
       this.clearContactError(contact.id);

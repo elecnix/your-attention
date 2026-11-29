@@ -55,7 +55,7 @@ test/browser/      Playwright on the page, two people in two browser contexts, a
 | `in-triage` | a hook holds, returns, or times out | `held` or `closed` |
 | `held` | the owner releases it | `open` |
 | `open` | the person answers | `answered` |
-| `open` | the agent posts it for another person, with `to` | `relayed` |
+| none | the agent posts it for another person, with `to` | `relayed` |
 | `relayed` | the contact answers on their own inbox, and the answer relays back | `answered` |
 | `answered` | an agent stream receives the answer | `delivered` |
 | `delivered` | the agent acknowledges | `read` |

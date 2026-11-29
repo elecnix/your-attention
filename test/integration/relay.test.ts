@@ -126,7 +126,14 @@ describe('a card to another person', () => {
 
   it('makes a link at the command line, accepts it from another home, and removes the person', async () => {
     const n = await serveForTest('ya-relay-cli-');
-    const a = await serveForTest('ya-relay-cli-');
+    let a: Awaited<ReturnType<typeof serveForTest>>;
+    try {
+      a = await serveForTest('ya-relay-cli-');
+    } catch (e) {
+      // The first home and its process stop when the second one cannot start, or the test process stays alive.
+      await n.close();
+      throw e;
+    }
     try {
       const made = await runCli(n.env, 'invite', 'alice', '--from', 'Nicolas');
       assert.equal(made.code, 0, made.stderr);
