@@ -5,11 +5,13 @@
 import { MASKER } from './secret-env-paths.ts';
 import { ask, exportLines } from './secret-socket.ts';
 
-const [file, token] = process.argv.slice(2);
+// A harness whose tool masks the result itself passes `no-mask`: its reader stops reading the command's output at the
+// shell's exit, so a masker process would write into a pipe nobody reads.
+const [file, token, mode] = process.argv.slice(2);
 let reply: Record<string, unknown> | undefined;
 try {
   reply = file && token ? await ask(file, { op: 'env', token }) : { error: 'no socket or token' };
 } catch (e) {
   reply = { error: (e as Error).message };
 }
-process.stdout.write(`${exportLines(reply, [process.execPath, MASKER])}\n`);
+process.stdout.write(`${exportLines(reply, mode === 'no-mask' ? [] : [process.execPath, MASKER])}\n`);

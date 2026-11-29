@@ -467,7 +467,9 @@ export function describe(card, a) {
   if (card.kind === 'secret' && card.secret && !isSealedValue(values.sealed)) picks.unshift(`${card.secret.name}: Declined`);
   // An answer to a version the card has since left says so first, on the card, where the person reads the answer.
   const earlier = typeof a.version === 'number' && a.version < card.version ? `(to version ${a.version}, before the agent revised the card to version ${card.version})` : '';
-  const text = [...asked, ...picks, a.comment && (asked.length ? `Comment: ${a.comment}` : a.comment)].filter(Boolean).join('\n') || 'Empty answer';
+  // Each remark says which words of the card it is about, as the agent reads it, so the person sees what will be read.
+  const remarks = (a.comments || []).map((c) => `Comment on "${c.quote}": ${String(c.text).split('\n').join('\n  ')}`);
+  const text = [...asked, ...picks, a.comment && (asked.length ? `Comment: ${a.comment}` : a.comment), ...remarks].filter(Boolean).join('\n') || 'Empty answer';
   return earlier ? `${earlier}\n${text}` : text;
 }
 

@@ -15,6 +15,7 @@ import { endReason, endSecret, initialCeiling, isGrantValue, MAX_RETENTION_MS, n
 import { MAX_DIAGRAMS, bodyProblemsMessage, checkDiagrams, diagramMessage, findDiagrams, requireChecked, type CheckedDiagrams, type DiagramCheck } from './diagrams.ts';
 import { BUILTIN_WIDGETS, distinctWidgets, expandWidgets, fill, respond, type WidgetSource } from './widgets.ts';
 import { PinLock } from './pin.ts';
+import { PasskeyLock } from './passkey.ts';
 import { MemoryBlobs, type BlobStore, type Storage } from './storage.ts';
 import { cleanTags, SummarizedStorage, type AnswerSummary, type CardSummary, type ClearedCard } from './summary.ts';
 import { Usage } from './telemetry.ts';
@@ -22,7 +23,7 @@ import { generateVapid, sendPush, b64urlDecode, type Vapid } from './webpush.ts'
 import { MAX_PULL_REQUESTS, MAX_TAGS } from './types.ts';
 import { UNKNOWN_BUILD, type Build } from './version.ts';
 import type {
-  Reassignment, AgentEvent, Answer, AnswerEvent, Approval, ApprovalPlace, ApprovalResult, AskQuestion, Broadcast, Card, CardGuidance, CardState, CardVersion, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
+  Reassignment, AgentEvent, AnchoredComment, Answer, AnswerEvent, Approval, ApprovalPlace, ApprovalResult, AskQuestion, Broadcast, Card, CardGuidance, CardState, CardVersion, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
   Attachment, NewAttachment, Option, PersonPresence, Pin, PinChange, PresenceOrigin, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, Role, SentCard, Settings, Subscription, TagCount, Template, Token,
   FeedbackFinding, FeedbackVerdict, LateAnswer, OpenCards, Sealed, TriageFeedback, TriagePushback, SecretInfo, SecretRecord,
 } from './types.ts';
@@ -323,6 +324,12 @@ export const MAX_FEEDBACK_CHARS = 2000;
 const MAX_FINDINGS = 20;
 const MAX_FINDING_COMMENT_CHARS = 1000;
 const MAX_FINDING_QUOTE_CHARS = 300;
+/** The longest anchor a remark quotes, in characters. A longer selection still anchors to the words it starts with. */
+export const MAX_ANCHORED_QUOTE_CHARS = 200;
+/** The longest remark the person writes about a quote. */
+export const MAX_ANCHORED_TEXT_CHARS = 1000;
+/** How many remarks one answer carries. */
+export const MAX_ANCHORED_COMMENTS = 20;
 const FEEDBACK_VERDICTS = new Set<string>(['agree', 'disagree', 'partly']);
 /** How long an agent stays online after its last connection closes, so a reconnect or the next long-poll keeps it online. */
 export const PRESENCE_GRACE_MS = 2000;
@@ -622,6 +629,8 @@ export class Inbox {
   readonly usage: Usage;
   /** The PIN a browser tab types before it acts as the owner. */
   readonly pin: PinLock;
+  /** The passkeys that open a locked tab beside the PIN. They go when the PIN goes. */
+  readonly passkeys: PasskeyLock;
 
   /** `keepPresence` is for a platform whose sockets outlive the object, such as a Durable Object that wakes from hibernation.
    * `uploadLimitBytes` caps the bytes of every file this inbox ever stores. Deleting a file gives none back.
@@ -657,6 +666,8 @@ export class Inbox {
     this.build = opts.build ?? UNKNOWN_BUILD;
     this.usage = new Usage(store, now, { alwaysOn: opts.usageAlwaysOn, version: this.build.version });
     this.pin = new PinLock(store, now, opts.pinIterations);
+    this.passkeys = new PasskeyLock(store, this.pin, now);
+    this.pin.passkeyCount = () => this.passkeys.count();
     // A page that opened before the PIN changed must unlock again.
     this.pin.onChange(() => this.closeLockedPages());
     markDialogCards(this.store);
@@ -1973,7 +1984,7 @@ export class Inbox {
     this.store.put('cards', id, updated);
     // Search reads the card's tags. The answer's comment stays searchable when the card is written again.
     const answer = this.store.get<Answer>('answers', id);
-    this.store.index(id, answer ? `${searchText(updated)}\n${answer.comment}` : searchText(updated));
+    this.store.index(id, answer ? `${searchText(updated)}\n${answerWords(answer)}` : searchText(updated));
     this.emit({ type: 'change', card: id });
     return updated;
   }
@@ -2694,7 +2705,7 @@ export class Inbox {
 
   // ---- answers ----
 
-  async answer(id: string, input: { values?: Record<string, unknown>; comment?: string; delivery?: Delivery; version?: number; images?: (NewAttachment & { field?: string })[]; by?: Caller; revokeSecrets?: string[] }): Promise<Answer> {
+  async answer(id: string, input: { values?: Record<string, unknown>; comment?: string; comments?: AnchoredComment[]; delivery?: Delivery; version?: number; images?: (NewAttachment & { field?: string })[]; by?: Caller; revokeSecrets?: string[] }): Promise<Answer> {
     const posted = this.getCard(id);
     // The version the person read decides the IDs the agent gets back with each value, so it must be one the card had.
     const version = Number(input.version ?? posted.version);
@@ -2714,6 +2725,9 @@ export class Inbox {
       }
     }
     const values = input.values && typeof input.values === 'object' ? { ...input.values } : {};
+    // The remarks on selected text come with the answer that carries them, in the order the person sent them. A remark
+    // never reaches storage without the quote it is about, since the quote is what says which words it answers.
+    const anchored = anchoredComments(input.comments);
     if (input.images !== undefined && !Array.isArray(input.images)) throw new InboxError(400, 'images must be a list');
     // A secret field takes only a sealed value, so plain text never reaches storage. An empty one declines. A
     // secret_access field also takes a grant of one of its candidates, or a decline.
@@ -2811,6 +2825,7 @@ export class Inbox {
       version,
       values,
       comment: String(input.comment ?? '').trim(),
+      ...(anchored ? { comments: anchored } : {}),
       ...(images.length ? { images } : {}),
       ...(late ? { late } : {}),
       delivery,
@@ -2840,7 +2855,7 @@ export class Inbox {
     for (const p of answer.previous) delete (p as Partial<Answer>).previous;
     this.store.put('answers', id, answer);
     for (const t of minted) this.store.put('otptickets', t.id, t);
-    this.store.index(id, `${searchText(card)}\n${answer.comment}`);
+    this.store.index(id, `${searchText(card)}\n${answerWords(answer)}`);
     this.usage.record('answers');
     this.emit({ type: 'change', card: id });
     if (card.kind === 'system' && card.id.startsWith('pair-')) await this.resolvePairing(card, answer);
@@ -4163,6 +4178,7 @@ export class Inbox {
       if (Array.isArray(guesses) && guesses.every((at) => typeof at !== 'number' || now - at >= SIGN_IN_GUESS_WINDOW_MS)) this.store.delete('meta', SIGN_IN_GUESSES);
     }
     this.pin.sweep();
+    this.passkeys.sweep();
     // A secret whose deadline passed ends here even if no route read it: the ciphertext goes, the person's list says
     // why, and the session that holds it hears. An ended record stays a week, so the list can show what stopped.
     for (const record of this.store.list<SecretRecord>('secrets')) {
@@ -4501,6 +4517,31 @@ function cappedText(v: unknown, max: number, field: string): string | undefined 
   const text = String(v).trim();
   if (text.length > max) throw new InboxError(400, `${field} must be at most ${max} characters`);
   return text || undefined;
+}
+
+/** The remarks an answer carries, each with the text it is about. A selection spans the line breaks the page wrapped it
+ * at, so the quote reads as one line of the text the person selected, and a longer quote keeps the words it starts with. */
+function anchoredComments(v: unknown): AnchoredComment[] | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (!Array.isArray(v)) throw new InboxError(400, 'comments must be a list of {quote, text}');
+  if (v.length > MAX_ANCHORED_COMMENTS) throw new InboxError(400, `an answer takes at most ${MAX_ANCHORED_COMMENTS} comments on the text`);
+  const out = v.map((c, i): AnchoredComment => {
+    const o = (c && typeof c === 'object' && !Array.isArray(c) ? c : {}) as Record<string, unknown>;
+    const at = `comment ${i + 1}`;
+    const quote = String(o['quote'] ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_ANCHORED_QUOTE_CHARS);
+    if (!quote) throw new InboxError(400, `${at}: quote is the text the person selected, and it is required`);
+    const text = String(o['text'] ?? '').trim();
+    if (!text) throw new InboxError(400, `${at}: text is what the person said about the quote, and it is required`);
+    if (text.length > MAX_ANCHORED_TEXT_CHARS) throw new InboxError(400, `${at}: text must be at most ${MAX_ANCHORED_TEXT_CHARS} characters`);
+    return { quote, text };
+  });
+  return out.length ? out : undefined;
+}
+
+/** What the search index reads of an answer besides its values: the comment, and each remark with the text it is about. */
+function answerWords(answer: Answer | undefined): string {
+  if (!answer) return '';
+  return [answer.comment, ...(answer.comments ?? []).flatMap((c) => [c.quote, c.text])].filter(Boolean).join('\n');
 }
 
 function checkFeedbackFilter(f: SearchFilters['triageFeedback']): void {

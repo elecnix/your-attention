@@ -37,7 +37,7 @@ describe('the PIN gate', () => {
     const { call, link, key, newKey } = await setup();
     assert.equal((await call('GET', '/v1/state', { cookie: link })).status, 200);
     const s = (await (await call('GET', '/v1/pin', { cookie: link })).json()) as Record<string, unknown>;
-    assert.deepEqual(s, { set: false, salt: null, iterations: 1000, newIterations: 1000, neverAsk: false, unlocked: true, lockedUntil: null, triesLeft: PIN_TRIES, exempt: false });
+    assert.deepEqual(s, { set: false, passkeys: 0, salt: null, iterations: 1000, newIterations: 1000, neverAsk: false, unlocked: true, lockedUntil: null, triesLeft: PIN_TRIES, exempt: false });
   });
 
   it('stores "never ask" for the inbox', async () => {

@@ -13,6 +13,32 @@ import { MIN_MASKED, Redactor, type StreamMask } from '../secrets/redact.ts';
 /** A name the shells read as a variable. */
 export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
+/** The command as the shell reads it when it runs no other shell: the text of each single-quoted span outside double
+ * quotes becomes nothing, because the shell leaves it alone, and a dollar behind a backslash becomes nothing for the
+ * same reason. Inside double quotes a single quote is an ordinary character, and a backslash escapes only `$`, a
+ * backtick, a quote and itself, so the two kinds of quote take two different readings. */
+function unquoted(command: string): string {
+  let out = '';
+  let quote: '' | "'" | '"' = '';
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i]!;
+    if (c === '\\' && quote !== "'") {
+      // A dollar behind a backslash is text the shell never expands, and two backslashes read as one literal backslash,
+      // so `\\$NAME` expands the name while `\$NAME` stays text.
+      const next = command[i + 1] ?? '';
+      if (next === '$') { i++; continue; }
+      if (next === '\\') { i++; out += '\\'; continue; }
+      out += c;
+      continue;
+    }
+    if (c === "'" && quote !== '"') { quote = quote === "'" ? '' : "'"; continue; }
+    if (c === '"' && quote !== "'") { quote = quote === '"' ? '' : '"'; continue; }
+    if (quote === "'") continue;
+    out += c;
+  }
+  return out;
+}
+
 const isDecline = (v: unknown): boolean => Boolean(v && typeof v === 'object' && (v as { decline?: unknown }).decline === true);
 const isAccessGrant = (v: unknown): v is AccessGrant => {
   if (!v || typeof v !== 'object') return false;
@@ -29,6 +55,12 @@ export class SecretRequests {
   private readonly grants: Grants;
   private readonly redactor = new Redactor();
   private readonly now: () => number;
+  /** name -> the cards that asked for it, newest first, with the purpose each gave, for every sealed field this session
+   * posted. A name can wait on more than one card, and each card the person decides comes out of the list alone. */
+  private readonly asked = new Map<string, { card: string; purpose?: string }[]>();
+  /** name -> the card whose grant this session held, so a command that outlived that grant hears it ended, while a later
+   * card waiting on the same name still hears that it waits. */
+  private readonly granted = new Map<string, string>();
 
   constructor(now: () => number = Date.now) {
     this.now = now;
@@ -52,13 +84,40 @@ export class SecretRequests {
     }
     const { publicKey, privateKey } = await newSealKeys();
     const key = JSON.stringify(publicKey);
-    const sealedOnly = addToPlacements(body, 'secret', { publicKey: key });
-    const access = addToPlacements(sealedOnly.body, 'secret_access', (_vars, i) => ({ publicKey: key, ...(found[i] === undefined ? {} : { candidates: found[i] }) }));
+    // What each sealed field asks for, so a command that reads the name before the person answers can fail with the
+    // card rather than run with an empty variable.
+    const asked: { name: string; purpose?: string }[] = [];
+    const sealedOnly = addToPlacements(body, 'secret', (vars) => {
+      const name = vars['name'];
+      if (typeof name === 'string' && ENV_NAME.test(name)) {
+        const purpose = typeof vars['purpose'] === 'string' ? vars['purpose'].trim() : '';
+        asked.push({ name, ...(purpose ? { purpose } : {}) });
+      }
+      return { publicKey: key };
+    });
+    const access = addToPlacements(sealedOnly.body, 'secret_access', (vars, i) => {
+      const name = vars['name'];
+      if (typeof name === 'string' && ENV_NAME.test(name)) {
+        const purpose = typeof vars['purpose'] === 'string' ? vars['purpose'].trim() : '';
+        asked.push({ name, ...(purpose ? { purpose } : {}) });
+      }
+      return { publicKey: key, ...(found[i] === undefined ? {} : { candidates: found[i] }) };
+    });
     // A one-time code is sealed to the same key, when the session redeems the ticket the person's approval gave it.
     const codes = addToPlacements(access.body, 'otp', { publicKey: key });
     const count = sealedOnly.count + access.count + codes.count;
     if (!count) return { body, count: 0, keep: () => {} };
-    return { body: codes.body, count, keep: (id) => this.remember(id, privateKey) };
+    return {
+      body: codes.body,
+      count,
+      keep: (id) => {
+        this.remember(id, privateKey);
+        for (const a of asked) {
+          const list = this.asked.get(a.name) ?? [];
+          this.asked.set(a.name, [{ card: id, ...(a.purpose ? { purpose: a.purpose } : {}) }, ...list.filter((e) => e.card !== id)]);
+        }
+      },
+    };
   }
 
   /** Keep the private key of a card's post, newest first, so an answer sealed for an earlier version still opens. */
@@ -87,10 +146,22 @@ export class SecretRequests {
       const name = card.kind === 'secret' && card.secret ? card.secret.name : field;
       const value = answer.values[field];
       // A decline or a revoke is the newest decision about this name, so it ends a grant an earlier card gave.
-      if (isDecline(value)) { this.grants.end(card.agent, name); lines.push(`The person declined access to ${name} on card ${card.id}, so this session has no ${name}.`); continue; }
+      if (isDecline(value)) {
+        this.grants.end(card.agent, name);
+        // The card is decided, so a later command that reads the name reports nothing waiting on it. Another card's
+        // request for the same name stays, since the person has not decided that one.
+        this.forget(name, card.id);
+        lines.push(`The person declined access to ${name} on card ${card.id}, so this session has no ${name}.`);
+        continue;
+      }
       const access = isAccessGrant(value) ? value : undefined;
       const sealed = access ? access.sealed : value;
-      if (!isSealed(sealed)) { lines.push(`The person did not send ${name} on card ${card.id}.`); continue; }
+      if (!isSealed(sealed)) {
+        // The card came back without a value for this field, so it asks for nothing more.
+        this.forget(name, card.id);
+        lines.push(`The person did not send ${name} on card ${card.id}.`);
+        continue;
+      }
       if (access?.revokedAt !== undefined) { this.grants.end(card.agent, name); lines.push(`The person revoked ${name} on card ${card.id} (case ${access.case}), so this session has no ${name}.`); continue; }
       if (!ENV_NAME.test(name)) { lines.push(`The person sent ${name} on card ${card.id}, but a shell variable can't take that name. Ask again with a name of letters, digits and underscores.`); continue; }
       const plain = await this.open(card.id, sealed);
@@ -124,9 +195,64 @@ export class SecretRequests {
       const mask = plain.length < MIN_MASKED
         ? `${name} is shorter than ${MIN_MASKED} characters, so output that shows it is not masked.`
         : `Output that shows the value reads [secret ${name}].`;
-      lines.push(`${this.grants.describe(grant)} Every command you run gets it as $${name} in its environment: write "$${name}" in the command, and never print the value or write it to a file. ${mask}`);
+      this.granted.set(name, card.id);
+      const purpose = this.asked.get(name)?.find((e) => e.card === card.id)?.purpose;
+      const forWhat = purpose ? ` The card asked for it for ${purpose}, so give it to the one command that does that.` : '';
+      lines.push(`${this.grants.describe(grant)}${forWhat} Every command you run gets it as $${name} in its environment: write "$${name}" in the command, and never print the value or write it to a file. ${mask}`);
     }
     return { text: lines.join('\n'), granted };
+  }
+
+  /** The sentence for a command that reads a name this session asked for while no live grant holds it, or undefined when
+   * every name it reads is held. A shell that expands a name with no value sends, say, an Authorization header with
+   * nothing in it, and the failure that follows reads as an expired login, so the command fails here instead.
+   * The match is best effort and reads the command text alone: a spelling that hands the name to an interpreter this
+   * text does not name, such as `perl -e`, `python -c`, `node -e` or a script file, runs the command with the variable
+   * empty. That is the failure it would have had without this check, and no value leaks, because this session holds no
+   * value until its grant arrives and each command gets only the grants that live when it starts. The absence of the
+   * value is what protects it, so this match reports an absent value early and never keeps a value in. */
+  missingIn(command: string, agent: string): string | undefined {
+    // A name behind an escaped dollar is text the shell leaves alone. A single-quoted span outside double quotes is text
+    // to the shell that runs the command, but any other shell, an `eval` or a `source` expands it again, so the span
+    // comes out only when the command names none of those.
+    // A shell word at the start of a command, after a separator, or behind a path: `bash`, `/bin/sh`, `| sh`, `$(zsh`.
+    // A filename such as `deploy.sh` names no shell, and a shell that is not one of these words is not a shell here.
+    const shellWords = 'sh|ash|bash|dash|ksh|mksh|pdksh|oksh|lksh|zsh|fish|csh|tcsh|yash|posh|hush|elvish|xonsh';
+    const nested = new RegExp(`(?:^|[\\s;&|(\`])(?:[^\\s]*/)?(?:${shellWords})\\b|(?:^|[\\s;&|(\`])(?:eval|source)\\b`, 'i').test(command);
+    // A nested command may hand the child a real reference where this shell saw an escaped dollar, and may expand a
+    // quoted span again, so its text stays as it is.
+    const expands = nested ? command : unquoted(command);
+    const held = new Set(this.names(agent));
+    const asks: string[] = [];
+    for (const [name, waiters] of this.asked) {
+      const { card, purpose } = waiters[0]!;
+      if (held.has(name) || !new RegExp(`\\$\\{?${name}(?![A-Za-z0-9_])`).test(expands)) continue;
+      asks.push(this.granted.get(name) === card
+        ? `${name}, whose grant on card ${card} ended`
+        : `${name}, waiting on card ${card}${purpose ? ` for ${purpose}` : ''}`);
+    }
+    if (!asks.length) return undefined;
+    return `This command reads ${asks.join(' and ')}, so it would run without the value. It did not run.`;
+  }
+
+  /** Drops the requests of `card` for names its latest version no longer asks for, which a revision can remove. */
+  keepOnly(card: string, names: string[]): void {
+    for (const name of [...this.asked.keys()]) {
+      if (names.includes(name)) continue;
+      if ((this.asked.get(name) ?? []).some((e) => e.card === card)) this.forget(name, card);
+    }
+  }
+
+  /** Drops every request `card` made, for a card the agent closed or answered for good. */
+  forgetCard(card: string): void {
+    for (const name of [...this.asked.keys()]) this.forget(name, card);
+  }
+
+  /** Drops the request `card` made for `name`, and no other card's. */
+  private forget(name: string, card: string): void {
+    const rest = (this.asked.get(name) ?? []).filter((e) => e.card !== card);
+    if (rest.length) this.asked.set(name, rest);
+    else this.asked.delete(name);
   }
 
   /** Whether this session received the answer that gave `ticket` and still holds its card's key, so a redemption would
@@ -195,6 +321,11 @@ export class SecretRequests {
   /** A masker for a command's output as it streams, so a value is masked before anything stores or shows it. */
   stream(): StreamMask {
     return this.redactor.stream();
+  }
+
+  /** Whether this session posted a card that asks for a sealed value, so its commands can name that card. */
+  get askedFor(): boolean {
+    return this.asked.size > 0;
   }
 
   /** Whether this session ever received a value, so a caller can skip masking. */

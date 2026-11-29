@@ -425,6 +425,10 @@ The PIN commands act on the inbox this machine runs, with its `owner-token` file
 - The PIN never leaves your browser or terminal. The page and the CLI derive a key from it with a slow salted hash, and the inbox stores a hash of that key. Nobody can read the PIN back, including you.
 - Without a PIN, the page offers to set one each time it opens. **Skip** asks again next time, and **Never ask again** stops the offer for that inbox.
 
+A passkey opens a tab instead of the PIN, after your fingerprint, your face or the touch of a security key. Select **Passkeys** below the card list, type the current PIN, and select **Add a passkey**: that browser's authenticator makes a credential whose private key never leaves the device. From then on, every new tab at this address shows **Use a passkey** beside the PIN field, on every browser that enrolled one. Select **Remove** there to take one out, and its device types the PIN again.
+
+The PIN stays the fallback. A device can be lost, and a browser may have no authenticator. A phone at a plain `http://` address on your network has no WebAuthn either. A passkey then opens nothing, and the PIN still does. The page offers one at `http://localhost` and at any https address, which are the addresses where a browser runs WebAuthn, and never at an IP address such as `http://192.168.2.40:4815`. Enrolling needs an unlocked tab and the current PIN, so a `ya_token` cookie copied out of a browser plants no passkey. Removing the PIN removes every passkey with it, and `your-attention pin reset` leaves them in place.
+
 The PIN guards the page and every sign-in link. Agents and their tokens, and the `owner-token` file on the computer that runs the inbox, work without it. A PIN does not protect the inbox from someone who can read files on that computer, or from a person who watches you type it. A 4-digit PIN has 10,000 values, so the wait after wrong tries is what stops a guesser. After about 60 tries in the first day and a half, a guesser gets 5 tries a day.
 
 ## Usage counts
