@@ -40,7 +40,9 @@ describe('the pushback a card keeps', () => {
     const { inbox, post, verdict, tick } = await setup();
     await post({ id: 'c1', title: 'Ship it?' });
     verdict('c1', 'return', 'The card states no goal.');
-    assert.deepEqual(inbox.getCard('c1').pushback, [{ kind: 'returned', by: 'triage', reason: 'The card states no goal.', version: 1, at: 1_000 }]);
+    const [returned] = inbox.getCard('c1').pushback ?? [];
+    assert.match(returned!.id, /^[0-9a-f]+$/, 'the record carries an id of its own');
+    assert.deepEqual({ ...returned, id: undefined }, { id: undefined, kind: 'returned', by: 'triage', reason: 'The card states no goal.', version: 1, at: 1_000 });
     tick(500);
     await post({ id: 'c1', title: 'Ship the invoice fix?', text: 'The goal is to stop double billing.' });
     verdict('c1', 'pass', '');
@@ -69,7 +71,9 @@ describe('advice on a passed card', () => {
     verdict('c1', 'pass', 'Passed with advice.', 'Say what the export does today.');
     verdict('c2', 'pass', 'Fine.');
     assert.equal(inbox.getCard('c1').triage?.state, 'passed');
-    assert.deepEqual(inbox.getCard('c1').pushback, [{ kind: 'advice', by: 'triage', reason: 'Say what the export does today.', version: 1, at: 1_000 }]);
+    const [advised] = inbox.getCard('c1').pushback ?? [];
+    assert.match(advised!.id, /^[0-9a-f]+$/, 'the record carries an id of its own');
+    assert.deepEqual({ ...advised, id: undefined }, { id: undefined, kind: 'advice', by: 'triage', reason: 'Say what the export does today.', version: 1, at: 1_000 });
     assert.equal(inbox.getCard('c2').pushback, undefined);
   });
 
