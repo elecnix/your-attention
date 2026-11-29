@@ -236,7 +236,12 @@ NoCodeAfterEnd == "NoCodeAfterEnd" \notin bad
 ApprovalBindsTheKey == "ApprovalBindsTheKey" \notin bad
 
 \* 6. A hosted inbox never holds what a server-side reader needs to compute a code: the key in
-\* memory, or the stored ciphertext together with the key that opens it.
+\* memory, or the stored ciphertext together with the key that opens it. Read the invariant as
+\* readable by the Worker's operator: `WrapAt = "worker"` puts the wrapping key in the environment
+\* the operator controls, so the stored ciphertext and that key together reach this state, while
+\* the Durable Object's storage holds no plaintext. The hosted store keeps AES-GCM ciphertext, its
+\* IV and a checksum (src/cloudflare/otp-keys.ts), and the key that opens it comes from the
+\* Worker's OTP_KEY_SECRET (src/cloudflare/inbox-object.ts).
 KeyEnrolled == \E k \in Keys : mat[k] /= 0
 HostedHoldsNoPlaintext ==
   Mode = "hosted" => ~(WrapAt = "worker" /\ (KeyEnrolled \/ inflight /= {}))
