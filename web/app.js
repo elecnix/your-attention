@@ -667,7 +667,8 @@ export function App() {
     forgetSecrets(c.id);
     clearSecretMarks(c.id);
     store.del(`draft:${c.id}:${c.version}`);
-    clearRemarks(c.id);
+    // A refused answer keeps the remarks, so the person sends them again with the next try instead of retyping them.
+    if (res.ok) clearRemarks(c.id);
     answered(c.id, res.ok);
   }
 

@@ -104,6 +104,10 @@ function drawnText(box) {
 export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = [] }) {
   const [list, setList] = React.useState(() => readRemarks(card.id));
   const [anchor, setAnchor] = React.useState(null);
+  // The icon hangs over words whose place on the page a scroll changes, so a scroll takes it away. The form is anchored
+  // to what the selection said, not to where it was drawn, and it stays: a field that focuses can scroll the page, and a
+  // phone scrolls as its keyboard opens.
+  const [iconShown, setIconShown] = React.useState(false);
   const [open, setOpen] = React.useState(false);
   const [away, setAway] = React.useState([]);
   React.useEffect(() => { setList(readRemarks(card.id)); }, [card.id, resetAt]);
@@ -138,24 +142,27 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = [] }) {
     let timer = 0;
     const settle = coarse() ? SETTLE_TOUCH_MS : SETTLE_MS;
     const later = (ms, f) => { clearTimeout(timer); timer = setTimeout(f, ms); };
-    const read = () => later(settle, () => setAnchor(anchorIn(box)));
+    const show = (a) => { setAnchor(a); setIconShown(!!a); };
+    const read = () => later(settle, () => show(anchorIn(box)));
     // A pointer that lands outside this module starts over: a click elsewhere drops the icon, and a drag builds a new one.
     const down = (e) => {
       if (e.target instanceof Element && e.target.closest('.anchors')) return;
       setAnchor(null);
+      setIconShown(false);
       setOpen(false);
     };
     // A release ends a drag with a selection already made, which changes no selection again.
-    const up = () => later(settle, () => setAnchor(anchorIn(box)));
-    // The page scrolls under the selection, so a position read before the scroll would point at other words.
-    const scrolled = () => setAnchor(null);
+    const up = () => later(settle, () => show(anchorIn(box)));
+    // The page scrolls under the selection, so a position read before the scroll would point at other words. The form
+    // reads the words themselves, so it stays where it is.
+    const scrolled = () => setIconShown(false);
     // A browser that selects nothing collapses the selection as its click finishes, sometimes without a selectionchange
     // of its own. Then what the icon was over is gone, and the icon goes with it.
     const clicked = (e) => {
       if (e.target instanceof Element && e.target.closest('.anchors')) return;
       setTimeout(() => {
         const selection = window.getSelection();
-        if (!selection || selection.isCollapsed) setAnchor(null);
+        if (!selection || selection.isCollapsed) { setAnchor(null); setIconShown(false); }
       }, 0);
     };
     const swallow = (e) => {
@@ -183,8 +190,9 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = [] }) {
   }, [enabled, boxRef, card.id]);
 
   const iconRef = React.useRef(null);
-  // A cancel or an Escape puts focus back on the icon, so a keyboard reaches the card again where it left off.
-  const close = () => { setOpen(false); iconRef.current?.focus(); };
+  // A cancel or an Escape puts focus back on the icon, so a keyboard reaches the card again where it left off. The icon
+  // comes back with the selection, which the person still has.
+  const close = () => { setOpen(false); setIconShown(true); iconRef.current?.focus(); };
   const add = (remark) => {
     const text = remark.trim();
     if (!anchor || !text) return;
@@ -203,7 +211,7 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = [] }) {
   };
 
   return h('div', { className: 'anchors' },
-    anchor && enabled && h(AnchorIcon, { anchor, iconRef, onClick: () => setOpen(true) }),
+    anchor && iconShown && enabled && h(AnchorIcon, { anchor, iconRef, onClick: () => setOpen(true) }),
     open && anchor && h(AnchorForm, {
       quote: anchor.quote, left: anchor.formLeft, top: anchor.formTop, width: anchor.formWidth,
       onAdd: add, onClose: close,

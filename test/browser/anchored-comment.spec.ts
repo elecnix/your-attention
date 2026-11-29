@@ -161,6 +161,43 @@ test('Escape closes the form with nothing saved, and leaves the card open', asyn
   expect((await inbox.detail(card.id)).answer).toBeUndefined();
 });
 
+test('the form stays when the page scrolls under it, and the icon goes', async ({ page }) => {
+  const card = await textCard(['Ship the migration on Friday.', ...Array.from({ length: 40 }, (_, i) => `Line ${i + 1} of the plan.`)].join('\n\n'));
+  await inbox.open(page);
+  await focus(page, card.title);
+  await dragOver(page, '.focus-card .card-text', 'Ship the migration on Friday');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await expect(form(page)).toBeVisible();
+  await form(page).getByRole('textbox').fill('Keep the form open through this.');
+  // A phone scrolls as its keyboard opens, and a field the page focuses can scroll it too. The icon points at words whose
+  // place on the page the scroll changed, so it goes; the form reads the words themselves, so it stays.
+  await page.evaluate(() => window.scrollTo(0, 160));
+  await expect(form(page)).toBeVisible();
+  await expect(form(page).getByRole('textbox')).toHaveValue('Keep the form open through this.');
+  await expect(icon(page)).toHaveCount(0);
+});
+
+test('a refused answer keeps the remarks', async ({ page }) => {
+  const card = await textCard();
+  await inbox.open(page);
+  await focus(page, card.title);
+  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await form(page).getByRole('textbox').fill('Check that it restores.');
+  await form(page).getByRole('button', { name: 'Add comment' }).click();
+  await expect(page.locator('.anchors .anchor-item')).toHaveCount(1);
+  // The inbox refuses the answer, so nothing of it went: the remark waits with its quote for the next try.
+  await page.route('**/v1/cards/*/answer', (route) => route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'the inbox answered 409' }) }));
+  await page.getByRole('button', { name: 'Send answer' }).click();
+  await expect(page.locator('.anchors .anchor-head')).toHaveText('Your comment on the text, waiting with the answer');
+  await expect(page.locator('.anchors .anchor-quote')).toHaveText('Take a backup first');
+  await expect(page.locator('.anchors .anchor-text')).toHaveText('Check that it restores.');
+  expect(await page.evaluate((id) => localStorage.getItem(`remarks:${id}`), card.id)).toContain('Check that it restores.');
+  expect((await inbox.detail(card.id)).answer).toBeUndefined();
+});
+
 test('a link under the selection is never what the icon acts on', async ({ page }) => {
   const card = await textCard();
   await inbox.open(page);
