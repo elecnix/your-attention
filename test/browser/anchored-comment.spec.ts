@@ -24,45 +24,55 @@ async function textCard(text = TEXT): Promise<{ id: string; title: string }> {
   return { id, title };
 }
 
-/** Where `needle` starts in a selector's text, and the text nodes that text is drawn in, as one mapping: a needle that
- * crosses a link's own text spans two nodes, and only an offset in the whole element finds it. */
-const INDEX = `(selector, needle) => {
-  const root = document.querySelector(selector);
-  if (!root) throw new Error('no ' + selector);
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const nodes = [];
-  let text = '';
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    nodes.push({ node, start: text.length });
-    text += node.textContent || '';
-  }
-  const at = text.indexOf(needle);
-  if (at < 0) throw new Error(needle + ' is not drawn in ' + selector);
-  const place = (offset, end) => {
-    for (const n of nodes) {
-      const length = (n.node.textContent || '').length;
-      if (offset < n.start + length) return { node: n.node, offset: offset - n.start };
-      if (end && offset === n.start + length) return { node: n.node, offset: length };
+/** One page function over the text of `selector`: `whole` selects `needle`, and `first` or `last` answer the pixel inside
+ * its first or last character. The text is drawn in more than one node around a link, so the needle is found by its offset
+ * in the whole element. A pixel inside a glyph only, since Chromium leaves the caret where it is when the point falls
+ * between two of them, and a drag from such a point selects nothing at all. */
+async function textAt(page: Page, selector: string, needle: string, which: 'whole' | 'first' | 'last'): Promise<{ x?: number; y?: number }> {
+  return page.evaluate(({ selector, needle, which }) => {
+    const root = document.querySelector(selector);
+    if (!root) throw new Error(`no ${selector}`);
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const nodes: { node: Node; start: number; length: number }[] = [];
+    let text = '';
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      nodes.push({ node, start: text.length, length: (node.textContent || '').length });
+      text += node.textContent || '';
     }
-    throw new Error('offset ' + offset + ' is outside ' + selector);
-  };
-  return { at, place };
-}`;
-
-/** The pixel inside the first or last character of `needle`: at its left for the first, at its right for the last, since a
- * point between two characters puts the caret on the nearer of them. Whole pixels only, because Chromium places no caret
- * at a fraction of one and a drag from there selects nothing at all. */
-async function char(page: Page, selector: string, needle: string, which: 'first' | 'last' = 'first'): Promise<{ x: number; y: number }> {
-  return page.evaluate(({ selector, needle, which, INDEX }) => {
-    const index = new Function(`return ${INDEX}`)() as (s: string, n: string) => { at: number; place: (offset: number, end?: boolean) => { node: Node; offset: number } };
-    const { at, place } = index(selector, needle);
-    const from = place(which === 'first' ? at : at + needle.length - 1, false);
+    const at = text.indexOf(needle);
+    if (at < 0) throw new Error(`${needle} is not drawn in ${selector}`);
+    // A start at a node's boundary takes the next node, and an end takes the node it closes, so a selection that ends on a
+    // link's last character still ends inside the link.
+    const place = (offset: number, end: boolean) => {
+      for (const n of nodes) {
+        if (offset < n.start + n.length) return { node: n.node, offset: offset - n.start };
+        if (end && offset === n.start + n.length) return { node: n.node, offset: n.length };
+      }
+      throw new Error(`offset ${offset} is outside ${selector}`);
+    };
+    const start = which === 'last' ? at + needle.length - 1 : at;
+    const finish = which === 'whole' ? at + needle.length : start + 1;
+    const from = place(start, false);
+    const to = place(finish, which === 'whole');
     const range = document.createRange();
     range.setStart(from.node, from.offset);
-    range.setEnd(from.node, from.offset + 1);
+    range.setEnd(to.node, to.offset);
+    if (which === 'whole') {
+      const selection = window.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+      return {};
+    }
     const r = range.getBoundingClientRect();
     return { x: Math.round(which === 'last' ? r.right - 1 : r.left + 1), y: Math.round(r.y + r.height / 2) };
-  }, { selector, needle, which, INDEX });
+  }, { selector, needle, which });
+}
+
+/** The middle of the first or last character of `needle`, as the page draws it in that element. */
+async function char(page: Page, selector: string, needle: string, which: 'first' | 'last' = 'first'): Promise<{ x: number; y: number }> {
+  const { x, y } = await textAt(page, selector, needle, which);
+  return { x: x!, y: y! };
 }
 
 /** Open a card and wait until it is drawn where it will stay: its fonts loaded and two frames painted, since a drag read
@@ -84,21 +94,7 @@ async function dragOver(page: Page, selector: string, needle: string): Promise<v
 }
 
 /** Select `needle` the way a phone's own handles leave it, and let the page see the selection. */
-async function setSelection(page: Page, selector: string, needle: string): Promise<void> {
-  await page.evaluate(({ selector, needle, INDEX }) => {
-    const index = new Function(`return ${INDEX}`)() as (s: string, n: string) => { at: number; place: (offset: number, end?: boolean) => { node: Node; offset: number } };
-    const { at, place } = index(selector, needle);
-    const from = place(at, false);
-    const to = place(at + needle.length, true);
-    const range = document.createRange();
-    range.setStart(from.node, from.offset);
-    range.setEnd(to.node, to.offset);
-    const selection = window.getSelection()!;
-    selection.removeAllRanges();
-    selection.addRange(range);
-  }, { selector, needle, INDEX });
-  await page.evaluate(() => document.dispatchEvent(new Event('selectionchange')));
-}
+const setSelection = (page: Page, selector: string, needle: string): Promise<void> => textAt(page, selector, needle, 'whole').then(() => undefined);
 
 const icon = (page: Page) => page.getByRole('button', { name: 'Comment on the selected text' });
 const form = (page: Page) => page.getByRole('dialog', { name: 'Comment on the selected text' });
