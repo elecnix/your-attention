@@ -9,7 +9,8 @@
   border: 0; border-radius: 6px; background: none; color: var(--accent); cursor: pointer;
 }
 .send-open svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.send-open:hover, .send-open:focus-visible { color: var(--ink); background: color-mix(in srgb, var(--accent) 18%, transparent); outline: none; }
+.queue .fold-heading .send-open:hover { color: var(--ink); background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.queue .fold-heading .send-open:focus-visible { color: var(--ink); background: color-mix(in srgb, var(--accent) 18%, transparent); outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* A screenshot has no pointer, so the arrows a pinned heading shows on hover stay in sight. */
 .mock-queue .pin-move.shown { opacity: 1; }

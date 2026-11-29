@@ -126,7 +126,8 @@ function SendDialog({ text = '', attached = false }) {
   React.useEffect(() => {
     const dialog = ref.current;
     if (dialog && !dialog.open) dialog.showModal();
-    if (attached) attach('story:send-dialog').catch(() => {});
+    // A failed attachment shows in the strip, as a refused paste does, rather than leaving the picture without it.
+    if (attached) attach('story:send-dialog').catch((err) => noteInStrip(`The picture did not load: ${String(err.message || err)}`));
   }, []);
   return h('dialog', { ref, className: 'dialog-frame send-dialog send-dialog-lg', 'aria-labelledby': 'send-title' },
     h('h2', { id: 'send-title' }, `Send a card to ${AGENT}`),
@@ -140,9 +141,18 @@ function SendDialog({ text = '', attached = false }) {
         h('button', { type: 'button', className: 'btn' }, 'Cancel'))));
 }
 
+/** A problem the picture shows where the product shows a refused paste: a warning line in the strip under the field. */
+function noteInStrip(text) {
+  const strip = document.querySelector('[data-pasted-strip]');
+  if (!strip) return;
+  strip.setAttribute('data-note', text);
+  drawStrips('story:send-dialog');
+}
+
 /** Add the annotated pane to a draft, as a paste does, then draw the strip under the field. */
 async function attach(cardId) {
   const res = await fetch(PASTED);
+  if (!res.ok) throw new Error(`the fixture answered ${res.status}`);
   const blob = await res.blob();
   // The fixture is a PNG whatever the static server answered, and the thumbnail draws only when the type says image.
   const problem = await pastedImages.add(cardId, 'message', new File([blob], 'left-pane.png', { type: 'image/png' }));
@@ -180,9 +190,10 @@ export const EmptyComposer = { ...fullscreen, render: () => mountPage(h(SendDial
 // The same dialog open over the page it came from: the header, and the composer for that agent.
 export const OpenOverPage = { ...fullscreen, render: () => mountPage(h(React.Fragment, null, h(React.Fragment, null, h(Bar), h('div', { className: 'layout', style: { '--queue-w': '290px' } }, h(Queue, { send: true, open: true, hot: true }), h(FocusCard))), h(SendDialog, null))) };
 
-// The same composer at 390 pixels, the width of the phone he reads cards on: nearly the full screen, a field that keeps
-// 16 pixel type so iOS never zooms into it, and an action bar that stays at the dialog's bottom edge while the body
-// scrolls, so Cancel never leaves reach.
+// The composer for the phone he reads cards on. A modal centers on the window it opens in, so scripts/story-shot.ts
+// draws this story at 390 by 844, and the block for 480 pixels and under in send-dialog.css holds the phone's facts:
+// nearly the full screen goes to the dialog, the field keeps 16 pixel type so iOS never zooms into it, and the action
+// bar stays at the dialog's bottom edge while the body scrolls, so Cancel never leaves reach.
 export const PhoneComposer = {
   parameters: { layout: 'fullscreen' },
   render: () => mountPage(h(React.Fragment, null, h(React.Fragment, null, h(Bar), h('div', { className: 'layout', style: { '--queue-w': '290px' } }, h(Queue, { send: true, open: true }), h(FocusCard))), h(SendDialog, {
