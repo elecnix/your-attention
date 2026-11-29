@@ -7,6 +7,7 @@ import { Approvals, AgentPin, GrantRevoke, CodeSignIn, Attachments, BroadcastFor
 import { after, agentName, buildQueue, movePin, notifies, reassignments, samePin, SECTION_ID } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
 import { sweepNotices } from './push.js';
+import { TemplatesLink } from './saved-view.js';
 import { cardDetails, linkIds, linkLookup, ownLinkIds, summaryOutcome } from './details.js';
 import { highlightParts, matchCard, searchTerms } from './search.js';
 import { arrivals, notifiable, readFocusMode, releaseNotice } from './focus.js';
@@ -899,6 +900,7 @@ export function App() {
       h('h1', null, 'Your attention'),
       h(NotifyToggle, { collapsed: collapsedGroups }),
       h('span', { className: `pill status-pill ${up ? 'on' : 'down'}`, title: up ? 'Inbox connected' : reach === 'reconnecting' ? 'Inbox reconnecting' : 'Inbox unreachable' }, h('span', { className: 'pill-text' }, up ? 'Inbox connected' : reach === 'reconnecting' ? 'Inbox reconnecting' : 'Inbox unreachable')),
+      h(TemplatesLink, { cards: state ? state.cards : [], presence: state ? state.presence : {} }),
       h(DevicesLink),
       h(PhoneLink),
       // The release the inbox runs, on hover, so a deployment can be told apart without opening anything.

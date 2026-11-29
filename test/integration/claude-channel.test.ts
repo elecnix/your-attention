@@ -282,6 +282,10 @@ describe('the batch of card model tools', () => {
     assert.match(JSON.stringify((await mcp.callTool({ name: 'card_template_save', arguments: { name: 'plan', source: 'root = Card([TextContent({{x}})])' } })).content), /version 1/);
     assert.match(JSON.stringify((await mcp.callTool({ name: 'card_guidance', arguments: {} })).content), new RegExp(`version ${DEFAULT_GUIDANCE_VERSION}`));
     assert.match(JSON.stringify((await mcp.callTool({ name: 'card_widget_save', arguments: { name: 'pr', source: 'root = Card([head])\nhead = CardHeader({{title}}, {{repo}})' } })).content), /widget pr version 1/);
+    // The page names the agent that saved each version, so a bad one has a session to ask.
+    const saved = await h.owner('GET', '/v1/templates/plan');
+    assert.equal(((await saved.json()) as { versions: { agent?: string }[] }).versions[0]!.agent, `claude:${SESSION}`);
+    assert.equal(((await (await h.owner('GET', '/v1/widgets/pr')).json()) as { versions: { agent?: string }[] }).versions[0]!.agent, `claude:${SESSION}`);
     await mcp.callTool({ name: 'card_post', arguments: { id: 'cc-widget', title: 'Merge it?', body: 'root = Card([one])\none = widget pr {"title": "Add stop", "repo": "your-attention"}' } });
     const placed = ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.id === 'cc-widget');
     assert.match(placed?.body ?? '', /one_head = CardHeader\("Add stop", "your-attention"\)/);
