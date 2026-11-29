@@ -28,6 +28,9 @@ export default async function teardown(_config: FullConfig): Promise<void> {
     const home = check(real);
     if (home.stale.length > 0) problems.push(...home.lines.map((line) => `${line}\n  the browser suite reaches the real home, so this file is a spec's`));
   }
+  // The run's home holds an inbox of its own, and a fixture that a spec answered into it would sit there with the rest.
+  // The folder goes whatever the check found, since the report above carries every path a reader needs.
+  if (runHome !== undefined && runHome.startsWith(os.tmpdir())) fs.rmSync(runHome, { recursive: true, force: true });
   if (problems.length > 0) {
     throw new Error(`the browser suite left a plaintext secret file behind, in a home that is not temporary. The report holds paths, never a value:\n${problems.join('\n')}`);
   }

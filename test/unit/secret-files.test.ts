@@ -77,6 +77,19 @@ describe('a plaintext secret file in a home', () => {
     } finally { done(); }
   });
 
+  // A pi session's agent id is `pi:01a2…`, and the layout #193 removed wrote the folder with `_` for `:` (agentFolder).
+  it('recognises a fixture whose agent id holds a colon, which the old layout wrote with an underscore', () => {
+    const { home: dir, root, done } = home(['pi_01a2/card-0a538243/LUKS_PASSPHRASE'], {
+      'pi-extension.test.ts': "await h.postAsAgent({ id: 'x', agent: 'pi:01a2', title: 'Which schema?' });",
+    });
+    try {
+      const result = check(dir, root);
+      assert.equal(result.stale.length, 1);
+      assert.equal(result.stale[0]?.kind, 'test fixture');
+      assert.match(result.lines.join('\n'), /test fixture: secrets\/pi_01a2/);
+    } finally { done(); }
+  });
+
   it('fails a path no layout explains, rather than guessing which grant wrote it', () => {
     const { home: dir, root, done } = home(['one-name-only']);
     try {

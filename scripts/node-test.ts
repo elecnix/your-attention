@@ -46,14 +46,17 @@ function testEnv(): NodeJS.ProcessEnv {
   return { ...process.env, YOUR_ATTENTION_HOME: process.env[marker] };
 }
 
-/** Report what the suite left in a home that is not a test's, and answer how many files that is. */
+/** Report what the suite left in a home that is not a test's, and answer how many files that is. The second home is the
+ * one a person exported, which is the inbox that serves this machine, and the default one when nothing is exported. */
 function stale(): number {
-  const homes = [process.env['YOUR_ATTENTION_TEST_HOME'], homeOf({})].filter((home): home is string => home !== undefined);
+  const test = process.env['YOUR_ATTENTION_TEST_HOME'];
+  const homes = [...new Set([test, homeOf()].filter((home): home is string => home !== undefined))];
   let count = 0;
   for (const home of homes) {
     const result = check(home);
     count += result.stale.length;
-    if (result.stale.length === 0 && home === process.env['YOUR_ATTENTION_TEST_HOME']) fs.rmSync(home, { recursive: true, force: true });
+    // The folder this run made goes, whatever the suite left in it: a value a test wrote there must not outlive the run.
+    if (home === test) fs.rmSync(home, { recursive: true, force: true });
     for (const line of result.lines) console.error(line);
   }
   return count;

@@ -103,8 +103,9 @@ export function liveGrants(home: string, now: number = Date.now()): SecretRecord
   }
 }
 
-/** The agent ids the test suite posts cards as, so a file the tests wrote into the real home reads as a fixture rather
- * than as a leftover. A missed id changes the label, never whether the file fails: both kinds fail. */
+/** The agent ids the test suite posts cards as, as folders: `pi:01a2…` answers `pi_01a2…`, the name the layout #193
+ * removed gave that agent. A file the tests wrote into the real home then reads as a fixture rather than as a leftover.
+ * A missed id changes the label, never whether the file fails: both kinds fail. */
 export function testAgents(root: string = path.resolve(import.meta.dirname, '..')): Set<string> {
   const agents = new Set<string>();
   const walk = (dir: string): void => {
@@ -118,7 +119,7 @@ export function testAgents(root: string = path.resolve(import.meta.dirname, '..'
       const text = fs.readFileSync(full, 'utf8');
       for (const match of text.matchAll(/\b(?:agent|listen)\(\s*'([^']+)'|agent:\s*'([^']+)'/g)) {
         const id = match[1] ?? match[2];
-        if (id !== undefined) agents.add(id);
+        if (id !== undefined) agents.add(agentFolder(id));
       }
     }
   };
