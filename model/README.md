@@ -501,7 +501,7 @@ Each row is one file, named without `.cfg`, as `run-all.sh` prints it.
 | `Token-SealedNeverForwarded` | **Holds**, 1,536 states |
 | `TokenUnguarded-NoRoleEscalation` | **Breaks**, 10 states |
 
-Sixty-seven configurations hold and Sixty-nine break. The three `Report-*` rows without `Forward` model the daemon before #314, and they are the calibration for the forwarding change. A row the sections above do not name is a calibration: it restores one guard, or drops one, so the invariant beside it has a price.
+Fifty-nine configurations hold and Sixty-one break. The three `Report-*` rows without `Forward` model the daemon before #314, and they are the calibration for the forwarding change. A row the sections above do not name is a calibration: it restores one guard, or drops one, so the invariant beside it has a price.
 
 ## The record of a secret
 
