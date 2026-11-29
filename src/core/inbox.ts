@@ -3110,7 +3110,7 @@ export class Inbox {
     if (!ticket) throw new InboxError(404, `no ticket ${id}: a ticket comes in the answer to an otp card the person approved`);
     if (ticket.token !== caller.token || ticket.agent !== agent) throw new InboxError(403, `ticket ${id} belongs to the session that posted card ${ticket.card}, and only that session redeems it`);
     if (ticket.issuedAt !== undefined) throw new InboxError(409, `ticket ${id} was used at ${utc(ticket.issuedAt)}: a ticket gives one code. Post a new otp card for another code`);
-    const at = this.now();
+    let at = this.now();
     if (ticket.endedAt !== undefined && ticket.endedAt <= at) throw new InboxError(410, `ticket ${id} ended at ${utc(ticket.endedAt)}: the person dismissed the card, which sends nothing. Post a new otp card for another code`);
     if (at >= ticket.expiresAt) throw new InboxError(410, `ticket ${id} ended at ${utc(ticket.expiresAt)}, ${TICKET_MS / 60_000} minutes after the approval. Post a new otp card for another code`);
     const store = this.otpKeys;
@@ -3135,7 +3135,9 @@ export class Inbox {
         const latest = this.store.get<OtpKeyRecord>('otpkeys', ticket.key);
         if (!latest) throw new InboxError(409, `the key ${ticket.key} is no longer enrolled, so the inbox sent no code`);
         if (!latest.allow.includes(agent)) throw new InboxError(403, otpNotAllowed(agent, ticket.key));
-        // The device computed the code for the moment it answered, which is this step, so this step's end bounds it.
+        // The device computed the code for the moment it answered, which is this step, so this step's end bounds it, and
+        // the issue time is when the answer came rather than when the call started.
+        at = ended;
         issued = { expiresAt: (stepOf(ended) + 1) * STEP_MS };
       } else {
         let key: Uint8Array | undefined;
