@@ -1061,13 +1061,19 @@ export class Inbox {
     const contact = this.peerContact(caller);
     const id = String(body?.card ?? '');
     const card = this.store.get<Card>('cards', id);
-    if (!card || card.to !== contact.name) throw new InboxError(403, `${contact.title} answers a card this inbox did not send them`);
-    const a = (body?.answer && typeof body.answer === 'object' ? body.answer : {}) as { values?: unknown; comment?: unknown; delivery?: unknown; version?: unknown };
+    // The card names this contact, and the copy it landed on was this one's, so two contacts of one name answer nothing
+    // of each other's.
+    if (!card || card.to !== contact.name || (card.relayedTo !== undefined && card.relayedTo.contact !== contact.id)) {
+      throw new InboxError(403, `${contact.title} answers a card this inbox did not send them`);
+    }
+    const a = (body?.answer && typeof body.answer === 'object' ? body.answer : {}) as { values?: unknown; comment?: unknown; comments?: unknown; delivery?: unknown; version?: unknown };
     return this.answer(id, {
       values: a.values && typeof a.values === 'object' && !Array.isArray(a.values) ? (a.values as Record<string, unknown>) : {},
       comment: typeof a.comment === 'string' ? a.comment : '',
       delivery: a.delivery as Delivery | undefined,
       version: a.version === undefined ? 1 : Number(a.version),
+      // `answer` checks each remark, so a malformed list is refused there as one from the page would be.
+      comments: a.comments as AnchoredComment[] | undefined,
       by: caller,
       fromPerson: contact.title,
     });
@@ -3325,7 +3331,7 @@ export class Inbox {
       // takes the delivery states from its own stream.
       const from = card.relayedFrom ? this.store.get<Contact>('contacts', card.relayedFrom.contact) : undefined;
       if (card.relayedFrom && from) {
-        this.queueRelay(from, '/v1/relay/answer', { card: card.relayedFrom.card, answer: { version: 1, values: saved.values, comment: saved.comment, delivery: saved.delivery } }, id, `answer:${id}:${saved.savedAt}`);
+        this.queueRelay(from, '/v1/relay/answer', { card: card.relayedFrom.card, answer: { version: 1, values: saved.values, comment: saved.comment, ...(saved.comments === undefined ? {} : { comments: saved.comments }), delivery: saved.delivery } }, id, `answer:${id}:${saved.savedAt}`);
       }
     }
     // A card the person answered keeps its notice on a phone whose page is closed, so the devices that can close one hear.

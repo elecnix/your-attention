@@ -301,6 +301,19 @@ describe('the answer', () => {
     assert.equal(a.inbox.listCards(a.owner).results[0]?.state, 'delivered');
   });
 
+  it('carries the remarks the person anchored to the text back to the agent', async () => {
+    const { n, a } = await accepted();
+    const posted = n.inbox.postCard(n.agent, card({ to: 'alice', text: 'The build is green.' }));
+    await settle(n, a);
+    const [there] = a.inbox.listCards(a.owner).results;
+    assert.ok(there);
+    await a.inbox.answer(there.card.id, { comment: 'One question.', comments: [{ quote: 'The build is green.', text: 'On which branch?' }] });
+    await settle(n, a);
+    const answer = answerOf(n, posted.id);
+    assert.equal(answer?.comment, 'One question.');
+    assert.deepEqual(answer?.comments?.map((c) => [c.quote, c.text]), [['The build is green.', 'On which branch?']]);
+  });
+
   it('marks the other inbox card read when the agent acknowledges it', async () => {
     const { n, a } = await accepted();
     const posted = n.inbox.postCard(n.agent, card({ to: 'alice' }));

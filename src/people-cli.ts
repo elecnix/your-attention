@@ -71,7 +71,7 @@ async function invite(args: string[]): Promise<void> {
   if (sub === 'accept') {
     if (!link) usageError('invite', 'invite accept needs the whole link, including its #invite= code');
     const url = String(values.url || ownInboxUrl() || fail('This machine does not know the address of its own inbox. Add --url <the address this inbox answers on>, such as the address you pair this machine with.'));
-    const title = String(values.as ?? ownTitle());
+    const title = String(values.as || ownTitle());
     const contact = await inbox.acceptInvite({ link, url, title });
     console.log(`Accepted. ${contact.title} at ${contact.url} may now send cards to this inbox, and its cards arrive here.\nThe person is in this address book as a sender: agents here answer their cards, and do not send cards back through this entry.`);
     return;
@@ -100,7 +100,8 @@ async function contact(args: string[]): Promise<void> {
   const { contacts } = await inbox.contacts();
   if (!contacts.length) { console.log('The address book is empty. Add a person with `your-attention invite <name>`, and send them the link it prints.'); return; }
   console.log(`${contacts.length === 1 ? 'One person' : `${contacts.length} people`} in the address book:\n`);
-  for (const c of contacts) console.log(`  ${c.name.padEnd(16)} ${c.title.padEnd(16)} ${c.url.padEnd(32)} ${use(c)}`);
+  console.log(`  ${'ID'.padEnd(16)} ${'NAME'.padEnd(16)} ${'FROM'.padEnd(16)} ${'URL'.padEnd(32)} HOW IT WORKS`);
+  for (const c of contacts) console.log(`  ${c.id.padEnd(16)} ${c.name.padEnd(16)} ${c.title.padEnd(16)} ${c.url.padEnd(32)} ${use(c)}`);
   console.log('\nAn agent names one of these in card_post\'s `to`. A person reaches this book only by accepting an invite.');
 }
 
