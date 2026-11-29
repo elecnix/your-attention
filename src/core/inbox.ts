@@ -15,6 +15,7 @@ import { endReason, endSecret, initialCeiling, isGrantValue, MAX_RETENTION_MS, n
 import { MAX_DIAGRAMS, bodyProblemsMessage, checkDiagrams, diagramMessage, findDiagrams, requireChecked, type CheckedDiagrams, type DiagramCheck } from './diagrams.ts';
 import { BUILTIN_WIDGETS, distinctWidgets, expandWidgets, fill, respond, type WidgetSource } from './widgets.ts';
 import { PinLock } from './pin.ts';
+import { PasskeyLock } from './passkey.ts';
 import { MemoryBlobs, type BlobStore, type Storage } from './storage.ts';
 import { cleanTags, SummarizedStorage, type AnswerSummary, type CardSummary, type ClearedCard } from './summary.ts';
 import { Usage } from './telemetry.ts';
@@ -628,6 +629,8 @@ export class Inbox {
   readonly usage: Usage;
   /** The PIN a browser tab types before it acts as the owner. */
   readonly pin: PinLock;
+  /** The passkeys that open a locked tab beside the PIN. They go when the PIN goes. */
+  readonly passkeys: PasskeyLock;
 
   /** `keepPresence` is for a platform whose sockets outlive the object, such as a Durable Object that wakes from hibernation.
    * `uploadLimitBytes` caps the bytes of every file this inbox ever stores. Deleting a file gives none back.
@@ -663,6 +666,8 @@ export class Inbox {
     this.build = opts.build ?? UNKNOWN_BUILD;
     this.usage = new Usage(store, now, { alwaysOn: opts.usageAlwaysOn, version: this.build.version });
     this.pin = new PinLock(store, now, opts.pinIterations);
+    this.passkeys = new PasskeyLock(store, this.pin, now);
+    this.pin.passkeyCount = () => this.passkeys.count();
     // A page that opened before the PIN changed must unlock again.
     this.pin.onChange(() => this.closeLockedPages());
     markDialogCards(this.store);
@@ -4173,6 +4178,7 @@ export class Inbox {
       if (Array.isArray(guesses) && guesses.every((at) => typeof at !== 'number' || now - at >= SIGN_IN_GUESS_WINDOW_MS)) this.store.delete('meta', SIGN_IN_GUESSES);
     }
     this.pin.sweep();
+    this.passkeys.sweep();
     // A secret whose deadline passed ends here even if no route read it: the ciphertext goes, the person's list says
     // why, and the session that holds it hears. An ended record stays a week, so the list can show what stopped.
     for (const record of this.store.list<SecretRecord>('secrets')) {
