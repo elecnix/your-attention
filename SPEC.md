@@ -891,6 +891,8 @@ After a 500, the ticket is still unused, so it works if the person enrolls the k
 
 Once the key checks out, the inbox seals the code to the card's public key, using the same sealing as the `secret` widget. It answers `{card, field, key, purpose, sealed, issuedAt, expiresAt}`, where `expiresAt` is the end of the code's step.
 
+Reading the key, computing the code and sealing it each await, so the inbox serves another request between them. The inbox reads the ticket and the key record again after each await, and answers with what they say then. A dismissal that arrived in the window ends the ticket, and the agent gets step 4's 410 with the clause `while the inbox computed the code` added after the time: `ticket <id> ended at 14:05:40 UTC while the inbox computed the code: the person dismissed the card, which sends nothing. Post a new otp card for another code`. A key removed in the window, a session removed from the allowlist, or a ticket another call issued answers the same way as it would before the awaits, and no code leaves.
+
 Each redemption records `issuedAt` on the ticket, on the answer's field and as the key's `lastIssuedAt`. The redemption never records the code. When two redemptions arrive at the same moment, one gets the code and the other gets 409.
 
 ### Delivery in the session

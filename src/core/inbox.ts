@@ -3120,21 +3120,15 @@ export class Inbox {
     if (!record.allow.includes(agent)) throw new InboxError(403, otpNotAllowed(agent, ticket.key));
     if (this.claimedTickets.has(id)) throw new InboxError(409, `ticket ${id} is being redeemed by another call: a ticket gives one code`);
     this.claimedTickets.add(id);
-    let issued: { expiresAt: number };
+    let issued: { code?: string; expiresAt: number };
     let sealed: Sealed;
     try {
       if (store.mode === 'device') {
         sealed = await this.mintOnDevice(ticket, record);
-        // A device may answer well after the ticket ended, so the ticket, the key and the allowlist are read again
-        // before the code leaves: a dismissal inside the wait ends the code, as it ends one on the way to another await.
-        const still = this.store.get<OtpTicket>('otptickets', id);
-        if (!still || still.issuedAt !== undefined) throw new InboxError(409, `ticket ${id} is no longer waiting: another call took it, or it ended. Post a new otp card for another code`);
+        // A device may answer well after the ticket ended, so the ticket, the key and the allowlist are read again after
+        // that wait, as they are after each await on your own inbox.
+        this.redeemLive(id, agent);
         const ended = this.now();
-        if (still.endedAt !== undefined && still.endedAt <= ended) throw new InboxError(410, `ticket ${id} ended at ${utc(still.endedAt)}: the person dismissed the card, which sends nothing. Post a new otp card for another code`);
-        if (ended >= still.expiresAt) throw new InboxError(410, `ticket ${id} ended at ${utc(still.expiresAt)}, ${TICKET_MS / 60_000} minutes after the approval. Post a new otp card for another code`);
-        const latest = this.store.get<OtpKeyRecord>('otpkeys', ticket.key);
-        if (!latest) throw new InboxError(409, `the key ${ticket.key} is no longer enrolled, so the inbox sent no code`);
-        if (!latest.allow.includes(agent)) throw new InboxError(403, otpNotAllowed(agent, ticket.key));
         // The device computed the code for the moment it answered, which is this step, so this step's end bounds it, and
         // the issue time is when the answer came rather than when the call started.
         at = ended;
@@ -3143,9 +3137,12 @@ export class Inbox {
         let key: Uint8Array | undefined;
         try { key = await store.load(ticket.key); } catch (e) { throw new InboxError(500, `the key ${ticket.key} is damaged: ${(e as Error)?.message || 'it does not decrypt'}. The inbox sent no code. Enroll it again with \`your-attention otp enroll ${ticket.key}\``); }
         if (!key) throw new InboxError(500, `the key ${ticket.key} is missing from ${store.holder}, so the inbox sent no code. Enroll it again with \`your-attention otp enroll ${ticket.key}\``);
-        const computed = await issueCode(ticket.key, key, record.checksum, at);
-        sealed = await sealValue(JSON.parse(ticket.publicKey) as JsonWebKey, computed.code);
-        issued = computed;
+        this.redeemLive(id, agent);
+        issued = await issueCode(ticket.key, key, record.checksum, at);
+        this.redeemLive(id, agent);
+        sealed = await sealValue(JSON.parse(ticket.publicKey) as JsonWebKey, issued.code!);
+        // The last read comes after the last await, so the answer tells what the person's decision was by then.
+        this.redeemLive(id, agent);
       }
     } catch (e) {
       this.claimedTickets.delete(id);
@@ -3229,6 +3226,22 @@ export class Inbox {
     if (!isSealed(input.sealed)) throw new InboxError(400, 'the answer to a code request is the sealed code a device computed, or the sentence that says why it sent none');
     pending.settle({ sealed: input.sealed });
     return { ok: true };
+  }
+
+  /** The ticket and the key record as they stand now, refusing when the person ended the approval while an await ran:
+   * a dismissal, a removed key, a session removed from the allowlist, or a ticket another call already issued. Read
+   * after each await inside `otpRedeem`, so the answer follows the last state the person set rather than the one the
+   * call started from. */
+  private redeemLive(id: string, agent: string): OtpKeyRecord {
+    const at = this.now();
+    const ticket = this.store.get<OtpTicket>('otptickets', id);
+    if (!ticket || ticket.issuedAt !== undefined) throw new InboxError(409, `ticket ${id} was used before this call finished: a ticket gives one code. Post a new otp card for another code`);
+    if (ticket.endedAt !== undefined && ticket.endedAt <= at) throw new InboxError(410, `ticket ${id} ended at ${utc(ticket.endedAt)} while the inbox computed the code: the person dismissed the card, which sends nothing. Post a new otp card for another code`);
+    if (at >= ticket.expiresAt) throw new InboxError(410, `ticket ${id} ended at ${utc(ticket.expiresAt)} while the inbox computed the code, ${TICKET_MS / 60_000} minutes after the approval. Post a new otp card for another code`);
+    const record = this.store.get<OtpKeyRecord>('otpkeys', ticket.key);
+    if (!record) throw new InboxError(409, `the key ${ticket.key} is no longer enrolled, so the inbox sent no code`);
+    if (!record.allow.includes(agent)) throw new InboxError(403, otpNotAllowed(agent, ticket.key));
+    return record;
   }
 
   // ---- privileged actions ----
