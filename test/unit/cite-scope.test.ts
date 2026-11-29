@@ -1,0 +1,58 @@
+// Cite's scope in this repository: a change under `model/` gives it nothing to review, and code beside it still gets
+// reviewed. The settings come from `.github/cite.yml`, which is the file Cite reads, not a copy of it.
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { matches, readCiteConfig, reviewable, skipPattern } from '../../scripts/cite-scope.ts';
+
+const ROOT = path.resolve(import.meta.dirname, '..', '..');
+const scope = readCiteConfig(path.join(ROOT, '.github', 'cite.yml'));
+
+describe('Cite leaves the TLA+ specifications out of its scope', () => {
+  it('names the model directory in the file Cite reads from the base ref', () => {
+    assert.equal(scope.file, path.join(ROOT, '.github', 'cite.yml'));
+    assert.ok(scope.ignore.includes('model/**'), `paths_ignore holds ${scope.ignore.join(', ')}`);
+  });
+
+  it('gives Cite nothing to review when every path is under model/', () => {
+    const files = ['model/Otp.tla', 'model/README.md', 'model/Otp-Hosted.cfg', 'model/check.sh'];
+    assert.deepEqual(reviewable(files, scope.ignore), []);
+    for (const file of files) assert.equal(skipPattern(file, scope.ignore), 'model/**', file);
+  });
+
+  it('still reviews code that changes beside a model file', () => {
+    const files = ['model/Otp.tla', 'src/core/inbox.ts', 'test/unit/otp.test.ts', '.github/workflows/review.yml'];
+    assert.deepEqual(reviewable(files, scope.ignore), ['src/core/inbox.ts', 'test/unit/otp.test.ts', '.github/workflows/review.yml']);
+  });
+
+  it('covers the model directory whole, and nothing that only shares its name', () => {
+    assert.equal(skipPattern('model/Otp.tla', scope.ignore), 'model/**');
+    assert.equal(skipPattern('models/Otp.tla', scope.ignore), undefined, 'models/ is another directory');
+    assert.equal(skipPattern('model', scope.ignore), undefined, 'a file named model is not the directory');
+    assert.equal(skipPattern('docs/model/Otp.tla', scope.ignore), undefined, 'the pattern is anchored to the repository root');
+  });
+
+  it('reads the glob dialect Cite documents', () => {
+    // `**` as a whole segment crosses directories and matches zero of them.
+    assert.equal(matches('Otp.tla', '**/*.tla'), true);
+    assert.equal(matches('model/Otp.tla', '**/*.tla'), true);
+    assert.equal(matches('a/b/c.tla', '**/c.tla'), true);
+    assert.equal(matches('c.tla', '**/c.tla'), true);
+    // One segment stays inside itself.
+    assert.equal(matches('Otp.tla', '*.tla'), true);
+    assert.equal(matches('model/Otp.tla', '*.tla'), false);
+    // A whole-path match, after the cosmetic normalisation.
+    assert.equal(matches('/model//Otp.tla', 'model/**'), true);
+    assert.equal(matches('./model/./Otp.tla', 'model/**'), true);
+    // Braces are literal, and an empty pattern matches nothing.
+    assert.equal(matches('a.ts', '*.{ts,js}'), false);
+    assert.equal(matches('*.{ts,js}', '*.{ts,js}'), true);
+    assert.equal(matches('model/Otp.tla', ''), false);
+    assert.equal(matches('model/Otp.tla', '/'), false);
+  });
+
+  it('adds no pattern when the config names none', () => {
+    assert.deepEqual(readCiteConfig(path.join(ROOT, 'test', 'fixtures', 'cite-none.yml')).ignore, []);
+    assert.deepEqual(reviewable(['model/Otp.tla'], []), ['model/Otp.tla']);
+  });
+});
