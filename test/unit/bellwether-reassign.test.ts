@@ -117,6 +117,19 @@ describe('reassigning the cards of a retired agent up the Bellwether tree', () =
     assert.deepEqual(moves.map((m) => [m.card, m.to]), [['c1', 'claude:parent']]);
   });
 
+  it('never gives a card to a level that retired, although its presence is fresh', async () => {
+    const t = setup();
+    t.inbox.postCard(t.agent, { id: 'c1', agent: 'claude:kid', title: 'q' });
+    // The retired parent's stream closed a minute ago, inside the hour a card waits before it reads orphaned.
+    t.inbox.connect(t.agent, 'claude:retired-parent', () => {})();
+    t.clock.advance(60_000);
+    const { moves } = await once(t, bellwether(answer('claude:kid', { name: 'kid', retired: true }, [
+      level('claude:retired-parent', { alive: null, retired: true }), level('claude:root', { alive: true }),
+    ])));
+    assert.deepEqual(moves.map((m) => [m.card, m.to]), [['c1', 'claude:root']], 'the retired level is skipped, and the root that runs takes the card');
+    assert.equal(t.inbox.summaryState().states['c1'], 'open');
+  });
+
   it('moves the card of a descendant that no longer runs, and leaves one that still runs', async () => {
     const t = setup();
     listen(t, 'claude:root');

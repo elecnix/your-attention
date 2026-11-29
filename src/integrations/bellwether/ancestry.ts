@@ -97,9 +97,12 @@ export function presentRoot(p: Presence | undefined, now: number): boolean {
   return now - (p.leftAt ?? p.lastSeen) <= ORPHAN_MS;
 }
 
-/** Whether a level runs, by Bellwether's own answer where it has one, and by the inbox's presence where it does not:
- * an open stream proves the session runs, and Bellwether says `null` about a session no service watches. */
+/** Whether a level runs. A level Bellwether retired never runs, whatever its presence row still says: the worktree and
+ * the branch are gone, and a stream that closed less than an hour ago does not bring them back. Otherwise Bellwether's
+ * own answer decides where it has one, and the inbox's presence decides where it does not: an open stream proves the
+ * session runs, and a session no service watches reads `alive: null`. */
 function running(level: AncestryLevel, presence: Record<string, Presence>, now: number): boolean {
+  if (level.retiredAt) return false;
   if (level.alive !== null) return level.alive;
   return level.agent ? presentRoot(presence[level.agent], now) : false;
 }
