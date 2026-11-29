@@ -196,11 +196,13 @@ export function PasskeyForm({ onClose }) {
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState(null);
   const [note, setNote] = React.useState(null);
-  const load = () => passkeyList().then((p) => {
-    // A list that did not load says so, rather than leaving the panel reading forever.
-    if (p === null) setError('The inbox did not answer with its passkeys. Close this panel and open it again.');
-    setList(p);
-  }, () => { setError('The inbox did not answer with its passkeys. Close this panel and open it again.'); setList([]); });
+  // A list that did not load says so and ends the reading state, and a list already on screen stays there.
+  const load = () => {
+    setError(null);
+    return passkeyList().then((p) => (p === null
+      ? setError('The inbox did not answer with its passkeys. Close this panel and open it again.')
+      : setList(p)));
+  };
   React.useEffect(() => { load(); }, []);
   const add = async (e) => {
     e.preventDefault();
@@ -233,7 +235,7 @@ export function PasskeyForm({ onClose }) {
   };
   return h('form', { className: 'usage-notice pin-form', 'aria-label': 'Passkeys', onSubmit: add },
     h('p', null, 'A passkey opens a tab of this inbox after your fingerprint or face, on this browser and on the others you enrol. It never replaces the PIN: a lost device types the PIN, or resets it on the computer that runs the inbox.'),
-    list === null && h('p', { className: 'muted' }, 'Reading the passkeys…'),
+    list === null && !error && h('p', { className: 'muted' }, 'Reading the passkeys…'),
     list && !list.length && h('p', { className: 'pin-help' }, 'This inbox holds no passkey yet.'),
     list && list.length > 0 && h('ul', { className: 'passkeys' }, list.map((p) => h('li', { key: p.id, className: 'passkey' },
       h('span', { className: 'passkey-label' }, p.label),

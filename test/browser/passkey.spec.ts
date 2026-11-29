@@ -58,7 +58,9 @@ test('a passkey opens a new tab, and the PIN still opens one', async ({ page }) 
   await expect(panel.getByText('This inbox holds no passkey yet.')).toBeVisible();
   const third = await page.context().newPage();
   await third.goto(at());
-  await expect(third.getByRole('button', { name: 'Use a passkey' })).toBeHidden();
+  // The lock screen comes first, so the absence below is the page's answer about this origin, not an empty document.
+  await expect(third.getByRole('heading', { name: 'Unlock your inbox' })).toBeVisible();
+  await expect(third.getByRole('button', { name: 'Use a passkey' })).toHaveCount(0);
   await third.getByLabel('PIN').fill('2468');
   await third.getByRole('button', { name: 'Unlock' }).click();
   await expect(third.locator('.bar .pill.on')).toBeVisible();
