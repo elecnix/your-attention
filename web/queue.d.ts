@@ -52,7 +52,14 @@ export interface Queue {
 export const WAITING_STATES: string[];
 /** The ids of the cards that wait for the person. */
 export function waitingIds(state: InboxState): Set<string>;
-export function buildQueue(state: InboxState, groupBy: string, pins?: Pin[], collapsed?: ReadonlySet<string>): Queue;
+/** The clock, time zone and first day of the week the last-modified grouping reads. They default to this runtime's,
+ * so the inbox's own build of the queue (for pushes) and the page both land on the same groups. */
+export interface QueueClock {
+  now?: number;
+  timeZone?: string;
+  firstDay?: number;
+}
+export function buildQueue(state: InboxState, groupBy: string, pins?: Pin[], collapsed?: ReadonlySet<string>, clock?: QueueClock): Queue;
 /** Whether two pins name the same tag and value, or the same agent. */
 export function samePin(a: Pin, b: Pin): boolean;
 /** The pins with one pin swapped with the neighbour it moves toward, or the same list when it cannot move that way. */

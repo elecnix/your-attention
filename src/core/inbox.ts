@@ -2001,7 +2001,10 @@ export class Inbox {
   setStatus(caller: Caller, id: string, status: string): Card {
     const card = this.owned(caller, id);
     const clean = String(status ?? '').trim().slice(0, 60);
-    const next = { ...card, status: clean || undefined };
+    // A label that does not change the card leaves its moment alone, so a repeated write does not move the card up the
+    // person's last-modified list. The write is one synchronous step, so the moment cannot interleave with another.
+    const label = clean || undefined;
+    const next = { ...card, status: label, statusAt: label === card.status ? card.statusAt : label ? this.now() : undefined };
     this.store.put('cards', id, next);
     this.emit({ type: 'change', card: id });
     return next;
@@ -2246,8 +2249,8 @@ export class Inbox {
   private checkGroupBy(groupBy: unknown): string {
     const raw = typeof groupBy === 'string' && groupBy.startsWith('tag:') ? groupBy.slice(4) : '';
     const key = raw.trim();
-    if (!(groupBy === 'none' || groupBy === 'priority' || groupBy === 'agent' || (key.length >= 1 && key.length <= MAX_TAG_CHARS))) {
-      throw new InboxError(400, 'groupBy must be none, priority, agent or tag:<key>');
+    if (!(groupBy === 'none' || groupBy === 'priority' || groupBy === 'agent' || groupBy === 'recency' || (key.length >= 1 && key.length <= MAX_TAG_CHARS))) {
+      throw new InboxError(400, 'groupBy must be none, priority, agent, recency or tag:<key>');
     }
     // The key is stored the way it is matched, so `tag: topic ` groups the cards tagged `topic`.
     return key && groupBy !== 'none' ? `tag:${key}` : groupBy as string;

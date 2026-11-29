@@ -1,6 +1,8 @@
 // The queue, built from the card summaries of GET /v1/state: each card's state, its priority level, the sections of the list, and the order Skip for now and Send
 // answer move through. The page and the terminal client share this file, so both show the same queue.
 
+import { lastModified, recencyBuckets, RECENCY_GROUPS } from './recency.js';
+
 export const CLOSED_LABEL = { retracted: 'Retracted by agent', 'self-answered': 'Answered by agent', 'answered-in-terminal': 'Answered in the terminal', resolved: 'No longer waiting', expired: 'Expired', returned: 'Sent back to its agent', dismissed: 'Dismissed' };
 export const STATE_LABEL = { open: 'to answer', 'in-triage': 'being checked by triage', held: 'held by an extension', orphaned: 'not connected', answered: 'stored', delivered: 'delivered', read: 'read', closed: 'closed' };
 /** The ids of the sections that every Group by choice shows, so a collapsed one keeps its state across the choices. */
@@ -104,7 +106,7 @@ export function waitingIds(state) {
   return new Set((state.cards || []).filter((c) => WAITING_STATES.includes(states[c.id])).map((c) => c.id));
 }
 
-export function buildQueue(state, groupBy, pins = [], collapsed = new Set()) {
+export function buildQueue(state, groupBy, pins = [], collapsed = new Set(), opts = {}) {
   const answers = state.answers;
   const byId = Object.fromEntries(state.cards.map((c) => [c.id, c]));
   const st = (c) => state.states[c.id];
@@ -117,9 +119,14 @@ export function buildQueue(state, groupBy, pins = [], collapsed = new Set()) {
   // A card that answers the inbox's ask goes below every card the session chose to send, whatever their levels: the
   // person never asked for it, so it never takes the top of the queue.
   const asked = (c) => (c.asked ? 1 : 0);
-  // A card triage still checks has no verdict yet: it does not wait for the person, so the queue leaves it out.
-  const pending = visible.filter((c) => waiting(st(c)))
-    .sort((a, b) => asked(a) - asked(b) || rank(a) - rank(b) || a.createdAt - b.createdAt);
+  // A card triage still checks has no verdict yet: it does not wait for the person, so the queue leaves it out. Under the
+  // last-modified grouping, newest first comes before the priority, since the person asked for the recent cards first.
+  const changedAt = (c) => lastModified(c, answers[c.id]);
+  const recency = groupBy === 'recency';
+  const compare = recency
+    ? (a, b) => asked(a) - asked(b) || changedAt(b) - changedAt(a) || rank(a) - rank(b) || a.id.localeCompare(b.id)
+    : (a, b) => asked(a) - asked(b) || rank(a) - rank(b) || a.createdAt - b.createdAt;
+  const pending = visible.filter((c) => waiting(st(c))).sort(compare);
   const tagOf = (c, key) => String((c.tags || {})[key] || '').trim();
   // The inbox's own cards come first, above every pinned group and every Group by choice, so an approval never waits
   // behind a pin. A system card keeps out of the groups, even when it carries the tag a pin matches.
@@ -143,10 +150,13 @@ export function buildQueue(state, groupBy, pins = [], collapsed = new Set()) {
   // No grouping by default. The choices follow the properties the cards carry.
   const tagKeys = [...new Set(visible.flatMap((c) => Object.keys(c.tags || {})))].sort();
   const tagKey = groupBy.startsWith('tag:') ? groupBy.slice(4) : null;
-  const groupKey = (c) => (groupBy === 'priority' ? label(levelOf(c)) : groupBy === 'agent' ? agentName(c.agent, visible, state.presence) : tagKey !== null ? tagOf(c, tagKey) || `No ${tagKey}` : 'Waiting for you');
+  const bucketOf = recency ? recencyBuckets(opts) : null;
+  const groupKey = (c) => (groupBy === 'priority' ? label(levelOf(c)) : groupBy === 'agent' ? agentName(c.agent, visible, state.presence) : bucketOf ? bucketOf(changedAt(c)) : tagKey !== null ? tagOf(c, tagKey) || `No ${tagKey}` : 'Waiting for you');
   // The cards the inbox clears: answered or closed. Search still finds them.
   const dealt = visible.filter((c) => ['closed', 'answered', 'delivered', 'read'].includes(st(c)));
-  const grouped = groupBy === 'none' ? [['Waiting for you', unpinned]] : [...unpinned.reduce((m, c) => m.set(groupKey(c), [...(m.get(groupKey(c)) || []), c]), new Map())];
+  // The last-modified groups keep their order whatever order the cards arrived in, and a group with no card is left out.
+  const byGroup = unpinned.reduce((m, c) => m.set(groupKey(c), [...(m.get(groupKey(c)) || []), c]), new Map());
+  const grouped = groupBy === 'none' ? [['Waiting for you', unpinned]] : recency ? RECENCY_GROUPS.filter((name) => byGroup.has(name)).map((name) => [name, byGroup.get(name)]) : [...byGroup];
   // A group is named by its kind and its value, so another Group by choice has its own collapsed groups and switching
   // back restores them. Under a tag grouping, a group of one value names its tag, so its heading can pin it. A group of
   // cards with no value has no value part, so it can't share the id of a group whose value reads `(none)`.
