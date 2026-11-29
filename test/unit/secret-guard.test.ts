@@ -70,6 +70,17 @@ describe('a command that reads a secret the session asked for', () => {
     assert.match(secrets.missingIn('printf %s "$practice_otp"', AGENT) ?? '', /practice_otp, whose grant on card card-otp ended/);
   });
 
+  it('drops an otp name once the person declines it, as it drops a secret a decline answers', async () => {
+    const secrets = new SecretRequests(() => NOW);
+    const sealing = await secrets.prepare('code = widget otp {"name": "practice_otp", "key": "practice", "purpose": "a practice run"}');
+    const card = { id: 'card-otp', title: 'Practice?', agent: AGENT, otp: ['practice_otp'], body: sealing.body } as unknown as Card;
+    sealing.keep(card.id);
+    assert.match(secrets.missingIn('printf %s "$practice_otp"', AGENT) ?? '', /waiting on card card-otp/);
+    const answer = { card: card.id, version: 1, comment: '', savedAt: NOW, values: { practice_otp: { decline: true } } } as unknown as Answer;
+    await secrets.receive(card, answer);
+    assert.equal(secrets.missingIn('printf %s "$practice_otp"', AGENT), undefined, 'the person decided, so nothing waits on the card');
+  });
+
   it('covers a candidate a secret_access field offers, on the same terms', async () => {
     const secrets = new SecretRequests(() => NOW);
     const sealing = await secrets.prepare('root = Form("DB", b, [f])\nb = Buttons([])\nf = widget secret_access {"name": "DATABASE_URL", "purpose": "the release deploy", "candidates": []}');

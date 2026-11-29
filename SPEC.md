@@ -814,7 +814,7 @@ npm = widget otp {"name": "npm_config_otp", "key": "npm", "purpose": "npm stage 
 
 `name` sets the variable that receives the code. npm reads `npm_config_otp` as its `otp` setting, so `npm stage publish` takes the code with no `--otp` flag, and the code stays out of the command's arguments, which `ps` shows to every user of the machine. `key` gives the label of an enrolled key. `purpose` is one line, at most 300 characters, that says what the code is for. `card_post` fills `publicKey` with the session's key for secret fields. The widget places `OneTimeCode(name, key, purpose, publicKey)`, four string literals, inside a form.
 
-The post records each otp field's name as one the session asked for, as it records a secret field's name. A command that reads that name before the person's approval stops with the card and its purpose. The guard reads the card's current fields, so a revision that drops the otp field drops the guard too, and a redeemed code becomes a live grant until the end of its step.
+The post records each otp field's name as one the session asked for, as it records a secret field's name. A command that reads that name before the person's approval stops with the card and its purpose. The guard reads the card's current fields, so a revision that drops the otp field drops the guard too. A decline, or an answer that leaves the field empty, ends the ask as a declined secret does. A redeemed code becomes a live grant until the end of its step.
 
 On a post or a patch, the inbox lists the names of the card's otp fields in its `otp` field, and sets `otpHolder`, a phrase that says which inbox holds the keys. The agent can't set either.
 

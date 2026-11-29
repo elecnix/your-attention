@@ -148,7 +148,13 @@ export class SecretRequests {
     const granted: string[] = [];
     for (const field of card.otp ?? []) {
       const v = answer.values[field];
-      if (isOtpApproval(v)) this.tickets.set(v.ticket, card.id);
+      if (isOtpApproval(v)) {
+        this.tickets.set(v.ticket, card.id);
+        continue;
+      }
+      // A decline, or a card that came back with no decision on this field, ends the ask: a later command that reads
+      // the name reports nothing waiting on the card, as a sealed field's does.
+      this.forget(field, card.id);
     }
     for (const field of sealedFields(card)) {
       // A secret card that an older inbox stored names its value in `secret` and seals it in `sealed`.
