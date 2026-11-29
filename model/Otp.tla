@@ -6,24 +6,27 @@
 \* enrollment allows, and `Stray`, which it does not. Both sessions hold the machine's one agent
 \* token, so the token never tells them apart.
 \*
-\* The code is at `1cfd505`: `otpEnroll` (:2961) is owner-only, `checkOtp` (:2888) accepts the agent
-\* id the card carries, `readOtp` (:2901) refuses an approval from any role but owner, `decideOtp`
-\* (:2917) mints one ticket and makes the first decision final, `dismiss` (:2584) ends a card's
-\* tickets, `otpRemove` (:2993) and `otpAllow` (:2981) change a key, and `otpRedeem` (:3004) checks
-\* the ticket (:3006-3019), awaits (:3025-3030), and asks `redeemLive` (:3056) again after each
-\* await. `SPEC.md` has the contract and `model/README.md` has the argument behind each invariant.
+\* The code is at `b7709b3`: `otpEnroll` (:3089) is owner-only, `checkOtp` (:2948) accepts the agent
+\* id the card carries and `ownsAgent` (:2968) keeps it with the credential that holds it, `readOtp`
+\* (:2976) refuses an approval from any role but owner, `decideOtp` (:2992) mints one ticket and makes
+\* the first decision final, `dismiss` (:2644) ends a card's tickets, `otpRemove` (:3134) and
+\* `otpAllow` (:3122) change a key, and `otpRedeem` (:3145) checks the ticket, then either asks a
+\* device (`mintOnDevice`, :3211) or computes the code itself, and asks `redeemLive` (:3277) again
+\* after each await. `SPEC.md` has the contract and `model/README.md` has the argument.
 \*
 \* `RedeemStart` is everything before the first await and `RedeemFinish` everything after the last,
 \* so a dismissal, a removal or an allowlist change can land between them. `Recheck` makes the
 \* finish ask again, which `redeemLive` does; without it the finish answers on the strength of the
-\* first check, which is the build before #302.
+\* first check, which is the build before #302. `WrapAt` is "device" for a hosted inbox since #307,
+\* where the Durable Object stores a wrap it cannot open and a device of the person's computes the
+\* code, and "worker" is the build before it.
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS Agent, Stray,          \* the allowed session and another session on the same machine
           Mode,                  \* "local" or "hosted"
           AgentReadsOwnerToken,  \* the agent's user reads an owner credential file
           AgentReadsKeyStore,    \* the agent's user reads otp-keys.json (local only)
-          WrapAt,                \* hosted: "worker" keeps the wrapping key in the Worker; "device" on the person's device
+          WrapAt,                \* hosted: "device" seals the key to the person's devices, which compute a code; "worker" is the build before #307
           OwnerOnly,             \* readOtp refuses an approval from an agent token
           SelfReported,          \* a session names the agent id on its card
           SendsVersion,          \* the approver sends the version it showed
