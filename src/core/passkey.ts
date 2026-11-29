@@ -38,7 +38,8 @@ export interface Passkey {
 /** What GET /v1/passkeys lists: no key material. */
 export interface PasskeyView { id: string; label: string; origin: string; createdAt: number; usedAt: number | null }
 
-interface Challenge { key: string; kind: 'create' | 'get'; token: string; origin: string; at: number }
+/** A challenge keeps the id of the owner token that asked, which is its name in storage and never its secret. */
+interface Challenge { key: string; kind: 'create' | 'get'; tokenId: string; origin: string; at: number }
 
 /** Why the inbox refused a passkey. The route answers it with the status. */
 export class PasskeyError extends Error {
@@ -91,7 +92,12 @@ export function decodeCbor(bytes: Uint8Array, offset = 0, depth = 0): { value: u
     case 0: return { value: arg, end: offset };
     case 1: return { value: -1 - arg, end: offset };
     case 2: need(arg); return { value: bytes.slice(offset, offset + arg), end: offset + arg };
-    case 3: need(arg); return { value: new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes.subarray(offset, offset + arg)), end: offset + arg };
+    case 3: {
+      need(arg);
+      let text: string;
+      try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes.subarray(offset, offset + arg)); } catch { throw new PasskeyError(400, 'a CBOR text string is not UTF-8'); }
+      return { value: text, end: offset + arg };
+    }
     case 4: {
       const list: unknown[] = [];
       for (let i = 0; i < arg; i++) { const r = decodeCbor(bytes, offset, depth + 1); list.push(r.value); offset = r.end; }
@@ -392,25 +398,25 @@ export class PasskeyLock {
   }
 
   /** A new one-time challenge for one owner token on one origin. */
-  private challenge(kind: Challenge['kind'], token: string, origin: string): string {
+  private challenge(kind: Challenge['kind'], tokenId: string, origin: string): string {
     this.sweep();
     const live = this.challenges().sort((a, b) => b.at - a.at);
-    const own = live.filter((c) => c.token === token);
+    const own = live.filter((c) => c.tokenId === tokenId);
     for (const old of own.slice(MAX_CHALLENGES_PER_TOKEN - 1)) this.store.delete('meta', old.key);
     for (const old of live.filter((c) => !own.slice(MAX_CHALLENGES_PER_TOKEN - 1).includes(c)).slice(MAX_CHALLENGES - 1)) this.store.delete('meta', old.key);
     const challenge = toB64url(crypto.getRandomValues(new Uint8Array(32)));
-    this.store.put<Challenge>('meta', `passkey-challenge:${challenge}`, { key: `passkey-challenge:${challenge}`, kind, token, origin, at: this.now() });
+    this.store.put<Challenge>('meta', `passkey-challenge:${challenge}`, { key: `passkey-challenge:${challenge}`, kind, tokenId, origin, at: this.now() });
     return challenge;
   }
 
   /** Take a challenge out of storage, whatever comes next, and refuse one that is not this token's on this origin. */
-  private consume(challenge: string, kind: Challenge['kind'], token: string, origin: string): void {
+  private consume(challenge: string, kind: Challenge['kind'], tokenId: string, origin: string): void {
     if (!/^[A-Za-z0-9_-]{43}$/.test(challenge)) refuse('the passkey answered no challenge of this inbox');
     const c = this.store.get<Challenge>('meta', `passkey-challenge:${challenge}`);
     if (c) this.store.delete('meta', c.key);
     if (!c || c.kind !== kind) refuse('the passkey answered no challenge of this inbox, or one already used');
     const ch = c as Challenge;
-    if (ch.token !== token) refuse('the challenge belongs to another sign-in');
+    if (ch.tokenId !== tokenId) refuse('the challenge belongs to another sign-in');
     if (ch.origin !== origin) refuse(`the challenge was for ${ch.origin}, not for ${origin}`);
     if (this.now() - ch.at > PASSKEY_CHALLENGE_MS) refuse('the challenge expired: try the passkey again');
   }

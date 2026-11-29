@@ -385,7 +385,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
    * the PIN, as it does to reset a forgotten one. */
   async function currentPin(current: unknown, gated: boolean): Promise<Response | undefined> {
     if (!gated) return undefined;
-    if (!validKey(current)) return json({ error: 'send the current PIN\'s key to add a passkey, or add it on the computer that runs the inbox: your-attention pin reset' }, 403);
+    if (!validKey(current)) return json({ error: 'send the current PIN\'s key to change the passkeys, or do it on the computer that runs the inbox: your-attention pin reset' }, 403);
     const r = await inbox.pin.check(String(current));
     return r.ok ? undefined : refused(r);
   }
@@ -687,9 +687,9 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     if (method === 'GET' && a === 'tokens') { owner(); return json(inbox.listTokens()); }
     if (method === 'DELETE' && a === 'tokens' && b) { owner(); inbox.revokeToken(b); return json({ ok: true }); }
 
-    // The passkeys that open a locked tab. A tab adds one only while it is unlocked and proves the PIN it knows, so a
-    // stolen cookie or sign-in link cannot plant a credential of its own. A token of this machine skips the PIN, as it
-    // does to reset a forgotten one.
+    // The passkeys that open a locked tab. Adding one and removing one both need an unlocked tab that proves the PIN it
+    // knows, so a stolen cookie or sign-in link neither plants a credential of its own nor strips the person's. A token
+    // of this machine skips the PIN, as it does to reset a forgotten one.
     if (a === 'passkeys') {
       owner();
       if (method === 'GET' && !b) return json({ passkeys: inbox.passkeys.list() });
@@ -704,7 +704,12 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
         const body = (await readJson<Partial<Registration> & { current?: unknown } | null>(req, BODY_LIMIT.other)) ?? {};
         try { return json({ passkey: await inbox.passkeys.register(me.token, req.headers.get('origin'), body) }); } catch (e) { return refusedPasskey(e); }
       }
-      if (method === 'DELETE' && b) return inbox.passkeys.remove(b) ? json({ ok: true }) : json({ error: 'no such passkey' }, 404);
+      if (method === 'DELETE' && b) {
+        const body = (await readJson<{ current?: unknown } | null>(req, BODY_LIMIT.open)) ?? {};
+        const refusal = await currentPin(body.current, gate.gated);
+        if (refusal) return refusal;
+        return inbox.passkeys.remove(b) ? json({ ok: true }) : json({ error: 'no such passkey' }, 404);
+      }
       return json({ error: 'not found' }, 404);
     }
 

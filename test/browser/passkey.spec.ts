@@ -49,10 +49,12 @@ test('a passkey opens a new tab, and the PIN still opens one', async ({ page }) 
   // The passkey the tab used has counted its assertions.
   expect((await page.context().credentials.get({ rpId: 'localhost' }))[0]?.signCount).toBeGreaterThan(0);
 
-  // A third tab, with the passkeys removed, types the PIN.
+  // A third tab, with the passkeys removed, types the PIN. Removal asks for the same PIN as adding one.
   await page.getByRole('button', { name: 'Passkeys' }).click();
   const panel = page.getByRole('form', { name: 'Passkeys' });
-  await panel.getByRole('button', { name: 'Remove' }).click();
+  await expect(panel.getByRole('button', { name: 'Remove' }).first()).toBeDisabled();
+  await panel.getByLabel('Current PIN').fill('2468');
+  await panel.getByRole('button', { name: 'Remove' }).first().click();
   await expect(panel.getByText('This inbox holds no passkey yet.')).toBeVisible();
   const third = await page.context().newPage();
   await third.goto(at());
@@ -60,6 +62,24 @@ test('a passkey opens a new tab, and the PIN still opens one', async ({ page }) 
   await third.getByLabel('PIN').fill('2468');
   await third.getByRole('button', { name: 'Unlock' }).click();
   await expect(third.locator('.bar .pill.on')).toBeVisible();
+});
+
+test('a lockout holds back the PIN, and the passkey still opens the tab', async ({ page }) => {
+  await virtualAuthenticator(page);
+  await enrolPasskey(page);
+  // Five wrong keys, as another tab would send them, start the lockout the page shows.
+  for (let i = 0; i < 5; i++) await inbox.server.inbox.pin.check('0'.repeat(64));
+  expect(inbox.server.inbox.pin.status().lockedUntil).toBeTruthy();
+
+  const tab = await page.context().newPage();
+  await tab.goto(at());
+  await expect(tab.getByText(/Too many wrong PINs/)).toBeVisible();
+  await expect(tab.getByRole('button', { name: 'Unlock' })).toBeDisabled();
+  // The lockout guards the PIN, and the passkey answers the fingerprint instead of a guess.
+  await tab.getByRole('button', { name: 'Use a passkey' }).click();
+  await expect(tab.locator('.bar .pill.on')).toBeVisible();
+  // It spends no try and it lifts no lockout.
+  expect(inbox.server.inbox.pin.status().lockedUntil).toBeTruthy();
 });
 
 test('a cancelled passkey leaves the PIN working, with a message and no wait', async ({ page }) => {

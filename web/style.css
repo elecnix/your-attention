@@ -227,7 +227,7 @@
   .pin-passkey { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin: 8px 0; }
   .passkeys { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 8px; }
   .passkey { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
-  .passkey-label { font-weight: 600; }
+  .passkey-label { font-weight: 600 !important; }
   .passkey-facts { color: var(--muted); font-size: calc(13px * var(--text-scale)); flex: 1; }
   .passkey-name { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); width: 12em; }
   .html-answer { display: grid; gap: 12px; margin-top: 14px; }

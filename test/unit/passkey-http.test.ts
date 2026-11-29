@@ -221,12 +221,13 @@ describe('a passkey beside the PIN', () => {
     const impostor = await FakeAuthenticator.make(fake.id);
     const forged = await fake.assert(ORIGIN, lock.options, { signWith: impostor, count: 9 });
     assert.equal((await s.call('POST', '/v1/unlock/passkey', { cookie: s.link, body: forged })).status, 401);
-    // And a passkey whose credential the inbox does not know.
-    const unknown = await FakeAuthenticator.make();
+    // And a credential the inbox never kept, with a challenge of its own so the refusal is the unknown id's.
     const stranger = await FakeAuthenticator.make();
-    const noSuch = await stranger.assert(ORIGIN, lock.options);
-    void unknown;
-    assert.equal((await s.call('POST', '/v1/unlock/passkey', { cookie: s.link, body: noSuch })).status, 401);
+    const fresh = await locked(fake, s);
+    const noSuch = await stranger.assert(ORIGIN, fresh.options);
+    const refused = await s.call('POST', '/v1/unlock/passkey', { cookie: s.link, body: noSuch });
+    assert.equal(refused.status, 401);
+    assert.match(((await s.json<{ error?: string }>(refused)).error ?? ''), /no such passkey/);
 
     assert.equal(s.inbox.pin.status().triesLeft, PIN_TRIES, 'a failed passkey spends no PIN try');
     const pin = await s.unlockWithPin();
@@ -389,10 +390,25 @@ describe('a passkey beside the PIN', () => {
     const list = await s.json<{ passkeys: { id: string; createdAt: number }[] }>(await s.call('GET', '/v1/passkeys', { cookie: s.link, unlock: page.unlock }));
     assert.deepEqual(list.passkeys.map((p) => p.id), [newer.id, older.id]);
     assert.deepEqual(list.passkeys.map((p) => p.createdAt), [1_500_000, 2_000_000]);
-    // And removing one leaves the other.
-    assert.equal((await s.call('DELETE', `/v1/passkeys/${older.id}`, { cookie: s.link, unlock: page.unlock })).status, 200);
+    // And removing one leaves the other, under the same PIN rule as adding one.
+    assert.equal((await s.call('DELETE', `/v1/passkeys/${older.id}`, { cookie: s.link, unlock: page.unlock })).status, 403);
+    assert.equal((await s.call('DELETE', `/v1/passkeys/${older.id}`, { cookie: s.link, unlock: page.unlock, body: { current: await s.key('1111') } })).status, 401);
+    assert.equal((await s.call('DELETE', `/v1/passkeys/${older.id}`, { cookie: s.link, unlock: page.unlock, body: { current: await page.current() } })).status, 200);
     const left = await s.json<{ passkeys: { id: string }[] }>(await s.call('GET', '/v1/passkeys', { cookie: s.link, unlock: page.unlock }));
     assert.deepEqual(left.passkeys.map((p) => p.id), [newer.id]);
+  });
+
+  it('refuses a CBOR text string that is not UTF-8 with a 400, not a crash', async () => {
+    const s = await setup();
+    const page = await s.page();
+    const fake = await FakeAuthenticator.make();
+    const options = await s.json<CreationOptions>(await s.call('POST', '/v1/passkeys/options', { cookie: s.link, unlock: page.unlock, body: { current: await page.current() } }));
+    const good = await fake.create(ORIGIN, options);
+    // A CBOR map whose `fmt` value is a one-byte text string of 0xff, which no UTF-8 decoder takes.
+    const broken = new Uint8Array([0xa1, 0x63, 0x66, 0x6d, 0x74, 0x61, 0xff]);
+    const res = await s.call('POST', '/v1/passkeys', { cookie: s.link, unlock: page.unlock, body: { ...good, attestationObject: toB64url(broken) } });
+    assert.equal(res.status, 400);
+    assert.match(((await s.json<{ error?: string }>(res)).error ?? ''), /UTF-8/);
   });
 
   it('takes an RS256 credential as well as an ES256 one', async () => {

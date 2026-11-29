@@ -123,20 +123,18 @@ The inbox refuses a request with 423 `{error, locked: true}` when the request si
 
 | Route | Who | Does |
 | -- | -- | -- |
-| `GET /v1/pin` | owner | `{set, salt, iterations, newIterations, neverAsk, unlocked, lockedUntil, triesLeft, exempt}` |
-| `POST /v1/unlock {key}` | owner | `{unlock, idleMs}`, or 401 `{triesLeft}`, or 429 `{lockedUntil}` with `retry-after` |
-| `PUT /v1/pin {key, salt, iterations, current}` | owner | Sets the PIN. A gated caller sends `current` when a PIN exists, and gets a fresh `unlock`. |
-| `DELETE /v1/pin {current}` | owner | Removes the PIN, with the same rule for `current`. |
-| `PUT /v1/pin/never-ask {neverAsk}` | owner | Stores whether the page and the CLI offer to set a PIN. |
-| `POST /v1/lock` | owner | Ends the unlock token in the request's header. |
 | `GET /v1/pin` | owner | `{set, passkeys, salt, iterations, newIterations, neverAsk, unlocked, lockedUntil, triesLeft, exempt}` |
+| `POST /v1/unlock {key}` | owner | `{unlock, idleMs}`, or 401 `{triesLeft}`, or 429 `{lockedUntil}` with `retry-after` |
 | `POST /v1/unlock/passkey/options` | owner | The WebAuthn options for a passkey of this origin: `{challenge, rpId, timeout, userVerification, allowCredentials}`. 409 when the inbox has no PIN or no passkey at this address. |
 | `POST /v1/unlock/passkey {id, clientDataJSON, authenticatorData, signature}` | owner | `{unlock, idleMs}`, the same token `POST /v1/unlock` returns, or 401. |
-| `DELETE /v1/pin {current}` | owner | Removes the PIN, and every passkey with it, with the same rule for `current`. |
+| `PUT /v1/pin {key, salt, iterations, current}` | owner | Sets the PIN. A gated caller sends `current` when a PIN exists, and gets a fresh `unlock`. |
+| `DELETE /v1/pin {current}` | owner | Removes the PIN and every passkey with it, with the same rule for `current`. |
+| `PUT /v1/pin/never-ask {neverAsk}` | owner | Stores whether the page and the CLI offer to set a PIN. |
+| `POST /v1/lock` | owner | Ends the unlock token in the request's header. |
 | `GET /v1/passkeys` | owner | `{passkeys: [{id, label, origin, createdAt, usedAt}]}`, oldest first, with no key material. |
 | `POST /v1/passkeys/options {current}` | owner, unlocked | The WebAuthn options that enrol a passkey on this origin. A gated tab sends `current`, the key of the PIN it knows. 409 when the inbox has no PIN, and when it already keeps 20 passkeys. |
 | `POST /v1/passkeys {clientDataJSON, attestationObject, transports, label}` | owner, unlocked | `{passkey}`, after checking the challenge, the origin, the RP ID, the user-verification flag and the credential. 401 for an assertion of a challenge that is gone, or for another origin. |
-| `DELETE /v1/passkeys/<id>` | owner | Removes one passkey. Its device types the PIN from then on. |
+| `DELETE /v1/passkeys/<id> {current}` | owner, unlocked | Removes one passkey, under the same rule for `current` as adding one. Its device types the PIN from then on. |
 
 The page sends its unlock token in the `x-your-attention-unlock` header. The page socket and the event stream can't send headers, so they put it in `unlock=`. The page keeps the token in `sessionStorage` under `ya-unlock:<page path>`, never in `localStorage` or a cookie, so closing the tab ends it. Each unlock token belongs to the owner token that unlocked, and the inbox stores its SHA-256 hash in `meta`. The inbox ends a token after 12 hours without a request, at `POST /v1/lock`, when someone revokes its owner token, and when the PIN changes or goes. Then the inbox closes each page socket and event stream that opened with it, with code 4423 on a socket. The message memory never keeps a PIN route's response.
 
@@ -1436,7 +1434,7 @@ A browser runs WebAuthn only in a secure context, so the page offers a passkey a
 
 `POST /v1/passkeys/options` enrols one. Enrolment needs an unlocked tab, with the key of the PIN it knows. A locked tab gets 423, and a tab that brings no key gets 403. So a stolen cookie or sign-in link plants nothing that keeps working once the cookie is gone. The client draws the attestation with `attestation: "none"`. The inbox takes ES256 and RS256 credentials. It reads the credential id and the COSE public key out of the authenticator data, and applies the same origin, RP ID and user-verification rules. It then stores the credential id, the public key as a JWK, the algorithm, the transports, a label, the origin, the RP ID and the times in `meta` under `passkey:<id>`, where `id` is the first 16 hex digits of the SHA-256 of the credential id. An inbox holds 20. The credential's private key stays in the authenticator, which the inbox never receives.
 
-`DELETE /v1/passkeys/<id>` removes one from an unlocked tab or from a token of the machine that runs the inbox. `DELETE /v1/pin` removes every passkey with the PIN, because a passkey opens the same tab as the PIN, and a PIN set afterwards must not bring an old credential back. `your-attention pin reset` sets a new PIN and leaves the passkeys in place; a device that was lost is revoked through `GET /v1/tokens` like any other, or its passkey is removed here. `GET /v1/pin` reports how many passkeys the inbox holds, so a locked page shows the button only when one could open it.
+`DELETE /v1/passkeys/<id>` removes one, and it needs the same `current` as adding one: a tab with a live unlock token sends the key of the PIN it knows, and a token of the machine that runs the inbox skips it. `DELETE /v1/pin` removes every passkey with the PIN, because a passkey opens the same tab as the PIN, and a PIN set afterwards must not bring an old credential back. `your-attention pin reset` sets a new PIN and leaves the passkeys in place; a device that was lost is revoked through `GET /v1/tokens` like any other, or its passkey is removed here. `GET /v1/pin` reports how many passkeys the inbox holds, so a locked page shows the button when there is one to try. The count names the credentials of the whole inbox, and a passkey belongs to one origin, so a tab at an address with none answers 409 on its options route: the page then removes the button and asks for the PIN.
 
 ## The terminal client
 

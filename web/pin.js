@@ -117,12 +117,14 @@ export function PinUnlock({ onUnlocked }) {
     setError(r.status === 401 ? `Wrong PIN. ${r.body.triesLeft} ${r.body.triesLeft === 1 ? 'try' : 'tries'} left before a wait.` : r.body.error || 'The inbox refused the PIN.');
   };
   const usePasskey = async () => {
-    if (busy || locked) return;
+    if (busy) return;
     setBusy(true);
     setError(null);
     const r = await passkeyUnlock().catch(() => ({ status: 0, body: { error: 'The inbox did not answer.' } }));
     setBusy(false);
     if (r.status === 200 && r.body.unlock) { unlockToken.set(r.body.unlock); onUnlocked(); return; }
+    // No passkey at this address: the button goes, and the sentence says to type the PIN.
+    if (r.status === 409) setPasskeys(0);
     // A cancelled or failed passkey leaves the form exactly where it was, and the PIN still opens the tab.
     setError(r.body.error || 'The passkey did not open this tab. Type the PIN.');
   };
@@ -130,14 +132,14 @@ export function PinUnlock({ onUnlocked }) {
     h('h2', null, 'Unlock your inbox'),
     h('p', null, 'Type the PIN of this inbox. Each new tab asks for it, and closing the tab locks it again.'),
     PASSKEYS && passkeys > 0 && h('div', { className: 'pin-passkey' },
-      h('button', { type: 'button', className: 'btn', onClick: usePasskey, disabled: busy || !!locked }, busy ? 'Waiting for the passkey…' : 'Use a passkey'),
+      h('button', { type: 'button', className: 'btn', onClick: usePasskey, disabled: busy }, busy ? 'Waiting for the passkey…' : 'Use a passkey'),
       h('span', { className: 'pin-help' }, 'Approve it with your fingerprint or face, on the device that holds it.')),
     h('div', { className: 'pin-row' },
       pinInput({ value: pin, onChange: setPin, autoFocus: true, autoComplete: 'current-password', 'aria-label': 'PIN', disabled: !!locked }),
       h('button', { type: 'submit', className: 'btn primary', disabled: pin.length !== 4 || !!locked || busy }, busy ? 'Checking…' : 'Unlock')),
     locked && h('p', { className: 'pin-error', role: 'status' }, `Too many wrong PINs. Try again in ${wait(until - now)}.`),
     !locked && progress !== null && h('p', { className: 'pin-help', role: 'status' }, progressText(progress)),
-    !locked && error && h('p', { className: 'pin-error', role: 'alert' }, error),
+    error && h('p', { className: 'pin-error', role: 'alert' }, error),
     h('p', { className: 'pin-help' }, 'Forgot it? ', LAPTOP.test(location.hostname)
       ? h(React.Fragment, null, 'On the computer that runs the inbox, run ', h('code', null, 'your-attention pin reset'), '.')
       : h(React.Fragment, null, 'On a computer paired with this inbox as owner, run ', h('code', null, 'your-attention pin reset'), '.')));
@@ -194,7 +196,11 @@ export function PasskeyForm({ onClose }) {
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState(null);
   const [note, setNote] = React.useState(null);
-  const load = () => passkeyList().then((p) => setList(p));
+  const load = () => passkeyList().then((p) => {
+    // A list that did not load says so, rather than leaving the panel reading forever.
+    if (p === null) setError('The inbox did not answer with its passkeys. Close this panel and open it again.');
+    setList(p);
+  }, () => { setError('The inbox did not answer with its passkeys. Close this panel and open it again.'); setList([]); });
   React.useEffect(() => { load(); }, []);
   const add = async (e) => {
     e.preventDefault();
@@ -210,12 +216,20 @@ export function PasskeyForm({ onClose }) {
     setNote(`This browser is a passkey of this inbox. It opens a tab here after your fingerprint or face.`);
     load();
   };
-  const remove = (id) => {
+  // Removing one proves the same PIN as adding one, so a stolen cookie neither plants a credential nor strips one.
+  const remove = async (id) => {
+    if (current.length !== 4) return setError('Type the current PIN to remove a passkey.');
     setBusy(true);
-    fetch(`${BASE}v1/passkeys/${encodeURIComponent(id)}`, { method: 'DELETE', headers: { 'x-your-attention': '1' } })
-      .then((r) => (r.ok ? null : r.json().then((d) => Promise.reject(new Error(d.error || `The inbox answered ${r.status}.`)))))
-      .then(() => { setNote('That passkey is gone. Its device types the PIN from now on.'); return load(); }, (e) => setError(e.message || 'That passkey did not go.'))
-      .finally(() => setBusy(false));
+    setError(null);
+    setNote(null);
+    const key = await currentKey(current).catch(() => null);
+    if (!key) { setBusy(false); return setError('This page could not derive the PIN\'s key.'); }
+    const r = await send('DELETE', `v1/passkeys/${encodeURIComponent(id)}`, { current: key }).catch(() => ({ status: 0, body: { error: 'The inbox did not answer.' } }));
+    setBusy(false);
+    setCurrent('');
+    if (r.status !== 200) return setError(r.body.error || 'That passkey did not go.');
+    setNote('That passkey is gone. Its device types the PIN from now on.');
+    load();
   };
   return h('form', { className: 'usage-notice pin-form', 'aria-label': 'Passkeys', onSubmit: add },
     h('p', null, 'A passkey opens a tab of this inbox after your fingerprint or face, on this browser and on the others you enrol. It never replaces the PIN: a lost device types the PIN, or resets it on the computer that runs the inbox.'),
@@ -224,7 +238,7 @@ export function PasskeyForm({ onClose }) {
     list && list.length > 0 && h('ul', { className: 'passkeys' }, list.map((p) => h('li', { key: p.id, className: 'passkey' },
       h('span', { className: 'passkey-label' }, p.label),
       h('span', { className: 'passkey-facts' }, `${p.origin} · added ${new Date(p.createdAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}${p.usedAt ? ` · last used ${new Date(p.usedAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}` : ' · never used'}`),
-      h('button', { type: 'button', className: 'btn', onClick: () => remove(p.id), disabled: busy }, 'Remove')))),
+      h('button', { type: 'button', className: 'btn', onClick: () => remove(p.id), disabled: busy || current.length !== 4 }, 'Remove')))),
     h('div', { className: 'pin-row' },
       h('label', null, 'Current PIN ', pinInput({ value: current, onChange: setCurrent, autoComplete: 'current-password' })),
       h('label', null, 'Name ', h('input', { className: 'passkey-name', value: label, maxLength: 60, onChange: (e) => setLabel(e.target.value), 'aria-label': 'Name' }))),
