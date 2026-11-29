@@ -68,7 +68,7 @@ test/browser/      Playwright on the page, two people in two browser contexts, a
 
 `orphaned` reads a card in `open` whose agent has been offline for an hour, or whose agent retired with no living ancestor, and another session may then claim it. A card moves to another agent only after Bellwether reports a retirement, and a closed stream doesn't move it ([SPEC.md](SPEC.md#a-card-whose-agent-retired)).
 
-A card for another person carries no secret, no password, no one-time code, no HTML, no approval and no pasted file, and it cannot be revised, dismissed or answered here ([DP46](PRINCIPLES.md#dp46-a-card-reaches-another-person-only-through-an-accepted-invite), [SPEC.md](SPEC.md#cards-to-another-person)). Its state here is `relayed` until the answer comes back.
+A card for another person takes text, options, questions and a body the page draws, and the inbox answers 400 when that body places a secret, a password or a one-time code, or when the card includes HTML, an approval or a pasted file ([DP46](PRINCIPLES.md#dp46-a-card-goes-to-another-person-only-through-an-accepted-invite), [SPEC.md](SPEC.md#cards-to-another-person)). Its state here is `relayed` until the answer comes back, and here it takes no answer, revision or dismissal.
 
 The inbox derives the state from the card and its answer on every read. `answered` and `delivered` both mean the person answered and no agent has acknowledged yet, so the page's outbox holds your answer waiting for its agent, not a card waiting for you ([DP23](PRINCIPLES.md#dp23-answered-cards-go-to-an-outbox-then-to-sent)).
 
