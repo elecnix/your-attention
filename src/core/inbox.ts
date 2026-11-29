@@ -214,7 +214,7 @@ export interface InboxOptions {
   otpKeys?: OtpKeyStore | undefined;
   /** Whether a new card pushes to a device that collapsed these groups. The page's own rule, `notifies` in web/queue.js,
    * which an adapter passes in because the core imports only the core. Without it, every new card pushes to every device. */
-  pushRule?: ((state: ReturnType<Inbox['summaryState']>, card: CardSummary, collapsed: ReadonlySet<string>) => boolean) | undefined;
+  pushRule?: ((state: ReturnType<Inbox['summaryState']>, card: CardSummary, collapsed: ReadonlySet<string>, clock?: { timeZone?: string; firstDay?: number }) => boolean) | undefined;
   /** How long a push waits before its retry. Tests pass an instant one. */
   pushWait?: ((ms: number) => Promise<void>) | undefined;
   /** One line for the inbox's log, such as why an answer waits for a connection that cannot carry it. Without it, nothing
@@ -231,6 +231,10 @@ export interface PushDevice {
   auth: string;
   /** The ids of the groups the device's page collapsed, which the page sends each time they change. */
   collapsed: string[];
+  /** The device's own time zone, and the first day of its week with 0 for Sunday. The last-modified groups follow the
+   * calendar that collapsed them, which is the device's, never this machine's. */
+  timeZone?: string;
+  firstDay?: number;
   /** The owner token that saved it. Revoking that token removes the device. */
   token: string;
   savedAt: number;
@@ -293,6 +297,9 @@ export interface PushInput {
   endpoint: string;
   keys: { p256dh: string; auth: string };
   collapsed?: string[];
+  /** The device's own zone and first weekday, so a last-modified group means the same thing here as on its page. */
+  timeZone?: string;
+  firstDay?: number;
 }
 
 const MAX_PUSH_DEVICES = 20;
@@ -1417,14 +1424,26 @@ export class Inbox {
     if (!Array.isArray(collapsed) || collapsed.length > MAX_COLLAPSED || collapsed.some((g) => typeof g !== 'string' || g.length > 300)) {
       throw new InboxError(400, `collapsed must list at most ${MAX_COLLAPSED} group ids, as text`);
     }
+    // A page sends its subscription again on every open, and again whenever its collapsed groups change, so a value it
+    // leaves out now keeps the one it gave before.
+    const known = this.store.get<PushDevice>('pushes', endpoint);
+    const timeZone = input.timeZone === undefined ? known?.timeZone : String(input.timeZone);
+    if (timeZone !== undefined) {
+      try { new Intl.DateTimeFormat('en-US', { timeZone }); } catch { throw new InboxError(400, 'timeZone must be a zone this runtime knows, such as Europe/Paris'); }
+    }
+    const firstDay = input.firstDay === undefined ? known?.firstDay : input.firstDay;
+    if (firstDay !== undefined && !(Number.isInteger(firstDay) && firstDay >= 0 && firstDay <= 6)) {
+      throw new InboxError(400, 'firstDay must be 0 for Sunday through 6 for Saturday');
+    }
     const id = endpoint;
-    if (!this.store.get('pushes', id) && this.pushCount() >= MAX_PUSH_DEVICES) {
+    if (!known && this.pushCount() >= MAX_PUSH_DEVICES) {
       throw new InboxError(400, `this inbox pushes to at most ${MAX_PUSH_DEVICES} devices: turn off Notify me on one you no longer use`);
     }
-    // A page sends its subscription again on every open, so the marks this device gave must survive the save.
-    const known = this.store.get<PushDevice>('pushes', id);
+    // The marks this device gave must survive a save that does not repeat them.
     this.store.put<PushDevice>('pushes', id, {
       id, endpoint, p256dh, auth, collapsed, token: caller.token, savedAt: this.now(),
+      ...(timeZone === undefined ? {} : { timeZone }),
+      ...(firstDay === undefined ? {} : { firstDay }),
       ...(known?.closable === true ? { closable: true } : {}),
       ...(known?.silentPush === true ? { silentPush: true } : {}),
       ...(known?.sweep ? { sweep: known.sweep } : {}),
@@ -1476,7 +1495,7 @@ export class Inbox {
     const to = devices.filter((d) => {
       if (!this.pushRule || !d.collapsed.length) return true;
       const c = summary();
-      return !c || !state || this.pushRule(state, c, new Set(d.collapsed));
+      return !c || !state || this.pushRule(state, c, new Set(d.collapsed), { ...(d.timeZone === undefined ? {} : { timeZone: d.timeZone }), ...(d.firstDay === undefined ? {} : { firstDay: d.firstDay }) });
     });
     if (!to.length) return;
     const title = [...card.title];
@@ -2001,7 +2020,10 @@ export class Inbox {
   setStatus(caller: Caller, id: string, status: string): Card {
     const card = this.owned(caller, id);
     const clean = String(status ?? '').trim().slice(0, 60);
-    const next = { ...card, status: clean || undefined };
+    // A label that does not change the card leaves its moment alone, so a repeated write does not move the card up the
+    // person's last-modified list. The write is one synchronous step, so the moment cannot interleave with another.
+    const label = clean || undefined;
+    const next = { ...card, status: label, statusAt: label === card.status ? card.statusAt : label ? this.now() : undefined };
     this.store.put('cards', id, next);
     this.emit({ type: 'change', card: id });
     return next;
@@ -2246,8 +2268,8 @@ export class Inbox {
   private checkGroupBy(groupBy: unknown): string {
     const raw = typeof groupBy === 'string' && groupBy.startsWith('tag:') ? groupBy.slice(4) : '';
     const key = raw.trim();
-    if (!(groupBy === 'none' || groupBy === 'priority' || groupBy === 'agent' || (key.length >= 1 && key.length <= MAX_TAG_CHARS))) {
-      throw new InboxError(400, 'groupBy must be none, priority, agent or tag:<key>');
+    if (!(groupBy === 'none' || groupBy === 'priority' || groupBy === 'agent' || groupBy === 'recency' || (key.length >= 1 && key.length <= MAX_TAG_CHARS))) {
+      throw new InboxError(400, 'groupBy must be none, priority, agent, recency or tag:<key>');
     }
     // The key is stored the way it is matched, so `tag: topic ` groups the cards tagged `topic`.
     return key && groupBy !== 'none' ? `tag:${key}` : groupBy as string;
