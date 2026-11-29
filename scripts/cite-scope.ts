@@ -8,7 +8,8 @@
 // Usage: node scripts/cite-scope.ts [--config FILE] [PATH...]
 //
 // Each PATH prints `review` or `skip <pattern>`. The exit status answers whether Cite has anything to review: 0 when at
-// least one path is reviewed, or when no path was given; 1 when every path is skipped. A mixed change stays 0, so a caller
+// least one path is reviewed, or when no path was given; 1 when every path is skipped; 2 when the config cannot be read
+// or parsed. A mixed change stays 0, so a caller
 // never mistakes one skipped file for an empty scope.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -160,7 +161,15 @@ if (isMain) {
     if (argv[i] === '--config') { config = path.resolve(argv[++i] ?? ''); continue; }
     paths.push(argv[i]!);
   }
-  const scope = readCiteConfig(config);
+  // A config this script cannot read or parse is its own failure, never "nothing to review": a caller that read 1 here
+  // would skip Cite for a change a person believes it read.
+  let scope: CiteScope;
+  try {
+    scope = readCiteConfig(config);
+  } catch (e) {
+    console.error(`cite-scope: ${(e as Error).message}`);
+    process.exit(2);
+  }
   let reviewed = 0;
   for (const file of paths) {
     const glob = skipPattern(file, scope.ignore);

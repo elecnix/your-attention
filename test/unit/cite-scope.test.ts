@@ -77,6 +77,9 @@ describe('Cite leaves the TLA+ specifications out of its scope', () => {
     assert.equal(mixed.status, 0, 'one reviewed path means Cite has something to review');
     assert.match(mixed.out, /^review src\/core\/inbox\.ts$/m);
     assert.equal(run().status, 0, 'no path asks nothing, and asserts nothing');
+    const missing = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'scripts', 'cite-scope.ts'), '--config', path.join(ROOT, 'test', 'fixtures', 'cite-absent.yml'), 'model/Otp.tla'], { encoding: 'utf8' });
+    assert.equal(missing.status, 2, 'a config that cannot be read is not "nothing to review"');
+    assert.match(missing.stderr, /cite-scope: /);
   });
 
   it('adds no pattern when the config names none', () => {
