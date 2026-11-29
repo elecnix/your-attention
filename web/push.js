@@ -3,6 +3,7 @@
 // import, so a test can run them without a browser.
 
 import { staleNotices, sweepLine, sweepOutcome } from './notices.js';
+import { firstDayOfWeek } from './recency.js';
 
 /** Whether the device is an iPhone or an iPad. iPadOS Safari reports a Mac unless the person asks for the mobile site, and a Mac has no touch screen. */
 export function isIos(userAgent, touchPoints = 0) {
@@ -60,7 +61,8 @@ export async function enablePush({ base, collapsed, api, notification = Notifica
     sub = null;
   }
   sub ||= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
-  const saved = await api(`${base}v1/push`, { ...sub.toJSON(), collapsed: [...collapsed] }, 'PUT');
+  // The inbox groups a card by last modified on this device's calendar, since these are the groups this device collapsed.
+  const saved = await api(`${base}v1/push`, { ...sub.toJSON(), collapsed: [...collapsed], timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, firstDay: firstDayOfWeek() }, 'PUT');
   if (!saved.ok) throw new Error(`the inbox did not save this device (${saved.status})`);
   return sub;
 }

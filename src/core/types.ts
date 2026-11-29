@@ -478,6 +478,9 @@ export interface Card {
   asked?: boolean;
   /** A state label the agent sets, such as "waiting on CI". */
   status?: string;
+  /** When the agent set the current state label, in epoch milliseconds. A revision keeps the card's `updatedAt`, so a
+   * passive read such as the last-modified grouping needs its own moment for a label. */
+  statusAt?: number;
   /** When the card stops waiting for an answer, in epoch milliseconds. */
   expiresAt?: number;
   /** How much the agent thinks the card matters, from 1 to 5. */

@@ -214,7 +214,7 @@ export interface InboxOptions {
   otpKeys?: OtpKeyStore | undefined;
   /** Whether a new card pushes to a device that collapsed these groups. The page's own rule, `notifies` in web/queue.js,
    * which an adapter passes in because the core imports only the core. Without it, every new card pushes to every device. */
-  pushRule?: ((state: ReturnType<Inbox['summaryState']>, card: CardSummary, collapsed: ReadonlySet<string>) => boolean) | undefined;
+  pushRule?: ((state: ReturnType<Inbox['summaryState']>, card: CardSummary, collapsed: ReadonlySet<string>, clock?: { timeZone?: string; firstDay?: number }) => boolean) | undefined;
   /** How long a push waits before its retry. Tests pass an instant one. */
   pushWait?: ((ms: number) => Promise<void>) | undefined;
   /** One line for the inbox's log, such as why an answer waits for a connection that cannot carry it. Without it, nothing
@@ -231,6 +231,10 @@ export interface PushDevice {
   auth: string;
   /** The ids of the groups the device's page collapsed, which the page sends each time they change. */
   collapsed: string[];
+  /** The device's own time zone, and the first day of its week with 0 for Sunday. The last-modified groups follow the
+   * calendar that collapsed them, which is the device's, never this machine's. */
+  timeZone?: string;
+  firstDay?: number;
   /** The owner token that saved it. Revoking that token removes the device. */
   token: string;
   savedAt: number;
@@ -293,6 +297,9 @@ export interface PushInput {
   endpoint: string;
   keys: { p256dh: string; auth: string };
   collapsed?: string[];
+  /** The device's own zone and first weekday, so a last-modified group means the same thing here as on its page. */
+  timeZone?: string;
+  firstDay?: number;
 }
 
 const MAX_PUSH_DEVICES = 20;
@@ -936,7 +943,7 @@ export class Inbox {
     const secrets = body === undefined ? [] : secretInputs(String(body));
     if (body !== undefined && secrets.length) this.checkCandidates(String(body), before?.body);
     const privileged = body === undefined ? [] : this.checkPrivileged(privilegedActions(String(body)), secrets);
-    const otp = body === undefined ? [] : this.checkOtp(oneTimeCodes(String(body)), agent, [...secrets, ...privileged]);
+    const otp = body === undefined ? [] : this.checkOtp(oneTimeCodes(String(body)), agent, [...secrets, ...privileged], caller);
     let widgets = before?.widgets;
     let responses = before?.responses;
     if (expanded) {
@@ -1421,14 +1428,26 @@ export class Inbox {
     if (!Array.isArray(collapsed) || collapsed.length > MAX_COLLAPSED || collapsed.some((g) => typeof g !== 'string' || g.length > 300)) {
       throw new InboxError(400, `collapsed must list at most ${MAX_COLLAPSED} group ids, as text`);
     }
+    // A page sends its subscription again on every open, and again whenever its collapsed groups change, so a value it
+    // leaves out now keeps the one it gave before.
+    const known = this.store.get<PushDevice>('pushes', endpoint);
+    const timeZone = input.timeZone === undefined ? known?.timeZone : String(input.timeZone);
+    if (timeZone !== undefined) {
+      try { new Intl.DateTimeFormat('en-US', { timeZone }); } catch { throw new InboxError(400, 'timeZone must be a zone this runtime knows, such as Europe/Paris'); }
+    }
+    const firstDay = input.firstDay === undefined ? known?.firstDay : input.firstDay;
+    if (firstDay !== undefined && !(Number.isInteger(firstDay) && firstDay >= 0 && firstDay <= 6)) {
+      throw new InboxError(400, 'firstDay must be 0 for Sunday through 6 for Saturday');
+    }
     const id = endpoint;
-    if (!this.store.get('pushes', id) && this.pushCount() >= MAX_PUSH_DEVICES) {
+    if (!known && this.pushCount() >= MAX_PUSH_DEVICES) {
       throw new InboxError(400, `this inbox pushes to at most ${MAX_PUSH_DEVICES} devices: turn off Notify me on one you no longer use`);
     }
-    // A page sends its subscription again on every open, so the marks this device gave must survive the save.
-    const known = this.store.get<PushDevice>('pushes', id);
+    // The marks this device gave must survive a save that does not repeat them.
     this.store.put<PushDevice>('pushes', id, {
       id, endpoint, p256dh, auth, collapsed, token: caller.token, savedAt: this.now(),
+      ...(timeZone === undefined ? {} : { timeZone }),
+      ...(firstDay === undefined ? {} : { firstDay }),
       ...(known?.closable === true ? { closable: true } : {}),
       ...(known?.silentPush === true ? { silentPush: true } : {}),
       ...(known?.sweep ? { sweep: known.sweep } : {}),
@@ -1480,7 +1499,7 @@ export class Inbox {
     const to = devices.filter((d) => {
       if (!this.pushRule || !d.collapsed.length) return true;
       const c = summary();
-      return !c || !state || this.pushRule(state, c, new Set(d.collapsed));
+      return !c || !state || this.pushRule(state, c, new Set(d.collapsed), { ...(d.timeZone === undefined ? {} : { timeZone: d.timeZone }), ...(d.firstDay === undefined ? {} : { firstDay: d.firstDay }) });
     });
     if (!to.length) return;
     const title = [...card.title];
@@ -2005,7 +2024,10 @@ export class Inbox {
   setStatus(caller: Caller, id: string, status: string): Card {
     const card = this.owned(caller, id);
     const clean = String(status ?? '').trim().slice(0, 60);
-    const next = { ...card, status: clean || undefined };
+    // A label that does not change the card leaves its moment alone, so a repeated write does not move the card up the
+    // person's last-modified list. The write is one synchronous step, so the moment cannot interleave with another.
+    const label = clean || undefined;
+    const next = { ...card, status: label, statusAt: label === card.status ? card.statusAt : label ? this.now() : undefined };
     this.store.put('cards', id, next);
     this.emit({ type: 'change', card: id });
     return next;
@@ -2250,8 +2272,8 @@ export class Inbox {
   private checkGroupBy(groupBy: unknown): string {
     const raw = typeof groupBy === 'string' && groupBy.startsWith('tag:') ? groupBy.slice(4) : '';
     const key = raw.trim();
-    if (!(groupBy === 'none' || groupBy === 'priority' || groupBy === 'agent' || (key.length >= 1 && key.length <= MAX_TAG_CHARS))) {
-      throw new InboxError(400, 'groupBy must be none, priority, agent or tag:<key>');
+    if (!(groupBy === 'none' || groupBy === 'priority' || groupBy === 'agent' || groupBy === 'recency' || (key.length >= 1 && key.length <= MAX_TAG_CHARS))) {
+      throw new InboxError(400, 'groupBy must be none, priority, agent, recency or tag:<key>');
     }
     // The key is stored the way it is matched, so `tag: topic ` groups the cards tagged `topic`.
     return key && groupBy !== 'none' ? `tag:${key}` : groupBy as string;
@@ -2889,8 +2911,11 @@ export class Inbox {
   // ---- one-time codes ----
 
   /** The OneTimeCode fields of a body, checked against the keys this inbox holds and the posting session: their names. */
-  private checkOtp(fields: OtpField[], agent: string, taken: string[]): string[] {
+  private checkOtp(fields: OtpField[], agent: string, taken: string[], caller: Caller): string[] {
     if (!fields.length) return [];
+    // A card names a session, and the credential that connected the session is the one that may name it. Without this,
+    // a second credential posts a card saying a session the person trusts, and receives the code that session asked for.
+    if (!this.ownsAgent(caller, agent)) throw new InboxError(403, `${agent} belongs to another credential, so this credential cannot name it on a card. Post the card as a session this credential connected`);
     if (!this.otpKeys) throw new InboxError(400, 'this inbox keeps no one-time code keys, so it cannot compute a code. Your own inbox keeps them, and a hosted one does once its operator sets OTP_KEY_SECRET');
     for (const f of fields) {
       if (taken.includes(f.name)) throw new InboxError(400, `${f.name} names both a one-time code and another sealed field: give each its own name`);
@@ -2899,6 +2924,16 @@ export class Inbox {
       if (!record.allow.includes(agent)) throw new InboxError(403, otpNotAllowed(agent, f.key));
     }
     return fields.map((f) => f.name);
+  }
+
+  /** Whether `caller` may act for the agent id `agent`. The connection that id last reported belongs to the caller's
+   * token, or no live credential claims the id. A token the owner revoked leaves a presence row, and that row owns
+   * nothing, so the agent's next credential can post for it. */
+  private ownsAgent(caller: Caller, agent: string): boolean {
+    if (caller.role === 'owner' || caller.token === '') return true;
+    const row = this.store.get<Presence>('presence', agent);
+    if (!row?.token || row.token === caller.token) return true;
+    return !this.store.get<Token>('tokens', row.token);
   }
 
   /** The decision on each one-time code field of an answer, taken out of `values`: undefined for an empty field. */
@@ -3011,6 +3046,9 @@ export class Inbox {
     const ticket = this.store.get<OtpTicket>('otptickets', id);
     if (!ticket) throw new InboxError(404, `no ticket ${id}: a ticket comes in the answer to an otp card the person approved`);
     if (ticket.token !== caller.token || ticket.agent !== agent) throw new InboxError(403, `ticket ${id} belongs to the session that posted card ${ticket.card}, and only that session redeems it`);
+    // The ticket names a session, and the credential that posted the card must still own that session at redemption:
+    // another credential that took the id over is the one the person's approval would reach.
+    if (!this.ownsAgent(caller, ticket.agent)) throw new InboxError(403, `${ticket.agent} belongs to another credential now, so ticket ${id} was posted by a credential that no longer owns the session. Post a new otp card`);
     if (ticket.issuedAt !== undefined) throw new InboxError(409, `ticket ${id} was used at ${utc(ticket.issuedAt)}: a ticket gives one code. Post a new otp card for another code`);
     const at = this.now();
     if (ticket.endedAt !== undefined && ticket.endedAt <= at) throw new InboxError(410, `ticket ${id} ended at ${utc(ticket.endedAt)}: the person dismissed the card, which sends nothing. Post a new otp card for another code`);
