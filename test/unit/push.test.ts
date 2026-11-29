@@ -445,6 +445,39 @@ describe('push routes', () => {
     assert.equal(inbox.pushCount(), 1);
   });
 
+  it('GET /v1/push/devices shows the owner what each device last reported, and refuses anyone else', async () => {
+    const { call, owner, agent, now } = await http();
+    const phone = await device('phone');
+    const tablet = await device('tablet');
+    assert.equal((await call('PUT', '/v1/push', owner, phone)).status, 200);
+    assert.equal((await call('PUT', '/v1/push', owner, tablet)).status, 200);
+    assert.equal((await call('GET', '/v1/push/devices', agent)).status, 403, 'a sweep names how many notices a device held');
+    assert.equal((await call('GET', '/v1/push/devices', undefined)).status, 401);
+    type Listing = { devices: Array<{ endpoint: string; host: string; savedAt: number; closable: boolean; silentPush: boolean; sweep: Record<string, unknown> | null }> };
+    const listed = async (): Promise<Listing> => (await (await call('GET', '/v1/push/devices', owner)).json()) as Listing;
+    // A device that never reported says so, which is not the same as a sweep that found nothing.
+    const before = await listed();
+    assert.equal(before.devices.length, 2);
+    const quiet = before.devices.find((d) => d.endpoint === tablet.endpoint);
+    assert.equal(quiet?.sweep, null);
+    assert.equal(quiet?.host, 'push.example.invalid');
+    assert.equal(quiet?.closable, false);
+    assert.equal(quiet?.silentPush, false);
+    // The report keeps its own numbers and the moment it came, so the owner can tell a close that took from one that did not.
+    const reportedAt = now();
+    assert.equal((await call('POST', '/v1/push/report', owner, { via: 'page', endpoint: phone.endpoint, before: 3, after: 0, closed: 3, outcome: 'closed', silent: true })).status, 200);
+    const after = await listed();
+    const swept = after.devices.find((d) => d.endpoint === phone.endpoint);
+    assert.deepEqual(swept?.sweep, { at: reportedAt, via: 'page', before: 3, after: 0, closed: 3, outcome: 'closed' });
+    assert.equal(swept?.closable, true);
+    assert.equal(swept?.silentPush, true);
+    assert.equal(after.devices.find((d) => d.endpoint === tablet.endpoint)?.sweep, null, 'one device reporting says nothing about another');
+    // The listing is for reading, not a second copy of the subscription's secrets.
+    const text = await (await call('GET', '/v1/push/devices', owner)).text();
+    assert.ok(!text.includes(phone.keys.auth));
+    assert.ok(!text.includes(phone.keys.p256dh));
+  });
+
   it('never returns the private key in any route', async () => {
     const { call, owner, inbox } = await http();
     await inbox.pushKey();
