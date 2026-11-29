@@ -147,9 +147,9 @@ export class Client {
 
   /** Check that a link leads to the same inbox as the first link. A link to another inbox is skipped,
    * and so is every other link while the client does not know which inbox the first one leads to. */
-  private async sameInbox(url: string): Promise<boolean> {
+  private async sameInbox(url: string, signal?: AbortSignal): Promise<boolean> {
     const idOf = async (u: string): Promise<string | undefined> =>
-      ((await (await fetch(`${u}/v1/info`, { signal: AbortSignal.timeout(5000) })).json()) as { id?: string }).id;
+      ((await (await fetch(`${u}/v1/info`, { signal: signal ?? AbortSignal.timeout(5000) })).json()) as { id?: string }).id;
     if (!this.inboxId) {
       try { this.inboxId = await idOf(this.urls[0] ?? url); } catch { /* the first link is down */ }
     }
@@ -158,7 +158,9 @@ export class Client {
     return (await idOf(url)) === this.inboxId;
   }
 
-  private async call<T>(method: string, route: string, body?: unknown): Promise<T> {
+  /** One call to the inbox. `signal` is the deadline a caller that cannot wait sets, such as the two seconds a report
+   * allows a row: without one, the call waits as long as the inbox takes. */
+  private async call<T>(method: string, route: string, body?: unknown, opts: { signal?: AbortSignal } = {}): Promise<T> {
     // The same message id on every try, so the inbox applies the message once whichever link brings it.
     const headers: Record<string, string> = { authorization: `Bearer ${this.token}`, 'content-type': 'application/json' };
     if (method !== 'GET') headers['x-message-id'] = crypto.randomUUID();
@@ -166,8 +168,8 @@ export class Client {
     for (const url of [this.url, ...this.urls.filter((u) => u !== this.url)]) {
       let res: Response;
       try {
-        if (url !== this.url && !(await this.sameInbox(url))) continue;
-        res = await fetch(`${url}${route}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+        if (url !== this.url && !(await this.sameInbox(url, opts.signal))) continue;
+        res = await fetch(`${url}${route}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: opts.signal });
       } catch (e) {
         lastError = e;
         continue;
@@ -177,6 +179,9 @@ export class Client {
       if (!res.ok) throw new Error(`${method} ${route}: ${res.status} ${data.error ?? ''}`.trim());
       return data;
     }
+    // A caller that set a deadline hears the failure itself, so it can say what stopped the call. A caller without one
+    // hears about the links, since a retry on another link is the question it asked.
+    if (opts.signal?.aborted) throw lastError;
     throw new Error(`${method} ${route}: no link answered (${(lastError as Error)?.message ?? 'none tried'})`);
   }
 
@@ -391,9 +396,10 @@ export class Client {
   }
   deadLetters(): Promise<{ card: Card; answer: Answer }[]> { return this.call('GET', '/v1/dead-letters'); }
   /** The answers this client has not acknowledged, with their card ids. Every field is checked: an address that answers
-   * with JSON of its own can leave `cards` out, and a caller that trusts it reads `.length` of nothing. */
-  async unread(agent?: string): Promise<{ unread: number; cards: string[] }> {
-    const reply = await this.call<{ unread?: unknown; cards?: unknown }>('GET', `/v1/unread${agent ? `?agent=${encodeURIComponent(agent)}` : ''}`);
+   * with JSON of its own can leave `cards` out, and a caller that trusts it reads `.length` of nothing. `opts.signal` is
+   * the deadline a caller that cannot wait sets, such as the two seconds a report allows its row. */
+  async unread(agent?: string, opts: { signal?: AbortSignal } = {}): Promise<{ unread: number; cards: string[] }> {
+    const reply = await this.call<{ unread?: unknown; cards?: unknown }>('GET', `/v1/unread${agent ? `?agent=${encodeURIComponent(agent)}` : ''}`, undefined, opts);
     const cards = Array.isArray(reply?.cards) ? reply.cards.filter((c): c is string => typeof c === 'string') : [];
     const unread = typeof reply?.unread === 'number' && Number.isFinite(reply.unread) ? reply.unread : cards.length;
     return { unread, cards };
