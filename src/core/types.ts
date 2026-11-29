@@ -1,4 +1,5 @@
 // The message model, version 1. SPEC.md describes each field and rule.
+import type { OtpMint } from './otp.ts';
 
 export const PROTOCOL_VERSION = 1;
 
@@ -747,12 +748,14 @@ export type AgentEvent =
   /** The inbox gave this agent a card whose agent retired, because this agent is its nearest living ancestor. */
   | { type: 'reassigned'; id: string; card: Card; from: string; why: string; at: number };
 
-/** What pages receive. They refetch state on "change". */
+/** What pages receive. They refetch state on "change". A page that holds a device's key also receives that device's
+ * code requests. */
 export type PageEvent =
   | { type: 'change'; card: string }
   | { type: 'presence'; agent: string; online: boolean }
   | { type: 'code' }
-  | { type: 'beat'; at: number };
+  | { type: 'beat'; at: number }
+  | OtpMint;
 
 export interface NewCard {
   id?: string;

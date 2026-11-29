@@ -769,6 +769,8 @@ The `ssh` key the broker uses is the inbox user's, which an agent running as tha
 
 An npm publish with two-factor authentication requires a six-digit code, and a staged publish requires two. Until now, the person read each code off a phone and typed it into a terminal. With the `otp` widget, the inbox keeps the authenticator key, and the person approves a card instead. The person never reads the digits, and the digits don't appear in a transcript, a log, card history, a hook, a webhook or the page.
 
+A hosted inbox never holds the key itself. The inbox receives each key only as a wrap that one of the person's devices made, and the storage keeps only that ciphertext, which the Worker's own credentials cannot open. A device that stores a wrap computes each code, so a redemption needs one of the person's devices online at that moment, and neither a storage dump nor the Worker's environment yields a code from a key a device sealed, though `OTP_KEY_SECRET` still opens a key the old scheme enrolled, until the person enrolls it again. This cost is deliberate: a code while the device is asleep cannot happen. An operator who alters the page script the Worker serves can still collect the next code a device computes, which is the limit `docs/hosted-inbox-encryption.md` states.
+
 ### Enrolling a key
 
 Here, the owner enrolls the npm key once:
@@ -781,20 +783,29 @@ Before running it, the person adds the key to their authenticator app, as the se
 
 With no echo, the command reads two lines, or one per line from a pipe. On the first line goes the base32 key that the service showed during the authenticator setup, or its `otpauth://` address. The second line is the code that the person's authenticator shows now for that key.
 
-For that moment, the inbox computes the code, plus the codes for one step before and one step after it. When none of them matches, the inbox rejects the key and doesn't store it, so npm never receives a key copied with a typo.
+On your own inbox the inbox computes the code for that moment, plus the codes for one step before and one step after it. When none of them matches, it rejects the key without storing it, so npm never receives a key copied with a typo.
+
+On a hosted inbox the command computes those codes, because the key never leaves the person's device and the inbox could not check it. The command seals the key's bytes to the devices that store it and sends only the wraps, and the page makes a device key pair when the person turns the browser into a device. A device that stores a wrap computes the code when a session redeems an approved ticket.
 
 The inbox follows RFC 6238 with the parameters that authenticator apps and npm use: HMAC-SHA-1, six digits and 30-second steps. The inbox rejects an `otpauth://` address that asks for other parameters. A key must be at least 10 bytes.
 
 Only the owner can call these routes. An agent or an extension gets 403.
 
-- `PUT /v1/otp/keys/<label> {key, code, allow?}` enrolls a key, or replaces the one with that label, and answers 201 with `{label, allow, enrolledAt}`. Without `allow`, a replaced key keeps the sessions it allowed, so a ticket approved before the repair of a damaged key still redeems. A label is 1 to 40 lowercase letters, digits, dots, dashes or underscore characters.
+- `PUT /v1/otp/keys/<label> {key, code, allow?}` enrolls a key on your own inbox, or replaces the one with that label, and answers 201 with `{label, allow, enrolledAt}`. Without `allow`, a replaced key keeps the sessions it allowed, so a ticket approved before the repair of a damaged key still redeems. A label is 1 to 40 lowercase letters, digits, dots, dashes or underscore characters.
+- `PUT /v1/otp/keys/<label> {device, wrapped, checksum, allow?}` enrolls the same way on a hosted inbox, with the wrap a device made of the key's bytes, the SHA-256 of those bytes as 64 lowercase hex digits, and the id of the device that made it. A plain `key` or `code` gets 400, which says to enroll from the page or with the command. Enrolling a label again adds the new device's wrap and keeps the wraps of the other devices.
 - `PATCH /v1/otp/keys/<label> {add, remove}` changes the allowlist.
-- `DELETE /v1/otp/keys/<label>` removes the key.
-- `GET /v1/otp/keys` answers `{holder, keys}`, where each key is `{label, allow, enrolledAt, lastIssuedAt?}`. It never answers a key or its checksum.
+- `DELETE /v1/otp/keys/<label>` removes the key and its wraps.
+- `GET /v1/otp/keys` answers `{mode, holder, keys}`, where `mode` is `file` on your own inbox and `device` on a hosted one, and each key is `{label, allow, enrolledAt, lastIssuedAt?, wraps?, legacy?}`. `wraps` lists the devices that store the key, and `legacy` is set on a key the old Worker-secret scheme enrolled. It never answers a key, a wrap or a checksum.
+- `PUT /v1/otp/devices/<id> {name, publicKey}` registers a device with its RSA public key as JSON Web Key text, and answers 201 with `{id, name, enrolledAt, keys}`. The same id with another key gets 409, because a wrap it stores opens with the key it enrolled with.
+- `GET /v1/otp/devices` answers `{devices}`, each with the keys it stores a wrap of.
+- `DELETE /v1/otp/devices/<id>` removes a device and the wraps it made. A device that stores a key's only wrap gets 409, and the refusal specifies the key.
+- `POST /v1/otp/mint {request, device, sealed}` is a device's answer to a code request: the code sealed to the card's public key, or `{request, device, error}` with a sentence the inbox relays to the session.
 
-`your-attention otp list`, `allow`, `disallow` and `remove` call these routes.
+`your-attention otp list`, `devices`, `enroll`, `allow`, `disallow` and `remove` call these routes. `enroll` seals the key to the public key that `GET /v1/otp/devices` answers for each device. It takes `--device <id>` to name them; without it, it seals to every device that is registered.
 
-An inbox without a key store answers 404 on these routes. This happens on a hosted deployment without `OTP_KEY_SECRET`.
+An inbox without a key store answers 404 on these routes.
+
+A key that a hosted inbox enrolled under the old Worker-secret scheme stays in its storage as ciphertext the inbox no longer opens. `GET /v1/otp/keys` labels that key `legacy`, a card that references it gets 400, and a redemption of a ticket already approved for it gets 409, each with a sentence that says to enroll the key again. Enrolling the same label replaces the row.
 
 ### The allowlist
 
@@ -820,7 +831,7 @@ The post records each otp field's name as one the session asked for, as it recor
 
 On a post or a patch, the inbox lists the names of the card's otp fields in its `otp` field, and sets `otpHolder`, a phrase that says which inbox holds the keys. The agent can't set either.
 
-Should a call go wrong, the inbox answers 400 when the inbox has no key store, when no key has that label, when the purpose is empty, when a call doesn't give four string literals, or when a name repeats or also names a secret or a privileged action. It also answers 400 for a name that is no variable name, and for a public key that is no RSA public key in JSON Web Key text, as for the `secret` widget. A card without a key to seal to never gets posted. It answers 403 when the key doesn't list the session, and when the card specifies a session another live credential connected.
+Should a call go wrong, the inbox answers 400 when the inbox has no key store, when no key has that label, when the purpose is empty, when a call doesn't give four string literals, or when a name repeats or also names a secret or a privileged action. It also answers 400 for a name that is no variable name, for a public key that is no RSA public key in JSON Web Key text, as for the `secret` widget, and for a key a hosted inbox enrolled under the old Worker-secret scheme, which says to enroll the key again. A card without a key to seal to never gets posted. It answers 403 when the key doesn't list the session, and when the card specifies a session another live credential connected.
 
 The page shows the key's label, the purpose, the requesting session, where that session runs, and which inbox holds the key. It offers **Approve one code from npm** and **Decline**.
 
@@ -859,15 +870,18 @@ The agent stream receives the ticket, which only the posting session can redeem.
 2. The token and the agent id are the ones that posted the card, and no other live credential has connected that session since, or the answer is 403.
 3. The ticket is unused, or the answer is 409.
 4. The ticket is unspent by a dismissal and hasn't expired, or the answer is 410.
-5. The key exists and still lists the session. Otherwise the answer is 409 or 403.
+5. The key exists and still lists the session, and a hosted inbox refuses one the old Worker-secret scheme enrolled, with a sentence that says to enroll it again. Otherwise the answer is 409, 403, or that 409.
+6. On a hosted inbox, a device that stores a wrap of the key has a page open. Without one the answer is 503, and the sentence specifies the key and the ticket's end.
 
 Step 2's 403 reads `ticket <id> belongs to the session that posted card <card>, and only that session redeems it`, or `<agent> belongs to another credential now, so ticket <id> was posted by a credential that no longer owns the session. Post a new otp card` when another live credential connected the session after the approval.
 
-Step 3's 409 reads `ticket <id> was used at 14:03:12 UTC: a ticket gives one code. Post a new otp card for another code`. A ticket the person ended by dismissing its card answers 410 with `ticket <id> ended at 14:05:40 UTC: the person dismissed the card, which sends nothing. Post a new otp card for another code`.
+Step 3's 409 reads `ticket <id> was used at 14:03:12 UTC: a ticket gives one code. Post a new otp card for another code`. A ticket the person ended by dismissing its card answers 410 with `ticket <id> ended at 14:05:40 UTC: the person dismissed the card, which sends nothing. Post a new otp card for another code`. Step 6's 503 reads `no device that stores the key npm has a connection open: open the page on a device that enrolled the key npm, and redeem again before the ticket ends at 14:13:02 UTC. The inbox sent no code`. A device that doesn't answer before fifteen seconds end gets 503, with a sentence that says so. A hosted inbox cannot open a wrap, and neither refusal yields a code.
 
 Next, the inbox reads the key and checks the SHA-256 of its bytes against the checksum taken at enrollment.
 
 Then it computes the code for the current moment and checks it with the verifier, which accepts the current step and one step on each side. The checksum is the check that catches a damaged key. The verifier reads the same key, so it guards the generator alone. With the generator as it is, it never refuses a code. A unit test feeds it a broken generator to prove that it would.
+
+On a hosted inbox the device does the whole of it: it opens its wrap and checks the bytes against the checksum. It then computes the code for the moment it answers, and seals it to the card's public key, with the page's own copy of the rules (`web/otp-device.js`). A failure comes back as a sentence, which the inbox relays as a 500 without a code. The device answers before the code leaves, and the inbox reads the ticket and the key record again after that answer, because a dismissal, a removal or an allowlist change can land while the device computes. It sets `expiresAt` to the end of the step it answers in.
 
 Should the inbox be unable to use the key, the answer is 500. That covers a key whose bytes changed, a hosted key that no longer decrypts, and a code the verifier refuses. In that case the inbox doesn't send a code:
 
@@ -904,7 +918,8 @@ The code never goes to a file. [DP8](PRINCIPLES.md#dp8-secrets-go-to-the-agent-s
 The inbox stores a SHA-256 hash of each token and never the token itself, because a hash is enough to check a token. A TOTP key can't follow that rule. Each code comes from an HMAC keyed by the key itself, and a hash of the key can't compute a code. So a TOTP key is the one secret the inbox keeps whole. How it's protected depends on the deployment:
 
 - **Your own inbox.** The keys are in `otp-keys.json` in the inbox's home, `~/.your-attention` by default, beside `owner-token`, with mode 0600 in a folder of mode 0700. Only the user that runs the inbox can read the file. The agent on the same machine usually runs as that same user, so the agent can read the file, just as it can read `owner-token`. The SQLite store keeps only each key's label, allowlist, checksum and times.
-- **Hosted inbox.** The Worker encrypts each key with AES-GCM before writing it to the Durable Object's storage. The encryption key comes from HKDF over the Worker secret `OTP_KEY_SECRET`, with the inbox's id as the salt. One inbox's ciphertext doesn't open with another inbox's key, and the label is the additional data. The plaintext key exists in the Worker's memory only while it computes a code. A deployment without `OTP_KEY_SECRET` doesn't store keys and rejects otp cards. Changing the secret makes every enrolled key unreadable, so each person enrolls again.
+- **Hosted inbox.** Each key is stored as a wrap the person's device made: RSA-OAEP-256 with AES-256-GCM, the same seal that carries a granted secret. The Durable Object's storage keeps one wrap per device that enrolled the key, and the Worker's code cannot open one, because it has no private key and no Worker secret that opens it. The Worker secret `OTP_KEY_SECRET`, which the previous scheme used, doesn't open a wrap. It still opens a row that scheme wrote, until the person enrolls that key again, and the inbox refuses such a row in the meantime. A dump of the storage plus the Worker's environment doesn't yield a key a device sealed. The code comes from a device that stores a wrap, when a session redeems an approved ticket, so one of the person's devices has to be online. The inbox keeps each key's label, allowlist, checksum, device ids and times. The checksum, a SHA-256 taken at enrollment, is what a device's opened bytes must match before it computes a code.
+- **A row the old scheme wrote.** A key a hosted inbox enrolled under `OTP_KEY_SECRET` stays as ciphertext the inbox no longer opens. The inbox labels that row `legacy`, refuses it with a sentence that says to enroll the key again, and never leaves a key unusable without saying so. Losing the device that stores a key's last wrap means enrolling the key again from another device; a second device gets the same key enrolled there, which adds its own wrap. There is no recovery code.
 
 The widget shows the holder on the card, because a reader weighs that difference before approving. No route, page, terminal client or agent receives a key after enrollment.
 
@@ -916,7 +931,7 @@ The code generator is in the core, next to the `secret_access` grant and the pri
 
 Features belong in extensions ([DP25](PRINCIPLES.md#dp25-the-core-is-small-and-features-are-extensions)). Through hooks that see cards and answers, an extension connects to the inbox. Put a generator outside the core, and it would pass the key and the session's public key to another process, which would add a box to the trust diagram for no gain.
 
-The approval and its ticket happen inside the owner's answer. The code is computed and sealed later, when the session redeems the ticket. Both steps run in the inbox's single writer ([DP33](PRINCIPLES.md#dp33-each-inbox-has-one-writer)), as the grant of a secret source does. In `src/core/otp.ts`, the generator runs to about 40 lines of Web Crypto.
+The approval and its ticket happen inside the owner's answer. On your own inbox the code is computed and sealed later, when the session redeems the ticket. On a hosted inbox the device computes and seals it between the redemption's reads and writes. The writes run in the inbox's single writer ([DP33](PRINCIPLES.md#dp33-each-inbox-has-one-writer)), as the grant of a secret source does. In `src/core/otp.ts`, the generator runs to about 40 lines of Web Crypto, and `web/otp-device.js` mirrors it for the page, as `pin-key.js` mirrors the PIN's derivation.
 
 ## Follow-ups
 

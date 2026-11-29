@@ -6,6 +6,8 @@ import path from 'node:path';
 import { Client, describeAnswer, loadConfig, notOwnerAdvice, ownerConfig, ownerPairing, runningHere } from './client.ts';
 import { herdrPlace } from './integrations/herdr/place.ts';
 import { parseTagsFlag } from './integrations/tags.ts';
+import { base32Encode, keyChecksum, readKey, verifyTotp } from './core/otp.ts';
+import { sealValue } from './core/sealed.ts';
 import type { Option, Priority, PublicSubscription } from './core/types.ts';
 import type { ReassignInbox } from './integrations/bellwether/watch.ts';
 import { homeDir, readHome, writePrivate } from './node/home.ts';
@@ -642,21 +644,28 @@ switch (command) {
   case 'otp': {
     // The owner's keys for one-time codes. The key and the enrollment code are read from the terminal without echo, or
     // one per line from a pipe, so neither goes in argv or the shell history.
-    const { values, positionals } = parseCommand(command, { args: rest, allowPositionals: true, options: { allow: { type: 'string', multiple: true } } });
+    const { values, positionals } = parseCommand(command, { args: rest, allowPositionals: true, options: { allow: { type: 'string', multiple: true }, device: { type: 'string', multiple: true } } });
     const [sub = 'list', label, ...sessions] = positionals;
-    if (!['list', 'enroll', 'allow', 'disallow', 'remove'].includes(sub)) usageError(command, `unknown subcommand ${sub}`);
-    if (sub === 'list' && label) usageError(command, `unexpected argument ${label}: otp list lists every key`);
-    if (sub !== 'list' && !label) usageError(command, `otp ${sub} needs the key's label, such as npm`);
+    if (!['list', 'devices', 'enroll', 'allow', 'disallow', 'remove'].includes(sub)) usageError(command, `unknown subcommand ${sub}`);
+    if ((sub === 'list' || sub === 'devices') && label) usageError(command, `unexpected argument ${label}: otp ${sub} lists ${sub === 'list' ? 'every key' : 'every device that stores one'}`);
+    if (sub !== 'list' && sub !== 'devices' && !label) usageError(command, `otp ${sub} needs the key's label, such as npm`);
     if ((sub === 'allow' || sub === 'disallow') && !sessions.length) usageError(command, `otp ${sub} needs one session id or more`);
     if (sub !== 'allow' && sub !== 'disallow' && sessions.length) usageError(command, `unexpected argument ${sessions[0]}`);
     const inbox = new Client(pinTarget());
     const allowed = (allow: string[]) => (allow.length ? `Sessions that may ask for it: ${allow.join(', ')}.` : 'No session may ask for it yet. Add one with `your-attention otp allow <label> <session id>`.');
     try {
       if (sub === 'list') {
-        const { holder, keys } = await inbox.otpKeys();
+        const { mode, holder, keys } = await inbox.otpKeys();
         console.log(`Keys kept by ${holder}:`);
         if (!keys.length) console.log('  none. Enroll one with `your-attention otp enroll <label> --allow <session id>`.');
-        for (const k of keys) console.log(`  ${k.label}: enrolled ${new Date(k.enrolledAt).toISOString().slice(0, 16).replace('T', ' ')} UTC, ${k.lastIssuedAt ? `last code issued ${new Date(k.lastIssuedAt).toISOString().slice(0, 19).replace('T', ' ')} UTC` : 'no code issued yet'}. ${allowed(k.allow)}`);
+        for (const k of keys) {
+          const wrapped = k.legacy ? 'under the Worker-secret scheme this inbox no longer opens: enroll it again' : mode === 'device' ? `wrapped to ${k.wraps?.join(', ')}` : '';
+          console.log(`  ${k.label}: enrolled ${new Date(k.enrolledAt).toISOString().slice(0, 16).replace('T', ' ')} UTC, ${k.lastIssuedAt ? `last code issued ${new Date(k.lastIssuedAt).toISOString().slice(0, 19).replace('T', ' ')} UTC` : 'no code issued yet'}${wrapped ? `, ${wrapped}` : ''}. ${allowed(k.allow)}`);
+        }
+      } else if (sub === 'devices') {
+        const { devices } = await inbox.otpDevices();
+        if (!devices.length) console.log('No device stores a one-time code key here. A hosted inbox asks one of them for a code, and your own inbox keeps its keys in a file its user reads.');
+        for (const d of devices) console.log(`  ${d.id}: ${d.name}, registered ${new Date(d.enrolledAt).toISOString().slice(0, 16).replace('T', ' ')} UTC, ${d.keys.length ? `stores the key ${d.keys.join(', ')}` : 'stores no key'}.`);
       } else if (sub === 'enroll') {
         const t = terminal();
         let key: string;
@@ -669,8 +678,25 @@ switch (command) {
           t.close();
         }
         // Without --allow, enrolling an existing label again keeps the sessions it allowed.
-        const k = await inbox.otpEnroll(label!, { key, code, ...(values.allow ? { allow: values.allow } : {}) });
-        console.log(`Enrolled ${k.label}. The inbox checked your code against it. ${allowed(k.allow)}`);
+        const { mode } = await inbox.otpKeys();
+        if (mode !== 'device') {
+          const k = await inbox.otpEnroll(label!, { key, code, ...(values.allow ? { allow: values.allow } : {}) });
+          console.log(`Enrolled ${k.label}. The inbox checked your code against it. ${allowed(k.allow)}`);
+          break;
+        }
+        // A hosted inbox never receives the key: this command checks the code, seals the bytes to the devices that
+        // store the key, and sends only the wraps. A code needs one of those devices online.
+        const { devices } = await inbox.otpDevices();
+        const named = (values.device ?? []).filter(Boolean);
+        const targets = named.length ? devices.filter((d) => named.includes(d.id)) : devices;
+        if (!targets.length) fail(devices.length ? `No device named ${named.join(', ')} is registered here. Run \`your-attention otp devices\` to see them.` : 'No device stores a one-time code key here, and a hosted inbox needs one online to compute a code. Open the page on the device that should compute this key\'s codes, turn on one-time codes there, then enroll again.');
+        const bytes = readKey(key);
+        const at = Date.now();
+        if (!(await verifyTotp(bytes, code.replace(/\s/g, ''), at))) fail(`The code does not match the key at ${new Date(at).toISOString().slice(11, 19)} UTC: check that you copied the whole key, then type the code your authenticator shows now. Nothing was enrolled.`);
+        const checksum = await keyChecksum(bytes);
+        const text = base32Encode(bytes);
+        for (const d of targets) await inbox.otpEnroll(label!, { device: d.id, wrapped: await sealValue(JSON.parse(d.publicKey) as JsonWebKey, text), checksum, ...(values.allow ? { allow: values.allow } : {}) });
+        console.log(`Enrolled ${label}. Your code matched it, and the key is sealed to ${targets.map((d) => d.id).join(', ')}, which the inbox cannot open. A code needs one of them online when an agent redeems its ticket. ${allowed((await inbox.otpKeys()).keys.find((k) => k.label === label)?.allow ?? [])}`);
       } else if (sub === 'allow' || sub === 'disallow') {
         const k = await inbox.otpAllow(label!, sub === 'allow' ? { add: sessions } : { remove: sessions });
         console.log(`${k.label}: ${allowed(k.allow)}`);

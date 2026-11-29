@@ -511,8 +511,8 @@
   .resizer:hover::after, .resizer:focus-visible::after, .resizer.dragging::after { background: var(--accent); }
   .resizer:focus-visible { outline: none; }
   .clear-dealt { display: block; margin: 16px 0 4px; }
-  .phone, .devices-open, .templates-open { display: inline-flex; color: var(--muted); background: none; border: 0; padding: 0; cursor: pointer; }
-  .phone:hover, .phone:focus-visible, .devices-open:hover, .devices-open:focus-visible, .templates-open:hover, .templates-open:focus-visible { color: var(--ink); }
+  .phone, .devices-open, .templates-open, .codes-open { display: inline-flex; color: var(--muted); background: none; border: 0; padding: 0; cursor: pointer; }
+  .phone:hover, .phone:focus-visible, .devices-open:hover, .devices-open:focus-visible, .templates-open:hover, .templates-open:focus-visible, .codes-open:hover, .codes-open:focus-visible { color: var(--ink); }
   .muted { color: var(--muted); }
   .dialog-frame { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--ink); padding: 20px; width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; }
   .dialog-frame::backdrop { background: rgb(0 0 0 / .45); }
@@ -605,9 +605,9 @@
     .bar h1 { order: 0; }
     .status-pill { order: 1; }
     .phone, .devices-open, .repo { order: 1; min-width: 44px; min-height: 44px; align-items: center; justify-content: center; }
-    /* Four icons and the title do not fit one row of a phone: the templates button shares the row the notify switch has, so the
-       title, the status dot and the links keep the row they have. */
-    .templates-open { order: 3; min-width: 44px; min-height: 44px; align-items: center; justify-content: center; }
+    /* Five icons and the title do not fit one row of a phone: the templates and one-time codes buttons share the row the
+       notify switch has, so the title, the status dot and the links keep the row they have. */
+    .templates-open, .codes-open { order: 3; min-width: 44px; min-height: 44px; align-items: center; justify-content: center; }
     /* A version drawn beside its source needs a wider screen: on a phone the source sits under the drawing. */
     .saved-grid { grid-template-columns: 1fr; }
     /* The section heading already says which kind a row is, and a phone needs the line it would take. */

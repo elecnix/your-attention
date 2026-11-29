@@ -1,6 +1,7 @@
 // The parts of the page, each one renderable alone, as the stories do.
 import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, api, h, store, time } from './env.js';
 import { disablePush, enablePush, isIos, pushSupport } from './push.js';
+import { deviceRecord, enroll as enrollCodeKey, ensureDevice } from './otp-device.js';
 import { cardAge } from './age.js';
 import { extendLibrary } from './library-spec.js';
 import { bodyFaults, fallbackSources } from './body-faults.js';
@@ -1692,6 +1693,117 @@ export function DevicesLink() {
             h('button', { type: 'button', className: 'btn', onClick: () => setConfirming(null) }, 'Keep it'),
             h('button', { type: 'button', className: 'btn danger', onClick: () => revoke(t.id), disabled: busy === t.id, autoFocus: true }, busy === t.id ? 'Signing out…' : 'Sign it out'))
           : h('button', { type: 'button', className: 'btn', onClick: () => setConfirming(t.id) }, 'Sign out')))),
+      h('div', { className: 'qr-actions' }, h('button', { type: 'button', className: 'btn primary', onClick: close, autoFocus: confirming === null }, 'Close'))));
+}
+
+/** The one-time code keys of a hosted inbox, and the devices that store them. This browser can be one: it keeps a key
+ * pair that never leaves it, seals each key the person enrolls, and computes a code while the page is open. The inbox
+ * stores only the wraps, so a code needs a device online, and a code while the device is asleep cannot happen. */
+export function OneTimeCodesLink({ onDevice = () => {}, startOpen = false, device = undefined }) {
+  const [open, setOpen] = React.useState(startOpen);
+  const [list, setList] = React.useState(null);
+  const [devices, setDevices] = React.useState(null);
+  const [mine, setMine] = React.useState(device ?? null);
+  const [error, setError] = React.useState(null);
+  const [busy, setBusy] = React.useState(null);
+  const [confirming, setConfirming] = React.useState(null);
+  const [form, setForm] = React.useState({ label: '', key: '', code: '', allow: '' });
+  const ref = React.useRef(null);
+  const write = async (method, path, body) => {
+    const res = await fetch(`${BASE}${path}`, { method, headers: { 'content-type': 'application/json', 'x-your-attention': '1' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    if (!res.ok) throw new Error(((await res.json().catch(() => ({}))).error) || 'The inbox refused that.');
+    return res.json().catch(() => ({}));
+  };
+  const load = () => Promise.all([fetch(`${BASE}v1/otp/keys`), fetch(`${BASE}v1/otp/devices`), device === undefined ? deviceRecord().catch(() => undefined) : Promise.resolve({ id: device })])
+    .then(async ([keys, all, record]) => {
+      setList(keys.ok ? await keys.json() : null);
+      setDevices(all.ok ? (await all.json()).devices : []);
+      setMine(record ? record.id : null);
+      setError(null);
+    }, (e) => setError(e.message || 'The list did not load.'));
+  React.useEffect(() => {
+    if (!open) return;
+    if (ref.current && !ref.current.open) ref.current.showModal();
+    load();
+  }, [open]);
+  const close = () => { ref.current?.close(); setOpen(false); setList(null); setDevices(null); setError(null); setConfirming(null); };
+  // The device key is made here, in this browser, and registered with its public half alone.
+  const useThisBrowser = () => {
+    setBusy('this browser');
+    ensureDevice(BASE)
+      .then((record) => { setMine(record.id); onDevice(record.id); return load(); }, (e) => setError(e.message || 'This browser did not become a device.'))
+      .finally(() => setBusy(null));
+  };
+  const submit = (e) => {
+    e.preventDefault();
+    const allow = form.allow.split(/[\s,]+/).filter(Boolean);
+    setBusy('enroll');
+    setError(null);
+    enrollCodeKey(BASE, form.label.trim(), form.key, form.code, allow)
+      .then(() => { setForm({ label: '', key: '', code: '', allow: '' }); return load(); }, (e) => setError(e.message || 'The inbox refused the key.'))
+      .finally(() => setBusy(null));
+  };
+  const removeKey = (label) => {
+    setBusy(label);
+    write('DELETE', `v1/otp/keys/${encodeURIComponent(label)}`)
+      .then(() => load(), (e) => setError(e.message || 'The key stayed.'))
+      .finally(() => { setBusy(null); setConfirming(null); });
+  };
+  const removeDevice = (id) => {
+    setBusy(id);
+    write('DELETE', `v1/otp/devices/${encodeURIComponent(id)}`)
+      .then(() => load(), (e) => setError(e.message || 'The device stayed.'))
+      .finally(() => { setBusy(null); setConfirming(null); });
+  };
+  const nameOf = (id) => (devices || []).find((d) => d.id === id)?.name || id;
+  const fact = (k) => [
+    k.allow?.length ? `Sessions that may ask: ${k.allow.join(', ')}` : 'No session may ask for it yet',
+    k.legacy ? 'sealed under the old Worker-secret scheme, which this inbox no longer opens: enroll it again' : k.wraps?.length ? `sealed to ${k.wraps.map(nameOf).join(', ')}` : '',
+  ].filter(Boolean).join(' · ');
+  return h(React.Fragment, null,
+    h(BarIconButton, { className: 'codes-open', label: 'One-time codes', onClick: () => setOpen(true) },
+      h(BarIcon, null,
+        h('circle', { cx: 5, cy: 10, r: 2.75 }),
+        h('path', { d: 'M7.75 10H14 M12 10v2.25 M14 10v2.25', strokeLinecap: 'round' }))),
+    open && h(BarDialog, { dialogRef: ref, className: 'dialog-frame codes-dialog devices-dialog', titleId: 'codes-title', title: 'One-time codes', onClose: close },
+      error && h('p', { className: 'note warn', role: 'alert' }, error),
+      !list && !error && h('p', { className: 'muted' }, 'Reading the list…'),
+      list && h('p', null, `${list.holder[0].toUpperCase()}${list.holder.slice(1)}.`),
+      list && list.mode === 'file' && h('p', { className: 'muted' }, 'This inbox reads its keys in a file only its user reads. Enroll one from the command line: ', h('code', null, 'your-attention otp enroll <label> --allow <session id>')),
+      list && list.mode === 'device' && h(React.Fragment, null,
+        h('p', null, mine
+          ? 'This browser stores a key for the codes it computes. Keep this page open while an agent redeems a ticket, because the inbox cannot compute a code itself.'
+          : 'A code is computed by a device that stores the key, so this inbox needs one of them online. A code while the device is asleep cannot happen.'),
+        !mine && h('div', { className: 'usage-actions' },
+          h('button', { type: 'button', className: 'btn primary', onClick: useThisBrowser, disabled: busy !== null }, busy === 'this browser' ? 'Making a key…' : 'Use this browser for one-time codes')),
+        mine && h('form', { className: 'usage-notice', 'aria-label': 'Enroll a one-time code key', onSubmit: submit },
+          h('div', { className: 'pin-row' },
+            h('label', null, 'Label ', h('input', { value: form.label, onChange: (e) => setForm({ ...form, label: e.target.value }), placeholder: 'npm', autoComplete: 'off' })),
+            h('label', null, 'Sessions that may ask ', h('input', { value: form.allow, onChange: (e) => setForm({ ...form, allow: e.target.value }), placeholder: 'release-session', autoComplete: 'off' }))),
+          h('label', null, 'Key, hidden ', h('textarea', { value: form.key, onChange: (e) => setForm({ ...form, key: e.target.value }), rows: 2, spellCheck: false, autoComplete: 'off', style: { width: '100%' } })),
+          h('label', null, 'The code your authenticator shows now ', h('input', { value: form.code, onChange: (e) => setForm({ ...form, code: e.target.value }), inputMode: 'numeric', autoComplete: 'one-time-code', style: { width: '8em' } })),
+          h('div', { className: 'usage-actions' }, h('button', { type: 'submit', className: 'btn primary', disabled: busy !== null }, busy === 'enroll' ? 'Sealing…' : `Enroll ${form.label.trim() || 'the key'}`))),
+        list.keys.length > 0 && h('ul', { className: 'devices' }, list.keys.map((k) => h('li', { key: k.label, className: 'device' },
+          h('div', { className: 'device-what' }, h('span', { className: 'device-name' }, k.label), h('span', { className: 'device-facts' }, fact(k))),
+          confirming === `key:${k.label}`
+            ? h('div', { className: 'device-actions' },
+              h('span', { className: 'note warn' }, 'Its codes cannot be computed after this.'),
+              h('button', { type: 'button', className: 'btn', onClick: () => setConfirming(null) }, 'Keep it'),
+              h('button', { type: 'button', className: 'btn danger', onClick: () => removeKey(k.label), disabled: busy === k.label, autoFocus: true }, 'Remove it'))
+            : h('button', { type: 'button', className: 'btn', onClick: () => setConfirming(`key:${k.label}`) }, 'Remove')))),
+        list.keys.length === 0 && h('p', { className: 'muted' }, 'No key is enrolled. Copy one from the service that made it, and its current code proves it whole.'),
+        (devices || []).length > 0 && h('div', null,
+          h('p', { className: 'muted' }, 'Devices that store a sealed key:'),
+          h('ul', { className: 'devices' }, devices.map((d) => h('li', { key: d.id, className: 'device' },
+            h('div', { className: 'device-what' },
+              h('span', { className: 'device-name' }, d.name),
+              h('span', { className: 'device-facts' }, d.keys.length ? `stores the key ${d.keys.join(', ')}` : 'stores no key')),
+            confirming === `device:${d.id}`
+              ? h('div', { className: 'device-actions' },
+                h('span', { className: 'note warn' }, 'A key sealed only to it cannot be computed after this.'),
+                h('button', { type: 'button', className: 'btn', onClick: () => setConfirming(null) }, 'Keep it'),
+                h('button', { type: 'button', className: 'btn danger', onClick: () => removeDevice(d.id), disabled: busy === d.id, autoFocus: true }, 'Remove it'))
+              : h('button', { type: 'button', className: 'btn', onClick: () => setConfirming(`device:${d.id}`) }, 'Remove')))))),
       h('div', { className: 'qr-actions' }, h('button', { type: 'button', className: 'btn primary', onClick: close, autoFocus: confirming === null }, 'Close'))));
 }
 
