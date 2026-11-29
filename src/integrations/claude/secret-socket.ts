@@ -135,7 +135,7 @@ const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export function exportLines(reply: Record<string, unknown> | undefined, masker: string[]): string {
   const fail = (why: string): string => `echo ${shellQuote(`your-attention: the secrets of this session did not reach the command: ${why}`)} >&2; false`;
   const env = reply?.['env'];
-  if (!env || typeof env !== 'object') return fail(typeof reply?.['error'] === 'string' ? reply['error'] : 'the Claude Code channel did not answer');
+  if (!env || typeof env !== 'object') return fail(typeof reply?.['error'] === 'string' ? reply['error'] : 'the process that holds the secrets of this session did not answer');
   const names = Object.keys(env).filter((n) => NAME.test(n));
   // A grant can end between the hook and the command. Running the command with the variables empty would send, say,
   // an Authorization header with no token, so the command fails with the reason instead.

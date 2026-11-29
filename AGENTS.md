@@ -152,7 +152,7 @@ flowchart TB
   end
   CMD["the shell of one command"]
   INBOX -- "agent stream: a value sealed to the card's key" --> GR
-  GR -- "pi: spawn environment. Claude Code: Unix socket 0600, one-time token. opencode: shell.env" --> CMD
+  GR -- "pi: spawn environment, or the socket when another extension owns its bash. Claude Code: Unix socket 0600, one-time token. opencode: shell.env" --> CMD
   subgraph BROKER["your own inbox's serve process: memory only"]
     BK["broker private key, new at each start"]
   end
