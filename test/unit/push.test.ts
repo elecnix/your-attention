@@ -518,6 +518,23 @@ describe('a push that closes the notices of answered cards', () => {
     assert.equal(kept?.sweep?.before, 2, 'and the line the phone reported stays readable');
   });
 
+  it('keeps an empty sweep as the device\'s last one, so sweep: null means only a page that never swept', async () => {
+    const { inbox, owner } = setup();
+    const [a, b] = [await device('a'), await device('b')];
+    inbox.savePush(owner, a);
+    inbox.savePush(owner, b);
+    report(inbox, owner, a.endpoint, 2, 0);
+    // The next open had nothing to close: the page says it looked, and the mark from the close stays.
+    const empty = inbox.noticeReport(owner, { via: 'page', endpoint: a.endpoint, before: 0, after: 0, closed: 0, outcome: 'empty', silent: true });
+    assert.deepEqual(empty, { ok: true, closable: true, silentPush: true });
+    const devices = inbox.listDevices(owner);
+    const swept = devices.find((d) => d.endpoint === a.endpoint);
+    assert.equal(swept?.sweep?.outcome, 'empty');
+    assert.equal(swept?.sweep?.closed, 0);
+    assert.equal(swept?.closable, true);
+    assert.equal(devices.find((d) => d.endpoint === b.endpoint)?.sweep, null, 'a device whose page never swept');
+  });
+
   it('leaves the marks alone when a sweep watched only some of its closes take, and clears them when it watched them fail', async () => {
     const { inbox, owner } = setup();
     const a = await device('a');

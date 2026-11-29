@@ -137,9 +137,11 @@ export function App() {
 
   // A notice for a card the person already answered has no business staying on the phone. The page closes it when the
   // state shows that the card no longer waits, when the page resumes, and the moment an answer goes, unless it closed
-  // the same set of waiting cards already. The first sweep that saw a notice reports what the browser did, so the inbox
-  // learns whether this phone's close() works before it sends a push that shows nothing.
-  const sweptRef = React.useRef({ waiting: null, reported: false });
+  // the same set of waiting cards already. The first sweep that measured close() reports what the browser did, so the
+  // inbox learns whether this phone's close() works before it sends a push that shows nothing. A page that opens with
+  // nothing to close sends that sweep instead, once, so a device whose page never swept is the only one the owner route
+  // shows with `sweep: null`.
+  const sweptRef = React.useRef({ waiting: null, reported: false, announced: false });
   const sweepNow = (snapshot, force = false, answeredId = '') => {
     if (store.get(PUSH_KEY) !== true) return;
     // No state yet means no way to tell a stale notice from one the person still has to answer, so the page waits.
@@ -150,8 +152,8 @@ export function App() {
     const waiting = new Set(key === '' ? [] : key.split(','));
     const first = !sweptRef.current.reported;
     // A notice whose card the state does not name yet, such as one that arrived while the tab was hidden, is left alone.
-    sweepNotices({ base: BASE, waiting, known: knownIds(snapshot), api, report: first, ...(first ? { log: (line) => console.log(line) } : {}) })
-      .then((saw) => { if (saw.reported) sweptRef.current.reported = true; })
+    sweepNotices({ base: BASE, waiting, known: knownIds(snapshot), api, report: first, announce: !sweptRef.current.announced, ...(first ? { log: (line) => console.log(line) } : {}) })
+      .then((saw) => { if (saw.reported) sweptRef.current.reported = true; if (saw.announced) sweptRef.current.announced = true; })
       .catch(() => {});
   };
   const sweepRef = React.useRef(sweepNow);
