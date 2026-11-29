@@ -341,13 +341,15 @@ describe('your-attention status', () => {
   }));
 
   it('reads an address file no server could listen at as no inbox, and offers the start', withHome(async (home) => {
-    // fetch builds no request for an address without a scheme, nor for one whose scheme is `localhost:`, so no inbox
-    // wrote either, and a start must not wait on one.
-    for (const url of ['127.0.0.1:4815', 'localhost:4815']) {
+    // fetch builds no request for an address without a scheme, nor for one whose scheme is `localhost:`, nor for one on
+    // a port it blocks, so it connects to none of them: no inbox wrote such an address, and a start must not wait on one.
+    for (const url of ['127.0.0.1:4815', 'localhost:4815', 'http://127.0.0.1:1']) {
       fs.writeFileSync(path.join(home, 'server.json'), JSON.stringify({ url, pid: 1 }));
       const out = await reportFor(home);
       assert.match(out, /state\s+not running; \S+server\.json is left from an earlier run/, url);
       assert.ok(out.includes(`${url}, no answer: `), out);
+      // The reason is fetch's own for a blocked port, which whyNoAnswer passes through as it stands.
+      if (url === 'http://127.0.0.1:1') assert.ok(out.includes(`${url}, no answer: bad port`), out);
       assert.match(out, /start it\s+your-attention start/, url);
     }
   }));
