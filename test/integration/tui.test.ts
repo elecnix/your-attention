@@ -386,11 +386,11 @@ describe('your-attention tui', () => {
     try {
       const t = tui({ url: proxy.url });
       await t.waitFor('Pressed three times');
-      // Group by nothing, priority, agent, then the topic tag.
-      for (let i = 0; i < 3; i++) t.send('g');
+      // Group by nothing, priority, agent, last modified, then the topic tag.
+      for (let i = 0; i < 4; i++) t.send('g');
       await t.waitFor('Group by topic.');
-      // A client that sends the three writes at once has all three kept here. They then reach the inbox newest first.
-      await until(() => (proxy.kept() === 3 ? true : undefined), 1000).catch(() => {});
+      // A client that sends the four writes at once has all four kept here. They then reach the inbox newest first.
+      await until(() => (proxy.kept() === 4 ? true : undefined), 1000).catch(() => {});
       await until(() => {
         proxy.releaseNewest();
         return h.server.inbox.settings().groupBy === 'tag:topic' && proxy.kept() === 0 ? true : undefined;
@@ -523,8 +523,8 @@ describe('your-attention tui', () => {
       try {
         const t = run();
         await t.waitFor('Billing one');
-        // Group by nothing, priority, agent, then the topic tags.
-        for (let i = 0; i < 3; i++) t.send('g');
+        // Group by nothing, priority, agent, last modified, then the topic tags.
+        for (let i = 0; i < 4; i++) t.send('g');
         await t.waitFor('▾ billing (2)');
         // x collapses the group of the open card, which is the first billing card.
         t.send('x');
