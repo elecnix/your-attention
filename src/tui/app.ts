@@ -302,8 +302,11 @@ export async function runTui(opts: TuiOptions): Promise<number> {
 
   /** Show a state from the inbox. `settingsCurrent` is false when the state may predate this client's own settings write. */
   function setState(s: InboxState, settingsCurrent: boolean): void {
+    // The cards this state brings and the last one did not. The trace records them, so a reader can tell a screen that
+    // lags from a state the client never received, which is what a test that waits on the screen has to decide.
+    const arrived: string[] = [];
     if (known) {
-      for (const c of s.cards) if (!known.has(c.id) && !c.closed) m.fresh.add(c.id);
+      for (const c of s.cards) if (!known.has(c.id) && !c.closed) { m.fresh.add(c.id); arrived.push(c.id); }
     }
     known = new Set(s.cards.map((c) => c.id));
     m.state = s;
@@ -313,6 +316,7 @@ export async function runTui(opts: TuiOptions): Promise<number> {
       pins = Array.isArray(s.settings.pins) ? s.settings.pins : [];
     }
     m.queue = buildQueue(s, m.groupBy, pins, m.collapsed) as Queue;
+    mark('state', { cards: s.cards.length, arrived, groupBy: m.groupBy, settingsCurrent });
     m.blank = undefined;
     m.pin = undefined;
     pinTyped = '';

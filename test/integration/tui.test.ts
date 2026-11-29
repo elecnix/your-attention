@@ -97,7 +97,7 @@ async function heldWrites(target: string) {
 }
 
 /** A proxy that, after `hold`, asks the inbox for each GET /v1/state at once and keeps the answer back until
- * `releaseOne`. The client then receives a state the inbox built before the client's later writes, in a set order. */
+ * `release`. The client then receives states the inbox built before the client's later writes, in a set order. */
 async function staleStates(target: string) {
   const kept: { status: number; headers: http.IncomingHttpHeaders; body: Buffer; res: http.ServerResponse }[] = [];
   let holding = false;
@@ -114,7 +114,8 @@ async function staleStates(target: string) {
     ...proxy,
     hold: () => { holding = true; },
     kept: () => kept.length,
-    releaseOne: () => { const k = kept.shift(); if (k) send(k); },
+    // Release every state held so far, and let the ones after them through: a client that is waiting on one state reads
+    // the next only once it has it, so a release of part of them leaves the rest waiting for ever.
     release: () => { holding = false; for (const k of kept.splice(0)) send(k); },
   };
 }
@@ -349,13 +350,22 @@ describe('your-attention tui', () => {
       // From here the proxy keeps each state back. A new card makes the client ask for one, which the inbox builds now,
       // with Group by still at topic.
       proxy.hold();
-      await post({ id: 'stale-b', agent: 's-stale', title: 'Posted before the key', priority: 'now' });
+      // Another page saves the same grouping while the proxy holds, so the client reads a state that this test's card is
+      // not in. That state waits too, and a release that takes the first one it kept hands the person a screen without
+      // the card. A presence change does the same thing on a loaded machine, which is how this test used to fail without
+      // anyone posting anything unusual.
+      await h.owner('PUT', '/v1/settings', { groupBy: 'tag:topic' });
       await until(() => (proxy.kept() > 0 ? true : undefined));
+      await post({ id: 'stale-b', agent: 's-stale', title: 'Posted before the key', priority: 'now' });
       t.send('g');
       await t.waitFor('Group by nothing.');
       await until(() => (h.server.inbox.settings().groupBy === 'none' ? true : undefined));
-      // The state built before the key arrives after it. The client shows its card, and keeps the key's grouping.
-      proxy.releaseOne();
+      // The states built before the key arrive after it. The client shows the new card, and keeps the key's grouping.
+      proxy.release();
+      // A fact the client records, so a screen that a loaded machine lags cannot be mistaken for a state the client never
+      // received: the state carrying the card reached it, and that state did not reset the grouping.
+      const applied = await until(() => t.events().find((e) => e.event === 'state' && (e.arrived as string[] | undefined)?.includes('stale-b')), 8000);
+      assert.equal(applied.groupBy, 'none', 'the state the inbox built before the key reset the grouping');
       await t.waitFor('Posted before');
       t.send('g');
       await t.waitFor('Group by priority.');
