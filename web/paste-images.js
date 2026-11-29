@@ -147,10 +147,25 @@ export function clearPasted(cardId) {
   for (const strip of document.querySelectorAll('[data-pasted-strip]')) strip.remove();
 }
 
-/** The text field of the card on screen that an event landed on, or null. */
+/** The draft a field belongs to: the card on screen, or the composer a pinned agent's heading opened, whose dialog
+ * names the agent it sends to. */
+function draftOf(el, currentCard) {
+  const dialog = el.closest('dialog.send-dialog');
+  if (dialog) {
+    const agent = dialog.getAttribute('data-agent');
+    return agent ? `send:${agent}` : null;
+  }
+  return currentCard();
+}
+
+/** The text field of the card on screen, or of an open composer, that an event landed on; null for any other field. */
 function fieldOf(e, currentCard) {
   const el = e.target instanceof Element ? e.target.closest('textarea, input') : null;
-  if (!el || !currentCard() || !el.closest('.focus-card') || (el.type && !['text', 'search', 'url', 'email', 'textarea'].includes(el.type))) return null;
+  if (!el || (el.type && !['text', 'search', 'url', 'email', 'textarea'].includes(el.type))) return null;
+  const card = el.closest('.focus-card');
+  const composer = el.closest('dialog.send-dialog');
+  if (!card && !composer) return null;
+  if (card && !currentCard()) return null;
   return el;
 }
 
@@ -186,7 +201,7 @@ export function installPaste(currentCard) {
     const files = el ? imageFiles(e.clipboardData) : [];
     if (!files.length) return;
     if (![...e.clipboardData.items].some((i) => i.kind === 'string' && i.type === 'text/plain')) e.preventDefault();
-    take(el, currentCard(), files);
+    take(el, draftOf(el, currentCard), files);
   });
   // A field only receives a drop when dragover is cancelled, and the browser would otherwise open the file.
   const dragsFiles = (e) => [...((e.dataTransfer && e.dataTransfer.types) || [])].includes('Files');
@@ -198,6 +213,6 @@ export function installPaste(currentCard) {
     if (!el) return;
     e.preventDefault();
     const files = [...e.dataTransfer.files];
-    if (files.length) take(el, currentCard(), files);
+    if (files.length) take(el, draftOf(el, currentCard), files);
   });
 }
