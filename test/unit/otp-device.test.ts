@@ -90,8 +90,15 @@ describe('a hosted inbox and its one-time code keys', () => {
     assert.deepEqual(Object.keys(wraps), ['page-1'], 'the key hangs on the device that sealed it');
     assert.ok(isSealed(wraps['page-1']), 'the store keeps a sealed value');
     const all = dump(storage);
-    assert.ok(!all.includes(KEY_TEXT), `the dump holds the key text`);
-    assert.ok(!all.includes(String.fromCharCode(...RFC_KEY)), 'the dump holds the key bytes as text');
+    // The key's bytes in every encoding a stored leak could take: base32 text, ASCII, hex, base64, and a JSON array.
+    const forms = [
+      KEY_TEXT,
+      String.fromCharCode(...RFC_KEY),
+      [...RFC_KEY].map((b) => b.toString(16).padStart(2, '0')).join(''),
+      btoa(String.fromCharCode(...RFC_KEY)),
+      JSON.stringify([...RFC_KEY]),
+    ];
+    for (const form of forms) assert.ok(!all.includes(form), `the dump holds the key as ${form}`);
     assert.ok(all.includes('RSA-OAEP-256+A256GCM'), 'the dump holds the sealed wrap, so the search is not vacuous');
     // A key pair that is not the device's opens nothing, and the holder says so on every card.
     const other = await newSealKeys();
