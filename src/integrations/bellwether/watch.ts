@@ -32,25 +32,37 @@ function stale(agent: string, why: string): AncestryAnswer {
   return { schema: 1, query: agent, stale: true, staleReason: why, source: 'registry', status: 'unknown', agent: null, chain: [], nearestAlive: null, top: 'root' };
 }
 
-/** Ask Bellwether for the tree above one agent. `bellwether` is the command on PATH, or the file a test names. The
- * command exits 0 whenever it prints an answer, `unknown` and `stale` included, so a non-zero exit is a failure. */
-export function bellwetherAncestry(agent: string, command = process.env['BELLWETHER'] || 'bellwether'): AncestryAnswer {
-  let out: string;
+/** The words the watcher passes the command: `bellwether ancestry <agent> --json`. */
+export function ancestryArgs(agent: string): string[] {
+  return ['ancestry', agent, '--json'];
+}
+
+/** The command's answer, read from what it printed. A program that wraps the command may print a warning first, so the
+ * answer is everything from the first `{` to the last `}`. Anything else, including nothing, reads as stale. */
+export function parseAncestry(out: string, agent: string): AncestryAnswer {
+  const from = out.indexOf('{');
+  const to = out.lastIndexOf('}');
+  if (from === -1 || to < from) return stale(agent, 'the command printed no answer');
   try {
-    out = execFileSync(command, ['ancestry', agent, '--json'], { encoding: 'utf8', timeout: COMMAND_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
-  } catch (e: unknown) {
-    const { code, message } = e as { code?: string; message?: string };
-    return stale(agent, code === 'ENOENT' ? 'bellwether is not installed' : `the command failed: ${message ?? 'no output'}`);
-  }
-  // The first line is the answer. Bellwether prints nothing else, but a wrapper may print a warning before it.
-  const line = out.split('\n').find((l) => l.trim().startsWith('{'));
-  if (!line) return stale(agent, 'the command printed no answer');
-  try {
-    const a = JSON.parse(line) as AncestryAnswer;
+    const a = JSON.parse(out.slice(from, to + 1)) as AncestryAnswer;
     return a && typeof a === 'object' && typeof a.query === 'string' ? a : stale(agent, 'the command printed no answer');
   } catch {
     return stale(agent, 'the command printed no answer');
   }
+}
+
+/** Ask Bellwether for the tree above one agent. `command` is the executable, `bellwether` on PATH unless `BELLWETHER`
+ * names another, as a test does. The command exits 0 whenever it prints an answer, `unknown` and `stale` included, so a
+ * non-zero exit is a failure. */
+export function bellwetherAncestry(agent: string, command = process.env['BELLWETHER'] || 'bellwether'): AncestryAnswer {
+  let out: string;
+  try {
+    out = execFileSync(command, ancestryArgs(agent), { encoding: 'utf8', timeout: COMMAND_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (e: unknown) {
+    const { code, message } = e as { code?: string; message?: string };
+    return stale(agent, code === 'ENOENT' ? 'bellwether is not installed' : `the command failed: ${message ?? 'no output'}`);
+  }
+  return parseAncestry(out, agent);
 }
 
 /** One line for a move, as the watcher logs it. */

@@ -2,14 +2,11 @@
 // that no longer run go to the nearest living ancestor, or to the person. The tree comes from `bellwether ancestry
 // <agent> --json` alone, never from Bellwether's files, so a change to their layout cannot break the watcher.
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { describe, it } from 'node:test';
 import { ORPHAN_MS } from '../../src/core/inbox.ts';
 import type { AgentEvent } from '../../src/core/types.ts';
 import { ancestryOf, type AncestryAnswer, type AncestryLevel, type Move } from '../../src/integrations/bellwether/ancestry.ts';
-import { bellwetherAncestry, runWatch, type ReassignInbox } from '../../src/integrations/bellwether/watch.ts';
+import { ancestryArgs, bellwetherAncestry, parseAncestry, runWatch, type ReassignInbox } from '../../src/integrations/bellwether/watch.ts';
 import { presenceOf } from '../../web/queue.js';
 import { setup } from './fixture.ts';
 
@@ -218,43 +215,28 @@ describe('the answer the command gives', () => {
   });
 });
 
-/** A stand-in for the command: one script per agent, in a folder, that prints the answer the test describes. */
-function fakeCommand(answers: Record<string, unknown>): { file: string; dir: string } {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-cli-'));
-  const file = path.join(dir, 'bellwether');
-  fs.writeFileSync(file, `#!/bin/sh\ncase "$2" in\n${Object.entries(answers).map(([agent, a]) => `  ${agent}) printf '%s' '${JSON.stringify(a).replace(/'/g, "'\\''")}' ;;`).join('\n')}\n  *) echo '{"error":"unknown"}' >&2; exit 2 ;;\nesac\n`, { mode: 0o755 });
-  return { file, dir };
-}
-
-/** Run the fake command, and read what it printed. */
-function read(file: string, agent: string): AncestryAnswer | undefined {
-  const saved = process.env['PATH'];
-  process.env['PATH'] = `${path.dirname(file)}:${saved ?? ''}`;
-  try {
-    return bellwetherAncestry(agent);
-  } finally {
-    process.env['PATH'] = saved;
-  }
-}
-
 describe('asking Bellwether for the tree', () => {
+  const known = answer('claude:kid', { alive: false, retired: true }, [level('claude:root', { alive: true })]);
+
   it('runs `bellwether ancestry <agent> --json`, and reads the answer from its first line', () => {
-    const { file } = fakeCommand({ 'claude:kid': answer('claude:kid', { alive: false, retired: true }, [level('claude:root', { alive: true })]) });
-    const got = read(file, 'claude:kid');
-    assert.equal(got?.status, 'known');
-    assert.equal(got?.query, 'claude:kid', 'the agent reaches the command as the card names it');
-    assert.equal(got?.chain[0]?.agent, 'claude:root');
-    assert.equal(got?.nearestAlive, 0);
+    assert.deepEqual(ancestryArgs('claude:kid'), ['ancestry', 'claude:kid', '--json'], 'the agent reaches the command as the card names it');
+    // A wrapper may print a warning before the answer, so the answer is the first line that starts an object.
+    const got = parseAncestry(`warning: reading the registry\n${JSON.stringify(known, null, 2)}\n`, 'claude:kid');
+    assert.equal(got.status, 'known');
+    assert.equal(got.query, 'claude:kid');
+    assert.equal(got.chain[0]?.agent, 'claude:root');
+    assert.equal(got.nearestAlive, 0);
   });
 
   it('treats a command that fails, or prints nothing it can read, as a stale answer and moves nothing', () => {
-    const { file } = fakeCommand({});
-    const got = read(file, 'claude:kid');
-    assert.equal(got?.stale, true, 'a daemon that is down or older cannot be trusted to say what runs');
-    assert.equal(got?.status, 'unknown');
-    assert.equal(ancestryOf(got!), undefined);
-    // A command that is not installed at all reads the same.
-    const missing = read('/nonexistent/bellwether', 'claude:kid');
-    assert.equal(missing?.stale, true);
+    // An executable that is not installed at all.
+    assert.equal(bellwetherAncestry('claude:kid', 'bellwether-does-not-exist-for-this-test').stale, true);
+    // An executable that runs and fails, as an older Bellwether that has no such command does.
+    const failed = bellwetherAncestry('claude:kid', process.execPath);
+    assert.equal(failed.stale, true, 'a daemon that is down or older cannot be trusted to say what runs');
+    assert.equal(failed.status, 'unknown');
+    assert.equal(ancestryOf(failed), undefined);
+    // Words that are not an answer read the same.
+    for (const out of ['', 'no answer\n', '{ not json\n']) assert.equal(parseAncestry(out, 'claude:kid').stale, true);
   });
 });
