@@ -2,7 +2,7 @@
 // remarks a card waits with under the words they quote. The selection story selects its phrase the way a person does, so
 // the icon is drawn by the page's own code rather than placed by hand.
 import { AnchorForm, AnchorList, Anchors, writeRemarks } from '../remarks.js';
-import { LinkedText } from '../components.js';
+import { ClosedCard, LinkedText } from '../components.js';
 import { h } from '../env.js';
 import { mount } from './render.js';
 
@@ -101,4 +101,14 @@ export const OnTheCardWithARevision = {
 // The answer went, so the card lists its remarks as sent: the same quotes under the same text, with nothing left to remove.
 export const OnTheCardAfterSending = {
   render: () => listOnCard(TEXT, { head: 'Your 2 comments on the text, sent with the answer' }),
+};
+
+// The card its agent took back: it still lists the remarks it waited with, and a late answer sends them with the draft.
+export const OnAClosedCard = {
+  render: () => mount(h(ClosedCard, {
+    closed: { kind: 'retracted', outcome: 'Picked another card.', at: Date.now() },
+    card: { id: 'story-closed', title: 'Ship the migration?', agent: 'claude:demo', kind: 'ask', priority: 'now', version: 1 },
+    open: true, onNext: () => {},
+  }, h('div', null, cardHead(), h(LinkedText, { text: TEXT, diagrams: false }),
+    h(AnchorList, { list: TWO_REMARKS, head: 'Your 2 comments on the text, waiting with the answer', onRemove: () => {} })))),
 };
