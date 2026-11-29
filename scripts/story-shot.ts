@@ -8,8 +8,13 @@ import { chromium } from '@playwright/test';
 import { serveStories } from '../test/browser/stories-server.ts';
 
 const USAGE = 'usage: story-shot.ts <story id> <width> <height> [dark|light] <out.png>';
-const [id, w, h, given = 'dark', out] = process.argv.slice(2);
-if (!id || !w || !h || !out) {
+// The scheme is optional and sits in the middle, so the output path is read from the end and the scheme only when four
+// arguments follow the size.
+const args = process.argv.slice(2);
+const [id, w, h] = args;
+const out = args[3 + (args.length === 5 ? 1 : 0)];
+const given = args.length === 5 ? args[3] : 'dark';
+if (!id || !w || !h || !out || (args.length !== 4 && args.length !== 5)) {
   console.error(USAGE);
   process.exit(2);
 }

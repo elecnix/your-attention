@@ -508,8 +508,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       if (method === 'GET' && b) return json(inbox.getTemplate(b));
       if (method === 'POST' && !b) {
         if (me.role === 'extension') throw new InboxError(403, 'extensions cannot change templates');
-        const t = await readJson<{ name?: string; source?: string; feedback?: string; agent?: string }>(req);
-        return json(inbox.saveTemplate(String(t.name ?? ''), String(t.source ?? ''), t.feedback, { agent: t.agent }), 201);
+        const t = await readJson<{ name?: string; source?: string; feedback?: string; agent?: unknown }>(req);
+        return json(inbox.saveTemplate(String(t.name ?? ''), String(t.source ?? ''), t.feedback, { agent: t.agent == null ? undefined : String(t.agent) }), 201);
       }
     }
     if (a === 'widgets') {
@@ -517,8 +517,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       if (method === 'GET' && b) return json(inbox.getWidget(b));
       if (method === 'POST' && !b) {
         if (me.role === 'extension') throw new InboxError(403, 'extensions cannot change widgets');
-        const w = await readJson<{ name?: string; source?: string; feedback?: string; when?: string; response?: string; agent?: string }>(req);
-        return json(inbox.saveWidget(String(w.name ?? ''), String(w.source ?? ''), w.feedback, { when: w.when, response: w.response, agent: w.agent }), 201);
+        const w = await readJson<{ name?: string; source?: string; feedback?: string; when?: string; response?: string; agent?: unknown }>(req);
+        return json(inbox.saveWidget(String(w.name ?? ''), String(w.source ?? ''), w.feedback, { when: w.when, response: w.response, agent: w.agent == null ? undefined : String(w.agent) }), 201);
       }
     }
     if (a === 'priorities') {
