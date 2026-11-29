@@ -26,10 +26,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Review this pull request with Cite
-        uses: elecnix/cite@652bde9d23773403fc158e00e063bc532a6017c0 # v0.16.2
+        uses: elecnix/cite@81f67395fb02017a5534d1cd39fd72c387de8650 # v0.16.3
         with:
           model_api_key: ${{ secrets.REVIEW_MODEL_API_KEY }}
           model_base_url: ${{ vars.REVIEW_MODEL_BASE_URL }}
           model_id: ${{ vars.REVIEW_MODEL_ID }}
           structured_output: ${{ vars.REVIEW_MODEL_STRUCTURED_OUTPUT }}
+          # Reasoning tokens are billed against this budget, and two of the
+          # largest files spent all of the 131072 built-in default thinking
+          # and wrote no review. Double it for this repository's big inputs.
+          max_output_tokens: 262144
 
