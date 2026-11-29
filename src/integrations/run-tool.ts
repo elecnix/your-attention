@@ -164,11 +164,11 @@ export async function runTool(ctx: ToolContext, name: string, args: Record<strin
       return lines.length ? `Card ${card.id} now carries the tags ${lines.join(', ')}.` : `Card ${card.id} now carries no tags.`;
     }
     case 'card_template_save': {
-      const t = await inbox.saveTemplate(String(args['name'] ?? ''), String(args['source'] ?? ''), str(args['feedback']));
+      const t = await inbox.saveTemplate(String(args['name'] ?? ''), String(args['source'] ?? ''), str(args['feedback']), { agent: ctx.agent });
       return `Saved template ${t.name} version ${t.versions.length}. Use it with card_post, template "${t.name}" and vars.`;
     }
     case 'card_widget_save': {
-      const w = await inbox.saveWidget(String(args['name'] ?? ''), String(args['source'] ?? ''), str(args['feedback']), { when: str(args['when']), response: str(args['response']) });
+      const w = await inbox.saveWidget(String(args['name'] ?? ''), String(args['source'] ?? ''), str(args['feedback']), { when: str(args['when']), response: str(args['response']), agent: ctx.agent });
       return `Saved widget ${w.name} version ${w.versions.length}. Place it in a card body or a template with a line: part = widget ${w.name} {"name": "value"}.`;
     }
     case 'card_guidance': {

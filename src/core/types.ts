@@ -275,6 +275,8 @@ export interface TemplateVersion {
   source: string;
   /** The feedback this version answers. */
   feedback?: string;
+  /** The agent that saved this version, as the page names it. A version saved before the inbox kept it has none. */
+  agent?: string;
   /** For a widget: when an agent should place it, as the catalog shows it. */
   when?: string;
   /** For a widget: text for the agent, filled from the person's answer. See src/core/widgets.ts respond. */
