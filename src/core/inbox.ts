@@ -99,7 +99,7 @@ export interface SearchPage {
 }
 
 /** Every state a card can be in, for a filter that names one. */
-const CARD_STATES = new Set<CardState>(['in-triage', 'held', 'open', 'orphaned', 'answered', 'delivered', 'read', 'closed']);
+const CARD_STATES = new Set<CardState>(['in-triage', 'held', 'open', 'relayed', 'orphaned', 'answered', 'delivered', 'read', 'closed']);
 /** The most results one search or listing call returns, so a cursor reads the rest. */
 export const MAX_SEARCH_LIMIT = 100;
 
@@ -370,7 +370,7 @@ export const UNREAD_ID_LIMIT = 20;
 /** How many open cards a post reply or an answer event lists. Past it, the count says how many more. */
 export const OPEN_CARDS_LIMIT = 10;
 /** The states of a card its agent still waits on: the person has not answered it, or the agent has not read the answer. */
-const WAITING_STATES = new Set<CardState>(['in-triage', 'held', 'open', 'orphaned', 'answered', 'delivered']);
+const WAITING_STATES = new Set<CardState>(['in-triage', 'held', 'open', 'relayed', 'orphaned', 'answered', 'delivered']);
 // The images of one answer share a byte budget, because the route reads a body of 16 MB and base64 costs four thirds:
 // ten images of 8 MB each would make a body no route accepts.
 export const MAX_ANSWER_IMAGE_BYTES = 10 * 1024 * 1024;
