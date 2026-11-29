@@ -1,51 +1,52 @@
-// Draws one PNG per Storybook story, at the size the operator reads the inbox, in dark mode. A phone story is drawn at
-// the phone's own size.
-// Run it after the stories are built: npm run storybook:build, then
-//   node --disable-warning=ExperimentalWarning scripts/story-shot.ts OUT_DIR [STORY_ID ...]
-// The stories it draws by default are the ones of the send-dialog mockup.
+// Captures one story of the built Storybook as a PNG, for a pull request body: a fixed window, dark by default,
+// since a picture of a layout has to say which size and scheme it speaks for.
+// Run `npm run storybook:build` first, then:
+//   node --disable-warning=ExperimentalWarning scripts/story-shot.ts saved-view--list 1440 900 dark out.png
+// The story id is the one in storybook-static/index.json: <kebab title>--<kebab name>.
 import fs from 'node:fs';
-import path from 'node:path';
 import { chromium } from '@playwright/test';
 import { serveStories } from '../test/browser/stories-server.ts';
 
-const STORIES = [
-  'send-dialog--entry-today',
-  'send-dialog--entry-with-send-closed',
-  'send-dialog--empty-composer',
-  'send-dialog--open-over-page',
-  'send-dialog--pasted-image-and-text',
-  'send-dialog--phone-composer',
-];
-// The size each story is drawn at, and the laptop size for every story not named here.
-const SIZES: Record<string, { width: number; height: number }> = {
-  'send-dialog--phone-composer': { width: 390, height: 844 },
-};
-const LAPTOP = { width: 1440, height: 900 };
-
-const [outDir, ...given] = process.argv.slice(2);
-if (!outDir) {
-  console.error('usage: story-shot.ts OUT_DIR [STORY_ID ...]');
+const USAGE = 'usage: story-shot.ts <story id> <width> <height> [dark|light] <out.png>';
+// The scheme is optional and sits in the middle, so the output path is read from the end and the scheme only when four
+// arguments follow the size.
+const args = process.argv.slice(2);
+const [id, w, h] = args;
+const out = args[3 + (args.length === 5 ? 1 : 0)];
+const given = args.length === 5 ? args[3] : 'dark';
+if (!id || !w || !h || !out || (args.length !== 4 && args.length !== 5)) {
+  console.error(USAGE);
   process.exit(2);
 }
-fs.mkdirSync(outDir, { recursive: true });
+if (given !== 'dark' && given !== 'light') {
+  console.error(`${USAGE}\n"${given}" is no colour scheme, so nothing was drawn`);
+  process.exit(2);
+}
+const scheme: 'dark' | 'light' = given;
+const width = Number(w);
+const height = Number(h);
+if (!Number.isInteger(width) || !Number.isInteger(height) || width < 200 || height < 200) {
+  console.error(`${USAGE}\nsizes are whole numbers of pixels, and at least 200`);
+  process.exit(2);
+}
 
-const storybook = await serveStories();
+const stories = await serveStories();
 const browser = await chromium.launch();
 try {
-  for (const id of given.length ? given : STORIES) {
-    const page = await browser.newPage({ viewport: SIZES[id] ?? LAPTOP, colorScheme: 'dark' });
-    await page.goto(`${storybook.base}/iframe.html?id=${id}&viewMode=story`);
-    await page.locator('#storybook-root > *').first().waitFor();
-    // The page's fonts decide the width of a heading, and an attachment draws once its picture decodes.
-    await page.evaluate(() => document.fonts.ready);
-    await page.waitForFunction(() => [...document.images].every((image) => image.complete));
-    await page.waitForTimeout(400);
-    const file = path.join(outDir, `${id.replace(/[^a-z0-9]+/gi, '-')}.png`);
-    await page.screenshot({ path: file });
-    await page.close();
-    console.log(file);
+  const page = await browser.newPage({ viewport: { width, height }, colorScheme: scheme, deviceScaleFactor: 2 });
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(`${stories.base}/iframe.html?id=${encodeURIComponent(id)}&viewMode=story`);
+  await page.locator('#storybook-root > *').first().waitFor();
+  // A dialog opens after its first draw, and a preview fills in after asking the inbox: let both settle before the shot.
+  await page.waitForTimeout(600);
+  if (errors.length) {
+    console.error(`the story threw: ${errors.join('\n')}`);
+    process.exit(1);
   }
+  fs.writeFileSync(out, await page.screenshot());
+  console.log(`${out}: ${id} at ${width}x${height}, ${scheme}`);
 } finally {
   await browser.close();
-  storybook.close();
+  stories.close();
 }

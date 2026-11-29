@@ -9,6 +9,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import type { AnswerEvent } from '../../src/core/types.ts';
 import { ROOT, start, until } from './harness.ts';
+import { recordingFetch, type RecordedCall } from '../fetch-calls.ts';
 
 interface Run { code: number; out: string; err: string }
 
@@ -27,11 +28,8 @@ function cli(home: string, args: string[], env: Record<string, string> = {}): Pr
 describe('your-attention subscribe', () => {
   it('asks the owner, sends each answer once approved, shows in status, and stops on unsubscribe', async () => {
     // The inbox calls https only, so the test takes the calls in place of the network.
-    const calls: { url: string; headers: Headers; body: string }[] = [];
-    const h = await start({ fetch: (async (url: string | URL | Request, init?: RequestInit) => {
-      calls.push({ url: String(url), headers: new Headers(init?.headers), body: String(init?.body) });
-      return new Response(null, { status: 204 });
-    }) as typeof fetch });
+    const calls: RecordedCall[] = [];
+    const h = await start({ fetch: recordingFetch(calls) });
     try {
       const agent = { YOUR_ATTENTION_URL: h.server.url, YOUR_ATTENTION_TOKEN: h.agentToken };
       const sub = await cli(h.home, ['subscribe', '--agent', 'cli:deploy', '--webhook', 'https://hooks.example.com/abc', '--header', 'Authorization: Bearer hook-secret'], agent);

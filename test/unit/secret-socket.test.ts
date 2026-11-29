@@ -35,18 +35,34 @@ describe('the secrets socket of the Claude Code channel', { skip: process.platfo
     }
   });
 
-  it('leaves the socket of a later channel of the same session in place when the earlier one closes', async () => {
+  it('leaves the socket of a later channel in place, and gives the path back to the channel that takes it', async () => {
     const dir = runtime();
     const env = { XDG_RUNTIME_DIR: dir };
-    const first = await serveSecrets(new SecretRequests(), 'claude:s2', 's2', env);
-    const second = await serveSecrets(new SecretRequests(), 'claude:s2', 's2', env);
+    const first = await serveSecrets(new SecretRequests(), 'claude:s7', 's7', env);
+    const second = await serveSecrets(new SecretRequests(), 'claude:s7', 's7', env);
     try {
-      first.close();
-      assert.ok(fs.existsSync(second.path), 'the later channel keeps its socket');
-      assert.deepEqual(await ask(second.path, { op: 'token' }), {}, 'and it still answers');
-    } finally {
+      // The commands read one path, so the channel that opened last is the one they reach.
+      assert.equal(first.owns(), false);
+      assert.equal(second.owns(), true);
+      // The channel that is about to hold a grant takes the path back on the server it already has, rather than start a
+      // second one that would keep its descriptor for the rest of the session.
+      assert.equal(await first.rebind(), true);
+      assert.equal(second.owns(), false);
+      assert.deepEqual(await ask(first.path, { op: 'token' }), {});
+      // A channel that lost the path leaves the winner's socket alone when it closes. libuv unlinks a closed server's
+      // path a turn later, so each check waits for that turn.
       second.close();
-      assert.equal(fs.existsSync(second.path), false);
+      await new Promise((r) => setTimeout(r, 20));
+      assert.ok(fs.existsSync(first.path), 'the channel that serves the path keeps its socket');
+      assert.deepEqual(await ask(first.path, { op: 'token' }), {}, 'and it still answers');
+      // The channel that serves the path takes its socket with it.
+      first.close();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(fs.existsSync(first.path), false);
+    } finally {
+      // No assertion here, so a failed one above reports rather than being hidden by the cleanup.
+      first.close();
+      second.close();
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

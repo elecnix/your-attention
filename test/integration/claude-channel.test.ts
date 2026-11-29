@@ -6,40 +6,46 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { Client as McpClient } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { DEFAULT_GUIDANCE, DEFAULT_GUIDANCE_VERSION } from '../../src/core/inbox.ts';
 import type { Card } from '../../src/core/types.ts';
 import { seal } from '../../web/sealed.js';
-import { ROOT, runHook, start, until, type Harness } from './harness.ts';
+import { connectChannel, type ChannelNote } from './channel-harness.ts';
+import { runHook, start, until, type Harness } from './harness.ts';
 import { filesHolding } from '../files-holding.ts';
 
 let h: Harness;
 let mcp: McpClient;
-const notes: { content: string; meta: { card_id: string; receipt: string } }[] = [];
+const notes: ChannelNote[] = [];
 const SESSION = 'test-session-1';
 /** The runtime folder of the channel's socket, so the test leaves nothing in the system's. macOS's temp folder is long
  * enough that a socket path under a folder made inside it passes the 104 bytes macOS allows, as XDG_RUNTIME_DIR would
  * not on a real machine. */
 const RUNTIME = fs.mkdtempSync(path.join(process.platform === 'darwin' ? '/tmp' : os.tmpdir(), 'ya-rt-'));
 
+/** A resumed session in another terminal starts a second channel of the same session, with the same home, token and
+ * session id, so its socket takes the path the session's commands read. */
+const secondChannel = (heard: string[]): Promise<McpClient> =>
+  connectChannel(h, SESSION, { XDG_RUNTIME_DIR: RUNTIME }, (note) => heard.push(note.content));
+
 before(async () => {
   h = await start();
-  mcp = new McpClient({ name: 'test', version: '1' });
-  mcp.fallbackNotificationHandler = async (n) => {
-    if (n.method === 'notifications/claude/channel') notes.push(n.params as (typeof notes)[number]);
-  };
-  await mcp.connect(new StdioClientTransport({
-    command: process.execPath,
-    args: ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'src/cli.ts'), 'claude-channel'],
-    env: { ...process.env, YOUR_ATTENTION_HOME: h.home, HOME: h.home, USERPROFILE: h.home, CLAUDE_CODE_SESSION_ID: SESSION, HERDR_PANE_ID: '', XDG_RUNTIME_DIR: RUNTIME } as Record<string, string>,
-    stderr: 'ignore',
-  }));
+  mcp = await connectChannel(h, SESSION, { XDG_RUNTIME_DIR: RUNTIME }, (note) => notes.push(note));
 });
 after(async () => {
   await mcp.close();
   await h.stop();
   fs.rmSync(RUNTIME, { recursive: true, force: true });
 });
+
+/** Post a card with one secret field through `client`, then answer it with a sealed value, as the person does. */
+async function sealThrough(client: McpClient, id: string, name: string, value: string): Promise<void> {
+  const posted = await client.callTool({ name: 'card_post', arguments: { id, title: `Need ${name}`, text: 'To set the CI secret.', body: `root = Card([key])\nkey = widget secret {"name": "${name}"}` } });
+  assert.match(JSON.stringify(posted.content), new RegExp(`Posted card ${id}`));
+  const card = ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.id === id);
+  const publicKey = JSON.parse(JSON.parse(new RegExp(`SecretInput\\("${name}", ("(?:[^"\\\\]|\\\\.)*")\\)`).exec(card!.body!)![1]!)) as JsonWebKey;
+  const answer = await h.owner('POST', `/v1/cards/${id}/answer`, { values: { [name]: await seal(publicKey, value) } });
+  assert.equal(answer.status, 200, await answer.text());
+}
 
 describe('the Claude Code channel', () => {
   it('offers the card tools', async () => {
@@ -172,6 +178,49 @@ describe('the Claude Code channel', () => {
     for (const dir of [h.home, RUNTIME]) assert.deepEqual(filesHolding(dir, 'demo-value-not-real'), [], `no file under ${dir} holds the value`);
   });
 
+  it('refuses a secret sealed after the agent closed the card, so the person is never told a key arrived', async () => {
+    const posted = await mcp.callTool({ name: 'card_post', arguments: { id: 'cc-late-key', title: 'Need the demo key', text: 'To set the CI secret.', body: 'root = Card([key])\nkey = widget secret {"name": "LATE_API_KEY"}' } });
+    assert.match(JSON.stringify(posted.content), /Posted card cc-late-key/);
+    // The agent finds the key another way and takes the card back before the person seals anything.
+    await mcp.callTool({ name: 'card_close', arguments: { card_id: 'cc-late-key', kind: 'self-answered', outcome: 'The key is no longer needed.' } });
+    assert.equal(((await h.stored()) as { states: Record<string, string> }).states['cc-late-key'], 'closed');
+    const card = ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.id === 'cc-late-key');
+    const publicKey = JSON.parse(JSON.parse(/SecretInput\("LATE_API_KEY", ("(?:[^"\\]|\\.)*")\)/.exec(card!.body!)![1]!)) as JsonWebKey;
+    const answer = await h.owner('POST', '/v1/cards/cc-late-key/answer', { values: { LATE_API_KEY: await seal(publicKey, 'late-value-not-real') } });
+    assert.equal(answer.status, 409);
+    assert.match(((await answer.json()) as { error: string }).error, /this card is closed, so the inbox takes no value for this field/);
+    // The session hears nothing, so nothing tells it or the person that a value arrived.
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(notes.find((n) => n.meta.card_id === 'cc-late-key'), undefined);
+  });
+
+  it('takes the session\'s secret socket back from another process of the session, so its command gets the value', { skip: process.platform === 'win32' ? 'the session\'s commands read a Unix socket, which Windows does not serve' : false }, async () => {
+    // A grant in this process opens its socket, which is the path the session's Bash commands read.
+    await sealThrough(mcp, 'cc-sock-1', 'FIRST_KEY', 'first-value-not-real');
+    assert.match((await until(() => notes.find((n) => n.meta.card_id === 'cc-sock-1'))).content, /FIRST_KEY is available to this session/);
+    // A resumed session in another terminal starts a second channel of the same session; its own grant takes the path.
+    const other: string[] = [];
+    const second = await secondChannel(other);
+    try {
+      await sealThrough(second, 'cc-sock-2', 'SECOND_KEY', 'second-value-not-real');
+      // Its grant is the one that opened its socket on the session's path, so the commands would read its values now.
+      assert.ok((await until(() => other.find((t) => /SECOND_KEY is available to this session/.test(t)))), 'the second channel serves the session');
+      // This process's next grant takes the path back from the channel that holds none of its values, and its command
+      // reads this process's value: the promise the event makes is the one the shell keeps.
+      await sealThrough(mcp, 'cc-sock-3', 'THIRD_KEY', 'third-value-not-real');
+      const note = await until(() => notes.find((n) => n.meta.card_id === 'cc-sock-3'));
+      assert.match(note.content, /THIRD_KEY is available to this session/);
+      assert.doesNotMatch(note.content, /could not open the socket/);
+      const input = { command: 'printf "%s|%s" "$THIRD_KEY" "${#THIRD_KEY}"', description: 'Print the key', timeout: 60000 };
+      const pre = await runHook(h, 'secret-pre', { session_id: SESSION, tool_name: 'Bash', tool_input: input }, { env: { XDG_RUNTIME_DIR: RUNTIME } });
+      const rewritten = (JSON.parse(pre.out) as { hookSpecificOutput: { updatedInput: typeof input } }).hookSpecificOutput;
+      const run = spawnSync('bash', ['-c', rewritten.updatedInput.command], { encoding: 'utf8' });
+      assert.equal(run.stdout, `[secret THIRD_KEY]|${'third-value-not-real'.length}`, run.stderr);
+    } finally {
+      await second.close();
+    }
+  });
+
   it('saves a pasted image to a private file and names its path in the event', async () => {
     await mcp.callTool({ name: 'card_post', arguments: { id: 'cc-img', title: 'Which layout?', text: 'A card.' } });
     const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
@@ -233,6 +282,10 @@ describe('the batch of card model tools', () => {
     assert.match(JSON.stringify((await mcp.callTool({ name: 'card_template_save', arguments: { name: 'plan', source: 'root = Card([TextContent({{x}})])' } })).content), /version 1/);
     assert.match(JSON.stringify((await mcp.callTool({ name: 'card_guidance', arguments: {} })).content), new RegExp(`version ${DEFAULT_GUIDANCE_VERSION}`));
     assert.match(JSON.stringify((await mcp.callTool({ name: 'card_widget_save', arguments: { name: 'pr', source: 'root = Card([head])\nhead = CardHeader({{title}}, {{repo}})' } })).content), /widget pr version 1/);
+    // The page names the agent that saved each version, so a bad one has a session to ask.
+    const saved = await h.owner('GET', '/v1/templates/plan');
+    assert.equal(((await saved.json()) as { versions: { agent?: string }[] }).versions[0]!.agent, `claude:${SESSION}`);
+    assert.equal(((await (await h.owner('GET', '/v1/widgets/pr')).json()) as { versions: { agent?: string }[] }).versions[0]!.agent, `claude:${SESSION}`);
     await mcp.callTool({ name: 'card_post', arguments: { id: 'cc-widget', title: 'Merge it?', body: 'root = Card([one])\none = widget pr {"title": "Add stop", "repo": "your-attention"}' } });
     const placed = ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.id === 'cc-widget');
     assert.match(placed?.body ?? '', /one_head = CardHeader\("Add stop", "your-attention"\)/);

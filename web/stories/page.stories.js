@@ -67,6 +67,12 @@ export const SecretAccessCard = {
   render: () => page([card({ id: 'access', title: 'Two secrets for the deploy', ...accessCard([...SEVERAL, { name: 'DEPLOY_TOKEN', candidates: [] }]) })]),
 };
 
+// The same request on a card its agent closed: the field keeps the decline, which sends no value, and says why the rest
+// of it is gone.
+export const SecretAccessClosedCard = {
+  render: () => page([card({ id: 'access-closed', title: 'Two secrets for the deploy', state: 'closed', closed: { kind: 'self-answered', outcome: 'Deployed with the staging key.', at: Date.now() - 60_000 }, ...accessCard(SEVERAL) })]),
+};
+
 // The secrets the agent of a card already holds, as GET /v1/cards/<id> lists them at the root of its reply: one from a
 // source on the laptop, and one the person typed on a card the queue no longer shows.
 const HELD_ON_PAGE = (() => {

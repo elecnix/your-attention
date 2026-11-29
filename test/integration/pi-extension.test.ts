@@ -2,10 +2,13 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import yourAttention from '../../src/integrations/pi/extension.ts';
 import type { Card } from '../../src/core/types.ts';
 import { seal } from '../../web/sealed.js';
+import { setHome } from '../home-env.ts';
 import { start, until, type Harness } from './harness.ts';
 
 let h: Harness;
@@ -16,16 +19,17 @@ process.env['YOUR_ATTENTION_CARD_ASK_MINUTE_MS'] = String(MINUTE);
 // in this process, so the pane of the terminal that runs the tests would reach the inbox, and herdr with it.
 const savedPane = process.env['HERDR_PANE_ID'];
 delete process.env['HERDR_PANE_ID'];
+let restoreHome = (): void => {};
 before(async () => {
   h = await start();
-  process.env['YOUR_ATTENTION_HOME'] = h.home;
+  restoreHome = setHome(h.home);
 });
 after(() => {
   if (savedPane !== undefined) process.env['HERDR_PANE_ID'] = savedPane;
 });
 after(async () => {
   await handlers.get('session_shutdown')?.({}, ctx);
-  delete process.env['YOUR_ATTENTION_HOME'];
+  restoreHome();
   await h.stop();
 });
 
@@ -167,6 +171,168 @@ describe('the pi extension', () => {
     await tools.get('card_post')!.execute('call-3', { id: 'pi-3', title: 'Tests too?', text: 'A card.' }, undefined, undefined, ctx);
     await h.owner('POST', '/v1/cards/pi-3/answer', { comment: 'later', delivery: 'followUp' });
     assert.equal((await until(() => sent.find((m) => m.text.includes('pi-3')))).options?.deliverAs, 'followUp');
+  });
+});
+
+/** A pi whose `bash` tool another extension registered first, as pi-bg-tasks does. pi keeps the first registration of
+ * a name across extensions, so the bash tool the extension registers later never runs, and the command runs in
+ * a shell with this process's environment. A run goes through the `tool_call` and `tool_result` handlers as pi's does. */
+/** A shell command run as pi-bg-tasks runs one: in a shell that inherits this process's environment, with no grants. */
+function shellTool(name: string, source: string) {
+  return {
+    name,
+    source,
+    execute: (_id: unknown, params: unknown) => new Promise<{ content: { type: string; text: string }[] }>((resolve, reject) => {
+      const child = spawn('bash', ['-c', (params as { command: string }).command], { env: process.env });
+      let text = '';
+      child.stdout.on('data', (d) => { text += String(d); });
+      child.stderr.on('data', (d) => { text += String(d); });
+      child.on('error', reject);
+      child.on('close', () => resolve({ content: [{ type: 'text', text }] }));
+    }),
+  };
+}
+
+/** `bash` and `bash_bg` as pi-bg-tasks registers them, before this extension loads. Its `bash` is the one pi runs. */
+function piWithAnotherBash(session: string) {
+  const on = new Map<string, Handler>();
+  const registered = new Map<string, { name: string; source: string; execute: (...a: unknown[]) => Promise<{ content: { type?: string; text: string }[] }> }>();
+  const notes: string[] = [];
+  registered.set('bash', shellTool('bash', 'extension:pi-bg-tasks'));
+  registered.set('bash_bg', shellTool('bash_bg', 'extension:pi-bg-tasks'));
+  const context = { isIdle: () => true, sessionManager: { getSessionId: () => session, getCwd: () => '/repo', getSessionName: () => 'another bash' } };
+  const api = {
+    on: (name: string, fn: Handler) => { on.set(name, fn); },
+    registerTool: (t: { name: string; execute: (...a: unknown[]) => Promise<{ content: { text: string }[] }> }) => {
+      if (!registered.has(t.name)) registered.set(t.name, { ...t, source: 'extension:your-attention' });
+    },
+    getAllTools: () => [...registered.values()].map((t) => ({ name: t.name, sourceInfo: { path: t.source, source: 'local' } })),
+    sendUserMessage: (text: string) => { notes.push(text); },
+  };
+  /** One call of `name` as pi makes it. */
+  const run = async (name: string, input: Record<string, unknown>): Promise<string> => {
+    const event = { toolName: name, toolCallId: 'call', input };
+    const verdict = await on.get('tool_call')?.(event, context) as { block?: boolean; reason?: string } | undefined;
+    if (verdict?.block) return `blocked: ${verdict.reason}`;
+    const out = await registered.get(name)!.execute('call', event.input, undefined, undefined, context);
+    const changed = await on.get('tool_result')?.({ toolName: name, input: event.input, content: out.content }, context) as { content?: { text: string }[] } | undefined;
+    return (changed?.content ?? out.content).map((c) => c.text).join('');
+  };
+  return { api, on, registered, notes, context, run };
+}
+
+/** Post a card asking for `name` in `session`, and seal `value` into the answer as the page does. */
+async function answerSecret(stand: ReturnType<typeof piWithAnotherBash>, id: string, name: string, value: string): Promise<string> {
+  await stand.registered.get('card_post')!.execute('call', { id, title: `Need ${name}`, body: `root = Card([key])\nkey = widget secret {"name": "${name}"}` }, undefined, undefined, stand.context);
+  const card = ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.id === id);
+  const publicKey = JSON.parse(JSON.parse(new RegExp(`SecretInput\\("${name}", ("(?:[^"\\\\]|\\\\.)*")\\)`).exec(card!.body!)![1]!)) as JsonWebKey;
+  await h.owner('POST', `/v1/cards/${id}/answer`, { values: { [name]: await seal(publicKey, value) } });
+  return until(() => stand.notes.find((m) => m.includes(id)));
+}
+
+describe('a pi whose bash tool another extension owns', { skip: process.platform === 'win32' && 'the session\'s commands read secrets from a Unix socket' }, () => {
+  it('gives the command the secret anyway, masked in its output, with no file written', async () => {
+    const stand = piWithAnotherBash('pi-session-other-bash');
+    yourAttention(stand.api as never, async () => piTools);
+    await stand.on.get('session_start')?.({}, stand.context);
+    try {
+      await until(async () => (await state()).presence['pi:pi-session-other-bash']?.online);
+      const msg = await answerSecret(stand, 'other-bash-key', 'NPM_OTP', 'otp-value-not-real');
+      assert.match(msg, /NPM_OTP is available to this session until/);
+      assert.doesNotMatch(msg, /do not get the value/);
+      assert.equal(stand.registered.get('bash')!.source, 'extension:pi-bg-tasks', 'pi kept the bash tool registered first');
+      // The three checks of the issue: the length, the environment, and the folder of sealed files.
+      assert.equal(await stand.run('bash', { command: 'echo "len=${#NPM_OTP}"' }), 'len=18\n');
+      assert.equal(await stand.run('bash', { command: 'env | grep -c \'^NPM_OTP=\'' }), '1\n');
+      assert.equal(await stand.run('bash', { command: 'printf "%s" "$NPM_OTP"' }), '[secret NPM_OTP]');
+      assert.equal(fs.existsSync(path.join(h.home, 'secrets')), false, 'no file holds the value');
+      assert.equal(process.env['NPM_OTP'], undefined, 'the value never enters the extension process environment');
+      // A command keeps its exit status, so a failure still reads as one.
+      assert.equal(await stand.run('bash', { command: 'echo before; exit 3' }), 'before\n');
+      // A job that outlives the turn reads the same grants, and its log holds no value.
+      assert.equal(await stand.run('bash_bg', { command: 'printf "%s" "$NPM_OTP"' }), '[secret NPM_OTP]');
+    } finally {
+      await stand.on.get('session_shutdown')?.({}, stand.context);
+    }
+  });
+
+  it('keeps the grants and the socket a resumed session of the same id still holds', async () => {
+    // pi reports session_start again when a session starts again in this process, and the grant it already received has
+    // not ended, so the commands of the resumed session still read it.
+    const stand = piWithAnotherBash('pi-session-resumed');
+    yourAttention(stand.api as never, async () => piTools);
+    await stand.on.get('session_start')?.({}, stand.context);
+    try {
+      await until(async () => (await state()).presence['pi:pi-session-resumed']?.online);
+      await answerSecret(stand, 'resumed-key', 'NPM_OTP', 'otp-value-not-real');
+      assert.equal(await stand.run('bash', { command: 'printf "%s" "$NPM_OTP"' }), '[secret NPM_OTP]');
+      await stand.on.get('session_start')?.({}, stand.context);
+      assert.equal(await stand.run('bash', { command: 'printf "%s" "$NPM_OTP"' }), '[secret NPM_OTP]');
+    } finally {
+      await stand.on.get('session_shutdown')?.({}, stand.context);
+    }
+  });
+
+  it('says the commands do not get the secret when it cannot place it there, rather than that they do', async () => {
+    const stand = piWithAnotherBash('pi-session-no-socket');
+    yourAttention(stand.api as never, async () => piTools);
+    // A socket path past the 103 bytes a socket path may take, so the session cannot serve its grants.
+    const saved = process.env['XDG_RUNTIME_DIR'];
+    process.env['XDG_RUNTIME_DIR'] = path.join(os.tmpdir(), 'x'.repeat(120));
+    await stand.on.get('session_start')?.({}, stand.context);
+    try {
+      await until(async () => (await state()).presence['pi:pi-session-no-socket']?.online);
+      const msg = await answerSecret(stand, 'no-socket-key', 'NPM_OTP', 'otp-value-not-real');
+      assert.match(msg, /The commands of this session do not get the value where the answer says it goes: .*longer than the 103 bytes.*Tell the person\./);
+      assert.equal(await stand.run('bash', { command: 'echo "len=${#NPM_OTP}"' }), 'len=0\n');
+    } finally {
+      if (saved === undefined) delete process.env['XDG_RUNTIME_DIR'];
+      else process.env['XDG_RUNTIME_DIR'] = saved;
+      await stand.on.get('session_shutdown')?.({}, stand.context);
+    }
+  });
+
+  it('keeps a one-time ticket when only the background tool of another extension loses the value', async () => {
+    // The code the person approved goes to a command through `bash`, which keeps the spawn hook, so a background tool
+    // without the grants must not refuse the ticket.
+    const stand = piWithAnotherBash('pi-session-bg-refused');
+    stand.registered.delete('bash');
+    yourAttention(stand.api as never, async () => piTools);
+    const saved = process.env['XDG_RUNTIME_DIR'];
+    process.env['XDG_RUNTIME_DIR'] = path.join(os.tmpdir(), 'x'.repeat(120));
+    await stand.on.get('session_start')?.({}, stand.context);
+    try {
+      await until(async () => (await state()).presence['pi:pi-session-bg-refused']?.online);
+      const msg = await answerSecret(stand, 'bg-refused-key', 'NPM_OTP', 'otp-value-not-real');
+      assert.match(msg, /The commands you run through bash_bg do not get the value where the answer says it goes: .*The `bash` tool still does\./);
+      assert.equal(await stand.run('bash', { command: 'printf "%s" "$NPM_OTP"' }), '[secret NPM_OTP]');
+      const refused = await stand.registered.get('card_otp')!.execute('call', { ticket: 'a-ticket' }, undefined, undefined, stand.context).then((r) => `answered ${r.content[0]!.text}`, (e: Error) => e.message);
+      assert.match(refused, /this session has no key for ticket a-ticket/);
+      assert.doesNotMatch(refused, /do not get the value/);
+    } finally {
+      if (saved === undefined) delete process.env['XDG_RUNTIME_DIR'];
+      else process.env['XDG_RUNTIME_DIR'] = saved;
+      await stand.on.get('session_shutdown')?.({}, stand.context);
+    }
+  });
+
+  it('reaches the background tool of another extension while its own bash keeps the spawn hook', async () => {
+    // pi-bg-tasks' `bash_bg` is registered, and this extension's own `bash` is the one pi runs, so a foreground command
+    // keeps its environment from the spawn hook and a background job reads the socket.
+    const stand = piWithAnotherBash('pi-session-bg-only');
+    stand.registered.delete('bash');
+    yourAttention(stand.api as never, async () => piTools);
+    await stand.on.get('session_start')?.({}, stand.context);
+    try {
+      await until(async () => (await state()).presence['pi:pi-session-bg-only']?.online);
+      const msg = await answerSecret(stand, 'bg-only-key', 'NPM_OTP', 'otp-value-not-real');
+      assert.doesNotMatch(msg, /do not get the value/);
+      assert.equal(stand.registered.get('bash')!.source, 'extension:your-attention', 'this extension owns bash here');
+      assert.equal(await stand.run('bash', { command: 'printf "%s" "$NPM_OTP"' }), '[secret NPM_OTP]');
+      assert.equal(await stand.run('bash_bg', { command: 'printf "%s" "$NPM_OTP"' }), '[secret NPM_OTP]');
+    } finally {
+      await stand.on.get('session_shutdown')?.({}, stand.context);
+    }
   });
 });
 

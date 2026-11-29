@@ -41,6 +41,17 @@ export class InboxError extends Error {
   }
 }
 
+/** What a save stamps on its version: the agent that saved it, and for a widget when to place it and the text the
+ * answer gives back. */
+export interface SaveVersionExtra {
+  /** The agent that saved it, as a card names the session that posted it. */
+  agent?: string;
+  /** For a widget: when an agent should place it, as the catalog shows it. */
+  when?: string;
+  /** For a widget: text for the agent, filled from the person's answer. */
+  response?: string;
+}
+
 export interface Caller {
   token: string;
   role: Role;
@@ -252,7 +263,26 @@ export interface SweepReport {
   via: 'page' | 'worker';
   before: number;
   after: number;
+  /** How many notices the sweep asked `close()` to remove: the count that says whether the platform withdraws a notice
+   * it already delivered. A report kept by a build before this field has none. */
+  closed?: number;
   outcome: string;
+}
+
+/** A device that gets a push, as the owner reads it: the push service that serves it, when its page last sent its
+ * subscription, whether a closing push may wake it, and the last notice sweep it reported. */
+export interface PublicDevice {
+  endpoint: string;
+  /** The push service's host, which names the device and its browser vendor without the rest of the address. */
+  host: string;
+  /** When a page last sent this device's subscription, which is every open while push is on. */
+  savedAt: number;
+  /** Whether `close()` was watched removing a notice here, one of the two facts a closing push needs. */
+  closable: boolean;
+  /** Whether this browser tolerates a push that shows no notification, the other of the two facts. */
+  silentPush: boolean;
+  /** The last sweep this device reported, with its own counts and the moment it came, or null when it never reported. */
+  sweep: SweepReport | null;
 }
 
 /** What the page sends to save a device: the browser's `PushSubscription` as JSON, and its collapsed groups. */
@@ -445,6 +475,12 @@ function recipient(card: Card, answer: Answer): string | null {
   // A rule proposal travels the same way: the person answers it, and the agent that proposed it hears the outcome.
   if (card.kind === 'system' && card.requireCard) return card.requireCard.from && card.token ? card.requireCard.from : null;
   return card.deliver === 'stream' && cardState(card, answer) !== 'closed' ? card.agent : null;
+}
+
+/** Whether the agent closed this card, so an answer to it is a late answer. A dismissal is the person's own close, which
+ * the agent never heard of, and a system card applies its own answer, so neither is one. */
+export function agentClosed(card: Card): boolean {
+  return card.kind !== 'system' && card.closed !== undefined && card.closed.kind !== 'dismissed';
 }
 
 /** One answer waiting for its webhook call, keyed by subscription and card, so a new answer replaces one still waiting. */
@@ -1066,6 +1102,33 @@ export class Inbox {
     return this.sendBack(card, reason, 'The inbox page');
   }
 
+  /** An extension on card.changed sends an open card back to its agent, as triage returns one, with the change that
+   * broke it. The card still waits for the person: an answer, a close or a triage call all mean the watch is over, and
+   * the extension hears about it through the same hook. No pushback entry follows, since no triage extension judged it. */
+  returnCard(caller: Caller, id: string, name: string, reason: string): Card {
+    if (caller.role !== 'extension') throw new InboxError(403, 'only an extension on card.changed sends a card back');
+    const subs = [...this.extensions.values()].filter((e) => e.reg.hooks.includes('card.changed') && e.token === caller.token);
+    if (!subs.length) throw new InboxError(403, 'only an extension on card.changed sends a card back');
+    const asked = String(name ?? '').trim();
+    const ext = asked ? subs.find((e) => e.reg.name === asked) : subs.length === 1 ? subs[0] : undefined;
+    if (!ext) {
+      if (asked) throw new InboxError(403, `${asked} is not connected on card.changed`);
+      throw new InboxError(400, 'name the extension that sends the card back, since this token holds more than one connection');
+    }
+    const card = this.getCard(id);
+    if (card.kind !== 'ask' && card.kind !== 'secret') throw new InboxError(409, 'only a card an agent posted goes back to its agent');
+    if (card.closed) throw new InboxError(409, `the card is closed, as ${card.closed.kind}`);
+    const answer = this.store.get<Answer>('answers', id);
+    if (answer) throw new InboxError(409, 'the person answered the card, so it stays with them');
+    // A card triage checks, or the owner holds, has not reached the person: the agent hears about it there.
+    if (card.triage?.state === 'pending' || card.triage?.state === 'held') throw new InboxError(409, 'triage is checking the card, so it cannot go back yet');
+    const state = this.shownState(card, this.store.get<Presence>('presence', card.agent), answer);
+    if (state !== 'open') throw new InboxError(409, `the card is ${state}, and only an open card goes back to its agent`);
+    const why = String(reason ?? '').trim().slice(0, MAX_HOOK_TEXT);
+    if (!why) throw new InboxError(400, 'a return says why, so the agent knows what to fix');
+    return this.sendBack(card, why, ext.reg.name);
+  }
+
   /** Close a card as returned and tell its agent why. `extension` names the triage extension that sent it back. */
   private sendBack(card: Card, reason: string, by: string, extension?: string): Card {
     this.closeAs(card, 'returned', reason);
@@ -1357,6 +1420,21 @@ export class Inbox {
     return this.store.list<PushDevice>('pushes').length;
   }
 
+  /** The owner's push devices with the last notice sweep each one reported. Only the owner reads this, because a sweep
+   * names how many notices a device held. A device that never reported says so with `sweep: null`, which is not the
+   * empty report of a sweep that found nothing. */
+  listDevices(caller: Caller): PublicDevice[] {
+    if (caller.role !== 'owner') throw new InboxError(403, 'only the owner reads the push devices');
+    return this.store.list<PushDevice>('pushes').map((d) => ({
+      endpoint: d.endpoint,
+      host: hostOf(d.endpoint),
+      savedAt: d.savedAt,
+      closable: d.closable === true,
+      silentPush: d.silentPush === true,
+      sweep: d.sweep ?? null,
+    }));
+  }
+
   /** The card as stored once it has reached the person, and whether this is the first time. A card pushes once, when it
    * first reaches the person: not while a triage hook screens it, and not again when the agent revises it. The mark is
    * written with the change that shows the card, so it costs no write of its own. */
@@ -1422,7 +1500,7 @@ export class Inbox {
     const device = endpoint ? this.store.get<PushDevice>('pushes', endpoint) : undefined;
     // A worker that could not read its subscription still reports, so the inbox's log says what the phone saw.
     if (endpoint && !device) throw new InboxError(404, 'this inbox has no push device with that endpoint');
-    const sweep: SweepReport = { at: this.now(), via, before, after, outcome };
+    const sweep: SweepReport = { at: this.now(), via, before, after, closed, outcome };
     let closable = false;
     let silentPush = false;
     if (device) {
@@ -1912,29 +1990,32 @@ export class Inbox {
 
   // ---- templates ----
 
-  saveTemplate(name: string, source: string, feedback?: string): Template {
-    return this.saveVersion('templates', 'template', name, source, feedback);
+  saveTemplate(name: string, source: string, feedback?: string, extra: SaveVersionExtra = {}): Template {
+    return this.saveVersion('templates', 'template', name, source, feedback, extra);
   }
 
-  /** Templates and widgets keep every version, with the feedback each one answers. */
-  private saveVersion(kind: 'templates' | 'widgets', label: string, name: string, source: string, feedback?: string, extra: { when?: string; response?: string } = {}): Template {
+  /** Templates and widgets keep every version, with the feedback each one answers and the agent that saved it. */
+  private saveVersion(kind: 'templates' | 'widgets', label: string, name: string, source: string, feedback?: string, extra: SaveVersionExtra = {}): Template {
     if (!/^[\w.-]{1,60}$/.test(String(name ?? ''))) throw new InboxError(400, `${label} name must be 1 to 60 letters, digits, dots, dashes or underscores`);
     if (!String(source ?? '').trim()) throw new InboxError(400, 'source is required');
     if (String(source).length > MAX_SOURCE_BYTES) throw new InboxError(413, `source must be at most ${MAX_SOURCE_BYTES} characters`);
     const before = this.store.get<Template>(kind, name);
     const versions = before?.versions ?? [];
     if (versions.length >= MAX_VERSIONS) throw new InboxError(400, `${label} ${name} has ${MAX_VERSIONS} versions, the most it keeps. Save it under a new name`);
-    for (const [k, v] of Object.entries(extra)) if (v !== undefined && String(v).length > MAX_SOURCE_BYTES) throw new InboxError(413, `${k} must be at most ${MAX_SOURCE_BYTES} characters`);
+    for (const [k, v] of Object.entries(extra)) if (v !== undefined && k !== 'agent' && String(v).length > MAX_SOURCE_BYTES) throw new InboxError(413, `${k} must be at most ${MAX_SOURCE_BYTES} characters`);
     const when = String(extra.when ?? '').trim() || undefined;
     const response = String(extra.response ?? '').trim() ? String(extra.response) : undefined;
-    const next: Template = { name, versions: [...versions, { version: versions.length + 1, source: String(source), feedback: feedback ? String(feedback) : undefined, ...(when ? { when } : {}), ...(response ? { response } : {}), at: this.now() }] };
+    // The agent is the one that saved it, as a card names the session that posted it: the page shows it, so a bad version has a reader to ask.
+    const agent = String(extra.agent ?? '').trim() || undefined;
+    if (agent && agent.length > MAX_AGENT_CHARS) throw new InboxError(400, `agent must be at most ${MAX_AGENT_CHARS} characters`);
+    const next: Template = { name, versions: [...versions, { version: versions.length + 1, source: String(source), feedback: feedback ? String(feedback) : undefined, ...(agent ? { agent } : {}), ...(when ? { when } : {}), ...(response ? { response } : {}), at: this.now() }] };
     this.store.put(kind, name, next);
     return next;
   }
 
   // ---- widgets ----
 
-  saveWidget(name: string, source: string, feedback?: string, extra: { when?: string; response?: string } = {}): Template {
+  saveWidget(name: string, source: string, feedback?: string, extra: SaveVersionExtra = {}): Template {
     if (!/^\s*root\s*=/m.test(String(source ?? ''))) throw new InboxError(400, 'a widget must define root, the part a card places');
     if (BUILTIN_WIDGETS.some((w) => w.name === name)) throw new InboxError(400, `${name} is a built-in widget: save yours under another name`);
     return this.saveVersion('widgets', 'widget', name, source, feedback, extra);
@@ -2519,11 +2600,20 @@ export class Inbox {
     return next;
   }
 
+  /** A card that changes hands takes the credential its new agent last connected with, so the card follows the agent
+   * rather than the client that posted it. A card the person posted belongs to no client, so it keeps the owner token
+   * it carries, which every connection of its agent takes. With no connection on record, the card keeps its own. */
+  private credentialFor(card: Card, agent: string): string | undefined {
+    const writer = card.token ?? '';
+    if (writer && this.store.get<Token>('tokens', writer)?.role === 'owner') return card.token;
+    return this.store.get<Presence>('presence', agent)?.token ?? card.token;
+  }
+
   /** A successor agent takes over a card, and with it any answer not yet delivered. */
   claim(caller: Caller, id: string, agent: string): Card {
     const card = this.getCard(id);
     if (caller.role !== 'owner' && card.token !== caller.token) throw new InboxError(403, 'another client owns this card');
-    const token = caller.role === 'owner' ? card.token : caller.token;
+    const token = caller.role === 'owner' ? this.credentialFor(card, String(agent)) : caller.token;
     // A guidance card stays the inbox's system card: the successor takes over as the agent that proposed the text.
     const next = card.kind === 'system' && card.broadcast
       ? { ...card, token, broadcast: { ...card.broadcast, from: String(agent) } }
@@ -2554,7 +2644,7 @@ export class Inbox {
     const at = this.now();
     const entry: Reassignment = { from: card.agent, ...(to ? { to } : {}), at, why };
     // A new holder gets the hour that an agent which never connected has before its card reads orphaned.
-    const next: Card = { ...card, ...(to ? { agent: to, updatedAt: at } : {}), reassignedFrom: [...(card.reassignedFrom ?? []), entry] };
+    const next: Card = { ...card, ...(to ? { agent: to, updatedAt: at, token: this.credentialFor(card, to) } : {}), reassignedFrom: [...(card.reassignedFrom ?? []), entry] };
     this.store.put('cards', id, next);
     this.emit({ type: 'change', card: id });
     if (to) {
@@ -2635,6 +2725,10 @@ export class Inbox {
       const offered = access.get(field);
       if (v === undefined || v === null || v === '') delete values[field];
       else if (offered && isDecline(v)) values[field] = { decline: true };
+      // A sealed value opens only in the process that posted the card: the key pair that opens it lives in that process's
+      // memory and nowhere else. The agent closed this card, which took the request back, so a value sealed on it could be
+      // stored and never opened, and the person would believe they granted something. A decline is no value, so it stays.
+      else if (agentClosed(posted)) throw new InboxError(409, `${field}: this card is closed, so the inbox takes no value for this field. Ask the agent to post the card again.`);
       else if (offered && isGrantChoice(v)) {
         if (!offered.candidates.some((c) => c.id === v.grant && c.source === v.source && c.instance === v.instance)) {
           throw new InboxError(400, `${field}: ${v.grant} from ${v.source} on ${v.instance} is not one the card offers`);
@@ -2686,7 +2780,7 @@ export class Inbox {
     const before = this.store.get<Answer>('answers', id);
     // An answer after the agent closed the card is late. A dismissal is the person's own close, which the agent never
     // heard of, so an answer after one is not. A system card applies its answer itself, so it has no late answer.
-    const late: LateAnswer | undefined = card.kind !== 'system' && card.closed && card.closed.kind !== 'dismissed'
+    const late: LateAnswer | undefined = agentClosed(card) && card.closed
       ? { kind: card.closed.kind, outcome: card.closed.outcome, at: card.closed.at } : undefined;
     // Approvals on a closed card are never sent, so a late answer does not keep any as approved.
     if (late) for (const k of Object.keys(values)) if (/^approval_\d+$/.test(k)) delete values[k];
@@ -3827,7 +3921,7 @@ export class Inbox {
     this.usage.saw('agents', agent);
     if (instance) this.usage.saw('instances', instance);
     if (caller.token) this.usage.saw('tokens', caller.token);
-    this.setPresence(agent, true, opts.channelOff, opts.origin);
+    this.setPresence(agent, true, opts.channelOff, opts.origin, caller.token);
     if (!opts.resumed) send({ type: 'hello', agent, version: 1, guidance: this.guidance().version });
     // A revoke the agent missed goes before anything else, so its session ends the grant before its next command.
     this.sendRevokes(agent);
@@ -3852,8 +3946,9 @@ export class Inbox {
 
   /** `channelOff` is undefined for a connection that says nothing about the channel, which keeps what is stored. An
    * `origin` the connection reports replaces the stored one, and a connection that reports none keeps it, as it does
-   * for the channel. */
-  private setPresence(agent: string, online: boolean, channelOff?: boolean, reported?: unknown): void {
+   * for the channel. A connection that came with a token records it, so a card that changes hands can follow its agent
+   * to the credential that serves it. */
+  private setPresence(agent: string, online: boolean, channelOff?: boolean, reported?: unknown, token?: string): void {
     const before = this.store.get<Presence>('presence', agent);
     const off = channelOff ?? before?.channelOff;
     const origin = connectionOrigin(reported) ?? before?.origin;
@@ -3862,6 +3957,8 @@ export class Inbox {
     if (off) next.channelOff = true;
     delete next.origin;
     if (origin) next.origin = origin;
+    delete next.token;
+    if (token) next.token = token;
     // A live connection has no closing time, and one left from an earlier close would arm the alarm for a past moment.
     if (online) delete next.leftAt;
     this.store.put<Presence>('presence', agent, next);
@@ -4013,6 +4110,25 @@ export class Inbox {
 
   private emit(ev: PageEvent): void {
     for (const send of this.pages) send(ev);
+    // An extension on card.changed hears each card as it changes. A change that names no card, as clearing the inbox
+    // does, sends none: a service that follows open cards lists them again when it reconnects.
+    if (ev.type === 'change' && ev.card) this.announceChange(ev.card);
+  }
+
+  /** Tell the extensions and webhooks on card.changed about one card, with the state the person sees, after the change
+   * that named it is stored. */
+  private announceChange(id: string): void {
+    const subs = [...this.extensions.values()].filter((e) => e.reg.hooks.includes('card.changed'));
+    const hooks = this.webhooks().filter((w) => w.hook === 'card.changed');
+    if (!subs.length && !hooks.length) return;
+    const card = this.store.get<Card>('cards', id);
+    if (!card) return;
+    const event: HookEvent = {
+      type: 'hook', version: HOOK_VERSION, id: randomId(8), hook: 'card.changed',
+      card: publicCard(card), state: this.shownState(card, this.store.get<Presence>('presence', card.agent), this.store.get<Answer>('answers', card.id)),
+    };
+    for (const e of subs) e.send(event);
+    for (const w of hooks) this.track(deliverWebhook(w, event, this.fetcher));
   }
 
   /** Called by the platform alarm: ends presence after its grace, forgets old message ids,
@@ -4199,7 +4315,7 @@ export class Inbox {
     const cards = this.store.list<CardSummary>('summaries').sort((a, b) => a.createdAt - b.createdAt);
     const answers: Record<string, AnswerSummary> = {};
     for (const c of cards) if (c.answer) answers[c.id] = c.answer;
-    const presence = Object.fromEntries(this.store.list<Presence>('presence').map((p) => [p.agent, p]));
+    const presence = Object.fromEntries(this.store.list<Presence>('presence').map((p) => [p.agent, publicPresence(p)]));
     const levels = this.priorities();
     const states: Record<string, CardState> = {};
     const priorities: Record<string, string> = {};
@@ -4257,7 +4373,7 @@ export class Inbox {
       .map((c) => { const f = c.body !== undefined ? this.fallbackBody?.(c.body) : undefined; return f ? { ...c, bodyFallback: f } : c; });
     const shown = new Set(cards.map((c) => c.id));
     const answers = Object.fromEntries(this.store.list<Answer>('answers').filter((a) => shown.has(a.card)).map((a) => [a.card, a]));
-    const presence = Object.fromEntries(this.store.list<Presence>('presence').map((p) => [p.agent, p]));
+    const presence = Object.fromEntries(this.store.list<Presence>('presence').map((p) => [p.agent, publicPresence(p)]));
     const now = this.now();
     const states = Object.fromEntries(cards.map((c) => {
       const s = cardState(c, answers[c.id]);
@@ -4632,6 +4748,13 @@ export function publicCard(card: Card): Card {
   if (!rest.closed?.draft) return rest;
   const { kind, outcome, at } = rest.closed;
   return { ...rest, closed: { kind, outcome, at } };
+}
+
+/** A presence row without the id of the token its agent last connected with, which stays on the server as a card's
+ * token does. */
+export function publicPresence(p: Presence): Presence {
+  const { token: _token, ...rest } = p;
+  return rest;
 }
 
 /** Whether the person already had this card, so a revision of it never pushes. A card stored before pushes existed has no

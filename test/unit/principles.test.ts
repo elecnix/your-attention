@@ -48,6 +48,18 @@ describe('principles', () => {
     assert.doesNotMatch(section + row, /pickedAgent|h\('select'/, 'no drop-down and no pick stands between a row and its own agent');
   });
 
+  it('refuses a sealed value on a card the agent closed, since no process would be left to open it', () => {
+    // DP21: a closed card still takes an answer, but a secret sealed on it would be stored and opened by nobody. The key
+    // pair lives only in the memory of the process that posted the card, and the close took the request back.
+    const answer = /async answer\(id: string[\s\S]*?\n  \}\n/.exec(read('inbox.ts'))?.[0] ?? '';
+    // An exact `else if` with the guard alone, after the decline branch: a widened condition, or a negation, moves it and
+    // stops this matching.
+    const decline = answer.indexOf('isDecline(v)) values[field] = { decline: true }');
+    const refusal = answer.indexOf('else if (agentClosed(posted)) throw new InboxError(409');
+    assert.ok(decline >= 0, 'the field keeps the decline');
+    assert.ok(refusal > decline, 'the refusal follows the decline, and tests the closed card alone');
+  });
+
   it('the agent chip on a card sends a message the same way the agents section does', () => {
     // DP24: a message to an agent is a card on its stream, never a chat and never a second route. The chip on a card and
     // the row of the agents section send through one function, and one message says why a send failed.
@@ -83,7 +95,7 @@ describe('principles', () => {
     // DP34: presence comes from the connections an inbox holds, so the name and the pane a session reports arrive with
     // the connection, and a session with no card in the inbox still has a name.
     const source = read('inbox.ts');
-    assert.match(source, /this\.setPresence\(agent, true, opts\.channelOff, opts\.origin\);/, 'connect passes the origin it was given to the presence');
+    assert.match(source, /this\.setPresence\(agent, true, opts\.channelOff, opts\.origin, caller\.token\);/, 'connect passes the origin it was given to the presence, and the token it connected with');
     assert.match(source, /connectionOrigin\(reported\) \?\? before\?\.origin/, 'a connection that reports none keeps the origin the row had');
   });
 

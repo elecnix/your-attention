@@ -10,6 +10,7 @@ import { saveAnswerImages } from '../images.ts';
 import { createPromptCards, type PromptEvent } from './prompt.ts';
 import { SecretRequests } from '../secrets.ts';
 import { installSecretBash, loadPiTools, type PiTools } from './secret-bash.ts';
+import { SHELL_TOOLS, shellToolsLeftOut, startSecretShell, whoRunsBash, type SecretShell, type ToolInfo } from './secret-shell.ts';
 import { runTool } from '../run-tool.ts';
 import { parseTagsFlag } from '../tags.ts';
 import { CardAsks, memoryStore } from '../card-asks.ts';
@@ -55,6 +56,10 @@ interface PiApi {
   on(event: 'ui_prompt_end', handler: (event: PromptEvent, ctx: PiContext) => void | Promise<void>): void;
   // Each tool's result before the model reads it. A handler that returns content replaces it.
   on(event: 'tool_result', handler: (event: ToolResultEvent, ctx: PiContext) => ToolResultChange | undefined | Promise<ToolResultChange | undefined>): void;
+  // Each call before the tool runs. A handler can rewrite the input, or block the call with a reason.
+  on(event: 'tool_call', handler: (event: ToolCallEvent, ctx: PiContext) => ToolCallBlock | undefined | void | Promise<ToolCallBlock | undefined | void>): void;
+  /** Every tool pi knows, with the source of its registration. Absent from a pi older than the field. */
+  getAllTools?(): ToolInfo[];
   registerTool(tool: {
     name: string;
     label: string;
@@ -67,6 +72,8 @@ interface PiApi {
 
 interface ToolResultEvent { toolName: string; content: unknown[]; structuredContent?: unknown; details?: unknown }
 interface ToolResultChange { content?: unknown[]; structuredContent?: unknown; details?: unknown }
+interface ToolCallEvent { toolName: string; input: Record<string, unknown> }
+interface ToolCallBlock { block: true; reason: string; terminate?: boolean }
 
 const result = (text: string): ToolResult => ({ content: [{ type: 'text', text }], details: undefined });
 
@@ -74,6 +81,8 @@ const result = (text: string): ToolResult => ({ content: [{ type: 'text', text }
 export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | undefined> = loadPiTools): void {
   let inbox: Client | undefined;
   let agent = '';
+  /** The session pi runs, as pi names it. */
+  let session = '';
   let origin: NewCard['origin'];
   /** The session's name now: /name renames a session while it runs, so each use asks pi again. */
   let sessionName: () => string | undefined = () => undefined;
@@ -83,12 +92,45 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
   // Receipt id -> the acknowledgment to send once the model's context holds that receipt: an answer's, or a notice's.
   const pending = new Map<string, () => Promise<unknown>>();
   const secrets = new SecretRequests();
-  /** Whether this session's bash tool adds the grants to each command, which it does from the first grant on. */
-  let secretBashOn: Promise<boolean> | undefined;
-  const deliverGrants = (cwd: string): Promise<boolean> => {
-    secretBashOn ??= installSecretBash(tools, cwd, secrets, () => agent, (bash) => {
-      pi.registerTool({ ...bash, execute: (id: string, params: unknown, signal?: AbortSignal, onUpdate?: unknown) => bash.execute(id, params, signal, onUpdate) } as unknown as Parameters<PiApi['registerTool']>[0]);
-    }, (message) => log(message));
+  /** The socket a `bash` that another extension owns reads, and null once this session cannot have one. */
+  let shell: SecretShell | null = null;
+  /** Whether pi runs this extension's `bash`, whose spawn hook puts the grants in each command's environment. */
+  let bashIsOurs = false;
+  /** What became of a grant: the sentence the model reads when some tool of the session doesn't get it, and whether no
+   * command does, which is the case that must keep a one-time ticket unspent. */
+  interface Delivery { text?: string; refuses: boolean }
+  const delivered: Delivery = { refuses: false };
+  /** Whether this session's commands get the grants, which they do from the first grant on. */
+  let secretBashOn: Promise<Delivery> | undefined;
+  /** A `bash` that another extension registered first is the one pi runs, so the session gets its grants through a
+   * socket this process serves instead. pi names the source of the registration it runs, so the two ways never both
+   * claim a command: this extension's own `bash` puts the grants in the shell's environment, and the socket serves the
+   * session's shell otherwise. The promise answers what became of the grant, and a failure is not kept, so the next one
+   * tries again. */
+  const deliverGrants = (cwd: string): Promise<Delivery> => {
+    secretBashOn ??= (async (): Promise<Delivery> => {
+      const rebuilt = await installSecretBash(tools, cwd, secrets, () => agent, (bash) => {
+        pi.registerTool({ ...bash, execute: (id: string, params: unknown, signal?: AbortSignal, onUpdate?: unknown) => bash.execute(id, params, signal, onUpdate) } as unknown as Parameters<PiApi['registerTool']>[0]);
+      }, (message) => log(message));
+      const all = pi.getAllTools?.() ?? [];
+      // pi runs another extension's `bash` when that one registered first, and this extension's spawn hook then never
+      // reaches a command. pi that cannot name the source of the registration it runs keeps the tool just registered.
+      bashIsOurs = rebuilt && whoRunsBash(all) !== 'another';
+      const leftOut = shellToolsLeftOut(all);
+      if (bashIsOurs && !leftOut.length) return delivered;
+      const started = await startSecretShell(secrets, session, agent);
+      if ('shell' in started) {
+        shell = started.shell;
+        return delivered;
+      }
+      // This extension's own `bash` keeps the grants from its spawn hook, so only a session without that one loses them
+      // all, and only that session must keep a one-time ticket unspent. Either way the model hears which tool has none.
+      log(`the commands of ${bashIsOurs ? leftOut.join(' and ') : 'this session'} do not get a granted secret: ${started.why}`);
+      const text = bashIsOurs
+        ? `The commands you run through ${leftOut.join(' or ')} do not get the value where the answer says it goes: ${started.why}. The \`bash\` tool still does. Tell the person.`
+        : `The commands of this session do not get the value where the answer says it goes: ${started.why}. Tell the person.`;
+      return { refuses: !bashIsOurs, text };
+    })().then((delivery) => { if (delivery.text !== undefined) secretBashOn = undefined; return delivery; });
     return secretBashOn;
   };
   // A session waiting on a prompt draws no output, so only pi's own lifecycle tells it apart from a session that
@@ -96,7 +138,16 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
   const prompts = createPromptCards(() => (inbox && origin ? { inbox, agent, origin: here() } : undefined));
 
   pi.on('session_start', async (_event, ctx) => {
-    const session = ctx.sessionManager.getSessionId();
+    // A session that starts again in this process keeps the grants it holds while its id stays the same, so the socket
+    // that serves them and the flags that describe it stay too. Another session's id ends them: they were that agent's.
+    const next = ctx.sessionManager.getSessionId();
+    if (next !== session) {
+      shell?.close();
+      shell = null;
+      bashIsOurs = false;
+      secretBashOn = undefined;
+    }
+    session = next;
     agent = `pi:${session}`;
     sessionName = () => ctx.sessionManager.getSessionName?.();
     origin = { harness: 'pi', session, name: sessionName(), host: os.hostname(), cwd: ctx.sessionManager.getCwd(), herdrPane: process.env['HERDR_PANE_ID'] };
@@ -163,8 +214,9 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
         pending.set(ev.id, () => client.ack(ev.card.id));
         const received = await secrets.receiveDetail(ev.card, ev.answer);
         let sealed = received.text;
-        if (received.granted.length && !(await deliverGrants(ctx.sessionManager.getCwd()))) {
-          sealed += '\nThis pi has no bash tool the extension can rebuild, so its commands do not get these variables. Tell the person.';
+        if (received.granted.length) {
+          const delivery = await deliverGrants(ctx.sessionManager.getCwd());
+          if (delivery.text) sealed += `\n${delivery.text}`;
         }
         const what = `The person answered card "${ev.card.title}" (id ${ev.card.id}):\n${describeAnswer(ev.card, ev.answer, await saveAnswerImages(client, agent, ev.answer))}${sealed ? `\n${sealed}` : ''}${describeOpenCards(ev.openCards)}`;
         const text = `[your-attention answer ${ev.id}] ${what}`;
@@ -185,6 +237,10 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
   pi.on('session_shutdown', () => {
     asks.stop();
     void prompts.shutdown();
+    shell?.close();
+    shell = null;
+    bashIsOurs = false;
+    secretBashOn = undefined;
     stop?.abort();
     stop = undefined;
   });
@@ -213,6 +269,24 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
   pi.on('agent_settled', (_event, ctx) => {
     if (!inbox || !ctx.isIdle()) return;
     asks.ended();
+  });
+
+  // A shell that cannot read a live grant fails the command with the reason, because running it with the variable
+  // empty reports an expired login, not an absent code. A command that needs no secret runs as the model wrote it.
+  pi.on('tool_call', async (event) => {
+    if (!SHELL_TOOLS.includes(event.toolName) || !shell) return undefined;
+    // This extension's own `bash` already gets the grants from its spawn hook, with no token and no second process.
+    if (event.toolName === 'bash' && bashIsOurs) return undefined;
+    const command = event.input['command'];
+    if (typeof command !== 'string') return undefined;
+    let rewritten: string | undefined;
+    try {
+      rewritten = await shell.apply(command);
+    } catch (e) {
+      return { block: true, reason: (e as Error).message };
+    }
+    if (rewritten !== undefined) event.input['command'] = rewritten;
+    return undefined;
   });
 
   // A value a command printed reaches the model as [secret NAME], whichever tool read it.
@@ -248,8 +322,12 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
       description: tool.description,
       parameters: Type.Unsafe(tool.schema),
       async execute(_id, args, _signal, _onUpdate, ctx) {
-        // A one-time code becomes a grant inside the tool, so the bash tool that delivers grants is built here as well.
-        const deliver = async () => ((await deliverGrants(ctx?.sessionManager.getCwd() ?? process.cwd())) ? undefined : 'This pi has no bash tool the extension can rebuild, so its commands do not get the code. Tell the person.');
+        // A one-time code becomes a grant inside the tool, so the shell that delivers grants is built here as well. A
+        // tool that loses a background command keeps its ticket: the command that spends the code runs through bash.
+        const deliver = async (): Promise<string | undefined> => {
+          const delivery = await deliverGrants(ctx?.sessionManager.getCwd() ?? process.cwd());
+          return delivery.refuses ? delivery.text : undefined;
+        };
         return result(await runTool({ inbox: need(), secrets, agent, origin: async () => (origin && { ...here(), ...(await herdrPlace(origin.herdrPane)) }), arrival: 'as a user message', deliverGrants: deliver, asked: () => asks.ours() }, tool.name, args));
       },
     });

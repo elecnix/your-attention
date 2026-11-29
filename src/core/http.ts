@@ -331,8 +331,9 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     const fileRoute = method === 'GET' && a === 'attachments';
     if (gate.locked && !pinRoute && !fileRoute) return json({ error: 'this inbox is locked: type its PIN to open it', locked: true }, 423);
     const me: Caller = { token: who.token.id, role: who.token.role };
-    // A full inbox takes the writes that free space or answer cards, and the reply route, which writes nothing, and refuses the rest.
-    const frees = method === 'DELETE' || pinRoute || (method === 'POST' && (a === 'reset' || a === 'archive' || a === 'logout' || a === 'person' || c === 'close' || c === 'dismiss' || c === 'answer' || c === 'reply' || c === 'file-ticket' || c === 'revoke' || a === 'secrets'));
+    // A full inbox takes the writes that free space or answer cards, and the reply route, which writes nothing, and the
+    // preview, which stores nothing, and refuses the rest.
+    const frees = method === 'DELETE' || pinRoute || (method === 'POST' && (a === 'reset' || a === 'archive' || a === 'logout' || a === 'person' || a === 'preview' || c === 'close' || c === 'dismiss' || c === 'return' || c === 'answer' || c === 'reply' || c === 'file-ticket' || c === 'revoke' || a === 'secrets'));
     if (method !== 'GET' && !frees && inbox.storageFull()) return json({ error: 'this inbox is full: remove cards, templates or widgets to make room' }, 507);
     // A message that arrives over two links, or again after a retry, is applied once: the inbox
     // keeps the first result for each x-message-id, per client.
@@ -507,8 +508,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       if (method === 'GET' && b) return json(inbox.getTemplate(b));
       if (method === 'POST' && !b) {
         if (me.role === 'extension') throw new InboxError(403, 'extensions cannot change templates');
-        const t = await readJson<{ name?: string; source?: string; feedback?: string }>(req);
-        return json(inbox.saveTemplate(String(t.name ?? ''), String(t.source ?? ''), t.feedback), 201);
+        const t = await readJson<{ name?: string; source?: string; feedback?: string; agent?: unknown }>(req);
+        return json(inbox.saveTemplate(String(t.name ?? ''), String(t.source ?? ''), t.feedback, { agent: t.agent == null ? undefined : String(t.agent) }), 201);
       }
     }
     if (a === 'widgets') {
@@ -516,8 +517,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       if (method === 'GET' && b) return json(inbox.getWidget(b));
       if (method === 'POST' && !b) {
         if (me.role === 'extension') throw new InboxError(403, 'extensions cannot change widgets');
-        const w = await readJson<{ name?: string; source?: string; feedback?: string; when?: string; response?: string }>(req);
-        return json(inbox.saveWidget(String(w.name ?? ''), String(w.source ?? ''), w.feedback, { when: w.when, response: w.response }), 201);
+        const w = await readJson<{ name?: string; source?: string; feedback?: string; when?: string; response?: string; agent?: unknown }>(req);
+        return json(inbox.saveWidget(String(w.name ?? ''), String(w.source ?? ''), w.feedback, { when: w.when, response: w.response, agent: w.agent == null ? undefined : String(w.agent) }), 201);
       }
     }
     if (a === 'priorities') {
@@ -620,8 +621,11 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       if (method === 'DELETE' && b) { inbox.deleteWebhook(b); return json({ ok: true }); }
     }
     // The owner's devices that get a push for each new card. The key is the inbox's own, made on the first ask.
-    if (a === 'push' && (!b || b === 'report')) {
+    if (a === 'push' && (!b || b === 'report' || b === 'devices')) {
       owner();
+      // What each device last reported about its notices, which the owner cannot read anywhere else. A device that never
+      // reported answers `sweep: null`, not an empty sweep.
+      if (method === 'GET' && b === 'devices') return json({ devices: inbox.listDevices(me) });
       // What a sweep of this device's notices saw, so the inbox learns whether `close()` works there before it sends a
       // push that shows nothing. A device that cannot close its notices never gets one.
       if (method === 'POST' && b === 'report') {
@@ -632,7 +636,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
         }
         return json(inbox.noticeReport(me, report));
       }
-      if (method === 'GET') return json({ publicKey: await inbox.pushKey() });
+      if (method === 'GET' && !b) return json({ publicKey: await inbox.pushKey() });
       const body = await readJson<(PushInput & { endpoint?: unknown }) | null>(req);
       if (method === 'PUT') {
         if (!body || typeof body !== 'object') throw new InboxError(400, 'send the browser\'s push subscription: {endpoint, keys: {p256dh, auth}, collapsed?}');
@@ -806,6 +810,9 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
           return json(publicCard(inbox.reassign(me, b, body ?? {})));
         case 'draw-fault':
           return json(publicCard(inbox.drawFault(me, b, body)));
+        case 'return':
+          // An extension on card.changed sends an open card back to its agent, with the change that broke it.
+          return json(publicCard(inbox.returnCard(me, b, String(body?.['name'] ?? ''), String(body?.['reason'] ?? ''))));
         case 'force':
           owner(); return json(inbox.force(b));
         case 'release':

@@ -51,8 +51,9 @@ export function serviceFile(name: string, args: string[], platform: NodeJS.Platf
   const note = nodeNote(node, name);
   // A service manager gives its unit a PATH of its own: launchd's is /usr/bin:/bin:/usr/sbin:/sbin, which finds
   // neither herdr nor the tools a secret source runs. The unit carries the PATH and the home of the shell that
-  // wrote it, so the inbox under the service manager behaves as it does in that shell.
-  const carried = ['PATH', 'YOUR_ATTENTION_HOME', 'HERDR_BIN_PATH'].flatMap((key) => {
+  // wrote it, so the inbox under the service manager behaves as it does in that shell. The Bellwether variables come
+  // with it: the watcher finds the daemon and the command from them, since it takes no home of its own.
+  const carried = ['PATH', 'YOUR_ATTENTION_HOME', 'HERDR_BIN_PATH', 'BELLWETHER', 'BELLWETHER_HOME', 'BELLWETHER_DAEMON_SOCKET'].flatMap((key) => {
     const value = env[key];
     return value ? [[key, value] as const] : [];
   });

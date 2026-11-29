@@ -1,7 +1,7 @@
 // The loop every card.created extension runs: dial in on the extension stream, give each new card to a check, and
 // send its verdict back. Triage uses it, and so does the example in examples/triage-agent. A check that throws passes
 // the card, because a broken check must never keep a card from the person.
-import type { HookEvent, ScreenMode } from '../core/hooks.ts';
+import type { FailurePolicy, HookEvent, HookName, ScreenMode } from '../core/hooks.ts';
 
 export interface Ruling {
   verdict: 'pass' | 'return';
@@ -53,6 +53,17 @@ export function limiter(asked: number): <T>(task: () => Promise<T>) => Promise<T
   };
 }
 
+/** The GET and POST a connection makes to the inbox with its token. */
+export function inboxCaller(url: string, token: string, fetcher: typeof fetch = fetch): InboxCall {
+  const base = url.replace(/\/$/, '');
+  const auth = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+  return async <T>(route: string, body?: unknown): Promise<T> => {
+    const res = await fetcher(`${base}${route}`, { method: body === undefined ? 'GET' : 'POST', headers: auth, body: body === undefined ? undefined : JSON.stringify(body) });
+    if (!res.ok) throw new Error(`${route} answered ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    return (await res.json()) as T;
+  };
+}
+
 /** Run `check` on each new card until `signal` aborts. Reconnects after a drop, and the inbox resends calls it missed. */
 export async function runCardHook(cfg: CardHookConfig, check: CardCheck, signal: AbortSignal): Promise<void> {
   const log = cfg.log ?? ((...a: unknown[]) => console.error(new Date().toISOString(), `[${cfg.name}]`, ...a));
@@ -60,11 +71,7 @@ export async function runCardHook(cfg: CardHookConfig, check: CardCheck, signal:
   const base = cfg.url.replace(/\/$/, '');
   const auth = { authorization: `Bearer ${cfg.token}`, 'content-type': 'application/json' };
   const run = limiter(cfg.concurrency ?? 3);
-  const call: InboxCall = async <T>(route: string, body?: unknown): Promise<T> => {
-    const res = await fetcher(`${base}${route}`, { method: body === undefined ? 'GET' : 'POST', headers: auth, body: body === undefined ? undefined : JSON.stringify(body) });
-    if (!res.ok) throw new Error(`${route} answered ${res.status}: ${(await res.text()).slice(0, 200)}`);
-    return (await res.json()) as T;
-  };
+  const call = inboxCaller(cfg.url, cfg.token, fetcher);
   const decide = async (ev: CardCreated): Promise<void> => {
     let ruling: Ruling;
     // By its deadline the inbox has passed the card, so a check still running then gives up its slot: a check that
@@ -100,18 +107,56 @@ export async function runCardHook(cfg: CardHookConfig, check: CardCheck, signal:
       log('verdict failed:', ev.card.id, (e as Error).message);
     }
   };
-  const q = new URLSearchParams({ name: cfg.name, hooks: 'card.created', policy: 'fail-open', timeoutMs: String(cfg.timeoutMs ?? 120_000), screen: cfg.screen ?? 'new' });
+  await runExtensionStream({
+    url: cfg.url, token: cfg.token, name: cfg.name, hooks: ['card.created'], timeoutMs: cfg.timeoutMs, screen: cfg.screen ?? 'new',
+    log, fetcher: cfg.fetcher, signal,
+  }, (ev) => { if (ev.type === 'hook' && ev.hook === 'card.created') void decide(ev); });
+}
+
+/** A connection to the extension stream: the hooks it registers, what each event does, and the work a fresh connection starts. */
+export interface ExtensionStreamConfig {
+  url: string;
+  token: string;
+  name: string;
+  hooks: HookName[];
+  /** How long the inbox waits for a card.created verdict. The inbox caps it at ten minutes. */
+  timeoutMs?: number;
+  /** Which cards a card.created connection screens: `open` also takes the open cards that have no verdict yet. */
+  screen?: ScreenMode;
+  policy?: FailurePolicy;
+  log?: (...a: unknown[]) => void;
+  fetcher?: typeof fetch;
+  signal: AbortSignal;
+  /** Runs once on each successful connection, before the stream carries its first event. A failure ends the connection,
+   * and the loop reconnects, which runs it again. */
+  onOpen?: () => Promise<void>;
+  /** Runs when a connection ends, whatever ended it. A service that follows cards drops the work a connection held. */
+  onClose?: () => void;
+}
+
+/** Hold the extension stream open until `signal` aborts, reconnecting after a drop. The inbox resends a card.created
+ * call that the drop lost, and a hook that observes changes lists the state it missed when `onOpen` runs. */
+export async function runExtensionStream(cfg: ExtensionStreamConfig, onEvent: (ev: HookEvent) => void): Promise<void> {
+  const log = cfg.log ?? ((...a: unknown[]) => console.error(new Date().toISOString(), `[${cfg.name}]`, ...a));
+  const fetcher = cfg.fetcher ?? fetch;
+  const base = cfg.url.replace(/\/$/, '');
+  const auth = { authorization: `Bearer ${cfg.token}`, 'content-type': 'application/json' };
+  const q = new URLSearchParams({ name: cfg.name, hooks: cfg.hooks.join(','), policy: cfg.policy ?? 'fail-open', timeoutMs: String(cfg.timeoutMs ?? 120_000), ...(cfg.screen ? { screen: cfg.screen } : {}) });
+  const signal = cfg.signal;
   while (!signal.aborted) {
     try {
       const res = await fetcher(`${base}/v1/extensions/stream?${q}`, { headers: auth, signal });
       if (!res.ok || !res.body) throw new Error(`stream: ${res.status} ${await res.text()}`);
-      log('connected to', base);
+      // The body is cut and cancelable before the first await on it, so a connection that cannot list its state leaves
+      // no body open behind it.
       const reader = res.body.getReader();
       const cancel = (): void => { void reader.cancel().catch(() => {}); };
       signal.addEventListener('abort', cancel, { once: true });
-      const dec = new TextDecoder();
-      let buf = '';
       try {
+        if (cfg.onOpen) await cfg.onOpen();
+        log('connected to', base);
+        const dec = new TextDecoder();
+        let buf = '';
         for (;;) {
           const { value, done } = await reader.read();
           if (done) break;
@@ -128,13 +173,14 @@ export async function runCardHook(cfg: CardHookConfig, check: CardCheck, signal:
               ev = undefined;
             }
             if (!ev || typeof ev !== 'object') { log('skipped a frame it could not read:', data.slice(0, 100)); continue; }
-            if (ev.type === 'hook' && ev.hook === 'card.created') void decide(ev);
+            if (ev.type === 'hook') onEvent(ev);
           }
         }
       } finally {
         signal.removeEventListener('abort', cancel);
         // A stream that ends for any reason closes its connection before the next one opens.
         cancel();
+        cfg.onClose?.();
       }
     } catch (e) {
       if (signal.aborted) return;

@@ -275,6 +275,8 @@ export interface TemplateVersion {
   source: string;
   /** The feedback this version answers. */
   feedback?: string;
+  /** The agent that saved this version, as the page names it. A version saved before the inbox kept it has none. */
+  agent?: string;
   /** For a widget: when an agent should place it, as the catalog shows it. */
   when?: string;
   /** For a widget: text for the agent, filled from the person's answer. See src/core/widgets.ts respond. */
@@ -635,6 +637,10 @@ export interface Presence {
   /** Where the session runs, from the connection that serves it, so a page can label the session and open its pane
    * even when the session has no card in the inbox. A connection that reports none keeps what the row had. */
   origin?: PresenceOrigin;
+  /** The id of the token the agent's last connection used, kept on the server as a card's token is. A card that changes
+   * hands takes it, so it follows the agent to the credential that serves it rather than staying with the client that
+   * posted it. Never sent to a client. */
+  token?: string;
 }
 
 /** One card its agent still waits on: the person has not answered it, or the agent has not read the answer. */
