@@ -64,7 +64,7 @@ function LitPin() {
   return h('button', { type: 'button', className: 'tag-pin on', 'aria-pressed': true, title: `Unpin agent ${AGENT}`, 'aria-label': `Unpin agent ${AGENT}` }, lucide(ICONS.pin));
 }
 
-/** The left column, as his picture shows it: Group by, the search, the folded All agents section, the pinned agent and
+/** The left column, as his picture shows it: Group by, the search, the folded Agents section, the pinned agent and
  * its empty line, then two topic groups. `send` places the new icon in the pinned heading. */
 function Queue({ send = false, open = false, hot = false }) {
   const action = h(React.Fragment, null,
@@ -76,7 +76,7 @@ function Queue({ send = false, open = false, hot = false }) {
       h('label', { className: 'group-by' }, 'Group by ',
         h('select', { defaultValue: 'topic' }, h('option', { value: 'none' }, 'nothing'), h('option', { value: 'priority' }, 'priority'), h('option', { value: 'agent' }, 'agent'), h('option', { value: 'topic' }, 'topic'))),
       h('input', { type: 'search', className: 'search-field', placeholder: 'Search  ⌘K', 'aria-label': 'Search cards', readOnly: true })),
-    Heading({ level: 'h2', title: 'All agents (523)', open: false }),
+    Heading({ level: 'h2', title: 'Agents (523)', open: false }),
     Heading({ level: 'h3', title: AGENT, open, action }),
     h('div', { className: 'empty' }, 'Nothing waiting'),
     Heading({ level: 'h3', title: 'topic: deploy (2)', open: true }),

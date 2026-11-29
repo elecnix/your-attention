@@ -740,7 +740,7 @@ export function App() {
     const shut = !!collapseId && collapsedGroups.has(collapseId);
     if (terms.length && !items.length) return null;
     return h(React.Fragment, { key },
-      // A group heading folds like the All agents section above it, so both share the fold-heading rules; the level tells
+      // A group heading folds like the Agents section above it, so both share the fold-heading rules; the level tells
       // the section apart from the groups of cards it holds.
       h('h3', { className: cls ? `${cls} fold-heading` : 'fold-heading' },
         collapseId

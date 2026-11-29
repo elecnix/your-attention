@@ -1,9 +1,9 @@
-// The All agents section of the page: who the inbox knows, how the search finds one of them, and how it reads each
+// The Agents section of the page: who the inbox knows, how the search finds one of them, and how it reads each
 // one's state.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { Presence } from '../../src/core/types.ts';
-import { agentList, searchAgents } from '../../web/agents.js';
+import { agentList, searchAgents, visibleAgents } from '../../web/agents.js';
 
 const HOUR = 60 * 60 * 1000;
 const NOW = 1_800_000_000_000;
@@ -91,6 +91,43 @@ describe('the agents the section lists', () => {
   it('names an agent by its id when no card reported a session name', () => {
     const rows = agentList(state({ 'pi:9c1': { agent: 'pi:9c1', online: true, lastSeen: NOW } }), NOW);
     assert.equal(rows[0]?.name, 'pi:9c1');
+  });
+});
+
+describe('the agents the section shows', () => {
+  // The list is where a card is sent, and only a connection takes one, so an empty search shows the agents online now.
+  // The search reads every agent, offline ones included, so a session that left is still findable by name.
+  const rows = agentList(state({
+    'claude:here': { agent: 'claude:here', online: true, lastSeen: NOW, origin: { name: 'storage' } },
+    'pi:here': { agent: 'pi:here', online: true, lastSeen: NOW, origin: { name: 'docs' } },
+    'pi:gone': { agent: 'pi:gone', online: false, lastSeen: NOW - 3 * HOUR, origin: { name: 'release' } },
+  }, [card('cli:never', { name: 'nightly' })]), NOW);
+  const ids = (agents: ReturnType<typeof visibleAgents>) => agents.map((a) => a.id);
+
+  it('lists only the connected agents while the search is empty', () => {
+    assert.deepEqual(ids(visibleAgents(rows, '')), ['pi:here', 'claude:here']);
+    assert.deepEqual(ids(visibleAgents(rows, '   ')), ['pi:here', 'claude:here'], 'a field of spaces is an empty search');
+  });
+
+  it('finds an offline agent through the search, which reads every agent the inbox knows', () => {
+    assert.deepEqual(ids(visibleAgents(rows, 'release')), ['pi:gone']);
+    assert.deepEqual(ids(visibleAgents(rows, 'nightly')), ['cli:never']);
+  });
+
+  it('finds a connected agent beside an offline one, in the order of the list', () => {
+    assert.deepEqual(ids(visibleAgents(rows, 'pi:')), ['pi:here', 'pi:gone']);
+  });
+
+  it('shows no row while every agent is offline and the search is empty', () => {
+    const away = rows.filter((a) => !a.online);
+    assert.deepEqual(visibleAgents(away, ''), []);
+  });
+
+  it('keeps the row whose message field is open after that agent goes offline', () => {
+    assert.deepEqual(ids(visibleAgents(rows, '', 'pi:gone')), ['pi:here', 'claude:here', 'pi:gone']);
+    assert.deepEqual(ids(visibleAgents(rows, '', 'pi:here')), ['pi:here', 'claude:here'], 'a connected field keeps one row, never two');
+    assert.deepEqual(ids(visibleAgents(rows, 'release', 'pi:gone')), ['pi:gone'], 'a search already reads the offline row');
+    assert.deepEqual(ids(visibleAgents(rows, 'storage', 'pi:gone')), ['claude:here', 'pi:gone'], 'a search that does not name the open row keeps it anyway');
   });
 });
 
