@@ -1731,7 +1731,7 @@ export function OneTimeCodesLink({ onDevice = () => {}, startOpen = false, devic
   const useThisBrowser = () => {
     setBusy('this browser');
     ensureDevice(BASE)
-      .then((id) => { setMine(id); onDevice(id); return load(); }, (e) => setError(e.message || 'This browser did not become a device.'))
+      .then((record) => { setMine(record.id); onDevice(record.id); return load(); }, (e) => setError(e.message || 'This browser did not become a device.'))
       .finally(() => setBusy(null));
   };
   const submit = (e) => {

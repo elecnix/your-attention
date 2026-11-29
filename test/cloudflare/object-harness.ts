@@ -86,10 +86,11 @@ export function openSocket(obj: Obj, query: string, token?: string): Promise<Res
   return obj.fetch(new Request(`https://inbox/v1/ws?${query}`, { headers: { upgrade: 'websocket', ...(token ? { authorization: `Bearer ${token}` } : {}) } }));
 }
 
-/** Wait until `find` answers, yielding to the event loop, and fail after about two seconds. */
-export async function until<T>(find: () => T | undefined): Promise<T> {
+/** Wait until `find` answers, yielding to the event loop, and fail after about two seconds. The predicate may be async,
+ * so a promise it returns is awaited before the loop decides. */
+export async function until<T>(find: () => T | undefined | Promise<T | undefined>): Promise<T> {
   for (let i = 0; i < 2000; i++) {
-    const found = find();
+    const found = await find();
     if (found !== undefined) return found;
     await new Promise((r) => setImmediate(r));
   }

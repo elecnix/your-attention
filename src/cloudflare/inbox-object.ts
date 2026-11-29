@@ -249,8 +249,9 @@ export class InboxObject {
         const server = pair[1];
         this.ctx.acceptWebSocket(server, ['page']);
         const viewer = url.searchParams.get('viewer') ?? undefined;
+        // The attachment holds at most 2 KB, so an address cannot put a long device id in it.
         const device = url.searchParams.get('device') ?? undefined;
-        server.serializeAttachment({ page: true, viewer: viewer && /^[\w-]{4,64}$/.test(viewer) ? viewer : undefined, ...(device ? { device } : {}), gated: gate.gated, unlock: gate.unlock, agent: '', token: token.id, role: token.role, connectedAt: Date.now() } satisfies SocketAttachment);
+        server.serializeAttachment({ page: true, viewer: viewer && /^[\w-]{4,64}$/.test(viewer) ? viewer : undefined, device: device && /^[\w-]{4,64}$/.test(device) ? device : undefined, gated: gate.gated, unlock: gate.unlock, agent: '', token: token.id, role: token.role, connectedAt: Date.now() } satisfies SocketAttachment);
         this.attach(server);
         await this.schedule();
         return new Response(null, { status: 101, webSocket: pair[0] });

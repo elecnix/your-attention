@@ -151,21 +151,26 @@ export async function deviceId() {
  * half alone, and a wrap it stores opens with this key only. */
 export async function ensureDevice(BASE) {
   const before = await deviceRecord();
-  if (before) return before.id;
+  if (before) return before;
   const pair = await crypto.subtle.generateKey({ name: 'RSA-OAEP', hash: 'SHA-256', modulusLength: 3072, publicExponent: new Uint8Array([1, 0, 1]) }, false, ['wrapKey', 'unwrapKey']);
   const publicKey = await crypto.subtle.exportKey('jwk', pair.publicKey);
   const id = hex(crypto.getRandomValues(new Uint8Array(8)));
   const name = `this browser${navigator.userAgentData?.platform || navigator.platform ? ` on ${navigator.userAgentData?.platform || navigator.platform}` : ''}`;
   const res = await fetch(`${BASE}v1/otp/devices/${encodeURIComponent(id)}`, { method: 'PUT', headers: { 'content-type': 'application/json', 'x-your-attention': '1' }, body: JSON.stringify({ name, publicKey: JSON.stringify(publicKey) }) });
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'the inbox did not register this browser');
-  await writeDb('device', { id, name, publicKey, keyPair: pair });
-  return id;
+  const record = { id, name, publicKey, keyPair: pair };
+  await writeDb('device', record);
+  // Two tabs enrolling at once each make a pair; the last write wins, and the other tab holds no private key for it. So
+  // this tab keeps the record it wrote, and refuses rather than seal a key to a pair it cannot keep.
+  const kept = await deviceRecord();
+  if (kept?.id !== id) throw new Error('another tab of this browser made the device key while this one was making its own: reload the page, then enroll again');
+  return record;
 }
 
 /** Enroll a key sealed to this browser, which must be a device. The key text never leaves this function. */
 export async function enroll(BASE, label, text, code, allow) {
-  const id = await ensureDevice(BASE);
-  const record = await deviceRecord();
+  const record = await ensureDevice(BASE);
+  const id = record.id;
   const bytes = readKey(text);
   const at = Date.now();
   if (!(await verifyTotp(bytes, String(code ?? '').replace(/\s/g, ''), at))) throw new Error(`the code does not match the key at ${new Date(at).toISOString().slice(11, 19)} UTC: check that you copied the whole key, then type the code your authenticator shows now`);

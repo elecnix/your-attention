@@ -96,8 +96,9 @@ describe('a hosted inbox and its one-time code keys', () => {
     // A key pair that is not the device's opens nothing, and the holder says so on every card.
     const other = await newSealKeys();
     await assert.rejects(openSealed(other.privateKey, wraps['page-1']!), "only the device's key opens the wrap");
-    const record = storage.get<{ wraps?: string[]; checksum?: string }>('otpkeys', 'npm');
-    assert.deepEqual(record?.wraps, ['page-1']);
+    // The record keeps the device ids; the sealed wraps live in the key store, keyed by these ids.
+    const record = storage.get<{ devices?: string[]; checksum?: string }>('otpkeys', 'npm');
+    assert.deepEqual(record?.devices, ['page-1']);
     assert.equal(record?.checksum, CHECKSUM);
   });
 

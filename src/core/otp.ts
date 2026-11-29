@@ -101,8 +101,9 @@ export interface OtpKeyRecord {
   /** SHA-256 of the key's bytes, hex, taken at enrollment, so a key that changed in storage is refused. */
   checksum: string;
   enrolledAt: number;
-  /** The devices that store a wrap of this key, by id. A hosted inbox reads it to know whom to ask for a code. */
-  wraps?: string[];
+  /** The devices that store a wrap of this key, by id. A hosted inbox reads it to know whom to ask for a code. The
+   * wraps themselves sit in the key store, keyed by the same ids. */
+  devices?: string[];
   /** When the inbox last issued a code from this key. Never which code. */
   lastIssuedAt?: number;
 }

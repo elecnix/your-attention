@@ -173,8 +173,8 @@ function keyInfo(r: OtpKeyRecord, hosted: boolean): OtpKeyInfo {
     allow: r.allow,
     enrolledAt: r.enrolledAt,
     ...(r.lastIssuedAt === undefined ? {} : { lastIssuedAt: r.lastIssuedAt }),
-    ...(r.wraps?.length ? { wraps: r.wraps } : {}),
-    ...(hosted && !r.wraps?.length ? { legacy: true as const } : {}),
+    ...(r.devices?.length ? { wraps: r.devices } : {}),
+    ...(hosted && !r.devices?.length ? { legacy: true as const } : {}),
   };
 }
 
@@ -2927,7 +2927,7 @@ export class Inbox {
       const record = this.store.get<OtpKeyRecord>('otpkeys', f.key);
       if (!record) throw new InboxError(400, `no key named ${f.key} is enrolled in this inbox. The person enrolls it with \`your-attention otp enroll ${f.key} --allow ${agent}\``);
       // A hosted inbox opens nothing an earlier scheme wrapped, and a ticket approved for it could never mint a code.
-      if (this.otpKeys.mode === 'device' && !record.wraps?.length) throw new InboxError(400, otpLegacyText(f.key));
+      if (this.otpKeys.mode === 'device' && !record.devices?.length) throw new InboxError(400, otpLegacyText(f.key));
       if (!record.allow.includes(agent)) throw new InboxError(403, otpNotAllowed(agent, f.key));
     }
     return fields.map((f) => f.name);
@@ -3001,7 +3001,7 @@ export class Inbox {
 
   private deviceInfos(): OtpDeviceInfo[] {
     const records = this.store.list<OtpKeyRecord>('otpkeys');
-    return this.store.list<OtpDevice>('otpdevices').map((d) => ({ ...d, keys: records.filter((r) => r.wraps?.includes(d.id)).map((r) => r.label).sort() }));
+    return this.store.list<OtpDevice>('otpdevices').map((d) => ({ ...d, keys: records.filter((r) => r.devices?.includes(d.id)).map((r) => r.label).sort() }));
   }
 
   /** Register a device, or name it again. The id keeps the public key it enrolled with: a wrap it stores opens with that
@@ -3030,15 +3030,15 @@ export class Inbox {
     const deviceId = String(id ?? '');
     const device = this.store.get<OtpDevice>('otpdevices', deviceId);
     if (!device) throw new InboxError(404, `no device ${deviceId} is enrolled here`);
-    const records = this.store.list<OtpKeyRecord>('otpkeys').filter((r) => r.wraps?.includes(deviceId));
-    const stranded = records.filter((r) => r.wraps?.length === 1);
+    const records = this.store.list<OtpKeyRecord>('otpkeys').filter((r) => r.devices?.includes(deviceId));
+    const stranded = records.filter((r) => r.devices?.length === 1);
     if (stranded.length) {
       throw new InboxError(409, `the key ${stranded.map((r) => r.label).join(', ')} is sealed only to device ${deviceId}: removing it leaves that key unusable. Remove the key first, or enroll it on another device that stores it`);
     }
     for (const r of records) {
       await store.drop(r.label, deviceId);
       const latest = this.store.get<OtpKeyRecord>('otpkeys', r.label);
-      if (latest) this.store.put('otpkeys', r.label, { ...latest, wraps: (latest.wraps ?? []).filter((d) => d !== deviceId) });
+      if (latest) this.store.put('otpkeys', r.label, { ...latest, devices: (latest.devices ?? []).filter((d) => d !== deviceId) });
     }
     this.store.delete('otpdevices', deviceId);
     this.emit({ type: 'change', card: '' });
@@ -3064,7 +3064,7 @@ export class Inbox {
       const checksum = String(input.checksum ?? '');
       if (!/^[0-9a-f]{64}$/.test(checksum)) throw new InboxError(400, "the checksum must be the SHA-256 of the key's bytes, as 64 lowercase hex digits");
       await store.save(name, device.id, input.wrapped);
-      const record: OtpKeyRecord = { label: name, allow, checksum, enrolledAt: at, wraps: [...new Set([...(this.store.get<OtpKeyRecord>('otpkeys', name)?.wraps ?? []), device.id])] };
+      const record: OtpKeyRecord = { label: name, allow, checksum, enrolledAt: at, devices: [...new Set([...(this.store.get<OtpKeyRecord>('otpkeys', name)?.devices ?? []), device.id])] };
       this.store.put('otpkeys', name, record);
       return keyInfo(record, true);
     }
@@ -3174,7 +3174,7 @@ export class Inbox {
     if (!stored) throw new InboxError(500, `the key ${ticket.key} is missing from ${store.holder}, so the inbox sent no code. Enroll it again with \`your-attention otp enroll ${ticket.key}\``);
     if (stored.kind === 'legacy') throw new InboxError(409, otpLegacyText(ticket.key));
     const wraps = stored.wraps;
-    const devices = [...new Set(record.wraps ?? [])].filter((id) => wraps[id] && (this.devicePages.get(id)?.size ?? 0) > 0);
+    const devices = [...new Set(record.devices ?? [])].filter((id) => wraps[id] && (this.devicePages.get(id)?.size ?? 0) > 0);
     if (!devices.length) {
       throw new InboxError(503, `no device that stores the key ${ticket.key} has a connection open: open the page on a device that enrolled the key ${ticket.key}, and redeem again before the ticket ends at ${utc(ticket.expiresAt)}. The inbox sent no code`);
     }

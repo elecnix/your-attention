@@ -9,6 +9,6 @@ export declare function keyChecksum(key: Uint8Array): Promise<string>;
 export declare function openSealed(privateKey: CryptoKey, sealed: { alg: string; key: string; iv: string; data: string }): Promise<string>;
 export declare function deviceRecord(): Promise<{ id: string; name: string; publicKey: JsonWebKey; keyPair: CryptoKeyPair } | undefined>;
 export declare function deviceId(): Promise<string | undefined>;
-export declare function ensureDevice(BASE: string): Promise<string>;
+export declare function ensureDevice(BASE: string): Promise<{ id: string; name: string; publicKey: JsonWebKey; keyPair: CryptoKeyPair }>;
 export declare function enroll(BASE: string, label: string, text: string, code: string, allow: string[]): Promise<unknown>;
 export declare function answerMint(event: { id: string; device: string; key: string; wrapped: { alg: string; key: string; iv: string; data: string }; checksum: string; publicKey: string }, BASE: string): Promise<void>;
