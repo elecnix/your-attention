@@ -78,6 +78,9 @@ describe('a command that reads a secret the session asked for', () => {
     // Inside double quotes a single quote is a plain character, so the reference between two of them expands.
     assert.match(secrets.missingIn(`printf "it's %s, and it's set" "$DEPLOY_TOKEN"`, AGENT) ?? '', /waiting on card/);
     assert.match(secrets.missingIn(`deploy --note "don't wait $DEPLOY_TOKEN don't"`, AGENT) ?? '', /waiting on card/);
+    // In a shell `\\` reads as one backslash, so the dollar after it expands; only a single backslash escapes a dollar.
+    assert.match(secrets.missingIn(`printf "a\\\\$DEPLOY_TOKEN"`, AGENT) ?? '', /waiting on card/);
+    assert.match(secrets.missingIn('printf a\\\\$DEPLOY_TOKEN', AGENT) ?? '', /waiting on card/);
     // A real single-quoted span outside double quotes stays text, and so does a dollar escaped inside double quotes.
     assert.equal(secrets.missingIn(`printf "%s\n" 'it is $DEPLOY_TOKEN'`, AGENT), undefined);
     assert.equal(secrets.missingIn(`printf "a \\$DEPLOY_TOKEN b"`, AGENT), undefined);

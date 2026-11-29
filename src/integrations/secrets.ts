@@ -23,9 +23,11 @@ function unquoted(command: string): string {
   for (let i = 0; i < command.length; i++) {
     const c = command[i]!;
     if (c === '\\' && quote !== "'") {
-      // A backslash escapes the next character, and a dollar behind it is text the shell never expands.
+      // A dollar behind a backslash is text the shell never expands, and two backslashes read as one literal backslash,
+      // so `\\$NAME` expands the name while `\$NAME` stays text.
       const next = command[i + 1] ?? '';
       if (next === '$') { i++; continue; }
+      if (next === '\\') { i++; out += '\\'; continue; }
       out += c;
       continue;
     }
