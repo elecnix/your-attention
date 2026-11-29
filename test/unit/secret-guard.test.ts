@@ -59,20 +59,28 @@ describe('a command that reads a secret the session asked for', () => {
     const secrets = new SecretRequests(() => NOW);
     await asked(secrets, 'DEPLOY_TOKEN');
     assert.match(secrets.missingIn('bash -c \'printf %s "$DEPLOY_TOKEN"\'', AGENT) ?? '', /waiting on card card-DEPLOY_TOKEN/);
+    assert.match(secrets.missingIn('bash -lc \'printf %s "$DEPLOY_TOKEN"\'', AGENT) ?? '', /waiting on card card-DEPLOY_TOKEN/);
+    assert.match(secrets.missingIn("echo 'printf %s \"$DEPLOY_TOKEN\"' | sh", AGENT) ?? '', /waiting on card card-DEPLOY_TOKEN/);
     assert.match(secrets.missingIn('eval "printf %s \\"$DEPLOY_TOKEN\\""', AGENT) ?? '', /waiting on card card-DEPLOY_TOKEN/);
     assert.equal(secrets.missingIn("printf '%s' '$DEPLOY_TOKEN'", AGENT), undefined);
   });
 
-  it('keeps another card\'s request for the same name when one card is declined', async () => {
-    const secrets = new SecretRequests(() => NOW);
-    const older = await asked(secrets, 'DEPLOY_TOKEN', 'the release deploy', 'card-older');
-    const newer = await asked(secrets, 'DEPLOY_TOKEN', 'the nightly deploy', 'card-newer');
-    // The older card is declined; `newer` is the request the session keeps waiting on.
-    await secrets.receiveDetail(older.card, { card: older.card.id, version: 1, comment: '', savedAt: NOW, values: { DEPLOY_TOKEN: { decline: true } } } as unknown as Answer);
-    assert.match(secrets.missingIn('printf %s "$DEPLOY_TOKEN"', AGENT) ?? '', new RegExp(`waiting on card ${newer.card.id} for the nightly deploy`));
-    // Declining the card that asked last ends the refusal for that name.
-    await secrets.receiveDetail(newer.card, { card: newer.card.id, version: 1, comment: '', savedAt: NOW, values: { DEPLOY_TOKEN: { decline: true } } } as unknown as Answer);
-    assert.equal(secrets.missingIn('printf %s "$DEPLOY_TOKEN"', AGENT), undefined);
+  it('keeps whichever card still waits on a name when the other one is declined', async () => {
+    const decline = (secrets: SecretRequests, card: Card) => secrets.receiveDetail(card, { card: card.id, version: 1, comment: '', savedAt: NOW, values: { DEPLOY_TOKEN: { decline: true } } } as unknown as Answer);
+    // A card that asked first, and one that asked later: a decline on either leaves the other one waiting.
+    const first = new SecretRequests(() => NOW);
+    const older = await asked(first, 'DEPLOY_TOKEN', 'the release deploy', 'card-older');
+    const newer = await asked(first, 'DEPLOY_TOKEN', 'the nightly deploy', 'card-newer');
+    await decline(first, older.card);
+    assert.match(first.missingIn('printf %s "$DEPLOY_TOKEN"', AGENT) ?? '', /waiting on card card-newer for the nightly deploy/);
+    const second = new SecretRequests(() => NOW);
+    const older2 = await asked(second, 'DEPLOY_TOKEN', 'the release deploy', 'card-older');
+    const newer2 = await asked(second, 'DEPLOY_TOKEN', 'the nightly deploy', 'card-newer');
+    await decline(second, newer2.card);
+    assert.match(second.missingIn('printf %s "$DEPLOY_TOKEN"', AGENT) ?? '', /waiting on card card-older for the release deploy/);
+    // With both decided, the name waits on nothing.
+    await decline(second, older2.card);
+    assert.equal(second.missingIn('printf %s "$DEPLOY_TOKEN"', AGENT), undefined);
   });
 
   it('reports nothing waiting once the person declines the card', async () => {

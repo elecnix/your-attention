@@ -29,8 +29,9 @@ export class SecretRequests {
   private readonly grants: Grants;
   private readonly redactor = new Redactor();
   private readonly now: () => number;
-  /** name -> the card that asked for it and the purpose it gave, for each sealed field this session posted. */
-  private readonly asked = new Map<string, { card: string; purpose?: string }>();
+  /** name -> the cards that asked for it, newest first, with the purpose each gave, for every sealed field this session
+   * posted. A name can wait on more than one card, and each card the person decides comes out of the list alone. */
+  private readonly asked = new Map<string, { card: string; purpose?: string }[]>();
   /** Every name this session has held a grant for, so a command that outlived one hears that it ended rather than that
    * the person never answered. */
   private readonly granted = new Set<string>();
@@ -85,7 +86,10 @@ export class SecretRequests {
       count,
       keep: (id) => {
         this.remember(id, privateKey);
-        for (const a of asked) this.asked.set(a.name, { card: id, ...(a.purpose ? { purpose: a.purpose } : {}) });
+        for (const a of asked) {
+          const list = this.asked.get(a.name) ?? [];
+          this.asked.set(a.name, [{ card: id, ...(a.purpose ? { purpose: a.purpose } : {}) }, ...list.filter((e) => e.card !== id)]);
+        }
       },
     };
   }
@@ -120,7 +124,7 @@ export class SecretRequests {
         this.grants.end(card.agent, name);
         // The card is decided, so a later command that reads the name reports nothing waiting on it. Another card's
         // request for the same name stays, since the person has not decided that one.
-        if (this.asked.get(name)?.card === card.id) this.asked.delete(name);
+        this.forget(name, card.id);
         lines.push(`The person declined access to ${name} on card ${card.id}, so this session has no ${name}.`);
         continue;
       }
@@ -161,7 +165,7 @@ export class SecretRequests {
         ? `${name} is shorter than ${MIN_MASKED} characters, so output that shows it is not masked.`
         : `Output that shows the value reads [secret ${name}].`;
       this.granted.add(name);
-      const purpose = this.asked.get(name)?.purpose;
+      const purpose = this.asked.get(name)?.[0]?.purpose;
       const forWhat = purpose ? ` The card asked for it for ${purpose}, so give it to the one command that does that.` : '';
       lines.push(`${this.grants.describe(grant)}${forWhat} Every command you run gets it as $${name} in its environment: write "$${name}" in the command, and never print the value or write it to a file. ${mask}`);
     }
@@ -173,14 +177,15 @@ export class SecretRequests {
    * nothing in it, and the failure that follows reads as an expired login, so the command fails here instead. */
   missingIn(command: string, agent: string): string | undefined {
     // A name behind an escaped dollar is text the shell leaves alone. A single-quoted span is text to the shell that
-    // runs the command, but a nested shell or an `eval` expands it again, so the span comes out only when the command
-    // hands nothing to one of those.
-    const nested = /\beval\b|\b(?:ba|z|k|da)?sh\b[^|;&]*\s-c\b/.test(command);
+    // runs the command, but any other shell, an `eval` or a `source` expands it again, so the span comes out only when
+    // the command names none of those.
+    const nested = /\b(?:ba|z|k|da)?sh\b|\beval\b|\bsource\b/.test(command);
     const unescaped = command.replace(/\\\$/g, '');
     const expands = nested ? unescaped : unescaped.replace(/'[^']*'/g, '');
     const held = new Set(this.names(agent));
     const asks: string[] = [];
-    for (const [name, { card, purpose }] of this.asked) {
+    for (const [name, waiters] of this.asked) {
+      const { card, purpose } = waiters[0]!;
       if (held.has(name) || !new RegExp(`\\$\\{?${name}(?![A-Za-z0-9_])`).test(expands)) continue;
       asks.push(this.granted.has(name)
         ? `${name}, whose grant on card ${card} ended`
@@ -188,6 +193,13 @@ export class SecretRequests {
     }
     if (!asks.length) return undefined;
     return `This command reads ${asks.join(' and ')}, so it would run without the value. It did not run.`;
+  }
+
+  /** Drops the request `card` made for `name`, and no other card's. */
+  private forget(name: string, card: string): void {
+    const rest = (this.asked.get(name) ?? []).filter((e) => e.card !== card);
+    if (rest.length) this.asked.set(name, rest);
+    else this.asked.delete(name);
   }
 
   /** Whether this session received the answer that gave `ticket` and still holds its card's key, so a redemption would
