@@ -21,10 +21,11 @@ export function lastModified(card, answer) {
 // on the same day as the terminal client.
 const formatters = new Map();
 function parts(ms, timeZone) {
+  // An empty or missing zone means this runtime's, and Intl takes undefined for that but refuses ''.
   const key = timeZone || '';
   let f = formatters.get(key);
   if (!f) {
-    f = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: 'numeric', day: 'numeric' });
+    f = new Intl.DateTimeFormat('en-US', { timeZone: timeZone || undefined, year: 'numeric', month: 'numeric', day: 'numeric' });
     formatters.set(key, f);
   }
   const out = {};

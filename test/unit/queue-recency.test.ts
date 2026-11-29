@@ -78,6 +78,11 @@ describe('recency groups', () => {
     assert.equal(recencyGroup(sundayNoon, { now: NOW, timeZone: TORONTO }), group(sundayNoon, NOW, firstDayOfWeek()));
   });
 
+  it('reads an empty zone as this runtime\'s, which Intl refuses to take as a name', () => {
+    assert.equal(recencyGroup(NOW - 61 * MIN, { now: NOW, timeZone: '', firstDay: MONDAY }), 'Today');
+    assert.equal(recencyGroup(NOW - 61 * MIN, { now: NOW, timeZone: null as unknown as string, firstDay: MONDAY }), 'Today');
+  });
+
   it('takes the first day of the week from the locale, and Monday when the locale says nothing', () => {
     assert.equal(firstDayOfWeek('en-US'), SUNDAY);
     assert.equal(firstDayOfWeek('fr-FR'), MONDAY);

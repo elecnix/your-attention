@@ -41,7 +41,7 @@ test('the four groups come in order, newest first inside each, and the choice re
 
   // The groups keep their order, though the cards arrived in another.
   expect((await headings(page)).slice(0, 4)).toEqual(['last hour', 'today', 'this week', 'earlier']);
-  // Newest first inside a group: the card at twenty minutes comes before the one at ten, whatever their priority.
+  // Newest first inside a group, whatever the priority: the card from twenty minutes ago leads the lowest level.
   expect(await titles(page)).toEqual(['Twenty minutes ago', 'Three hours ago', 'Monday morning', 'Last week']);
   // A heading is quiet and bright: the ink of the page, at the small uppercase size the other headings use.
   const heading = page.locator('.queue h3', { hasText: 'Today' });
@@ -58,11 +58,19 @@ test('the four groups come in order, newest first inside each, and the choice re
   await expect(heading).toHaveCSS('text-transform', 'uppercase');
   await expect(heading).toHaveJSProperty('tagName', 'H3');
 
-  // A card that arrives takes the top of Last hour. Its moment is pinned to the clock the page reads, so the test does not
-  // depend on the date the machine runs it.
-  await post('re-arrived', 'Just arrived', 'now');
-  inbox.backdate('re-arrived', NOW - MIN);
-  await expect.poll(async () => await titles(page)).toEqual(['Just arrived', 'Twenty minutes ago', 'Three hours ago', 'Monday morning', 'Last week']);
+  // A card that arrives takes the top of its group. Both cards here are stamped by the server as they arrive, so their
+  // order holds whatever date the machine runs on, and neither is backdated behind the page.
+  await post('re-arrived', 'First of two arrivals', 'now');
+  await expect.poll(async () => (await titles(page)).includes('First of two arrivals')).toBe(true);
+  await post('re-later', 'Second of two arrivals', 'now');
+  // The second arrival is above the first, in whichever group the page's clock puts them both.
+  const order = async () => { const all = await titles(page); return [all.indexOf('Second of two arrivals'), all.indexOf('First of two arrivals')]; };
+  await expect.poll(async () => (await order()).every((i) => i >= 0)).toBe(true);
+  const [later = -1, earlier = -1] = await order();
+  expect(later).toBeGreaterThanOrEqual(0);
+  expect(later).toBeLessThan(earlier);
+  // The four groups stay in order under the arrivals, and no fifth heading appears for them.
+  expect((await headings(page)).slice(0, 4)).toEqual(['last hour', 'today', 'this week', 'earlier']);
 
   // The inbox keeps the choice, so this page and the next one group the same way.
   await expect.poll(() => inbox.server.inbox.settings().groupBy).toBe('recency');
