@@ -203,7 +203,12 @@ export class SecretRequests {
 
   /** The sentence for a command that reads a name this session asked for while no live grant holds it, or undefined when
    * every name it reads is held. A shell that expands a name with no value sends, say, an Authorization header with
-   * nothing in it, and the failure that follows reads as an expired login, so the command fails here instead. */
+   * nothing in it, and the failure that follows reads as an expired login, so the command fails here instead.
+   * The match is best effort and reads the command text alone: a spelling that hands the name to an interpreter this
+   * text does not name, such as `perl -e`, `python -c`, `node -e` or a script file, runs the command with the variable
+   * empty. That is the failure it would have had without this check, and no value leaks, because this session holds no
+   * value until its grant arrives and each command gets only the grants that live when it starts. The absence of the
+   * value is what protects it, so this match reports an absent value early and never keeps a value in. */
   missingIn(command: string, agent: string): string | undefined {
     // A name behind an escaped dollar is text the shell leaves alone. A single-quoted span outside double quotes is text
     // to the shell that runs the command, but any other shell, an `eval` or a `source` expands it again, so the span
