@@ -132,13 +132,17 @@ async function readWithin<T>(read: (signal: AbortSignal) => Promise<T>): Promise
   }
 }
 
+/** What a read says when it answered 200 with a body that holds nothing the row can print. A body of `null` parses
+ * without an error, so a read that only checked the status would hand the row `null` and a field of it would throw. */
+const UNREADABLE = 'answered 200 with a body this report cannot read';
+
 /** A GET of one route as JSON, with this machine's token. A status that is not 2xx stops the read in its own words, so a
  * refused token never reads as a section that has nothing to report. */
 function readJson(url: string, token: string): Promise<Reading<unknown>> {
   return readWithin(async (signal) => {
     const res = await fetch(url, { headers: { authorization: `Bearer ${token}` }, signal });
     if (!res.ok) throw new Error(`answered ${res.status}`);
-    return await res.json().catch(() => { throw new Error('answered 200 with a body this report cannot read'); });
+    return await res.json().catch(() => { throw new Error(UNREADABLE); });
   });
 }
 
@@ -148,8 +152,8 @@ function readPin(url: string, token: string): Promise<Reading<{ set: boolean; ne
   return readWithin(async (signal) => {
     const res = await fetch(`${url}/v1/pin`, { headers: { authorization: `Bearer ${token}` }, signal });
     if (!res.ok) throw new Error(`answered ${res.status}`);
-    const p = (await res.json().catch(() => ({}))) as { set?: unknown; neverAsk?: unknown; lockedUntil?: unknown };
-    if (typeof p.set !== 'boolean' || typeof p.neverAsk !== 'boolean') throw new Error('answered 200 without a PIN state this report can read');
+    const p = (await res.json().catch(() => undefined)) as { set?: unknown; neverAsk?: unknown; lockedUntil?: unknown } | null | undefined;
+    if (!p || typeof p.set !== 'boolean' || typeof p.neverAsk !== 'boolean') throw new Error(UNREADABLE);
     return { set: p.set, neverAsk: p.neverAsk, lockedUntil: typeof p.lockedUntil === 'number' ? p.lockedUntil : null };
   });
 }
@@ -191,10 +195,21 @@ function describeTelemetry(t: TelemetryStatus): string {
 }
 
 /** The same setting as one line, for `status`. */
-function telemetryLine(t: TelemetryStatus): string {
+function telemetryLine(t: Pick<TelemetryStatus, 'enabled' | 'blocked' | 'destination'>): string {
   if (t.blocked) return `off: this machine sends none (${t.blocked})`;
   if (!t.enabled) return 'off; turn them on with `your-attention telemetry on`';
   return `on: one anonymous report a day goes to ${t.destination}`;
+}
+
+/** The usage setting of a body, when the body holds the three fields the row prints. A body of `null`, or one whose
+ * fields hold another type, is a read that failed rather than a setting of none. */
+function telemetryOf(body: unknown): Pick<TelemetryStatus, 'enabled' | 'blocked' | 'destination'> | undefined {
+  if (typeof body !== 'object' || body === null) return undefined;
+  const t = body as Record<string, unknown>;
+  const blocked = t['blocked'];
+  if (typeof t['enabled'] !== 'boolean' || typeof t['destination'] !== 'string') return undefined;
+  if (blocked !== null && blocked !== undefined && typeof blocked !== 'string') return undefined;
+  return { enabled: t['enabled'], destination: t['destination'], blocked: typeof blocked === 'string' ? blocked : null };
 }
 
 /** The rows of `status`, in two indented columns under a title. */
@@ -429,7 +444,8 @@ switch (command) {
         inbox.push(['PIN', 'value' in pin ? describePin(pin.value) : `unknown: ${pin.stopped}`]);
         // The usage setting lives in the inbox, and only its owner may read it.
         const usage = await readJson(`${here.url}/v1/telemetry`, ownerToken);
-        inbox.push(['usage counts', 'value' in usage ? telemetryLine(usage.value as TelemetryStatus) : `unknown: ${usage.stopped}`]);
+        const setting = 'value' in usage ? telemetryOf(usage.value) : undefined;
+        inbox.push(['usage counts', setting ? telemetryLine(setting) : `unknown: ${'value' in usage ? UNREADABLE : usage.stopped}`]);
       }
     } else if (here && reach && reach.kind === 'unknown') {
       // The probe did not finish, so nothing here says whether the inbox runs. There is no `start it` row: an inbox may
@@ -520,7 +536,7 @@ switch (command) {
       const rows: [string, string][] = 'stopped' in hooks
         ? [['not read', `unknown: ${hooks.stopped}`]]
         : listed === undefined
-          ? [['not read', 'unknown: answered 200 with a list this report cannot read']]
+          ? [['not read', `unknown: ${UNREADABLE}`]]
           : listed.length
             ? listed.map((h) => [String(h.agent ?? 'unknown agent'), describeHook(h)])
             : [['none', 'add one with `your-attention subscribe --agent ID --webhook URL`']];

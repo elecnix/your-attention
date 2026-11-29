@@ -46,14 +46,16 @@ async function reportFor(home: string, extra: Record<string, string> = {}): Prom
 }
 
 /** A stand-in inbox that answers every route at once, except `stall`, whose answer comes after the two seconds the report
- * allows. One run then shows the reason of one section beside the sections that still read their own facts. */
-async function standIn(stall: string): Promise<{ url: string; close(): Promise<void> }> {
+ * allows. `answers` replaces the body of one route or more, such as with `null`, which parses without an error. One run
+ * then shows the reason of one section beside the sections that still read their own facts. */
+async function standIn(stall: string | undefined, answers: Record<string, unknown> = {}): Promise<{ url: string; close(): Promise<void> }> {
   const bodies: Record<string, unknown> = {
     '/v1/info': { name: 'your-attention', id: 'stand-in' },
     '/v1/pin': { set: false, neverAsk: false, lockedUntil: null, newIterations: 0 },
     '/v1/telemetry': { enabled: false, notified: true, notice: false, blocked: 'a stand-in sends nothing', destination: '', installId: 'stand-in', next: null },
     '/v1/unread': { unread: 0, cards: [] },
     '/v1/subscriptions': [],
+    ...answers,
   };
   const server = http.createServer((req, res) => {
     res.on('error', () => {});
@@ -269,6 +271,29 @@ describe('your-attention status', () => {
       const out = await reportFor(home);
       assert.match(out, /Answer webhooks/);
       assert.match(out, /not read\s+unknown: timed out after 2 seconds/);
+    } finally {
+      await inbox.close();
+    }
+  }));
+
+  it('says it cannot read a usage setting the inbox sends as null, rather than crashing on it', withHome(async (home) => {
+    // A body of `null` parses without an error, so a read that checked only the status would hand the row `null`.
+    const inbox = await standIn(undefined, { '/v1/telemetry': null });
+    try {
+      inboxHome(home, inbox.url);
+      const out = await reportFor(home);
+      assert.match(out, /usage counts\s+unknown: answered 200 with a body this report cannot read/);
+    } finally {
+      await inbox.close();
+    }
+  }));
+
+  it('says it cannot read a PIN state the inbox sends as null, rather than crashing on it', withHome(async (home) => {
+    const inbox = await standIn(undefined, { '/v1/pin': null });
+    try {
+      inboxHome(home, inbox.url);
+      const out = await reportFor(home);
+      assert.match(out, /PIN\s+unknown: answered 200 with a body this report cannot read/);
     } finally {
       await inbox.close();
     }
