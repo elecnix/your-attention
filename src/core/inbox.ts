@@ -239,7 +239,8 @@ export interface PushDevice {
   /** Set when this device's page reported that its browser tolerates a push which shows no notification. Only Firefox
    * does: WebKit removes the subscription after three, and Chromium posts its own notice instead. */
   silentPush?: boolean;
-  /** The last notice sweep this device reported, kept for the owner and for the inbox's log. */
+  /** The last notice sweep this device reported, kept for the owner and for the inbox's log. A page reports the sweep
+   * that found nothing as well, so a device with no sweep here is one whose page never ran the sweep. */
   sweep?: SweepReport;
 }
 
@@ -281,7 +282,8 @@ export interface PublicDevice {
   closable: boolean;
   /** Whether this browser tolerates a push that shows no notification, the other of the two facts. */
   silentPush: boolean;
-  /** The last sweep this device reported, with its own counts and the moment it came, or null when it never reported. */
+  /** The last sweep this device reported, with its own counts and the moment it came, or null when no page reported one.
+   * A page with nothing to close reports that sweep, so a null here is a page that never ran the sweep. */
   sweep: SweepReport | null;
 }
 
@@ -1421,8 +1423,8 @@ export class Inbox {
   }
 
   /** The owner's push devices with the last notice sweep each one reported. Only the owner reads this, because a sweep
-   * names how many notices a device held. A device that never reported says so with `sweep: null`, which is not the
-   * empty report of a sweep that found nothing. */
+   * names how many notices a device held. A device that never reported says so with `sweep: null`: a page that opens with
+   * nothing to close reports that sweep, so `null` names a page that never ran the sweep. */
   listDevices(caller: Caller): PublicDevice[] {
     if (caller.role !== 'owner') throw new InboxError(403, 'only the owner reads the push devices');
     return this.store.list<PushDevice>('pushes').map((d) => ({
