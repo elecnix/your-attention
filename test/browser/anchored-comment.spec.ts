@@ -48,7 +48,11 @@ async function textAt(page: Page, selector: string, needle: string, which: 'whol
         if (offset < n.start + n.length) return { node: n.node, offset: offset - n.start };
         if (end && offset === n.start + n.length) return { node: n.node, offset: n.length };
       }
-      throw new Error(`offset ${offset} is outside ${selector}`);
+      // An offset at the end of the text is the end of its last node, so the loop returns for every offset the text holds.
+      // A trailing empty node would otherwise have no offset to give, and the last node's end answers it either way.
+      const last = nodes[nodes.length - 1];
+      if (last) return { node: last.node, offset: last.length };
+      throw new Error(`${selector} has no text`);
     };
     const start = which === 'last' ? at + needle.length - 1 : at;
     const finish = which === 'whole' ? at + needle.length : start + 1;
@@ -196,6 +200,34 @@ test('a refused answer keeps the remarks', async ({ page }) => {
   await expect(page.locator('.anchors .anchor-text')).toHaveText('Check that it restores.');
   expect(await page.evaluate((id) => localStorage.getItem(`remarks:${id}`), card.id)).toContain('Check that it restores.');
   expect((await inbox.detail(card.id)).answer).toBeUndefined();
+});
+
+test('a remark on words past 200 characters of card text is not called gone', async ({ page }) => {
+  // The card's words run well past the length a quote keeps, and the phrase the remark quotes sits after that point.
+  const card = await textCard([`${'Background paragraph. '.repeat(20)}The zebra benchmark favours Redis.`, 'before you start.'].join('\n\n'));
+  await inbox.open(page);
+  await focus(page, card.title);
+  await dragOver(page, '.focus-card .card-text', 'The zebra benchmark favours Redis.');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await form(page).getByRole('textbox').fill('Check the quokka numbers before you rely on it.');
+  await form(page).getByRole('button', { name: 'Add comment' }).click();
+  await expect(page.locator('.anchors .anchor-item')).toHaveCount(1);
+  // The words are on the card, so the remark says nothing about them being gone. The list measures the card a frame after
+  // it draws, so the assertion polls that measure rather than reading before it.
+  await expect(page.locator('.anchors .anchor-gone')).toHaveCount(0);
+  await page.waitForTimeout(250);
+  await expect(page.locator('.anchors .anchor-gone')).toHaveCount(0);
+});
+
+test('a phrase that ends the card text selects cleanly', async ({ page }) => {
+  const card = await textCard();
+  await inbox.open(page);
+  await focus(page, card.title);
+  await setSelection(page, '.focus-card .card-text', 'before you start.');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await expect(form(page).locator('.anchor-quote')).toHaveText('before you start.');
 });
 
 test('a link under the selection is never what the icon acts on', async ({ page }) => {

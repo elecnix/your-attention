@@ -108,10 +108,11 @@ describe('a remark anchored to selected text', () => {
 
   it('is found by a search for words only a remark mentions, in the inbox and on the page', async () => {
     const { inbox, owner } = setup();
-    await inbox.answer('c1', { comments: [{ quote: 'Take a backup first', text: 'The quokka restores it.' }], by: owner });
+    await inbox.answer('c1', { comments: [{ quote: 'the flaky restore', text: 'The quokka restores it.' }], by: owner });
     assert.deepEqual(inbox.search('quokka').results.map((r) => r.card.id), ['c1']);
-    assert.deepEqual(inbox.search('backup').results.map((r) => r.card.id), ['c1']);
-    const asked = matchCard(searchTerms('quokka'), summarize(inbox.getCard('c1'), undefined), { card: inbox.getCard('c1'), answer: { comments: [{ quote: 'Take a backup first', text: 'The quokka restores it.' }] } as Answer });
+    // A word only the quote holds, which the card's own text never says.
+    assert.deepEqual(inbox.search('flaky').results.map((r) => r.card.id), ['c1']);
+    const asked = matchCard(searchTerms('quokka'), summarize(inbox.getCard('c1'), undefined), { card: inbox.getCard('c1'), answer: { comments: [{ quote: 'the flaky restore', text: 'The quokka restores it.' }] } as Answer });
     assert.equal(asked?.snippet?.label, 'Answer');
     assert.equal(asked?.snippet?.hit, 'quokka');
   });

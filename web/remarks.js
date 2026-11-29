@@ -86,16 +86,20 @@ function anchorIn(box) {
 
 const clamp = (v, low, high) => Math.max(low, Math.min(v, Math.max(low, high)));
 
-/** Every word the card draws, as one line, leaving out this module's own parts: the quotes a remark keeps are not the
- * text it is about. */
+/** What the card says now: the words the person can select, without the page's own parts. A remark keeps its quote, so
+ * the page compares the quote with this text to say whether the words it names are still on the card. The history is not
+ * the card: a revision that removed the words still shows them in its diff, and the person's own answer quotes them. */
+const NOT_CURRENT = '.anchors, details.earlier, .changes, .receipt, .note, .meta, .tags, .origin, .from, .chain, .reply-msg, .followup';
 function drawnText(box) {
   const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
   let out = '';
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (node.parentElement && node.parentElement.closest('.anchors')) continue;
+    if (node.parentElement && node.parentElement.closest(NOT_CURRENT)) continue;
     out += `${node.textContent} `;
   }
-  return quoteOf(out);
+  // Every word the card draws, not only the first 200: a remark may quote words from any part of the card, and only the
+  // quote itself is capped.
+  return out.replace(/\s+/g, ' ').trim();
 }
 
 /** The remarks of a card, and the icon and form over a selection that adds one. `sent` holds the remarks of the answer the
