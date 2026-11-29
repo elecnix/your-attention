@@ -912,7 +912,7 @@ export function App() {
       // The summary has the closure as soon as the state does, before the whole card arrives again. In focus mode the card
       // stays open under its closed line, since the person is reading it.
       ? h(ClosedCard, { key: `closed:${current.id}`, closed: current.closed || shown.closed, card: current, onNext: skip, animate: !!closing[current.id], open: !!current.archivedAt || !!focusMode,
-        ...(current.archivedAt || current.broadcast ? {} : { onSendLate: (draft) => sendLate(current, draft), onDiscardLate: () => discardLate(current) }) }, card)
+        ...(current.archivedAt || current.broadcast || current.to ? {} : { onSendLate: (draft) => sendLate(current, draft), onDiscardLate: () => discardLate(current) }) }, card)
       : card);
   }
 

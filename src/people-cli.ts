@@ -53,11 +53,12 @@ async function invite(args: string[]): Promise<void> {
     const { invites } = await inbox.invites();
     if (!invites.length) { console.log('No invite has gone out from this inbox. Make one with `your-attention invite <name>`, where the name is how an agent will address the person, such as alice.'); return; }
     console.log(`${invites.length === 1 ? 'One invite' : `${invites.length} invites`}, newest first:\n`);
+    console.log(`  ${'ID'.padEnd(16)} ${'NAME'.padEnd(16)} ${'FROM'.padEnd(16)} STATE`);
     for (const i of invites) {
       const state = i.usedAt !== undefined ? `accepted ${when(i.usedAt)}` : i.expiresAt <= Date.now() ? `expired ${when(i.expiresAt)}` : `works until ${when(i.expiresAt)}`;
-      console.log(`  ${i.name.padEnd(16)} ${i.title.padEnd(16)} ${state}`);
+      console.log(`  ${i.id.padEnd(16)} ${i.name.padEnd(16)} ${i.title.padEnd(16)} ${state}`);
     }
-    console.log('\nA code is shown once, when the invite is made, and never again.');
+    console.log('\nA code is shown once, when the invite is made, and never again. `invite revoke <id>` drops one nobody accepted.');
     return;
   }
   if (sub === 'revoke') {
@@ -80,7 +81,7 @@ async function invite(args: string[]): Promise<void> {
   if (!name) usageError('invite', 'invite needs a name for the person, such as alice');
   if (positionals.length > 1) usageError('invite', `unexpected argument ${positionals[1]}`);
   const url = String(values.url || ownInboxUrl() || fail('This machine does not know the address of its own inbox. Add --url <the address this inbox answers on>, such as the address you pair this machine with.'));
-  const title = String(values.from ?? ownTitle());
+  const title = String(values.from || ownTitle());
   const made = await inbox.createInvite({ name, title, url });
   console.log(`Invite for ${name}, who will see you as ${JSON.stringify(title)}. It works once, until ${when(made.invite.expiresAt)}:\n\n  ${made.link}\n\nSend that link to ${name}. They run \`your-attention invite accept <link>\` on their own inbox, and their inbox answers with its token. Nothing happens to this inbox until they accept.`);
 }

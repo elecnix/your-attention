@@ -990,12 +990,13 @@ export class Inbox {
       this.store.delete('tokens', mined.id);
       throw new InboxError(502, `${base} accepted the invite but sent no token to answer with`);
     }
-    const name = String(answer.name ?? '').trim() || String(answer.title ?? '').trim() || 'the person who invited you';
+    // At this inbox, the contact is the person who invited it, so both its name and its title come from the inviter.
+    const name = String(answer.title ?? '').trim() || String(answer.name ?? '').trim() || 'the person who invited you';
     // An invitation accepted twice leaves one contact: the second acceptance refreshes it and retires the first token.
     const known = this.store.list<Contact>('contacts').find((c) => c.url === base);
     if (known && this.hasToken(known.peer)) this.revokeToken(known.peer);
     const contact = this.putContact({
-      id: known?.id ?? randomId(8), name, title: String(answer.title ?? '').trim() || name, url: base, token: theirs, peer: mined.id,
+      id: known?.id ?? randomId(8), name, title: name, url: base, token: theirs, peer: mined.id,
       canSend: false, canReceive: true, createdAt: known?.createdAt ?? this.now(), ...(answer.inbox ? { inbox: String(answer.inbox).slice(0, 40) } : {}),
     });
     this.store.put('tokens', mined.id, { ...mined, contact: contact.id });

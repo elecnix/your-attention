@@ -153,6 +153,8 @@ describe('an accepted invite', () => {
     assert.equal(nContacts[0]?.canReceive, false);
     const aContacts = contactsOf(a);
     assert.equal(aContacts.length, 1);
+    // At the invitee, the contact is the person who invited it, so it is named after the inviter too.
+    assert.equal(aContacts[0]?.name, 'Nicolas');
     assert.equal(aContacts[0]?.title, 'Nicolas');
     assert.equal(aContacts[0]?.url, 'http://n.test');
     assert.equal(aContacts[0]?.canSend, false);
@@ -170,10 +172,10 @@ describe('an accepted invite', () => {
     const { sides } = await pair('n.test', 'a.test', 'm.test');
     const [n, a, m] = sides;
     assert.ok(n && a && m);
-    // A fixture out of the order the code could sort into: zoe first, alice second.
+    // A fixture out of the order the code could sort into: Nicolas accepted first, Marc second.
     await a.inbox.acceptInvite(a.owner, { link: await invite(n, 'zoe', 'Nicolas'), url: 'http://a.test', title: 'Zoe' });
     await a.inbox.acceptInvite(a.owner, { link: await invite(m, 'alice', 'Marc'), url: 'http://a.test', title: 'Alice' });
-    assert.deepEqual(contactsOf(a).map((c) => c.name), ['zoe', 'alice']);
+    assert.deepEqual(contactsOf(a).map((c) => c.name), ['Nicolas', 'Marc']);
   });
 });
 
@@ -347,7 +349,7 @@ describe('a peer token', () => {
     // The token this inbox presents there: the one a minted and handed over in the accept call.
     assert.match(atN.token, /^[0-9a-f]{12}\.[0-9a-f]{64}$/);
     const handler = createHandler(a.inbox);
-    for (const path of ['/v1/state', '/v1/cards', '/v1/search?q=ship', '/v1/contacts', '/v1/tokens']) {
+    for (const path of ['/v1/state', '/v1/cards', '/v1/search?q=ship', '/v1/contacts', '/v1/tokens', '/v1/extensions/stream']) {
       const res = await handler(new Request(`http://a.test${path}`, { headers: { authorization: `Bearer ${atN.token}` } }));
       assert.equal(res.status, 403, path);
     }

@@ -25,8 +25,8 @@ CONSTANTS Expires,         \* TRUE: a code past its day is refused, as takeInvit
           ChecksOwner,     \* TRUE: only the owner makes an invite, as createInvite does
           RevokeStops,     \* TRUE: removal deletes the peer token, and the next relay is refused
           PeerRoutes,      \* TRUE: a peer token reaches the relay routes and nothing else
-          CarriesSecret,   \* FALSE: a relay copies a secret widget onto the card
-          AnswersAnywhere  \* FALSE: a peer token answers any card, not only the one its contact was sent
+          CarriesSecret,   \* FALSE in every configuration that holds: TRUE copies a secret widget onto the card, which relayCarried refuses
+          AnswersAnywhere  \* FALSE in every configuration that holds: TRUE lets a peer token answer any card, not only the one its contact was sent
 
 Inboxes == {"a", "b"}   \* a: the inbox that invites and sends. b: the person who accepts.
 
