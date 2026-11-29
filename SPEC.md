@@ -104,7 +104,7 @@ On your own inbox, the server writes `owner-token` and `agent-token` to its home
 
 At most 5 requests can wait at a time, and a request that waits 10 minutes expires as denied.
 
-A session uses one credential for all its calls: the tools it calls and the stream it reads its answers from must sign in with the same token. The inbox sends an answer only to a connection of the credential that posted its card, so another client of the same agent never receives it. A card the person posted with an owner credential is the exception: its answer goes to the agent id over any credential, as a card the person sends to an agent does. The answer webhook, the revoke notice, the reassignment notice and the dead-letter list read that same rule. The agent id on the card picks the agent, and the credential that posted the card picks its connections, except that a card the person posted goes to any agent credential. When the agent has a connection the answer does not go to, the answer records why in `undelivered`, and the inbox's log says it once, so the page shows the reason instead of an `answered` card whose agent hears nothing.
+A session uses one credential for all its calls: the tools it calls and the stream it reads its answers from must sign in with the same token. The inbox sends an answer only to a connection of the credential that posted its card, so another client of the same agent never receives it. A card the person posted with an owner credential is the exception: its answer goes to the agent id over any credential, as a card the person sends to an agent does. The answer webhook, the revoke notice, the reassignment notice and the dead-letter list read that same rule. The agent id on the card picks the agent, and its token picks the connections, except that a card the person posted goes to any agent credential. A client's posting token stays with the card until a move gives it to another agent. The move writes the token that agent last connected with, as [A card whose agent retired](#a-card-whose-agent-retired) describes. When the agent has a connection the answer does not go to, the answer records why in `undelivered`, and the inbox's log says it once, so the page shows the reason instead of an `answered` card whose agent hears nothing.
 
 ## The PIN
 
@@ -166,7 +166,7 @@ An agent posts `POST /v1/cards` with these fields. Only `agent` and `title` are 
 | `deliver` | `stream` (the default) or `none` for a card that only shows state. |
 | `reassignedFrom` | The inbox sets it, and a post can't. It lists the moves of the card to another agent after a retirement, oldest first, each as `{from, to, at, why, noticeSentAt, noticeReadAt}`. See [A card whose agent retired](#a-card-whose-agent-retired). |
 
-Only the token that posted a card can change it. A credential that may take the card's answer can acknowledge it. The inbox posts a guidance card itself and gives it the token of the proposing agent, so that agent may acknowledge the answer and close the card, and an edit fails with 403 because only the inbox may post as `system`. The inbox never sends that token id to clients.
+Only the token in a card's `token` field can change it. Until a move writes the new holder's token there, it is the posting token. A credential that may take the card's answer can acknowledge it. The inbox posts a guidance card itself and gives it the token of the proposing agent, so that agent may acknowledge the answer and close the card, and an edit fails with 403 because only the inbox may post as `system`. The inbox never sends that token id to clients.
 
 ### Open cards in a reply
 
@@ -349,9 +349,9 @@ The answer gives the agent's own level and its ancestors, nearest first, and bot
 - Bellwether knows the agent, and its answer is not stale;
 - its agent no longer runs;
 - a level of its chain at or above its own agent is retired, which is the retirement that ends the session;
-- an ancestor above that retired level runs.
+- an ancestor above its own agent runs.
 
-It goes to the nearest ancestor above the retired level that runs, not above the card's own agent, so a card of a grandchild says that its grandparent retired. With none, it waits on the person, and the reason it gives is the retired level's name. A descendant that still runs keeps its card.
+It goes to the nearest ancestor of its own agent that runs. A level that retired never runs, so a card passes one without stopping there, and a running ancestor between the card and the retirement still takes it. With none, it waits on the person. The reason it gives is the name of the nearest retired level, which may be the card's own agent or a level above it, so a card of a grandchild can say that its grandparent retired. A descendant that still runs keeps its card.
 
 The watcher treats three answers this way:
 

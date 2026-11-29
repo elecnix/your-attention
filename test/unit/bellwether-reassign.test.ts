@@ -104,6 +104,19 @@ describe('reassigning the cards of a retired agent up the Bellwether tree', () =
     assert.equal(t.inbox.getCard('c1').agent, 'claude:lead');
   });
 
+  it('gives a grandchild card to the parent that runs, although the retirement is above the parent', async () => {
+    const t = setup();
+    t.inbox.postCard(t.agent, { id: 'c1', agent: 'claude:grandchild', title: 'q' });
+    // The grandparent retired, the parent still runs, and the card's own agent exited with its session.
+    const { moves } = await once(t, bellwether(answer('claude:grandchild', { alive: false }, [
+      level('claude:parent', { alive: true }),
+      level('claude:grandparent', { name: 'grandparent', alive: false, retired: true }),
+    ])));
+    assert.equal(t.inbox.getCard('c1').agent, 'claude:parent', 'the nearest ancestor that runs takes it, as SPEC says');
+    assert.equal(t.inbox.getCard('c1').reassignedFrom?.[0]?.why, 'grandparent retired');
+    assert.deepEqual(moves.map((m) => [m.card, m.to]), [['c1', 'claude:parent']]);
+  });
+
   it('moves the card of a descendant that no longer runs, and leaves one that still runs', async () => {
     const t = setup();
     listen(t, 'claude:root');

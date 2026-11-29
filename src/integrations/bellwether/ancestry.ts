@@ -127,12 +127,13 @@ export function planFromAncestry(input: {
     // A descendant that still runs keeps its card: the retirement of a session above it changes nothing for it.
     if (running(known.agent, presence, now)) continue;
     // The levels from the card's own agent upward. The level that retired is the card's agent itself, or an ancestor whose
-    // retirement ended the session above it.
+    // retirement ended the session above it, and it is the reason the card moves.
     const levels = [known.agent, ...known.chain];
     const retired = levels.findIndex((l) => l.retiredAt);
     if (retired === -1) continue;
-    // Above the retired level only: an ancestor of the retired session takes the cards, never the retired session itself.
-    const to = levels.slice(retired + 1).find((l) => running(l, presence, now))?.agent ?? undefined;
+    // The nearest ancestor of the card's own agent that runs. A level that retired never runs, so the card passes one
+    // without stopping there, and a running ancestor between the card and the retirement still takes it.
+    const to = levels.slice(1).find((l) => running(l, presence, now))?.agent ?? undefined;
     moves.push({ card: card.id, from: card.agent, ...(to ? { to } : {}), why: `${nameOf(levels[retired]!)} retired` });
   }
   return moves;
