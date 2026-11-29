@@ -141,7 +141,9 @@ test('a drag over the text offers the icon, and the form opens at the selection'
   await expect.poll(async () => (await inbox.detail(card.id)).answer?.comments).toEqual([
     { quote: 'keep a rollback that has been rehearsed', text: 'Who rehearses it, and when?' },
   ]);
-  // The answer the person reads repeats the quote beside the remark, so what the agent reads is on the card.
+  // The answer the person reads repeats the quote beside the remark, so what the agent reads is on the card. The page
+  // opens the next card as the answer lands, so the receipt is read by opening the card again.
+  await focus(page, card.title);
   await expect(page.locator('.focus-card .note.ok')).toContainText('Comment on "keep a rollback that has been rehearsed": Who rehearses it, and when?');
   // Nothing waits any more, and the card still lists the remark below its text, marked as sent and with nothing to remove.
   await expect(page.locator('.anchors .anchor-head')).toHaveText('Your comment on the text, sent with the answer');

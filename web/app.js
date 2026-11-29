@@ -85,6 +85,8 @@ export function App() {
   const [fresh, setFresh] = React.useState({});
   const pinnedRef = React.useRef(null);
   const focusRef = React.useRef(null);
+  // The card after the one on screen, in the queue order of the last draw: an answer reads it once its request resolves.
+  const nextRef = React.useRef(() => null);
   React.useEffect(() => installPaste(() => focusRef.current), []);
   const knownRef = React.useRef(null);
   const reportedFocus = React.useRef(undefined);
@@ -622,22 +624,22 @@ export function App() {
   };
   // The card after this one, in the order the queue shows, wrapping around at the end.
   const next = (id) => after(order, id);
+  nextRef.current = next;
   // Skip opens the next card.
   const skip = () => { pinnedRef.current = null; go(next(current && current.id)); };
-  // An answer shows its receipt for a moment, then opens the card after the answered one, so a card you skipped stays skipped.
+  // An answer opens the card after the answered one as soon as the inbox has it, so a card you skipped stays skipped.
+  // Nothing it draws waits for the answer's reply: the next card is on screen, and its whole copy arrives ahead of time.
   const answered = (id, taken = true) => {
     // The answer goes first, and its notice goes with it, without waiting for the state to catch up. An answer the inbox
     // refused leaves the card waiting, so its notice stays.
     if (taken) sweepRef.current(stateRef.current, true, id);
-    const then = next(id);
-    setTimeout(() => {
-      if (focusRef.current !== id) return;
-      pinnedRef.current = null;
-      if (then && then !== id) return go(then);
-      setFocus(null);
-      // In focus mode the pane says nothing needs you, from the top of the screen.
-      if (focusModeRef.current) window.scrollTo(0, 0);
-    }, 700);
+    const then = nextRef.current(id);
+    if (focusRef.current !== id) return;
+    pinnedRef.current = null;
+    if (then && then !== id) return go(then);
+    setFocus(null);
+    // In focus mode the pane says nothing needs you, from the top of the screen.
+    if (focusModeRef.current) window.scrollTo(0, 0);
   };
   const open = (id) => { go(id); setFresh((f) => ({ ...f, [id]: false })); };
   // Dismiss closes the card without telling the agent, and the inbox keeps what the person had on screen as a draft that

@@ -80,6 +80,8 @@ test('the example in the card_post description renders and answers', async ({ pa
   await expect.poll(() => ev.events.find((e) => e.type === 'answer')?.type).toBe('answer');
   const a = ev.events.find((e) => e.type === 'answer');
   expect(a?.type === 'answer' && a.answer.values).toEqual({ merge12: 'yes', note12: 'after the release' });
+  // The page opens the next card as soon as the answer lands, so the receipt is read by opening the card again.
+  await page.locator('.q', { hasText: 'The tool example' }).click();
   await expect(page.locator('.note.ok')).toContainText('Comment on #12: after the release');
 });
 

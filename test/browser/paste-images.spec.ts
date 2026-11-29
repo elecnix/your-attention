@@ -87,6 +87,8 @@ test('clicking a thumbnail opens the full image in a new tab, before and after s
   await expect.poll(() => tab.evaluate(() => document.images[0]?.naturalWidth ?? 0)).toBeGreaterThan(0);
   await tab.close();
   await card.locator('button', { hasText: 'Send answer' }).click();
+  // The page opens the next card as the answer lands, so the receipt with its gallery is read by opening the card again.
+  await page.locator('.q', { hasText: 'Open an image' }).click();
   const sent = card.locator('.gallery a[target=_blank]');
   await expect(sent).toHaveCount(1);
   const answered = page.waitForEvent('popup');
