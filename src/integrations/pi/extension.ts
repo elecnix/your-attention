@@ -284,9 +284,13 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
     if (!shell) return undefined;
     // This extension's own `bash` already gets the grants from its spawn hook, with no token and no second process.
     if (event.toolName === 'bash' && bashIsOurs) return undefined;
+    // A background job's output lands in a log nobody masks later, so its shell masks as it writes. pi's foreground bash
+    // stops reading at the shell's exit, where a masker process would still hold the output, so that path masks the tool
+    // result instead, which the extension already does for every tool.
+    const background = event.toolName === 'bash_bg' || event.input['run_in_background'] === true;
     let rewritten: string | undefined;
     try {
-      rewritten = await shell.apply(command);
+      rewritten = await shell.apply(command, background);
     } catch (e) {
       return { block: true, reason: (e as Error).message };
     }

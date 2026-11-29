@@ -195,8 +195,10 @@ export function exportLines(reply: Record<string, unknown> | undefined, masker: 
   if (!names.length) return fail('no grant of this session is live any more');
   return [
     ...names.map((n) => `export ${n}=${shellQuote(String((env as Record<string, unknown>)[n]))}`),
-    // Every byte the command writes passes through the masker, so even a shell that dies shows no value.
-    `exec > >(${[...masker, ...names].map(shellQuote).join(' ')}) 2>&1`,
+    // Every byte the command writes passes through the masker, so even a shell that dies shows no value. A harness that
+    // stops reading at the shell's exit and masks the result itself asks for no masker, since the masked bytes would
+    // reach nobody.
+    ...(masker.length ? [`exec > >(${[...masker, ...names].map(shellQuote).join(' ')}) 2>&1`] : []),
     'true',
   ].join('\n');
 }
