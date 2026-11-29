@@ -1,7 +1,7 @@
 // The built-in front-end. It is one client of the protocol among others:
 // it reads GET /v1/state, listens on the page WebSocket or GET /v1/events, and posts answers.
 import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api, h, notify, report, store, time, unlockToken, withUnlock } from './env.js';
-import { PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
+import { PasskeyForm, PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
 import { Approvals, AgentPin, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState } from './components.js';
 import { after, agentName, buildQueue, movePin, notifies, reassignments, samePin, SECTION_ID } from './queue.js';
@@ -11,6 +11,7 @@ import { TemplatesLink } from './saved-view.js';
 import { cardDetails, linkIds, linkLookup, ownLinkIds, summaryOutcome } from './details.js';
 import { highlightParts, matchCard, searchTerms } from './search.js';
 import { arrivals, notifiable, readFocusMode, releaseNotice } from './focus.js';
+import { Anchors, clearRemarks, readRemarks } from './remarks.js';
 import { settingsWrites } from './settings-writes.js';
 
 const { React, createRoot } = window.__OpenUI;
@@ -48,6 +49,8 @@ export function App() {
   // GET /v1/state sends card summaries. The whole card on screen, and the one after it, come from GET /v1/cards/<id>.
   const [, setLoaded] = React.useState(0);
   const detailsRef = React.useRef(null);
+  // The card on screen, which the selection over its text is read against.
+  const cardBoxRef = React.useRef(null);
   // On a phone, the card that opens scrolls to the top once its whole copy draws.
   const scrollToRef = React.useRef(null);
   detailsRef.current ??= cardDetails((id) => fetch(`${BASE}v1/cards/${encodeURIComponent(id)}`).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`the inbox answered ${r.status}`)))), () => setLoaded((n) => n + 1));
@@ -134,9 +137,11 @@ export function App() {
 
   // A notice for a card the person already answered has no business staying on the phone. The page closes it when the
   // state shows that the card no longer waits, when the page resumes, and the moment an answer goes, unless it closed
-  // the same set of waiting cards already. The first sweep that saw a notice reports what the browser did, so the inbox
-  // learns whether this phone's close() works before it sends a push that shows nothing.
-  const sweptRef = React.useRef({ waiting: null, reported: false });
+  // the same set of waiting cards already. The first sweep that measured close() reports what the browser did, so the
+  // inbox learns whether this phone's close() works before it sends a push that shows nothing. A page that opens with
+  // nothing to close sends that sweep instead, once, so a device whose page never swept is the only one the owner route
+  // shows with `sweep: null`.
+  const sweptRef = React.useRef({ waiting: null, reported: false, announced: false });
   const sweepNow = (snapshot, force = false, answeredId = '') => {
     if (store.get(PUSH_KEY) !== true) return;
     // No state yet means no way to tell a stale notice from one the person still has to answer, so the page waits.
@@ -147,8 +152,8 @@ export function App() {
     const waiting = new Set(key === '' ? [] : key.split(','));
     const first = !sweptRef.current.reported;
     // A notice whose card the state does not name yet, such as one that arrived while the tab was hidden, is left alone.
-    sweepNotices({ base: BASE, waiting, known: knownIds(snapshot), api, report: first, ...(first ? { log: (line) => console.log(line) } : {}) })
-      .then((saw) => { if (saw.reported) sweptRef.current.reported = true; })
+    sweepNotices({ base: BASE, waiting, known: knownIds(snapshot), api, report: first, announce: !sweptRef.current.announced, ...(first ? { log: (line) => console.log(line) } : {}) })
+      .then((saw) => { if (saw.reported) sweptRef.current.reported = true; if (saw.announced) sweptRef.current.announced = true; })
       .catch(() => {});
   };
   const sweepRef = React.useRef(sweepNow);
@@ -619,6 +624,8 @@ export function App() {
     if (!res.ok) return;
     store.del(`draft:${c.id}:${c.version}`);
     store.del(`draft:${c.id}:comment`);
+    // The remarks were the person's own words, and a dismissal tells the agent nothing.
+    clearRemarks(c.id);
     forgetSecrets(c.id);
     clearSecretMarks(c.id);
     answered(c.id);
@@ -652,15 +659,19 @@ export function App() {
     // Approvals on a closed card are never sent, so an answer to one carries none.
     const values = { ...answerValues(c, picked), ...sealed, ...(c.closed ? {} : approvalValues(c, picksOf(c))) };
     const images = pastedImages.payload(c.id);
+    // The remarks the person anchored to text on the card travel with the answer that carries them, each with its quote.
+    const comments = readRemarks(c.id);
     // The secrets the person unchecked on this card go with the answer, which is the only thing that revokes them.
     const revokeSecrets = secretMarks[c.id] || [];
-    const res = await api(`${BASE}v1/cards/${c.id}/answer`, { values, comment, version: c.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
+    const res = await api(`${BASE}v1/cards/${c.id}/answer`, { values, comment, ...(comments.length ? { comments } : {}), version: c.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
     // A card with a privileged action stays on screen when the broker refuses, and its field says why nothing ran.
     if (!res.ok && c.privileged?.length) { refusePrivileged(c.id, c.privileged, (await res.json().catch(() => ({}))).error || `the inbox answered ${res.status}`); return; }
     clearPasted(c.id);
     forgetSecrets(c.id);
     clearSecretMarks(c.id);
     store.del(`draft:${c.id}:${c.version}`);
+    // A refused answer keeps the remarks, so the person sends them again with the next try instead of retyping them.
+    if (res.ok) clearRemarks(c.id);
     answered(c.id, res.ok);
   }
 
@@ -671,12 +682,15 @@ export function App() {
     try { sealed = await sealSecrets(c.id, secretFieldsOf(c), c.version); } catch (e) { return String(e.message || e); }
     const images = pastedImages.payload(c.id);
     const revokeSecrets = secretMarks[c.id] || [];
-    const res = await api(`${BASE}v1/cards/${c.id}/answer`, { values: { ...draft.values, ...sealed }, comment: draft.comment, version: c.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
+    // The remarks the card waited with travel with the late answer, as the answer draft does.
+    const comments = readRemarks(c.id);
+    const res = await api(`${BASE}v1/cards/${c.id}/answer`, { values: { ...draft.values, ...sealed }, comment: draft.comment, ...(comments.length ? { comments } : {}), version: c.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
     if (!res.ok) return (await res.json().catch(() => ({}))).error || `the inbox answered ${res.status}`;
     clearPasted(c.id);
     forgetSecrets(c.id);
     clearSecretMarks(c.id);
     forgetDrafts(c.id);
+    clearRemarks(c.id);
     return null;
   };
   // Discard the draft of a card its agent took back. The form under the closed line starts empty again.
@@ -770,7 +784,7 @@ export function App() {
     dealt.length > 0 && h('button', { className: 'btn clear-dealt', onClick: () => api(`${BASE}v1/archive`, {}) },
       `Clear ${dealt.length} answered or closed card${dealt.length === 1 ? '' : 's'}`),
     h(UsageToggle, { telemetry, onChange: changeTelemetry }),
-    h(PinControls, { pin, onEdit: () => setPinForm('change'), onLock: () => lockTab().then(() => setAuth('locked')) }));
+    h(PinControls, { pin, onEdit: () => setPinForm('change'), onPasskey: () => setPinForm('passkey'), onLock: () => lockTab().then(() => setAuth('locked')) }));
 
   let main;
   if (!current && fetchingOutside) {
@@ -811,6 +825,7 @@ export function App() {
     const o = current.origin || {};
     const recommendationText = (text) => h(LinkedText, { ...links, text, diagrams: current.kind !== 'system', files: current.localFiles ? current.id : undefined });
     const card = h('div', { className: 'focus-card', ref: (el) => {
+      cardBoxRef.current = el;
       if (!el || scrollToRef.current !== current.id) return;
       scrollToRef.current = null;
       requestAnimationFrame(() => el.scrollIntoView({ block: 'start' }));
@@ -864,11 +879,14 @@ export function App() {
       h(TriagePushback, { card: current }),
       // Approvals on a closed card are never sent, so a card closed before a live answer offers none.
       current.approvals && current.approvals.length > 0 && !(current.closed && (!a || a.late)) && h(Approvals, { card: current, answer: a, picks: picksOf(current), onToggle: (i, on) => toggleApproval(current, i, on) }),
+      // The remarks on the card's text, each under the words it quotes, so the person sees what the answer will carry before
+      // the form that sends it. The icon they add one with is drawn over the selection itself.
+      h(Anchors, { key: `anchors:${current.id}`, card: current, boxRef: cardBoxRef, sent: a ? a.comments : undefined, resetAt: a ? a.savedAt : 0, enabled: !current.archivedAt && !current.broadcast && current.closed?.kind !== 'dismissed' }),
       current.archivedAt ? null
         : current.broadcast && !current.closed
         ? h(BroadcastForm, { key: current.id, card: current, cards: state.cards, presence: state.presence, guidance: state.guidance, onDone: skip, onSkip: skip, onDismiss: (comment) => dismiss(current, {}, comment) })
         : current.html !== undefined
-        ? h(HtmlCard, { key: current.id, card: current, onSkip: skip, allowed: !!(state.settings && state.settings.allowHtml), onAnswer: (values, comment) => { const images = pastedImages.payload(current.id); return api(`${BASE}v1/cards/${current.id}/answer`, { values: { ...values, ...approvalValues(current, picksOf(current)) }, comment, version: current.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) }).then(() => { clearPasted(current.id); skip(); }); }, onDismiss: (values, comment) => dismiss(current, values, comment) })
+        ? h(HtmlCard, { key: current.id, card: current, onSkip: skip, allowed: !!(state.settings && state.settings.allowHtml), onAnswer: (values, comment) => { const images = pastedImages.payload(current.id); const comments = readRemarks(current.id); return api(`${BASE}v1/cards/${current.id}/answer`, { values: { ...values, ...approvalValues(current, picksOf(current)) }, comment, ...(comments.length ? { comments } : {}), version: current.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) }).then((res) => { clearPasted(current.id); if (res.ok) clearRemarks(current.id); skip(); }); }, onDismiss: (values, comment) => dismiss(current, values, comment) })
         : h(CardView, { key: `${current.id}:${a ? a.savedAt : 0}:${discarded[current.id] || 0}`, draftKey, card: current, recommendationText, onAction: (ev) => onAction(current, ev) }),
       // The secrets this agent holds, after the form that answers the card and before its receipt: an unchecked one is
       // taken back with that answer.
@@ -907,7 +925,8 @@ export function App() {
       h('a', { className: 'repo', href: 'https://github.com/elecnix/your-attention', target: '_blank', rel: 'noopener noreferrer', 'aria-label': 'Your Attention on GitHub', title: release ? `Your Attention ${release} on GitHub` : 'Your Attention on GitHub' },
         h('svg', { viewBox: '0 0 16 16', width: 22, height: 22, 'aria-hidden': 'true', fill: 'currentColor' }, h('path', { d: OCTOCAT }))))),
     h(UsageNotice, { telemetry, onChange: changeTelemetry }),
-    pinForm && h(PinForm, {
+    pinForm === 'passkey' && h(PasskeyForm, { onClose: () => setPinForm(null) }),
+    pinForm && pinForm !== 'passkey' && h(PinForm, {
       set: !!(pin && pin.set),
       offer: pinForm === 'offer',
       onDone: () => { settingPinRef.current = false; setPinForm(null); reloadPin(); if (connRef.current) connRef.current.connect(); },

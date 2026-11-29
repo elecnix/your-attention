@@ -5,7 +5,7 @@ import readline from 'node:readline';
 import { newPinKey } from '../core/pin.ts';
 
 export interface PinApi {
-  status(): Promise<{ set: boolean; neverAsk: boolean; lockedUntil: number | null }>;
+  status(): Promise<{ set: boolean; passkeys?: number; neverAsk: boolean; lockedUntil: number | null }>;
   set(pin: string): Promise<void>;
   clear(): Promise<void>;
   neverAsk(): Promise<void>;
@@ -113,7 +113,7 @@ export function httpPinApi(url: string, token: string): PinApi & { raw(method: s
     if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error ?? `the inbox answered ${res.status}`);
     return res;
   };
-  const status = async () => (await (await ok(await raw('GET', '/v1/pin'))).json()) as { set: boolean; neverAsk: boolean; lockedUntil: number | null; newIterations: number };
+  const status = async () => (await (await ok(await raw('GET', '/v1/pin'))).json()) as { set: boolean; passkeys?: number; neverAsk: boolean; lockedUntil: number | null; newIterations: number };
   return {
     raw,
     status,

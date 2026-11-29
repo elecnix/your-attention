@@ -1,0 +1,114 @@
+// Stories for a comment anchored to the text it is about: the icon over a selection, the form it opens there, and the
+// remarks a card waits with under the words they quote. The selection story selects its phrase the way a person does, so
+// the icon is drawn by the page's own code rather than placed by hand.
+import { AnchorForm, AnchorList, Anchors, writeRemarks } from '../remarks.js';
+import { ClosedCard, LinkedText } from '../components.js';
+import { h } from '../env.js';
+import { mount } from './render.js';
+
+export default { title: 'Remarks' };
+
+const { React } = window.__OpenUI;
+const TEXT = 'Ship the migration on Friday. Take a backup first, and keep a rollback that has been rehearsed. Read https://example.com/runbook before you start.';
+
+/** The page's own card, drawn as the page draws it, with the words a remark is about. `select` selects that phrase once the
+ * text and its font are drawn, which is what offers the icon; nothing selects it by hand. */
+function StoryCard({ id, title = 'Ship the migration?', text = TEXT, select }) {
+  const box = React.useRef(null);
+  React.useEffect(() => {
+    const el = box.current;
+    if (!el || !select) return;
+    let done = false;
+    const run = () => {
+      if (done || !el.isConnected) return;
+      done = true;
+      const root = el.querySelector('.card-text');
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const at = (node.textContent || '').indexOf(select);
+        if (at < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + select.length);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        document.dispatchEvent(new Event('selectionchange'));
+        return;
+      }
+    };
+    requestAnimationFrame(() => document.fonts.ready.then(() => requestAnimationFrame(run)));
+  }, [select]);
+  const card = { id, title, agent: 'claude:demo', kind: 'ask', priority: 'now', version: 1 };
+  return h('div', { ref: box },
+    h('div', { className: 'meta' }, h('span', { className: 'prio now' }, 'Decide now')),
+    h('h2', { className: 'card-title' }, title),
+    h(LinkedText, { text, diagrams: false }),
+    h(Anchors, { card, boxRef: box, enabled: true }));
+}
+
+const cardHead = (title = 'Ship the migration?') => [
+  h('div', { className: 'meta', key: 'meta' }, h('span', { className: 'prio now' }, 'Decide now')),
+  h('h2', { className: 'card-title', key: 'title' }, title),
+];
+
+export const SelectionOnTheCard = {
+  render: () => {
+    writeRemarks('story-remarks-selection', []);
+    return mount(h(StoryCard, { id: 'story-remarks-selection', select: 'keep a rollback that has been rehearsed' }));
+  },
+};
+
+// The form of the page with what the person typed, under the words it is about. Its place is measured from the text the
+// way the page measures a selection, since a phone wraps the same words onto more lines than a laptop.
+function FormCard() {
+  const box = React.useRef(null);
+  const [top, setTop] = React.useState(148);
+  React.useLayoutEffect(() => {
+    const el = box.current;
+    const measure = () => {
+      const text = el.querySelector('.card-text').getBoundingClientRect();
+      setTop(Math.round(text.bottom - el.getBoundingClientRect().top + 14));
+    };
+    measure();
+    document.fonts.ready.then(measure);
+  }, []);
+  const width = Math.min(360, window.innerWidth - 40);
+  return h('div', { ref: box, style: { position: 'relative', minHeight: `${top + 190}px` } },
+    cardHead(),
+    h(LinkedText, { text: TEXT, diagrams: false }),
+    h(AnchorForm, {
+      quote: 'keep a rollback that has been rehearsed',
+      draft: 'Not on Friday: the on-call is alone that night.',
+      left: 8, top, width,
+      onAdd: () => {}, onClose: () => {},
+    }));
+}
+export const FormAtTheSelection = { render: () => mount(h(FormCard, null)) };
+
+// Two remarks on a card, drawn under the text they quote. `away` says which of them names words the card no longer says.
+const TWO_REMARKS = [
+  { quote: 'Take a backup first', text: 'Check that the backup restores before you start.' },
+  { quote: 'a rollback that has been rehearsed', text: 'Who rehearses it, and when?' },
+];
+const listOnCard = (text, props) => mount(h('div', null, cardHead(), h(LinkedText, { text, diagrams: false }), h(AnchorList, { list: TWO_REMARKS, ...props })));
+
+// The agent revised the card, so the words the second remark quotes are gone from it, and the remark says so.
+export const OnTheCardWithARevision = {
+  render: () => listOnCard('Ship the migration in the next release. Take a backup first.', { away: [false, true], onRemove: () => {} }),
+};
+
+// The answer went, so the card lists its remarks as sent: the same quotes under the same text, with nothing left to remove.
+export const OnTheCardAfterSending = {
+  render: () => listOnCard(TEXT, { head: 'Your 2 comments on the text, sent with the answer' }),
+};
+
+// The card its agent took back: it still lists the remarks it waited with, and a late answer sends them with the draft.
+export const OnAClosedCard = {
+  render: () => mount(h(ClosedCard, {
+    closed: { kind: 'retracted', outcome: 'Picked another card.', at: Date.now() },
+    card: { id: 'story-closed', title: 'Ship the migration?', agent: 'claude:demo', kind: 'ask', priority: 'now', version: 1 },
+    open: true, onNext: () => {},
+  }, h('div', null, cardHead(), h(LinkedText, { text: TEXT, diagrams: false }),
+    h(AnchorList, { list: TWO_REMARKS, head: 'Your 2 comments on the text, waiting with the answer', onRemove: () => {} })))),
+};

@@ -72,7 +72,7 @@ describe('the sweep that closes the notices of answered cards', () => {
     const [open, answered] = [listed('card:c1'), listed('card:c2')];
     const p = page({ notices: [open!, answered!] });
     const seen = await sweepNotices({ base: '/', waiting: new Set(['c1']), api: p.api, serviceWorker: p.serviceWorker as never, report: true, silent: false, log: (line) => p.lines.push(line) });
-    assert.deepEqual(seen, { before: 2, after: 1, closed: 1, gone: 1, outcome: 'closed', reported: true });
+    assert.deepEqual(seen, { before: 2, after: 1, closed: 1, gone: 1, outcome: 'closed', reported: true, announced: true });
     assert.equal(answered!.closed, true);
     assert.equal(open!.closed, false);
     assert.deepEqual(p.lines, ['your-attention: closed 1 of 2 notices']);
@@ -82,7 +82,7 @@ describe('the sweep that closes the notices of answered cards', () => {
   it('is a no-op that still reports when the browser cannot list its notices, which is the iOS answer we need', async () => {
     const p = page({ noList: true });
     const seen = await sweepNotices({ base: '/', waiting: new Set(), api: p.api, serviceWorker: p.serviceWorker as never, report: true, log: (line) => p.lines.push(line) });
-    assert.deepEqual(seen, { before: 0, after: 0, outcome: 'no-api', reported: true });
+    assert.deepEqual(seen, { before: 0, after: 0, outcome: 'no-api', reported: true, announced: true });
     assert.deepEqual(p.lines, ['your-attention: this browser cannot list its notices, so an answered card keeps its notice']);
     assert.equal(p.reports.length, 1);
     assert.equal(p.reports[0]!['outcome'], 'no-api');
@@ -94,7 +94,7 @@ describe('the sweep that closes the notices of answered cards', () => {
     assert.equal(thrown.reports.length, 1);
     const stuck = page({ notices: [listed('card:c1', true)] });
     const seen = await sweepNotices({ base: '/', waiting: new Set(), api: stuck.api, serviceWorker: stuck.serviceWorker as never, report: true });
-    assert.deepEqual(seen, { before: 1, after: 1, closed: 1, gone: 0, outcome: 'kept', reported: true });
+    assert.deepEqual(seen, { before: 1, after: 1, closed: 1, gone: 0, outcome: 'kept', reported: true, announced: true });
     assert.equal(stuck.reports.length, 1);
     assert.equal(stuck.reports[0]!['outcome'], 'kept');
   });
@@ -125,8 +125,35 @@ describe('the sweep that closes the notices of answered cards', () => {
   it('asks close() for nothing when every listed notice belongs to a card still waiting, and keeps its report for later', async () => {
     const waiting = page({ notices: [listed('card:c1')] });
     const seen = await sweepNotices({ base: '/', waiting: new Set(['c1']), api: waiting.api, serviceWorker: waiting.serviceWorker as never, report: true });
-    assert.deepEqual(seen, { before: 1, after: 1, closed: 0, gone: 0, outcome: 'idle', reported: false });
+    assert.deepEqual(seen, { before: 1, after: 1, closed: 0, gone: 0, outcome: 'idle', reported: false, announced: false });
     assert.equal(waiting.reports.length, 0, 'the one report is worth more once a sweep has something to measure');
+  });
+
+  it('reports a sweep with nothing to close when the page asks it to, and keeps its measuring report for later', async () => {
+    // A page with no notice at all still looked, and the inbox can then tell it from a page that never ran the sweep.
+    const empty = page();
+    const none = await sweepNotices({ base: '/', waiting: new Set(), api: empty.api, serviceWorker: empty.serviceWorker as never, report: true, announce: true, silent: false });
+    assert.deepEqual(none, { before: 0, after: 0, closed: 0, gone: 0, outcome: 'empty', reported: false, announced: true });
+    assert.deepEqual(empty.reports, [{ path: '/v1/push/report', via: 'page', endpoint: 'https://push.example.invalid/send/phone', before: 0, after: 0, closed: 0, outcome: 'empty', silent: false }]);
+    // A notice whose card still waits leaves nothing to close either, and the sweep says it looked.
+    const waiting = page({ notices: [listed('card:c1')] });
+    const idle = await sweepNotices({ base: '/', waiting: new Set(['c1']), api: waiting.api, serviceWorker: waiting.serviceWorker as never, report: true, announce: true, silent: false });
+    assert.deepEqual(idle, { before: 1, after: 1, closed: 0, gone: 0, outcome: 'idle', reported: false, announced: true });
+    assert.equal(waiting.reports[0]!['outcome'], 'idle');
+    // A sweep that measures close() counts as both.
+    const stale = page({ notices: [listed('card:c1')] });
+    const closed = await sweepNotices({ base: '/', waiting: new Set(), api: stale.api, serviceWorker: stale.serviceWorker as never, report: true, announce: true, silent: false });
+    assert.equal(closed.reported, true);
+    assert.equal(closed.announced, true);
+    assert.equal(stale.reports.length, 1, 'one sweep sends one report');
+  });
+
+  it('says the page did not announce when the inbox refused the report, so the next sweep tries again', async () => {
+    const p = page();
+    const refused = async (path: string, body?: unknown) => { p.reports.push({ path, ...(body as Record<string, unknown>) }); return { ok: false } as Response; };
+    const seen = await sweepNotices({ base: '/', waiting: new Set(), api: refused, serviceWorker: p.serviceWorker as never, announce: true });
+    assert.equal(seen.announced, false);
+    assert.equal(p.reports.length, 1);
   });
 
   it('says nothing and reports nothing where this browser has no worker or no push subscription', async () => {
@@ -134,7 +161,7 @@ describe('the sweep that closes the notices of answered cards', () => {
     assert.deepEqual(nowhere, { before: 0, after: 0, outcome: 'no-worker' });
     // A subscription the browser dropped still leaves the notices it showed, and they close without one.
     const off = page({ subscribed: false, notices: [listed('card:c1')] });
-    assert.deepEqual(await sweepNotices({ base: '/', waiting: new Set(), api: off.api, serviceWorker: off.serviceWorker as never, report: true }), { before: 1, after: 0, closed: 1, gone: 1, outcome: 'closed', reported: false });
+    assert.deepEqual(await sweepNotices({ base: '/', waiting: new Set(), api: off.api, serviceWorker: off.serviceWorker as never, report: true }), { before: 1, after: 0, closed: 1, gone: 1, outcome: 'closed', reported: false, announced: false });
     assert.equal(off.notices[0]!.closed, true);
     assert.equal(off.reports.length, 0, 'and no address to report from');
   });

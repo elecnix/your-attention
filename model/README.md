@@ -20,7 +20,7 @@ model/check.sh -json -workers 2 -config model/Sealed-RevokeStopsNextRead.cfg mod
 
 `check.sh` comes from `bellwether/model`, unchanged, and the ceiling matters. The checker keeps every state it has seen in memory, so a configuration without a bound grows until the machine swaps: on 2026-11-27 an unbounded run reached 19.8 GB and the kernel killed it.
 
-The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 GB by default. `-workers 2` keeps a loaded machine responsive. The five `Pair` configurations reach 4,764 distinct states and the rest stay under 1,600, so a run that climbs past the ceiling has lost a guard rather than found a bigger problem. `EVERYSTATE` names the checker when `PATH` holds none. This machine keeps it at `~/.local/guards/everystate`.
+The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 GB by default. `-workers 2` keeps a loaded machine responsive. The five `Pair` configurations reach 4,764 distinct states, and the `Pin` configurations 3,610. Everything else stays under 1,600, so a run that climbs past the ceiling has lost a guard rather than found a bigger problem. `EVERYSTATE` names the checker when `PATH` holds none. This machine keeps it at `~/.local/guards/everystate`.
 
 `package.json` stays as it is. The model needs nothing from the package, and the package runs exactly as before.
 
@@ -35,7 +35,7 @@ The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 G
 | `Report.tla` | a report from a child whose parent's record marks it exited | `CollectedOrRefused`, `NeverSilent`, `NoReportTwice` |
 | `Token.tla` | which role reaches which route, and what a webhook or hook is handed | `NoRoleEscalation`, `AgentNeverActsAsOwner`, `SealedNeverForwarded`, `OnlyOwnCards` |
 | `Pair.tla` | a pairing request, the person's approval, and the one collect | `UnapprovedReadsNothing`, `ApprovedReadsOnce`, `ExpiryEndsTheRequest`, `OwnInboxOnly`, `CodeProvesClient` |
-| `Pin.tla` | a gated browser tab, its unlock token, and the guess count | `LockedPageReadsNoCard`, `LockedPageAnswersNothing`, `LockedPageReadsNoFile`, `GuessesBounded` |
+| `Pin.tla` | a gated browser tab, its unlock token, the guess count, and the passkey beside the PIN | `LockedPageReadsNoCard`, `LockedPageAnswersNothing`, `LockedPageReadsNoFile`, `GuessesBounded`, `NoSecondUnlockWithOneChallenge`, `WrongOriginOpensNothing`, `LockedTabEnrolsNothing` |
 | `Invite.tla` | a hosted invite code and the address it hands out | `SpendsOnce`, `ExpiresAtAll`, `OnlyItsOwnInbox` |
 | `Budget.tla` | the storage budget, the file budget and the day's downloads | `WriteBudgetNotExceeded`, `RefusedWriteLeavesNothing`, `RefusedReadSpendsNothing` |
 | `Otp.tla` | an approved one-time-code ticket and the key behind it | `TicketEndsWithTheCard`, `TicketOnce`, `KeyStaysInTheStore` |
@@ -81,10 +81,13 @@ The reading column uses three answers. **Holds in the code** means the shipped c
 | `ExpiryEndsTheRequest` |Pair| **Holds**, 4,764 states | **Holds in the code**, through `sweep` and the alarm `nextDeadline` arms, not through `collectPairing`, which reads no clock. `PairNoSweep-ExpiryEndsTheRequest` breaks in 230 states with the sweep off. |
 | `OwnInboxOnly` |Pair| **Holds**, 4,764 states | **Holds in the code.** Each inbox holds the SHA-256 of its own tokens. `PairShared-OwnInboxOnly` breaks in 80 states with one table for every inbox. |
 | `CodeProvesClient` |Pair| **Breaks**, 25 states | **The model cannot decide.** The inbox never asks for the code; the person's comparison is the whole check, and the pairing id is the secret. Safe while the id stays with the client that asked, and nothing says it must. |
-| `LockedPageReadsNoCard` |Pin| **Holds**, 494 states | **Holds in the code.** A gated caller without a live unlock token gets 423 on every route but the PIN routes and the attachments. |
-| `LockedPageAnswersNothing` |Pin| **Holds**, 494 states | **Holds in the code.** `POST /v1/cards/<id>/answer` calls `owner()`, and the gate runs before it. |
-| `LockedPageReadsNoFile` |Pin| **Breaks**, 6 states | **The code breaches it**, by design: SPEC.md names `GET /v1/attachments/<id>` as the exception, because an `<img>` cannot send a header. `PinShut-LockedPageReadsNoFile` holds in 475 states with the route gated. |
-| `GuessesBounded` |Pin| **Holds**, 494 states | **Holds in the code.** `check` writes the next count with no `await` before the hash, so tries sent at once all count. `PinLateCount-GuessesBounded` breaks in 33 states when the count is written only on a failed verify. |
+| `LockedPageReadsNoCard` |Pin| **Holds**, 3,610 states | **Holds in the code.** A gated caller without a live unlock token gets 423 on every route but the PIN routes and the attachments, and a passkey that opens the tab returns the same unlock token. |
+| `LockedPageAnswersNothing` |Pin| **Holds**, 3,610 states | **Holds in the code.** `POST /v1/cards/<id>/answer` calls `owner()`, and the gate runs before it. |
+| `LockedPageReadsNoFile` |Pin| **Breaks**, 6 states | **The code breaches it**, by design: SPEC.md names `GET /v1/attachments/<id>` as the exception, because an `<img>` cannot send a header. `PinShut-LockedPageReadsNoFile` holds in 3,553 states with the route gated. |
+| `GuessesBounded` |Pin| **Holds**, 3,610 states | **Holds in the code.** `check` writes the next count with no `await` before the hash, so tries sent at once all count. `PinLateCount-GuessesBounded` breaks in 46 states when the count is written only on a failed verify. A passkey step leaves the count alone, so opening a tab with one neither spends a try nor lifts a lockout. |
+| `NoSecondUnlockWithOneChallenge` |Pin| **Holds**, 3,610 states | **Holds in the code** at `813d55f`. `passkeys.unlock` removes the challenge from storage before any await, so a captured assertion opens no second tab. `PinPasskeyOnceOff-NoSecondUnlockWithOneChallenge` breaks in 360 states when the challenge is kept. |
+| `WrongOriginOpensNothing` |Pin| **Holds**, 3,002 states | **Holds in the code** at `813d55f`. `clientData.origin`, which is inside the signed bytes, must equal the request's Origin, so a page that copies the inbox collects nothing. `PinPasskeyOriginOff-WrongOriginOpensNothing` breaks in 189 states with the check removed. |
+| `LockedTabEnrolsNothing` |Pin| **Holds**, 3,610 states | **Holds in the code** at `813d55f`. `POST /v1/passkeys/options` answers 423 to a locked tab, and to an unlocked one only with the key of the PIN it knows. `PinPasskeyEnrolOff-LockedTabEnrolsNothing` breaks in 8 states when a locked tab may enrol. |
 | `SpendsOnce` |Invite| **Holds**, 164 states | **Holds in the code.** The registry's `get` and `put` queue behind each other in the Durable Object. |
 | `ExpiresAtAll` |Invite| **Breaks**, 14 states | **The code breaches it.** Nothing gives a code a life: no `expirationTtl` on the KV entry, and no clock in the registry. `InviteExpiring-ExpiresAtAll` holds in 84 states with one. |
 | `OnlyItsOwnInbox` |Invite| **Holds**, 164 states | **Holds in the code.** The address is the inbox id and an HMAC over it, which the Worker checks before any lookup. `InviteLoose-OnlyItsOwnInbox` breaks in 11 states with an address that is only the id. |
@@ -290,9 +293,21 @@ The six digits exist so the person can compare two screens (SPEC.md, "Pairing", 
 ReadFile   ✗ LockedPageReadsNoFile
 ```
 
-A gated tab is refused every route except the PIN routes and `GET /v1/attachments/<id>` (`src/core/http.ts:330-334`). SPEC.md names the exception and gives the reason: an `<img>` tag cannot send a header. Reading a card holds (`Pin-LockedPageReadsNoCard`, 190 states), and so does answering, so the exception hands out bytes and not answers, and only for an id the tab already knows. `PinShut-LockedPageReadsNoFile` holds in 475 states with the route gated.
+A gated tab is refused every route except the PIN routes and `GET /v1/attachments/<id>` (`src/core/http.ts:330-334`). SPEC.md names the exception and gives the reason: an `<img>` tag cannot send a header. Reading a card holds (`Pin-LockedPageReadsNoCard`, 3,610 states), and so does answering, so the exception hands out bytes and not answers, and only for an id the tab already knows. `PinShut-LockedPageReadsNoFile` holds in 3,553 states with the route gated.
 
-The attempt count holds. `check` writes the next count before the hash runs, so tries sent at once all count (`src/core/pin.ts:154-175`), and `Pin-GuessesBounded` holds in 494 states. `PinLateCount-GuessesBounded` breaks in 21 when the count is written only on a failed verify, which is the order that comment warns about.
+The attempt count holds. `check` writes the next count before the hash runs, so tries sent at once all count (`src/core/pin.ts:154-175`), and `Pin-GuessesBounded` holds in 3,610 states. `PinLateCount-GuessesBounded` breaks in 46 when the count is written only on a failed verify, which is the order that comment warns about.
+
+### A passkey opens the same tab, and changes nothing else
+
+The PIN keeps every claim above when a passkey sits beside it, because the passkey ends in the same place: one `unlock` token, for the owner token that asked, and every route, socket and file ticket checks exactly what it checked before. Three claims are the passkey's own, and each has one configuration that prices the guard it removes.
+
+`PinPasskeyOnce-NoSecondUnlockWithOneChallenge` holds in 3,610 states. `passkeys.unlock` reads the challenge record and deletes it before the first await (`src/core/passkey.ts`, `consume`), so an assertion that arrives twice, over two links or after a retry, opens one tab. With the record kept, the same captured assertion opens a second tab in 360 states: `Unlock → Ask → Enrol → Passkey → Passkey`.
+
+`PinPasskeyOrigin-WrongOriginOpensNothing` holds in 3,002 states. The origin the browser put on the request must equal `clientData.origin`, and the authenticator signed that field, so a page that copies the inbox cannot collect an assertion for this one. Removing the check lets an assertion made for another origin open the tab in 189 states.
+
+`PinPasskeyEnrol-LockedTabEnrolsNothing` holds in 3,610 states. Enrolling asks an unlocked tab for the key of the PIN it knows, so a stolen cookie or sign-in link cannot plant a credential that outlives it. With that gate open, a locked tab enrols in 8 states, and the credential then opens every tab that follows.
+
+Two more claims are asserted in the code and by the unit tests rather than in this model. A challenge belongs to the owner token that asked for it, so one tab's assertion does not open another's tab, which the code checks by name and the tests prove; and a passkey attempt touches no field of `pin-tries`, which the action makes structural by leaving `tries`, `since` and `inLockout` unchanged.
 
 ### Where the guard sits, and what removing it costs
 
@@ -352,11 +367,17 @@ Each row is one file, named without `.cfg`, as `run-all.sh` prints it.
 | `PairPollNeedsCode-CodeProvesClient` | **Holds**, 2,580 states |
 | `PairShared-OwnInboxOnly` | **Breaks**, 80 states |
 | `Pair-UnapprovedReadsNothing` | **Holds**, 4,764 states |
-| `Pin-GuessesBounded` | **Holds**, 494 states |
-| `PinLateCount-GuessesBounded` | **Breaks**, 33 states |
-| `Pin-LockedPageReadsNoCard` | **Holds**, 494 states |
+| `Pin-GuessesBounded` | **Holds**, 3,610 states |
+| `PinLateCount-GuessesBounded` | **Breaks**, 46 states |
+| `Pin-LockedPageReadsNoCard` | **Holds**, 3,610 states |
 | `Pin-LockedPageReadsNoFile` | **Breaks**, 6 states |
-| `PinShut-LockedPageReadsNoFile` | **Holds**, 475 states |
+| `PinPasskeyEnrol-LockedTabEnrolsNothing` | **Holds**, 3,610 states |
+| `PinPasskeyEnrolOff-LockedTabEnrolsNothing` | **Breaks**, 8 states |
+| `PinPasskeyOnce-NoSecondUnlockWithOneChallenge` | **Holds**, 3,610 states |
+| `PinPasskeyOnceOff-NoSecondUnlockWithOneChallenge` | **Breaks**, 360 states |
+| `PinPasskeyOrigin-WrongOriginOpensNothing` | **Holds**, 3,002 states |
+| `PinPasskeyOriginOff-WrongOriginOpensNothing` | **Breaks**, 189 states |
+| `PinShut-LockedPageReadsNoFile` | **Holds**, 3,553 states |
 | `PinUngated-LockedPageReadsNoCard` | **Breaks**, 6 states |
 | `Report-CollectedOrRefused` | **Breaks**, 5 states |
 | `ReportForward-CollectedOrRefused` | **Holds**, 15 states |
@@ -387,7 +408,7 @@ Each row is one file, named without `.cfg`, as `run-all.sh` prints it.
 | `Token-SealedNeverForwarded` | **Holds**, 1,536 states |
 | `TokenUnguarded-NoRoleEscalation` | **Breaks**, 10 states |
 
-Thirty-eight configurations hold and Forty-two break. The three `Report-*` rows without `Forward` model the daemon before #314, and they are the calibration for the forwarding change. A row the sections above do not name is a calibration: it restores one guard, or drops one, so the invariant beside it has a price.
+Forty-one configurations hold and Forty-five break. The three `Report-*` rows without `Forward` model the daemon before #314, and they are the calibration for the forwarding change. A row the sections above do not name is a calibration: it restores one guard, or drops one, so the invariant beside it has a price.
 
 ## The record of a secret
 

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describeAnswer, describeCardFields, describeOpenCards, type Client } from '../client.ts';
 import { readsSomething, typeFromName, type SearchFilters } from '../core/inbox.ts';
+import { sealedFields } from '../core/sealed.ts';
 import type { Approval, AskQuestion, CloseKind, FeedbackFinding, FeedbackVerdict, NewAttachment, NewCard, Option, Origin, PullRequest } from '../core/types.ts';
 import type { SecretRequests } from './secrets.ts';
 import { envRequireCard, ruleFromView } from './require-card.ts';
@@ -136,6 +137,8 @@ export async function runTool(ctx: ToolContext, name: string, args: Record<strin
     }
     case 'card_patch': {
       const card = await inbox.patch(String(args['card_id']), args['edits'] as { old: string; new: string }[], str(args['field']), args['pullRequests'] as PullRequest | PullRequest[] | null | undefined);
+      // A revision can drop the secret field the card asked for, and the guard follows the card's own fields.
+      ctx.secrets.keepOnly(card.id, sealedFields(card));
       return `Card ${card.id} is now version ${card.version}.${card.warning ? ` Warning: ${card.warning}` : ''}${describeCardFields(card)}`;
     }
     case 'card_read': {
@@ -231,6 +234,8 @@ export async function runTool(ctx: ToolContext, name: string, args: Record<strin
     }
     case 'card_close':
       await inbox.close(String(args['card_id']), args['kind'] as CloseKind, String(args['outcome'] ?? ''));
+      // A card the agent takes back asks for nothing more, so a command that reads its name stops waiting on it.
+      ctx.secrets.forgetCard(String(args['card_id']));
       return 'Closed.';
     case 'card_triage_feedback': {
       const findings = Array.isArray(args['findings']) ? (args['findings'] as FeedbackFinding[]) : undefined;
