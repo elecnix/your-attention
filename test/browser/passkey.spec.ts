@@ -66,6 +66,31 @@ test('a passkey opens a new tab, and the PIN still opens one', async ({ page }) 
   await expect(third.locator('.bar .pill.on')).toBeVisible();
 });
 
+test('a browser without WebAuthn still lists and removes a passkey', async ({ page }) => {
+  await virtualAuthenticator(page);
+  await enrolPasskey(page);
+
+  // A page at a plain-HTTP LAN address has no WebAuthn at all. It keeps the PIN, and the panel, because removing a
+  // passkey needs nothing but the PIN.
+  const plain = await page.context().newPage();
+  await plain.addInitScript(() => {
+    Object.defineProperty(window, 'PublicKeyCredential', { value: undefined, configurable: true });
+    Object.defineProperty(navigator, 'credentials', { value: undefined, configurable: true });
+  });
+  await plain.goto(at());
+  await plain.getByLabel('PIN').fill('2468');
+  await plain.getByRole('button', { name: 'Unlock' }).click();
+  await expect(plain.locator('.bar .pill.on')).toBeVisible();
+
+  await plain.getByRole('button', { name: 'Passkeys' }).click();
+  const panel = plain.getByRole('form', { name: 'Passkeys' });
+  await expect(panel.locator('.passkey-label')).toHaveText('This browser');
+  await expect(panel.getByText(/has no passkey support/)).toBeVisible();
+  await panel.getByLabel('Current PIN').fill('2468');
+  await panel.getByRole('button', { name: 'Remove' }).first().click();
+  await expect(panel.getByText('This inbox holds no passkey yet.')).toBeVisible();
+});
+
 test('a lockout holds back the PIN, and the passkey still opens the tab', async ({ page }) => {
   await virtualAuthenticator(page);
   await enrolPasskey(page);

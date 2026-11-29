@@ -258,7 +258,8 @@ export function PinControls({ pin, onEdit, onLock, onPasskey = () => {} }) {
   if (!pin) return null;
   return h('div', { className: 'pin-controls' },
     h('button', { type: 'button', className: 'btn', onClick: onEdit }, pin.set ? 'Change PIN' : 'Set a PIN'),
-    pin.set && PASSKEYS && h('button', { type: 'button', className: 'btn', onClick: onPasskey }, 'Passkeys'),
+    // The panel lists and removes a credential with the PIN alone, so a browser without WebAuthn still reaches it.
+    pin.set && h('button', { type: 'button', className: 'btn', onClick: onPasskey }, 'Passkeys'),
     pin.set && h('button', { type: 'button', className: 'btn', onClick: onLock }, 'Lock this tab'));
 }
 
