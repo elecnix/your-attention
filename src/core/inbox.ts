@@ -252,7 +252,26 @@ export interface SweepReport {
   via: 'page' | 'worker';
   before: number;
   after: number;
+  /** How many notices the sweep asked `close()` to remove: the count that says whether the platform withdraws a notice
+   * it already delivered. A report kept by a build before this field has none. */
+  closed?: number;
   outcome: string;
+}
+
+/** A device that gets a push, as the owner reads it: the push service that serves it, when its page last sent its
+ * subscription, whether a closing push may wake it, and the last notice sweep it reported. */
+export interface PublicDevice {
+  endpoint: string;
+  /** The push service's host, which names the device and its browser vendor without the rest of the address. */
+  host: string;
+  /** When a page last sent this device's subscription, which is every open while push is on. */
+  savedAt: number;
+  /** Whether `close()` was watched removing a notice here, one of the two facts a closing push needs. */
+  closable: boolean;
+  /** Whether this browser tolerates a push that shows no notification, the other of the two facts. */
+  silentPush: boolean;
+  /** The last sweep this device reported, with its own counts and the moment it came, or null when it never reported. */
+  sweep: SweepReport | null;
 }
 
 /** What the page sends to save a device: the browser's `PushSubscription` as JSON, and its collapsed groups. */
@@ -1357,6 +1376,21 @@ export class Inbox {
     return this.store.list<PushDevice>('pushes').length;
   }
 
+  /** The owner's push devices with the last notice sweep each one reported. Only the owner reads this, because a sweep
+   * names how many notices a device held. A device that never reported says so with `sweep: null`, which is not the
+   * empty report of a sweep that found nothing. */
+  listDevices(caller: Caller): PublicDevice[] {
+    if (caller.role !== 'owner') throw new InboxError(403, 'only the owner reads the push devices');
+    return this.store.list<PushDevice>('pushes').map((d) => ({
+      endpoint: d.endpoint,
+      host: hostOf(d.endpoint),
+      savedAt: d.savedAt,
+      closable: d.closable === true,
+      silentPush: d.silentPush === true,
+      sweep: d.sweep ?? null,
+    }));
+  }
+
   /** The card as stored once it has reached the person, and whether this is the first time. A card pushes once, when it
    * first reaches the person: not while a triage hook screens it, and not again when the agent revises it. The mark is
    * written with the change that shows the card, so it costs no write of its own. */
@@ -1422,7 +1456,7 @@ export class Inbox {
     const device = endpoint ? this.store.get<PushDevice>('pushes', endpoint) : undefined;
     // A worker that could not read its subscription still reports, so the inbox's log says what the phone saw.
     if (endpoint && !device) throw new InboxError(404, 'this inbox has no push device with that endpoint');
-    const sweep: SweepReport = { at: this.now(), via, before, after, outcome };
+    const sweep: SweepReport = { at: this.now(), via, before, after, closed, outcome };
     let closable = false;
     let silentPush = false;
     if (device) {
