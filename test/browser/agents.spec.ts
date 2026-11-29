@@ -207,7 +207,9 @@ test('opens the pane presence reports for an agent, and offers no pane where pre
   await expect(pane).toHaveAttribute('href', 'https://herdr.invalid/v1/pane/w7:p2');
   // The agent that never connected is reachable only through the search, and its row offers no pane.
   await search(page).fill('pi:away');
-  await expect(rows(page).locator('[data-agent="pi:away"]').getByRole('link', { name: 'Open pane' })).toHaveCount(0);
+  const away = section(page).locator('.agent-row[data-agent="pi:away"]');
+  await expect(away).toHaveCount(1);
+  await expect(away.getByRole('link', { name: 'Open pane' })).toHaveCount(0);
   stream.stop();
 });
 
