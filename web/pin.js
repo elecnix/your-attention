@@ -96,6 +96,8 @@ export function PinUnlock({ onUnlocked }) {
   const [until, setUntil] = React.useState(null);
   const [now, setNow] = React.useState(Date.now());
   const [busy, setBusy] = React.useState(false);
+  // A passkey prompt is its own wait, so a sheet left open holds the passkey button and never the PIN.
+  const [passkeyBusy, setPasskeyBusy] = React.useState(false);
   const [progress, setProgress] = React.useState(null);
   // The passkeys this inbox holds, so the button appears only when one could open this tab.
   const [passkeys, setPasskeys] = React.useState(0);
@@ -122,11 +124,11 @@ export function PinUnlock({ onUnlocked }) {
     setError(r.status === 401 ? `Wrong PIN. ${r.body.triesLeft} ${r.body.triesLeft === 1 ? 'try' : 'tries'} left before a wait.` : r.body.error || 'The inbox refused the PIN.');
   };
   const usePasskey = async () => {
-    if (busy) return;
-    setBusy(true);
+    if (passkeyBusy) return;
+    setPasskeyBusy(true);
     setError(null);
     const r = await passkeyUnlock().catch(() => ({ status: 0, body: { error: 'The inbox did not answer.' } }));
-    setBusy(false);
+    setPasskeyBusy(false);
     if (r.status === 200 && r.body.unlock) { unlockToken.set(r.body.unlock); onUnlocked(); return; }
     // No passkey at this address: the button goes, and the sentence says to type the PIN.
     if (r.status === 409) setPasskeys(0);
@@ -137,7 +139,7 @@ export function PinUnlock({ onUnlocked }) {
     h('h2', null, 'Unlock your inbox'),
     h('p', null, 'Type the PIN of this inbox. Each new tab asks for it, and closing the tab locks it again.'),
     PASSKEYS && passkeys > 0 && h('div', { className: 'pin-passkey' },
-      h('button', { type: 'button', className: 'btn', onClick: usePasskey, disabled: busy }, busy ? 'Waiting for the passkey…' : 'Use a passkey'),
+      h('button', { type: 'button', className: 'btn', onClick: usePasskey, disabled: passkeyBusy }, passkeyBusy ? 'Waiting for the passkey…' : 'Use a passkey'),
       h('span', { className: 'pin-help' }, 'Approve it with your fingerprint or face, on the device that holds it.')),
     h('div', { className: 'pin-row' },
       pinInput({ value: pin, onChange: setPin, autoFocus: true, autoComplete: 'current-password', 'aria-label': 'PIN', disabled: !!locked }),

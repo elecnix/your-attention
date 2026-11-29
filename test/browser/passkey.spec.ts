@@ -91,6 +91,27 @@ test('a browser without WebAuthn still lists and removes a passkey', async ({ pa
   await expect(panel.getByText('This inbox holds no passkey yet.')).toBeVisible();
 });
 
+test('a passkey prompt that never answers leaves the PIN working', async ({ page }) => {
+  await virtualAuthenticator(page);
+  await enrolPasskey(page);
+
+  const tab = await page.context().newPage();
+  await tab.goto(at());
+  await expect(tab.getByRole('button', { name: 'Use a passkey' })).toBeVisible();
+  // The sheet stays up, as it does when the person walks away without approving it.
+  await tab.evaluate(() => {
+    Object.defineProperty(navigator.credentials, 'get', { value: () => new Promise(() => {}), configurable: true });
+  });
+  await tab.getByRole('button', { name: 'Use a passkey' }).click();
+  await expect(tab.getByRole('button', { name: 'Waiting for the passkey…' })).toBeVisible();
+
+  // The PIN is its own wait: its field and button stay live, and it opens the tab.
+  await tab.getByLabel('PIN').fill('2468');
+  await expect(tab.getByRole('button', { name: 'Unlock' })).toBeEnabled();
+  await tab.getByRole('button', { name: 'Unlock' }).click();
+  await expect(tab.locator('.bar .pill.on')).toBeVisible();
+});
+
 test('a lockout holds back the PIN, and the passkey still opens the tab', async ({ page }) => {
   await virtualAuthenticator(page);
   await enrolPasskey(page);

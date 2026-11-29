@@ -367,12 +367,14 @@ export class PasskeyLock {
     signed.set(authBytes);
     signed.set(await digest(dataBytes), authBytes.length);
     if (!(await verifySignature(key.alg, key.publicKey, signed, signature).catch(() => false))) refuse('the passkey signature does not verify');
-    // A counter that does not move forward means a copied authenticator. A synced passkey keeps it at zero.
-    if ((auth.signCount !== 0 || key.signCount !== 0) && auth.signCount <= key.signCount) refuse('the passkey counter went back: it may be a copy');
     // Read again after the awaits: a passkey removed meanwhile, or a PIN removed with its passkeys, opens nothing.
-    const now = this.store.get<Passkey>('meta', key.key);
-    if (!now || !this.pin.isSet()) refuse('this inbox has no such passkey');
-    this.store.put<Passkey>('meta', key.key, { ...(now as Passkey), signCount: Math.max((now as Passkey).signCount, auth.signCount), usedAt: this.now() });
+    const kept = this.store.get<Passkey>('meta', key.key);
+    if (!kept || !this.pin.isSet()) refuse('this inbox has no such passkey');
+    const now = kept as Passkey;
+    // The count this step has to beat is the one in storage now, and this read, the check and the write below share it
+    // with no await between them, so two assertions cannot both pass on one count. A synced passkey keeps it at zero.
+    if ((auth.signCount !== 0 || now.signCount !== 0) && auth.signCount <= now.signCount) refuse('the passkey counter went back: it may be a copy');
+    this.store.put<Passkey>('meta', now.key, { ...now, signCount: Math.max(now.signCount, auth.signCount), usedAt: this.now() });
     return this.pin.issue(token);
   }
 
