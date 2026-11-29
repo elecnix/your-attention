@@ -194,7 +194,7 @@ describe('the Claude Code channel', () => {
     assert.equal(notes.find((n) => n.meta.card_id === 'cc-late-key'), undefined);
   });
 
-  it('takes the session\'s secret socket back from another process of the session, so its command gets the value', async () => {
+  it('takes the session\'s secret socket back from another process of the session, so its command gets the value', { skip: process.platform === 'win32' ? 'the session\'s commands read a Unix socket, which Windows does not serve' : false }, async () => {
     // A grant in this process opens its socket, which is the path the session's Bash commands read.
     await sealThrough(mcp, 'cc-sock-1', 'FIRST_KEY', 'first-value-not-real');
     assert.match((await until(() => notes.find((n) => n.meta.card_id === 'cc-sock-1'))).content, /FIRST_KEY is available to this session/);
