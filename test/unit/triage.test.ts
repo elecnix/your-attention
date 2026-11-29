@@ -5,6 +5,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { commandJudge, openRouterLogin, parseRuling, triagePrompt } from '../../src/extensions/triage.ts';
 import type { Card } from '../../src/core/types.ts';
+import { setHome } from '../home-env.ts';
 
 const card: Card = { id: 'c1', agent: 's1', kind: 'ask', title: 'Use SQLite?', priority: 'soon', deliver: 'stream', version: 1, createdAt: 1, updatedAt: 1, replies: [] };
 
@@ -38,7 +39,7 @@ describe('triage', () => {
 
   it('signs in to OpenRouter with PKCE and keeps the key private', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-or-'));
-    process.env['YOUR_ATTENTION_HOME'] = home;
+    const restoreHome = setHome(home);
     let sent: { code: string; code_verifier: string } | undefined;
     const fake = (async (_u: string, init: RequestInit) => { sent = JSON.parse(String(init.body)); return Response.json({ key: 'sk-or-example' }); }) as unknown as typeof fetch;
     const key = await openRouterLogin((u) => {
@@ -50,7 +51,7 @@ describe('triage', () => {
     assert.equal(sent?.code, 'abc123');
     assert.ok((sent?.code_verifier.length ?? 0) >= 43);
     if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(home, 'openrouter-key')).mode & 0o777, 0o600);
-    delete process.env['YOUR_ATTENTION_HOME'];
+    restoreHome();
     fs.rmSync(home, { recursive: true });
   });
 });
