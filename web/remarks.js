@@ -158,9 +158,11 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = [] }) {
     const scrolled = () => setIconShown(false);
     // A browser that selects nothing collapses the selection as its click finishes, sometimes without a selectionchange
     // of its own. Then what the icon was over is gone, and the icon goes with it.
+    let clickTimer = 0;
     const clicked = (e) => {
       if (e.target instanceof Element && e.target.closest('.anchors')) return;
-      setTimeout(() => {
+      // The browser settles the selection as the click finishes, so the check reads it a tick later.
+      clickTimer = setTimeout(() => {
         const selection = window.getSelection();
         if (!selection || selection.isCollapsed) { setAnchor(null); setIconShown(false); }
       }, 0);
@@ -180,6 +182,7 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = [] }) {
     box.addEventListener('click', swallow, true);
     return () => {
       clearTimeout(timer);
+      clearTimeout(clickTimer);
       document.removeEventListener('selectionchange', read);
       document.removeEventListener('pointerdown', down, true);
       document.removeEventListener('pointerup', up, true);
