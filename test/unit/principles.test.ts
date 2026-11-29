@@ -52,7 +52,12 @@ describe('principles', () => {
     // DP21: a closed card still takes an answer, but a secret sealed on it would be stored and opened by nobody. The key
     // pair lives only in the memory of the process that posted the card, and the close took the request back.
     const answer = /async answer\(id: string[\s\S]*?\n  \}\n/.exec(read('inbox.ts'))?.[0] ?? '';
-    assert.match(answer, /agentClosed\(posted\)\) throw new InboxError\(409/);
+    // An exact `else if` with the guard alone, after the decline branch: a widened condition, or a negation, moves it and
+    // stops this matching.
+    const decline = answer.indexOf('isDecline(v)) values[field] = { decline: true }');
+    const refusal = answer.indexOf('else if (agentClosed(posted)) throw new InboxError(409');
+    assert.ok(decline >= 0, 'the field keeps the decline');
+    assert.ok(refusal > decline, 'the refusal follows the decline, and tests the closed card alone');
   });
 
   it('the agent chip on a card sends a message the same way the agents section does', () => {
