@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import yourAttention from '../../src/integrations/pi/extension.ts';
 import type { Card } from '../../src/core/types.ts';
+import { base32Encode, totp } from '../../src/core/otp.ts';
 import { seal } from '../../web/sealed.js';
 import { setHome } from '../home-env.ts';
 import { start, until, type Harness } from './harness.ts';
@@ -351,6 +352,39 @@ describe('a pi whose bash tool another extension owns', { skip: process.platform
       assert.equal(stand.registered.get('bash')!.source, 'extension:your-attention', 'this extension owns bash here');
       assert.equal(await stand.run('bash', { command: 'printf "%s" "$NPM_OTP"' }), '[secret NPM_OTP]');
       assert.equal(await stand.run('bash_bg', { command: 'printf "%s" "$NPM_OTP"' }), '[secret NPM_OTP]');
+    } finally {
+      await stand.on.get('session_shutdown')?.({}, stand.context);
+    }
+  });
+
+  it('gives the code card_otp redeemed to the next command, as the name the otp field carries', async () => {
+    // The RFC 6238 test key for SHA-1, not anyone's authenticator key, approved by the owner's route as the page does.
+    const key = new TextEncoder().encode('12345678901234567890');
+    const stand = piWithAnotherBash('pi-session-otp');
+    yourAttention(stand.api as never, async () => piTools);
+    await stand.on.get('session_start')?.({}, stand.context);
+    try {
+      await until(async () => (await state()).presence['pi:pi-session-otp']?.online);
+      const enrolled = await h.owner('PUT', '/v1/otp/keys/practice', { key: base32Encode(key), code: await totp(key, Date.now()), allow: ['pi:pi-session-otp'] });
+      assert.equal(enrolled.status, 201, await enrolled.clone().text());
+      const body = `root = Card([code])\ncode = widget otp ${JSON.stringify({ name: 'practice_otp', key: 'practice', purpose: 'a practice run' })}`;
+      await stand.registered.get('card_post')!.execute('call', { id: 'otp-key', title: 'Practice code?', body }, undefined, undefined, stand.context);
+      // Before the approval, a command that reads the name stops and names the card, rather than running with it empty.
+      assert.equal(await stand.run('bash', { command: 'printf %s "$practice_otp"' }), 'blocked: This command reads practice_otp, waiting on card otp-key for a practice run, so it would run without the value. It did not run.');
+      const answered = await h.owner('POST', '/v1/cards/otp-key/answer', { values: { practice_otp: 'approve' } });
+      assert.equal(answered.status, 200, await answered.clone().text());
+      const note = await until(() => stand.notes.find((m) => m.includes('otp-key')));
+      const ticket = /Call card_otp with ticket (\S+) right before/.exec(note)![1]!;
+      const redeemed = await stand.registered.get('card_otp')!.execute('call', { ticket }, undefined, undefined, stand.context);
+      assert.match(redeemed.content[0]!.text, /\$practice_otp holds a fresh one-time code until/);
+      assert.equal(stand.registered.get('bash')!.source, 'extension:pi-bg-tasks', 'pi kept the bash tool registered first');
+      // The bash of another extension gets the code under the field's name, six digits that verify now, masked in output.
+      assert.equal(await stand.run('bash', { command: 'echo "len=${#practice_otp}"' }), 'len=6\n');
+      assert.equal(await stand.run('bash', { command: 'printf "%s" "$practice_otp"' }), '[secret practice_otp]');
+      const checked = await stand.run('bash', { command: `node -e 'const c = process.env.practice_otp; console.log(/^\\d{6}$/.test(c ?? "") ? "six digits" : "none")'` });
+      assert.equal(checked, 'six digits\n');
+      assert.equal(await stand.run('bash_bg', { command: 'printf "%s" "$practice_otp"' }), '[secret practice_otp]');
+      assert.equal(process.env['practice_otp'], undefined, 'the code never enters the extension process environment');
     } finally {
       await stand.on.get('session_shutdown')?.({}, stand.context);
     }

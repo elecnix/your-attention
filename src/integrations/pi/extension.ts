@@ -187,7 +187,7 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
           // context holds it, as an answer's does: a follow-up queued in a turn may never run.
           if (ev.type === 'reassigned') pending.set(ev.id, () => client.ackNotice(ev).catch((e: Error) => log('notice not acknowledged:', e.message)));
           if (ev.type === 'card') pending.set(`card ${ev.id}`, () => client.ackSent(ev).catch((e: Error) => log('sent card not acknowledged:', e.message)));
-          const note = ev.type === 'card' ? `[your-attention card ${ev.id}] ${describeSentCard(ev)}` : `[your-attention notice ${ev.id}] ${describeReassigned(ev)}`;
+          const note = ev.type === 'card' ? `[your-attention card ${ev.id}] ${describeSentCard(ev, client.url)}` : `[your-attention notice ${ev.id}] ${describeReassigned(ev)}`;
           if (ctx.isIdle()) pi.sendUserMessage(note);
           else pi.sendUserMessage(note, { deliverAs: 'followUp' });
           return;

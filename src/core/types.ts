@@ -398,6 +398,17 @@ export interface Attachment {
   field?: string;
 }
 
+/** An image the person sent with a card. The card the agent reads carries the relative `url` that answers with the bytes
+ * while the ticket lasts, and the moment it stops; the inbox's own record keeps the ticket those bytes were sealed to. */
+export interface SentImage extends Attachment {
+  /** On the inbox's record of a sent card: the credential the URL carries, minted at the first delivery. */
+  ticket?: string;
+  /** When the URL stops answering, in epoch milliseconds. */
+  expiresAt?: number;
+  /** On the card an agent reads: the path that answers with the bytes, relative to the inbox. */
+  url?: string;
+}
+
 /** A file as an agent sends it: a data: URL with base64 bytes, or an https URL. */
 export interface NewAttachment {
   src: string;
@@ -411,6 +422,8 @@ export interface Card {
   id: string;
   /** The agent that receives the answer. One agent is one harness session. */
   agent: string;
+  /** On a card the person sent an agent: the images they attached, each with the URL that answers while it lasts. */
+  images?: SentImage[];
   /** The id of the token that posted the card. Never sent to clients. */
   token?: string;
   kind: CardKind;
@@ -698,6 +711,8 @@ export interface SentCard {
   /** When a session of the agent acknowledged the card, after it handed the card to its model. `null` until then. A record
    * written before the inbox asked for acknowledgments has no `readAt`, and counts as read once `deliveredAt` is set. */
   readAt?: number | null;
+  /** The images the person attached, with the ticket their URL carries and when it stops answering. */
+  images?: SentImage[];
 }
 
 export type AgentEvent =
