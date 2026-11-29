@@ -37,7 +37,9 @@ export function writeRemarks(id, list) {
   else store.del(remarksKey(id));
 }
 
-const draftKey = (id) => `${remarksKey(id)}:draft`;
+// The key of the remark a person has typed and not added. A card id may hold colons, so the suffix cannot follow the id:
+// a card whose id ends in `:draft` would take the same key. The other prefix cannot be any card's remarks key.
+const draftKey = (id) => `remark-draft:${id}`;
 
 /** The remark a person typed and has not added yet: the words it is about, and the text so far. A click elsewhere closes
  * the form without taking the text, and the next opening of the form over the same words brings it back. */

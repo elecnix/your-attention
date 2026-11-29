@@ -343,6 +343,36 @@ test('a late answer carries the remarks the card waited with', async ({ page }) 
   ]);
 });
 
+test('a card whose id ends in draft keeps its own keys', async ({ page }) => {
+  const card = await textCard();
+  // The ids are chosen so the old key of one card's typed remark, `remarks:<id>:draft`, is the other card's remark list.
+  posted += 1;
+  const other = { id: `${card.id}:draft`, title: `Ship the other one? ${posted}` };
+  await inbox.agent.post({ id: other.id, agent: 's-anchor', title: other.title, text: TEXT, priority: 'later' });
+  await inbox.open(page);
+  await focus(page, card.title);
+  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await form(page).getByRole('textbox').fill('Draft of the first card.');
+  await page.locator('.focus-card .card-title').click();
+  await expect(form(page)).toBeHidden();
+  // A remark on the other card writes its list, which must not be the first card's typed remark.
+  await focus(page, other.title);
+  await dragOver(page, '.focus-card .card-text', 'keep a rollback that has been rehearsed');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await form(page).getByRole('textbox').fill('Remark of the second card.');
+  await form(page).getByRole('button', { name: 'Add comment' }).click();
+  await expect(page.locator('.anchors .anchor-item')).toHaveCount(1);
+  // Back on the first card, its typed remark is still there.
+  await focus(page, card.title);
+  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await expect(form(page).getByRole('textbox')).toHaveValue('Draft of the first card.');
+});
+
 test('the revision diff and the agent replies take no remark', async ({ page }) => {
   posted += 1;
   const id = `anchor-revised-${posted}`;
