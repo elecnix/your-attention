@@ -82,11 +82,13 @@ export async function hasPushSubscription({ base, serviceWorker = navigator.serv
 
 /**
  * Closes the notices of cards that no longer wait, and says what the browser did. `waiting` holds the ids of the cards
- * still waiting for the person, and every other notice of this inbox goes. `report` sends what the sweep saw to the
- * inbox, once per page, so it learns whether `close()` works here before it sends a push that shows nothing. A browser
- * that cannot list its notices, or refuses to, still reports: an empty answer is the finding. The line goes to `log`.
+ * still waiting for the person, and every other notice of this inbox goes. `report` sends what a sweep that measured
+ * `close()` saw to the inbox, once per page, so it learns whether `close()` works here before it sends a push that shows
+ * nothing. `announce` sends the one sweep that had nothing to measure, so a page that opens with nothing to close still
+ * tells the inbox it looked: `sweep: null` then names a device whose page never ran this code. A browser that cannot list
+ * its notices, or refuses to, still reports: an empty answer is the finding. The line goes to `log`.
  */
-export async function sweepNotices({ base, waiting, known, api, serviceWorker = navigator.serviceWorker, report = false, log, silent }) {
+export async function sweepNotices({ base, waiting, known, api, serviceWorker = navigator.serviceWorker, report = false, announce = false, log, silent }) {
   const say = (result) => {
     if (log) log(sweepLine(result));
     return result;
@@ -99,7 +101,7 @@ export async function sweepNotices({ base, waiting, known, api, serviceWorker = 
   let subscription;
   try { subscription = await registration.pushManager.getSubscription(); } catch { subscription = undefined; }
   const send = async (result) => {
-    if (!report || !subscription) return false;
+    if (!subscription) return false;
     try {
       const allowed = silent === undefined ? silentPushAllowed(navigator.userAgent, navigator.maxTouchPoints) : silent;
       const res = await api(`${base}v1/push/report`, { via: 'page', endpoint: subscription.endpoint, before: result.before, after: result.after, closed: result.closed ?? 0, outcome: result.outcome, silent: allowed }, 'POST');
@@ -108,11 +110,20 @@ export async function sweepNotices({ base, waiting, known, api, serviceWorker = 
       return false;
     }
   };
-  // Only a sweep that asked `close()` to remove something, or one that found it could not ask, tells the inbox
-  // anything. The page keeps its one report for that sweep, so an empty inbox on the first open never spends it. A
-  // report the inbox refused, such as behind a PIN, leaves the mark unset, so the next sweep reports instead.
+  // Only a sweep that asked `close()` to remove something, or one that found it could not ask, measures anything. The
+  // page keeps that one report until a sweep can make it. A sweep with nothing to close still looked, and it says so
+  // once, which is what tells the inbox this page ran the sweep at all. A report the inbox refused, such as behind a
+  // PIN, counts as sent for neither, so the next sweep tries again.
   const worth = (result) => result.outcome === 'no-api' || result.outcome === 'threw' || (result.before > 0 && (result.closed ?? 0) > 0);
-  const finish = async (result) => { say(result); return { ...result, reported: worth(result) ? await send(result) : false }; };
+  const looked = (result) => (result.closed ?? 0) === 0 && (result.outcome === 'empty' || result.outcome === 'idle');
+  const finish = async (result) => {
+    say(result);
+    const measured = worth(result);
+    // A sweep that measured close() cannot also be the one that only announces, so one request is all it takes.
+    const sent = measured ? report : announce && looked(result);
+    const took = sent ? await send(result) : false;
+    return { ...result, reported: measured && took, announced: took };
+  };
   if (typeof registration.getNotifications !== 'function') return finish({ before: 0, after: 0, outcome: 'no-api' });
   let listed;
   try {

@@ -137,9 +137,11 @@ export function App() {
 
   // A notice for a card the person already answered has no business staying on the phone. The page closes it when the
   // state shows that the card no longer waits, when the page resumes, and the moment an answer goes, unless it closed
-  // the same set of waiting cards already. The first sweep that saw a notice reports what the browser did, so the inbox
-  // learns whether this phone's close() works before it sends a push that shows nothing.
-  const sweptRef = React.useRef({ waiting: null, reported: false });
+  // the same set of waiting cards already. The first sweep that measured close() reports what the browser did, so the
+  // inbox learns whether this phone's close() works before it sends a push that shows nothing. A page that opens with
+  // nothing to close sends that sweep instead, once, so a device whose page never swept is the only one the owner route
+  // shows with `sweep: null`.
+  const sweptRef = React.useRef({ waiting: null, reported: false, announced: false });
   const sweepNow = (snapshot, force = false, answeredId = '') => {
     if (store.get(PUSH_KEY) !== true) return;
     // No state yet means no way to tell a stale notice from one the person still has to answer, so the page waits.
@@ -150,8 +152,8 @@ export function App() {
     const waiting = new Set(key === '' ? [] : key.split(','));
     const first = !sweptRef.current.reported;
     // A notice whose card the state does not name yet, such as one that arrived while the tab was hidden, is left alone.
-    sweepNotices({ base: BASE, waiting, known: knownIds(snapshot), api, report: first, ...(first ? { log: (line) => console.log(line) } : {}) })
-      .then((saw) => { if (saw.reported) sweptRef.current.reported = true; })
+    sweepNotices({ base: BASE, waiting, known: knownIds(snapshot), api, report: first, announce: !sweptRef.current.announced, ...(first ? { log: (line) => console.log(line) } : {}) })
+      .then((saw) => { if (saw.reported) sweptRef.current.reported = true; if (saw.announced) sweptRef.current.announced = true; })
       .catch(() => {});
   };
   const sweepRef = React.useRef(sweepNow);
@@ -680,12 +682,15 @@ export function App() {
     try { sealed = await sealSecrets(c.id, secretFieldsOf(c), c.version); } catch (e) { return String(e.message || e); }
     const images = pastedImages.payload(c.id);
     const revokeSecrets = secretMarks[c.id] || [];
-    const res = await api(`${BASE}v1/cards/${c.id}/answer`, { values: { ...draft.values, ...sealed }, comment: draft.comment, version: c.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
+    // The remarks the card waited with travel with the late answer, as the answer draft does.
+    const comments = readRemarks(c.id);
+    const res = await api(`${BASE}v1/cards/${c.id}/answer`, { values: { ...draft.values, ...sealed }, comment: draft.comment, ...(comments.length ? { comments } : {}), version: c.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
     if (!res.ok) return (await res.json().catch(() => ({}))).error || `the inbox answered ${res.status}`;
     clearPasted(c.id);
     forgetSecrets(c.id);
     clearSecretMarks(c.id);
     forgetDrafts(c.id);
+    clearRemarks(c.id);
     return null;
   };
   // Discard the draft of a card its agent took back. The form under the closed line starts empty again.
@@ -884,7 +889,7 @@ export function App() {
       // The remarks on the card's text, each under the words it quotes, so the person sees what the answer will carry before
       // the form that sends it. The icon they add one with is drawn over the selection itself. A card that waits on another
       // person takes no remarks here either, since it has no form to send them.
-      h(Anchors, { key: `anchors:${current.id}`, card: current, boxRef: cardBoxRef, sent: a ? a.comments : undefined, resetAt: a ? a.savedAt : 0, enabled: !current.closed && !current.archivedAt && !current.broadcast && !current.to }),
+      h(Anchors, { key: `anchors:${current.id}`, card: current, boxRef: cardBoxRef, sent: a ? a.comments : undefined, resetAt: a ? a.savedAt : 0, enabled: !current.archivedAt && !current.broadcast && current.closed?.kind !== 'dismissed' && !current.to }),
       current.archivedAt || current.to ? null
         : current.broadcast && !current.closed
         ? h(BroadcastForm, { key: current.id, card: current, cards: state.cards, presence: state.presence, guidance: state.guidance, onDone: skip, onSkip: skip, onDismiss: (comment) => dismiss(current, {}, comment) })

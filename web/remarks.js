@@ -37,8 +37,24 @@ export function writeRemarks(id, list) {
   else store.del(remarksKey(id));
 }
 
-/** Forget the remarks a card waited with: its answer carried them, or it closed. */
-export const clearRemarks = (id) => store.del(remarksKey(id));
+// The key of the remark a person has typed and not added. A card id may hold colons, so the suffix cannot follow the id:
+// a card whose id ends in `:draft` would take the same key. The other prefix cannot be any card's remarks key.
+const draftKey = (id) => `remark-draft:${id}`;
+
+/** The remark a person typed and has not added yet: the words it is about, and the text so far. A click elsewhere closes
+ * the form without taking the text, and the next opening of the form over the same words brings it back. */
+function readDraft(id) {
+  const saved = store.get(draftKey(id));
+  return saved && typeof saved.quote === 'string' && typeof saved.text === 'string' ? saved : undefined;
+}
+
+function writeDraft(id, saved) {
+  if (saved && saved.text) store.set(draftKey(id), saved);
+  else store.del(draftKey(id));
+}
+
+/** Forget the remarks a card waited with, and the one it was typing: its answer carried them, or it closed. */
+export const clearRemarks = (id) => { store.del(remarksKey(id)); store.del(draftKey(id)); };
 
 /** A selection as the inbox stores it: one line of plain text, since a selection spans the line breaks the page wrapped it
  * at, and no longer than a quote it keeps. */
@@ -163,8 +179,13 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
       setIconShown(false);
       setDraft(null);
     };
-    // A release ends a drag with a selection already made, which changes no selection again.
-    const up = () => later(settle, () => show(anchorIn(box)));
+    // A release ends a drag with a selection already made, which changes no selection again. A release inside this module,
+    // such as the click on Cancel, is not a new selection: the field's focus has ended the old one, and reading it would
+    // hide the icon Cancel just brought back.
+    const up = (e) => {
+      if (e.target instanceof Element && e.target.closest('.anchors')) return;
+      later(settle, () => show(anchorIn(box)));
+    };
     // The page scrolls under the selection, so a position read before the scroll would point at other words. The form
     // reads the words themselves, so it stays where it is.
     const scrolled = () => setIconShown(false);
@@ -215,11 +236,17 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
     setIconShown(!!a);
     if (a) setTimeout(() => iconRef.current?.focus(), 0);
   };
+  // The form opens with what the person typed last time on these words, if anything, so a click elsewhere loses nothing.
+  const openForm = (a) => {
+    const saved = readDraft(card.id);
+    setDraft({ ...a, text: saved && saved.quote === a.quote ? saved.text : '' });
+  };
   const add = (remark) => {
     const text = remark.trim();
     if (!draft || !text) return;
     const next = [...list, { quote: draft.quote, text }];
     writeRemarks(card.id, next);
+    writeDraft(card.id, undefined);
     setList(next);
     setDraft(null);
     // The person has said what they had to say about those words, so the selection goes with the form.
@@ -234,9 +261,10 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
   };
 
   return h('div', { className: 'anchors' },
-    anchor && iconShown && enabled && h(AnchorIcon, { anchor, iconRef, onClick: () => setDraft(anchor) }),
+    anchor && iconShown && enabled && h(AnchorIcon, { anchor, iconRef, onClick: () => openForm(anchor) }),
     draft && enabled && h(AnchorForm, {
       quote: draft.quote, left: draft.formLeft, top: draft.formTop, width: draft.formWidth,
+      draft: draft.text, onType: (text) => writeDraft(card.id, { quote: draft.quote, text }),
       onAdd: add, onClose: close,
     }),
     enabled && h(AnchorList, { list, away, onRemove: remove, head: list.length === 1 ? 'Your comment on the text, waiting with the answer' : `Your ${list.length} comments on the text, waiting with the answer` }),
@@ -254,9 +282,9 @@ export function AnchorIcon({ anchor, onClick, iconRef }) {
   }, h(Icon, null));
 }
 
-/** The form under the selection: the words it is about, a text box, and Add comment or Cancel. Escape closes it with
- * nothing saved, and a cancel leaves the selection where it is, so the icon can be clicked again without a new drag. */
-export function AnchorForm({ quote, left, top, width, onAdd, onClose, draft = '' }) {
+/** The form under the selection: the words it is about, a text box, and Add comment or Cancel. Escape and Cancel close it
+ * without adding the remark, and the text stays with the card, so the next opening of the form brings it back. */
+export function AnchorForm({ quote, left, top, width, onAdd, onClose, draft = '', onType }) {
   const [text, setText] = React.useState(draft);
   const send = () => { if (text.trim()) onAdd(text); };
   const key = (e) => {
@@ -271,7 +299,7 @@ export function AnchorForm({ quote, left, top, width, onAdd, onClose, draft = ''
     h('textarea', {
       className: 'anchor-input', autoFocus: true, rows: 2, maxLength: MAX_REMARK, value: text,
       placeholder: 'What about these words?', 'aria-label': 'Your comment on the selected text',
-      onChange: (e) => setText(e.target.value), onKeyDown: key,
+      onChange: (e) => { setText(e.target.value); onType?.(e.target.value); }, onKeyDown: key,
     }),
     h('div', { className: 'anchor-buttons' },
       h('button', { type: 'button', className: 'btn primary', disabled: !text.trim(), onClick: send }, 'Add comment'),
