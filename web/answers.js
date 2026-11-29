@@ -7,6 +7,11 @@ const J = JSON.stringify;
 export const DISMISS = 'Dismiss without telling the agent';
 const dismissButton = (name) => `${name} = IconButton(${J(DISMISS)}, Icon("eye-off"), @ToAssistant("dismiss"), "secondary")`;
 
+// What a secret field says in place of its input when the agent has closed the card. The close took the request back, and
+// a value sealed on it now would open in no session: the key that opens it lives only in the process that posted the card.
+// The inbox answers the same sentence to an answer a stale tab sends anyway.
+export const CLOSED_SECRET = 'This card is closed, so the inbox takes no value for this field. Ask the agent to post the card again.';
+
 // OpenUI Lang for a card that brings no body of its own.
 export function cardSource(c) {
   // A secret card that an older inbox stored asks for one value, in the field `sealed`, as the secret widget draws it.

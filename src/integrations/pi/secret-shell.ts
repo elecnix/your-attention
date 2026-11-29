@@ -93,6 +93,9 @@ export async function startSecretShell(secrets: SecretRequests, session: string,
     shell: {
       async apply(command: string): Promise<string | undefined> {
         if (!secrets.holds(agent)) return undefined;
+        // A resumed pi in another terminal serves the same path with grants that are not ours, since the path is the
+        // session's. The process that is about to hand over a value takes it back, so the command above reads it.
+        if (!served.owns() && !(await served.rebind())) throw new Error('another process of this session holds the secrets socket, and this one could not take it back');
         const reply = await ask(served.path, { op: 'token' });
         const token = reply?.['token'];
         if (typeof token !== 'string') throw new Error('the process that holds the secrets of this session did not answer, so the command would have run without its variables');

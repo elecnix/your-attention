@@ -3,7 +3,7 @@
 // value in a store shaped like the page renderer's, {form: {field: {value}}}, so web/answers.js turns it into the
 // same answer the page sends. A component the terminal cannot draw says so, with the card's address in the browser.
 import type { ElementNode, ParseResult } from '@openuidev/lang-core';
-import { CEILINGS, DEFAULT_CEILING, GRANT_IDLE_MS, accessCandidates, candidateDetail, candidateGroups, candidateKey, type AccessCandidate, type AccessChoice } from '../../web/answers.js';
+import { CEILINGS, CLOSED_SECRET, DEFAULT_CEILING, GRANT_IDLE_MS, accessCandidates, candidateDetail, candidateGroups, candidateKey, type AccessCandidate, type AccessChoice } from '../../web/answers.js';
 import { Doc, type Span } from './doc.ts';
 import { editKey, editPaste, editRows, cursorPos, indexAt, type EditState } from './edit.ts';
 import type { KeyEvent } from './input.ts';
@@ -88,6 +88,9 @@ export interface BodyContext {
   address: string;
   /** Which inbox holds the keys of the card's one-time codes, as the inbox set it on the card. */
   otpHolder?: string | undefined;
+  /** Whether the card's agent closed it, which took its request back: a value sealed on it now would open in no session,
+   * so a secret field says that instead of drawing an input. */
+  closed?: boolean | undefined;
   /** The values of the options the card recommends, by field name: its `choice` field with the recommendation to show inside the one it recommends, and each question's field. */
   recommended?: Record<string, { values: string[]; text?: string | undefined }>;
 }
@@ -307,11 +310,14 @@ export class BodyRenderer {
         this.textField(n, form ?? '', n.typeName === 'TextArea');
         return;
       case 'SecretInput':
+        if (this.ctx.closed) { doc.para([{ text: CLOSED_SECRET, style: s.warn }], { first: this.pad() }); return; }
         this.ctx.secrets.set(str(p['name']), str(p['publicKey']));
         this.textField(n, form ?? '', false, undefined, true);
         return;
       case 'SecretAccess':
-        this.access(n, form ?? '');
+        // The close took the request back, so the field keeps the one answer that sends no value.
+        if (this.ctx.closed) doc.para([{ text: CLOSED_SECRET, style: s.warn }], { first: this.pad() });
+        this.access(n, form ?? '', !!this.ctx.closed);
         return;
       case 'PrivilegedAction':
         // The terminal client seals no password to the broker yet, so it shows the command and sends the person to the page.
@@ -594,7 +600,7 @@ export class BodyRenderer {
 
   /** SecretAccess(name, publicKey, candidates): the candidates by instance, then Decline and Type a value. A grant shows
    * its ceiling, which the arrow keys change, and a typed value goes in a secret field that the view seals. */
-  private access(n: ElementNode, form: string): void {
+  private access(n: ElementNode, form: string, closed = false): void {
     const p = n.props;
     const name = str(p['name']);
     const candidates = accessCandidates(str(p['candidates']));
@@ -604,20 +610,21 @@ export class BodyRenderer {
     const ceilingKey = `access:${form}/${name}:ceiling`;
     const pick = (): string | undefined => ui.get(pickKey) as string | undefined;
     const ceiling = (): number => (ui.get(ceilingKey) as number | undefined) ?? DEFAULT_CEILING;
-    this.ctx.access.set(name, { candidates, choice: () => ({ pick: pick(), ceiling: ceiling() }) });
+    // On a closed card only the decline answers, whatever was picked before the close.
+    this.ctx.access.set(name, { candidates, choice: () => ({ pick: closed && pick() !== 'decline' ? undefined : pick(), ceiling: ceiling() }) });
     // The field is a secret, so the view never puts what was typed in a draft, and seals it only for a typed answer.
     this.ctx.secrets.set(name, str(p['publicKey']));
     type Item = { value: string; label: string; detail: string; ready: boolean; head?: string };
     const items: Item[] = [];
-    for (const grp of candidateGroups(candidates)) {
+    for (const grp of closed ? [] : candidateGroups(candidates)) {
       grp.candidates.forEach((c, i) => items.push({
         value: candidateKey(c), label: c.label, ready: c.ready,
         detail: c.ready ? candidateDetail(c) : `${candidateDetail(c)} · unavailable: ${c.reason || `its source is ${c.status}`}`,
         ...(i === 0 ? { head: `On ${grp.instance}` } : {}),
       }));
     }
-    items.push({ value: 'decline', label: `Decline: the agent gets no access to ${name}`, detail: '', ready: true, head: candidates.length ? 'Other answers' : `No source on the inbox's computers holds ${name}. Type its value, or decline.` });
-    items.push({ value: 'type', label: `Type a value for ${name} instead`, detail: '', ready: true });
+    items.push({ value: 'decline', label: `Decline: the agent gets no access to ${name}`, detail: '', ready: true, ...(closed ? {} : { head: candidates.length ? 'Other answers' : `No source on the inbox's computers holds ${name}. Type its value, or decline.` }) });
+    if (!closed) items.push({ value: 'type', label: `Type a value for ${name} instead`, detail: '', ready: true });
     const id = this.nextId('access', `${form}/${name}`);
     const hiKey = `${id}:hi`;
     const first = items.findIndex((it) => it.ready);
@@ -687,7 +694,8 @@ export class BodyRenderer {
       doc.end(cid);
       doc.para([{ text: `Access also ends after ${Math.round(GRANT_IDLE_MS / 60_000)} minutes without use, and use never moves the end later. Left and right change it.`, style: s.dim }], { first: [...this.pad(), { text: '  ' }] });
     }
-    if (pick() === 'type') this.textField(n, form, false, undefined, true);
+    // A pick of Type from before the close draws no field: the closed card takes no value.
+    if (!closed && pick() === 'type') this.textField(n, form, false, undefined, true);
   }
 
   private select(n: ElementNode, form: string): void {

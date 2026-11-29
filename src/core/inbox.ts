@@ -252,7 +252,26 @@ export interface SweepReport {
   via: 'page' | 'worker';
   before: number;
   after: number;
+  /** How many notices the sweep asked `close()` to remove: the count that says whether the platform withdraws a notice
+   * it already delivered. A report kept by a build before this field has none. */
+  closed?: number;
   outcome: string;
+}
+
+/** A device that gets a push, as the owner reads it: the push service that serves it, when its page last sent its
+ * subscription, whether a closing push may wake it, and the last notice sweep it reported. */
+export interface PublicDevice {
+  endpoint: string;
+  /** The push service's host, which names the device and its browser vendor without the rest of the address. */
+  host: string;
+  /** When a page last sent this device's subscription, which is every open while push is on. */
+  savedAt: number;
+  /** Whether `close()` was watched removing a notice here, one of the two facts a closing push needs. */
+  closable: boolean;
+  /** Whether this browser tolerates a push that shows no notification, the other of the two facts. */
+  silentPush: boolean;
+  /** The last sweep this device reported, with its own counts and the moment it came, or null when it never reported. */
+  sweep: SweepReport | null;
 }
 
 /** What the page sends to save a device: the browser's `PushSubscription` as JSON, and its collapsed groups. */
@@ -445,6 +464,12 @@ function recipient(card: Card, answer: Answer): string | null {
   // A rule proposal travels the same way: the person answers it, and the agent that proposed it hears the outcome.
   if (card.kind === 'system' && card.requireCard) return card.requireCard.from && card.token ? card.requireCard.from : null;
   return card.deliver === 'stream' && cardState(card, answer) !== 'closed' ? card.agent : null;
+}
+
+/** Whether the agent closed this card, so an answer to it is a late answer. A dismissal is the person's own close, which
+ * the agent never heard of, and a system card applies its own answer, so neither is one. */
+export function agentClosed(card: Card): boolean {
+  return card.kind !== 'system' && card.closed !== undefined && card.closed.kind !== 'dismissed';
 }
 
 /** One answer waiting for its webhook call, keyed by subscription and card, so a new answer replaces one still waiting. */
@@ -1357,6 +1382,21 @@ export class Inbox {
     return this.store.list<PushDevice>('pushes').length;
   }
 
+  /** The owner's push devices with the last notice sweep each one reported. Only the owner reads this, because a sweep
+   * names how many notices a device held. A device that never reported says so with `sweep: null`, which is not the
+   * empty report of a sweep that found nothing. */
+  listDevices(caller: Caller): PublicDevice[] {
+    if (caller.role !== 'owner') throw new InboxError(403, 'only the owner reads the push devices');
+    return this.store.list<PushDevice>('pushes').map((d) => ({
+      endpoint: d.endpoint,
+      host: hostOf(d.endpoint),
+      savedAt: d.savedAt,
+      closable: d.closable === true,
+      silentPush: d.silentPush === true,
+      sweep: d.sweep ?? null,
+    }));
+  }
+
   /** The card as stored once it has reached the person, and whether this is the first time. A card pushes once, when it
    * first reaches the person: not while a triage hook screens it, and not again when the agent revises it. The mark is
    * written with the change that shows the card, so it costs no write of its own. */
@@ -1422,7 +1462,7 @@ export class Inbox {
     const device = endpoint ? this.store.get<PushDevice>('pushes', endpoint) : undefined;
     // A worker that could not read its subscription still reports, so the inbox's log says what the phone saw.
     if (endpoint && !device) throw new InboxError(404, 'this inbox has no push device with that endpoint');
-    const sweep: SweepReport = { at: this.now(), via, before, after, outcome };
+    const sweep: SweepReport = { at: this.now(), via, before, after, closed, outcome };
     let closable = false;
     let silentPush = false;
     if (device) {
@@ -2635,6 +2675,10 @@ export class Inbox {
       const offered = access.get(field);
       if (v === undefined || v === null || v === '') delete values[field];
       else if (offered && isDecline(v)) values[field] = { decline: true };
+      // A sealed value opens only in the process that posted the card: the key pair that opens it lives in that process's
+      // memory and nowhere else. The agent closed this card, which took the request back, so a value sealed on it could be
+      // stored and never opened, and the person would believe they granted something. A decline is no value, so it stays.
+      else if (agentClosed(posted)) throw new InboxError(409, `${field}: this card is closed, so the inbox takes no value for this field. Ask the agent to post the card again.`);
       else if (offered && isGrantChoice(v)) {
         if (!offered.candidates.some((c) => c.id === v.grant && c.source === v.source && c.instance === v.instance)) {
           throw new InboxError(400, `${field}: ${v.grant} from ${v.source} on ${v.instance} is not one the card offers`);
@@ -2686,7 +2730,7 @@ export class Inbox {
     const before = this.store.get<Answer>('answers', id);
     // An answer after the agent closed the card is late. A dismissal is the person's own close, which the agent never
     // heard of, so an answer after one is not. A system card applies its answer itself, so it has no late answer.
-    const late: LateAnswer | undefined = card.kind !== 'system' && card.closed && card.closed.kind !== 'dismissed'
+    const late: LateAnswer | undefined = agentClosed(card) && card.closed
       ? { kind: card.closed.kind, outcome: card.closed.outcome, at: card.closed.at } : undefined;
     // Approvals on a closed card are never sent, so a late answer does not keep any as approved.
     if (late) for (const k of Object.keys(values)) if (/^approval_\d+$/.test(k)) delete values[k];

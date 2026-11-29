@@ -620,8 +620,11 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       if (method === 'DELETE' && b) { inbox.deleteWebhook(b); return json({ ok: true }); }
     }
     // The owner's devices that get a push for each new card. The key is the inbox's own, made on the first ask.
-    if (a === 'push' && (!b || b === 'report')) {
+    if (a === 'push' && (!b || b === 'report' || b === 'devices')) {
       owner();
+      // What each device last reported about its notices, which the owner cannot read anywhere else. A device that never
+      // reported answers `sweep: null`, not an empty sweep.
+      if (method === 'GET' && b === 'devices') return json({ devices: inbox.listDevices(me) });
       // What a sweep of this device's notices saw, so the inbox learns whether `close()` works there before it sends a
       // push that shows nothing. A device that cannot close its notices never gets one.
       if (method === 'POST' && b === 'report') {
@@ -632,7 +635,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
         }
         return json(inbox.noticeReport(me, report));
       }
-      if (method === 'GET') return json({ publicKey: await inbox.pushKey() });
+      if (method === 'GET' && !b) return json({ publicKey: await inbox.pushKey() });
       const body = await readJson<(PushInput & { endpoint?: unknown }) | null>(req);
       if (method === 'PUT') {
         if (!body || typeof body !== 'object') throw new InboxError(400, 'send the browser\'s push subscription: {endpoint, keys: {p256dh, auth}, collapsed?}');
