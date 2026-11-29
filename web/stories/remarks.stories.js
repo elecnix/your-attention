@@ -86,31 +86,19 @@ function FormCard() {
 }
 export const FormAtTheSelection = { render: () => mount(h(FormCard, null)) };
 
+// Two remarks on a card, drawn under the text they quote. `away` says which of them names words the card no longer says.
+const TWO_REMARKS = [
+  { quote: 'Take a backup first', text: 'Check that the backup restores before you start.' },
+  { quote: 'a rollback that has been rehearsed', text: 'Who rehearses it, and when?' },
+];
+const listOnCard = (text, props) => mount(h('div', null, cardHead(), h(LinkedText, { text, diagrams: false }), h(AnchorList, { list: TWO_REMARKS, ...props })));
+
 // The agent revised the card, so the words the second remark quotes are gone from it, and the remark says so.
 export const OnTheCardWithARevision = {
-  render: () => mount(h('div', null,
-    cardHead(),
-    h(LinkedText, { text: 'Ship the migration in the next release. Take a backup first.', diagrams: false }),
-    h(AnchorList, {
-      list: [
-        { quote: 'Take a backup first', text: 'Check that the backup restores before you start.' },
-        { quote: 'a rollback that has been rehearsed', text: 'Who rehearses it, and when?' },
-      ],
-      away: [false, true],
-      onRemove: () => {},
-    }))),
+  render: () => listOnCard('Ship the migration in the next release. Take a backup first.', { away: [false, true], onRemove: () => {} }),
 };
 
 // The answer went, so the card lists its remarks as sent: the same quotes under the same text, with nothing left to remove.
 export const OnTheCardAfterSending = {
-  render: () => mount(h('div', null,
-    cardHead(),
-    h(LinkedText, { text: TEXT, diagrams: false }),
-    h(AnchorList, {
-      list: [
-        { quote: 'Take a backup first', text: 'Check that the backup restores before you start.' },
-        { quote: 'a rollback that has been rehearsed', text: 'Who rehearses it, and when?' },
-      ],
-      head: 'Your 2 comments on the text, sent with the answer',
-    }))),
+  render: () => listOnCard(TEXT, { head: 'Your 2 comments on the text, sent with the answer' }),
 };

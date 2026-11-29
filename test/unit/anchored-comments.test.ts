@@ -33,6 +33,12 @@ function setup() {
 
 const rejects = (status: number, message: RegExp) => (e: unknown): boolean => e instanceof InboxError && e.status === status && message.test(e.message);
 
+/** Answer c1 with one remark, and give back the two fields the inbox stored for it. */
+async function stored(comment: AnchoredComment): Promise<AnchoredComment | undefined> {
+  const { inbox, owner } = setup();
+  return (await inbox.answer('c1', { comments: [comment], by: owner })).comments?.[0];
+}
+
 describe('a remark anchored to selected text', () => {
   it('stores each quote beside its remark, in the order the page sent them', async () => {
     const { inbox, owner } = setup();
@@ -44,20 +50,15 @@ describe('a remark anchored to selected text', () => {
   });
 
   it('keeps the quote as one line of plain text, and the remark as the person typed it', async () => {
-    const { inbox, owner } = setup();
-    const saved = await inbox.answer('c1', {
-      comments: [{ quote: '  Take a backup\n   first, and keep\t a rollback ', text: '  Two lines:\nthe first one counts.  ' }],
-      by: owner,
-    });
-    assert.deepEqual(saved.comments, [{ quote: 'Take a backup first, and keep a rollback', text: 'Two lines:\nthe first one counts.' }]);
+    assert.deepEqual(await stored({ quote: '  Take a backup\n   first, and keep\t a rollback ', text: '  Two lines:\nthe first one counts.  ' }),
+      { quote: 'Take a backup first, and keep a rollback', text: 'Two lines:\nthe first one counts.' });
   });
 
   it('caps a quote at 200 characters, so a long selection still anchors to its start', async () => {
-    const { inbox, owner } = setup();
     const long = `${'a clause that goes on and on '.repeat(20)}`.trim();
-    const saved = await inbox.answer('c1', { comments: [{ quote: long, text: 'Too long to quote whole.' }], by: owner });
-    assert.equal(saved.comments?.[0]?.quote.length, 200);
-    assert.equal(saved.comments?.[0]?.quote, long.slice(0, 200));
+    const saved = await stored({ quote: long, text: 'Too long to quote whole.' });
+    assert.equal(saved?.quote.length, 200);
+    assert.equal(saved?.quote, long.slice(0, 200));
   });
 
   it('refuses a remark with no quote, one with no remark, and more than 20 of them', async () => {
