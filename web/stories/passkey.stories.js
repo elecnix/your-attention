@@ -33,13 +33,13 @@ export const Enrolled = {
       { id: 'a1b2c3d4e5f60718', label: 'This laptop', origin: 'https://inbox.example', createdAt: Date.now() - 21 * DAY, usedAt: Date.now() - 2 * DAY },
       { id: '0011223344556677', label: 'Phone', origin: 'https://inbox.example', createdAt: Date.now() - 3 * DAY, usedAt: null },
     ] });
-    return mount(h(PasskeyForm, { onClose: () => {} }));
+    return mount(h(PasskeyForm, { onClose: () => {}, host: 'inbox.example' }));
   },
 };
 
 export const NoneYet = {
   render: () => {
     standInInbox({ passkeys: [] });
-    return mount(h(PasskeyForm, { onClose: () => {} }));
+    return mount(h(PasskeyForm, { onClose: () => {}, host: 'inbox.example' }));
   },
 };

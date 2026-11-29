@@ -813,6 +813,8 @@ export function describeAnswer(card: Card, answer: Answer, imagePaths?: string[]
     lines.push(`${tag(k)}${k}: ${label}`);
   }
   if (answer.comment) lines.push(`${tag('comment')}Comment: ${answer.comment}`);
+  // Each remark says which words of the card it is about, and the quote goes first so the remark reads against them.
+  for (const c of answer.comments ?? []) lines.push(`Comment on "${c.quote}": ${c.text.split('\n').join('\n  ')}`);
   // Pasted images are files: name each path, or say how many came when the integration has not saved them.
   const images = answer.images ?? [];
   if (imagePaths?.length) images.forEach((f, i) => lines.push(`Image${f.field ? ` pasted in ${f.field}` : ''}: ${imagePaths[i] ?? f.name}`));
