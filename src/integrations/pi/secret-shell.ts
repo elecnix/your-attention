@@ -53,9 +53,12 @@ export function canRunReader(execPath: string = process.execPath): boolean {
 /** A shell that reads the session's grants for whichever `bash` pi runs. */
 export interface SecretShell {
   /** `command` rewritten to read the session's grants first, or undefined while the session holds none, so a command
-   * that needs no secret runs as the model wrote it. Throws, with the reason to show the model, when a grant is live
-   * and the command cannot read it: running on without it fails as an expired login, not as an absent code. */
-  apply(command: string): Promise<string | undefined>;
+   * that needs no secret runs as the model wrote it. `maskOutput` adds the masker process that pi's foreground bash
+   * cannot use, since it stops reading at the shell's exit: a foreground command relies on the extension's
+   * `tool_result` mask, and a background job, whose output lands in a log, passes through the masker. Throws, with the
+   * reason to show the model, when a grant is live and the command cannot read it: running on without it fails as an
+   * expired login, not as an absent code. */
+  apply(command: string, maskOutput: boolean): Promise<string | undefined>;
   close(): void;
 }
 
@@ -91,7 +94,7 @@ export async function startSecretShell(secrets: SecretRequests, session: string,
   const reader = READER.map(shellQuote).join(' ');
   return {
     shell: {
-      async apply(command: string): Promise<string | undefined> {
+      async apply(command: string, maskOutput: boolean): Promise<string | undefined> {
         if (!secrets.holds(agent)) return undefined;
         // A resumed pi in another terminal serves the same path with grants that are not ours, since the path is the
         // session's. The process that is about to hand over a value takes it back, so the command above reads it.
@@ -102,7 +105,7 @@ export async function startSecretShell(secrets: SecretRequests, session: string,
         // The token goes into a variable of the command, so a `set -x` or a printed command shows its name rather than
         // its value, and the shell expands it once. The socket hands it out once, and forgets it after 30 minutes.
         // The command keeps its own shell, so a `cd` or a function it defines behaves as before.
-        return `__ya_token=${shellQuote(token)}\neval "$(${reader} ${shellQuote(served.path)} "$__ya_token")" && {\n${command}\n}\nunset __ya_token`;
+        return `__ya_token=${shellQuote(token)}\neval "$(${reader} ${shellQuote(served.path)} "$__ya_token"${maskOutput ? '' : ' no-mask'})" && {\n${command}\n}\nunset __ya_token`;
       },
       close(): void { served.close(); },
     },
