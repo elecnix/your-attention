@@ -247,6 +247,11 @@ test('the form stays while the field has focus and the person types', async ({ p
   await page.waitForTimeout(500);
   await expect(form(page)).toBeVisible();
   await expect(field).toHaveValue('Who rehearses it, and when?');
+  // A long remark scrolls inside the field instead of clipping its first lines behind the card's hidden overflow.
+  await field.fill(Array.from({ length: 24 }, (_, i) => `Line ${i + 1} of the remark.`).join('\n'));
+  const fieldBox = await field.evaluate((el) => ({ overflow: getComputedStyle(el).overflowY, scroll: el.scrollHeight, client: el.clientHeight }));
+  expect(fieldBox.overflow).toBe('auto');
+  expect(fieldBox.scroll).toBeGreaterThan(fieldBox.client);
 });
 
 test('the revision diff and the agent replies take no remark', async ({ page }) => {

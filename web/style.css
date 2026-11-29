@@ -322,7 +322,9 @@
   .anchor-quote { color: var(--muted); border-left: 3px solid var(--line); padding-left: 8px; font-size: calc(13px * var(--text-scale)); white-space: pre-wrap; overflow-wrap: anywhere; }
   .anchor-form .anchor-quote { max-height: 4.5em; overflow: hidden; }
   .anchor-list .anchor-quote { max-height: 4.5em; overflow: hidden; }
-  .anchor-form textarea { field-sizing: content; box-sizing: border-box; width: 100%; min-height: 3.5em; max-height: 12em; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; font-size: calc(15px * var(--text-scale)); resize: vertical; }
+  /* Past its height the remark scrolls in the field, since the card's own textarea rule hides the overflow and a long
+     remark would clip its first lines with no way back to them. */
+  .anchor-form textarea { field-sizing: content; box-sizing: border-box; width: 100%; min-height: 3.5em; max-height: 12em; overflow: auto; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; font-size: calc(15px * var(--text-scale)); resize: vertical; }
   .anchor-form textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
   .anchor-buttons { display: flex; gap: 8px; justify-content: flex-end; }
   .anchor-list { margin: 12px 0 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
