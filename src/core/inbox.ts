@@ -927,9 +927,11 @@ export class Inbox {
     const token = String(input.token ?? '').trim();
     if (!/^[\w.:-]{20,200}$/.test(token)) throw new InboxError(400, 'token must be the secret the other inbox minted for this one');
     const inbox = String(input.inbox ?? '').trim().slice(0, 40);
-    const known = this.store.list<Contact>('contacts').find((c) => c.url === url);
-    if (!known && this.store.list<Contact>('contacts').length >= MAX_CONTACTS) throw new InboxError(429, `the address book holds ${MAX_CONTACTS} people, the most it holds`);
+    if (this.store.list<Contact>('contacts').filter((c) => c.url !== url).length >= MAX_CONTACTS) throw new InboxError(429, `the address book holds ${MAX_CONTACTS} people, the most it holds`);
+    // Spend the code before the await, so two calls that arrive at once cannot both redeem it.
+    this.store.put('invites', invite.id, { ...invite, usedAt: this.now() });
     const { token: minted, secret } = await this.createToken(invite.name, 'peer');
+    const known = this.store.list<Contact>('contacts').find((c) => c.url === url);
     // A second invite from an inbox already in the book refreshes that contact: the new code proves the person, and the
     // token the old invitation minted stops working.
     if (known && this.hasToken(known.peer)) this.revokeToken(known.peer);
@@ -964,9 +966,12 @@ export class Inbox {
       throw new InboxError(502, `${base} accepted the invite but sent no token to answer with`);
     }
     const name = String(answer.name ?? '').trim() || String(answer.title ?? '').trim() || 'the person who invited you';
+    // An invitation accepted twice leaves one contact: the second acceptance refreshes it and retires the first token.
+    const known = this.store.list<Contact>('contacts').find((c) => c.url === base);
+    if (known && this.hasToken(known.peer)) this.revokeToken(known.peer);
     const contact = this.putContact({
-      id: randomId(8), name, title: String(answer.title ?? '').trim() || name, url: base, token: theirs, peer: mined.id,
-      canSend: false, canReceive: true, createdAt: this.now(), ...(answer.inbox ? { inbox: String(answer.inbox).slice(0, 40) } : {}),
+      id: known?.id ?? randomId(8), name, title: String(answer.title ?? '').trim() || name, url: base, token: theirs, peer: mined.id,
+      canSend: false, canReceive: true, createdAt: known?.createdAt ?? this.now(), ...(answer.inbox ? { inbox: String(answer.inbox).slice(0, 40) } : {}),
     });
     this.store.put('tokens', mined.id, { ...mined, contact: contact.id });
     return contactInfo(contact);

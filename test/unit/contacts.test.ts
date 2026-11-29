@@ -116,6 +116,16 @@ describe('an invite link', () => {
     await assert.rejects(async () => a.inbox.acceptInvite(a.owner, { link: later, url: 'http://a.test', title: 'Alice' }), (e: InboxError) => e.status === 404);
   });
 
+  it('spends one code once when two acceptances arrive at the same moment', async () => {
+    const { n, a } = await two();
+    const link = await invite(n);
+    const code = /#invite=(.+)$/.exec(link)?.[1] ?? '';
+    const body = { url: 'http://a.test', title: 'Alice', token: 'c'.repeat(80) };
+    const both = await Promise.allSettled([n.inbox.takeInvite(code, body), n.inbox.takeInvite(code, body)]);
+    assert.equal(both.filter((r) => r.status === 'fulfilled').length, 1);
+    assert.equal(n.inbox.contacts(n.owner).length, 1);
+  });
+
   it('refuses a link that carries no code', async () => {
     const { a } = await two();
     await assert.rejects(async () => a.inbox.acceptInvite(a.owner, { link: 'http://n.test/', url: 'http://a.test', title: 'Alice' }), (e: InboxError) => e.status === 400);
