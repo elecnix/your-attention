@@ -726,7 +726,7 @@ Each word of the command is in single quotes, so the far shell gets the same wor
 The password goes from the page, sealed, to the inbox's memory. The broker holds it until the far side prints its mark, which it does only after it checked its own name and wrote the audit line. Then the broker writes it to the standard input of `ssh`. A far side that is another machine exits before the mark, so it doesn't receive any of the password. `ssh` sends it through its encrypted channel to the far `sshd`, which hands it to the login shell's standard input. By then the shell has only `exec sudo` left to run, so `sudo` reads the password through `-S`. No argument list, environment variable or file on either machine holds it. While the command runs, `ps` shows these processes:
 
 - On the inbox's machine, `ssh` with the arguments above. The line contains the command, the audit id, the card and the approver, but not the password.
-- On the far machine, `sshd: deploy@notty` and the shell that runs the line. Then `exec` turns the shell into `sudo -k -S -p -- /usr/bin/systemctl restart nginx`, and its child is the command, running as root.
+- On the far machine, `sshd: deploy@notty` and the shell that runs the line. Then `exec` turns the shell into `sudo -k -S -p '' -- /usr/bin/systemctl restart nginx`, and its child is the command, running as root.
 
 `sudo -S` reads the password only when the sudoers rule requires one. When a broader rule on a `password` machine, such as `NOPASSWD: ALL`, also covers the command, `sudo` skips the read, and the password stays on the command's standard input. The broker masks it in what the command prints. List such a machine as `approval`.
 
