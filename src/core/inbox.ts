@@ -456,6 +456,10 @@ export const MAX_TAG_VALUES = 15;
 export const PAIRING_KEEP_MS = 24 * 60 * 60 * 1000;
 /** How long a cleared card, or a card nobody answered, stays after its last change before the purge deletes it. */
 export const PURGE_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
+/** Why an alarm is armed: the sweep or purge work that waits for it, and `socket`, which the Durable Object adds for a
+ * connection that stops answering heartbeats. */
+export type DeadlineKind = 'presence' | 'pairing' | 'triage' | 'expiry' | 'purge' | 'room' | 'closes' | 'outbox' | 'sent' | 'mint' | 'secret' | 'socket';
+export interface Deadline { kind: DeadlineKind; at: number }
 /** Where the purge keeps the files a delete could not remove, so your own inbox retries them on its next pass. */
 const PENDING_FILE_DELETES = 'pending-file-deletes';
 /** The most cards one purge pass deletes, so no alarm does unbounded work. */
@@ -622,6 +626,9 @@ export class Inbox {
   private readonly storageLimit: number | undefined;
   /** The bytes a post holds while it awaits, which count as stored for every other write until it commits. */
   private storageReserved = 0;
+  /** When the storage first asked the purge for room it could not give, and whether the last pass filled its batch. */
+  private roomSince: number | undefined;
+  private roomBacklog = false;
   private readonly readsPerDay: number | undefined;
   private readonly checkDiagram: DiagramCheck | undefined;
   private readonly checkBody: ((body: string) => string[]) | undefined;
@@ -736,35 +743,68 @@ export class Inbox {
     return token;
   }
 
-  /** When the platform alarm must next call sweep(), or undefined when nothing waits. */
-  nextDeadline(): number | undefined {
-    const times: number[] = [];
+  /** Every moment a sweep or a purge has work, each named for the reason it waits, which is what a log line reports
+   * when one of them is still due after the alarm ran. */
+  deadlines(): Deadline[] {
+    const times: Deadline[] = [];
     for (const p of this.store.list<Presence>('presence')) {
-      if (p.online && p.leftAt !== undefined) times.push(p.leftAt + PRESENCE_GRACE_MS);
-      else if (!p.online) times.push((p.leftAt ?? p.lastSeen) + PRESENCE_KEEP_MS);
+      if (p.online && p.leftAt !== undefined) times.push({ kind: 'presence', at: p.leftAt + PRESENCE_GRACE_MS });
+      else if (!p.online) times.push({ kind: 'presence', at: (p.leftAt ?? p.lastSeen) + PRESENCE_KEEP_MS });
     }
     for (const p of this.store.list<Pairing>('pairings')) {
-      times.push(p.status === 'pending' || p.secret ? p.createdAt + PAIRING_TTL_MS : p.createdAt + PAIRING_KEEP_MS);
+      times.push({ kind: 'pairing', at: p.status === 'pending' || p.secret ? p.createdAt + PAIRING_TTL_MS : p.createdAt + PAIRING_KEEP_MS });
     }
     for (const c of this.store.list<Card>('cards')) {
-      if (c.triage?.state === 'pending' && c.triage.deadline) times.push(c.triage.deadline);
-      if (c.expiresAt && !c.closed && !this.store.get('answers', c.id)) times.push(c.expiresAt);
+      if (c.triage?.state === 'pending' && c.triage.deadline) times.push({ kind: 'triage', at: c.triage.deadline });
+      if (c.expiresAt && !c.closed && !this.store.get('answers', c.id)) times.push({ kind: 'expiry', at: c.expiresAt });
     }
     const oldest = this.purgeQueue()[0];
-    if (oldest) times.push(this.needsRoom() ? this.now() : oldest.since + PURGE_AFTER_MS);
-    const closes = this.store.get<PendingCloses>('meta', NOTICE_CLOSES);
-    if (closes) times.push(closes.dueAt);
-    for (const d of this.store.list<OutboxItem>('outbox')) times.push(d.nextAt);
-    for (const s of this.store.list<SentCard>('sent')) times.push(s.sentAt + SENT_KEEP_MS);
-    for (const m of this.mints.values()) times.push(m.deadline);
-    for (const r of this.store.list<SecretRecord>('secrets')) {
-      if (r.state === 'live') times.push(r.expiresAt);
-      else if (r.endedAt !== undefined) times.push(r.endedAt + TOMBSTONE_MS);
+    // Nothing left to delete: the storage keeps whatever asked for room until a card can give it back.
+    if (!oldest) {
+      this.roomSince = undefined;
+      this.roomBacklog = false;
     }
-    return times.length ? Math.min(...times) : undefined;
+    if (oldest) {
+      const due = oldest.since + PURGE_AFTER_MS;
+      if (due <= this.now()) times.push({ kind: 'purge', at: due });
+      else {
+        const room = this.roomDeadline();
+        if (room !== undefined) times.push({ kind: 'room', at: room });
+        else times.push({ kind: 'purge', at: due });
+      }
+    }
+    const closes = this.store.get<PendingCloses>('meta', NOTICE_CLOSES);
+    if (closes) times.push({ kind: 'closes', at: closes.dueAt });
+    for (const d of this.store.list<OutboxItem>('outbox')) times.push({ kind: 'outbox', at: d.nextAt });
+    for (const s of this.store.list<SentCard>('sent')) times.push({ kind: 'sent', at: s.sentAt + SENT_KEEP_MS });
+    for (const m of this.mints.values()) times.push({ kind: 'mint', at: m.deadline });
+    for (const r of this.store.list<SecretRecord>('secrets')) {
+      if (r.state === 'live') times.push({ kind: 'secret', at: r.expiresAt });
+      else if (r.endedAt !== undefined) times.push({ kind: 'secret', at: r.endedAt + TOMBSTONE_MS });
+    }
+    return times;
+  }
+
+  /** When the platform alarm must next call sweep(), or undefined when nothing waits. */
+  nextDeadline(): number | undefined {
+    const times = this.deadlines();
+    return times.length ? Math.min(...times.map((d) => d.at)) : undefined;
   }
 
   // ---- tokens and pairing ----
+
+  /** When the purge next asks for room, or undefined while the storage keeps its headroom. The first pass after the
+   * storage fills is due at once, and so is one after a pass that filled its batch. A pass that freed nothing leaves
+   * the moment it first asked, so the platform retries it on a slow clock instead of waking every 50 ms. */
+  private roomDeadline(): number | undefined {
+    if (!this.needsRoom()) {
+      this.roomSince = undefined;
+      this.roomBacklog = false;
+      return undefined;
+    }
+    this.roomSince ??= this.now();
+    return this.roomBacklog ? this.now() : this.roomSince;
+  }
 
   /** Create a token and return its secret. The secret is shown once. */
   async createToken(name: string, role: Role, opts: { pinExempt?: boolean } = {}): Promise<{ token: Token; secret: string }> {
@@ -4598,6 +4638,9 @@ export class Inbox {
     if (removed) this.emit({ type: 'change', card: '' });
     // The records are gone already, so a failed delete must not stop the alarm that called this. R2 deletes the file
     // 30 days after its upload anyway, and your own inbox retries the delete on its next pass.
+    // A pass that filled its batch leaves a backlog the next alarm takes at once; one that freed nothing keeps the
+    // moment the storage first asked, so the alarm backs off instead of waking every 50 ms.
+    this.roomBacklog = removed >= PURGE_BATCH;
     const retry = this.store.get<string[]>('meta', PENDING_FILE_DELETES) ?? [];
     const settled = await Promise.allSettled([...retry, ...files].map((f) => this.blobs.delete(f)));
     const failed = [...retry, ...files].filter((_, i) => settled[i]?.status === 'rejected').slice(0, PURGE_BATCH * 10);
