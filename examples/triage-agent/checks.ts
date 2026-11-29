@@ -1,9 +1,11 @@
-// The checks of the example triage agent. It runs all four on every card, at the same time, and gives every finding
+// The checks of the example triage agent. It runs all five on every card, at the same time, and gives every finding
 // in one notice, so an agent fixes everything in one more turn:
 //   1. vale, on the card's prose, with the rules in ./vale;
 //   2. pr-context-classifier, with the card prompt in ./card-prompt.md;
 //   3. an optional PR-verdict command, named only in your local config, on a card tagged pr: owner/repo#number;
-//   4. links, on every field the person reads, so each pull-request reference and each address renders as a link.
+//   4. PR status, a one-off `gh monitor --once` check on the pull requests the card names, so a verdict at posting
+//      time rests on the pull request as it stands now;
+//   5. links, on every field the person reads, so each pull-request reference and each address renders as a link.
 // The local policy says which findings block the card (it goes back to its agent) and which are advice (the card goes
 // to the person, and the agent gets the advice). After `maxReturns` returns of one card, the next attempt passes,
 // with its findings as advice. Every return notice carries a code that lets one card of that agent skip triage once.
@@ -18,6 +20,7 @@ import type { Card } from '../../src/core/types.ts';
 // The page's own Markdown renderer, so the Links check and the page cannot disagree about what draws as a link.
 import { renderMarkdown } from '../../web/markdown.js';
 import type { Ruling } from '../../src/extensions/card-hook.ts';
+import { cardPullRequests, prRef, readPullRequestStatus, requiredFailing } from '../../src/extensions/pull-request-status.ts';
 import { logRuling, type LoggedCheck, type RulingLine } from './log.ts';
 import { TriageState } from './state.ts';
 
@@ -33,6 +36,13 @@ export interface PrVerdictConfig {
   timeoutMs: number;
 }
 
+export interface PrStatusConfig {
+  /** The gh command and the flags before its own, such as ["/opt/homebrew/bin/gh"]. gh monitor runs as a gh extension. */
+  gh: string[];
+  /** What the whole check may take, both gh calls together. A stalled gh is not worth the person's wait. */
+  timeoutMs: number;
+}
+
 /** What a finding does: `block` sends the card back, `advise` lets it through and tells the agent, `ignore` drops it. */
 export type Level = 'block' | 'advise' | 'ignore';
 
@@ -44,6 +54,10 @@ export interface Policy {
   linksNotClickable: Level;
   /** A verdict the PR-verdict command does not accept blocks the card below this confidence, and is advice from it up. */
   prVerdictBlockBelow: number;
+  /** A pull request that conflicts with its base, or fails a check its ruleset requires, blocks the card. */
+  prStatusBroken: Level;
+  /** A review that asks for changes advises, by default: a reviewer may ask for something the card does not depend on. */
+  prStatusChangesRequested: Level;
 }
 
 export interface ExampleConfig {
@@ -53,6 +67,8 @@ export interface ExampleConfig {
   valeTimeoutMs: number;
   classifierTimeoutMs: number;
   prVerdict?: PrVerdictConfig;
+  /** The one-off gh monitor check on the pull requests the card names, or false to turn it off. */
+  prStatus: PrStatusConfig | false;
   policy: Policy;
   /** How many times one card goes back before its next attempt passes with the findings as advice. */
   maxReturns: number;
@@ -67,7 +83,8 @@ export interface ExampleConfig {
 
 export const DEFAULTS: ExampleConfig = {
   vale: ['vale'], classifier: ['pr-context-classifier'], valeTimeoutMs: 30_000, classifierTimeoutMs: 150_000,
-  policy: { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'block', linksNotClickable: 'block', prVerdictBlockBelow: 0.5 },
+  policy: { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'block', linksNotClickable: 'block', prVerdictBlockBelow: 0.5, prStatusBroken: 'block', prStatusChangesRequested: 'advise' },
+  prStatus: { gh: ['gh'], timeoutMs: 30_000 },
   maxReturns: 3,
   stateFile: path.join(os.homedir(), '.local', 'state', 'your-attention', 'triage-example.json'),
   screen: 'new',
@@ -107,7 +124,7 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
   if (raw['valeTimeoutMs'] !== undefined) cfg.valeTimeoutMs = ms('valeTimeoutMs', raw['valeTimeoutMs']);
   if (raw['classifierTimeoutMs'] !== undefined) cfg.classifierTimeoutMs = ms('classifierTimeoutMs', raw['classifierTimeoutMs']);
   const policy = (raw['policy'] ?? {}) as Record<string, unknown>;
-  for (const k of ['valeErrors', 'valeWarnings', 'classifierMissingContext', 'linksNotClickable'] as const) if (policy[k] !== undefined) cfg.policy[k] = level(`policy.${k}`, policy[k]);
+  for (const k of ['valeErrors', 'valeWarnings', 'classifierMissingContext', 'linksNotClickable', 'prStatusBroken', 'prStatusChangesRequested'] as const) if (policy[k] !== undefined) cfg.policy[k] = level(`policy.${k}`, policy[k]);
   if (policy['prVerdictBlockBelow'] !== undefined) {
     const t = policy['prVerdictBlockBelow'];
     cfg.policy.prVerdictBlockBelow = typeof t === 'number' && t >= 0 && t <= 1 ? t : bad('policy.prVerdictBlockBelow must be a number from 0 to 1');
@@ -142,13 +159,25 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
       timeoutMs: pr['timeoutMs'] === undefined ? PR_VERDICT_DEFAULTS.timeoutMs : ms('prVerdict.timeoutMs', pr['timeoutMs']),
     };
   }
+  // PR status is on unless the config turns it off, since it needs nothing but the gh on the machine.
+  const status = raw['prStatus'];
+  if (status === false) cfg.prStatus = false;
+  else if (status !== undefined) {
+    if (typeof status !== 'object' || status === null || Array.isArray(status)) return bad('prStatus must be false, or an object such as {"gh": ["gh"], "timeoutMs": 30000}');
+    const s = status as Record<string, unknown>;
+    const defaults = DEFAULTS.prStatus as PrStatusConfig;
+    cfg.prStatus = {
+      gh: s['gh'] === undefined ? defaults.gh : strings('prStatus.gh', s['gh']),
+      timeoutMs: s['timeoutMs'] === undefined ? defaults.timeoutMs : ms('prStatus.timeoutMs', s['timeoutMs']),
+    };
+  }
   return cfg;
 }
 
 /** How long the inbox waits for this agent: the slowest check at its full timeout, since they run at once, and ten
  * seconds to spare. */
 export function hookTimeoutMs(cfg: ExampleConfig): number {
-  return Math.min(Math.max(cfg.valeTimeoutMs, cfg.classifierTimeoutMs, cfg.prVerdict?.timeoutMs ?? 0) + 10_000, 600_000);
+  return Math.min(Math.max(cfg.valeTimeoutMs, cfg.classifierTimeoutMs, cfg.prVerdict?.timeoutMs ?? 0, cfg.prStatus === false ? 0 : cfg.prStatus.timeoutMs) + 10_000, 600_000);
 }
 
 type Field = { name: string; text: string; markdown: boolean };
@@ -282,7 +311,7 @@ async function ask<T>(label: string, argv: string[], input: string, timeoutMs: n
 
 const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === 'string');
 
-export type CheckName = 'Vale' | 'Card classifier' | 'PR verdict' | 'Links';
+export type CheckName = 'Vale' | 'Card classifier' | 'PR verdict' | 'PR status' | 'Links';
 
 /** Findings of one check at one level, as lines of the notice. */
 export interface Section { check: CheckName; level: 'block' | 'advise'; lines: string[] }
@@ -292,7 +321,12 @@ export interface CheckReport {
   check: CheckName;
   sections: Section[];
   skipped?: string;
-  detail?: { vale?: { rule: string; severity: string }[]; classifier?: { verdict: string; rationale: string; questions: string[] }; prVerdict?: { pr: string; verdict: string; confidence?: number } };
+  detail?: {
+    vale?: { rule: string; severity: string }[];
+    classifier?: { verdict: string; rationale: string; questions: string[] };
+    prVerdict?: { pr: string; verdict: string; confidence?: number };
+    prStatus?: { pr: string; conflict: boolean; failing: string[]; required: string[]; changesRequested: string[] }[];
+  };
 }
 
 /** The most findings one section lists, so the whole notice fits what the inbox keeps. */
@@ -384,6 +418,57 @@ export async function prVerdictCheck(card: Card, cfg: ExampleConfig, run: RunCom
     ...(result.items ?? []).filter((i) => i.direction === 'toward_pushback').map((i) => `- ${i.action ?? i.text ?? ''}${i.effect_label ? ` (${i.effect_label})` : ''}`),
   ];
   return { check: 'PR verdict', sections: section('PR verdict', level, lines), detail };
+}
+
+export async function prStatusCheck(card: Card, cfg: ExampleConfig, run: RunCommand = runCommand, signal?: AbortSignal): Promise<CheckReport> {
+  const check: CheckName = 'PR status';
+  if (cfg.prStatus === false) return { check, sections: [], skipped: 'PR status is off: the local config turns it off' };
+  const prs = cardPullRequests(card, { tag: true });
+  if (!prs.length) return { check, sections: [], skipped: 'PR status did not run: the card names no pull request' };
+  const { gh, timeoutMs } = cfg.prStatus;
+  // The whole check, both calls together, answers within its budget: a pull request status is never worth the
+  // person's wait, and a check that cannot answer finds nothing, as every check of this agent does.
+  const ends = signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs);
+  const runner = (argv: string[], s?: AbortSignal): Promise<CommandResult> => run(argv, '', timeoutMs, s ?? ends);
+  const blocking: string[] = [];
+  const advice: string[] = [];
+  const unread: string[] = [];
+  const detail: NonNullable<CheckReport['detail']> = {};
+  const seen: { pr: string; conflict: boolean; failing: string[]; required: string[]; changesRequested: string[] }[] = [];
+  for (const pr of prs) {
+    let status: Awaited<ReturnType<typeof readPullRequestStatus>>;
+    try {
+      status = await readPullRequestStatus(pr, { gh, run: runner, signal: ends });
+    } catch (e) {
+      unread.push(`${prRef(pr)} could not be read (${(e as Error).message})`);
+      continue;
+    }
+    const ref = prRef(pr);
+    let required = status.failingChecks;
+    let rest: string[] = [];
+    if (status.failingChecks.length) {
+      try {
+        required = await requiredFailing(pr, status.failingChecks, { gh, run: runner, signal: ends });
+        rest = status.failingChecks.filter((name) => !required.includes(name));
+      } catch (e) {
+        // Which checks the ruleset requires is a second read, and when it fails the failing checks still inform the agent.
+        advice.push(`- ${ref} fails ${status.failingChecks.join(', ')}, and triage could not read which of them the ruleset requires (${(e as Error).message}).`);
+        required = [];
+      }
+    }
+    if (status.conflict) blocking.push(`- ${ref} has a merge conflict with its base branch. Resolve it and push, then post this card again.`);
+    if (required.length) blocking.push(`- ${ref} fails a check its ruleset requires: ${required.join(', ')}. Fix it, or say why the card can merge anyway.`);
+    for (const name of rest) advice.push(`- ${ref} has a failing check the ruleset does not require: ${name}.`);
+    for (const message of status.changesRequested) advice.push(`- ${ref}: ${message}`);
+    seen.push({ pr: ref, conflict: status.conflict, failing: status.failingChecks, required, changesRequested: status.changesRequested });
+  }
+  if (seen.length) detail['prStatus'] = seen;
+  return {
+    check,
+    sections: [...section(check, cfg.policy.prStatusBroken, blocking), ...section(check, cfg.policy.prStatusChangesRequested, advice)],
+    ...(unread.length ? { skipped: `PR status ${unread.join('; ')}` } : {}),
+    ...(seen.length ? { detail } : {}),
+  };
 }
 
 /** The pull request a reference names: `owner/repo#123`. The parts are bounded because GitHub's are, so a long run
@@ -520,9 +605,9 @@ export function linksCheck(card: Card, cfg: ExampleConfig): CheckReport {
   return { check: 'Links', sections: section('Links', cfg.policy.linksNotClickable, linkFields(card).flatMap(linkLines)) };
 }
 
-/** Run all four checks at once. A check that cannot run, or that throws, reports why and finds nothing, and the
+/** Run all five checks at once. A check that cannot run, or that throws, reports why and finds nothing, and the
  * others keep their findings. The Links check runs no command, so it always has its findings: one message lists
- * them beside what vale, the classifier and the PR-verdict command found. */
+ * them beside what vale, the classifier, the PR-verdict command and the PR status check found. */
 export async function runChecks(card: Card, cfg: ExampleConfig, run: RunCommand = runCommand, signal?: AbortSignal): Promise<CheckReport[]> {
   const guard = (check: CheckName, report: Promise<CheckReport>): Promise<CheckReport> =>
     report.catch((e: Error) => ({ check, sections: [], skipped: `${check} failed (${e.message})` }));
@@ -530,6 +615,7 @@ export async function runChecks(card: Card, cfg: ExampleConfig, run: RunCommand 
     guard('Vale', valeCheck(card, cfg, run, signal)),
     guard('Card classifier', classifierCheck(card, cfg, run, signal)),
     guard('PR verdict', prVerdictCheck(card, cfg, run, signal)),
+    guard('PR status', prStatusCheck(card, cfg, run, signal)),
     // The Links check runs no command, so it answers before the guard could see a promise: the thunk keeps a throw
     // inside the guard, as it is for the checks above.
     guard('Links', (async () => linksCheck(card, cfg))()),
