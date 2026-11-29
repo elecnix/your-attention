@@ -6,6 +6,7 @@ import type { HookEvent } from '../../src/core/hooks.ts';
 import { Inbox } from '../../src/core/inbox.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import type { CardState } from '../../src/core/types.ts';
+import { recordingFetch, type RecordedCall } from '../fetch-calls.ts';
 import { setup } from './fixture.ts';
 
 type Changed = Extract<HookEvent, { hook: 'card.changed' }>;
@@ -69,12 +70,8 @@ describe('the card.changed hook', () => {
   });
 
   it('sends the same call to an https webhook on the hook, with the signature a webhook reader checks', async () => {
-    const seen: { url: string; body: string }[] = [];
-    const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
-      seen.push({ url: String(url), body: String(init?.body ?? '') });
-      return new Response('{}', { status: 200 });
-    }) as typeof fetch;
-    const inbox = new Inbox(new MemoryStorage(), () => 1_000, new MemoryBlobs(), { fetch: fetcher });
+    const seen: RecordedCall[] = [];
+    const inbox = new Inbox(new MemoryStorage(), () => 1_000, new MemoryBlobs(), { fetch: recordingFetch(seen, { status: 200, body: '{}' }) });
     inbox.addWebhook('card.changed', 'https://example.test/hook', 'secret');
     inbox.postCard({ token: 'ta', role: 'agent' }, { id: 'c1', agent: 's1', title: 'Merge it?' });
     await Promise.all([...inbox.deliveries]);

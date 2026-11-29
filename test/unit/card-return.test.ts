@@ -18,6 +18,15 @@ function watchSetup() {
   return { inbox, agent, owner, heard, card };
 }
 
+/** An inbox behind the HTTP handler, with a pr-watch connection on card.changed and one card from agentA waiting. */
+async function watchedRoute() {
+  const h = await httpInbox();
+  const { token, secret } = await h.inbox.createToken('pr-watch', 'extension');
+  h.inbox.connectExtension({ token: token.id, role: 'extension' }, { name: 'pr-watch', hooks: ['card.changed'] }, () => {});
+  const card = (await (await h.call('POST', '/v1/cards', { token: h.agentA, body: { agent: 's1', title: 'Merge it?' } })).json()) as { id: string };
+  return { ...h, secret, card };
+}
+
 describe('an extension sends a card back', () => {
   it('closes it as returned with the reason, and tells its agent which extension did it', () => {
     const { inbox, heard } = watchSetup();
@@ -80,10 +89,7 @@ describe('an extension sends a card back', () => {
   });
 
   it('answers the route with the closed card, and 403 for an agent token', async () => {
-    const { inbox, call, agentA } = await httpInbox();
-    const { token, secret } = await inbox.createToken('pr-watch', 'extension');
-    inbox.connectExtension({ token: token.id, role: 'extension' }, { name: 'pr-watch', hooks: ['card.changed'] }, () => {});
-    const card = (await (await call('POST', '/v1/cards', { token: agentA, body: { agent: 's1', title: 'Merge it?' } })).json()) as { id: string };
+    const { call, agentA, secret, card } = await watchedRoute();
     const res = await call('POST', `/v1/cards/${card.id}/return`, { token: secret, body: { name: 'pr-watch', reason: 'acme/api#42 conflicts now.' } });
     assert.equal(res.status, 200);
     const back = (await res.json()) as { closed?: { kind: string; outcome: string } };
@@ -96,20 +102,14 @@ describe('an extension sends a card back', () => {
   });
 
   it('answers 400 for a null JSON body, rather than failing on a property read', async () => {
-    const { inbox, call, agentA } = await httpInbox();
-    const { token, secret } = await inbox.createToken('pr-watch', 'extension');
-    inbox.connectExtension({ token: token.id, role: 'extension' }, { name: 'pr-watch', hooks: ['card.changed'] }, () => {});
-    const card = (await (await call('POST', '/v1/cards', { token: agentA, body: { agent: 's1', title: 'Merge it?' } })).json()) as { id: string };
+    const { call, secret, card } = await watchedRoute();
     const res = await call('POST', `/v1/cards/${card.id}/return`, { token: secret, body: null });
     assert.equal(res.status, 400);
     assert.match(((await res.json()) as { error: string }).error, /says why/);
   });
 
   it('answers 409 when the person answered the card first, so a watch that raced an answer changes nothing', async () => {
-    const { inbox, call, agentA, owner } = await httpInbox();
-    const { token, secret } = await inbox.createToken('pr-watch', 'extension');
-    inbox.connectExtension({ token: token.id, role: 'extension' }, { name: 'pr-watch', hooks: ['card.changed'] }, () => {});
-    const card = (await (await call('POST', '/v1/cards', { token: agentA, body: { agent: 's1', title: 'Merge it?' } })).json()) as { id: string };
+    const { call, owner, secret, card } = await watchedRoute();
     await call('POST', `/v1/cards/${card.id}/answer`, { token: owner, body: { values: {}, comment: '' } });
     const res = await call('POST', `/v1/cards/${card.id}/return`, { token: secret, body: { name: 'pr-watch', reason: 'acme/api#42 conflicts now.' } });
     assert.equal(res.status, 409);
