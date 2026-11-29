@@ -38,12 +38,17 @@ describe('principles', () => {
 
   it('each row of the agent list shows what presence says about that agent, before the person writes', () => {
     // DP18: the person sees whether an agent is listening or offline before starting to write to it, and the row reads
-    // it from the agent list that presence fills, not from a state of its own. The field filters that list, and every
-    // row sends only to its own agent, so a card never goes to a name the section does not show.
+    // it from the agent list that presence fills, not from a state of its own. The field shows the agents online now and
+    // reads every agent through the search, and every row sends only to its own agent, so a card never goes to a name the
+    // section does not show.
     const panel = fs.readFileSync(path.join(ROOT, 'web/components.js'), 'utf8');
     const section = /export function AllAgents[\s\S]*?\n}\n/.exec(panel)?.[0] ?? '';
     const row = /function AgentRow[\s\S]*?\n}\n/.exec(panel)?.[0] ?? '';
-    assert.match(section, /const matches = searchAgents\(agents, query\)/, 'the field searches the agents of the inbox');
+    const list = fs.readFileSync(path.join(ROOT, 'web/agents.js'), 'utf8');
+    const shown = /export function visibleAgents[\s\S]*?\n}\n/.exec(list)?.[0] ?? '';
+    assert.match(section, /const matches = visibleAgents\(agents, query, writing\)/, 'the field shows the rows the list picks, and keeps the open row');
+    assert.match(shown, /query\.trim\(\) \? searchAgents\(agents, query\) : agents\.filter\(\(a\) => a\.online\)/, 'an empty field shows the agents online now, and a search reads every agent');
+    assert.match(shown, /a\.id === keep/, 'the row a message is written in stays while its field is open');
     assert.match(row, /\$\{agent\.status\}/, 'the state line is that row agent\'s, from the presence list');
     assert.doesNotMatch(section + row, /pickedAgent|h\('select'/, 'no drop-down and no pick stands between a row and its own agent');
   });
