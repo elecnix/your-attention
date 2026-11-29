@@ -93,10 +93,13 @@ flowchart TB
     ET["extension-token: extension"]
   end
   subgraph INBOX["inbox: your own, on a Node server, or hosted on a Durable Object at /i/inbox-id/"]
-    DB[("SHA-256 of each token, SHA-256 of the PIN key, PIN salt, sign-in codes, pairings, answer webhook headers and signing secrets, the VAPID private key, the push subscriptions of the owner's devices, each one-time code key's label, allowlist and SHA-256 checksum, with its tickets, and each secret record: ciphertext sealed to the session that received it, with its agent, name, deadline and how it ended, each passkey's credential id and public key with the origin it was made on, and one one-time challenge for a passkey sign-in")]
+    DB[("SHA-256 of each token, SHA-256 of the PIN key, PIN salt, sign-in codes, pairings, answer webhook headers and signing secrets, the VAPID private key, the push subscriptions of the owner's devices, each one-time code key's label, allowlist and SHA-256 checksum, the id of each device that sealed it and the wrap that device made, with its tickets, and each secret record: ciphertext sealed to the session that received it, with its agent, name, deadline and how it ended, each passkey's credential id and public key with the origin it was made on, and one one-time challenge for a passkey sign-in")]
   end
   subgraph OTPK["one-time code keys"]
-    OK["your own inbox: otp-keys.json, mode 0600, beside owner-token. Hosted: AES-GCM under the Worker secret OTP_KEY_SECRET"]
+    OK["your own inbox: otp-keys.json, mode 0600, beside owner-token. Hosted: a wrap that each of the person's devices made, which the inbox cannot open"]
+  end
+  subgraph DEVICE["the person's device: the page, or the command that enrolls a key for it"]
+    DK["a device key pair, whose private half never leaves the device"]
   end
   subgraph WORKER["hosted Worker"]
     KV[("invite codes, uses left")]
@@ -174,9 +177,12 @@ flowchart TB
   BK -- "the password on the standard input of ssh, through its encrypted channel, for one run" --> FSUDO
   FSUDO -- "what it printed, which the inbox masks" --> INBOX
   FSUDO -. "the audit line first, then sudo's own" .- FLOG
-  OJ -- "otp enroll, owner only: the key and a current code, once" --> INBOX
-  INBOX -- "the key, at enrollment" --> OK
-  OK -- "the key, inside one redemption, to compute one code" --> INBOX
+  OJ -- "otp enroll, owner only: the key and a current code, which the enrolling client checks" --> DK
+  DK -- "one wrap of the key's bytes per device, and the SHA-256 of those bytes" --> INBOX
+  INBOX -- "the key, at enrollment, to your own inbox alone" --> OK
+  OK -- "the key, inside one redemption of your own inbox, to compute one code" --> INBOX
+  INBOX -- "POST /v1/otp/redeem: the wrap and the card's key, which a device with a page open answers" --> DK
+  DK -- "the code, computed for this moment and sealed to the card's key" --> INBOX
   INBOX -- "agent stream: the answer to an approved otp card holds a ticket, never a code" --> CLIENT
   INBOX -- "POST /v1/otp/redeem by the posting session: one code, sealed to the card's key" --> GR
 ```
@@ -196,7 +202,7 @@ flowchart TB
 - A password for a privileged action is sealed to the broker key, never to a key on the card, so no agent session can open it. Your own inbox opens it in memory inside the owner's answer and refuses a command that differs from the card's. It then writes the password to the command's standard input, and stores only the output, with the password masked. The `serve` process keeps the broker key in memory and makes a new one at each start. The hosted inbox has no broker and refuses the card.
 - A privileged action on another machine runs over an `ssh` connection that the broker opens to the machine on the card, and to that one only. The password goes to the standard input of `ssh`, and from there to `sudo -S` on the far side. Argument lists, environment variables and files on either machine don't get it. When the connection fails, the run ends there, and the broker doesn't fall back to its own machine. The far side checks its own name, and writes the audit line to its system log before `sudo` starts. The broker uses the inbox user's `ssh` key. An agent that runs as that user can read the key too. On a machine whose sudoers rule doesn't ask for a password, an agent with that key can run the allowed commands.
 - A granted secret opens only in the memory of the session that posted the card, and each command gets it in its environment, never in argv or a file. In Claude Code the shell reads it from the channel's socket, mode 0600 in a folder of mode 0700, with a token that works once within 30 minutes. A revoke ends the grant before the next command.
-- A TOTP key is the one secret the inbox keeps whole, which is the exception to the first rule above. The inbox computes each code with an HMAC keyed by the key itself, and a hash of the key computes nothing. Your own inbox keeps the keys in `otp-keys.json`, mode 0600, beside `owner-token`, and stores only each key's label, allowlist and SHA-256 checksum in SQLite. The hosted inbox encrypts each key with AES-GCM under a key that HKDF derives from the Worker secret `OTP_KEY_SECRET` and the inbox's id. At enrollment, the owner gives the key to the inbox, once. After that, no route, page, terminal client or agent gets the key back. The inbox computes a code only when the session that posted an approved otp card redeems its ticket, and the code leaves the inbox sealed to that card's public key alone. The inbox records when it issued a code, never the code. [SPEC.md](SPEC.md#key-storage) holds the details.
+- A TOTP key is the one secret your own inbox keeps whole, which is the exception to the first rule above: each code comes from an HMAC keyed by the key itself, and a hash of the key computes nothing. Your own inbox keeps the keys in `otp-keys.json`, mode 0600, beside `owner-token`, and stores only each key's label, allowlist and SHA-256 checksum in SQLite. The hosted inbox never receives the key: the enrolling device checks it against a current code and seals it to itself. The storage keeps one wrap per device, which the Worker's code cannot open and the Worker secret `OTP_KEY_SECRET` no longer opens. After enrollment, no route, page, terminal client or agent gets the key back. A code is computed only when the session that posted an approved otp card redeems its ticket. Your own inbox computes it. A hosted inbox gets it from a device that stores a wrap, and fails the redemption when no such device has a page open, rather than compute it in the Worker. The code leaves sealed to that card's public key alone, and the inbox records when it issued a code, never the code. A key the old Worker-secret scheme enrolled is refused with a sentence that says to enroll it again. [SPEC.md](SPEC.md#key-storage) holds the details.
 - An agent's answer webhook gets nothing until the person approves it on its system card. The inbox keeps the header values the agent gave, and sends them only to that webhook, never to a client or a page. The signing secret goes to the agent once.
 - The inbox makes its own VAPID key pair for Web Push and keeps the private half in its storage, never in a route, a log or the repository. Each push device belongs to the owner token that saved it, and revoking the token removes it. A push contains only the card's title and id, encrypted for the device, so the service that relays it cannot read it.
 - An invite code is the operator's secret. The hosted inbox keeps only its invite id, the first 16 hex digits of the code's SHA-256, for usage counts.

@@ -3,7 +3,7 @@
 import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api, h, notify, report, store, time, unlockToken, withUnlock } from './env.js';
 import { PasskeyForm, PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
-import { Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState } from './components.js';
+import { OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState } from './components.js';
 import { after, agentName, buildQueue, movePin, notifies, reassignments, samePin, SECTION_ID } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
 import { sweepNotices } from './push.js';
@@ -13,6 +13,7 @@ import { highlightParts, matchCard, searchTerms } from './search.js';
 import { arrivals, notifiable, readFocusMode, releaseNotice } from './focus.js';
 import { Anchors, clearRemarks, readRemarks } from './remarks.js';
 import { settingsWrites } from './settings-writes.js';
+import { answerMint, deviceId } from './otp-device.js';
 
 const { React, createRoot } = window.__OpenUI;
 
@@ -136,6 +137,8 @@ export function App() {
   // While the page sets a PIN, the inbox closes the page socket, and the page must not show the lock screen meanwhile.
   const settingPinRef = React.useRef(false);
   const connRef = React.useRef(null);
+  // This browser's device id, when it stores a key for the codes a hosted inbox asks it for.
+  const deviceRef = React.useRef(undefined);
   // A locked tab keeps its connections closed, even when the address changes.
   const lockedRef = React.useRef(false);
   lockedRef.current = auth === 'locked';
@@ -363,10 +366,12 @@ export function App() {
     let ping;
     let retry;
     let closed = false;
-    const onEvent = (type) => {
+    const onEvent = (type, event) => {
       if (type === 'beat' || type === 'pong') { last = Date.now(); setUp(true); }
       if (type === 'change' || type === 'presence') refreshRef.current();
       if (type === 'code') setCodeReady(true);
+      // The inbox asks this browser for a code from a key it stores. The answer holds no word the person reads.
+      if (type === 'otp.mint' && event) answerMint(event, BASE);
     };
     const stop = () => {
       if (es) es.close();
@@ -377,7 +382,7 @@ export function App() {
     // The server-sent event stream, for an inbox that serves no page socket. It is not a resting place: the hosted
     // build refuses it with 410, so a stream that fails sends the page back to the socket instead of leaving it dead.
     const overStream = () => {
-      es = new EventSource(withUnlock(`${BASE}v1/events?viewer=${encodeURIComponent(VIEWER)}`));
+      es = new EventSource(withUnlock(`${BASE}v1/events?viewer=${encodeURIComponent(VIEWER)}${deviceRef.current ? `&device=${encodeURIComponent(deviceRef.current)}` : ''}`));
       es.onopen = () => refreshRef.current();
       es.onerror = () => {
         if (closed) return;
@@ -387,6 +392,7 @@ export function App() {
         retry = setTimeout(overSocket, 5000);
       };
       for (const type of ['beat', 'change', 'presence', 'code']) es.addEventListener(type, () => onEvent(type));
+      es.addEventListener('otp.mint', (e) => { try { onEvent('otp.mint', JSON.parse(e.data)); } catch {} });
     };
     // Where a socket is served, a plain request on its address answers 200. The status classifies a failed upgrade,
     // which the browser reports without one: 410, 404 and 426 mean this inbox serves no page socket, and 423 means
@@ -406,7 +412,7 @@ export function App() {
     let refusals = 0;
     const overSocket = () => {
       let opened = false;
-      ws = new WebSocket(new URL(withUnlock(`${BASE}v1/ws?page=1&viewer=${encodeURIComponent(VIEWER)}`), location.href).href.replace(/^http/, 'ws'));
+      ws = new WebSocket(new URL(withUnlock(`${BASE}v1/ws?page=1&viewer=${encodeURIComponent(VIEWER)}${deviceRef.current ? `&device=${encodeURIComponent(deviceRef.current)}` : ''}`), location.href).href.replace(/^http/, 'ws'));
       ws.onopen = () => {
         opened = true;
         refusals = 0;
@@ -415,7 +421,7 @@ export function App() {
         beat();
         ping = setInterval(beat, 2000);
       };
-      ws.onmessage = (m) => { try { onEvent(JSON.parse(m.data).type); } catch {} };
+      ws.onmessage = (m) => { try { const ev = JSON.parse(m.data); onEvent(ev.type, ev); } catch {} };
       ws.onclose = async () => {
         clearInterval(ping);
         if (closed) return;
@@ -429,11 +435,15 @@ export function App() {
         retry = setTimeout(overSocket, Math.min(500 * 2 ** refusals, 15000));
       };
     };
-    const connect = () => signIn().then(() => {
-      stop();
-      refreshRef.current();
-      overSocket();
-    });
+    const connect = async () => {
+      // The socket says which device this browser holds the key for, so the inbox asks it for a code.
+      deviceRef.current = await deviceId().catch(() => undefined);
+      return signIn().then(() => {
+        stop();
+        refreshRef.current();
+        overSocket();
+      });
+    };
     connRef.current = { connect, stop };
     connect();
     const onHash = () => { if (!lockedRef.current) connect(); };
@@ -929,6 +939,7 @@ export function App() {
       h('span', { className: `pill status-pill ${up ? 'on' : 'down'}`, title: up ? 'Inbox connected' : reach === 'reconnecting' ? 'Inbox reconnecting' : 'Inbox unreachable' }, h('span', { className: 'pill-text' }, up ? 'Inbox connected' : reach === 'reconnecting' ? 'Inbox reconnecting' : 'Inbox unreachable')),
       h(TemplatesLink, { cards: state ? state.cards : [], presence: state ? state.presence : {} }),
       h(DevicesLink),
+      h(OneTimeCodesLink, { onDevice: (id) => { deviceRef.current = id; if (connRef.current) connRef.current.connect(); } }),
       h(PhoneLink),
       // The release the inbox runs, on hover, so a deployment can be told apart without opening anything.
       h('a', { className: 'repo', href: 'https://github.com/elecnix/your-attention', target: '_blank', rel: 'noopener noreferrer', 'aria-label': 'Your Attention on GitHub', title: release ? `Your Attention ${release} on GitHub` : 'Your Attention on GitHub' },

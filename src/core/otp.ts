@@ -1,8 +1,11 @@
-// One-time codes: the inbox keeps a TOTP key, such as the authenticator key of an npm account, and computes a code
+// One-time codes: an inbox holds a TOTP key, such as the authenticator key of an npm account, and a code comes back
 // when an agent redeems the ticket that the person's approval of an `otp` card minted. The digits go to the agent's
 // session sealed to the card's public key, and nothing else ever holds them: not the answer, not a log, not a hook.
-// SPEC.md#one-time-codes holds the contract. Web Crypto only, so your own inbox and the hosted one share it.
+// Your own inbox keeps each key in a file its user reads. A hosted inbox keeps only ciphertext sealed to the person's
+// devices, which it cannot open, so a code needs one of those devices online to compute it. SPEC.md#one-time-codes
+// holds the contract. Web Crypto only, so your own inbox and the hosted one share it.
 import { InboxError } from './inbox.ts';
+import type { Sealed } from './types.ts';
 
 /** RFC 6238 with the parameters every authenticator app and npm use: HMAC-SHA-1, six digits, 30-second steps. */
 export const STEP_MS = 30_000;
@@ -20,10 +23,53 @@ export const MAX_PURPOSE_CHARS = 300;
 export const KEY_LABEL = /^[a-z0-9][a-z0-9._-]{0,39}$/;
 /** An agent id, as a session reports it on its stream. */
 export const AGENT_ID = /^\S{1,80}$/;
+/** How long a device has to compute a code after a redemption asks it. A code lives 30 seconds, so a wait past this
+ * fails the redemption instead of handing back a step that has gone. */
+export const MINT_MS = 15_000;
+/** A device id, as the page that keeps a key pair makes it, or as a client chose one. */
+export const DEVICE_ID = /^[\w-]{4,64}$/;
 
-/** Where an inbox keeps its keys. Your own inbox writes a file of mode 0600 in its home folder; the hosted inbox
- * encrypts each key under a Worker secret. The inbox reads a key only inside a redemption, to compute one code. */
-export interface OtpKeyStore {
+/** A device that stores the sealed copy of at least one key: the page that enrolled it, or one a client sealed to. */
+export interface OtpDevice {
+  id: string;
+  name: string;
+  /** The device's RSA public key as JSON Web Key text. Only the device holds the private half, so an inbox cannot open
+   * a wrap. */
+  publicKey: string;
+  enrolledAt: number;
+}
+
+/** A device as the owner reads it, with the keys it stores the only wrap of. */
+export interface OtpDeviceInfo extends OtpDevice {
+  keys: string[];
+}
+
+/** What the inbox asks a device for: the wrap it stores, the checksum of the key's bytes, and the card's public key
+ * the code is sealed to. A device opens the wrap, checks the bytes against the checksum, computes the code, and seals
+ * it to the card's key. */
+export interface OtpMint {
+  type: 'otp.mint';
+  id: string;
+  device: string;
+  key: string;
+  purpose: string;
+  field: string;
+  card: string;
+  wrapped: Sealed;
+  checksum: string;
+  publicKey: string;
+  deadline: number;
+}
+
+/** What a hosted inbox stores for one key: a wrap per device that sealed it, or a row the Worker-secret scheme wrote,
+ * which this inbox no longer opens. */
+export type StoredOtpKey = { kind: 'device'; wraps: Record<string, Sealed> } | { kind: 'legacy' };
+
+/** Where an inbox keeps its keys, and what a redemption needs from it. Your own inbox writes a file of mode 0600 in its
+ * home folder, and reads a key inside a redemption to compute one code. The hosted inbox stores only what a device
+ * sealed: it never opens a wrap, and a redemption asks a device that stores one for the code. */
+export interface FileOtpKeys {
+  readonly mode: 'file';
   /** Which inbox holds the keys, and how, in a phrase the card shows: "your own inbox on mbp, in a file only its
    * user reads". */
   readonly holder: string;
@@ -33,6 +79,20 @@ export interface OtpKeyStore {
   remove(label: string): Promise<void>;
 }
 
+export interface DeviceOtpKeys {
+  readonly mode: 'device';
+  readonly holder: string;
+  /** Add `device`'s wrap of the key's bytes, keeping the wraps of the other devices. */
+  save(label: string, device: string, wrapped: Sealed): Promise<void>;
+  /** The wraps this inbox stores for a key, or the mark of a row an earlier scheme wrote, which it cannot open. */
+  load(label: string): Promise<StoredOtpKey | undefined>;
+  /** Drop one device's wrap, as removing the device does. */
+  drop(label: string, device: string): Promise<void>;
+  remove(label: string): Promise<void>;
+}
+
+export type OtpKeyStore = FileOtpKeys | DeviceOtpKeys;
+
 /** What the inbox keeps about an enrolled key in its own storage. The key itself stays in the key store. */
 export interface OtpKeyRecord {
   label: string;
@@ -41,6 +101,8 @@ export interface OtpKeyRecord {
   /** SHA-256 of the key's bytes, hex, taken at enrollment, so a key that changed in storage is refused. */
   checksum: string;
   enrolledAt: number;
+  /** The devices that store a wrap of this key, by id. A hosted inbox reads it to know whom to ask for a code. */
+  wraps?: string[];
   /** When the inbox last issued a code from this key. Never which code. */
   lastIssuedAt?: number;
 }
@@ -51,6 +113,15 @@ export interface OtpKeyInfo {
   allow: string[];
   enrolledAt: number;
   lastIssuedAt?: number;
+  /** The devices that store a wrap of this key, by id. */
+  wraps?: string[];
+  /** A key the Worker-secret scheme enrolled, which this inbox no longer opens: it needs enrolling again. */
+  legacy?: true;
+}
+
+/** What a hosted inbox says about a key an earlier scheme enrolled: it opens nothing, and the person enrolls it again. */
+export function otpLegacyText(label: string): string {
+  return `the key ${label} was enrolled under the Worker-secret scheme this inbox no longer opens: enroll it again from the page, or with \`your-attention otp enroll ${label}\`. The inbox sent no code`;
 }
 
 /** A ticket the person's approval minted, in the inbox's storage. */

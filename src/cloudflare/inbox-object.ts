@@ -10,7 +10,7 @@ import { dataPoint } from '../core/telemetry.ts';
 import type { PresenceOrigin, Role } from '../core/types.ts';
 import { notifies } from '../../web/queue.js';
 import { DurableSqlStorage, R2Blobs } from './storage.ts';
-import { sealedOtpKeys } from './otp-keys.ts';
+import { deviceOtpKeys } from './otp-keys.ts';
 import type { Env } from './worker.ts';
 
 /** What each agent socket keeps across hibernation. */
@@ -18,6 +18,8 @@ interface SocketAttachment {
   /** Set for the inbox page's socket, which carries page events. */
   page?: boolean;
   viewer?: string | undefined;
+  /** The device whose key the page holds, which the inbox asks for a one-time code. */
+  device?: string | undefined;
   /** A page that needs the PIN, and the id of the unlock token it opened with. */
   gated?: boolean;
   unlock?: string | undefined;
@@ -109,8 +111,11 @@ export class InboxObject {
     this.inbox = new Inbox(storage, Date.now, new R2Blobs(env.FILES, ctx.id.toString()), {
       build: workerBuild(env.COMMIT),
       keepPresence: true,
-      // One-time code keys, encrypted under the Worker secret. Without it the inbox keeps none and refuses an otp card.
-      otpKeys: env.OTP_KEY_SECRET ? sealedOtpKeys(env.OTP_KEY_SECRET, ctx.id.toString(), storage) : undefined,
+      // One-time code keys, sealed on the person's devices: the inbox stores only ciphertext it cannot open, and a
+      // code needs a device of the person's online. The Worker secret OTP_KEY_SECRET opens nothing here.
+      otpKeys: deviceOtpKeys(storage),
+      // A redemption waits on a device inside the request, so the alarm is set when that wait registers its deadline.
+      onAlarmNeeded: () => { void this.schedule(); },
       uploadLimitBytes: uploadLimit(env.UPLOAD_LIMIT_BYTES),
       storageLimitBytes: limit(env.STORAGE_LIMIT_BYTES),
       shownCardLimit: limit(env.SHOWN_CARDS_LIMIT),
@@ -135,7 +140,7 @@ export class InboxObject {
   private attach(ws: WebSocket, resumed = false): Conn {
     const a = ws.deserializeAttachment() as SocketAttachment;
     if (a.page) {
-      const conn = pageSocket(this.inbox, { send: (t) => ws.send(t), close: (c, r) => ws.close(c, r) }, a.viewer, a.gated ? { unlock: a.unlock } : undefined);
+      const conn = pageSocket(this.inbox, { send: (t) => ws.send(t), close: (c, r) => ws.close(c, r) }, a.viewer, a.gated ? { unlock: a.unlock } : undefined, a.device);
       this.sockets.set(ws, conn);
       return conn;
     }
@@ -244,7 +249,8 @@ export class InboxObject {
         const server = pair[1];
         this.ctx.acceptWebSocket(server, ['page']);
         const viewer = url.searchParams.get('viewer') ?? undefined;
-        server.serializeAttachment({ page: true, viewer: viewer && /^[\w-]{4,64}$/.test(viewer) ? viewer : undefined, gated: gate.gated, unlock: gate.unlock, agent: '', token: token.id, role: token.role, connectedAt: Date.now() } satisfies SocketAttachment);
+        const device = url.searchParams.get('device') ?? undefined;
+        server.serializeAttachment({ page: true, viewer: viewer && /^[\w-]{4,64}$/.test(viewer) ? viewer : undefined, ...(device ? { device } : {}), gated: gate.gated, unlock: gate.unlock, agent: '', token: token.id, role: token.role, connectedAt: Date.now() } satisfies SocketAttachment);
         this.attach(server);
         await this.schedule();
         return new Response(null, { status: 101, webSocket: pair[0] });

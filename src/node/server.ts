@@ -215,8 +215,9 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
       const gate = await inbox.pinGate(t, !auth?.startsWith('Bearer '), u.searchParams.get('unlock'));
       if (gate.locked) { socket.end('HTTP/1.1 423 Locked\r\n\r\n'); return; }
       const viewer = u.searchParams.get('viewer') ?? undefined;
+      const device = u.searchParams.get('device') ?? undefined;
       wss.handleUpgrade(req, socket, head, (ws) => {
-        const conn = pageSocket(inbox, { send: (text) => ws.send(text), close: (c, r) => ws.close(c, r) }, viewer && /^[\w-]{4,64}$/.test(viewer) ? viewer : undefined, gate.gated ? { unlock: gate.unlock } : undefined);
+        const conn = pageSocket(inbox, { send: (text) => ws.send(text), close: (c, r) => ws.close(c, r) }, viewer && /^[\w-]{4,64}$/.test(viewer) ? viewer : undefined, gate.gated ? { unlock: gate.unlock } : undefined, device);
         ws.on('message', (d) => conn.message(String(d)));
         ws.on('close', () => conn.close());
       });

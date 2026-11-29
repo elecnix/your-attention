@@ -7,8 +7,8 @@ import { newSecret, pairingCode, randomId, sha256 } from './crypto.ts';
 import { readShortCode, shortCode } from './sign-in.ts';
 import { parse, test as testRule, type Value } from './expr.ts';
 import { HOOK_VERSION, HOOKS, deliverWebhook, isHook, postSigned, waitText, type ExtensionRegistration, type HookEvent, type HookName, type Verdict, type Webhook } from './hooks.ts';
-import { isSealed, newSealKeys, oneTimeCodes, openSealed, privilegedActions, sealedFields, sealValue, secretAccesses, secretInputs, withoutSealed, type OtpField, type PrivilegedField } from './sealed.ts';
-import { AGENT_ID, isOtpApproval, isOtpDecline, issueCode, KEY_LABEL, keyChecksum, readKey, TICKET_MS, utc, verifyTotp, type OtpApproval, type OtpKeyInfo, type OtpKeyRecord, type OtpKeyStore, type OtpTicket } from './otp.ts';
+import { checkPublicKey, isSealed, newSealKeys, oneTimeCodes, openSealed, type OtpField, privilegedActions, type PrivilegedField, sealedFields, sealValue, secretAccesses, secretInputs, withoutSealed } from './sealed.ts';
+import { AGENT_ID, DEVICE_ID, isOtpApproval, isOtpDecline, issueCode, KEY_LABEL, keyChecksum, MINT_MS, otpLegacyText, readKey, STEP_MS, stepOf, TICKET_MS, utc, verifyTotp, type OtpApproval, type OtpDevice, type OtpDeviceInfo, type OtpKeyInfo, type OtpKeyRecord, type OtpKeyStore, type OtpMint, type OtpTicket, type StoredOtpKey } from './otp.ts';
 import { commandDifference, machineDifference, maskPassword, MAX_COMMAND_CHARS, MAX_OUTPUT_CHARS, readSeal, type AuditEntry, type BrokerKey, type PrivilegedRun, type PrivilegedRunner } from './privileged.ts';
 import { GRANT_MAX_MS, type AccessGrant, type SecretQuery, type SecretSources, type SourceInfo, type Candidate } from './secret-sources.ts';
 import { endReason, endSecret, initialCeiling, isGrantValue, MAX_RETENTION_MS, newSecretId, noteOpened, sameSealed, secretInfo, secretLive, TOMBSTONE_MS } from './secret-records.ts';
@@ -165,8 +165,17 @@ function otpNotAllowed(agent: string, key: string): string {
   return `session ${agent} may not ask for a code from the key ${key}. The person allows it with \`your-attention otp allow ${key} ${agent}\`, then the session posts the card again`;
 }
 
-function keyInfo(r: OtpKeyRecord): OtpKeyInfo {
-  return { label: r.label, allow: r.allow, enrolledAt: r.enrolledAt, ...(r.lastIssuedAt === undefined ? {} : { lastIssuedAt: r.lastIssuedAt }) };
+/** What the owner reads about a key. `hosted` is true when the store keeps only device wraps, where a record with no
+ * wrap of its own is a row an earlier scheme wrote and this inbox no longer opens. */
+function keyInfo(r: OtpKeyRecord, hosted: boolean): OtpKeyInfo {
+  return {
+    label: r.label,
+    allow: r.allow,
+    enrolledAt: r.enrolledAt,
+    ...(r.lastIssuedAt === undefined ? {} : { lastIssuedAt: r.lastIssuedAt }),
+    ...(r.wraps?.length ? { wraps: r.wraps } : {}),
+    ...(hosted && !r.wraps?.length ? { legacy: true as const } : {}),
+  };
 }
 
 /** A list of agent ids, each as a session reports it. */
@@ -212,6 +221,13 @@ export interface InboxOptions {
   /** Where this inbox keeps the TOTP keys the owner enrolled: a file on your own inbox's machine, encrypted storage on the hosted
    * inbox. Without it, the inbox takes no otp card and enrolls no key. */
   otpKeys?: OtpKeyStore | undefined;
+  /** How long a redemption waits for a device that stores the key to compute its code. The default is `MINT_MS`, and a
+   * test passes a shorter one. */
+  otpMintMs?: number | undefined;
+  /** Called when a call registers a deadline it still waits on, so the platform sets its alarm now rather than after
+   * the call returns. The Durable Object passes its schedule(), because a redemption waits on the device inside the
+   * request; your own inbox sweeps every second and passes nothing. */
+  onAlarmNeeded?: (() => void) | undefined;
   /** Whether a new card pushes to a device that collapsed these groups. The page's own rule, `notifies` in web/queue.js,
    * which an adapter passes in because the core imports only the core. Without it, every new card pushes to every device. */
   pushRule?: ((state: ReturnType<Inbox['summaryState']>, card: CardSummary, collapsed: ReadonlySet<string>) => boolean) | undefined;
@@ -521,6 +537,15 @@ export function answerId(card: string, savedAt: number): string {
 type AgentSend = (ev: AgentEvent) => void;
 type PageSend = (ev: PageEvent) => void;
 
+/** One code request a redemption waits on. `settle` ends the wait, and a second answer to the same request finds it
+ * gone. */
+interface PendingMint {
+  device: string;
+  /** When the wait ends, which nextDeadline() reports so the platform alarm calls sweep() at it. */
+  deadline: number;
+  settle: (result: { sealed: Sealed } | { error: string }) => void;
+}
+
 /** A token's default tags, by agent id, as the inbox stores them under one `meta` key. */
 interface DefaultTagRow {
   token: string;
@@ -611,6 +636,12 @@ export class Inbox {
   /** Each ticket a redemption is computing a code for, claimed before the first await, so two redemptions at the same
    * moment give one code. */
   private readonly claimedTickets = new Set<string>();
+  private readonly otpMintMs: number;
+  private readonly alarmNeeded: (() => void) | undefined;
+  /** The open page connections of each device, by device id, so the inbox asks only a device that stores a key. */
+  private readonly devicePages = new Map<string, Set<PageSend>>();
+  /** The code requests a redemption waits on, each with the device it went to, so the answer reaches its own wait. */
+  private readonly mints = new Map<string, PendingMint>();
   private readonly agents = new Map<string, Set<AgentSend>>();
   private readonly instances = new WeakMap<AgentSend, string>();
   /** Each candidate a lookup of the last hour returned, keyed by every metadata field it carries, with when that ends.
@@ -666,6 +697,8 @@ export class Inbox {
       this.runners.set(r.machine, r);
     }
     this.otpKeys = opts.otpKeys;
+    this.otpMintMs = opts.otpMintMs ?? MINT_MS;
+    this.alarmNeeded = opts.onAlarmNeeded;
     // Workers refuse a fetch called as a method of another object, so the default calls it bare.
     this.fetcher = opts.fetch ?? ((input, init) => fetch(input, init));
     this.pushRule = opts.pushRule;
@@ -716,6 +749,7 @@ export class Inbox {
     if (closes) times.push(closes.dueAt);
     for (const d of this.store.list<OutboxItem>('outbox')) times.push(d.nextAt);
     for (const s of this.store.list<SentCard>('sent')) times.push(s.sentAt + SENT_KEEP_MS);
+    for (const m of this.mints.values()) times.push(m.deadline);
     for (const r of this.store.list<SecretRecord>('secrets')) {
       if (r.state === 'live') times.push(r.expiresAt);
       else if (r.endedAt !== undefined) times.push(r.endedAt + TOMBSTONE_MS);
@@ -2887,11 +2921,13 @@ export class Inbox {
   /** The OneTimeCode fields of a body, checked against the keys this inbox holds and the posting session: their names. */
   private checkOtp(fields: OtpField[], agent: string, taken: string[]): string[] {
     if (!fields.length) return [];
-    if (!this.otpKeys) throw new InboxError(400, 'this inbox keeps no one-time code keys, so it cannot compute a code. Your own inbox keeps them, and a hosted one does once its operator sets OTP_KEY_SECRET');
+    if (!this.otpKeys) throw new InboxError(400, 'this inbox keeps no one-time code keys: your own inbox keeps them, and a hosted one keeps the ciphertext a device sealed');
     for (const f of fields) {
       if (taken.includes(f.name)) throw new InboxError(400, `${f.name} names both a one-time code and another sealed field: give each its own name`);
       const record = this.store.get<OtpKeyRecord>('otpkeys', f.key);
       if (!record) throw new InboxError(400, `no key named ${f.key} is enrolled in this inbox. The person enrolls it with \`your-attention otp enroll ${f.key} --allow ${agent}\``);
+      // A hosted inbox opens nothing an earlier scheme wrapped, and a ticket approved for it could never mint a code.
+      if (this.otpKeys.mode === 'device' && !record.wraps?.length) throw new InboxError(400, otpLegacyText(f.key));
       if (!record.allow.includes(agent)) throw new InboxError(403, otpNotAllowed(agent, f.key));
     }
     return fields.map((f) => f.name);
@@ -2946,27 +2982,93 @@ export class Inbox {
 
   private ownerOnly(caller: Caller, what: string): OtpKeyStore {
     if (caller.role !== 'owner') throw new InboxError(403, `only the owner ${what}`);
-    if (!this.otpKeys) throw new InboxError(404, 'this inbox keeps no one-time code keys. Your own inbox keeps them, and a hosted one does once its operator sets OTP_KEY_SECRET');
+    if (!this.otpKeys) throw new InboxError(404, 'this inbox keeps no one-time code keys: your own inbox keeps them, and a hosted one keeps the ciphertext a device sealed');
     return this.otpKeys;
   }
 
-  /** The keys enrolled here, and which inbox holds them. Never a key or its checksum. */
-  otpKeyList(caller: Caller): { holder: string; keys: OtpKeyInfo[] } {
+  /** The keys enrolled here, which inbox holds them, and how. Never a key or its checksum. */
+  otpKeyList(caller: Caller): { mode: 'file' | 'device'; holder: string; keys: OtpKeyInfo[] } {
     const store = this.ownerOnly(caller, 'lists the one-time code keys');
-    return { holder: store.holder, keys: this.store.list<OtpKeyRecord>('otpkeys').map(keyInfo) };
+    const hosted = store.mode === 'device';
+    return { mode: store.mode, holder: store.holder, keys: this.store.list<OtpKeyRecord>('otpkeys').map((r) => keyInfo(r, hosted)) };
   }
 
-  /** Enroll a key, or replace one with the same label. `code` is the current code of the person's authenticator, which
-   * proves the key was copied whole: a key that does not produce it is refused, so it never sends a code npm rejects. */
-  async otpEnroll(caller: Caller, label: string, input: { key?: unknown; code?: unknown; allow?: unknown }): Promise<OtpKeyInfo> {
+  /** The devices that store a sealed key, each with the keys it stores a wrap of. */
+  otpDevices(caller: Caller): OtpDeviceInfo[] {
+    this.ownerOnly(caller, 'lists the devices that store one-time code keys');
+    return this.deviceInfos();
+  }
+
+  private deviceInfos(): OtpDeviceInfo[] {
+    const records = this.store.list<OtpKeyRecord>('otpkeys');
+    return this.store.list<OtpDevice>('otpdevices').map((d) => ({ ...d, keys: records.filter((r) => r.wraps?.includes(d.id)).map((r) => r.label).sort() }));
+  }
+
+  /** Register a device, or name it again. The id keeps the public key it enrolled with: a wrap it stores opens with that
+   * key alone, so another key under the id would leave the wrap unopenable. */
+  otpDeviceAdd(caller: Caller, id: string, input: { name?: unknown; publicKey?: unknown }): OtpDeviceInfo {
+    const store = this.ownerOnly(caller, 'registers a device that stores one-time code keys');
+    if (store.mode !== 'device') throw new InboxError(400, 'this inbox keeps its keys in a file its own user reads, so no device stores a wrap: a hosted inbox keeps only ciphertext sealed to your devices');
+    const deviceId = String(id ?? '');
+    if (!DEVICE_ID.test(deviceId)) throw new InboxError(400, 'a device id is 4 to 64 letters, digits, dashes or underscores, such as the one the page made');
+    const publicKey = String(input.publicKey ?? '');
+    checkPublicKey(`device ${deviceId}`, publicKey);
+    const before = this.store.get<OtpDevice>('otpdevices', deviceId);
+    if (before && before.publicKey !== publicKey) throw new InboxError(409, `device ${deviceId} is enrolled with another key: remove it first, because a wrap it stores opens with the key it enrolled with`);
+    const name = String(input.name ?? '').trim().slice(0, 80);
+    const device: OtpDevice = { id: deviceId, name: name || before?.name || 'a device', publicKey, enrolledAt: before?.enrolledAt ?? this.now() };
+    this.store.put('otpdevices', deviceId, device);
+    this.emit({ type: 'change', card: '' });
+    return this.deviceInfos().find((d) => d.id === deviceId)!;
+  }
+
+  /** Remove a device and the wraps it stores. A key with no other wrap would be unusable, so the inbox refuses that and
+   * names the key. */
+  async otpDeviceRemove(caller: Caller, id: string): Promise<void> {
+    const store = this.ownerOnly(caller, 'removes a device that stores one-time code keys');
+    if (store.mode !== 'device') throw new InboxError(400, 'this inbox keeps its keys in a file its own user reads, so it has no devices to remove');
+    const deviceId = String(id ?? '');
+    const device = this.store.get<OtpDevice>('otpdevices', deviceId);
+    if (!device) throw new InboxError(404, `no device ${deviceId} is enrolled here`);
+    const records = this.store.list<OtpKeyRecord>('otpkeys').filter((r) => r.wraps?.includes(deviceId));
+    const stranded = records.filter((r) => r.wraps?.length === 1);
+    if (stranded.length) {
+      throw new InboxError(409, `the key ${stranded.map((r) => r.label).join(', ')} is sealed only to device ${deviceId}: removing it leaves that key unusable. Remove the key first, or enroll it on another device that stores it`);
+    }
+    for (const r of records) {
+      await store.drop(r.label, deviceId);
+      const latest = this.store.get<OtpKeyRecord>('otpkeys', r.label);
+      if (latest) this.store.put('otpkeys', r.label, { ...latest, wraps: (latest.wraps ?? []).filter((d) => d !== deviceId) });
+    }
+    this.store.delete('otpdevices', deviceId);
+    this.emit({ type: 'change', card: '' });
+  }
+
+  /** Enroll a key, or replace one with the same label. Your own inbox takes the key and checks it against the current
+   * code the person's authenticator shows, so a key copied wrong is refused. A hosted inbox never receives the key: a
+   * device checks the code and seals the bytes, and the inbox stores the wrap its own key cannot open. */
+  async otpEnroll(caller: Caller, label: string, input: { key?: unknown; code?: unknown; allow?: unknown; device?: unknown; wrapped?: unknown; checksum?: unknown }): Promise<OtpKeyInfo> {
     const store = this.ownerOnly(caller, 'enrolls a one-time code key');
     const name = String(label ?? '');
     if (!KEY_LABEL.test(name)) throw new InboxError(400, 'a key label is 1 to 40 lowercase letters, digits, dots, dashes or underscores, such as npm');
     // Enrolling a key again, as a damaged key's message asks, keeps the sessions it allowed unless the call names others,
     // so a ticket approved before the repair still redeems.
     const allow = input.allow === undefined ? (this.store.get<OtpKeyRecord>('otpkeys', name)?.allow ?? []) : agentList(input.allow);
-    const key = readKey(String(input.key ?? ''));
     const at = this.now();
+    if (store.mode === 'device') {
+      if (input.key !== undefined || input.code !== undefined) throw new InboxError(400, 'this hosted inbox keeps only keys a device sealed: enroll from the page, or with `your-attention otp enroll`, which seals the key on the device before anything is sent. A plain key belongs in an inbox of your own, on your computer');
+      const deviceId = String(input.device ?? '');
+      const device = this.store.get<OtpDevice>('otpdevices', deviceId);
+      if (!device) throw new InboxError(400, `no device ${deviceId || '(none named)'} is enrolled here: open the page on the device that should compute this key's codes, then enroll there, or name a device the owner registered`);
+      if (!isSealed(input.wrapped)) throw new InboxError(400, 'the sealed key must be the wrap a device made: an RSA-OAEP-256+A256GCM seal, which the page or the command makes with its own key');
+      const checksum = String(input.checksum ?? '');
+      if (!/^[0-9a-f]{64}$/.test(checksum)) throw new InboxError(400, "the checksum must be the SHA-256 of the key's bytes, as 64 lowercase hex digits");
+      await store.save(name, device.id, input.wrapped);
+      const record: OtpKeyRecord = { label: name, allow, checksum, enrolledAt: at, wraps: [...new Set([...(this.store.get<OtpKeyRecord>('otpkeys', name)?.wraps ?? []), device.id])] };
+      this.store.put('otpkeys', name, record);
+      return keyInfo(record, true);
+    }
+    const key = readKey(String(input.key ?? ''));
     if (!(await verifyTotp(key, String(input.code ?? '').replace(/\s/g, ''), at))) {
       throw new InboxError(400, `the code does not match the key at ${utc(at)}: check that you copied the whole key, then type the code your authenticator shows now`);
     }
@@ -2974,7 +3076,7 @@ export class Inbox {
     await store.save(name, key);
     const record: OtpKeyRecord = { label: name, allow, checksum, enrolledAt: at };
     this.store.put('otpkeys', name, record);
-    return keyInfo(record);
+    return keyInfo(record, false);
   }
 
   /** Add or remove agent ids from a key's allowlist. */
@@ -2987,7 +3089,7 @@ export class Inbox {
     const allow = [...record.allow.filter((a) => !remove.includes(a)), ...add.filter((a) => !record.allow.includes(a))];
     const next = { ...record, allow };
     this.store.put('otpkeys', record.label, next);
-    return keyInfo(next);
+    return keyInfo(next, this.otpKeys?.mode === 'device');
   }
 
   async otpRemove(caller: Caller, label: string): Promise<void> {
@@ -3018,14 +3120,31 @@ export class Inbox {
     if (!record.allow.includes(agent)) throw new InboxError(403, otpNotAllowed(agent, ticket.key));
     if (this.claimedTickets.has(id)) throw new InboxError(409, `ticket ${id} is being redeemed by another call: a ticket gives one code`);
     this.claimedTickets.add(id);
-    let issued: { code: string; expiresAt: number };
+    let issued: { expiresAt: number };
     let sealed: Sealed;
     try {
-      let key: Uint8Array | undefined;
-      try { key = await store.load(ticket.key); } catch (e) { throw new InboxError(500, `the key ${ticket.key} is damaged: ${(e as Error)?.message || 'it does not decrypt'}. The inbox sent no code. Enroll it again with \`your-attention otp enroll ${ticket.key}\``); }
-      if (!key) throw new InboxError(500, `the key ${ticket.key} is missing from ${store.holder}, so the inbox sent no code. Enroll it again with \`your-attention otp enroll ${ticket.key}\``);
-      issued = await issueCode(ticket.key, key, record.checksum, at);
-      sealed = await sealValue(JSON.parse(ticket.publicKey) as JsonWebKey, issued.code);
+      if (store.mode === 'device') {
+        sealed = await this.mintOnDevice(ticket, record);
+        // A device may answer well after the ticket ended, so the ticket, the key and the allowlist are read again
+        // before the code leaves: a dismissal inside the wait ends the code, as it ends one on the way to another await.
+        const still = this.store.get<OtpTicket>('otptickets', id);
+        if (!still || still.issuedAt !== undefined) throw new InboxError(409, `ticket ${id} is no longer waiting: another call took it, or it ended. Post a new otp card for another code`);
+        const ended = this.now();
+        if (still.endedAt !== undefined && still.endedAt <= ended) throw new InboxError(410, `ticket ${id} ended at ${utc(still.endedAt)}: the person dismissed the card, which sends nothing. Post a new otp card for another code`);
+        if (ended >= still.expiresAt) throw new InboxError(410, `ticket ${id} ended at ${utc(still.expiresAt)}, ${TICKET_MS / 60_000} minutes after the approval. Post a new otp card for another code`);
+        const latest = this.store.get<OtpKeyRecord>('otpkeys', ticket.key);
+        if (!latest) throw new InboxError(409, `the key ${ticket.key} is no longer enrolled, so the inbox sent no code`);
+        if (!latest.allow.includes(agent)) throw new InboxError(403, otpNotAllowed(agent, ticket.key));
+        // The device computed the code for the moment it answered, which is this step, so this step's end bounds it.
+        issued = { expiresAt: (stepOf(ended) + 1) * STEP_MS };
+      } else {
+        let key: Uint8Array | undefined;
+        try { key = await store.load(ticket.key); } catch (e) { throw new InboxError(500, `the key ${ticket.key} is damaged: ${(e as Error)?.message || 'it does not decrypt'}. The inbox sent no code. Enroll it again with \`your-attention otp enroll ${ticket.key}\``); }
+        if (!key) throw new InboxError(500, `the key ${ticket.key} is missing from ${store.holder}, so the inbox sent no code. Enroll it again with \`your-attention otp enroll ${ticket.key}\``);
+        const computed = await issueCode(ticket.key, key, record.checksum, at);
+        sealed = await sealValue(JSON.parse(ticket.publicKey) as JsonWebKey, computed.code);
+        issued = computed;
+      }
     } catch (e) {
       this.claimedTickets.delete(id);
       throw e;
@@ -3043,6 +3162,71 @@ export class Inbox {
     this.claimedTickets.delete(id);
     this.emit({ type: 'change', card: ticket.card });
     return { card: ticket.card, field: ticket.field, key: ticket.key, purpose: ticket.purpose, sealed, issuedAt: at, expiresAt: issued.expiresAt };
+  }
+
+  /** Ask the devices that store the key for a code, and take the first code one seals within the deadline. A device with
+   * no connection open refuses the call at once, and a silent device refuses it when the wait ends. Neither falls back to
+   * computing the code here, because this inbox cannot open a wrap. */
+  private async mintOnDevice(ticket: OtpTicket, record: OtpKeyRecord): Promise<Sealed> {
+    const store = this.otpKeys;
+    if (!store || store.mode !== 'device') throw new InboxError(502, 'this inbox no longer keeps one-time code keys');
+    let stored: StoredOtpKey | undefined;
+    try { stored = await store.load(ticket.key); } catch (e) { throw new InboxError(500, `the key ${ticket.key} is damaged: ${(e as Error)?.message || 'it does not read'}. The inbox sent no code. Enroll it again with \`your-attention otp enroll ${ticket.key}\``); }
+    if (!stored) throw new InboxError(500, `the key ${ticket.key} is missing from ${store.holder}, so the inbox sent no code. Enroll it again with \`your-attention otp enroll ${ticket.key}\``);
+    if (stored.kind === 'legacy') throw new InboxError(409, otpLegacyText(ticket.key));
+    const wraps = stored.wraps;
+    const devices = [...new Set(record.wraps ?? [])].filter((id) => wraps[id] && (this.devicePages.get(id)?.size ?? 0) > 0);
+    if (!devices.length) {
+      throw new InboxError(503, `no device that stores the key ${ticket.key} has a connection open: open the page on a device that enrolled the key ${ticket.key}, and redeem again before the ticket ends at ${utc(ticket.expiresAt)}. The inbox sent no code`);
+    }
+    const deadline = this.now() + this.otpMintMs;
+    const ids: string[] = [];
+    const answered = await new Promise<{ sealed: Sealed } | { error: string }>((resolve) => {
+      let left = devices.length;
+      let first: { error: string } | undefined;
+      let done = false;
+      const finish = (result: { sealed: Sealed } | { error: string }) => { if (!done) { done = true; resolve(result); } };
+      for (const device of devices) {
+        const id = randomId(16);
+        ids.push(id);
+        this.mints.set(id, {
+          device,
+          deadline,
+          settle: (result) => {
+            if (done) return;
+            this.mints.delete(id);
+            if ('sealed' in result) { finish(result); return; }
+            if (result.error) first ??= result;
+            if (--left === 0) finish(first ?? { error: '' });
+          },
+        });
+        const event: OtpMint = { type: 'otp.mint', id, device, key: ticket.key, purpose: ticket.purpose, field: ticket.field, card: ticket.card, wrapped: wraps[device]!, checksum: record.checksum, publicKey: ticket.publicKey, deadline };
+        for (const send of this.devicePages.get(device) ?? []) send(event);
+      }
+      // A redemption waits here, so the platform must set its alarm now: schedule() after this request returns is too late.
+      this.alarmNeeded?.();
+    });
+    // A code that arrives after this wait ends finds no request to answer.
+    for (const id of ids) this.mints.delete(id);
+    if ('sealed' in answered) return answered.sealed;
+    if (answered.error) throw new InboxError(500, answered.error);
+    throw new InboxError(503, `no device that stores the key ${ticket.key} answered within ${this.otpMintMs / 1000} seconds, so the inbox sent no code. Try again with the device awake`);
+  }
+
+  /** The answer to a code request: the sealed code a device computed, or the sentence that says why it sent none. Only
+   * an owner client answers, and only for the request its device was sent. */
+  otpMintAnswer(caller: Caller, input: { request?: unknown; device?: unknown; sealed?: unknown; error?: unknown }): { ok: true } {
+    if (caller.role !== 'owner') throw new InboxError(403, "only the owner's device answers a code request");
+    const id = String(input.request ?? '');
+    const pending = this.mints.get(id);
+    if (!pending) throw new InboxError(404, `no code request ${id} waits here: a request ends when its redemption stops waiting, or when its device answered`);
+    const device = String(input.device ?? '');
+    if (device !== pending.device) throw new InboxError(403, `code request ${id} went to device ${pending.device}, and this answer came from ${device || 'no device'}`);
+    const error = input.error === undefined ? undefined : String(input.error).slice(0, 400);
+    if (error) { pending.settle({ error }); return { ok: true }; }
+    if (!isSealed(input.sealed)) throw new InboxError(400, 'the answer to a code request is the sealed code a device computed, or the sentence that says why it sent none');
+    pending.settle({ sealed: input.sealed });
+    return { ok: true };
   }
 
   // ---- privileged actions ----
@@ -4122,9 +4306,16 @@ export class Inbox {
   }
 
   /** A page opens its event stream. `viewer` is the page's own id, for its presence reports. */
-  subscribePage(send: PageSend, viewer?: string, guard?: { unlock: string | undefined; close: () => void }): () => void {
+  subscribePage(send: PageSend, viewer?: string, guard?: { unlock: string | undefined; close: () => void }, device?: string): () => void {
     this.pages.add(send);
     if (guard) this.guarded.set(send, guard);
+    // A page that holds a device's key says so, and the inbox asks it for a code. The id is checked where a device
+    // registers, so a mistyped one simply never hears a request.
+    if (device && DEVICE_ID.test(device)) {
+      let set = this.devicePages.get(device);
+      if (!set) this.devicePages.set(device, (set = new Set()));
+      set.add(send);
+    }
     if (viewer) this.usage.saw('pages', viewer);
     if (viewer) { this.viewers.set(viewer, this.viewers.get(viewer) ?? { visible: true, activeAt: this.now(), focus: null }); this.personChanged(); }
     // A socket that wakes after the PIN changed closes at once.
@@ -4132,6 +4323,10 @@ export class Inbox {
     return () => {
       this.pages.delete(send);
       this.guarded.delete(send);
+      if (device) {
+        const set = this.devicePages.get(device);
+        if (set?.delete(send) && !set.size) this.devicePages.delete(device);
+      }
       if (viewer && this.viewers.delete(viewer)) this.personChanged();
     };
   }
@@ -4200,6 +4395,10 @@ export class Inbox {
    * resolves late hook calls, and expires pairing requests and cards. */
   sweep(): void {
     const now = this.now();
+    // A code request whose deadline passed ends with nothing: the redemption that waits reports the device silent.
+    for (const [id, mint] of [...this.mints]) {
+      if (mint.deadline <= now) { this.mints.delete(id); mint.settle({ error: '' }); }
+    }
     // The closes one burst of answers owes the phones go together, as one push that shows nothing.
     const closes = this.store.get<PendingCloses>('meta', NOTICE_CLOSES);
     if (closes && closes.dueAt <= now) {

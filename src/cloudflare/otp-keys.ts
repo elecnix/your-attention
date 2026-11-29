@@ -1,42 +1,44 @@
-// The hosted inbox's one-time code keys. Each key is encrypted with AES-GCM before it reaches the Durable Object's
-// storage, under a key that HKDF derives from the Worker secret OTP_KEY_SECRET and the inbox's id, so one inbox's
-// ciphertext opens with no other inbox's key. The plaintext key exists only in the Worker's memory while it computes a
-// code. A deployment without the secret keeps no keys, and the inbox says so. Web Crypto only.
-import type { OtpKeyStore } from '../core/otp.ts';
+// The hosted inbox's one-time code keys. Each key reaches this inbox only as a wrap the person's device made: RSA-OAEP
+// wraps the AES key that seals the key's bytes, and the device keeps the private half, so the Durable Object's storage
+// holds ciphertext its own code cannot open. A code is computed on a device that stores a wrap, when a redemption asks
+// it, so a dump of the storage plus the Worker's environment yields no key. Rows an earlier scheme encrypted under the
+// Worker secret OTP_KEY_SECRET read as legacy: the inbox refuses them and says to enroll the key again.
+import type { DeviceOtpKeys, StoredOtpKey } from '../core/otp.ts';
+import type { Sealed } from '../core/types.ts';
 import type { Storage } from '../core/storage.ts';
 
-interface SealedKey { iv: string; data: string }
-
-const b64 = (bytes: Uint8Array): string => btoa(String.fromCharCode(...bytes));
-const unb64 = (text: string): Uint8Array<ArrayBuffer> => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
-
-async function wrappingKey(secret: string, inbox: string): Promise<CryptoKey> {
-  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), 'HKDF', false, ['deriveKey']);
-  return crypto.subtle.deriveKey(
-    { name: 'HKDF', hash: 'SHA-256', salt: new TextEncoder().encode(inbox), info: new TextEncoder().encode('your-attention one-time code keys v1') },
-    base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'],
-  );
+/** What the store keeps for a key: one wrap per device, or the fields of the AES-GCM blob the Worker secret opened. */
+interface StoredRow {
+  wraps?: Record<string, Sealed>;
+  iv?: string;
+  data?: string;
 }
 
-export function sealedOtpKeys(secret: string, inbox: string, store: Storage): OtpKeyStore {
-  const key = wrappingKey(secret, inbox);
-  // The label is the additional data, so a ciphertext copied under another label does not open.
-  const aad = (label: string) => new TextEncoder().encode(`otp key ${label}`);
+export function deviceOtpKeys(store: Storage): DeviceOtpKeys {
+  const row = (label: string) => store.get<StoredRow>('otpsealed', label);
+  const legacy = (r: StoredRow | undefined): boolean => !!r && (!!r.iv || !r.wraps || Array.isArray(r.wraps));
   return {
-    holder: 'the hosted inbox, encrypted under its Worker\'s secret, and decrypted in the Worker\'s memory for each code',
-    save: async (label, bytes) => {
-      const iv = crypto.getRandomValues(new Uint8Array(12));
-      const data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad(label) }, await key, new Uint8Array(bytes)));
-      store.put<SealedKey>('otpsealed', label, { iv: b64(iv), data: b64(data) });
+    mode: 'device',
+    holder: 'the hosted inbox, sealed to your devices, which it cannot open: a code needs one of them online',
+    save: async (label, device, wrapped) => {
+      const before = row(label);
+      // A row an earlier scheme wrote opens nothing, so it goes: a wrap keeps the other wraps the devices made.
+      const wraps = before && !legacy(before) && before.wraps ? { ...before.wraps, [device]: wrapped } : { [device]: wrapped };
+      store.put('otpsealed', label, { wraps });
     },
-    load: async (label) => {
-      const sealed = store.get<SealedKey>('otpsealed', label);
-      if (!sealed) return undefined;
-      try {
-        return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(sealed.iv), additionalData: aad(label) }, await key, unb64(sealed.data)));
-      } catch {
-        throw new Error('its ciphertext does not decrypt with this Worker\'s OTP_KEY_SECRET');
-      }
+    load: async (label): Promise<StoredOtpKey | undefined> => {
+      const r = row(label);
+      if (!r) return undefined;
+      if (legacy(r)) return { kind: 'legacy' };
+      return { kind: 'device', wraps: r.wraps ?? {} };
+    },
+    drop: async (label, device) => {
+      const r = row(label);
+      if (!r?.wraps || legacy(r)) return;
+      const wraps = { ...r.wraps };
+      delete wraps[device];
+      if (Object.keys(wraps).length) store.put('otpsealed', label, { wraps });
+      else store.delete('otpsealed', label);
     },
     remove: async (label) => { store.delete('otpsealed', label); },
   };

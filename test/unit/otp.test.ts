@@ -6,11 +6,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { sealedOtpKeys } from '../../src/cloudflare/otp-keys.ts';
 import { fileOtpKeys, OTP_KEYS_FILE } from '../../src/node/otp-keys.ts';
 import { describeAnswer, type Client } from '../../src/client.ts';
 import { Inbox, InboxError, type Caller } from '../../src/core/inbox.ts';
-import { base32Decode, base32Encode, isOtpApproval, issueCode, keyChecksum, readKey, STEP_MS, TICKET_MS, totp, verifyTotp, type OtpApproval, type OtpKeyStore } from '../../src/core/otp.ts';
+import { base32Decode, base32Encode, isOtpApproval, issueCode, keyChecksum, readKey, STEP_MS, TICKET_MS, totp, verifyTotp, type FileOtpKeys, type OtpApproval } from '../../src/core/otp.ts';
 import { isSealed, newSealKeys, oneTimeCodes, openSealed } from '../../src/core/sealed.ts';
 import { MemoryStorage } from '../../src/core/storage.ts';
 import type { AgentEvent, Answer, NewCard } from '../../src/core/types.ts';
@@ -32,7 +31,8 @@ const SESSION = 'release-session';
 /** A key store in memory, which records what it was asked, and can damage a key the way a bad disk would. */
 function memoryKeys() {
   const keys = new Map<string, Uint8Array>();
-  const store: OtpKeyStore & { damage: (label: string) => void; keys: Map<string, Uint8Array> } = {
+  const store: FileOtpKeys & { damage: (label: string) => void; keys: Map<string, Uint8Array> } = {
+    mode: 'file',
     holder: 'the test inbox, in memory',
     keys,
     save: async (label, key) => { keys.set(label, new Uint8Array(key)); },
@@ -478,25 +478,6 @@ describe('where the keys live', () => {
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
-  });
-
-  it('keeps the hosted keys as ciphertext under the Worker secret, which another inbox or another secret cannot open', async () => {
-    const storage = new MemoryStorage();
-    const keys = sealedOtpKeys('worker-secret-for-tests', 'inbox-a', storage);
-    await keys.save('npm', RFC_KEY);
-    assert.deepEqual(await keys.load('npm'), RFC_KEY);
-    assert.doesNotMatch(JSON.stringify(storage.list('otpsealed')), new RegExp(`${KEY_TEXT}|12345678901234567890`));
-    await assert.rejects(sealedOtpKeys('worker-secret-for-tests', 'inbox-b', storage).load('npm'), /does not decrypt/);
-    await assert.rejects(sealedOtpKeys('another-secret', 'inbox-a', storage).load('npm'), /does not decrypt/);
-    // A redemption over a key that no longer decrypts refuses with the reason, and sends no code.
-    const inbox = new Inbox(new MemoryStorage(), () => NOW, undefined, { otpKeys: sealedOtpKeys('worker-secret-for-tests', 'inbox-a', storage) });
-    await inbox.otpEnroll(owner, 'npm', { key: KEY_TEXT, code: await totp(RFC_KEY, NOW), allow: [SESSION] });
-    const session = await newSealKeys();
-    post(inbox, session.publicKey);
-    const answer = await inbox.answer('c1', { values: { NPM_OTP: 'approve' }, by: owner });
-    const sealed = storage.get<{ iv: string; data: string }>('otpsealed', 'npm')!;
-    storage.put('otpsealed', 'npm', { ...sealed, data: `${sealed.data.startsWith('A') ? 'B' : 'A'}${sealed.data.slice(1)}` });
-    await assert.rejects(inbox.otpRedeem(agent, { ticket: (answer.values['NPM_OTP'] as OtpApproval).ticket, agent: SESSION }), rejects(500, /the key npm is damaged: its ciphertext does not decrypt/));
   });
 });
 
