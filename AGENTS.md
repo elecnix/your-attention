@@ -26,7 +26,7 @@ src/tui/           the terminal client: `your-attention tui`, on the page's web/
 web/               the built-in page: env.js, components.js, pin.js and app.js, plain JavaScript modules on the OpenUI browser bundle
 web/stories/       Storybook stories for each component and for the whole page on a stand-in inbox
 src/cloudflare/    the Worker and the Durable Object, with their storage adapters, and the usage collector
-src/extensions/    the triage service
+src/extensions/    the triage service and the pull request watcher
 test/unit/         fast tests with in-memory storage
 test/integration/  a real server, the CLI, the channel over MCP stdio, the pi extension, triage, links, the watcher and mDNS
 test/cloudflare/   the Durable Object with stand-ins, and the hosted build on wrangler dev
@@ -133,6 +133,7 @@ flowchart TB
   AT -- "bearer" --> INBOX
   CJ -- "bearer" --> INBOX
   ET -- "bearer" --> INBOX
+  ET -- "POST /v1/cards/id/return, while its connection is on card.changed" --> INBOX
   CJ -- "system card: webhook url and headers" --> INBOX
   INBOX -- "signing secret, once" --> CJ
   INBOX -- "after the person approves: each answer, signed, with the headers" --> HOOK

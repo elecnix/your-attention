@@ -951,6 +951,17 @@ switch (command) {
     await triage.runTriage({ ...config, judge, name: values.name, screen: values['screen-open'] ? 'open' : 'new' }, stop.signal);
     break;
   }
+  case 'pr-watch': {
+    const { values } = parseCommand(command, { args: rest, options: { name: { type: 'string', default: 'pr-watch' }, gh: { type: 'string' } } });
+    const { loadExtensionConfig } = await import('./client.ts');
+    const config = loadExtensionConfig() ?? fail('No inbox found: start one, or set YOUR_ATTENTION_URL and YOUR_ATTENTION_TOKEN to an extension token.');
+    const stop = new AbortController();
+    process.on('SIGTERM', () => stop.abort());
+    process.on('SIGINT', () => stop.abort());
+    const { runPrWatch } = await import('./extensions/pr-watch.ts');
+    await runPrWatch({ ...config, name: values.name, ...(values.gh ? { gh: [values.gh] } : {}) }, stop.signal);
+    break;
+  }
   case 'bellwether': {
     const { values } = parseCommand(command, { args: rest, options: { once: { type: 'boolean', default: false }, home: { type: 'string' } } });
     const target = ownerConfig() ?? fail('This machine runs no inbox and is not paired with one as owner. Pair it as owner with `your-attention pair <url> --role owner`, or start an inbox with `your-attention start`.');
@@ -978,7 +989,7 @@ switch (command) {
     const [name, ...given] = rest;
     const write = given.includes('--write');
     const args = given.filter((a) => a !== '--write');
-    if (name !== 'serve' && name !== 'triage' && name !== 'bellwether') usageError(command, name === undefined ? 'needs serve, triage or bellwether' : `the unit runs serve, triage or bellwether, not ${name}`);
+    if (name !== 'serve' && name !== 'triage' && name !== 'pr-watch' && name !== 'bellwether') usageError(command, name === undefined ? 'needs serve, triage, pr-watch or bellwether' : `the unit runs serve, triage, pr-watch or bellwether, not ${name}`);
     const { serviceFile } = await import('./node/service.ts');
     const unit = serviceFile(name, [name, ...args]);
     if (!write) { console.log(`# ${unit.path}\n${unit.content}\n# then: ${unit.start}`); break; }

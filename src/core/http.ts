@@ -809,6 +809,9 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
           return json(publicCard(inbox.reassign(me, b, body ?? {})));
         case 'draw-fault':
           return json(publicCard(inbox.drawFault(me, b, body)));
+        case 'return':
+          // An extension on card.changed sends an open card back to its agent, with the change that broke it.
+          return json(publicCard(inbox.returnCard(me, b, String(body['name'] ?? ''), String(body['reason'] ?? ''))));
         case 'force':
           owner(); return json(inbox.force(b));
         case 'release':

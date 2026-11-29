@@ -9,6 +9,7 @@ import path from 'node:path';
 import type { Card, PersonPresence } from '../core/types.ts';
 import { homeDir, writePrivate } from '../node/home.ts';
 import type { ScreenMode } from '../core/hooks.ts';
+import { endProcessTree } from './child.ts';
 import { limiter, runCardHook, type Ruling } from './card-hook.ts';
 
 export { limiter, type Ruling };
@@ -102,8 +103,8 @@ export function commandJudge(command: string, timeoutMs = 120_000): Judge {
     // of its own and every process in it ends together.
     const child = spawn(command, { shell: true, stdio: ['pipe', 'pipe', 'ignore'], detached: process.platform !== 'win32' });
     let out = '';
-    const timer = setTimeout(() => { killTree(child); reject(new Error(`${command} took longer than ${timeoutMs} ms`)); }, timeoutMs);
-    const stop = (): void => { clearTimeout(timer); killTree(child); reject(new Error(`${command} stopped: the card's check was aborted`)); };
+    const timer = setTimeout(() => { endProcessTree(child); reject(new Error(`${command} took longer than ${timeoutMs} ms`)); }, timeoutMs);
+    const stop = (): void => { clearTimeout(timer); endProcessTree(child); reject(new Error(`${command} stopped: the card's check was aborted`)); };
     signal?.addEventListener('abort', stop, { once: true });
     child.on('close', () => signal?.removeEventListener('abort', stop));
     child.stdout.on('data', (d) => { out += String(d); });
@@ -113,20 +114,6 @@ export function commandJudge(command: string, timeoutMs = 120_000): Judge {
     child.stdin.on('error', () => {});
     child.stdin.end(prompt);
   });
-}
-
-/** End a judge command with everything it started: its process group on POSIX, then SIGKILL after 2 s, and its tree on
- * Windows. */
-function killTree(child: ReturnType<typeof spawn>): void {
-  const pid = child.pid;
-  if (pid === undefined) return;
-  if (process.platform === 'win32') {
-    spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' }).on('error', () => child.kill());
-    return;
-  }
-  const signal = (s: NodeJS.Signals): void => { try { process.kill(-pid, s); } catch { /* the group has already ended */ } };
-  signal('SIGTERM');
-  setTimeout(() => signal('SIGKILL'), 2000).unref();
 }
 
 /** A judge on an OpenAI-compatible chat endpoint: OpenRouter, Ollama Cloud, or a local model. */
