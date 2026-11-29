@@ -3040,8 +3040,12 @@ export class Inbox {
       let key: Uint8Array | undefined;
       try { key = await store.load(ticket.key); } catch (e) { throw new InboxError(500, `the key ${ticket.key} is damaged: ${(e as Error)?.message || 'it does not decrypt'}. The inbox sent no code. Enroll it again with \`your-attention otp enroll ${ticket.key}\``); }
       if (!key) throw new InboxError(500, `the key ${ticket.key} is missing from ${store.holder}, so the inbox sent no code. Enroll it again with \`your-attention otp enroll ${ticket.key}\``);
+      this.redeemLive(id, agent);
       issued = await issueCode(ticket.key, key, record.checksum, at);
+      this.redeemLive(id, agent);
       sealed = await sealValue(JSON.parse(ticket.publicKey) as JsonWebKey, issued.code);
+      // The last read comes after the last await, so the answer tells what the person's decision was by then.
+      this.redeemLive(id, agent);
     } catch (e) {
       this.claimedTickets.delete(id);
       throw e;
@@ -3059,6 +3063,22 @@ export class Inbox {
     this.claimedTickets.delete(id);
     this.emit({ type: 'change', card: ticket.card });
     return { card: ticket.card, field: ticket.field, key: ticket.key, purpose: ticket.purpose, sealed, issuedAt: at, expiresAt: issued.expiresAt };
+  }
+
+  /** The ticket and the key record as they stand now, refusing when the person ended the approval while an await ran:
+   * a dismissal, a removed key, a session removed from the allowlist, or a ticket another call already issued. Read
+   * after each await inside `otpRedeem`, so the answer follows the last state the person set rather than the one the
+   * call started from. */
+  private redeemLive(id: string, agent: string): OtpKeyRecord {
+    const at = this.now();
+    const ticket = this.store.get<OtpTicket>('otptickets', id);
+    if (!ticket || ticket.issuedAt !== undefined) throw new InboxError(409, `ticket ${id} was used before this call finished: a ticket gives one code. Post a new otp card for another code`);
+    if (ticket.endedAt !== undefined && ticket.endedAt <= at) throw new InboxError(410, `ticket ${id} ended at ${utc(ticket.endedAt)} while the inbox computed the code: the person dismissed the card, which sends nothing. Post a new otp card for another code`);
+    if (at >= ticket.expiresAt) throw new InboxError(410, `ticket ${id} ended at ${utc(ticket.expiresAt)} while the inbox computed the code, ${TICKET_MS / 60_000} minutes after the approval. Post a new otp card for another code`);
+    const record = this.store.get<OtpKeyRecord>('otpkeys', ticket.key);
+    if (!record) throw new InboxError(409, `the key ${ticket.key} is no longer enrolled, so the inbox sent no code`);
+    if (!record.allow.includes(agent)) throw new InboxError(403, otpNotAllowed(agent, ticket.key));
+    return record;
   }
 
   // ---- privileged actions ----

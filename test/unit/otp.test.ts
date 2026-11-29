@@ -341,6 +341,31 @@ describe('redeeming a ticket', () => {
     await assert.rejects(inbox.otpRedeem(agent, { ticket, agent: SESSION }), rejects(403, /`your-attention otp allow npm release-session`/));
   });
 
+  it('sends no code when the person dismisses the card while the inbox computes it', async () => {
+    const { inbox, keys, ticket } = await approved();
+    const load = keys.load;
+    // The dismissal lands inside the first await, as a second request does while the inbox computes the code.
+    keys.load = async (label) => { inbox.dismiss(owner, 'c1', { values: { NPM_OTP: 'approve' } }); return load(label); };
+    await assert.rejects(inbox.otpRedeem(agent, { ticket, agent: SESSION }), rejects(410, /ended at .* UTC while the inbox computed the code: the person dismissed the card, which sends nothing/));
+    assert.equal(storedAnswer(inbox, 'c1').values['NPM_OTP'] && (storedAnswer(inbox, 'c1').values['NPM_OTP'] as OtpApproval).issuedAt, undefined, 'the answer says no code was issued');
+    assert.equal(inbox.otpKeyList(owner).keys[0]?.lastIssuedAt, undefined, 'the record says no code was issued');
+  });
+
+  it('sends no code when the person removes the key while the inbox computes it', async () => {
+    const { inbox, keys, ticket } = await approved();
+    const load = keys.load;
+    // The inbox read the bytes, and the removal lands before it answers, so it holds a key its record no longer has.
+    keys.load = async (label) => { const key = await load(label); await inbox.otpRemove(owner, label); return key; };
+    await assert.rejects(inbox.otpRedeem(agent, { ticket, agent: SESSION }), rejects(409, /the key npm is no longer enrolled, so the inbox sent no code/));
+  });
+
+  it('sends no code when the person removes the session from the key while the inbox computes it', async () => {
+    const { inbox, keys, ticket } = await approved({ allow: [SESSION] });
+    const load = keys.load;
+    keys.load = async (label) => { inbox.otpAllow(owner, label, { remove: [SESSION] }); return load(label); };
+    await assert.rejects(inbox.otpRedeem(agent, { ticket, agent: SESSION }), rejects(403, /`your-attention otp allow npm release-session`/));
+  });
+
   it('refuses a damaged key rather than send a code that would fail, and the ticket still works once the key is enrolled again', async () => {
     const { inbox, keys, ticket } = await approved();
     keys.damage('npm');
