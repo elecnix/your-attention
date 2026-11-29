@@ -814,6 +814,8 @@ npm = widget otp {"name": "npm_config_otp", "key": "npm", "purpose": "npm stage 
 
 `name` sets the variable that receives the code. npm reads `npm_config_otp` as its `otp` setting, so `npm stage publish` takes the code with no `--otp` flag, and the code stays out of the command's arguments, which `ps` shows to every user of the machine. `key` gives the label of an enrolled key. `purpose` is one line, at most 300 characters, that says what the code is for. `card_post` fills `publicKey` with the session's key for secret fields. The widget places `OneTimeCode(name, key, purpose, publicKey)`, four string literals, inside a form.
 
+The post records each otp field's name as one the session asked for, as it records a secret field's name. A command that reads that name before the person's approval stops with the card and its purpose. The guard reads the card's current fields, so a revision that drops the otp field drops the guard too. A decline, or an answer that leaves the field empty, ends the ask as a declined secret does. A redeemed code becomes a live grant until the end of its step.
+
 On a post or a patch, the inbox lists the names of the card's otp fields in its `otp` field, and sets `otpHolder`, a phrase that says which inbox holds the keys. The agent can't set either.
 
 Should a call go wrong, the inbox answers 400 when the inbox has no key store, when no key has that label, when the purpose is empty, when a call doesn't give four string literals, or when a name repeats or also names a secret or a privileged action. It also answers 400 for a name that is no variable name, and for a public key that is no RSA public key in JSON Web Key text, as for the `secret` widget. A card without a key to seal to never gets posted. It answers 403 when the key doesn't list the session.
@@ -874,6 +876,8 @@ the key npm is damaged: its bytes no longer match the ones enrolled, so the inbo
 After a 500, the ticket is still unused, so it works if the person enrolls the key again within its 10 minutes. Past them, the redemption gets 410, and the agent posts a new card.
 
 Once the key checks out, the inbox seals the code to the card's public key, using the same sealing as the `secret` widget. It answers `{card, field, key, purpose, sealed, issuedAt, expiresAt}`, where `expiresAt` is the end of the code's step.
+
+Reading the key, computing the code and sealing it each await, so the inbox serves another request between them. The inbox reads the ticket and the key record again after each await, and answers with what they say then. A dismissal that arrived in the window ends the ticket, and the agent gets step 4's 410 with the clause `while the inbox computed the code` added after the time: `ticket <id> ended at 14:05:40 UTC while the inbox computed the code: the person dismissed the card, which sends nothing. Post a new otp card for another code`. A key removed in the window, a session removed from the allowlist, or a ticket another call issued answers the same way as it would before the awaits, and no code leaves.
 
 Each redemption records `issuedAt` on the ticket, on the answer's field and as the key's `lastIssuedAt`. The redemption never records the code. When two redemptions arrive at the same moment, one gets the code and the other gets 409.
 

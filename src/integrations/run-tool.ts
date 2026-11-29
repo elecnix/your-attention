@@ -137,8 +137,8 @@ export async function runTool(ctx: ToolContext, name: string, args: Record<strin
     }
     case 'card_patch': {
       const card = await inbox.patch(String(args['card_id']), args['edits'] as { old: string; new: string }[], str(args['field']), args['pullRequests'] as PullRequest | PullRequest[] | null | undefined);
-      // A revision can drop the secret field the card asked for, and the guard follows the card's own fields.
-      ctx.secrets.keepOnly(card.id, sealedFields(card));
+      // A revision can drop the secret or otp field the card asked for, and the guard follows the card's own fields.
+      ctx.secrets.keepOnly(card.id, [...sealedFields(card), ...(card.otp ?? [])]);
       return `Card ${card.id} is now version ${card.version}.${card.warning ? ` Warning: ${card.warning}` : ''}${describeCardFields(card)}`;
     }
     case 'card_read': {
