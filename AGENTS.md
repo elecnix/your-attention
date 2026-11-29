@@ -97,7 +97,7 @@ flowchart TB
     ET["extension-token: extension"]
   end
   subgraph INBOX["inbox: your own, on a Node server, or hosted on a Durable Object at /i/inbox-id/"]
-    DB[("SHA-256 of each token, SHA-256 of the PIN key, PIN salt, sign-in codes, pairing codes, invite codes, the address book: each contact's url and the token the other inbox minted for presentation there, answer webhook headers and signing secrets, the VAPID private key, the push subscriptions of the owner's devices, each one-time code key's label, allowlist and SHA-256 checksum, with its tickets, and each secret record: ciphertext sealed to the session that received it, with its agent, name, deadline and how it ended")]
+    DB[("SHA-256 of each token, SHA-256 of the PIN key, PIN salt, sign-in codes, pairing codes, invite codes, the address book: each contact's url and the token the other inbox minted for presentation there, answer webhook headers and signing secrets, the VAPID private key, the push subscriptions of the owner's devices, each one-time code key's label, allowlist and SHA-256 checksum, with its tickets, each passkey's credential id and public key with the origin it was made on, and one one-time challenge for a passkey sign-in, and each secret record: ciphertext sealed to the session that received it, with its agent, name, deadline and how it ended")]
   end
   subgraph OTPK["one-time code keys"]
     OK["your own inbox: otp-keys.json, mode 0600, beside owner-token. Hosted: AES-GCM under the Worker secret OTP_KEY_SECRET"]
@@ -109,6 +109,7 @@ flowchart TB
   subgraph BROWSER["browser"]
     CK["cookie: owner token, HttpOnly, 1 year"]
     UT["sessionStorage: unlock token, per tab"]
+    PK["authenticator: a passkey's private key, which never leaves the device"]
   end
   subgraph CLIENT["paired machine: ~/.your-attention"]
     CJ["client.json: agent token"]
@@ -134,6 +135,8 @@ flowchart TB
   PERSON -- "approves on a signed-in page" --> INBOX
   INBOX -- "GET /v1/pair/id: token, once" --> CLIENT
   BROWSER -- "PIN key, derived in the tab: POST /v1/unlock" --> INBOX
+  PK -- "an assertion over a one-time challenge: POST /v1/unlock/passkey" --> INBOX
+  INBOX -- "that challenge, once, for a passkey of its own origin: POST /v1/unlock/passkey/options" --> PK
   CLIENT -- "PIN key, derived by the CLI or tui: PUT /v1/pin, POST /v1/unlock" --> INBOX
   INBOX -- "GET /v1/pin: salt, iterations" --> BROWSER
   INBOX -- "unlock token" --> UT
@@ -194,6 +197,7 @@ flowchart TB
 - Losing every owner credential closes the page. A cloud inbox's address does not sign a browser in, its sign-in link works once within five minutes, and an agent token cannot make a sign-in code, so recovery means a new inbox. The cards in the old one remain in a place nobody can open.
 - An agent token can't make a sign-in code, approve a pairing or read the state. On a machine paired only as an agent, the owner commands, `open`, `tui` and `pin`, say to pair as owner. That pairing goes in `owner.json` and leaves `client.json` to the agents.
 - The PIN never leaves the device that types it. The tab, the CLI and the terminal client derive a key from it with PBKDF2, using the salt from `GET /v1/pin`, and send the key. The inbox stores a SHA-256 hash of that key.
+- A passkey opens the same tab as the PIN, and never replaces it. Its private key stays in the authenticator, which signs a one-time challenge for the inbox's own origin and RP ID. The inbox stores its public half. A challenge is spent before any signature check, so one assertion opens one tab. Enrolling needs an unlocked tab and the key of its PIN, so a stolen cookie plants no credential that keeps working after the cookie is gone. Removing the PIN removes every passkey with it. A passkey attempt does not spend a PIN try, and no lockout moves.
 - A token minted at `serve` or by pairing as owner skips the PIN. When the inbox has a PIN, a browser's owner token needs an unlock token as well, which the tab sends as `x-your-attention-unlock`. An unlock token ends after 12 hours without use.
 - Your own inbox serves the owner a file on its computer only when a card from that computer contains the file's `file:` address. The agent that posted the card chooses what the route exposes. The new tab opens the file at the address of a folder ticket, and that address is the credential, since a sandboxed page loads its assets without the cookie. A ticket for an HTML file opens the files in its folder and below, except hidden ones, and never a symlink that leaves the folder. It ends when its card is cleared, and with a PIN, when the unlock of the tab that asked for it ends. The file opens in a sandbox, so a served HTML page can't run scripts or read the cookie. The hosted inbox has no such route.
 - Your own inbox serves the owner a file on its computer only when a card from that computer contains the file's `file:` address. The agent that posted the card chooses what the route exposes. When the inbox has a PIN, the new tab opens the file only with a ticket that an unlocked tab asked for, which works once within 60 seconds. The file opens in a sandbox, so a served HTML page can't run scripts or read the cookie. The hosted inbox has no such route.
@@ -215,6 +219,7 @@ npm run typecheck        # tsgo and tsc-rs, and both must pass
 npm test                 # unit, then integration
 npm run test:cloudflare  # the Durable Object, and the hosted build on wrangler dev
 npm run check:principles # every PRINCIPLES.md link reaches a heading, and the unit tests run it too
+npm run check:secrets    # no plaintext secret file sits in a home that no live grant names
 npm run storybook:build && npm run test:browser   # Playwright, after building the stories
 vale sync && vale *.md   # prose rules, the same ones CI runs
 ```

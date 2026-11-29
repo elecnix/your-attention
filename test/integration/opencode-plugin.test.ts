@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { Client } from '../../src/client.ts';
 import { createPlugin, toolArgs } from '../../src/integrations/opencode/plugin.ts';
 import { cardTools } from '../../src/integrations/tools.ts';
+import { setHome } from '../home-env.ts';
 import { start, until, type Harness } from './harness.ts';
 
 let h: Harness;
@@ -13,16 +14,17 @@ let h: Harness;
 // process, so the pane of the terminal that runs the tests would reach the inbox, and herdr with it.
 const savedPane = process.env['HERDR_PANE_ID'];
 delete process.env['HERDR_PANE_ID'];
+let restoreHome = (): void => {};
 before(async () => {
   h = await start();
-  process.env['YOUR_ATTENTION_HOME'] = h.home;
+  restoreHome = setHome(h.home);
 });
 after(() => {
   if (savedPane !== undefined) process.env['HERDR_PANE_ID'] = savedPane;
 });
 after(async () => {
   await hooks?.dispose?.();
-  delete process.env['YOUR_ATTENTION_HOME'];
+  restoreHome();
   await h.stop();
 });
 

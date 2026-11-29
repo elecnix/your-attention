@@ -112,6 +112,23 @@ test('wrong PINs lock the screen and say how long to wait', async ({ page }) => 
   await expect(page.getByRole('status')).toContainText('Too many wrong PINs', { timeout: 5000 });
 });
 
+test('a connection reset on the way to the lock state still shows the wait', async ({ page }) => {
+  await inbox.server.inbox.pin.set('2468');
+  await signIn(page);
+  for (let i = 0; i < 5; i++) {
+    await page.getByLabel('PIN').fill('0000');
+    await page.getByRole('button', { name: 'Unlock' }).click();
+    if (i < 4) await expect(page.getByRole('alert')).toContainText(`${4 - i} ${4 - i === 1 ? 'try' : 'tries'} left`);
+  }
+  await expect(page.getByRole('status')).toContainText(/Too many wrong PINs/);
+  // The inbox closes a connection it has held idle, and the reload rides one it has just closed. The page must ask for
+  // the lock state again rather than draw a lock screen that never says how long the wait is.
+  let reset = false;
+  await page.route('**/v1/pin', (route) => (reset ? route.continue() : (reset = true, route.abort('connectionreset'))));
+  await page.reload();
+  await expect(page.getByRole('status')).toContainText('Too many wrong PINs', { timeout: 5000 });
+});
+
 test('a PIN reset on the computer locks every open tab, and Lock this tab locks this one', async ({ page }) => {
   await inbox.server.inbox.pin.set('2468');
   await signIn(page);

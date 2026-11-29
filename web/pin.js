@@ -8,10 +8,73 @@ const { React } = window.__OpenUI;
 const send = (method, path, body) => fetch(BASE + path, { method, headers: { 'content-type': 'application/json', 'x-your-attention': '1' }, body: J(body) })
   .then(async (r) => ({ status: r.status, body: await r.json().catch(() => ({})) }));
 // The PIN never leaves the page. It derives a key with the salt and iterations of GET /v1/pin, and sends the key.
-const pinState = () => fetch(`${BASE}v1/pin`).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`the inbox answered ${r.status}`))));
+// A connection the inbox has held idle gets closed, and a request the browser had already sent on it can come back as a
+// reset. This is a GET, so a second ask costs nothing and a lock screen still learns that it is locked and for how long.
+const once = (fn) => fn().catch(() => fn());
+const pinState = () => once(() => fetch(`${BASE}v1/pin`).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`the inbox answered ${r.status}`)))));
 const currentKey = async (pin, onProgress) => { const s = await pinState(); return pinKey(pin, s.salt, s.iterations, onProgress); };
 // A page without Web Crypto, such as a phone at the plain-HTTP address of your own inbox, derives the key in seconds, and says how far it got.
 const progressText = (fraction) => (fraction === null ? null : `Checking the PIN on this device: ${Math.floor(fraction * 100)}%`);
+
+// ---- Passkeys ----
+// A passkey is a WebAuthn credential: the private key stays in the authenticator, and the browser offers it only on the
+// origin it was made for. It opens the same tab the PIN opens, and the PIN stays as the fallback.
+const PASSKEYS = (() => { try { return !!(window.PublicKeyCredential && navigator.credentials && navigator.credentials.create && navigator.credentials.get); } catch { return false; } })();
+
+const b64url = (buffer) => {
+  const bytes = new Uint8Array(buffer);
+  let s = '';
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+};
+const unb64url = (text) => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (text.length % 4)) % 4)), (c) => c.charCodeAt(0));
+const cancelled = (e) => e && (e.name === 'NotAllowedError' || e.name === 'AbortError');
+
+/** Open a locked tab with a passkey of this origin. The assertion is the authenticator's answer to a one-time
+ * challenge, and the inbox hands back the same unlock token it hands a typed PIN. */
+export async function passkeyUnlock() {
+  const options = await send('POST', 'v1/unlock/passkey/options', {});
+  if (options.status !== 200) return options;
+  const o = options.body;
+  let assertion;
+  try {
+    assertion = await navigator.credentials.get({ publicKey: {
+      challenge: unb64url(o.challenge), rpId: o.rpId, timeout: o.timeout, userVerification: o.userVerification,
+      allowCredentials: o.allowCredentials.map((c) => ({ type: 'public-key', id: unb64url(c.id), transports: c.transports })),
+    } });
+  } catch (e) {
+    // A cancelled sheet, a timeout or no matching credential leaves the PIN exactly as it was.
+    return { status: 0, body: { error: cancelled(e) ? 'The passkey was cancelled or timed out. Type the PIN instead.' : `This browser could not use a passkey: ${(e && e.message) || 'the prompt failed'}.` } };
+  }
+  const r = assertion.response;
+  return send('POST', 'v1/unlock/passkey', { id: assertion.id, clientDataJSON: b64url(r.clientDataJSON), authenticatorData: b64url(r.authenticatorData), signature: b64url(r.signature) });
+}
+
+/** Enrol a passkey on this browser's authenticator. `current` is the key of the PIN this tab knows, so a locked or
+ * stolen tab cannot plant a credential. */
+export async function passkeyEnrol(current, label) {
+  const options = await send('POST', 'v1/passkeys/options', { current });
+  if (options.status !== 200) return options;
+  const o = options.body;
+  let credential;
+  try {
+    credential = await navigator.credentials.create({ publicKey: {
+      challenge: unb64url(o.challenge), rp: o.rp,
+      user: { id: unb64url(o.user.id), name: o.user.name, displayName: o.user.displayName },
+      pubKeyCredParams: o.pubKeyCredParams, timeout: o.timeout, attestation: o.attestation,
+      authenticatorSelection: o.authenticatorSelection,
+      excludeCredentials: o.excludeCredentials.map((c) => ({ type: 'public-key', id: unb64url(c.id), transports: c.transports })),
+    } });
+  } catch (e) {
+    return { status: 0, body: { error: cancelled(e) ? 'The passkey was cancelled or timed out. Nothing changed.' : `This browser could not make a passkey: ${(e && e.message) || 'the prompt failed'}.` } };
+  }
+  const r = credential.response;
+  // The register call proves the same PIN as the options call, so neither half of an enrolment rests on a session alone.
+  return send('POST', 'v1/passkeys', { clientDataJSON: b64url(r.clientDataJSON), attestationObject: b64url(r.attestationObject), transports: typeof r.getTransports === 'function' ? r.getTransports() : [], label, current });
+}
+
+/** The passkeys enrolled at this inbox, as the owner's route lists them. */
+const passkeyList = () => fetch(`${BASE}v1/passkeys`).then((r) => (r.ok ? r.json() : null)).then((d) => (d && d.passkeys) || null, () => null);
 
 // A loopback, private network or .local address means a computer runs the inbox, and its CLI resets the PIN.
 const LAPTOP = /^(localhost|127(\.\d{1,3}){3}|\[::1\]|10(\.\d{1,3}){3}|192\.168(\.\d{1,3}){2}|172\.(1[6-9]|2\d|3[01])(\.\d{1,3}){2}|\[f[cd][0-9a-f:]*\]|\[fe80:[0-9a-f:]*\]|[\w-]+\.local)$/i;
@@ -33,9 +96,14 @@ export function PinUnlock({ onUnlocked }) {
   const [until, setUntil] = React.useState(null);
   const [now, setNow] = React.useState(Date.now());
   const [busy, setBusy] = React.useState(false);
+  // A passkey prompt is its own wait, so a sheet left open holds the passkey button and never the PIN.
+  const [passkeyBusy, setPasskeyBusy] = React.useState(false);
   const [progress, setProgress] = React.useState(null);
+  // The passkeys this inbox holds, so the button appears only when one could open this tab.
+  const [passkeys, setPasskeys] = React.useState(0);
   React.useEffect(() => {
-    fetch(`${BASE}v1/pin`).then((r) => (r.ok ? r.json() : null)).then((s) => { if (s && s.lockedUntil) setUntil(s.lockedUntil); }, () => {});
+    // The lock state and the passkeys in one ask, which happens once more when a connection resets under it.
+    pinState().then((s) => { if (s && s.lockedUntil) setUntil(s.lockedUntil); if (s && s.passkeys) setPasskeys(s.passkeys); }, () => {});
   }, []);
   React.useEffect(() => {
     if (!until) return undefined;
@@ -55,15 +123,30 @@ export function PinUnlock({ onUnlocked }) {
     if (r.status === 429 && r.body.lockedUntil) { setUntil(r.body.lockedUntil); setNow(Date.now()); setError(null); return; }
     setError(r.status === 401 ? `Wrong PIN. ${r.body.triesLeft} ${r.body.triesLeft === 1 ? 'try' : 'tries'} left before a wait.` : r.body.error || 'The inbox refused the PIN.');
   };
+  const usePasskey = async () => {
+    if (passkeyBusy) return;
+    setPasskeyBusy(true);
+    setError(null);
+    const r = await passkeyUnlock().catch(() => ({ status: 0, body: { error: 'The inbox did not answer.' } }));
+    setPasskeyBusy(false);
+    if (r.status === 200 && r.body.unlock) { unlockToken.set(r.body.unlock); onUnlocked(); return; }
+    // No passkey at this address: the button goes, and the sentence says to type the PIN.
+    if (r.status === 409) setPasskeys(0);
+    // A cancelled or failed passkey leaves the form exactly where it was, and the PIN still opens the tab.
+    setError(r.body.error || 'The passkey did not open this tab. Type the PIN.');
+  };
   return h('form', { className: 'signin pin-unlock', onSubmit: submit },
     h('h2', null, 'Unlock your inbox'),
     h('p', null, 'Type the PIN of this inbox. Each new tab asks for it, and closing the tab locks it again.'),
+    PASSKEYS && passkeys > 0 && h('div', { className: 'pin-passkey' },
+      h('button', { type: 'button', className: 'btn', onClick: usePasskey, disabled: passkeyBusy }, passkeyBusy ? 'Waiting for the passkey…' : 'Use a passkey'),
+      h('span', { className: 'pin-help' }, 'Approve it with your fingerprint or face, on the device that holds it.')),
     h('div', { className: 'pin-row' },
       pinInput({ value: pin, onChange: setPin, autoFocus: true, autoComplete: 'current-password', 'aria-label': 'PIN', disabled: !!locked }),
       h('button', { type: 'submit', className: 'btn primary', disabled: pin.length !== 4 || !!locked || busy }, busy ? 'Checking…' : 'Unlock')),
     locked && h('p', { className: 'pin-error', role: 'status' }, `Too many wrong PINs. Try again in ${wait(until - now)}.`),
     !locked && progress !== null && h('p', { className: 'pin-help', role: 'status' }, progressText(progress)),
-    !locked && error && h('p', { className: 'pin-error', role: 'alert' }, error),
+    error && h('p', { className: 'pin-error', role: 'alert' }, error),
     h('p', { className: 'pin-help' }, 'Forgot it? ', LAPTOP.test(location.hostname)
       ? h(React.Fragment, null, 'On the computer that runs the inbox, run ', h('code', null, 'your-attention pin reset'), '.')
       : h(React.Fragment, null, 'On a computer paired with this inbox as owner, run ', h('code', null, 'your-attention pin reset'), '.')));
@@ -111,11 +194,79 @@ export function PinForm({ set, offer, onDone, onSkip, onNever, onBusy = () => {}
       !offer && h('button', { type: 'button', className: 'btn', onClick: onSkip }, 'Cancel')));
 }
 
-/** At the foot of the queue: set or change the PIN, and lock this tab. */
-export function PinControls({ pin, onEdit, onLock }) {
+/** The passkeys of this inbox: the ones enrolled, and a way to add one on this browser. Adding asks for the current
+ * PIN, because a credential outlives the tab it was made on. */
+export function PasskeyForm({ onClose }) {
+  const [current, setCurrent] = React.useState('');
+  const [label, setLabel] = React.useState('This browser');
+  const [list, setList] = React.useState(null);
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState(null);
+  const [note, setNote] = React.useState(null);
+  // A list that did not load says so and ends the reading state, and a list already on screen stays there.
+  const load = () => {
+    setError(null);
+    return passkeyList().then((p) => (p === null
+      ? setError('The inbox did not answer with its passkeys. Close this panel and open it again.')
+      : setList(p)));
+  };
+  React.useEffect(() => { load(); }, []);
+  const add = async (e) => {
+    e.preventDefault();
+    if (current.length !== 4) return setError('Type the current PIN.');
+    setBusy(true);
+    setError(null);
+    setNote(null);
+    const key = await currentKey(current).catch(() => null);
+    const r = key ? await passkeyEnrol(key, label.trim() || 'Passkey').catch(() => ({ status: 0, body: { error: 'The inbox did not answer.' } })) : { status: 0, body: { error: 'This page could not derive the PIN\'s key.' } };
+    setBusy(false);
+    setCurrent('');
+    if (r.status !== 200) return setError(r.body.error || 'The inbox refused the passkey.');
+    setNote(`This browser is a passkey of this inbox. It opens a tab here after your fingerprint or face.`);
+    load();
+  };
+  // Removing one proves the same PIN as adding one, so a stolen cookie neither plants a credential nor strips one.
+  const remove = async (id) => {
+    if (current.length !== 4) return setError('Type the current PIN to remove a passkey.');
+    setBusy(true);
+    setError(null);
+    setNote(null);
+    const key = await currentKey(current).catch(() => null);
+    if (!key) { setBusy(false); return setError('This page could not derive the PIN\'s key.'); }
+    const r = await send('DELETE', `v1/passkeys/${encodeURIComponent(id)}`, { current: key }).catch(() => ({ status: 0, body: { error: 'The inbox did not answer.' } }));
+    setBusy(false);
+    setCurrent('');
+    if (r.status !== 200) return setError(r.body.error || 'That passkey did not go.');
+    setNote('That passkey is gone. Its device types the PIN from now on.');
+    load();
+  };
+  return h('form', { className: 'usage-notice pin-form', 'aria-label': 'Passkeys', onSubmit: add },
+    h('p', null, 'A passkey opens a tab of this inbox after your fingerprint or face, on this browser and on the others you enrol. It never replaces the PIN: a lost device types the PIN, or resets it on the computer that runs the inbox.'),
+    list === null && !error && h('p', { className: 'muted' }, 'Reading the passkeys…'),
+    list && !list.length && h('p', { className: 'pin-help' }, 'This inbox holds no passkey yet.'),
+    list && list.length > 0 && h('ul', { className: 'passkeys' }, list.map((p) => h('li', { key: p.id, className: 'passkey' },
+      h('span', { className: 'passkey-label' }, p.label),
+      h('span', { className: 'passkey-facts' }, `${p.origin} · added ${new Date(p.createdAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}${p.usedAt ? ` · last used ${new Date(p.usedAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}` : ' · never used'}`),
+      h('button', { type: 'button', className: 'btn', onClick: () => remove(p.id), disabled: busy || current.length !== 4 }, 'Remove')))),
+    h('div', { className: 'pin-row' },
+      h('label', null, 'Current PIN ', pinInput({ value: current, onChange: setCurrent, autoComplete: 'current-password' })),
+      h('label', null, 'Name ', h('input', { className: 'passkey-name', value: label, maxLength: 60, onChange: (e) => setLabel(e.target.value), 'aria-label': 'Name' }))),
+    error && h('p', { className: 'pin-error', role: 'alert' }, error),
+    note && h('p', { className: 'pin-help', role: 'status' }, note),
+    h('div', { className: 'usage-actions' },
+      PASSKEYS
+        ? h('button', { type: 'submit', className: 'btn primary', disabled: busy || current.length !== 4 }, busy ? 'Waiting…' : 'Add a passkey')
+        : h('p', { className: 'pin-help' }, 'This browser has no passkey support. Use a browser with WebAuthn, at localhost or an https address.'),
+      h('button', { type: 'button', className: 'btn', onClick: onClose }, 'Close')));
+}
+
+/** At the foot of the queue: set or change the PIN, add a passkey, and lock this tab. */
+export function PinControls({ pin, onEdit, onLock, onPasskey = () => {} }) {
   if (!pin) return null;
   return h('div', { className: 'pin-controls' },
     h('button', { type: 'button', className: 'btn', onClick: onEdit }, pin.set ? 'Change PIN' : 'Set a PIN'),
+    // The panel lists and removes a credential with the PIN alone, so a browser without WebAuthn still reaches it.
+    pin.set && h('button', { type: 'button', className: 'btn', onClick: onPasskey }, 'Passkeys'),
     pin.set && h('button', { type: 'button', className: 'btn', onClick: onLock }, 'Lock this tab'));
 }
 

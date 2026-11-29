@@ -68,8 +68,24 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - name: build the stories
         run: npm run storybook:build
+      - name: no plaintext secret file in a home
+        # #275: a file in `~/.your-attention/secrets/` that no live grant names is a leftover of the layout #193
+        # removed, or a test that wrote into the real home. The check reads paths and the inbox's records, never a file.
+        run: npm run check:secrets
+
       - name: browser tests
         run: npm run test:browser
+      - name: keep the traces of a failed run
+        # #281: Playwright's trace holds what the page did and what each request returned, which is the only record of a
+        # connection that reset. The job throws it away without this step, so a rare failure costs a whole rerun and
+        # teaches nothing.
+        if: failure()
+        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1  # v4.6.1
+        with:
+          name: browser-traces-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results
+          retention-days: 7
+          if-no-files-found: ignore
 
   test-unit:
     # Run 46196732013: the Windows job spent 12m22s here, after 52s of checkout, setup-node and npm ci, so 20 minutes

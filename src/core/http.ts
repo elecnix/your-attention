@@ -6,6 +6,7 @@ import { parseSessionLink } from './session-link.ts';
 import type { FailurePolicy, HookName, ScreenMode, Verdict } from './hooks.ts';
 import { Inbox, InboxError, MAX_ATTACHMENT_BYTES, attachmentType, publicCard, type Caller, type PushInput, type SearchFilters } from './inbox.ts';
 import { UNLOCK_HEADER, UNLOCK_IDLE_MS, pinKeyError, validKey, type PinKey } from './pin.ts';
+import { PasskeyError, type Registration } from './passkey.ts';
 import type { Source } from './telemetry.ts';
 import type { AgentEvent, Card, CloseKind, Delivery, GuidanceEdit, NewCard, PriorityLevel, PullRequest, Role, Settings, Token } from './types.ts';
 import { PROTOCOL_VERSION } from './types.ts';
@@ -339,8 +340,9 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     const fileRoute = method === 'GET' && a === 'attachments';
     if (gate.locked && !pinRoute && !fileRoute) return json({ error: 'this inbox is locked: type its PIN to open it', locked: true }, 423);
     const me: Caller = { token: who.token.id, role: who.token.role };
-    // A full inbox takes the writes that free space or answer cards, and the reply route, which writes nothing, and refuses the rest.
-    const frees = method === 'DELETE' || pinRoute || (method === 'POST' && (a === 'reset' || a === 'archive' || a === 'logout' || a === 'person' || c === 'close' || c === 'dismiss' || c === 'return' || c === 'answer' || c === 'reply' || c === 'file-ticket' || c === 'revoke' || a === 'secrets'));
+    // A full inbox takes the writes that free space or answer cards, and the reply route, which writes nothing, and the
+    // preview, which stores nothing, and refuses the rest.
+    const frees = method === 'DELETE' || pinRoute || (method === 'POST' && (a === 'reset' || a === 'archive' || a === 'logout' || a === 'person' || a === 'preview' || c === 'close' || c === 'dismiss' || c === 'return' || c === 'answer' || c === 'reply' || c === 'file-ticket' || c === 'revoke' || a === 'secrets'));
     if (method !== 'GET' && !frees && inbox.storageFull()) return json({ error: 'this inbox is full: remove cards, templates or widgets to make room' }, 507);
     // A message that arrives over two links, or again after a retry, is applied once: the inbox
     // keeps the first result for each x-message-id, per client.
@@ -382,12 +384,36 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     return json({ error: `too many wrong PINs: try again in ${wait}`, lockedUntil: r.lockedUntil }, 429, { 'retry-after': String(seconds) });
   }
 
+  /** A passkey refusal, with the status it names. */
+  function refusedPasskey(e: unknown): Response {
+    if (e instanceof PasskeyError) return json({ error: e.message }, e.status);
+    throw e;
+  }
+
+  /** A tab that adds a passkey proves the PIN it knows, as it does to change the PIN. A token of this machine skips
+   * the PIN, as it does to reset a forgotten one. */
+  async function currentPin(current: unknown, gated: boolean): Promise<Response | undefined> {
+    if (!gated) return undefined;
+    if (!validKey(current)) return json({ error: 'send the current PIN\'s key to change the passkeys, or do it on the computer that runs the inbox: your-attention pin reset' }, 403);
+    const r = await inbox.pin.check(String(current));
+    return r.ok ? undefined : refused(r);
+  }
+
   async function pinRoutes(req: Request, url: URL, me: Caller, gate: { gated: boolean; locked: boolean }, unlockSecret: string | null): Promise<Response> {
-    const [, a, b] = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+    const [, a, b, c] = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
     const method = req.method;
     const pin = inbox.pin;
     const status = () => ({ ...pin.status(), unlocked: !gate.locked, exempt: !gate.gated });
     if (a === 'pin' && !b && method === 'GET') return json(status());
+    // A passkey opens a locked tab beside the PIN. The challenges it uses are one-time, so they are a PIN route and
+    // never a message the inbox keeps to replay.
+    if (a === 'unlock' && b === 'passkey' && c === 'options' && method === 'POST') {
+      try { return json(inbox.passkeys.requestOptions(me.token, req.headers.get('origin'))); } catch (e) { return refusedPasskey(e); }
+    }
+    if (a === 'unlock' && b === 'passkey' && !c && method === 'POST') {
+      const body = (await readJson<{ id?: unknown; clientDataJSON?: unknown; authenticatorData?: unknown; signature?: unknown } | null>(req, BODY_LIMIT.open)) ?? {};
+      try { return json({ unlock: await inbox.passkeys.unlock(me.token, req.headers.get('origin'), body), idleMs: UNLOCK_IDLE_MS }); } catch (e) { return refusedPasskey(e); }
+    }
     if (a === 'unlock' && !b && method === 'POST') {
       if (!pin.isSet()) return json({ error: 'this inbox has no PIN' }, 409);
       const body = (await readJson<{ key?: unknown } | null>(req, BODY_LIMIT.open)) ?? {};
@@ -528,8 +554,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       if (method === 'GET' && b) return json(inbox.getTemplate(b));
       if (method === 'POST' && !b) {
         if (me.role === 'extension') throw new InboxError(403, 'extensions cannot change templates');
-        const t = await readJson<{ name?: string; source?: string; feedback?: string }>(req);
-        return json(inbox.saveTemplate(String(t.name ?? ''), String(t.source ?? ''), t.feedback), 201);
+        const t = await readJson<{ name?: string; source?: string; feedback?: string; agent?: unknown }>(req);
+        return json(inbox.saveTemplate(String(t.name ?? ''), String(t.source ?? ''), t.feedback, { agent: t.agent == null ? undefined : String(t.agent) }), 201);
       }
     }
     if (a === 'widgets') {
@@ -537,8 +563,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       if (method === 'GET' && b) return json(inbox.getWidget(b));
       if (method === 'POST' && !b) {
         if (me.role === 'extension') throw new InboxError(403, 'extensions cannot change widgets');
-        const w = await readJson<{ name?: string; source?: string; feedback?: string; when?: string; response?: string }>(req);
-        return json(inbox.saveWidget(String(w.name ?? ''), String(w.source ?? ''), w.feedback, { when: w.when, response: w.response }), 201);
+        const w = await readJson<{ name?: string; source?: string; feedback?: string; when?: string; response?: string; agent?: unknown }>(req);
+        return json(inbox.saveWidget(String(w.name ?? ''), String(w.source ?? ''), w.feedback, { when: w.when, response: w.response, agent: w.agent == null ? undefined : String(w.agent) }), 201);
       }
     }
     if (a === 'priorities') {
@@ -693,6 +719,34 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     }
     if (method === 'GET' && a === 'tokens') { owner(); return json(inbox.listTokens()); }
     if (method === 'DELETE' && a === 'tokens' && b) { owner(); inbox.revokeToken(b); return json({ ok: true }); }
+
+    // The passkeys that open a locked tab. Adding one and removing one both need an unlocked tab that proves the PIN it
+    // knows, so a stolen cookie or sign-in link neither plants a credential of its own nor strips the person's. A token
+    // of this machine skips the PIN, as it does to reset a forgotten one.
+    if (a === 'passkeys') {
+      owner();
+      if (method === 'GET' && !b) return json({ passkeys: inbox.passkeys.list() });
+      if (!inbox.pin.isSet()) return json({ error: 'set a PIN first: a passkey opens a tab beside it' }, 409);
+      if (method === 'POST' && b === 'options') {
+        const body = (await readJson<{ current?: unknown } | null>(req, BODY_LIMIT.open)) ?? {};
+        const refusal = await currentPin(body.current, gate.gated);
+        if (refusal) return refusal;
+        try { return json(inbox.passkeys.creationOptions(me.token, req.headers.get('origin'))); } catch (e) { return refusedPasskey(e); }
+      }
+      if (method === 'POST' && !b) {
+        const body = (await readJson<Partial<Registration> & { current?: unknown } | null>(req, BODY_LIMIT.other)) ?? {};
+        const refusal = await currentPin(body.current, gate.gated);
+        if (refusal) return refusal;
+        try { return json({ passkey: await inbox.passkeys.register(me.token, req.headers.get('origin'), body) }); } catch (e) { return refusedPasskey(e); }
+      }
+      if (method === 'DELETE' && b) {
+        const body = (await readJson<{ current?: unknown } | null>(req, BODY_LIMIT.open)) ?? {};
+        const refusal = await currentPin(body.current, gate.gated);
+        if (refusal) return refusal;
+        return inbox.passkeys.remove(b) ? json({ ok: true }) : json({ error: 'no such passkey' }, 404);
+      }
+      return json({ error: 'not found' }, 404);
+    }
 
     // The default tags an agent's cards inherit. A token reads and writes only its own, and the owner lists them all.
     if (a === 'tags' && !b) {

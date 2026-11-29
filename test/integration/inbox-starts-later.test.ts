@@ -23,17 +23,16 @@ const online = (server: RunningServer, agent: string): true | undefined => serve
  * shell would take every step to a live inbox, so it goes for the length of the block and comes back after. */
 function laterHome(): { open: (prefix: string) => string; close: (server: RunningServer | undefined, dispose?: () => unknown) => Promise<void> } {
   let home = '';
-  const saved = (['YOUR_ATTENTION_URL', 'YOUR_ATTENTION_TOKEN'] as const).map((name) => [name, process.env[name]] as const);
+  const saved = (['YOUR_ATTENTION_HOME', 'YOUR_ATTENTION_URL', 'YOUR_ATTENTION_TOKEN'] as const).map((name) => [name, process.env[name]] as const);
   return {
     open(prefix) {
       home = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
       process.env['YOUR_ATTENTION_HOME'] = home;
-      for (const [name] of saved) delete process.env[name];
+      for (const [name] of saved.slice(1)) delete process.env[name];
       return home;
     },
     async close(server, dispose) {
       await dispose?.();
-      delete process.env['YOUR_ATTENTION_HOME'];
       for (const [name, value] of saved) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
       await server?.close();
       fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

@@ -179,8 +179,16 @@ describe('http routes for the card model', () => {
 
   it('saves templates, changes priority levels, proposes guidance, and keeps settings for the owner', async () => {
     const { call, agent, owner } = await setup();
-    assert.equal((await call('POST', '/v1/templates', { token: agent, body: { name: 't1', source: 'root = Card([])' } })).status, 201);
-    assert.equal(((await (await call('GET', '/v1/templates/t1', { token: agent })).json()) as { versions: unknown[] }).versions.length, 1);
+    assert.equal((await call('POST', '/v1/templates', { token: agent, body: { name: 't1', source: 'root = Card([])', agent: 'claude:writer' } })).status, 201);
+    const kept = (await (await call('GET', '/v1/templates/t1', { token: agent })).json()) as { versions: { agent?: string }[] };
+    assert.equal(kept.versions.length, 1);
+    assert.equal(kept.versions[0]!.agent, 'claude:writer', 'the version names the agent that saved it, so the page can show it');
+    // A client that sends a number for the id gets it read as text, as name and source are, rather than a record that is no string.
+    assert.equal((await call('POST', '/v1/widgets', { token: agent, body: { name: 'w1', source: 'root = Card([])', agent: 42 } })).status, 201);
+    const widget = (await (await call('GET', '/v1/widgets/w1', { token: agent })).json()) as { versions: { agent?: string }[] };
+    assert.equal(widget.versions[0]!.agent, '42');
+    const absent = (await (await call('POST', '/v1/templates', { token: agent, body: { name: 't2', source: 'root = Card([])', agent: null } })).json()) as { versions: { agent?: string }[] };
+    assert.equal(absent.versions[0]!.agent, undefined, 'a null id is no agent, not the text null');
     const levels = [{ id: 'now', label: 'Now', definition: '' }, { id: 'later', label: 'Later', definition: '' }];
     const proposed = await call('PUT', '/v1/priorities', { token: agent, body: levels });
     assert.equal(proposed.status, 202, 'an agent proposes, and the person approves');
@@ -250,6 +258,7 @@ describe('limits a hosted inbox needs', () => {
 
   it('answers 507 to writes on a full inbox, and still takes the ones that free space', async () => {
     const inbox = new Inbox(new MemoryStorage(), Date.now, undefined, { storageLimitBytes: 3000 });
+    inbox.saveTemplate('plan', 'root = Card([TextContent({{goal}})])');
     const handle = createHandler(inbox);
     const owner = (await inbox.createToken('page', 'owner')).secret;
     const call = (method: string, path: string, body?: unknown) => handle(new Request(`http://inbox.test${path}`, { method, headers: { authorization: `Bearer ${owner}` }, body: body === undefined ? undefined : JSON.stringify(body) }));
@@ -258,6 +267,10 @@ describe('limits a hosted inbox needs', () => {
     assert.equal((await call('POST', '/v1/pair', { name: 'x' })).status, 507);
     // The reply route writes nothing, so a full inbox still tells a stale client that replies are gone.
     assert.equal((await call('POST', '/v1/cards/big/reply', { text: 'x' })).status, 410);
+    // So does the preview, which fills a version for the page to see and keeps none of it.
+    const preview = await call('POST', '/v1/preview', { card: { title: 'q', template: { name: 'plan', version: 1, vars: { goal: 'ship it' } } } });
+    assert.equal(preview.status, 200);
+    assert.match(((await preview.json()) as { body: string }).body, /TextContent\("ship it"\)/);
     assert.equal((await call('POST', '/v1/reset', { confirm: 'reset' })).status, 200);
     assert.equal((await call('POST', '/v1/cards', { agent: 'a', title: 'room again' })).status, 201);
   });
