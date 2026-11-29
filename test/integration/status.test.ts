@@ -45,6 +45,91 @@ async function reportFor(home: string, extra: Record<string, string> = {}): Prom
   return r.out;
 }
 
+/** A stand-in inbox that answers every route at once, except `stall`, whose answer comes after the two seconds the report
+ * allows. `answers` replaces the body of one route or more, such as with `null`, which parses without an error. One run
+ * then shows the reason of one section beside the sections that still read their own facts. */
+async function standIn(stall: string | undefined, answers: Record<string, unknown> = {}): Promise<{ url: string; close(): Promise<void> }> {
+  const bodies: Record<string, unknown> = {
+    '/v1/info': { name: 'your-attention', id: 'stand-in' },
+    '/v1/pin': { set: false, neverAsk: false, lockedUntil: null, newIterations: 0 },
+    '/v1/telemetry': { enabled: false, notified: true, notice: false, blocked: 'a stand-in sends nothing', destination: '', installId: 'stand-in', next: null },
+    '/v1/unread': { unread: 0, cards: [] },
+    '/v1/subscriptions': [],
+    ...answers,
+  };
+  const server = http.createServer((req, res) => {
+    res.on('error', () => {});
+    const route = (req.url ?? '').split('?')[0] ?? '';
+    if (route !== stall && bodies[route] !== undefined) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(bodies[route]));
+      return;
+    }
+    setTimeout(() => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{}');
+    }, 5000).unref();
+  });
+  await new Promise<void>((listening) => server.listen(0, '127.0.0.1', listening));
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    async close() {
+      server.closeAllConnections();
+      await new Promise<void>((closed) => server.close(() => closed()));
+    },
+  };
+}
+
+/** A machine home whose own inbox is the stand-in, with the owner token the report reads it with. */
+function inboxHome(home: string, url: string): void {
+  fs.writeFileSync(path.join(home, 'server.json'), JSON.stringify({ url, pid: 1 }));
+  fs.writeFileSync(path.join(home, 'owner-token'), 'ya-owner-stand-in');
+}
+
+/** A port that was listening and no longer is: a connection is refused there, and unlike port 1 it is not one that fetch
+ * blocks, so the report reaches a real refusal. */
+/** One case against a machine home whose own inbox is a stand-in: `stall` is the route that answers past the two seconds
+ * the report allows, `answers` replaces the body of any route, and `agentPairing` writes the pairing the agents of this
+ * machine use. `check` reads the report, and the home and the stand-in go afterwards. */
+async function reportOfStandIn(opts: { stall?: string; answers?: Record<string, unknown>; agentPairing?: boolean }, check: (out: string) => void): Promise<void> {
+  const inbox = await standIn(opts.stall, opts.answers ?? {});
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-status-'));
+  try {
+    inboxHome(home, inbox.url);
+    if (opts.agentPairing) fs.writeFileSync(path.join(home, 'client.json'), JSON.stringify({ url: inbox.url, token: 'ya-agent-stand-in' }));
+    check(await reportFor(home));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    await inbox.close();
+  }
+}
+
+/** One case against a machine home paired with a stand-in `server`, through `client.json`, as the agents of this machine
+ * hold it. The stand-in runs in this process, so the report runs without blocking it. */
+async function reportOfPairing(server: http.Server, check: (out: string, url: string) => void): Promise<void> {
+  await new Promise<void>((listening) => server.listen(0, '127.0.0.1', listening));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-status-'));
+  try {
+    const { port } = server.address() as AddressInfo;
+    const url = `http://127.0.0.1:${port}`;
+    fs.writeFileSync(path.join(home, 'client.json'), JSON.stringify({ url, token: 't' }));
+    check(await reportFor(home), url);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    server.closeAllConnections();
+    await new Promise<void>((closed) => server.close(() => closed()));
+  }
+}
+
+async function closedPort(): Promise<number> {
+  const once = http.createServer();
+  await new Promise<void>((listening) => once.listen(0, '127.0.0.1', listening));
+  const { port } = once.address() as AddressInfo;
+  await new Promise<void>((closed) => once.close(() => closed()));
+  return port;
+}
+
 describe('your-attention status', () => {
   it('reports the running inbox, its files and its settings, and prints no token', async () => {
     const h = await start();
@@ -111,61 +196,88 @@ describe('your-attention status', () => {
   });
 
   it('says a pairing to an address that refuses the connection has no answer, and its token stays unknown', withHome(async (home) => {
-    // A port that was listening and no longer is: refused, and low enough (unlike port 1) not to trip fetch's blocked-port list.
-    const once = http.createServer();
-    await new Promise<void>((listening) => once.listen(0, '127.0.0.1', listening));
-    const { port } = once.address() as AddressInfo;
-    await new Promise<void>((closed) => once.close(() => closed()));
+    const port = await closedPort();
     fs.writeFileSync(path.join(home, 'client.json'), JSON.stringify({ url: `http://127.0.0.1:${port}`, token: 't' }));
     const out = await reportFor(home);
     assert.ok(out.includes(`http://127.0.0.1:${port}, no answer: connection refused (client.json, unknown: connection refused)`), out);
   }));
 
-  it('reads a slow inbox as a timeout in both probes, never as a rejected token', withHome(async (home) => {
+  it('reads a slow inbox as a timeout in both probes, never as a rejected token', () => reportOfPairing(http.createServer((_req, res) => {
     // The inbox answers both calls, but after the two-second budget each probe has.
-    const slow = http.createServer((_req, res) => {
-      res.on('error', () => {});
-      setTimeout(() => {
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ name: 'your-attention', unread: 0, cards: [] }));
-      }, 3000).unref();
-    });
-    await new Promise<void>((listening) => slow.listen(0, '127.0.0.1', listening));
-    try {
-      const { port } = slow.address() as AddressInfo;
-      fs.writeFileSync(path.join(home, 'client.json'), JSON.stringify({ url: `http://127.0.0.1:${port}`, token: 't' }));
-      const out = await reportFor(home);
-      assert.ok(out.includes(`http://127.0.0.1:${port}, no answer: timed out after 2 seconds (client.json, unknown: timed out after 2 seconds)`), out);
-      // A timeout is not a verdict on the token: the word never shows up beside one.
-      assert.ok(!out.includes('rejected'), out);
-    } finally {
-      slow.closeAllConnections();
-      await new Promise<void>((closed) => slow.close(() => closed()));
-    }
+    res.on('error', () => {});
+    setTimeout(() => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ name: 'your-attention', unread: 0, cards: [] }));
+    }, 3000).unref();
+  }), (out, url) => {
+    assert.ok(out.includes(`${url}, no answer: timed out after 2 seconds (client.json, unknown: timed out after 2 seconds)`), out);
+    // A timeout is not a verdict on the token: the word never shows up beside one.
+    assert.ok(!out.includes('rejected'), out);
   }));
 
-  it('keeps saying reachable beside a token the inbox could not verify', withHome(async (home) => {
+  it('keeps saying reachable beside a token the inbox could not verify', () => reportOfPairing(http.createServer((req, res) => {
     // The unauthenticated probe answers at once, and the authenticated read stalls past its own budget.
-    const split = http.createServer((req, res) => {
-      res.on('error', () => {});
-      if (req.url === '/v1/info') {
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ name: 'your-attention', id: 'split' }));
-        return;
-      }
-      setTimeout(() => res.end('{}'), 5000).unref();
-    });
-    await new Promise<void>((listening) => split.listen(0, '127.0.0.1', listening));
+    res.on('error', () => {});
+    if (req.url === '/v1/info') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ name: 'your-attention', id: 'split' }));
+      return;
+    }
+    setTimeout(() => res.end('{}'), 5000).unref();
+  }), (out, url) => {
+    // The reach of the address stands on its own observation, and the unfinished token check is unknown, not rejected.
+    assert.ok(out.includes(`${url}, reachable (client.json, unknown: timed out after 2 seconds)`), out);
+    assert.ok(!out.includes('rejected'), out);
+  }));
+
+  // A call that times out is not a section with nothing to report: each of these keeps its row, and the row carries the
+  // reason. A row that vanished, or that read as no PIN and no answers, would be a claim the report never made.
+  it('keeps the PIN row, with its reason, when GET /v1/pin times out', () => reportOfStandIn({ stall: '/v1/pin' }, (out) => {
+    assert.match(out, /state\s+running/);
+    assert.match(out, /PIN\s+unknown: timed out after 2 seconds/);
+    // The sections beside it still read their own facts, so the reason sits on one row alone.
+    assert.match(out, /usage counts\s+off: this machine sends none \(a stand-in sends nothing\)/);
+  }));
+
+  it('carries the reason to the usage counts row when GET /v1/telemetry times out', () => reportOfStandIn({ stall: '/v1/telemetry' }, (out) => {
+    assert.match(out, /usage counts\s+unknown: timed out after 2 seconds/);
+    // A PIN that answered is still read, so the timeout is the only unknown here.
+    assert.match(out, /PIN\s+none; set one with/);
+  }));
+
+  it('keeps the unread answers section, with its reason, when GET /v1/unread times out', () => reportOfStandIn({ stall: '/v1/unread', agentPairing: true }, (out) => {
+    // The section is the one an agent runs the command to see, so it needs the pairing this machine's agents use.
+    assert.match(out, /Answers this machine has not read/);
+    assert.match(out, /not read\s+unknown: timed out after 2 seconds/);
+  }));
+
+  it('keeps the answer webhooks section, with its reason, when GET /v1/subscriptions times out', () => reportOfStandIn({ stall: '/v1/subscriptions' }, (out) => {
+    assert.match(out, /Answer webhooks/);
+    assert.match(out, /not read\s+unknown: timed out after 2 seconds/);
+  }));
+
+  // A body of `null` parses without an error, so a read that checked only the status would hand the row `null`.
+  it('says it cannot read a usage setting the inbox sends as null, rather than crashing on it', () => reportOfStandIn({ answers: { '/v1/telemetry': null } }, (out) => {
+    assert.match(out, /usage counts\s+unknown: answered 200 with a body this report cannot read/);
+  }));
+
+  it('says it cannot read a PIN state the inbox sends as null, rather than crashing on it', () => reportOfStandIn({ answers: { '/v1/pin': null } }, (out) => {
+    assert.match(out, /PIN\s+unknown: answered 200 with a body this report cannot read/);
+  }));
+
+  it('says it cannot tell whether its own inbox runs when the probe times out, never that it is not running', withHome(async (home) => {
+    const inbox = await standIn('/v1/info');
     try {
-      const { port } = split.address() as AddressInfo;
-      fs.writeFileSync(path.join(home, 'client.json'), JSON.stringify({ url: `http://127.0.0.1:${port}`, token: 't' }));
+      inboxHome(home, inbox.url);
       const out = await reportFor(home);
-      // The reach of the address stands on its own observation, and the unfinished token check is unknown, not rejected.
-      assert.ok(out.includes(`http://127.0.0.1:${port}, reachable (client.json, unknown: timed out after 2 seconds)`), out);
-      assert.ok(!out.includes('rejected'), out);
+      // The verdict stays open, and the address row carries what the probe saw instead.
+      assert.match(out, /state\s+could not tell whether it is running/);
+      assert.match(out, /address\s+http:\/\/127\.0\.0\.1:\d+, no answer: timed out after 2 seconds/);
+      assert.ok(!out.includes('not running'), out);
+      // Nor does it tell the person to start an inbox that may already be running.
+      assert.ok(!out.includes('start it'), out);
     } finally {
-      split.closeAllConnections();
-      await new Promise<void>((closed) => split.close(() => closed()));
+      await inbox.close();
     }
   }));
 
@@ -188,7 +300,8 @@ describe('your-attention status', () => {
 
   it('calls an address file that no inbox answers on not running', withHome(async (home) => {
     const file = path.join(home, 'server.json');
-    fs.writeFileSync(file, JSON.stringify({ url: 'http://127.0.0.1:1', port: 1, pid: 1 }));
+    const port = await closedPort();
+    fs.writeFileSync(file, JSON.stringify({ url: `http://127.0.0.1:${port}`, port, pid: 1 }));
     const idle = await reportFor(home);
     assert.match(idle, /state\s+not running; \S+server\.json is left from an earlier run/);
     assert.match(idle, /start it\s+your-attention start/);
@@ -224,6 +337,41 @@ describe('your-attention status', () => {
       assert.ok(!out.includes('protocol'), out);
     } finally {
       await new Promise<void>((closed) => inbox.close(() => closed()));
+    }
+  }));
+
+  it('reads an address file no server could listen at as no inbox, and offers the start', withHome(async (home) => {
+    // fetch builds no request for an address without a scheme, nor for one whose scheme is `localhost:`, nor for one on
+    // a port it blocks, so it connects to none of them: no inbox wrote such an address, and a start must not wait on one.
+    for (const url of ['127.0.0.1:4815', 'localhost:4815', 'http://127.0.0.1:1']) {
+      fs.writeFileSync(path.join(home, 'server.json'), JSON.stringify({ url, pid: 1 }));
+      const out = await reportFor(home);
+      assert.match(out, /state\s+not running; \S+server\.json is left from an earlier run/, url);
+      assert.ok(out.includes(`${url}, no answer: `), out);
+      // The reason is fetch's own for a blocked port, which whyNoAnswer passes through as it stands.
+      if (url === 'http://127.0.0.1:1') assert.ok(out.includes(`${url}, no answer: bad port`), out);
+      assert.match(out, /start it\s+your-attention start/, url);
+    }
+  }));
+
+  it('says it cannot tell whether its own inbox runs when the body does not arrive', withHome(async (home) => {
+    // The status arrives and the body stalls past the deadline, so the probe did not finish and the verdict stays open.
+    const body = http.createServer((_req, res) => {
+      res.on('error', () => {});
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.write('{"name":"your-attention"');
+      setTimeout(() => res.end('}'), 5000).unref();
+    });
+    await new Promise<void>((listening) => body.listen(0, '127.0.0.1', listening));
+    try {
+      const { port } = body.address() as AddressInfo;
+      inboxHome(home, `http://127.0.0.1:${port}`);
+      const out = await reportFor(home);
+      assert.match(out, /state\s+could not tell whether it is running/);
+      assert.ok(!out.includes('not running'), out);
+    } finally {
+      body.closeAllConnections();
+      await new Promise<void>((closed) => body.close(() => closed()));
     }
   }));
 

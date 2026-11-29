@@ -84,6 +84,47 @@ const run = (args: string[], env: NodeJS.ProcessEnv): Promise<{ status: number; 
 });
 
 describe('your-attention start next to another server', () => {
+  it('refuses to start a second inbox when it cannot tell whether one already runs', async () => {
+    const { home, env, inbox } = sandbox();
+    const http = await import('node:http');
+    // An inbox slower than the two seconds the probe allows: its address file may be a running inbox's own.
+    const slow = http.createServer((_q, r) => {
+      r.on('error', () => {});
+      setTimeout(() => r.end('{}'), 5000).unref();
+    });
+    await new Promise<void>((r) => slow.listen(0, '127.0.0.1', r));
+    const port = (slow.address() as { port: number }).port;
+    try {
+      fs.mkdirSync(inbox, { recursive: true });
+      fs.writeFileSync(path.join(inbox, 'server.json'), JSON.stringify({ url: `http://127.0.0.1:${port}`, port, pid: 1 }));
+      const start = await run(['start', '--port', '0', '--host', '127.0.0.1', '--no-mdns'], env);
+      assert.notEqual(start.status, 0, start.stdout);
+      assert.match(start.stderr, /timed out after 2 seconds/);
+      assert.match(start.stderr, /Could not tell whether an inbox already runs/);
+      // Nothing was spawned: a second inbox would take the same home, and its log is where a spawn writes first.
+      assert.equal(fs.existsSync(path.join(inbox, 'serve.log')), false);
+      assert.ok(JSON.parse(fs.readFileSync(path.join(inbox, 'server.json'), 'utf8')).url.includes(String(port)));
+    } finally {
+      slow.closeAllConnections();
+      await new Promise<void>((closed) => slow.close(() => closed()));
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('starts the inbox when the address file holds an address no server could listen at', async () => {
+    const { home, env, inbox } = sandbox();
+    try {
+      fs.mkdirSync(inbox, { recursive: true });
+      fs.writeFileSync(path.join(inbox, 'server.json'), JSON.stringify({ url: '127.0.0.1:4815', pid: 1 }));
+      const start = await run(['start', '--port', '0', '--host', '127.0.0.1', '--no-mdns'], env);
+      assert.equal(start.status, 0, start.stderr);
+      assert.match(start.stdout, /Started the inbox/);
+    } finally {
+      await run(['stop'], env);
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('starts the inbox when its old address now belongs to a server that is not an inbox', async () => {
     const { home, env, inbox } = sandbox();
     const http = await import('node:http');

@@ -68,16 +68,42 @@ function whyNoAnswer(e: unknown): string {
   return String(e);
 }
 
-/** What GET /v1/info at this address says about itself, or what stopped the probe within the two seconds it allows.
- * Another program on the address could answer 200 with JSON of its own, so the name has to match and each field has to
- * hold what the report can print. A failure is a sentence for the report, and it makes no claim beyond what the probe saw. */
-async function probeInfo(url: string): Promise<{ info: InboxInfo } | { failure: string }> {
+/** What a probe of one address found. An absence is a reading, and a probe that did not finish is not one: a timeout
+ * leaves the question open, so no row may render it as an inbox that is gone. */
+type Reach =
+  | { kind: 'inbox'; info: InboxInfo }
+  | { kind: 'absent'; sentence: string }
+  | { kind: 'unknown'; sentence: string };
+
+/** Probe GET /v1/info at this address within the two seconds the report allows. Another program on the address could
+ * answer 200 with JSON of its own, so the name has to match and each field has to hold what the report can print. A
+ * refused connection, a name that does not resolve, and an address `fetch` will not open prove that nothing answers
+ * there: a timeout, a reset and any other failure leave the question open. */
+async function probeReach(url: string): Promise<Reach> {
+  // fetch builds no request for an address that is not a URL, nor for a port on its blocked list, so it connects to
+  // neither: no inbox wrote such an address, and an address file another program left behind must not keep a start
+  // blocked for ever. An inbox answers on http or https, so a string whose scheme is `localhost:` names no inbox either.
+  let target: URL;
   try {
-    const res = await fetch(`${url}/v1/info`, { signal: AbortSignal.timeout(2000) });
-    if (!res.ok) return { failure: `answered ${res.status}` };
-    const info = (await res.json().catch(() => undefined)) as { name?: unknown; id?: unknown; protocol?: unknown } | undefined;
-    if (info?.name !== 'your-attention') return { failure: 'answered, but not an inbox' };
+    target = new URL(`${url}/v1/info`);
+  } catch {
+    return { kind: 'absent', sentence: 'no answer: the address is not a URL this machine can open' };
+  }
+  if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+    return { kind: 'absent', sentence: `no answer: an inbox answers on http or https, not ${target.protocol}` };
+  }
+  try {
+    const res = await fetch(target, { signal: AbortSignal.timeout(2000) });
+    if (!res.ok) return { kind: 'absent', sentence: `answered ${res.status}` };
+    // A body that arrived and is not JSON is an answer from something that is not an inbox. A body that did not arrive,
+    // such as one the deadline stopped halfway, leaves the probe unfinished, and that is not an absence.
+    const info = (await res.json().catch((e: unknown) => {
+      if (e instanceof SyntaxError) return undefined;
+      throw e;
+    })) as { name?: unknown; id?: unknown; protocol?: unknown } | undefined;
+    if (info?.name !== 'your-attention') return { kind: 'absent', sentence: 'answered, but not an inbox' };
     return {
+      kind: 'inbox',
       info: {
         name: 'your-attention',
         ...(typeof info.id === 'string' ? { id: info.id } : {}),
@@ -85,25 +111,68 @@ async function probeInfo(url: string): Promise<{ info: InboxInfo } | { failure: 
       },
     };
   } catch (e) {
-    return { failure: `no answer: ${whyNoAnswer(e)}` };
+    const reason = whyNoAnswer(e);
+    const sentence = `no answer: ${reason}`;
+    return reason === 'connection refused' || reason === 'no such host' || reason === 'bad port' ? { kind: 'absent', sentence } : { kind: 'unknown', sentence };
   }
 }
 
 /** What a your-attention inbox at this address says about itself, from GET /v1/info, or undefined when none answers there. */
 async function infoOf(url: string): Promise<InboxInfo | undefined> {
-  const probe = await probeInfo(url);
-  return 'info' in probe ? probe.info : undefined;
+  const reach = await probeReach(url);
+  return reach.kind === 'inbox' ? reach.info : undefined;
 }
 
-/** Whether an inbox answers at this address. */
+/** Whether an inbox answers at this address right now. A probe that did not finish answers no, which is what a caller
+ * waiting for an inbox to appear, or to go, wants to hear. */
 const answers = async (url: string): Promise<boolean> => (await infoOf(url)) !== undefined;
 
-/** What the address of a paired inbox does: `reachable`, or what the unauthenticated probe saw instead. It says nothing
- * about the pairing's token, which is a different question with its own call, so a timeout here never reads as a verdict
- * on the token. */
+/** What the address of a paired inbox does: `reachable`, or what the probe saw instead. It says nothing about the
+ * pairing's token, which is a different question with its own call, so a timeout here never reads as a verdict on the
+ * token. */
 async function reachOf(url: string): Promise<string> {
-  const probe = await probeInfo(url);
-  return 'info' in probe ? 'reachable' : probe.failure;
+  const reach = await probeReach(url);
+  return reach.kind === 'inbox' ? 'reachable' : reach.sentence;
+}
+
+/** One read the report makes: the value it read, or the sentence that says what stopped it. A read that did not finish
+ * is never a section with nothing in it, because the person reads an absence as a fact about the inbox. */
+type Reading<T> = { value: T } | { stopped: string };
+
+/** Run one read within the two seconds the report allows, and give its value or the sentence that says what stopped it.
+ * A read may throw a sentence of its own, such as `answered 500`, which `whyNoAnswer` passes through unchanged. */
+async function readWithin<T>(read: (signal: AbortSignal) => Promise<T>): Promise<Reading<T>> {
+  try {
+    return { value: await read(AbortSignal.timeout(2000)) };
+  } catch (e) {
+    return { stopped: whyNoAnswer(e) };
+  }
+}
+
+/** What a read says when it answered 200 with a body that holds nothing the row can print. A body of `null` parses
+ * without an error, so a read that only checked the status would hand the row `null` and a field of it would throw. */
+const UNREADABLE = 'answered 200 with a body this report cannot read';
+
+/** A GET of one route as JSON, with this machine's token. A status that is not 2xx stops the read in its own words, so a
+ * refused token never reads as a section that has nothing to report. */
+function readJson(url: string, token: string): Promise<Reading<unknown>> {
+  return readWithin(async (signal) => {
+    const res = await fetch(url, { headers: { authorization: `Bearer ${token}` }, signal });
+    if (!res.ok) throw new Error(`answered ${res.status}`);
+    return await res.json().catch(() => { throw new Error(UNREADABLE); });
+  });
+}
+
+/** The PIN state the inbox holds, read within the two seconds the report allows. An answer without a state the report can
+ * print is a read that failed, not a PIN of none. */
+function readPin(url: string, token: string): Promise<Reading<{ set: boolean; neverAsk: boolean; lockedUntil: number | null }>> {
+  return readWithin(async (signal) => {
+    const res = await fetch(`${url}/v1/pin`, { headers: { authorization: `Bearer ${token}` }, signal });
+    if (!res.ok) throw new Error(`answered ${res.status}`);
+    const p = (await res.json().catch(() => undefined)) as { set?: unknown; neverAsk?: unknown; lockedUntil?: unknown } | null | undefined;
+    if (!p || typeof p.set !== 'boolean' || typeof p.neverAsk !== 'boolean') throw new Error(UNREADABLE);
+    return { set: p.set, neverAsk: p.neverAsk, lockedUntil: typeof p.lockedUntil === 'number' ? p.lockedUntil : null };
+  });
 }
 
 /** What the token of a paired inbox does, from the authenticated GET /v1/unread an agent runs to ask for its answers:
@@ -125,12 +194,6 @@ async function approvalOf(url: string, token: string): Promise<string> {
   return typeof body?.unread === 'number' && Array.isArray(body?.cards) ? 'approved' : 'unknown: answered 200 without an unread count';
 }
 
-/** The address of the inbox this machine runs, when one answers there. */
-async function runningUrl(): Promise<string | undefined> {
-  const info = readServerInfo();
-  return info && (await answers(info.url)) ? info.url : undefined;
-}
-
 interface TelemetryStatus { enabled: boolean; notified: boolean; notice: boolean; blocked: string | null; destination: string; installId: string; next: unknown }
 
 /** Read or change the usage setting of the inbox on this machine. */
@@ -149,10 +212,21 @@ function describeTelemetry(t: TelemetryStatus): string {
 }
 
 /** The same setting as one line, for `status`. */
-function telemetryLine(t: TelemetryStatus): string {
+function telemetryLine(t: Pick<TelemetryStatus, 'enabled' | 'blocked' | 'destination'>): string {
   if (t.blocked) return `off: this machine sends none (${t.blocked})`;
   if (!t.enabled) return 'off; turn them on with `your-attention telemetry on`';
   return `on: one anonymous report a day goes to ${t.destination}`;
+}
+
+/** The usage setting of a body, when the body holds the three fields the row prints. A body of `null`, or one whose
+ * fields hold another type, is a read that failed rather than a setting of none. */
+function telemetryOf(body: unknown): Pick<TelemetryStatus, 'enabled' | 'blocked' | 'destination'> | undefined {
+  if (typeof body !== 'object' || body === null) return undefined;
+  const t = body as Record<string, unknown>;
+  const blocked = t['blocked'];
+  if (typeof t['enabled'] !== 'boolean' || typeof t['destination'] !== 'string') return undefined;
+  if (blocked !== null && blocked !== undefined && typeof blocked !== 'string') return undefined;
+  return { enabled: t['enabled'], destination: t['destination'], blocked: typeof blocked === 'string' ? blocked : null };
 }
 
 /** The rows of `status`, in two indented columns under a title. */
@@ -295,8 +369,14 @@ switch (command) {
     // `serve` in the background, with the same options. The shell gets its prompt back once the inbox answers.
     parseCommand(command, { args: rest, options: SERVE_OPTIONS });
     const home = homeDir();
-    const already = await runningUrl();
-    if (already) { console.log(`The inbox already runs on ${already}.`); break; }
+    const here = readServerInfo();
+    if (here) {
+      const reach = await probeReach(here.url);
+      if (reach.kind === 'inbox') { console.log(`The inbox already runs on ${here.url}.`); break; }
+      // A probe that did not finish leaves the question open. Starting now could put a second inbox on this home, which
+      // is the one thing `start` must never do, so it says it cannot tell and starts nothing.
+      if (reach.kind === 'unknown') fail(`Could not tell whether an inbox already runs on ${here.url}: ${reach.sentence}. A second inbox would take the same home, so this starts none.`);
+    }
     const log = path.join(home, 'serve.log');
     fs.mkdirSync(home, { recursive: true, mode: 0o700 });
     const out = fs.openSync(log, 'a', 0o600);
@@ -362,29 +442,36 @@ switch (command) {
     const home = homeDir();
     const serverFile = path.join(home, 'server.json');
     const here = readServerInfo();
-    const info = here ? await infoOf(here.url) : undefined;
+    // One probe answers both questions the top of the report asks: what the address does, and whether its inbox runs.
+    const reach = here ? await probeReach(here.url) : undefined;
+    const info = reach?.kind === 'inbox' ? reach.info : undefined;
     const ownerToken = readHome('owner-token', home);
 
-    // The inbox this machine runs, and what it says about itself.
+    // The inbox this machine runs, and what it says about itself. The address row is the reading, and the state row is
+    // the verdict: a probe that did not finish leaves the verdict open rather than claiming the inbox is gone.
     const inbox: [string, string][] = [];
-    if (info && here) {
+    if (here && reach && info) {
       inbox.push(['state', 'running']);
-      inbox.push(['address', here.url]);
+      inbox.push(['address', `${here.url}, reachable`]);
       if (here.pid !== undefined) inbox.push(['pid', String(here.pid)]);
       if (info.id) inbox.push(['inbox id', info.id]);
       if (info.protocol !== undefined) inbox.push(['protocol', String(info.protocol)]);
       if (ownerToken) {
-        const pin = await httpPinApi(here.url, ownerToken).status().catch(() => undefined);
-        if (pin) inbox.push(['PIN', describePin(pin)]);
+        const pin = await readPin(here.url, ownerToken);
+        inbox.push(['PIN', 'value' in pin ? describePin(pin.value) : `unknown: ${pin.stopped}`]);
         // The usage setting lives in the inbox, and only its owner may read it.
-        const usage = await fetch(`${here.url}/v1/telemetry`, { headers: { authorization: `Bearer ${ownerToken}` }, signal: AbortSignal.timeout(2000) })
-          .then(async (r) => (r.ok ? (await r.json()) as TelemetryStatus : undefined))
-          .catch(() => undefined);
-        if (usage) inbox.push(['usage counts', telemetryLine(usage)]);
+        const usage = await readJson(`${here.url}/v1/telemetry`, ownerToken);
+        const setting = 'value' in usage ? telemetryOf(usage.value) : undefined;
+        inbox.push(['usage counts', setting ? telemetryLine(setting) : `unknown: ${'value' in usage ? UNREADABLE : usage.stopped}`]);
       }
+    } else if (here && reach && reach.kind === 'unknown') {
+      // The probe did not finish, so nothing here says whether the inbox runs. There is no `start it` row: an inbox may
+      // already hold this home, and the person is told which command cannot tell either.
+      inbox.push(['state', 'could not tell whether it is running']);
+      inbox.push(['address', `${here.url}, ${reach.sentence}`]);
     } else if (here) {
       inbox.push(['state', `not running; ${serverFile} is left from an earlier run`]);
-      inbox.push(['address', here.url]);
+      inbox.push(['address', `${here.url}, ${reach?.kind === 'absent' ? reach.sentence : 'no answer'}`]);
       inbox.push(['start it', 'your-attention start']);
     } else if (fs.existsSync(serverFile)) {
       inbox.push(['state', `not running; ${serverFile} holds no address`]);
@@ -437,27 +524,41 @@ switch (command) {
     // pairing this machine cannot use, and `status` reports that below rather than failing on it.
     const mine = loadConfig();
     const usable = mine && typeof mine.url === 'string' && typeof mine.token === 'string' ? mine : undefined;
-    const left = usable ? await new Client(usable).unread().catch(() => undefined) : undefined;
+    // The section an agent runs the command to see, so it keeps its row and says what stopped the read.
+    const left = usable ? await readWithin((signal) => new Client(usable).unread(undefined, { signal })) : undefined;
     if (left) {
-      const more = left.unread - left.cards.length;
-      const line = left.unread
-        ? `${left.unread}: your-attention ack ${left.cards.join(' ')}${more > 0 ? ` (and ${more} more)` : ''}`
-        : 'none';
+      let line: string;
+      if ('stopped' in left) line = `unknown: ${left.stopped}`;
+      else {
+        const more = left.value.unread - left.value.cards.length;
+        line = left.value.unread
+          ? `${left.value.unread}: your-attention ack ${left.value.cards.join(' ')}${more > 0 ? ` (and ${more} more)` : ''}`
+          : 'none';
+      }
       console.log(`${section('Answers this machine has not read', [['not read', line]])}\n`);
     }
     // The answer webhooks: every one with the owner token of the inbox here, or the agent pairing's own.
     const hookTarget = info && here && ownerToken ? { url: here.url, token: ownerToken } : agentPairing();
-    const hooks = hookTarget
-      ? await fetch(`${hookTarget.url.replace(/\/$/, '')}/v1/subscriptions`, { headers: { authorization: `Bearer ${hookTarget.token}` }, signal: AbortSignal.timeout(2000) })
-        .then(async (r) => (r.ok ? (await r.json()) as unknown : undefined)).catch(() => undefined)
-        .then((list) => (Array.isArray(list) ? (list as unknown[]).filter((h): h is PublicSubscription => typeof h === 'object' && h !== null) : undefined))
-      : undefined;
+    const hooks = hookTarget ? await readJson(`${hookTarget.url.replace(/\/$/, '')}/v1/subscriptions`, hookTarget.token) : undefined;
 
     console.log(section('Inbox on this machine', inbox));
     console.log(`\n${section('Files on this machine', files)}`);
     console.log(`\n${section('Paired inboxes', pairings)}`);
-    // The host only, since a webhook address can carry a secret in its path, as the header values do.
-    if (hooks) console.log(`\n${section('Answer webhooks', hooks.length ? hooks.map((h) => [String(h.agent ?? 'unknown agent'), describeHook(h)]) : [['none', 'add one with `your-attention subscribe --agent ID --webhook URL`']])}`);
+    // The host only, since a webhook address can carry a secret in its path, as the header values do. A read that did not
+    // finish keeps the section and says what stopped it, rather than dropping a row the person would read as "none".
+    if (hooks !== undefined) {
+      const listed = 'value' in hooks && Array.isArray(hooks.value)
+        ? (hooks.value as unknown[]).filter((h): h is PublicSubscription => typeof h === 'object' && h !== null)
+        : undefined;
+      const rows: [string, string][] = 'stopped' in hooks
+        ? [['not read', `unknown: ${hooks.stopped}`]]
+        : listed === undefined
+          ? [['not read', `unknown: ${UNREADABLE}`]]
+          : listed.length
+            ? listed.map((h) => [String(h.agent ?? 'unknown agent'), describeHook(h)])
+            : [['none', 'add one with `your-attention subscribe --agent ID --webhook URL`']];
+      console.log(`\n${section('Answer webhooks', rows)}`);
+    }
     // Environment variables win over the files, so an agent uses them before its pairing.
     const url = process.env['YOUR_ATTENTION_URL'];
     const token = process.env['YOUR_ATTENTION_TOKEN'];
