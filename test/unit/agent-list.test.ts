@@ -127,6 +127,7 @@ describe('the agents the section shows', () => {
     assert.deepEqual(ids(visibleAgents(rows, '', 'pi:gone')), ['pi:here', 'claude:here', 'pi:gone']);
     assert.deepEqual(ids(visibleAgents(rows, '', 'pi:here')), ['pi:here', 'claude:here'], 'a connected field keeps one row, never two');
     assert.deepEqual(ids(visibleAgents(rows, 'release', 'pi:gone')), ['pi:gone'], 'a search already reads the offline row');
+    assert.deepEqual(ids(visibleAgents(rows, 'storage', 'pi:gone')), ['claude:here', 'pi:gone'], 'a search that does not name the open row keeps it anyway');
   });
 });
 

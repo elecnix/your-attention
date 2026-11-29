@@ -137,6 +137,11 @@ test('keeps the row and its draft when the agent goes offline while the person w
   stream.stop();
   await expect(row(page, 'pi:solo')).toContainText('Last seen');
   await expect(message(page)).toHaveValue('Rebase on main before you deploy.');
+  // A search that names another agent does not take the open row away either.
+  await search(page).fill('storage');
+  await expect(rows(page)).toHaveCount(1);
+  await expect(row(page, 'pi:solo')).toContainText('Last seen');
+  await search(page).fill('');
   // The kept row still sends, and the card waits for the session as any send to an offline agent does.
   await row(page, 'pi:solo').getByRole('button', { name: 'Send', exact: true }).click();
   await expect(row(page, 'pi:solo')).toContainText('Waiting for pi:solo: it is offline');

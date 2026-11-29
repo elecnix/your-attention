@@ -58,8 +58,12 @@ function newestCwd(cards, id) {
  * agent whose message field is open: presence that moves can take it offline while the person writes, and its row
  * must not vanish with the draft. */
 export function visibleAgents(agents, query, keep = null) {
-  if (query.trim()) return searchAgents(agents, query);
-  return agents.filter((a) => a.online || a.id === keep);
+  const shown = query.trim() ? searchAgents(agents, query) : agents.filter((a) => a.online);
+  if (!keep || shown.some((a) => a.id === keep)) return shown;
+  // The row whose field is open stays even when the search does not name it, so a query typed while the person
+  // writes does not take the draft with it.
+  const ids = new Set(shown.map((a) => a.id));
+  return agents.filter((a) => ids.has(a.id) || a.id === keep);
 }
 
 /** The agents whose name, id, working directory or pane carries this search, in the order the list has them, so the

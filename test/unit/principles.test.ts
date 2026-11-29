@@ -47,7 +47,8 @@ describe('principles', () => {
     const list = fs.readFileSync(path.join(ROOT, 'web/agents.js'), 'utf8');
     const shown = /export function visibleAgents[\s\S]*?\n}\n/.exec(list)?.[0] ?? '';
     assert.match(section, /const matches = visibleAgents\(agents, query, writing\)/, 'the field shows the rows the list picks, and keeps the open row');
-    assert.match(shown, /a\.online \|\| a\.id === keep/, 'an empty field shows the agents online now and keeps the row a message is written in, and a search reads every agent');
+    assert.match(shown, /query\.trim\(\) \? searchAgents\(agents, query\) : agents\.filter\(\(a\) => a\.online\)/, 'an empty field shows the agents online now, and a search reads every agent');
+    assert.match(shown, /a\.id === keep/, 'the row a message is written in stays while its field is open');
     assert.match(row, /\$\{agent\.status\}/, 'the state line is that row agent\'s, from the presence list');
     assert.doesNotMatch(section + row, /pickedAgent|h\('select'/, 'no drop-down and no pick stands between a row and its own agent');
   });
