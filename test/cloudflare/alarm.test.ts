@@ -69,6 +69,11 @@ describe('the alarm of the Durable Object', () => {
     assert.equal(server.closes, 1, `the socket was closed ${server.closes} times`);
     assert.ok(rt.alarm() === undefined || rt.alarm()! > Date.now(), `the alarm waits for ${(rt.alarm() ?? 0) - Date.now()} ms`);
     assert.ok(runs <= 2, `the inbox woke ${runs} times in a simulated minute for one closed socket`);
+    // Hibernation drops the object's own clock but not the platform's socket or its stored deadlines.
+    const woken = rt.make();
+    const after = await wakeAndRun(woken, rt, t, 60_000, owner);
+    assert.equal(server.closes, 1, 'the socket stays closed through the wake');
+    assert.ok(after.runs <= 2, `the woken object woke ${after.runs} times in a simulated minute`);
   });
 
   it('drains a full inbox in one run, though the sweep throws before it, instead of waking every 50 ms', async (t) => {
