@@ -610,7 +610,8 @@ export class BodyRenderer {
     const ceilingKey = `access:${form}/${name}:ceiling`;
     const pick = (): string | undefined => ui.get(pickKey) as string | undefined;
     const ceiling = (): number => (ui.get(ceilingKey) as number | undefined) ?? DEFAULT_CEILING;
-    this.ctx.access.set(name, { candidates, choice: () => ({ pick: pick(), ceiling: ceiling() }) });
+    // On a closed card only the decline answers, whatever was picked before the close.
+    this.ctx.access.set(name, { candidates, choice: () => ({ pick: closed && pick() !== 'decline' ? undefined : pick(), ceiling: ceiling() }) });
     // The field is a secret, so the view never puts what was typed in a draft, and seals it only for a typed answer.
     this.ctx.secrets.set(name, str(p['publicKey']));
     type Item = { value: string; label: string; detail: string; ready: boolean; head?: string };
@@ -622,7 +623,7 @@ export class BodyRenderer {
         ...(i === 0 ? { head: `On ${grp.instance}` } : {}),
       }));
     }
-    items.push({ value: 'decline', label: `Decline: the agent gets no access to ${name}`, detail: '', ready: true, head: candidates.length ? 'Other answers' : `No source on the inbox's computers holds ${name}. Type its value, or decline.` });
+    items.push({ value: 'decline', label: `Decline: the agent gets no access to ${name}`, detail: '', ready: true, ...(closed ? {} : { head: candidates.length ? 'Other answers' : `No source on the inbox's computers holds ${name}. Type its value, or decline.` }) });
     if (!closed) items.push({ value: 'type', label: `Type a value for ${name} instead`, detail: '', ready: true });
     const id = this.nextId('access', `${form}/${name}`);
     const hiKey = `${id}:hi`;

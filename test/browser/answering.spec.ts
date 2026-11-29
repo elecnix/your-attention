@@ -197,7 +197,7 @@ test('a closed card says no session would receive a value, and draws no secret f
   await inbox.agent.close(id, 'self-answered', 'Found another way.');
   const show = page.getByRole('button', { name: 'Show card' });
   if (await show.isVisible()) await show.click();
-  await expect(page.getByText('This card is closed, so no session would receive the value. Ask the agent to post the card again.')).toBeVisible();
+  await expect(page.getByText('This card is closed, so the inbox takes no value for this field. Ask the agent to post the card again.')).toBeVisible();
   await expect(page.getByLabel('CLOSED_TOKEN')).toHaveCount(0);
 });
 
@@ -214,7 +214,7 @@ test('a value typed before the agent closed the card is not sent with the answer
   await inbox.agent.close(posted.id, 'self-answered', 'Not needed after all.');
   const show = page.getByRole('button', { name: 'Show card' });
   if (await show.isVisible()) await show.click();
-  await expect(page.getByText('This card is closed, so no session would receive the value. Ask the agent to post the card again.')).toBeVisible();
+  await expect(page.getByText('This card is closed, so the inbox takes no value for this field. Ask the agent to post the card again.')).toBeVisible();
   await page.getByRole('button', { name: 'Send answer' }).click();
   await expect.poll(() => heard.events.find((e) => e.type === 'answer')).toBeTruthy();
   const ev = heard.events.find((e) => e.type === 'answer');

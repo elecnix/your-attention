@@ -2644,7 +2644,7 @@ export class Inbox {
       // A sealed value opens only in the process that posted the card: the key pair that opens it lives in that process's
       // memory and nowhere else. The agent closed this card, which took the request back, so a value sealed on it could be
       // stored and never opened, and the person would believe they granted something. A decline is no value, so it stays.
-      else if (agentClosed(posted)) throw new InboxError(409, `${field}: this card is closed, so no session would receive the value. Ask the agent to post the card again.`);
+      else if (agentClosed(posted)) throw new InboxError(409, `${field}: this card is closed, so the inbox takes no value for this field. Ask the agent to post the card again.`);
       else if (offered && isGrantChoice(v)) {
         if (!offered.candidates.some((c) => c.id === v.grant && c.source === v.source && c.instance === v.instance)) {
           throw new InboxError(400, `${field}: ${v.grant} from ${v.source} on ${v.instance} is not one the card offers`);

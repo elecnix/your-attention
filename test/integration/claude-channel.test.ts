@@ -188,7 +188,7 @@ describe('the Claude Code channel', () => {
     const publicKey = JSON.parse(JSON.parse(/SecretInput\("LATE_API_KEY", ("(?:[^"\\]|\\.)*")\)/.exec(card!.body!)![1]!)) as JsonWebKey;
     const answer = await h.owner('POST', '/v1/cards/cc-late-key/answer', { values: { LATE_API_KEY: await seal(publicKey, 'late-value-not-real') } });
     assert.equal(answer.status, 409);
-    assert.match(((await answer.json()) as { error: string }).error, /this card is closed, so no session would receive the value/);
+    assert.match(((await answer.json()) as { error: string }).error, /this card is closed, so the inbox takes no value for this field/);
     // The session hears nothing, so nothing tells it or the person that a value arrived.
     await new Promise((r) => setTimeout(r, 300));
     assert.equal(notes.find((n) => n.meta.card_id === 'cc-late-key'), undefined);

@@ -104,9 +104,10 @@ describe('a late answer', () => {
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Need the demo key?', body: `root = Card([k])\nk = widget secret_access ${widget}` });
     inbox.close(agent, 'c1', 'self-answered', 'Found another way.');
     const sealed = await seal(keys.publicKey, 'never-sent');
-    await assert.rejects(inbox.answer('c1', { values: { API_KEY: sealed } }), (e: Error & { status?: number }) => e.status === 409 && /this card is closed, so no session would receive the value/.test(e.message));
-    // A grant of one of the field's candidates is a value sealed to the same key, so the same refusal covers it.
-    await assert.rejects(inbox.answer('c1', { values: { API_KEY: { grant: 'db', source: 'age', instance: 'laptop', until: Date.now() + 60_000 } } }), (e: Error & { status?: number }) => e.status === 409 && /this card is closed, so no session would receive the value/.test(e.message));
+    await assert.rejects(inbox.answer('c1', { values: { API_KEY: sealed } }), (e: Error & { status?: number }) => e.status === 409 && /this card is closed, so the inbox takes no value for this field/.test(e.message));
+    // A `secret_access` grant is a value sealed to the same key, so it is refused as a closed card rather than as a
+    // candidate the field never offered, which would be a 400.
+    await assert.rejects(inbox.answer('c1', { values: { API_KEY: { grant: 'db', source: 'age', instance: 'laptop', until: Date.now() + 60_000 } } }), (e: Error & { status?: number }) => e.status === 409 && /this card is closed, so the inbox takes no value for this field/.test(e.message));
     assert.equal(inbox.state().answers['c1'], undefined, 'nothing is stored');
     assert.deepEqual(inbox.listSecrets(owner), [], 'no record of a value nobody could open');
     // A decline is no value: it is the newest decision about the name, and the agent still hears it.

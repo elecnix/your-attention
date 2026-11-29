@@ -78,7 +78,7 @@ test('a closed card keeps the decline, which sends no value, and takes no grant'
   const show = page.getByRole('button', { name: 'Show card' });
   if (await show.isVisible()) await show.click();
   const ai = field(page, 'OPENAI_API_KEY');
-  await expect(ai.getByText('This card is closed, so no session would receive the value. Ask the agent to post the card again.')).toBeVisible();
+  await expect(ai.getByText('This card is closed, so the inbox takes no value for this field. Ask the agent to post the card again.')).toBeVisible();
   // The candidates and the ceiling are gone, and the decline, which sends no value, stays.
   await expect(ai.getByLabel(/OpenAI key, personal/)).toHaveCount(0);
   await expect(ai.getByLabel('OPENAI_API_KEY access ends at most after')).toHaveCount(0);

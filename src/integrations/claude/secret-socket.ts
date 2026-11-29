@@ -119,7 +119,8 @@ export async function serveSecrets(secrets: SecretRequests, agent: string, sessi
       const bound = fs.statSync(staged, { bigint: true });
       fs.renameSync(staged, file);
       const now = fs.statSync(file, { bigint: true });
-      return now.ino === bound.ino ? identity(file) : 'stale';
+      // The identity comes from the stat just taken: a second read could land after another channel renamed over it.
+      return now.ino === bound.ino ? `${now.ino}:${now.birthtimeNs}:${now.ctimeNs}` : 'stale';
     } finally {
       fs.rmSync(staged, { force: true });
     }
