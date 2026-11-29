@@ -41,6 +41,17 @@ export class InboxError extends Error {
   }
 }
 
+/** What a save stamps on its version: the agent that saved it, and for a widget when to place it and the text the
+ * answer gives back. */
+export interface SaveVersionExtra {
+  /** The agent that saved it, as a card names the session that posted it. */
+  agent?: string;
+  /** For a widget: when an agent should place it, as the catalog shows it. */
+  when?: string;
+  /** For a widget: text for the agent, filled from the person's answer. */
+  response?: string;
+}
+
 export interface Caller {
   token: string;
   role: Role;
@@ -1979,29 +1990,32 @@ export class Inbox {
 
   // ---- templates ----
 
-  saveTemplate(name: string, source: string, feedback?: string): Template {
-    return this.saveVersion('templates', 'template', name, source, feedback);
+  saveTemplate(name: string, source: string, feedback?: string, extra: SaveVersionExtra = {}): Template {
+    return this.saveVersion('templates', 'template', name, source, feedback, extra);
   }
 
-  /** Templates and widgets keep every version, with the feedback each one answers. */
-  private saveVersion(kind: 'templates' | 'widgets', label: string, name: string, source: string, feedback?: string, extra: { when?: string; response?: string } = {}): Template {
+  /** Templates and widgets keep every version, with the feedback each one answers and the agent that saved it. */
+  private saveVersion(kind: 'templates' | 'widgets', label: string, name: string, source: string, feedback?: string, extra: SaveVersionExtra = {}): Template {
     if (!/^[\w.-]{1,60}$/.test(String(name ?? ''))) throw new InboxError(400, `${label} name must be 1 to 60 letters, digits, dots, dashes or underscores`);
     if (!String(source ?? '').trim()) throw new InboxError(400, 'source is required');
     if (String(source).length > MAX_SOURCE_BYTES) throw new InboxError(413, `source must be at most ${MAX_SOURCE_BYTES} characters`);
     const before = this.store.get<Template>(kind, name);
     const versions = before?.versions ?? [];
     if (versions.length >= MAX_VERSIONS) throw new InboxError(400, `${label} ${name} has ${MAX_VERSIONS} versions, the most it keeps. Save it under a new name`);
-    for (const [k, v] of Object.entries(extra)) if (v !== undefined && String(v).length > MAX_SOURCE_BYTES) throw new InboxError(413, `${k} must be at most ${MAX_SOURCE_BYTES} characters`);
+    for (const [k, v] of Object.entries(extra)) if (v !== undefined && k !== 'agent' && String(v).length > MAX_SOURCE_BYTES) throw new InboxError(413, `${k} must be at most ${MAX_SOURCE_BYTES} characters`);
     const when = String(extra.when ?? '').trim() || undefined;
     const response = String(extra.response ?? '').trim() ? String(extra.response) : undefined;
-    const next: Template = { name, versions: [...versions, { version: versions.length + 1, source: String(source), feedback: feedback ? String(feedback) : undefined, ...(when ? { when } : {}), ...(response ? { response } : {}), at: this.now() }] };
+    // The agent is the one that saved it, as a card names the session that posted it: the page shows it, so a bad version has a reader to ask.
+    const agent = String(extra.agent ?? '').trim() || undefined;
+    if (agent && agent.length > MAX_AGENT_CHARS) throw new InboxError(400, `agent must be at most ${MAX_AGENT_CHARS} characters`);
+    const next: Template = { name, versions: [...versions, { version: versions.length + 1, source: String(source), feedback: feedback ? String(feedback) : undefined, ...(agent ? { agent } : {}), ...(when ? { when } : {}), ...(response ? { response } : {}), at: this.now() }] };
     this.store.put(kind, name, next);
     return next;
   }
 
   // ---- widgets ----
 
-  saveWidget(name: string, source: string, feedback?: string, extra: { when?: string; response?: string } = {}): Template {
+  saveWidget(name: string, source: string, feedback?: string, extra: SaveVersionExtra = {}): Template {
     if (!/^\s*root\s*=/m.test(String(source ?? ''))) throw new InboxError(400, 'a widget must define root, the part a card places');
     if (BUILTIN_WIDGETS.some((w) => w.name === name)) throw new InboxError(400, `${name} is a built-in widget: save yours under another name`);
     return this.saveVersion('widgets', 'widget', name, source, feedback, extra);

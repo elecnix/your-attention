@@ -331,8 +331,9 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     const fileRoute = method === 'GET' && a === 'attachments';
     if (gate.locked && !pinRoute && !fileRoute) return json({ error: 'this inbox is locked: type its PIN to open it', locked: true }, 423);
     const me: Caller = { token: who.token.id, role: who.token.role };
-    // A full inbox takes the writes that free space or answer cards, and the reply route, which writes nothing, and refuses the rest.
-    const frees = method === 'DELETE' || pinRoute || (method === 'POST' && (a === 'reset' || a === 'archive' || a === 'logout' || a === 'person' || c === 'close' || c === 'dismiss' || c === 'return' || c === 'answer' || c === 'reply' || c === 'file-ticket' || c === 'revoke' || a === 'secrets'));
+    // A full inbox takes the writes that free space or answer cards, and the reply route, which writes nothing, and the
+    // preview, which stores nothing, and refuses the rest.
+    const frees = method === 'DELETE' || pinRoute || (method === 'POST' && (a === 'reset' || a === 'archive' || a === 'logout' || a === 'person' || a === 'preview' || c === 'close' || c === 'dismiss' || c === 'return' || c === 'answer' || c === 'reply' || c === 'file-ticket' || c === 'revoke' || a === 'secrets'));
     if (method !== 'GET' && !frees && inbox.storageFull()) return json({ error: 'this inbox is full: remove cards, templates or widgets to make room' }, 507);
     // A message that arrives over two links, or again after a retry, is applied once: the inbox
     // keeps the first result for each x-message-id, per client.
@@ -507,8 +508,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       if (method === 'GET' && b) return json(inbox.getTemplate(b));
       if (method === 'POST' && !b) {
         if (me.role === 'extension') throw new InboxError(403, 'extensions cannot change templates');
-        const t = await readJson<{ name?: string; source?: string; feedback?: string }>(req);
-        return json(inbox.saveTemplate(String(t.name ?? ''), String(t.source ?? ''), t.feedback), 201);
+        const t = await readJson<{ name?: string; source?: string; feedback?: string; agent?: string }>(req);
+        return json(inbox.saveTemplate(String(t.name ?? ''), String(t.source ?? ''), t.feedback, { agent: t.agent }), 201);
       }
     }
     if (a === 'widgets') {
@@ -516,8 +517,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       if (method === 'GET' && b) return json(inbox.getWidget(b));
       if (method === 'POST' && !b) {
         if (me.role === 'extension') throw new InboxError(403, 'extensions cannot change widgets');
-        const w = await readJson<{ name?: string; source?: string; feedback?: string; when?: string; response?: string }>(req);
-        return json(inbox.saveWidget(String(w.name ?? ''), String(w.source ?? ''), w.feedback, { when: w.when, response: w.response }), 201);
+        const w = await readJson<{ name?: string; source?: string; feedback?: string; when?: string; response?: string; agent?: string }>(req);
+        return json(inbox.saveWidget(String(w.name ?? ''), String(w.source ?? ''), w.feedback, { when: w.when, response: w.response, agent: w.agent }), 201);
       }
     }
     if (a === 'priorities') {
