@@ -104,7 +104,16 @@ export class SecretRequests {
       return { publicKey: key, ...(found[i] === undefined ? {} : { candidates: found[i] }) };
     });
     // A one-time code is sealed to the same key, when the session redeems the ticket the person's approval gave it.
-    const codes = addToPlacements(access.body, 'otp', { publicKey: key });
+    // Its name is asked for from the post on, so a command that reads it before the approval stops with the card named
+    // rather than run with the variable empty.
+    const codes = addToPlacements(access.body, 'otp', (vars) => {
+      const name = vars['name'];
+      if (typeof name === 'string' && ENV_NAME.test(name)) {
+        const purpose = typeof vars['purpose'] === 'string' ? vars['purpose'].trim() : '';
+        asked.push({ name, ...(purpose ? { purpose } : {}) });
+      }
+      return { publicKey: key };
+    });
     const count = sealedOnly.count + access.count + codes.count;
     if (!count) return { body, count: 0, keep: () => {} };
     return {
@@ -270,6 +279,9 @@ export class SecretRequests {
     if (plain === undefined) return undefined;
     const now = this.now();
     this.grants.hold({ name, agent, value: plain, until, idleMs: GRANT_IDLE_MS, now });
+    // The name was asked for on this card, so a command that reads it after the step says the grant ended, not that the
+    // session still waits.
+    this.granted.set(name, card);
     this.redactor.add(name, plain);
     const left = Math.max(0, Math.round((until - now) / 1000));
     return `$${name} holds a fresh one-time code until ${new Date(until).toISOString().slice(11, 19)} UTC, ${left} seconds from now. Run the command that needs it at once: it reads the code from its environment. npm reads a variable named npm_config_otp with no --otp flag. Never put the code in a command's arguments, where ps shows it to every user of the machine, and never print it or write it to a file. Output that shows it reads [secret ${name}].`;

@@ -12,7 +12,7 @@ const NOW = 1_800_000_000_000;
 
 /** The key the card places, which an answer to it seals to. */
 function keyOf(body: string): JsonWebKey {
-  const line = body.split('\n').find((l) => l.includes('widget secret'))!;
+  const line = body.split('\n').find((l) => l.includes('widget secret') || l.includes('widget otp'))!;
   return JSON.parse(String((JSON.parse(line.slice(line.indexOf('{'))) as { publicKey: string }).publicKey)) as JsonWebKey;
 }
 
@@ -46,6 +46,28 @@ describe('a command that reads a secret the session asked for', () => {
     // A deploy that outlives its ceiling must not run with the variable empty.
     now += 2 * 60 * 60_000;
     assert.match(secrets.missingIn('deploy --token "$DEPLOY_TOKEN"', AGENT) ?? '', /ended/);
+  });
+
+  it('covers an otp widget, so a command that reads the code before the approval stops with the card', async () => {
+    const secrets = new SecretRequests(() => NOW);
+    const sealing = await secrets.prepare('code = widget otp {"name": "practice_otp", "key": "practice", "purpose": "a practice run"}');
+    sealing.keep('card-otp');
+    assert.match(secrets.missingIn('printf %s "$practice_otp"', AGENT) ?? '', /practice_otp, waiting on card card-otp for a practice run/);
+    assert.equal(secrets.missingIn('printf %s "$OTHER_TOKEN"', AGENT), undefined);
+  });
+
+  it('holds a redeemed code as a grant, and calls the next command after its step an ended grant', async () => {
+    let now = NOW;
+    const secrets = new SecretRequests(() => now);
+    const sealing = await secrets.prepare('code = widget otp {"name": "practice_otp", "key": "practice", "purpose": "a practice run"}');
+    sealing.keep('card-otp');
+    const sealed = await sealValue(keyOf(sealing.body!), '123456');
+    const until = now + 30_000;
+    assert.match((await secrets.holdCode('card-otp', AGENT, 'practice_otp', sealed, until)) ?? '', /\$practice_otp holds a fresh one-time code/);
+    assert.equal(secrets.env(AGENT)['practice_otp'], '123456', 'the command that spends the code reads it');
+    assert.equal(secrets.missingIn('printf %s "$practice_otp"', AGENT), undefined, 'a live code is not refused');
+    now = until + 1;
+    assert.match(secrets.missingIn('printf %s "$practice_otp"', AGENT) ?? '', /practice_otp, whose grant on card card-otp ended/);
   });
 
   it('covers a candidate a secret_access field offers, on the same terms', async () => {
