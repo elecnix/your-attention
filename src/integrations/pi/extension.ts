@@ -138,13 +138,16 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
   const prompts = createPromptCards(() => (inbox && origin ? { inbox, agent, origin: here() } : undefined));
 
   pi.on('session_start', async (_event, ctx) => {
-    // A session that starts again in this process, such as one resumed into another folder, keeps no socket or shell of
-    // the session before: the grants of that one died with it.
-    shell?.close();
-    shell = null;
-    bashIsOurs = false;
-    secretBashOn = undefined;
-    session = ctx.sessionManager.getSessionId();
+    // A session that starts again in this process keeps the grants it holds while its id stays the same, so the socket
+    // that serves them and the flags that describe it stay too. Another session's id ends them: they were that agent's.
+    const next = ctx.sessionManager.getSessionId();
+    if (next !== session) {
+      shell?.close();
+      shell = null;
+      bashIsOurs = false;
+      secretBashOn = undefined;
+    }
+    session = next;
     agent = `pi:${session}`;
     sessionName = () => ctx.sessionManager.getSessionName?.();
     origin = { harness: 'pi', session, name: sessionName(), host: os.hostname(), cwd: ctx.sessionManager.getCwd(), herdrPane: process.env['HERDR_PANE_ID'] };

@@ -254,6 +254,23 @@ describe('a pi whose bash tool another extension owns', { skip: process.platform
     }
   });
 
+  it('keeps the grants and the socket a resumed session of the same id still holds', async () => {
+    // pi reports session_start again when a session starts again in this process, and the grant it already received has
+    // not ended, so the commands of the resumed session still read it.
+    const stand = piWithAnotherBash('pi-session-resumed');
+    yourAttention(stand.api as never, async () => piTools);
+    await stand.on.get('session_start')?.({}, stand.context);
+    try {
+      await until(async () => (await state()).presence['pi:pi-session-resumed']?.online);
+      await answerSecret(stand, 'resumed-key', 'NPM_OTP', 'otp-value-not-real');
+      assert.equal(await stand.run('bash', { command: 'printf "%s" "$NPM_OTP"' }), '[secret NPM_OTP]');
+      await stand.on.get('session_start')?.({}, stand.context);
+      assert.equal(await stand.run('bash', { command: 'printf "%s" "$NPM_OTP"' }), '[secret NPM_OTP]');
+    } finally {
+      await stand.on.get('session_shutdown')?.({}, stand.context);
+    }
+  });
+
   it('says the commands do not get the secret when it cannot place it there, rather than that they do', async () => {
     const stand = piWithAnotherBash('pi-session-no-socket');
     yourAttention(stand.api as never, async () => piTools);
