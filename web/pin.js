@@ -20,6 +20,10 @@ const progressText = (fraction) => (fraction === null ? null : `Checking the PIN
 // A passkey is a WebAuthn credential: the private key stays in the authenticator, and the browser offers it only on the
 // origin it was made for. It opens the same tab the PIN opens, and the PIN stays as the fallback.
 const PASSKEYS = (() => { try { return !!(window.PublicKeyCredential && navigator.credentials && navigator.credentials.create && navigator.credentials.get); } catch { return false; } })();
+// WebAuthn binds a credential to a domain, and an RP ID is never an IP literal, so a browser at an IP address has the
+// API and can enrol nothing. The inbox refuses that origin too, which keeps the two answers the same.
+const IP_HOST = /^(\d{1,3}(\.\d{1,3}){3}|\[.*\])$/;
+const rpIdHost = (host) => !!host && !IP_HOST.test(host);
 
 const b64url = (buffer) => {
   const bytes = new Uint8Array(buffer);
@@ -196,7 +200,7 @@ export function PinForm({ set, offer, onDone, onSkip, onNever, onBusy = () => {}
 
 /** The passkeys of this inbox: the ones enrolled, and a way to add one on this browser. Adding asks for the current
  * PIN, because a credential outlives the tab it was made on. */
-export function PasskeyForm({ onClose }) {
+export function PasskeyForm({ onClose, host = location.hostname }) {
   const [current, setCurrent] = React.useState('');
   const [label, setLabel] = React.useState('This browser');
   const [list, setList] = React.useState(null);
@@ -254,9 +258,11 @@ export function PasskeyForm({ onClose }) {
     error && h('p', { className: 'pin-error', role: 'alert' }, error),
     note && h('p', { className: 'pin-help', role: 'status' }, note),
     h('div', { className: 'usage-actions' },
-      PASSKEYS
+      PASSKEYS && rpIdHost(host)
         ? h('button', { type: 'submit', className: 'btn primary', disabled: busy || current.length !== 4 }, busy ? 'Waiting…' : 'Add a passkey')
-        : h('p', { className: 'pin-help' }, 'This browser has no passkey support. Use a browser with WebAuthn, at localhost or an https address.'),
+        : h('p', { className: 'pin-help' }, PASSKEYS
+          ? 'This address is an IP address, and a passkey belongs to a domain. Open the inbox at its name, such as localhost or an https address.'
+          : 'This browser has no passkey support. Use a browser with WebAuthn, at localhost or an https address.'),
       h('button', { type: 'button', className: 'btn', onClick: onClose }, 'Close')));
 }
 
