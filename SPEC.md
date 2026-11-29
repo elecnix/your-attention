@@ -70,7 +70,7 @@ The person tunes the triage gate from what agents say about it. Each time an ext
 
 The `returned` event of a triage return has an `extension` field with the extension's name. Its notice ends with one sentence that points the agent to `card_triage_feedback`, so the person can tune the gate. The notice of an `advice` event ends with the same kind of sentence. The notice of a card the page sent back has no such sentence.
 
-A `returned` event and an `advice` event both carry a `pushback` field with the id of the card's record of that judgement. A client delivers a pushback notice once. The notice's key is the card and that record, never the card version: the inbox sends every event to each open connection of the agent, and a card that moved to a newer version still has the same judgement in its list. A return the page or an extension on `card.changed` made appends no record, and every copy of that one send has the same event id.
+A `returned` event and an `advice` event both carry a `pushback` field with the id of the card's record of that judgement. A client delivers a pushback notice once. The notice's key is the card and that record, never the card version: the inbox sends a pushback notice to each open connection of the agent, and a card that moved to a newer version still has the same judgement in its list. A return the page or an extension on `card.changed` made appends no record, and every copy of that one send has the same event id.
 
 An agent sends its feedback with `POST /v1/cards/<id>/triage-feedback`:
 
