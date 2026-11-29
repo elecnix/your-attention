@@ -1,5 +1,5 @@
 // The Agent chip on a card opens a dialog that sends that agent a message. A message is a card on the agent's stream,
-// which is how the All agents section already sends one, so both use POST /v1/send and one place says why a send failed.
+// which is how the Agents section already sends one, so both use POST /v1/send and one place says why a send failed.
 import { expect, test, type Page } from '@playwright/test';
 import { cardEvents } from '../unit/fixture.ts';
 import { startInbox, type TestInbox } from './inbox.ts';
