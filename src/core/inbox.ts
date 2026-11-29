@@ -1091,6 +1091,33 @@ export class Inbox {
     return this.sendBack(card, reason, 'The inbox page');
   }
 
+  /** An extension on card.changed sends an open card back to its agent, as triage returns one, with the change that
+   * broke it. The card still waits for the person: an answer, a close or a triage call all mean the watch is over, and
+   * the extension hears about it through the same hook. No pushback entry follows, since no triage extension judged it. */
+  returnCard(caller: Caller, id: string, name: string, reason: string): Card {
+    if (caller.role !== 'extension') throw new InboxError(403, 'only an extension on card.changed sends a card back');
+    const subs = [...this.extensions.values()].filter((e) => e.reg.hooks.includes('card.changed') && e.token === caller.token);
+    if (!subs.length) throw new InboxError(403, 'only an extension on card.changed sends a card back');
+    const asked = String(name ?? '').trim();
+    const ext = asked ? subs.find((e) => e.reg.name === asked) : subs.length === 1 ? subs[0] : undefined;
+    if (!ext) {
+      if (asked) throw new InboxError(403, `${asked} is not connected on card.changed`);
+      throw new InboxError(400, 'name the extension that sends the card back, since this token holds more than one connection');
+    }
+    const card = this.getCard(id);
+    if (card.kind !== 'ask' && card.kind !== 'secret') throw new InboxError(409, 'only a card an agent posted goes back to its agent');
+    if (card.closed) throw new InboxError(409, `the card is closed, as ${card.closed.kind}`);
+    const answer = this.store.get<Answer>('answers', id);
+    if (answer) throw new InboxError(409, 'the person answered the card, so it stays with them');
+    // A card triage checks, or the owner holds, has not reached the person: the agent hears about it there.
+    if (card.triage?.state === 'pending' || card.triage?.state === 'held') throw new InboxError(409, 'triage is checking the card, so it cannot go back yet');
+    const state = this.shownState(card, this.store.get<Presence>('presence', card.agent), answer);
+    if (state !== 'open') throw new InboxError(409, `the card is ${state}, and only an open card goes back to its agent`);
+    const why = String(reason ?? '').trim().slice(0, MAX_HOOK_TEXT);
+    if (!why) throw new InboxError(400, 'a return says why, so the agent knows what to fix');
+    return this.sendBack(card, why, ext.reg.name);
+  }
+
   /** Close a card as returned and tell its agent why. `extension` names the triage extension that sent it back. */
   private sendBack(card: Card, reason: string, by: string, extension?: string): Card {
     this.closeAs(card, 'returned', reason);
@@ -4069,6 +4096,25 @@ export class Inbox {
 
   private emit(ev: PageEvent): void {
     for (const send of this.pages) send(ev);
+    // An extension on card.changed hears each card as it changes. A change that names no card, as clearing the inbox
+    // does, sends none: a service that follows open cards lists them again when it reconnects.
+    if (ev.type === 'change' && ev.card) this.announceChange(ev.card);
+  }
+
+  /** Tell the extensions and webhooks on card.changed about one card, with the state the person sees, after the change
+   * that named it is stored. */
+  private announceChange(id: string): void {
+    const subs = [...this.extensions.values()].filter((e) => e.reg.hooks.includes('card.changed'));
+    const hooks = this.webhooks().filter((w) => w.hook === 'card.changed');
+    if (!subs.length && !hooks.length) return;
+    const card = this.store.get<Card>('cards', id);
+    if (!card) return;
+    const event: HookEvent = {
+      type: 'hook', version: HOOK_VERSION, id: randomId(8), hook: 'card.changed',
+      card: publicCard(card), state: this.shownState(card, this.store.get<Presence>('presence', card.agent), this.store.get<Answer>('answers', card.id)),
+    };
+    for (const e of subs) e.send(event);
+    for (const w of hooks) this.track(deliverWebhook(w, event, this.fetcher));
   }
 
   /** Called by the platform alarm: ends presence after its grace, forgets old message ids,

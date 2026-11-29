@@ -244,6 +244,17 @@ your-attention service triage --write               # a launchd or systemd unit,
 your-attention triage --judge-cmd "claude -p"       # or a harness instead
 ```
 
+#### Follow a card's pull request (optional)
+
+A card that specifies a pull request waits for your answer while that pull request can still break. The watcher runs a [gh monitor](https://github.com/elecnix/gh-monitor) watch on each pull request a waiting card specifies, and sends the card back to its agent, with the change, as soon as the pull request conflicts with its base or starts failing a check its ruleset requires. Answering or closing the card ends the watch.
+
+```sh
+your-attention service pr-watch --write             # a launchd or systemd unit, loaded as step 4 shows
+your-attention pr-watch --name pr-watch             # or run it in a terminal
+```
+
+It reads the same inbox a triage service does, through an extension token.
+
 #### Reach your own inbox from containers, CI or other machines (optional)
 
 Agents that can't reach the computer that runs your inbox connect through a bridge, an SSH tunnel or a relay:
