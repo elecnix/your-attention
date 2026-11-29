@@ -41,6 +41,26 @@ describe('the notice of a card that changed hands', () => {
     third.stop();
   });
 
+  it('reaches an ancestor paired on another machine, whose credential the card did not have (#204)', async () => {
+    // The card belongs to this machine's agent token, and its ancestor runs on a machine paired separately.
+    const other = await h.server.inbox.createToken('another laptop', 'agent');
+    assert.equal((await h.postAsAgent({ id: 'rn-remote', agent: 'claude:child', title: 'Which schema?' })).status, 201);
+    assert.equal((await h.owner('POST', '/v1/cards/rn-remote/answer', { comment: 'The second one.' })).status, 200);
+    const far = new Client({ url: h.server.url, token: other.secret });
+    const listener = h.listen(far, 'claude:far-parent');
+    try {
+      await until(async () => (await h.stored()).presence['claude:far-parent']?.online);
+      assert.equal((await h.owner('POST', '/v1/cards/rn-remote/reassign', { to: 'claude:far-parent', why: 'child retired' })).status, 200);
+      const notice = await until(() => notices(listener.events, 'rn-remote')[0]);
+      assert.equal(notice.why, 'child retired');
+      const answer = await until(() => listener.events.find((e) => e.type === 'answer' && e.card.id === 'rn-remote'));
+      assert.ok(answer.type === 'answer');
+      assert.equal(answer.answer.comment, 'The second one.', 'the answer the retired agent never received follows the card');
+      // The state a page reads never carries the connection credential the move recorded.
+      assert.equal((await h.stored()).presence['claude:far-parent']?.token, undefined);
+    } finally { listener.stop(); }
+  });
+
   it('drops a second copy of a notice the handler already has, while its acknowledgment is still to come', async () => {
     const client = new Client({ url: h.server.url, token: h.agentToken });
     await client.post({ id: 'rn-2', agent: 'claude:child', title: 'Which port?' });

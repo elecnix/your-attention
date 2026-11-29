@@ -647,6 +647,10 @@ export interface Presence {
   /** Where the session runs, from the connection that serves it, so a page can label the session and open its pane
    * even when the session has no card in the inbox. A connection that reports none keeps what the row had. */
   origin?: PresenceOrigin;
+  /** The id of the token the agent's last connection used, kept on the server as a card's token is. A card that changes
+   * hands takes it, so it follows the agent to the credential that serves it rather than staying with the client that
+   * posted it. Never sent to a client. */
+  token?: string;
 }
 
 /** One card its agent still waits on: the person has not answered it, or the agent has not read the answer. */

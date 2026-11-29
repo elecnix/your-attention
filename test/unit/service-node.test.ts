@@ -22,6 +22,17 @@ describe('the node a service unit names', () => {
     assert.deepEqual(stableNode('/usr/bin/node', () => true), { path: '/usr/bin/node', versioned: false });
   });
 
+  it('carries the Bellwether variables, so the watcher finds its daemon and its command under a service manager', () => {
+    const env = { PATH: '/opt/bin', BELLWETHER: '/opt/bin/bellwether', BELLWETHER_HOME: '/srv/bw', BELLWETHER_DAEMON_SOCKET: '/run/bw.sock' };
+    const linux = serviceFile('bellwether', ['bellwether'], 'linux', '/opt/ya/bin/your-attention.js', { path: OPT, versioned: false }, env);
+    for (const key of ['BELLWETHER', 'BELLWETHER_HOME', 'BELLWETHER_DAEMON_SOCKET']) assert.match(linux.content, new RegExp(`Environment="${key}=`), key);
+    const mac = serviceFile('bellwether', ['bellwether'], 'darwin', '/opt/ya/bin/your-attention.js', { path: OPT, versioned: false }, env);
+    for (const key of ['BELLWETHER', 'BELLWETHER_HOME', 'BELLWETHER_DAEMON_SOCKET']) assert.match(mac.content, new RegExp(`<key>${key}</key>`), key);
+    // A shell without them writes a unit without them, rather than an empty value.
+    const bare = serviceFile('bellwether', ['bellwether'], 'linux', '/opt/ya/bin/your-attention.js', { path: OPT, versioned: false }, {});
+    assert.doesNotMatch(bare.content, /BELLWETHER/);
+  });
+
   it('writes the stable path into the unit, with a comment that says why', () => {
     const linux = serviceFile('bellwether', ['bellwether'], 'linux', '/opt/ya/bin/your-attention.js', { path: OPT, versioned: false });
     assert.match(linux.content, new RegExp(`^ExecStart=${OPT} `, 'm'));
