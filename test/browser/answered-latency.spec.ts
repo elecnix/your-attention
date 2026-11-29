@@ -14,13 +14,17 @@ interface Latency {
   answerEnd?: number;
   answerOk?: boolean;
   titles: { title: string; at: number }[];
+  frames: number[];
 }
 
 /** Record, in the page, when Send answer is clicked, when the answer's POST resolves, and when each card title appears. */
 async function watchAnswer(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    const marks: { click?: number; answerStart?: number; answerEnd?: number; answerOk?: boolean; titles: { title: string; at: number }[] } = { titles: [] };
+    const marks: { click?: number; answerStart?: number; answerEnd?: number; answerOk?: boolean; titles: { title: string; at: number }[]; frames: number[] } = { titles: [], frames: [] };
     (window as unknown as { answer: typeof marks }).answer = marks;
+    // Every frame the page draws, so a test can say which one the next card arrived in.
+    const frame = () => { marks.frames.push(performance.now()); requestAnimationFrame(frame); };
+    requestAnimationFrame(frame);
     const request = window.fetch.bind(window);
     window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input instanceof Request ? input.url : input);
@@ -54,39 +58,72 @@ async function openCard(page: Page, first: string): Promise<void> {
   await expect(page.locator('.card-title')).toHaveText(first);
 }
 
-test('the next card opens when the inbox has the answer, not on a timer after it', async ({ page }) => {
+/** How many frames the page drew between the click and the moment the title changed. */
+const framesBetween = (m: Latency, from: number, to: number) => m.frames.filter((t) => t > from && t <= to).length;
+
+test('the next card draws in the same frame as the click, before the answer comes back', async ({ page }) => {
   await watchAnswer(page);
-  await inbox.agent.post({ id: 'slow-one', agent: 's-latency', title: 'The slow answer', priority: 'now' });
-  await inbox.agent.post({ id: 'slow-two', agent: 's-latency', title: 'A card that waits behind it', priority: 'now' });
+  await inbox.agent.post({ id: 'frame-one', agent: 's-latency', title: 'The card that goes', priority: 'now' });
+  await inbox.agent.post({ id: 'frame-two', agent: 's-latency', title: 'The card that comes next', priority: 'now' });
   await inbox.open(page);
-  await openCard(page, 'The slow answer');
-  // A host that takes 400 ms to save the answer. The page must wait for it, and then not a tick longer.
+  await openCard(page, 'The card that goes');
+  // A host that takes half a second. Nothing the page draws waits for it.
   await page.route('**/v1/cards/*/answer', async (route) => {
-    await new Promise((done) => setTimeout(done, 400));
+    await new Promise((done) => setTimeout(done, 500));
     await route.continue();
   });
   await page.getByRole('button', { name: 'Send answer' }).click();
-  await expect(page.locator('.card-title')).toHaveText('A card that waits behind it');
+  await expect(page.locator('.card-title')).toHaveText('The card that comes next');
   const m = await marks(page);
-  expect(m.answerOk).toBe(true);
-  const at = titleAt(m, 'A card that waits behind it');
-  // It does not move on before the inbox has the answer.
-  expect(at - m.click!).toBeGreaterThan(380);
-  // It moves on as soon as the answer resolves, so the wait is the request and not a pause behind it.
-  expect(at - m.answerEnd!).toBeLessThan(200);
+  const at = titleAt(m, 'The card that comes next');
+  // The next card arrives within two frames of the click, which is one draw of the page.
+  expect(framesBetween(m, m.click!, at)).toBeLessThanOrEqual(2);
+  expect(at - m.click!).toBeLessThan(100);
+  // And the answer has not come back yet: the page draws from what it already has.
+  expect(m.answerEnd).toBeUndefined();
 });
 
-test('the next card opens within 400 ms of the click, about the time the answer takes', async ({ page }) => {
+test('an answer the inbox refuses puts the card back, with its text and the reason', async ({ page }) => {
   await watchAnswer(page);
-  await inbox.agent.post({ id: 'quick-one', agent: 's-latency', title: 'The quick answer', priority: 'now' });
-  await inbox.agent.post({ id: 'quick-two', agent: 's-latency', title: 'One more card waits behind it', priority: 'now' });
+  await inbox.agent.post({ id: 'refused', agent: 's-latency', title: 'The answer that fails', priority: 'now' });
+  await inbox.agent.post({ id: 'refused-next', agent: 's-latency', title: 'A card it opens anyway', priority: 'now' });
   await inbox.open(page);
-  await openCard(page, 'The quick answer');
+  await openCard(page, 'The answer that fails');
+  await page.locator('.focus-card textarea').fill('Keep this text.');
+  await page.route('**/v1/cards/*/answer', async (route) => {
+    await new Promise((done) => setTimeout(done, 300));
+    await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'the inbox is out of room' }) });
+  });
   await page.getByRole('button', { name: 'Send answer' }).click();
-  await expect(page.locator('.card-title')).toHaveText('One more card waits behind it');
-  const m = await marks(page);
-  const at = titleAt(m, 'One more card waits behind it');
-  expect(at - m.click!).toBeLessThan(400);
-  // The timer this replaces ran 700 ms after the answer resolved. The resolution itself is the last thing the page waits for.
-  expect(at - m.answerEnd!).toBeLessThan(200);
+  await expect(page.locator('.card-title')).toHaveText('A card it opens anyway');
+  // The refusal puts the card back, and it says why nothing was stored.
+  await expect(page.locator('.card-title')).toHaveText('The answer that fails');
+  await expect(page.locator('.focus-card .note.warn')).toContainText('the inbox is out of room');
+  await expect(page.locator('.focus-card textarea')).toHaveValue('Keep this text.');
+  // The card still waits, and the inbox kept no answer for it.
+  await expect(page.locator('.queue')).toContainText('Waiting for you');
+  expect((await inbox.state()).answers['refused']).toBeUndefined();
+  expect((await inbox.state()).states['refused']).toBe('open');
+});
+
+test('two answers in a row both reach the agent', async ({ page }) => {
+  const heard = inbox.listen('s-latency');
+  await inbox.agent.post({ id: 'burst-one', agent: 's-latency', title: 'The first of two', priority: 'now' });
+  await inbox.agent.post({ id: 'burst-two', agent: 's-latency', title: 'The second of two', priority: 'now' });
+  await inbox.agent.post({ id: 'burst-three', agent: 's-latency', title: 'The card after both', priority: 'now' });
+  await inbox.open(page);
+  await openCard(page, 'The first of two');
+  // Both answers are in flight at once, so the second click happens before the first one's reply.
+  await page.route('**/v1/cards/*/answer', async (route) => {
+    await new Promise((done) => setTimeout(done, 300));
+    await route.continue();
+  });
+  await page.getByRole('button', { name: 'Send answer' }).click();
+  await expect(page.locator('.card-title')).toHaveText('The second of two');
+  await page.locator('.focus-card textarea').fill('And the second.');
+  await page.getByRole('button', { name: 'Send answer' }).click();
+  await expect(page.locator('.card-title')).toHaveText('The card after both');
+  await expect.poll(async () => Object.keys((await inbox.state()).answers).sort()).toEqual(['burst-one', 'burst-two']);
+  const second = heard.events.filter((e) => e.type === 'answer').at(-1);
+  expect(second?.type === 'answer' && second.answer.comment).toBe('And the second.');
 });

@@ -1208,8 +1208,10 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss }) {
       if (e.data.yourAttention === 'session') { if (typeof e.data.href === 'string' && SESSION_LINK.test(e.data.href)) openSessionLink(e.data.href, ref.current); return; }
       if (e.data.yourAttention === 'collected') { pending.current.get(e.data.id)?.(values); return; }
       if (e.data.yourAttention !== 'answer') return;
-      // An answer from the card's own button carries the comment from the page's box too.
-      onAnswer(values, [String(e.data.comment || '').trim(), commentRef.current.trim()].filter(Boolean).join('\n'));
+      // An answer from the card's own button carries the comment from the page's box too. The comment stays this device's
+      // draft until the inbox takes the answer.
+      onAnswer(values, [String(e.data.comment || '').trim(), commentRef.current.trim()].filter(Boolean).join('\n'))
+        .then((ok) => { if (ok) store.del(draftKey); }, () => {});
     };
     window.addEventListener('message', listen);
     return () => window.removeEventListener('message', listen);
@@ -1228,7 +1230,7 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss }) {
   const footer = h('div', { className: 'html-answer' },
     h('label', null, 'Comment', h('textarea', { rows: 3, value: comment, placeholder: 'Anything to add?', onChange: (e) => { setComment(e.target.value); store.set(draftKey, e.target.value); draftsChanged(); } })),
     h('div', { className: 'html-answer-actions' },
-      h('button', { type: 'button', className: 'btn primary', onClick: async () => { onAnswer(await collect(), comment.trim()); store.del(draftKey); } }, 'Send answer'),
+      h('button', { type: 'button', className: 'btn primary', onClick: async () => { if (await onAnswer(await collect(), comment.trim())) store.del(draftKey); } }, 'Send answer'),
       h('button', { type: 'button', className: 'btn', onClick: onSkip }, 'Skip for now'),
       onDismiss && h(DismissButton, { onClick: async () => onDismiss(await collect(), comment.trim()) })));
   if (!always && once !== card.id) {
