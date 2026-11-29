@@ -69,7 +69,7 @@ async function invite(args: string[]): Promise<void> {
   }
   if (sub === 'accept') {
     if (!link) usageError('invite', 'invite accept needs the whole link, including its #invite= code');
-    const url = String(values.url ?? ownInboxUrl() ?? fail('This machine does not know the address of its own inbox. Add --url <the address this inbox answers on>, such as the address you pair this machine with.'));
+    const url = String(values.url || ownInboxUrl() || fail('This machine does not know the address of its own inbox. Add --url <the address this inbox answers on>, such as the address you pair this machine with.'));
     const title = String(values.as ?? ownTitle());
     const contact = await inbox.acceptInvite({ link, url, title });
     console.log(`Accepted. ${contact.title} at ${contact.url} may now send cards to this inbox, and its cards arrive here.\nThe person is in this address book as a sender: agents here answer their cards, and do not send cards back through this entry.`);
@@ -79,7 +79,7 @@ async function invite(args: string[]): Promise<void> {
   const name = sub;
   if (!name) usageError('invite', 'invite needs a name for the person, such as alice');
   if (positionals.length > 1) usageError('invite', `unexpected argument ${positionals[1]}`);
-  const url = String(values.url ?? ownInboxUrl() ?? fail('This machine does not know the address of its own inbox. Add --url <the address this inbox answers on>, such as the address you pair this machine with.'));
+  const url = String(values.url || ownInboxUrl() || fail('This machine does not know the address of its own inbox. Add --url <the address this inbox answers on>, such as the address you pair this machine with.'));
   const title = String(values.from ?? ownTitle());
   const made = await inbox.createInvite({ name, title, url });
   console.log(`Invite for ${name}, who will see you as ${JSON.stringify(title)}. It works once, until ${when(made.invite.expiresAt)}:\n\n  ${made.link}\n\nSend that link to ${name}. They run \`your-attention invite accept <link>\` on their own inbox, and their inbox answers with its token. Nothing happens to this inbox until they accept.`);

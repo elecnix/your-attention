@@ -7,6 +7,7 @@ import { describe, it } from 'node:test';
 import { createHandler } from '../../src/core/http.ts';
 import { Inbox, InboxError, RETRY_GIVE_UP_MS, type Caller } from '../../src/core/inbox.ts';
 import { MemoryStorage } from '../../src/core/storage.ts';
+import { notifies } from '../../web/queue.js';
 import type { AgentEvent, Answer, Contact, ContactInfo, Invite, NewCard, Token } from '../../src/core/types.ts';
 
 const NOW = 1_800_000_000_000;
@@ -126,6 +127,14 @@ describe('an invite link', () => {
     assert.equal(n.inbox.contacts(n.owner).length, 1);
   });
 
+  it('refuses a body of null on the redeem route rather than failing', async () => {
+    const { n } = await two();
+    const res = await createHandler(n.inbox)(new Request('http://n.test/v1/invites/redeem', { method: 'POST', headers: { 'content-type': 'application/json' }, body: 'null' }));
+    // No code is no invitation, and the sentence is the one a wrong code gets.
+    assert.equal(res.status, 404, await res.clone().text());
+    assert.match(((await res.json()) as { error: string }).error, /not valid/);
+  });
+
   it('refuses a link that carries no code', async () => {
     const { a } = await two();
     await assert.rejects(async () => a.inbox.acceptInvite(a.owner, { link: 'http://n.test/', url: 'http://a.test', title: 'Alice' }), (e: InboxError) => e.status === 400);
@@ -188,6 +197,11 @@ describe('a card for another person', () => {
     // Here, the card leaves the queue: the person at this inbox has nothing to answer.
     assert.equal(n.inbox.listCards(n.owner).results[0]?.state, 'relayed');
     assert.equal(n.inbox.state().states[posted.id], 'relayed');
+    // The state's summary carries the contact too, since the page's queue and its notices read the summary.
+    const summary = n.inbox.state().cards.find((c) => c.id === posted.id);
+    assert.equal(summary?.to, 'alice');
+    assert.equal(summary?.toTitle, 'Alice');
+    assert.equal(notifies(n.inbox.state() as never, summary as never, new Set()), false);
   });
 
   it('refuses a name that is in nobody address book, and one that only receives', async () => {

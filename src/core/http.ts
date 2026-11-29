@@ -314,7 +314,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     // keeps it. The call fills both address books.
     if (method === 'POST' && a === 'invites' && b === 'redeem' && !c) {
       if (inbox.storageFull()) return json({ error: 'this inbox is full' }, 507);
-      const body = await readJson<{ code?: unknown; url?: unknown; title?: unknown; token?: unknown; inbox?: unknown }>(req, BODY_LIMIT.open);
+      // A JSON body of `null` is no body, as every other route that reads one treats it.
+      const body = (await readJson<{ code?: unknown; url?: unknown; title?: unknown; token?: unknown; inbox?: unknown }>(req, BODY_LIMIT.open)) ?? {};
       return json(await inbox.takeInvite(String(body.code ?? ''), body), 201);
     }
     if (method === 'POST' && a === 'login') {

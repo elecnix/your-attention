@@ -54,6 +54,8 @@ export interface CardSummary {
   from?: string;
   /** The contact a card waits on, when it went to another person. */
   to?: string;
+  /** The name that contact goes by, for the queue and the card's line. */
+  toTitle?: string;
   follows?: string;
   followedBy?: string;
   deliver: Card['deliver'];
@@ -92,6 +94,8 @@ export function summarize(card: Card, answer: Answer | undefined): CardSummary {
   return {
     id: card.id, agent: card.agent, kind: card.kind, title: card.title, priority: card.priority, asked: card.asked, status: card.status, rating: card.rating, tags, origin,
     proposedBy: card.proposedBy, from: card.from, follows: card.follows, followedBy: card.followedBy, deliver: card.deliver, version: card.version,
+    // A card that waits on another person says so in the summary too, since the page's queue and its notices read the summary.
+    to: card.to, toTitle: card.toTitle,
     createdAt: card.createdAt, updatedAt: card.updatedAt, expiresAt: card.expiresAt,
     // The whole outcome comes with the card. Triage or the page can write a long one. A dismissal's draft stays in the card:
     // only the owner reads it, and a summary is a small row.
