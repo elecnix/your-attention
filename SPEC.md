@@ -802,7 +802,7 @@ A key belongs to the inbox. At enrollment, the person names the sessions allowed
 session stray may not ask for a code from the key npm. The person allows it with `your-attention otp allow npm stray`, then the session posts the card again
 ```
 
-The session reports its agent id, and a credential can put only the sessions it connected on an otp card, so the inbox refuses one that specifies another live credential's session with 403. The machine's agent token still lets any session report any id, so the allowlist only stops sessions from asking by mistake. The approval decides. Even a session that copies an allowed id gets a code only for a card it posted itself, sealed to its own key, after the person reads that card and approves it. Redemption reads the credential again, so a ticket stops working once another credential has connected the session it specifies.
+The session reports its agent id, and a credential may put a session on an otp card unless another live credential connected that session. The inbox answers 403 for a card that specifies another live credential's session. A session with no presence row, such as one whose stream has not opened yet or whose row the 30-day sweep removed, belongs to no other credential and passes this check. The machine's agent token still lets any session report any id, so the allowlist only stops sessions from asking by mistake. The approval decides. Even a session that copies an allowed id gets a code only for a card it posted itself, sealed to its own key, after the person reads that card and approves it. Redemption reads the credential again, so a ticket stops working once another live credential has connected the session it specifies.
 
 ### The otp widget
 
@@ -818,7 +818,7 @@ The post records each otp field's name as one the session asked for, as it recor
 
 On a post or a patch, the inbox lists the names of the card's otp fields in its `otp` field, and sets `otpHolder`, a phrase that says which inbox holds the keys. The agent can't set either.
 
-Should a call go wrong, the inbox answers 400 when the inbox has no key store, when no key has that label, when the purpose is empty, when a call doesn't give four string literals, or when a name repeats or also names a secret or a privileged action. It also answers 400 for a name that is no variable name, and for a public key that is no RSA public key in JSON Web Key text, as for the `secret` widget. A card without a key to seal to never gets posted. It answers 403 when the key doesn't list the session.
+Should a call go wrong, the inbox answers 400 when the inbox has no key store, when no key has that label, when the purpose is empty, when a call doesn't give four string literals, or when a name repeats or also names a secret or a privileged action. It also answers 400 for a name that is no variable name, and for a public key that is no RSA public key in JSON Web Key text, as for the `secret` widget. A card without a key to seal to never gets posted. It answers 403 when the key doesn't list the session, and when the card specifies a session another live credential connected.
 
 The page shows the key's label, the purpose, the requesting session, where that session runs, and which inbox holds the key. It offers **Approve one code from npm** and **Decline**.
 
@@ -854,12 +854,12 @@ The agent stream receives the ticket, which only the posting session can redeem.
 `POST /v1/otp/redeem {ticket, agent}` redeems a ticket, and the inbox checks it in this order:
 
 1. The ticket exists, or the answer is 404.
-2. The token and the agent id are the ones that posted the card, or the answer is 403.
+2. The token and the agent id are the ones that posted the card, and no other live credential has connected that session since, or the answer is 403.
 3. The ticket is unused, or the answer is 409.
 4. The ticket is unspent by a dismissal and hasn't expired, or the answer is 410.
 5. The key exists and still lists the session. Otherwise the answer is 409 or 403.
 
-Step 2's 403 reads `ticket <id> belongs to the session that posted card <card>, and only that session redeems it`.
+Step 2's 403 reads `ticket <id> belongs to the session that posted card <card>, and only that session redeems it`, or `<agent> belongs to another credential now, so ticket <id> was posted by a credential that no longer owns the session. Post a new otp card` when another live credential connected the session after the approval.
 
 Step 3's 409 reads `ticket <id> was used at 14:03:12 UTC: a ticket gives one code. Post a new otp card for another code`. A ticket the person ended by dismissing its card answers 410 with `ticket <id> ended at 14:05:40 UTC: the person dismissed the card, which sends nothing. Post a new otp card for another code`.
 
