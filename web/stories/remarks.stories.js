@@ -97,5 +97,20 @@ export const OnTheCardWithARevision = {
         { quote: 'a rollback that has been rehearsed', text: 'Who rehearses it, and when?' },
       ],
       away: [false, true],
+      onRemove: () => {},
+    }))),
+};
+
+// The answer went, so the card lists its remarks as sent: the same quotes under the same text, with nothing left to remove.
+export const OnTheCardAfterSending = {
+  render: () => mount(h('div', null,
+    cardHead(),
+    h(LinkedText, { text: TEXT, diagrams: false }),
+    h(AnchorList, {
+      list: [
+        { quote: 'Take a backup first', text: 'Check that the backup restores before you start.' },
+        { quote: 'a rollback that has been rehearsed', text: 'Who rehearses it, and when?' },
+      ],
+      head: 'Your 2 comments on the text, sent with the answer',
     }))),
 };

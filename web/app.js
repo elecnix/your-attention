@@ -874,7 +874,7 @@ export function App() {
       current.approvals && current.approvals.length > 0 && !(current.closed && (!a || a.late)) && h(Approvals, { card: current, answer: a, picks: picksOf(current), onToggle: (i, on) => toggleApproval(current, i, on) }),
       // The remarks on the card's text, each under the words it quotes, so the person sees what the answer will carry before
       // the form that sends it. The icon they add one with is drawn over the selection itself.
-      h(Anchors, { key: `anchors:${current.id}`, card: current, boxRef: cardBoxRef, resetAt: a ? a.savedAt : 0, enabled: !current.closed && !current.archivedAt && !current.broadcast }),
+      h(Anchors, { key: `anchors:${current.id}`, card: current, boxRef: cardBoxRef, sent: (a && a.comments) || [], resetAt: a ? a.savedAt : 0, enabled: !current.closed && !current.archivedAt && !current.broadcast }),
       current.archivedAt ? null
         : current.broadcast && !current.closed
         ? h(BroadcastForm, { key: current.id, card: current, cards: state.cards, presence: state.presence, guidance: state.guidance, onDone: skip, onSkip: skip, onDismiss: (comment) => dismiss(current, {}, comment) })

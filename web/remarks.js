@@ -98,9 +98,10 @@ function drawnText(box) {
   return quoteOf(out);
 }
 
-/** The remarks of a card, and the icon and form over a selection that adds one. `enabled` is false once the card closed or
+/** The remarks of a card, and the icon and form over a selection that adds one. `sent` holds the remarks of the answer the
+ * card already has, which the card lists under the text like the waiting ones. `enabled` is false once the card closed or
  * left the inbox, and `resetAt` changes when an answer is sent, which clears what the device kept. */
-export function Anchors({ card, boxRef, enabled, resetAt = 0 }) {
+export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = [] }) {
   const [list, setList] = React.useState(() => readRemarks(card.id));
   const [anchor, setAnchor] = React.useState(null);
   const [open, setOpen] = React.useState(false);
@@ -108,16 +109,18 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0 }) {
   React.useEffect(() => { setList(readRemarks(card.id)); }, [card.id, resetAt]);
 
   // The words a remark quotes may leave the card when its agent revises it. The remark keeps its quote either way, and
-  // says on the card that the words are gone.
+  // says on the card that the words are gone. A sent remark is measured too, since the quote it names may have left the
+  // card after the person sent it.
+  const all = [...list, ...sent];
   React.useEffect(() => {
     const box = boxRef.current;
-    if (!box || !list.length) { setAway([]); return; }
+    if (!box || !all.length) { setAway([]); return; }
     let frame = 0;
     const measure = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         const drawn = drawnText(box);
-        const next = list.map((r) => !drawn.includes(r.quote));
+        const next = all.map((r) => !drawn.includes(r.quote));
         // The same answer keeps the old array, so a mutation elsewhere on the card redraws nothing here.
         setAway((old) => (old.length === next.length && old.every((v, i) => v === next[i]) ? old : next));
       });
@@ -126,7 +129,7 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0 }) {
     const watch = typeof MutationObserver === 'function' ? new MutationObserver(measure) : null;
     watch?.observe(box, { childList: true, subtree: true, characterData: true });
     return () => { cancelAnimationFrame(frame); watch?.disconnect(); };
-  }, [boxRef, list, card.version]);
+  }, [boxRef, list, sent, card.version]);
 
   React.useEffect(() => {
     if (!enabled) { setAnchor(null); setOpen(false); return; }
@@ -205,7 +208,8 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0 }) {
       quote: anchor.quote, left: anchor.formLeft, top: anchor.formTop, width: anchor.formWidth,
       onAdd: add, onClose: close,
     }),
-    enabled && h(AnchorList, { list, away, onRemove: remove, head: list.length === 1 ? 'Your comment on the text, sent with the answer' : undefined }));
+    enabled && h(AnchorList, { list, away, onRemove: remove, head: list.length === 1 ? 'Your comment on the text, waiting with the answer' : `Your ${list.length} comments on the text, waiting with the answer` }),
+    enabled && sent.length > 0 && h(AnchorList, { list: sent, away: away.slice(list.length), head: sent.length === 1 ? 'Your comment on the text, sent with the answer' : `Your ${sent.length} comments on the text, sent with the answer` }));
 }
 
 /** The icon the page offers over a selection: a click opens the form, and the pointer that clicks it never takes the
@@ -245,15 +249,15 @@ export function AnchorForm({ quote, left, top, width, onAdd, onClose, draft = ''
 
 /** The remarks a card waits with, each under the words it quotes. A remark whose words the agent revised away says so,
  * and keeps its quote: the agent still reads which words the comment was about. */
-export function AnchorList({ list, away = [], onRemove = () => {}, head }) {
+export function AnchorList({ list, away = [], onRemove, head }) {
   if (!list.length) return null;
   return h('div', { className: 'anchor-list' },
-    h('div', { className: 'anchor-head' }, head ?? `Your ${list.length} comments on the text, sent with the answer`),
+    h('div', { className: 'anchor-head' }, head ?? `Your ${list.length} comments on the text, waiting with the answer`),
     list.map((r, i) => h('div', { className: 'anchor-item', key: `${i}:${r.quote}` },
       h('div', { className: 'anchor-quote' }, r.quote),
       h('div', { className: 'anchor-text' }, r.text),
       away[i] && h('div', { className: 'anchor-gone' }, 'These words are no longer on the card. Your comment keeps the quote, and the agent reads it with the text it was about.'),
-      h('button', { type: 'button', className: 'btn small', 'aria-label': `Remove the comment on "${r.quote.length > 40 ? `${r.quote.slice(0, 40)}…` : r.quote}"`, onClick: () => onRemove(i) }, 'Remove'))));
+      onRemove && h('button', { type: 'button', className: 'btn small', 'aria-label': `Remove the comment on "${r.quote.length > 40 ? `${r.quote.slice(0, 40)}…` : r.quote}"`, onClick: () => onRemove(i) }, 'Remove'))));
 }
 
 /** The comment icon: a speech bubble, the way a document editor shows one. */

@@ -54,7 +54,7 @@ const INDEX = `(selector, needle) => {
  * at a fraction of one and a drag from there selects nothing at all. */
 async function char(page: Page, selector: string, needle: string, which: 'first' | 'last' = 'first'): Promise<{ x: number; y: number }> {
   return page.evaluate(({ selector, needle, which, INDEX }) => {
-    const index = new Function(`return ${INDEX}`)() as (s: string, n: string) => { at: number; place: (o: number) => { node: Node; offset: number } };
+    const index = new Function(`return ${INDEX}`)() as (s: string, n: string) => { at: number; place: (offset: number, end?: boolean) => { node: Node; offset: number } };
     const { at, place } = index(selector, needle);
     const from = place(which === 'first' ? at : at + needle.length - 1, false);
     const range = document.createRange();
@@ -86,7 +86,7 @@ async function dragOver(page: Page, selector: string, needle: string): Promise<v
 /** Select `needle` the way a phone's own handles leave it, and let the page see the selection. */
 async function setSelection(page: Page, selector: string, needle: string): Promise<void> {
   await page.evaluate(({ selector, needle, INDEX }) => {
-    const index = new Function(`return ${INDEX}`)() as (s: string, n: string) => { at: number; place: (o: number) => { node: Node; offset: number } };
+    const index = new Function(`return ${INDEX}`)() as (s: string, n: string) => { at: number; place: (offset: number, end?: boolean) => { node: Node; offset: number } };
     const { at, place } = index(selector, needle);
     const from = place(at, false);
     const to = place(at + needle.length, true);
@@ -141,8 +141,11 @@ test('a drag over the text offers the icon, and the form opens at the selection'
   ]);
   // The answer the person reads repeats the quote beside the remark, so what the agent reads is on the card.
   await expect(page.locator('.focus-card .note.ok')).toContainText('Comment on "keep a rollback that has been rehearsed": Who rehearses it, and when?');
-  // Nothing is left waiting once the answer carried it.
-  await expect(page.locator('.anchors .anchor-item')).toHaveCount(0);
+  // Nothing waits any more, and the card still lists the remark below its text, marked as sent and with nothing to remove.
+  await expect(page.locator('.anchors .anchor-head')).toHaveText('Your comment on the text, sent with the answer');
+  await expect(page.locator('.anchors .anchor-item')).toHaveCount(1);
+  await expect(page.locator('.anchors .anchor-quote')).toHaveText('keep a rollback that has been rehearsed');
+  await expect(page.locator('.anchors .anchor-item .btn')).toHaveCount(0);
 });
 
 test('Escape closes the form with nothing saved, and leaves the card open', async ({ page }) => {
