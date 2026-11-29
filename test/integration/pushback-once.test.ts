@@ -63,7 +63,6 @@ describe('a card triage sends back', () => {
       // A revised card passes triage, which moves it past the judgement that sent version 1 back.
       await client.patch('returned-once', [{ old: 'Ship the export?', new: 'Ship the export to the warehouse?' }], 'title');
       await t.verdict('pass', 'Every check that ran passed the card.');
-      await until(() => getCard('returned-once'));
       await new Promise((r) => setTimeout(r, 300));
       assert.equal(got.filter((e) => e.type === 'returned').length, 1, 'the judgement reaches the agent once, though two connections carried it');
       const record = (await getCard('returned-once')).pushback![0]!;
