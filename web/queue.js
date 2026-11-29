@@ -95,6 +95,15 @@ export function movePin(pins, pin, delta) {
   return next;
 }
 
+/** The card states that wait for the person. A notice for a card in any other state has outlived its card. */
+export const WAITING_STATES = ['open', 'orphaned', 'held'];
+
+/** The ids of the cards that wait for the person: what a notice sweep compares the notices it finds against. */
+export function waitingIds(state) {
+  const states = state.states || {};
+  return new Set((state.cards || []).filter((c) => WAITING_STATES.includes(states[c.id])).map((c) => c.id));
+}
+
 export function buildQueue(state, groupBy, pins = [], collapsed = new Set()) {
   const answers = state.answers;
   const byId = Object.fromEntries(state.cards.map((c) => [c.id, c]));
@@ -104,7 +113,7 @@ export function buildQueue(state, groupBy, pins = [], collapsed = new Set()) {
   const levelOf = (c) => (state.priorities || {})[c.id] || c.priority;
   const rank = (c) => { const i = levels.findIndex((l) => l.id === levelOf(c)); return i < 0 ? levels.length : i; };
   const label = (id) => (levels.find((l) => l.id === id) || {}).label || id;
-  const waiting = (s) => ['open', 'orphaned', 'held'].includes(s);
+  const waiting = (s) => WAITING_STATES.includes(s);
   // A card that answers the inbox's ask goes below every card the session chose to send, whatever their levels: the
   // person never asked for it, so it never takes the top of the queue.
   const asked = (c) => (c.asked ? 1 : 0);

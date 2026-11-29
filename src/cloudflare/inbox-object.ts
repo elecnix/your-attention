@@ -67,7 +67,8 @@ function limit(value: string | undefined): number | undefined {
 }
 
 /** Redeems invite codes one at a time, so a code with one use left creates one inbox, however many requests race.
- * The operator sets the uses in KV; this object counts the uses taken. */
+ * The operator sets the uses and the moment the code stops in KV, and gives the key a life of its own. This object
+ * counts the uses taken and reads the clock, so a key that outlived its expiration still cannot be spent. */
 export class RegistryObject {
   private readonly ctx: DurableObjectState;
   private readonly env: Env;
@@ -79,10 +80,16 @@ export class RegistryObject {
 
   async fetch(req: Request): Promise<Response> {
     const { code } = (await req.json()) as { code?: string };
-    const allowed = Number(await this.env.INVITES.get(`invite:${String(code ?? '')}`)) || 0;
+    const value = String((await this.env.INVITES.get(`invite:${String(code ?? '')}`)) ?? '').trim();
+    // "<uses> <moment>", such as "5 2027-01-01T00:00:00Z". A count alone is a code from before codes expired, and it
+    // could create inboxes for ever, so it is refused rather than read as one with no end.
+    const [uses, until] = value.split(/\s+/);
+    const allowed = Number(uses);
+    const expiresAt = Date.parse(until ?? '');
+    if (!code || !Number.isInteger(allowed) || allowed < 1 || !Number.isFinite(expiresAt) || Date.now() >= expiresAt) return Response.json({ ok: false });
     // Durable Object storage calls queue behind each other, so this read and write cannot interleave with another request's.
     const used = (await this.ctx.storage.get<number>(`used:${code}`)) ?? 0;
-    if (!code || used >= allowed) return Response.json({ ok: false });
+    if (used >= allowed) return Response.json({ ok: false });
     await this.ctx.storage.put(`used:${code}`, used + 1);
     return Response.json({ ok: true, left: allowed - used - 1 });
   }

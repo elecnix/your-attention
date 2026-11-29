@@ -23,6 +23,19 @@ describe('a secret grant', () => {
     assert.equal(grants.take('pi:s1', 'YNAB_ACCESS_TOKEN'), undefined, 'another secret was never approved');
   });
 
+  it('ends only a grant approved by the time a record ended, so a late end leaves a newer grant alone', () => {
+    const { grants, at } = store();
+    grants.hold({ name: 'K', agent: 'pi:s1', value: 'old', until: T0 + 24 * 60 * MIN });
+    at(T0 + 10 * MIN);
+    grants.hold({ name: 'K', agent: 'pi:s1', value: 'new', until: T0 + 24 * 60 * MIN });
+    // The event for the older record names an ending before the newer approval.
+    assert.equal(grants.endBefore('pi:s1', 'K', T0 + 5 * MIN), false);
+    assert.equal(grants.take('pi:s1', 'K'), 'new');
+    // The newer record's own end reaches it.
+    assert.equal(grants.endBefore('pi:s1', 'K', T0 + 10 * MIN), true);
+    assert.equal(grants.take('pi:s1', 'K'), undefined);
+  });
+
   it('restarts its idle window on each use, so an active session is never re-asked', () => {
     const { grants, at } = store();
     grants.hold({ name: 'K', agent: 'pi:s1', value: 'v', until: T0 + 24 * 60 * MIN });

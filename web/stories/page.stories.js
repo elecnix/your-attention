@@ -16,7 +16,10 @@ function fakeInbox(state) {
     const one = /v1\/cards\/([^/?]+)$/.exec(path);
     if (one && !(init && init.method)) {
       const c = state.cards.find((x) => x.id === decodeURIComponent(one[1]));
-      return c ? Response.json({ card: c, answer: state.answers[c.id], state: state.states[c.id], rev: c.rev }) : new Response('{}', { status: 404 });
+      // The reply carries the secrets this agent holds at its root, as GET /v1/cards/<id> does, and `secrets` maps a
+      // card id to its list so a card whose agent holds none answers without one.
+      const secrets = state.secrets && state.secrets[c ? c.id : ''];
+      return c ? Response.json({ card: c, answer: state.answers[c.id], state: state.states[c.id], rev: c.rev, ...(secrets ? { secrets } : {}) }) : new Response('{}', { status: 404 });
     }
     // Each change the page sends, for a test to read.
     if (init && init.method) { (window.__posted = window.__posted || []).push({ path, body: init.body ? JSON.parse(init.body) : undefined }); return Response.json({ ok: true }); }
@@ -37,7 +40,7 @@ function page(list, extra = {}) {
   // The page fetches a whole card when its summary's rev changes, so each fixture has one.
   const cards = list.map((c) => ({ rev: 1, ...c }));
   const states = Object.fromEntries(cards.map((c) => [c.id, c.state || 'open']));
-  fakeInbox({ cards, answers: extra.answers || {}, presence: extra.presence || { 'claude:demo': { agent: 'claude:demo', online: true, lastSeen: Date.now() } }, states, priorities: {}, levels: [{ id: 'now', label: 'Decide now', definition: '' }, { id: 'soon', label: 'Decide soon', definition: '' }, { id: 'later', label: 'Can wait', definition: '' }], settings: { allowHtml: false }, guidance: { text: '', version: 1 } });
+  fakeInbox({ cards, answers: extra.answers || {}, presence: extra.presence || { 'claude:demo': { agent: 'claude:demo', online: true, lastSeen: Date.now() } }, states, priorities: {}, levels: [{ id: 'now', label: 'Decide now', definition: '' }, { id: 'soon', label: 'Decide soon', definition: '' }, { id: 'later', label: 'Can wait', definition: '' }], settings: { allowHtml: false }, guidance: { text: '', version: 1 }, secrets: extra.secrets || {} });
   try { localStorage.clear(); } catch {}
   const root = document.createElement('div');
   window.__OpenUI.createRoot(root).render(h(App));
@@ -62,4 +65,29 @@ export const NothingWaiting = { render: () => page([]) };
 // A card that asks for two secrets, on the whole page: Send answer posts each field's value to the stand-in inbox.
 export const SecretAccessCard = {
   render: () => page([card({ id: 'access', title: 'Two secrets for the deploy', ...accessCard([...SEVERAL, { name: 'DEPLOY_TOKEN', candidates: [] }]) })]),
+};
+
+// The secrets the agent of a card already holds, as GET /v1/cards/<id> lists them at the root of its reply: one from a
+// source on the laptop, and one the person typed on a card the queue no longer shows.
+const HELD_ON_PAGE = (() => {
+  const now = Date.now();
+  return [
+    { id: 'held-1', agent: 'claude:demo', name: 'OLLAMA_API_KEY', card: 'setup', field: 'OLLAMA_API_KEY', receivedAt: now - 3 * 24 * 3600_000, expiresAt: now + 5 * 24 * 3600_000, ceiling: now + 30 * 24 * 3600_000, opens: 2, lastOpenedAt: now - 3600_000, scope: 'agent', source: { name: 'age', instance: 'laptop', candidate: '/home/me/.secrets/ollama.age' }, case: 'K7Q2', state: 'live' },
+    { id: 'held-2', agent: 'claude:demo', name: 'DATABASE_URL', card: 'held', field: 'DATABASE_URL', receivedAt: now - 2 * 3600_000, expiresAt: now + 90 * 60_000, ceiling: now + 24 * 3600_000, opens: 0, scope: 'session', case: 'M4TR', state: 'live' },
+  ];
+})();
+// A card that waits for an answer while its agent holds two secrets from cards before it: unchecking one sends its id
+// as `revokeSecrets` with the answer. The card after it belongs to the same agent, which holds nothing for it, so it
+// draws no such list.
+export const SecretHoldingsCard = {
+  render: () => page([
+    card({ id: 'held', title: 'Deploy the new build?', text: 'The migration ran and the tests pass. Deploying restarts the service for about a second.', options: [{ id: 'yes', label: 'Deploy now' }, { id: 'no', label: 'Wait for Monday' }] }),
+    card({ id: 'plain', title: 'Rename the retry flag?' }),
+  ], { secrets: { held: HELD_ON_PAGE } }),
+};
+// The same list on a card already answered: read-only, with a Forget button per row that ends the record on the spot.
+export const SecretHoldingsAnsweredCard = {
+  render: () => page([
+    card({ id: 'held', state: 'answered', title: 'Deploy the new build?', options: [{ id: 'yes', label: 'Deploy now' }, { id: 'no', label: 'Wait for Monday' }] }),
+  ], { secrets: { held: HELD_ON_PAGE }, answers: { held: { values: { choice: 'yes' }, comment: '', savedAt: Date.now() - 3600_000 } } }),
 };

@@ -246,6 +246,7 @@ export async function runTui(opts: TuiOptions): Promise<number> {
     }
     view.card = detail.card;
     view.saved = a;
+    view.holdings = detail.secrets ?? [];
     const earlier = current.follows ? details.get(q.byId[current.follows]) : undefined;
     view.earlier = earlier ? { card: earlier.card, answer: earlier.answer } : undefined;
     m.view = view;

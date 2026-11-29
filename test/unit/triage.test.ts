@@ -109,8 +109,11 @@ describe('triage under load', () => {
     const child = Number(fs.readFileSync(pidFile, 'utf8'));
     stop.abort();
     await assert.rejects(asked, /stopped/);
-    await new Promise((r) => setTimeout(r, 300));
-    assert.throws(() => process.kill(child, 0), 'the command the shell started is gone too');
+    // The kernel reaps the child when it reaps it, so wait for that up to a deadline rather than for one fixed moment.
+    const alive = (): boolean => { try { process.kill(child, 0); return true; } catch { return false; } };
+    const deadline = Date.now() + 5000;
+    while (alive() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    assert.equal(alive(), false, 'the command the shell started is gone too');
     fs.rmSync(pidFile, { force: true });
   });
 

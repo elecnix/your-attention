@@ -11,6 +11,7 @@ import { isSealed, newSealKeys, oneTimeCodes, openSealed, privilegedActions, sea
 import { AGENT_ID, isOtpApproval, isOtpDecline, issueCode, KEY_LABEL, keyChecksum, readKey, TICKET_MS, utc, verifyTotp, type OtpApproval, type OtpKeyInfo, type OtpKeyRecord, type OtpKeyStore, type OtpTicket } from './otp.ts';
 import { commandDifference, machineDifference, maskPassword, MAX_COMMAND_CHARS, MAX_OUTPUT_CHARS, readSeal, type AuditEntry, type BrokerKey, type PrivilegedRun, type PrivilegedRunner } from './privileged.ts';
 import { GRANT_MAX_MS, type AccessGrant, type SecretQuery, type SecretSources, type SourceInfo, type Candidate } from './secret-sources.ts';
+import { endReason, endSecret, initialCeiling, isGrantValue, MAX_RETENTION_MS, newSecretId, noteOpened, sameSealed, secretInfo, secretLive, TOMBSTONE_MS } from './secret-records.ts';
 import { MAX_DIAGRAMS, bodyProblemsMessage, checkDiagrams, diagramMessage, findDiagrams, requireChecked, type CheckedDiagrams, type DiagramCheck } from './diagrams.ts';
 import { BUILTIN_WIDGETS, distinctWidgets, expandWidgets, fill, respond, type WidgetSource } from './widgets.ts';
 import { PinLock } from './pin.ts';
@@ -23,7 +24,7 @@ import { UNKNOWN_BUILD, type Build } from './version.ts';
 import type {
   Reassignment, AgentEvent, Answer, AnswerEvent, Approval, ApprovalPlace, ApprovalResult, AskQuestion, Broadcast, Card, CardGuidance, CardState, CardVersion, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
   Attachment, NewAttachment, Option, PersonPresence, Pin, PinChange, PresenceOrigin, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, Role, SentCard, Settings, Subscription, TagCount, Template, Token,
-  FeedbackFinding, FeedbackVerdict, LateAnswer, OpenCards, Sealed, TriageFeedback, TriagePushback,
+  FeedbackFinding, FeedbackVerdict, LateAnswer, OpenCards, Sealed, TriageFeedback, TriagePushback, SecretInfo, SecretRecord,
 } from './types.ts';
 
 /** A sign-in code as the inbox keeps it in `meta`. A code made before short codes has no `short`. */
@@ -221,6 +222,37 @@ export interface PushDevice {
   /** The owner token that saved it. Revoking that token removes the device. */
   token: string;
   savedAt: number;
+  /** Set once a page or a worker reported that `close()` removed notices here, so a closing push may wake this device. A
+   * device that has not said so gets no sweep, because a silent push costs WebKit a subscription after three. */
+  closable?: boolean;
+  /** Set when this device's page reported that its browser tolerates a push which shows no notification. Only Firefox
+   * does: WebKit removes the subscription after three, and Chromium posts its own notice instead. */
+  silentPush?: boolean;
+  /** The last notice sweep this device reported, kept for the owner and for the inbox's log. */
+  sweep?: SweepReport;
+}
+
+/** Whether a closing push may wake this device: its page watched `close()` take a notice, and its browser tolerates a push
+ * that shows none. Both facts, and nothing else. A phone that punishes a silent push would lose its subscription, and a
+ * device whose page never reported would be woken on a guess. */
+export function mayWakeForClose(device: Pick<PushDevice, 'closable' | 'silentPush'>): boolean {
+  return device.closable === true && device.silentPush === true;
+}
+
+/** The closes one burst of answers owes the phones: the cards whose notices have gone, and when the alarm sends them. */
+interface PendingCloses {
+  ids: string[];
+  dueAt: number;
+}
+
+/** What one notice sweep saw on one device: how many of the inbox's notices `getNotifications()` listed, how many it
+ * listed after `close()`, and what happened. */
+export interface SweepReport {
+  at: number;
+  via: 'page' | 'worker';
+  before: number;
+  after: number;
+  outcome: string;
 }
 
 /** What the page sends to save a device: the browser's `PushSubscription` as JSON, and its collapsed groups. */
@@ -233,6 +265,16 @@ export interface PushInput {
 const MAX_PUSH_DEVICES = 20;
 const MAX_ENDPOINT_CHARS = 2048;
 const MAX_COLLAPSED = 100;
+/** How many card ids one closing push lists. A burst that answered more than this leaves the rest for the page's sweep. */
+const MAX_NOTICE_IDS = 50;
+/** How long the closes of one burst wait for the next answer, so three answers in a row cost one push. The platform's
+ * alarm, which this inbox keeps instead of a timer of its own, comes round again within a second. */
+const NOTICE_CLOSE_WINDOW_MS = 1200;
+/** Where the closes a burst owes the phones wait for the alarm. */
+const NOTICE_CLOSES = 'notice-closes';
+/** The longest outcome a sweep reports, and the largest count it may carry. */
+const MAX_OUTCOME_CHARS = 40;
+const MAX_SWEEP_COUNT = 1000;
 /** The notification shows this much of a title. A longer one ends in an ellipsis. */
 const PUSH_TITLE_CHARS = 100;
 
@@ -306,6 +348,9 @@ export const MAX_ANSWER_IMAGE_BYTES = 10 * 1024 * 1024;
 export const MIN_FILE_CHARGE = 64 * 1024;
 /** The largest card, as stored, without its files. */
 export const MAX_CARD_BYTES = 256 * 1024;
+/** The room a post holds while it awaits: a card's JSON is at most MAX_CARD_BYTES, and its search entry holds the
+ * title and text again, so twice that covers the most a post adds. */
+const STORAGE_POST_BYTES = 2 * MAX_CARD_BYTES;
 export const MAX_SOURCE_BYTES = 64 * 1024;
 export const MAX_FROM_CHARS = 80;
 export const MAX_VERSIONS = 50;
@@ -492,6 +537,8 @@ export class Inbox {
   private readonly blobs: BlobStore;
   private readonly uploadLimit: number | undefined;
   private readonly storageLimit: number | undefined;
+  /** The bytes a post holds while it awaits, which count as stored for every other write until it commits. */
+  private storageReserved = 0;
   private readonly readsPerDay: number | undefined;
   private readonly checkDiagram: DiagramCheck | undefined;
   private readonly checkBody: ((body: string) => string[]) | undefined;
@@ -542,7 +589,8 @@ export class Inbox {
 
   /** `keepPresence` is for a platform whose sockets outlive the object, such as a Durable Object that wakes from hibernation.
    * `uploadLimitBytes` caps the bytes of every file this inbox ever stores. Deleting a file gives none back.
-   * `storageLimitBytes` caps what the inbox keeps in its storage now. A full inbox takes only writes that free space.
+   * `storageLimitBytes` caps what the inbox keeps in its storage now. A full inbox takes only writes that free space, and
+ * a post holds the room its card will take until it commits, so one that arrives meanwhile counts it as stored.
    * `attachmentReadsPerDay` caps how many files the inbox serves in a day. */
   constructor(store: Storage, now: () => number = Date.now, blobs: BlobStore = new MemoryBlobs(), opts: InboxOptions = {}) {
     // Each write to a card or an answer also writes the card's summary, which GET /v1/state reads.
@@ -609,8 +657,14 @@ export class Inbox {
     }
     const oldest = this.purgeQueue()[0];
     if (oldest) times.push(this.needsRoom() ? this.now() : oldest.since + PURGE_AFTER_MS);
+    const closes = this.store.get<PendingCloses>('meta', NOTICE_CLOSES);
+    if (closes) times.push(closes.dueAt);
     for (const d of this.store.list<OutboxItem>('outbox')) times.push(d.nextAt);
     for (const s of this.store.list<SentCard>('sent')) times.push(s.sentAt + SENT_KEEP_MS);
+    for (const r of this.store.list<SecretRecord>('secrets')) {
+      if (r.state === 'live') times.push(r.expiresAt);
+      else if (r.endedAt !== undefined) times.push(r.endedAt + TOMBSTONE_MS);
+    }
     return times.length ? Math.min(...times) : undefined;
   }
 
@@ -1285,7 +1339,14 @@ export class Inbox {
     if (!this.store.get('pushes', id) && this.pushCount() >= MAX_PUSH_DEVICES) {
       throw new InboxError(400, `this inbox pushes to at most ${MAX_PUSH_DEVICES} devices: turn off Notify me on one you no longer use`);
     }
-    this.store.put<PushDevice>('pushes', id, { id, endpoint, p256dh, auth, collapsed, token: caller.token, savedAt: this.now() });
+    // A page sends its subscription again on every open, so the marks this device gave must survive the save.
+    const known = this.store.get<PushDevice>('pushes', id);
+    this.store.put<PushDevice>('pushes', id, {
+      id, endpoint, p256dh, auth, collapsed, token: caller.token, savedAt: this.now(),
+      ...(known?.closable === true ? { closable: true } : {}),
+      ...(known?.silentPush === true ? { silentPush: true } : {}),
+      ...(known?.sweep ? { sweep: known.sweep } : {}),
+    });
   }
 
   deletePush(endpoint: string): void {
@@ -1326,16 +1387,89 @@ export class Inbox {
     this.track(this.sendPushes(to, new TextEncoder().encode(text)));
   }
 
+  /** One encrypted message to each device. A device the push service has forgotten is dropped: the person cleared the
+   * site's data, or the browser dropped the subscription. */
   private async sendPushes(to: PushDevice[], payload: Uint8Array): Promise<void> {
+    if (!to.length) return;
     let vapid: Vapid;
     try { vapid = await this.vapidKeys(); } catch { return; }
     await Promise.all(to.map(async (d) => {
       const result = await sendPush(this.fetcher, vapid, d, payload, { ...(this.pushWait ? { wait: this.pushWait } : {}) });
-      // The push service forgot this device: the person cleared the site's data, or the browser dropped the subscription.
       if (result.gone) {
         try { this.store.delete('pushes', d.id); } catch { /* the inbox closed while the push ran */ }
       }
     }));
+  }
+
+  /** What one sweep of a device's notices saw, from the page or from its worker. The inbox keeps the line for the owner,
+   * and marks a device whose `close()` removed a notice as one a closing push may wake. A device that cannot close its
+   * notices gets no closing push, because WebKit counts a push that shows nothing and drops the subscription after three. */
+  noticeReport(caller: Caller, input: { endpoint?: unknown; before?: unknown; after?: unknown; closed?: unknown; gone?: unknown; outcome?: unknown; via?: unknown; silent?: unknown }): { ok: true; closable: boolean; silentPush: boolean } {
+    if (caller.role !== 'owner') throw new InboxError(403, 'only the owner reports a notice sweep');
+    const count = (value: unknown, name: string): number => {
+      const n = Number(value ?? 0);
+      if (!Number.isInteger(n) || n < 0 || n > MAX_SWEEP_COUNT) throw new InboxError(400, `${name} must be a count from 0 to ${MAX_SWEEP_COUNT}`);
+      return n;
+    };
+    const before = count(input?.before, 'before');
+    const after = count(input?.after, 'after');
+    // How many notices this sweep asked `close()` to remove. A sweep with nothing stale never asked, so it says nothing
+    // about `close()` and leaves the mark alone.
+    const closed = count(input?.closed, 'closed');
+    const outcome = String(input?.outcome ?? '').trim().slice(0, MAX_OUTCOME_CHARS) || 'unknown';
+    const via = input?.via === 'worker' ? 'worker' : 'page';
+    const endpoint = typeof input?.endpoint === 'string' ? input.endpoint : '';
+    const device = endpoint ? this.store.get<PushDevice>('pushes', endpoint) : undefined;
+    // A worker that could not read its subscription still reports, so the inbox's log says what the phone saw.
+    if (endpoint && !device) throw new InboxError(404, 'this inbox has no push device with that endpoint');
+    const sweep: SweepReport = { at: this.now(), via, before, after, outcome };
+    let closable = false;
+    let silentPush = false;
+    if (device) {
+      // A browser that cannot list its notices, or refuses to, cannot close one either. Any other sweep that asked
+      // `close()` to remove a notice tells the inbox whether that worked; one that asked nothing leaves the mark.
+      const unreadable = outcome === 'no-api' || outcome === 'threw';
+      // `closed` says the sweep watched its closes take, `kept` says it watched them fail. `partial` and a sweep that
+      // asked for nothing give no verdict, so the mark this device already has stays.
+      closable = unreadable ? false
+        : outcome === 'closed' ? true
+        : outcome === 'kept' ? false
+        : closed === 0 || outcome === 'partial' ? device.closable === true
+        : after < before;
+      // Only the page knows what its browser does with a push that shows nothing, and a worker that cannot read the
+      // subscription does not say, so a report without the mark keeps the one this device gave before.
+      silentPush = typeof input?.silent === 'boolean' ? input.silent : device.silentPush === true;
+      this.store.put<PushDevice>('pushes', device.id, { ...device, closable, silentPush, sweep });
+    }
+    this.notice(`notice sweep from the ${via}: listed ${before}, after close() ${after}, ${outcome}${device ? ` (${hostOf(device.endpoint)})` : ''}`);
+    return { ok: true, closable, silentPush };
+  }
+
+  /** A card that pushed leaves a notice behind once the person answers or the card closes, and the phone can only close it
+   * when a push wakes its worker. The answers of one burst name their cards together and leave on the platform's next
+   * alarm, so three answers in a row cost one push, and only a device that has closed a notice before hears about it. */
+  private queueNoticeSweep(card: Card): void {
+    if (!card.pushed) return;
+    if (!this.store.list<PushDevice>('pushes').some(mayWakeForClose)) return;
+    const now = this.now();
+    const waiting = this.store.get<PendingCloses>('meta', NOTICE_CLOSES);
+    // The first answer of a burst sets the moment, and the answers after it join that moment rather than moving it.
+    const dueAt = waiting ? waiting.dueAt : now + NOTICE_CLOSE_WINDOW_MS;
+    const ids = [...new Set([...(waiting?.ids ?? []), card.id])].slice(0, MAX_NOTICE_IDS);
+    this.store.put<PendingCloses>('meta', NOTICE_CLOSES, { ids, dueAt });
+  }
+
+  /** One message that shows nothing, carrying the ids whose notices have gone. The worker closes what it recognises and
+   * posts no notification, so the phone loses nothing it is still waiting for. */
+  private async sendSweeps(ids: string[]): Promise<void> {
+    if (!ids.length) return;
+    try {
+      // A device hears about a close only when its page said that close() works there and that its browser takes a push
+      // which shows nothing. An iPhone gets neither a push that would cost it the subscription nor a notice that hides a card.
+      await this.sendPushes(this.store.list<PushDevice>('pushes').filter(mayWakeForClose), new TextEncoder().encode(JSON.stringify({ close: ids })));
+    } catch {
+      // A closing push is a courtesy: a store that has gone away must not fail the answer that scheduled it.
+    }
   }
 
   // ---- answer webhooks ----
@@ -1441,15 +1575,25 @@ export class Inbox {
     return { ...rest, headers: Object.keys(headers), waiting: this.store.list<OutboxItem>('outbox').filter((d) => d.sub === s.id).length };
   }
 
-  /** Queue the answer for the webhook of its card's agent and token, and call it now. */
+  /** Queue the answer for the webhook that carries its card's agent, and call it now. */
   private queueAnswer(card: Card, answer: Answer): void {
     if (card.deliver !== 'stream') return;
-    const sub = this.store.list<Subscription>('subscriptions').find((s) => s.status === 'approved' && s.token === (card.token ?? '') && s.agent === card.agent);
+    const sub = this.subscriptionFor(card);
     if (!sub) return;
     const now = this.now();
     const key = `${sub.id}:${card.id}`;
     this.store.put<OutboxItem>('outbox', key, { key, sub: sub.id, card: card.id, savedAt: answer.savedAt, attempts: 0, firstAt: now, nextAt: now });
     this.track(this.deliverAnswers());
+  }
+
+  /** The approved webhook that carries this card's answers: one of the agent the card names, whose credential carries the
+   * card. A card a client posted has one such webhook, the one its own token asked for. A card the person posted belongs
+   * to no client, so every approved webhook of its agent carries it, and the one approved first takes it, so a retry calls
+   * the address the first answer called. */
+  private subscriptionFor(card: Card): Subscription | undefined {
+    return this.store.list<Subscription>('subscriptions')
+      .filter((s) => s.status === 'approved' && s.agent === card.agent && this.tokenCarries(card, s.token))
+      .sort((a, b) => (a.approvedAt ?? a.createdAt) - (b.approvedAt ?? b.createdAt) || (a.id < b.id ? -1 : 1))[0];
   }
 
   /** Call the webhook of each answer that is due. An answer calls it at once, and the platform alarm calls it after sweep()
@@ -1463,7 +1607,7 @@ export class Inbox {
       const card = this.store.get<Card>('cards', item.card);
       const answer = this.store.get<Answer>('answers', item.card);
       // The card went to another agent, the person changed the answer, or the agent read it already.
-      if (!sub || sub.status !== 'approved' || !card || card.agent !== sub.agent || (card.token ?? '') !== sub.token || !answer || answer.savedAt !== item.savedAt || answer.readAt) {
+      if (!sub || sub.status !== 'approved' || !card || card.agent !== sub.agent || !this.tokenCarries(card, sub.token) || !answer || answer.savedAt !== item.savedAt || answer.readAt) {
         this.store.delete('outbox', item.key);
         continue;
       }
@@ -1520,6 +1664,20 @@ export class Inbox {
    * then the card commits in one synchronous step, and the files it replaced are deleted. */
   async postCardWithFiles(caller: Caller, input: NewCard): Promise<Card> {
     if (!input || typeof input !== 'object') throw new InboxError(400, 'card must be an object');
+    // Hold the room this card will take from before the first await, so a post that arrives in between counts it as
+    // stored. Without it, both read a store under its limit and both commit past it. The file budget reserves its bytes
+    // the same way, and gives them back when the post fails.
+    if (this.storageFull()) throw new InboxError(507, 'this inbox is full: remove cards, templates or widgets to make room');
+    const release = this.reserveStorage();
+    try {
+      return await this.postCardWithFilesHolding(caller, input);
+    } finally {
+      release();
+    }
+  }
+
+  /** postCardWithFiles with its room held: the awaits in here are why the caller reserves before them. */
+  private async postCardWithFilesHolding(caller: Caller, input: NewCard): Promise<Card> {
     // Only herdr names a pane's agent and tab: a place the agent sent is dropped.
     // Only herdr names a pane's agent and tab: the places go around postCard, so an agent cannot supply one.
     const approvals = this.cleanApprovals(input.approvals, input.kind ?? 'ask');
@@ -1577,9 +1735,17 @@ export class Inbox {
     return card;
   }
 
-  /** Whether the inbox keeps more than its storage limit. A full inbox takes only writes that free space. */
+  /** Whether the inbox keeps more than its storage limit, counting the room each post holds until it commits. A full
+   * inbox takes only writes that free space. */
   storageFull(): boolean {
-    return this.storageLimit !== undefined && (this.store.bytes?.() ?? 0) >= this.storageLimit;
+    return this.storageLimit !== undefined && (this.store.bytes?.() ?? 0) + this.storageReserved >= this.storageLimit;
+  }
+
+  /** Hold the room a post will take, and return the refund for the commit or the failure. */
+  private reserveStorage(): () => void {
+    if (this.storageLimit === undefined) return () => {};
+    this.storageReserved += STORAGE_POST_BYTES;
+    return () => { this.storageReserved = Math.max(0, this.storageReserved - STORAGE_POST_BYTES); };
   }
 
   /** The bytes of files this inbox has stored since it was created, and its lifetime limit, if it has one. */
@@ -1596,17 +1762,35 @@ export class Inbox {
     const file = card.attachments?.find((f) => f.id === id)
       ?? [answer, ...(answer?.previous ?? [])].flatMap((a) => a?.images ?? []).find((f) => f.id === id);
     if (!file) throw new InboxError(404, 'unknown attachment');
-    // Each client has its own daily budget, so an agent's downloads never use up the owner's. A refused download reads no blob.
-    if (this.readsPerDay !== undefined) {
-      const key = `reads:${new Date(this.now()).toISOString().slice(0, 10)}:${caller.token}`;
-      const n = this.store.get<{ key: string; n: number }>('meta', key)?.n ?? 0;
-      if (n >= this.readsPerDay) throw new InboxError(429, `you downloaded ${this.readsPerDay} files from this inbox today`);
-      this.store.put('meta', key, { key, n: n + 1 });
+    // Each client has its own daily budget, so an agent's downloads never use up the owner's. The day's read is taken
+    // before the blob and given back when nothing came of it, so a download the inbox refuses costs nothing.
+    const refund = this.readsPerDay === undefined ? () => {} : this.chargeRead(caller);
+    let blob: { bytes: Uint8Array<ArrayBuffer>; type: string } | undefined;
+    try {
+      blob = await this.blobs.get(id);
+    } catch (e) {
+      refund();
+      throw e;
     }
-    const blob = await this.blobs.get(id);
     // A cloud inbox deletes files after a while, and the card keeps listing them.
-    if (!blob) throw new InboxError(410, `${file.name} is no longer stored`);
+    if (!blob) {
+      refund();
+      throw new InboxError(410, `${file.name} is no longer stored`);
+    }
     return { file, bytes: blob.bytes };
+  }
+
+  /** Take one read from the caller's day, and return the refund for a download that read no file. */
+  private chargeRead(caller: Caller): () => void {
+    const limit = this.readsPerDay ?? 0;
+    const key = `reads:${new Date(this.now()).toISOString().slice(0, 10)}:${caller.token}`;
+    const n = this.store.get<{ key: string; n: number }>('meta', key)?.n ?? 0;
+    if (n >= limit) throw new InboxError(429, `you downloaded ${limit} files from this inbox today`);
+    this.store.put('meta', key, { key, n: n + 1 });
+    return () => {
+      const taken = this.store.get<{ key: string; n: number }>('meta', key)?.n ?? 0;
+      if (taken > 0) this.store.put('meta', key, { key, n: taken - 1 });
+    };
   }
 
   /** Why the person won't see a revision of this card, when they answered it or it is closed. The page keeps such a card in
@@ -2263,6 +2447,14 @@ export class Inbox {
     return card;
   }
 
+  /** The card whose answer or notice the caller acknowledges. Any credential that carries the card may, since the inbox
+   * sent the event to whichever connection took it, and a card the person posted goes to any credential of its agent. */
+  private carried(caller: Caller, id: string): Card {
+    const card = this.getCard(id);
+    if (caller.role !== 'owner' && !this.tokenCarries(card, caller.token)) throw new InboxError(403, 'another client owns this card');
+    return card;
+  }
+
   private closeAs(card: Card, kind: CloseKind, outcome: string, draft?: Draft): Card {
     const current = this.getCard(card.id);
     // A card closed while triage checks it needs no verdict any more.
@@ -2272,6 +2464,8 @@ export class Inbox {
     const closed: Card = { ...current, triage, closed: { kind, outcome, at: this.now(), ...(kept ? { draft: kept } : {}) } };
     this.store.put('cards', card.id, closed);
     this.emit({ type: 'change', card: card.id });
+    // The notice the person may still see for this card goes with it, in a push that shows nothing.
+    this.queueNoticeSweep(closed);
     return closed;
   }
 
@@ -2296,7 +2490,20 @@ export class Inbox {
     const sealed = [...sealedFields(card), ...(card.privileged ?? []), ...(card.otp ?? [])];
     const values = !input.values || typeof input.values !== 'object' || Array.isArray(input.values)
       ? {} : Object.fromEntries(Object.entries(input.values as Record<string, unknown>).filter(([k]) => !sealed.includes(k)));
-    return this.closeAs(card, 'dismissed', 'Nothing was sent to the agent.', { values, comment: String(input.comment ?? '').trim(), at: this.now() });
+    const closed = this.closeAs(card, 'dismissed', 'Nothing was sent to the agent.', { values, comment: String(input.comment ?? '').trim(), at: this.now() });
+    // An approval on this card minted a ticket, and a dismissal says nothing was sent, so no code may be redeemed from
+    // it. Removing the key is the other stop, and it ends every ticket for the key.
+    this.endCardTickets(card.id);
+    return closed;
+  }
+
+  /** End the tickets an approval on this card minted, before any of them is redeemed. */
+  private endCardTickets(card: string): void {
+    const at = this.now();
+    for (const t of this.store.list<OtpTicket>('otptickets')) {
+      if (t.card !== card || t.issuedAt !== undefined || t.endedAt !== undefined) continue;
+      this.store.put<OtpTicket>('otptickets', t.id, { ...t, endedAt: at });
+    }
   }
 
   /** The person takes back a card that triage sent to its agent. The card opens again and reads as never triaged, and
@@ -2351,7 +2558,7 @@ export class Inbox {
     this.store.put('cards', id, next);
     this.emit({ type: 'change', card: id });
     if (to) {
-      this.sendReassignments(card.token ?? '', to, { card: id });
+      this.sendReassignments(to, { card: id });
       // An answer the retired agent never received goes to the new holder, as a claim sends it.
       this.flush(to);
     }
@@ -2362,12 +2569,15 @@ export class Inbox {
    * hands the event to a socket, which may be one the platform closed without saying so, so the inbox sends the notice
    * again to each new connection until the agent acknowledges it. `to` limits the send to the stream that just
    * connected, and `card` to the card that just moved, so the streams already open don't hear an old notice twice. */
-  private sendReassignments(token: string, agent: string, only: { to?: AgentSend; card?: string } = {}): void {
-    const subs = only.to ? [only.to] : [...(this.agents.get(this.key(token, agent)) ?? [])];
-    if (!subs.length) return;
+  private sendReassignments(agent: string, only: { card?: string } & ({ to?: undefined } | { to: AgentSend; token: string }) = {}): void {
     for (const card of only.card ? [this.getCard(only.card)] : this.store.list<Card>('cards')) {
       const last = card.reassignedFrom?.at(-1);
-      if (card.agent !== agent || (card.token ?? '') !== token || !last || last.to !== agent || last.noticeReadAt !== undefined) continue;
+      if (card.agent !== agent || !last || last.to !== agent || last.noticeReadAt !== undefined) continue;
+      // The stream a notice goes to carries the card, as an answer's streams do: a card the person posted goes to any
+      // credential of its agent, and a client's only to the client that posted it.
+      if (only.to && !this.tokenCarries(card, only.token)) continue;
+      const subs = only.to ? [only.to] : this.streamsFor(card, agent);
+      if (!subs.length) continue;
       // A notice for a card the agent no longer waits on, such as a closed one, has nothing left to say.
       if (!WAITING_STATES.has(cardState(card, this.store.get<Answer>('answers', card.id)))) continue;
       const sent: Card = last.noticeSentAt !== undefined ? card : { ...card, reassignedFrom: [...card.reassignedFrom!.slice(0, -1), { ...last, noticeSentAt: this.now() }] };
@@ -2382,7 +2592,7 @@ export class Inbox {
    * again, changes nothing. */
   ackNotice(caller: Caller, id: string, at: unknown): Card {
     if (typeof at !== 'number') throw new InboxError(400, 'at must be the time of the move the notice told of');
-    const card = this.owned(caller, id);
+    const card = this.carried(caller, id);
     const last = card.reassignedFrom?.at(-1);
     if (!card.reassignedFrom?.some((r) => r.to && r.at === at)) throw new InboxError(404, 'no notice of a change of hands at that time for this card');
     if (!last || last.at !== at || last.noticeReadAt !== undefined) return publicCard(card);
@@ -2394,13 +2604,25 @@ export class Inbox {
 
   // ---- answers ----
 
-  async answer(id: string, input: { values?: Record<string, unknown>; comment?: string; delivery?: Delivery; version?: number; images?: (NewAttachment & { field?: string })[]; by?: Caller }): Promise<Answer> {
+  async answer(id: string, input: { values?: Record<string, unknown>; comment?: string; delivery?: Delivery; version?: number; images?: (NewAttachment & { field?: string })[]; by?: Caller; revokeSecrets?: string[] }): Promise<Answer> {
     const posted = this.getCard(id);
     // The version the person read decides the IDs the agent gets back with each value, so it must be one the card had.
     const version = Number(input.version ?? posted.version);
     if (!Number.isInteger(version) || version < 1 || version > posted.version) throw new InboxError(400, `version must be a version the card had, from 1 to ${posted.version}`);
     const delivery = input.delivery ?? 'default';
     if (!DELIVERIES.has(delivery)) throw new InboxError(400, 'unknown delivery');
+    // The person unchecks a secret on the card and sends the answer. The ids are checked now, and the revokes run only
+    // once the whole answer is ready, so a refused value or source leaves every grant as it was.
+    let revokes: string[] = [];
+    if (input.revokeSecrets !== undefined) {
+      if (!Array.isArray(input.revokeSecrets) || input.revokeSecrets.length > 100) throw new InboxError(400, 'revokeSecrets takes at most 100 secret ids');
+      if (input.by && input.by.role !== 'owner') throw new InboxError(403, 'only the person revokes a secret from a card');
+      revokes = [...new Set(input.revokeSecrets.map(String))];
+      for (const secret of revokes) {
+        const record = this.store.get<SecretRecord>('secrets', secret);
+        if (!record || record.agent !== posted.agent) throw new InboxError(400, `${secret} is not a secret of ${posted.agent}`);
+      }
+    }
     const values = input.values && typeof input.values === 'object' ? { ...input.values } : {};
     if (input.images !== undefined && !Array.isArray(input.images)) throw new InboxError(400, 'images must be a list');
     // A secret field takes only a sealed value, so plain text never reaches storage. An empty one declines. A
@@ -2490,7 +2712,7 @@ export class Inbox {
       const ran = before?.values?.[field];
       if (!(field in values) && isRun(ran)) values[field] = ran;
     }
-    const answer: Answer = {
+    let answer: Answer = {
       card: id,
       version,
       values,
@@ -2504,6 +2726,17 @@ export class Inbox {
       forcedAt: null,
       previous: before ? [...before.previous, { ...before, previous: undefined } as Omit<Answer, 'previous'>] : [],
     };
+    // The record of each secret this answer grants, so the person can list it on the card and take it back later.
+    answer = this.keepSecrets(card, answer);
+    // The person's unchecks go with the answer they were sent on, and only once every value and source agreed. A record
+    // a newer grant replaced is already gone, so the revoke skips it.
+    for (const id of revokes) {
+      const record = this.store.get<SecretRecord>('secrets', id);
+      if (record?.state !== 'live') continue;
+      this.endSecretRecord(record, 'revoked', 'person', this.now());
+      // This answer carries the one before it, which still held the ciphertext the revoke removed.
+      answer = { ...this.stripRecord(answer, record), previous: answer.previous.map((p) => this.stripRecord({ ...p, previous: [] } as Answer, record)) };
+    }
     // A widget response tells the agent what to do with a live answer, such as merge now, so a late answer fills none.
     const responses = late ? [] : (card.responses ?? []).map((r) => respond(r.template, values, r.values)).filter(Boolean);
     if (responses.length) answer.responses = responses;
@@ -2527,6 +2760,8 @@ export class Inbox {
       this.observeAnswer(card, saved);
       this.queueAnswer(card, saved);
     }
+    // A card the person answered keeps its notice on a phone whose page is closed, so the devices that can close one hear.
+    this.queueNoticeSweep(card);
     return this.store.get<Answer>('answers', id) ?? answer;
   }
 
@@ -2657,6 +2892,7 @@ export class Inbox {
     if (ticket.token !== caller.token || ticket.agent !== agent) throw new InboxError(403, `ticket ${id} belongs to the session that posted card ${ticket.card}, and only that session redeems it`);
     if (ticket.issuedAt !== undefined) throw new InboxError(409, `ticket ${id} was used at ${utc(ticket.issuedAt)}: a ticket gives one code. Post a new otp card for another code`);
     const at = this.now();
+    if (ticket.endedAt !== undefined && ticket.endedAt <= at) throw new InboxError(410, `ticket ${id} ended at ${utc(ticket.endedAt)}: the person dismissed the card, which sends nothing. Post a new otp card for another code`);
     if (at >= ticket.expiresAt) throw new InboxError(410, `ticket ${id} ended at ${utc(ticket.expiresAt)}, ${TICKET_MS / 60_000} minutes after the approval. Post a new otp card for another code`);
     const store = this.otpKeys;
     if (!store) throw new InboxError(502, 'this inbox no longer keeps one-time code keys');
@@ -2859,30 +3095,36 @@ export class Inbox {
   revokeGrant(caller: Caller, id: string, field: string): Answer {
     if (caller.role !== 'owner') throw new InboxError(403, 'only the owner revokes a grant');
     const card = this.getCard(id);
+    // A record whose deadline passed ends before this reply reads the answer, so its ciphertext never rides out once more.
+    this.settleSecrets(card.agent);
     const answer = this.store.get<Answer>('answers', id);
     const v = answer && Object.hasOwn(answer.values, field) ? answer.values[field] as Partial<AccessGrant> : undefined;
     if (!answer || !v || typeof v !== 'object' || typeof v.grant !== 'string' || typeof v.case !== 'string') throw new InboxError(409, `${field} has no grant on this card`);
     if (v.revokedAt !== undefined) return answer;
     const next: Answer = { ...answer, values: { ...answer.values, [field]: { ...v, revokedAt: this.now() } } };
     this.store.put('answers', id, next);
-    this.emit({ type: 'change', card: id });
+    // The record of this grant ends with it, so the card's list of what the agent has agrees with the Revoke button.
+    const held = this.store.list<SecretRecord>('secrets').find((r) => r.agent === card.agent && r.case === v.case && secretLive(r, this.now()));
+    if (held) this.endSecretRecord(held, 'revoked', 'person', this.now());
+    else this.emit({ type: 'change', card: id });
     // With no stream open, the revoke waits, as an undelivered answer does, and goes first when one opens.
-    this.sendRevokes(card.token ?? '', card.agent);
+    this.sendRevokes(card.agent);
     return this.store.get<Answer>('answers', id) ?? next;
   }
 
-  /** Send each revoke this agent's streams have not heard yet, and record that they did. */
-  private sendRevokes(token: string, agent: string): void {
-    const subs = this.agents.get(this.key(token, agent));
-    if (!subs?.size) return;
+  /** Send each revoke this agent's streams have not heard yet, and record that they did. A card the person posted is
+   * carried by any of its agent's streams, as its answer is. */
+  private sendRevokes(agent: string): void {
     for (const answer of this.store.list<Answer>('answers')) {
       const card = this.store.get<Card>('cards', answer.card);
-      if (!card || card.agent !== agent || (card.token ?? '') !== token) continue;
+      if (!card || card.agent !== agent) continue;
       const waiting = Object.entries(answer.values).filter(([, v]) => {
         const g = v as Partial<KeptGrant> | null;
         return !!g && typeof g === 'object' && typeof g.grant === 'string' && typeof g.case === 'string' && g.revokedAt !== undefined && g.revokeSentAt === undefined;
       });
       if (!waiting.length) continue;
+      const subs = this.streamsFor(card, agent);
+      if (!subs.length) continue;
       const values = { ...answer.values };
       for (const [field] of waiting) values[field] = { ...(values[field] as object), revokeSentAt: this.now() };
       this.store.put('answers', answer.card, { ...answer, values });
@@ -2891,6 +3133,230 @@ export class Inbox {
         for (const send of subs) send(ev);
       }
     }
+  }
+
+  // ---- the secrets the person holds ----
+
+  /** Every secret record a caller may see. The owner sees each agent's; an agent token sees the records of the agent it
+   * names. An extension sees none. An ended record stays until the sweep, so the person can see what stopped and why. */
+  listSecrets(caller: Caller, agent?: string): SecretInfo[] {
+    if (caller.role === 'extension') throw new InboxError(403, 'extensions cannot list secrets');
+    if (caller.role === 'agent' && !agent) throw new InboxError(400, 'an agent lists the secrets of one agent: send ?agent=');
+    return this.store.list<SecretRecord>('secrets')
+      .filter((r) => caller.role === 'owner' || r.agent === agent)
+      .map((r) => secretInfo(this.settleSecret(r)))
+      .sort((a, b) => b.receivedAt - a.receivedAt);
+  }
+
+  /** One record, with its ciphertext only for the session that received it. Another session of the agent gets the
+   * metadata, and a source-backed record it may ask its source to seal again. The owner gets metadata only. */
+  getSecret(caller: Caller, id: string, agent?: string): { secret: SecretInfo; sealed?: Sealed; session: boolean } {
+    if (caller.role === 'extension') throw new InboxError(403, 'extensions cannot read a secret');
+    const record = this.secretRecord(caller, id, agent);
+    const session = caller.role === 'agent' && record.token === caller.token;
+    const sealed = session && record.state === 'live' ? record.sealed : undefined;
+    return { secret: secretInfo(record), ...(sealed ? { sealed } : {}), session };
+  }
+
+  /** A source seals a live record again, to the public key a session names. This is how a session that started after the
+   * grant, or a relay handing the secret to another agent, opens one, and the value never passes through the inbox in
+   * the clear. Liveness is checked again after the source answers, because a revoke or the clock may land while the
+   * source works: that second check is what makes a revoke stop a read already in flight. */
+  async openSecret(caller: Caller, id: string, input: { agent?: unknown; publicKey?: unknown }): Promise<{ secret: SecretInfo; sealed: Sealed }> {
+    if (caller.role !== 'agent') throw new InboxError(403, 'only a session of the agent a secret belongs to opens it, and only a source can seal one again');
+    const agent = typeof input.agent === 'string' ? input.agent : '';
+    let record = this.secretRecord(caller, id, agent);
+    // The grant was made to one session. Another session of the same agent, and another agent altogether, cannot
+    // open it again: an agent id is self-declared, so only the token that posted the card is a boundary the inbox can
+    // enforce. A restarted session asks for a new card, which is the natural expiry of a grant nobody can reopen.
+    if (record.token !== caller.token) throw new InboxError(403, 'only the session that posted this card opens its secret again; a restarted session asks for a new card');
+    if (record.state !== 'live') throw new InboxError(409, `this secret was ${record.state === 'expired' ? 'expired' : 'taken back'} and no longer holds its value`);
+    if (!record.source) throw new InboxError(409, 'the person typed this secret, so only the session that received it can open it. Ask again with a new card');
+    const key = input.publicKey as JsonWebKey | undefined;
+    if (!key || typeof key !== 'object' || key.kty !== 'RSA' || typeof key.n !== 'string' || typeof key.e !== 'string' || ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth'].some((m) => m in key)) {
+      throw new InboxError(400, 'publicKey must be the public half of an RSA key, {kty: "RSA", n, e}, as web/sealed.js makes');
+    }
+    const sources = this.secretSources;
+    if (!sources) throw new InboxError(502, 'this inbox runs no secret sources, so it cannot seal this secret again');
+    const source = record.source;
+    let sealed: Sealed;
+    try {
+      sealed = await sources.release(source.name, source.candidate, key);
+    } catch (e) {
+      throw new InboxError(502, `${record.name}: ${(e as Error)?.message || 'the source did not release the value'}`);
+    }
+    if (!isSealed(sealed)) throw new InboxError(502, `${record.name}: the source ${source.name} answered something other than a sealed value`);
+    // The source awaited. The person may have revoked the record meanwhile, or the clock may have passed its deadline.
+    const after = this.store.get<SecretRecord>('secrets', id);
+    if (!after) throw new InboxError(409, 'this secret was removed while its source released it, so the value is not handed on');
+    record = this.settleSecret(after);
+    if (record.state !== 'live') throw new InboxError(409, `this secret was ${record.state === 'expired' ? 'expired' : 'taken back'} while its source released it, so the value is not handed on`);
+    const now = this.now();
+    record = { ...record, lastOpenedAt: now, opens: record.opens + 1, openedBy: noteOpened(record, caller.token) };
+    this.store.put('secrets', record.id, record);
+    this.touchCard(record.card);
+    return { secret: secretInfo(record), sealed };
+  }
+
+  /** Change when a record ends. The person may move it later, up to 30 days past the grant; an agent may only shorten
+   * its own, so an agent never keeps a secret past what the person allowed. An ended record cannot be revived. */
+  expireSecret(caller: Caller, id: string, input: { expiresAt?: unknown; agent?: unknown }): SecretInfo {
+    if (caller.role === 'extension') throw new InboxError(403, 'extensions cannot change a secret');
+    const record = this.secretRecord(caller, id, typeof input.agent === 'string' ? input.agent : undefined);
+    if (record.state !== 'live') throw new InboxError(409, `this secret was ${record.state === 'expired' ? 'expired' : 'taken back'} and cannot be brought back`);
+    if (typeof input.expiresAt !== 'number' || !Number.isFinite(input.expiresAt)) throw new InboxError(400, 'expiresAt must be a time in epoch milliseconds');
+    const now = this.now();
+    const at = Math.trunc(input.expiresAt);
+    if (at <= now) throw new InboxError(400, 'expiresAt must be later than now; forget the secret to end it now');
+    const latest = record.receivedAt + MAX_RETENTION_MS;
+    if (at > latest) throw new InboxError(400, `expiresAt is at most ${new Date(latest).toISOString()}, 30 days after the grant`);
+    // An agent may not undo a deadline the person set, so the current deadline is its bound, not the ceiling the grant began with.
+    if (caller.role === 'agent' && at > record.expiresAt) throw new InboxError(403, `an agent may only shorten its own secret, to ${new Date(record.expiresAt).toISOString()} or earlier`);
+    const next = { ...record, expiresAt: at };
+    this.store.put('secrets', id, next);
+    this.touchCard(record.card);
+    return secretInfo(next);
+  }
+
+  /** Forget a secret now: the person from the list or a card, or the agent from a command. The ciphertext goes, the
+   * record stays as a tombstone, and a session that holds it hears before its next command. */
+  forgetSecret(caller: Caller, id: string, agent?: string): SecretInfo {
+    if (caller.role === 'extension') throw new InboxError(403, 'extensions cannot forget a secret');
+    const record = this.secretRecord(caller, id, agent);
+    if (record.state !== 'live') return secretInfo(record);
+    return secretInfo(this.endSecretRecord(record, 'forgotten', caller.role === 'owner' ? 'person' : 'agent', this.now()));
+  }
+
+  /** The record a caller may act on. An agent must name the agent it acts for, and another agent's record answers as
+   * if it did not exist, so a token cannot enumerate its neighbours' secrets. */
+  private secretRecord(caller: Caller, id: string, agent?: string): SecretRecord {
+    const record = this.store.get<SecretRecord>('secrets', id);
+    if (!record) throw new InboxError(404, 'no such secret');
+    if (caller.role !== 'owner' && record.agent !== agent) throw new InboxError(404, 'no such secret');
+    return this.settleSecret(record);
+  }
+
+  /** Rewrite the card's summary, so its `rev` changes and a page that caches a card by revision fetches the record list
+   * again. A record's change alters what `GET /v1/cards/<id>` answers, which is a change to the card's detail. */
+  private touchCard(id: string): void {
+    const card = this.store.get<Card>('cards', id);
+    if (card) this.store.put('cards', id, card);
+    this.emit({ type: 'change', card: id });
+  }
+
+  /** Settle every record of one agent, for a read that is about to show the agent's answer. */
+  private settleSecrets(agent: string): void {
+    for (const record of this.store.list<SecretRecord>('secrets')) {
+      if (record.agent === agent) this.settleSecret(record);
+    }
+  }
+
+  /** A record whose deadline passed is dead before the alarm sweeps it: end it as it is read, so no route returns a value
+   * past its deadline and the person's list never shows a grant that ended. */
+  private settleSecret(record: SecretRecord): SecretRecord {
+    if (record.state !== 'live' || record.expiresAt > this.now()) return record;
+    return this.endSecretRecord(record, 'expired', 'clock', this.now());
+  }
+
+  /** End a record: drop the ciphertext, keep the metadata, take the sealed value out of every stored version of the
+   * answer, and tell each session that holds it. */
+  private endSecretRecord(record: SecretRecord, state: 'revoked' | 'expired' | 'forgotten', endedBy: 'person' | 'agent' | 'clock', at: number): SecretRecord {
+    const ended = endSecret(record, state, endedBy, at);
+    this.store.put('secrets', record.id, ended);
+    this.scrubSealed(record);
+    this.touchCard(record.card);
+    this.tellSecretEnd(ended, endReason(state));
+    return ended;
+  }
+
+  /** Take a record's ciphertext out of its card's answer and every version before it, so no route returns a value whose
+   * grant ended. A source-backed grant keeps its metadata and gains `revokedAt`; a typed value's field goes. */
+  private scrubSealed(record: SecretRecord): void {
+    const answer = this.store.get<Answer>('answers', record.card);
+    if (!answer) return;
+    this.store.put('answers', record.card, { ...this.stripRecord(answer, record), previous: (answer.previous ?? []).map((p) => this.stripRecord({ ...p, previous: [] } as Answer, record)) });
+  }
+
+  /** One stored answer without the ciphertext of `record`: a source grant keeps its metadata and gains `revokedAt`, and
+   * a typed value's field goes. */
+  private stripRecord(a: Answer, record: SecretRecord): Answer {
+    const value = a.values[record.field];
+    if (record.source) {
+      const grant = value as Partial<AccessGrant> | undefined;
+      if (!grant || typeof grant !== 'object' || grant.case !== record.case) return a;
+      const { sealed: _sealed, ...rest } = grant;
+      return { ...a, values: { ...a.values, [record.field]: { ...rest, revokedAt: record.endedAt ?? this.now() } } };
+    }
+    if (!isSealed(value)) return a;
+    const values = { ...a.values };
+    delete values[record.field];
+    return { ...a, values };
+  }
+
+  /** Tell each open stream that holds a record that it ended, and remember which tokens heard, so a stream that was
+   * closed hears first when it opens. A session ignores one for a grant it never held. */
+  private tellSecretEnd(record: SecretRecord, reason: 'revoked' | 'forgotten' | 'expired'): void {
+    // Every open stream of the agent hears, not only those in `openedBy`: an end must reach a holder even when the
+    // record has remembered all the sessions it can, and a session that never held it ignores the event. The list
+    // only decides who hears first after a reconnect.
+    const told = new Set(record.told ?? []);
+    for (const [k, subs] of this.agents) {
+      const sep = k.indexOf('\n');
+      const token = k.slice(0, sep);
+      if (k.slice(sep + 1) !== record.agent || told.has(token)) continue;
+      const ev: AgentEvent = { type: 'secret', id: randomId(6), secret: secretInfo(record), reason };
+      for (const send of subs) send(ev);
+      told.add(token);
+    }
+    if (told.size !== (record.told ?? []).length) this.store.put('secrets', record.id, { ...record, told: [...told] });
+  }
+
+  /** Send the ends a token's streams have not heard yet, first when a stream opens. */
+  private flushSecretEnds(agent: string): void {
+    // Every ended record of this agent reaches each new connection once. A session that never held the secret ignores
+    // the event, and telling every connection means a cap on the remembered openings can never silence one.
+    for (const record of this.store.list<SecretRecord>('secrets')) {
+      if (record.state === 'live' || record.agent !== agent) continue;
+      this.tellSecretEnd(record, endReason(record.state));
+    }
+  }
+
+  /** The record of each secret an answer grants. A new grant of a name replaces the record it had, and the sealed value
+   * of the old one leaves the answer; a field the person left as it was keeps the record and its clock. */
+  private keepSecrets(card: Card, answer: Answer): Answer {
+    const now = answer.savedAt;
+    for (const field of sealedFields(card)) {
+      const value = Object.hasOwn(answer.values, field) ? answer.values[field] : undefined;
+      const name = card.kind === 'secret' && card.secret ? card.secret.name : field;
+      // A decline is the newest decision about the name, so the record an earlier grant left ends with it.
+      if (value && typeof value === 'object' && (value as { decline?: unknown }).decline === true) {
+        const declined = this.store.list<SecretRecord>('secrets').find((r) => r.agent === card.agent && r.name === name && secretLive(r, now));
+        if (declined) this.endSecretRecord(declined, 'revoked', 'person', now);
+        continue;
+      }
+      if (value === undefined) continue;
+      const access = isGrantValue(value) ? value : undefined;
+      const sealed = access ? access.sealed : isSealed(value) ? value : undefined;
+      if (!sealed) continue;
+      const before = this.store.list<SecretRecord>('secrets').find((r) => r.agent === card.agent && r.name === name && secretLive(r, now));
+      if (before?.sealed && sameSealed(before.sealed, sealed)) continue;
+      if (before) {
+        // A newer decision replaces the grant without a tombstone: the person never saw a "revoked" they did not make.
+        this.scrubSealed(before);
+        this.store.delete('secrets', before.id);
+        // The answer being stored carries the one before it, which still held the replaced ciphertext.
+        answer = { ...answer, previous: answer.previous.map((p) => this.stripRecord({ ...p, previous: [] } as Answer, before)) };
+      }
+      const ceiling = initialCeiling(access ? 'source' : 'typed', now, access?.until);
+      const record: SecretRecord = {
+        id: newSecretId(), agent: card.agent, token: card.token ?? '', name, card: card.id, field,
+        receivedAt: now, expiresAt: ceiling, ceiling, opens: 0, scope: access ? 'agent' : 'session',
+        ...(access ? { source: { name: access.source, instance: access.instance, candidate: access.grant } } : {}),
+        case: access ? access.case : randomId(4), state: 'live', sealed,
+      };
+      this.store.put('secrets', record.id, record);
+    }
+    return answer;
   }
 
   /** Type each approval the owner turned on in the card's answer into its pane, once per card version, and record what
@@ -3014,7 +3480,7 @@ export class Inbox {
 
   /** The model has the answer in its context. */
   ack(caller: Caller, id: string): Answer {
-    this.owned(caller, id);
+    this.carried(caller, id);
     const answer = this.store.get<Answer>('answers', id);
     if (!answer) throw new InboxError(404, 'no answer for this card');
     if (!answer.readAt) {
@@ -3045,12 +3511,14 @@ export class Inbox {
     return this.store.get<Answer>('answers', id) ?? next;
   }
 
-  /** Answers that wait for an agent that is offline. Agents query and claim them. */
+  /** Answers that wait because no open connection carries their card. An agent with no connection, and an agent whose
+   * connections use another credential than the card's, both leave the answer here: the list holds every answer that
+   * no stream can take, as `flush` decides it, and the answer's `undelivered` says why when a connection is the reason. */
   deadLetters(): { card: Card; answer: Answer }[] {
     return this.store.list<Answer>('answers')
       .filter((a) => !a.deliveredAt)
       .map((a) => ({ card: this.getCard(a.card), answer: a }))
-      .filter(({ card, answer }) => { const to = recipient(card, answer); return to !== null && !this.isOnline(to); });
+      .filter(({ card, answer }) => { const to = recipient(card, answer); return to !== null && !this.streamsFor(card, to).length; });
   }
 
   /** The answers this caller has not consumed: stored, and never acknowledged. `agent` narrows it to one agent, which
@@ -3362,9 +3830,11 @@ export class Inbox {
     this.setPresence(agent, true, opts.channelOff, opts.origin);
     if (!opts.resumed) send({ type: 'hello', agent, version: 1, guidance: this.guidance().version });
     // A revoke the agent missed goes before anything else, so its session ends the grant before its next command.
-    this.sendRevokes(caller.token, agent);
+    this.sendRevokes(agent);
+    // The same for a secret that ended while no stream was open.
+    this.flushSecretEnds(agent);
     // A card the inbox gave this agent while it was away, because the agent that asked retired.
-    this.sendReassignments(caller.token, agent, { to: send });
+    this.sendReassignments(agent, { to: send, token: caller.token });
     this.flush(agent);
     // A card the person sent while this agent was away goes out as soon as it connects, as a waiting answer does, and
     // so does one no session acknowledged.
@@ -3549,6 +4019,12 @@ export class Inbox {
    * resolves late hook calls, and expires pairing requests and cards. */
   sweep(): void {
     const now = this.now();
+    // The closes one burst of answers owes the phones go together, as one push that shows nothing.
+    const closes = this.store.get<PendingCloses>('meta', NOTICE_CLOSES);
+    if (closes && closes.dueAt <= now) {
+      this.store.delete('meta', NOTICE_CLOSES);
+      this.track(this.sendSweeps(closes.ids));
+    }
     for (const p of this.store.list<Presence>('presence')) {
       const open = [...this.agents.keys()].some((x) => x.endsWith(`\n${p.agent}`));
       if (p.online && p.leftAt !== undefined && now - p.leftAt >= PRESENCE_GRACE_MS && !open) {
@@ -3571,6 +4047,12 @@ export class Inbox {
       if (Array.isArray(guesses) && guesses.every((at) => typeof at !== 'number' || now - at >= SIGN_IN_GUESS_WINDOW_MS)) this.store.delete('meta', SIGN_IN_GUESSES);
     }
     this.pin.sweep();
+    // A secret whose deadline passed ends here even if no route read it: the ciphertext goes, the person's list says
+    // why, and the session that holds it hears. An ended record stays a week, so the list can show what stopped.
+    for (const record of this.store.list<SecretRecord>('secrets')) {
+      if (record.state === 'live' && record.expiresAt <= now) this.endSecretRecord(record, 'expired', 'clock', now);
+      else if (record.state !== 'live' && record.endedAt !== undefined && now - record.endedAt >= TOMBSTONE_MS) this.store.delete('secrets', record.id);
+    }
     for (const m of this.store.list<{ key: string; at: number }>('messages')) {
       if (now - m.at > MESSAGE_MEMORY_MS) this.store.delete('messages', m.key);
     }
@@ -3730,8 +4212,10 @@ export class Inbox {
 
   /** GET /v1/cards/<id>: the whole card, its answer, its state, and the rev of its summary. `owner` keeps what only the
    * person reads, such as the draft they left on a card they dismissed. */
-  cardDetail(id: string, owner = false): { card: Card; answer?: Answer; state: CardState; rev?: string } {
+  cardDetail(id: string, owner = false): { card: Card; answer?: Answer; state: CardState; rev?: string; secrets: SecretInfo[] } {
     const card = this.getCard(id);
+    // A record whose deadline passed ends before this reply reads the answer, so its ciphertext never rides out once more.
+    this.settleSecrets(card.agent);
     const answer = this.store.get<Answer>('answers', id);
     // A body stored before the inbox checked bodies may not draw whole, so the client gets what it can draw.
     const fallback = card.body !== undefined ? this.fallbackBody?.(card.body) : undefined;
@@ -3742,6 +4226,10 @@ export class Inbox {
       ...(answer ? { answer } : {}),
       state: this.shownState(card, this.store.get<Presence>('presence', card.agent), answer),
       ...(summary ? { rev: summary.rev } : {}),
+      // What this agent holds now, so the person sees it on a card they are already reading and can uncheck one.
+      secrets: this.store.list<SecretRecord>('secrets')
+        .filter((r) => r.agent === card.agent && secretLive(r, this.now()))
+        .map(secretInfo),
     };
   }
 
@@ -4103,6 +4591,11 @@ function webhookUrl(url: unknown): string {
   if (text.length > 2000) throw new InboxError(400, 'webhook.url must be at most 2,000 characters');
   // A backtick is the one URL character that ends a code span on the card, and %60 is the same address.
   return parsed.href.replace(/`/g, '%60');
+}
+
+/** The push service a device's endpoint names, for the inbox's log. A line that names no host still says what happened. */
+function hostOf(endpoint: string): string {
+  try { return new URL(endpoint).host; } catch { return 'an unreadable endpoint'; }
 }
 
 /** The headers a client sends with each call: names a header can have, values on one line, and none the inbox sets itself. */

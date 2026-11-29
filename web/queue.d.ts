@@ -49,6 +49,9 @@ export interface Queue {
   hidden: Set<string>;
   order: Card[];
 }
+export const WAITING_STATES: string[];
+/** The ids of the cards that wait for the person. */
+export function waitingIds(state: InboxState): Set<string>;
 export function buildQueue(state: InboxState, groupBy: string, pins?: Pin[], collapsed?: ReadonlySet<string>): Queue;
 /** Whether two pins name the same tag and value, or the same agent. */
 export function samePin(a: Pin, b: Pin): boolean;
