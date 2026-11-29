@@ -5,8 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { Client as McpClient } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { callAt, ROOT, start, until, type Harness } from './harness.ts';
+import { connectChannel } from './channel-harness.ts';
+import { callAt, start, until, type Harness } from './harness.ts';
 
 const MINUTE = 200;
 const SESSION = 'card-asks-1';
@@ -20,21 +20,10 @@ const read = (): { since: number; asks: number; ours?: boolean } | undefined => 
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return undefined; }
 };
 
-async function channel(): Promise<McpClient> {
-  const client = new McpClient({ name: 'test', version: '1' });
-  client.fallbackNotificationHandler = async (n) => {
-    if (n.method === 'notifications/claude/channel' && String((n.params as { content: string }).content).includes('no open card')) asks.push(Date.now());
-  };
-  await client.connect(new StdioClientTransport({
-    command: process.execPath,
-    args: ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'src/cli.ts'), 'claude-channel'],
-    env: { ...process.env, YOUR_ATTENTION_HOME: h.home, HOME: h.home, USERPROFILE: h.home, CLAUDE_CODE_SESSION_ID: SESSION, HERDR_PANE_ID: '', YOUR_ATTENTION_REQUIRE_CARD: '1', YOUR_ATTENTION_CARD_ASK_MINUTE_MS: String(MINUTE) } as Record<string, string>,
-    stderr: 'ignore',
-  }));
-  // Claude Code makes a request once it is connected, which is when the channel starts to push.
-  await client.listTools();
-  return client;
-}
+/** The channel of this session, as Claude Code starts it. A restart makes a new one. */
+const channel = (): Promise<McpClient> => connectChannel(h, SESSION, { YOUR_ATTENTION_REQUIRE_CARD: '1', YOUR_ATTENTION_CARD_ASK_MINUTE_MS: String(MINUTE) }, (note) => {
+  if (note.content.includes('no open card')) asks.push(Date.now());
+});
 
 before(async () => {
   h = await start();

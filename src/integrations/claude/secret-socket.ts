@@ -39,11 +39,18 @@ function privateDir(dir: string): void {
 
 type Request = { op: 'token' } | { op: 'env'; token: string } | { op: 'mask'; value: unknown };
 
-/** Serve the grants of `agent` on the socket of `session`, until `close`. */
-export async function serveSecrets(secrets: SecretRequests, agent: string, session: string, env: NodeJS.ProcessEnv = process.env): Promise<{ path: string; close: () => void }> {
+/** Serve the grants of `agent` on the socket of `session`, until `close`. `owns` says whether this server's socket is
+ * still the one at its path: another channel of the same session replaces it with one that holds none of these grants, and
+ * `rebind` takes the path back for a channel that is about to hold one. */
+export async function serveSecrets(secrets: SecretRequests, agent: string, session: string, env: NodeJS.ProcessEnv = process.env): Promise<{ path: string; close: () => void; owns: () => boolean; rebind: () => Promise<boolean> }> {
   const file = socketPath(session, env);
+  // The socket binds at a staging name and takes the path with one rename, so the identity it records is its own even
+  // against a channel binding at the same instant.
+  const staged = `${file}.${process.pid}.new`;
   // macOS refuses a socket path past 104 bytes with a bare EINVAL, so the reason is said here.
-  if (Buffer.byteLength(file) > 103) throw new Error(`the socket path ${file} is longer than the 103 bytes a socket path may take; set XDG_RUNTIME_DIR to a shorter folder`);
+  for (const p of [file, staged]) {
+    if (Buffer.byteLength(p) > 103) throw new Error(`the socket path ${p} is longer than the 103 bytes a socket path may take; set XDG_RUNTIME_DIR to a shorter folder`);
+  }
   privateDir(path.dirname(file));
   // A socket left by a channel of the same session that crashed: nothing answers on it any more.
   fs.rmSync(file, { force: true });
@@ -87,27 +94,67 @@ export async function serveSecrets(secrets: SecretRequests, agent: string, sessi
     });
     sock.on('error', () => {});
   });
-  const old = process.umask(0o177);
-  try {
-    await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(file, () => resolve()); });
-  } finally {
-    process.umask(old);
-  }
-  fs.chmodSync(file, 0o600);
-  server.unref();
+  // A file system hands a freed inode number to the next file it makes, so the creation time goes with the inode. A
+  // rename keeps both, which lets the server record its own identity before the path holds it.
+  const identity = (at: string): string => { const st = fs.statSync(at, { bigint: true }); return `${st.ino}:${st.birthtimeNs}:${st.ctimeNs}`; };
+  // The listening part, for a first start and for taking the path back after another channel of the session took it. It
+  // answers the identity of the socket it bound, or 'stale' when another channel replaced the path in the instant between
+  // the rename and the check; 'stale' matches nothing, so `owns` reports it.
+  const listen = async (): Promise<string> => {
+    fs.rmSync(staged, { force: true });
+    const old = process.umask(0o177);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        // The listener goes once the listen answers, so a rebind does not leave one more behind on the same server.
+        const failed = (e: Error): void => reject(e);
+        server.once('error', failed);
+        server.listen(staged, () => { server.off('error', failed); resolve(); });
+      });
+    } finally {
+      process.umask(old);
+    }
+    server.unref();
+    try {
+      fs.chmodSync(staged, 0o600);
+      const bound = fs.statSync(staged, { bigint: true });
+      fs.renameSync(staged, file);
+      const now = fs.statSync(file, { bigint: true });
+      // The identity comes from the stat just taken: a second read could land after another channel renamed over it.
+      return now.ino === bound.ino ? `${now.ino}:${now.birthtimeNs}:${now.ctimeNs}` : 'stale';
+    } finally {
+      fs.rmSync(staged, { force: true });
+    }
+  };
   // A later channel of the same session, such as a resume in another terminal, replaces this socket with its own, so
   // close removes the file only while it is still the one this server made.
-  // The inode alone is not enough: a file system hands a freed inode number to the next file it makes.
-  const identity = (): string => { const st = fs.statSync(file, { bigint: true }); return `${st.ino}:${st.ctimeNs}`; };
-  const mine = identity();
-  // libuv removes the socket's path when the server closes, whichever socket the path holds by then. So once another
-  // channel's socket sits there, close leaves the server open: its handle ends with this process, which exits next.
-  const close = (): void => {
-    let ours = false;
-    try { ours = identity() === mine; } catch { /* already gone */ }
-    if (ours) server.close();
+  let mine = await listen();
+  const owns = (): boolean => {
+    try { return mine !== 'stale' && identity(file) === mine; } catch { return false; }
   };
-  return { path: file, close };
+  /** Take the path back from whichever channel holds it, and serve on it again. The commands read one path, so the process
+   * that holds the values is the one that serves it. Closing the server first releases its descriptor, and libuv removes
+   * whatever socket sits at the path with it, which a takeover replaces anyway. */
+  let binding: Promise<boolean> | undefined;
+  const rebind = (): Promise<boolean> => {
+    // One rebind at a time: two would unlink each other's socket and one would listen on a server that is already open.
+    binding ??= (async () => {
+      await new Promise<void>((resolve) => { server.close(() => resolve()); });
+      fs.rmSync(file, { force: true });
+      mine = await listen();
+      return owns();
+    })().finally(() => { binding = undefined; });
+    return binding;
+  };
+  // libuv removes the socket's path when the server closes, whichever socket the path holds by then. So once another
+  // channel's socket sits there, close leaves the server open: another channel serves that path now, and its socket must
+  // stay.
+  const close = (): void => {
+    if (!owns()) return;
+    server.close();
+    // The server bound the staging name, so libuv's own unlink misses the path: this removes it while the socket is ours.
+    fs.rmSync(file, { force: true });
+  };
+  return { path: file, close, owns, rebind };
 }
 
 /** Ask the channel at `file` one question. Undefined when no channel answers there. */
