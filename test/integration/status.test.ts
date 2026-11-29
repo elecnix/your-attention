@@ -105,6 +105,23 @@ async function reportOfStandIn(opts: { stall?: string; answers?: Record<string, 
   }
 }
 
+/** One case against a machine home paired with a stand-in `server`, through `client.json`, as the agents of this machine
+ * hold it. The stand-in runs in this process, so the report runs without blocking it. */
+async function reportOfPairing(server: http.Server, check: (out: string, url: string) => void): Promise<void> {
+  await new Promise<void>((listening) => server.listen(0, '127.0.0.1', listening));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-status-'));
+  try {
+    const { port } = server.address() as AddressInfo;
+    const url = `http://127.0.0.1:${port}`;
+    fs.writeFileSync(path.join(home, 'client.json'), JSON.stringify({ url, token: 't' }));
+    check(await reportFor(home), url);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    server.closeAllConnections();
+    await new Promise<void>((closed) => server.close(() => closed()));
+  }
+}
+
 async function closedPort(): Promise<number> {
   const once = http.createServer();
   await new Promise<void>((listening) => once.listen(0, '127.0.0.1', listening));
@@ -179,62 +196,38 @@ describe('your-attention status', () => {
   });
 
   it('says a pairing to an address that refuses the connection has no answer, and its token stays unknown', withHome(async (home) => {
-    // A port that was listening and no longer is: refused, and low enough (unlike port 1) not to trip fetch's blocked-port list.
-    const once = http.createServer();
-    await new Promise<void>((listening) => once.listen(0, '127.0.0.1', listening));
-    const { port } = once.address() as AddressInfo;
-    await new Promise<void>((closed) => once.close(() => closed()));
+    const port = await closedPort();
     fs.writeFileSync(path.join(home, 'client.json'), JSON.stringify({ url: `http://127.0.0.1:${port}`, token: 't' }));
     const out = await reportFor(home);
     assert.ok(out.includes(`http://127.0.0.1:${port}, no answer: connection refused (client.json, unknown: connection refused)`), out);
   }));
 
-  it('reads a slow inbox as a timeout in both probes, never as a rejected token', withHome(async (home) => {
+  it('reads a slow inbox as a timeout in both probes, never as a rejected token', () => reportOfPairing(http.createServer((_req, res) => {
     // The inbox answers both calls, but after the two-second budget each probe has.
-    const slow = http.createServer((_req, res) => {
-      res.on('error', () => {});
-      setTimeout(() => {
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ name: 'your-attention', unread: 0, cards: [] }));
-      }, 3000).unref();
-    });
-    await new Promise<void>((listening) => slow.listen(0, '127.0.0.1', listening));
-    try {
-      const { port } = slow.address() as AddressInfo;
-      fs.writeFileSync(path.join(home, 'client.json'), JSON.stringify({ url: `http://127.0.0.1:${port}`, token: 't' }));
-      const out = await reportFor(home);
-      assert.ok(out.includes(`http://127.0.0.1:${port}, no answer: timed out after 2 seconds (client.json, unknown: timed out after 2 seconds)`), out);
-      // A timeout is not a verdict on the token: the word never shows up beside one.
-      assert.ok(!out.includes('rejected'), out);
-    } finally {
-      slow.closeAllConnections();
-      await new Promise<void>((closed) => slow.close(() => closed()));
-    }
+    res.on('error', () => {});
+    setTimeout(() => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ name: 'your-attention', unread: 0, cards: [] }));
+    }, 3000).unref();
+  }), (out, url) => {
+    assert.ok(out.includes(`${url}, no answer: timed out after 2 seconds (client.json, unknown: timed out after 2 seconds)`), out);
+    // A timeout is not a verdict on the token: the word never shows up beside one.
+    assert.ok(!out.includes('rejected'), out);
   }));
 
-  it('keeps saying reachable beside a token the inbox could not verify', withHome(async (home) => {
+  it('keeps saying reachable beside a token the inbox could not verify', () => reportOfPairing(http.createServer((req, res) => {
     // The unauthenticated probe answers at once, and the authenticated read stalls past its own budget.
-    const split = http.createServer((req, res) => {
-      res.on('error', () => {});
-      if (req.url === '/v1/info') {
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ name: 'your-attention', id: 'split' }));
-        return;
-      }
-      setTimeout(() => res.end('{}'), 5000).unref();
-    });
-    await new Promise<void>((listening) => split.listen(0, '127.0.0.1', listening));
-    try {
-      const { port } = split.address() as AddressInfo;
-      fs.writeFileSync(path.join(home, 'client.json'), JSON.stringify({ url: `http://127.0.0.1:${port}`, token: 't' }));
-      const out = await reportFor(home);
-      // The reach of the address stands on its own observation, and the unfinished token check is unknown, not rejected.
-      assert.ok(out.includes(`http://127.0.0.1:${port}, reachable (client.json, unknown: timed out after 2 seconds)`), out);
-      assert.ok(!out.includes('rejected'), out);
-    } finally {
-      split.closeAllConnections();
-      await new Promise<void>((closed) => split.close(() => closed()));
+    res.on('error', () => {});
+    if (req.url === '/v1/info') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ name: 'your-attention', id: 'split' }));
+      return;
     }
+    setTimeout(() => res.end('{}'), 5000).unref();
+  }), (out, url) => {
+    // The reach of the address stands on its own observation, and the unfinished token check is unknown, not rejected.
+    assert.ok(out.includes(`${url}, reachable (client.json, unknown: timed out after 2 seconds)`), out);
+    assert.ok(!out.includes('rejected'), out);
   }));
 
   // A call that times out is not a section with nothing to report: each of these keeps its row, and the row carries the
