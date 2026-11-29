@@ -130,6 +130,8 @@ export interface ExtensionStreamConfig {
   /** Runs once on each successful connection, before the stream carries its first event. A failure ends the connection,
    * and the loop reconnects, which runs it again. */
   onOpen?: () => Promise<void>;
+  /** Runs when a connection ends, whatever ended it. A service that follows cards drops the work a connection held. */
+  onClose?: () => void;
 }
 
 /** Hold the extension stream open until `signal` aborts, reconnecting after a drop. The inbox resends a card.created
@@ -145,14 +147,16 @@ export async function runExtensionStream(cfg: ExtensionStreamConfig, onEvent: (e
     try {
       const res = await fetcher(`${base}/v1/extensions/stream?${q}`, { headers: auth, signal });
       if (!res.ok || !res.body) throw new Error(`stream: ${res.status} ${await res.text()}`);
-      if (cfg.onOpen) await cfg.onOpen();
-      log('connected to', base);
+      // The body is cut and cancelable before the first await on it, so a connection that cannot list its state leaves
+      // no body open behind it.
       const reader = res.body.getReader();
       const cancel = (): void => { void reader.cancel().catch(() => {}); };
       signal.addEventListener('abort', cancel, { once: true });
-      const dec = new TextDecoder();
-      let buf = '';
       try {
+        if (cfg.onOpen) await cfg.onOpen();
+        log('connected to', base);
+        const dec = new TextDecoder();
+        let buf = '';
         for (;;) {
           const { value, done } = await reader.read();
           if (done) break;
@@ -176,6 +180,7 @@ export async function runExtensionStream(cfg: ExtensionStreamConfig, onEvent: (e
         signal.removeEventListener('abort', cancel);
         // A stream that ends for any reason closes its connection before the next one opens.
         cancel();
+        cfg.onClose?.();
       }
     } catch (e) {
       if (signal.aborted) return;

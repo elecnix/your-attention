@@ -1107,9 +1107,12 @@ export class Inbox {
     const card = this.getCard(id);
     if (card.kind !== 'ask' && card.kind !== 'secret') throw new InboxError(409, 'only a card an agent posted goes back to its agent');
     if (card.closed) throw new InboxError(409, `the card is closed, as ${card.closed.kind}`);
-    if (this.store.get<Answer>('answers', id)) throw new InboxError(409, 'the person answered the card, so it stays with them');
+    const answer = this.store.get<Answer>('answers', id);
+    if (answer) throw new InboxError(409, 'the person answered the card, so it stays with them');
     // A card triage checks, or the owner holds, has not reached the person: the agent hears about it there.
     if (card.triage?.state === 'pending' || card.triage?.state === 'held') throw new InboxError(409, 'triage is checking the card, so it cannot go back yet');
+    const state = this.shownState(card, this.store.get<Presence>('presence', card.agent), answer);
+    if (state !== 'open') throw new InboxError(409, `the card is ${state}, and only an open card goes back to its agent`);
     const why = String(reason ?? '').trim().slice(0, MAX_HOOK_TEXT);
     if (!why) throw new InboxError(400, 'a return says why, so the agent knows what to fix');
     return this.sendBack(card, why, ext.reg.name);

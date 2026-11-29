@@ -65,6 +65,14 @@ describe('an extension sends a card back', () => {
     assert.throws(() => inbox.returnCard(watcher, 'c3', 'pr-watch', 'why'), /triage is checking/);
   });
 
+  it('refuses a card the owner holds, since it has not reached the person', async () => {
+    const { inbox, agent } = watchSetup();
+    inbox.connectExtension(triage, { name: 'triage', hooks: ['card.created'] }, (e) => { if (e.type === 'hook' && e.hook === 'card.created') inbox.hookVerdict(triage, e.id, 'hold', 'Not yet.'); });
+    inbox.postCard(agent, { id: 'held', agent: 's1', title: 'Merge it?' });
+    assert.equal(inbox.getCard('held').triage?.state, 'held');
+    assert.throws(() => inbox.returnCard(watcher, 'held', 'pr-watch', 'why'), /triage is checking the card/);
+  });
+
   it('refuses a return with no reason, and an unknown card', () => {
     const { inbox } = watchSetup();
     assert.throws(() => inbox.returnCard(watcher, 'c1', 'pr-watch', '  '), /says why/);
@@ -85,6 +93,16 @@ describe('an extension sends a card back', () => {
     const refused = await call('POST', `/v1/cards/${card.id}/return`, { token: agentA, body: { name: 'pr-watch', reason: 'again' } });
     assert.equal(refused.status, 403);
     assert.match(((await refused.json()) as { error: string }).error, /only an extension on card.changed/);
+  });
+
+  it('answers 400 for a null JSON body, rather than failing on a property read', async () => {
+    const { inbox, call, agentA } = await httpInbox();
+    const { token, secret } = await inbox.createToken('pr-watch', 'extension');
+    inbox.connectExtension({ token: token.id, role: 'extension' }, { name: 'pr-watch', hooks: ['card.changed'] }, () => {});
+    const card = (await (await call('POST', '/v1/cards', { token: agentA, body: { agent: 's1', title: 'Merge it?' } })).json()) as { id: string };
+    const res = await call('POST', `/v1/cards/${card.id}/return`, { token: secret, body: null });
+    assert.equal(res.status, 400);
+    assert.match(((await res.json()) as { error: string }).error, /says why/);
   });
 
   it('answers 409 when the person answered the card first, so a watch that raced an answer changes nothing', async () => {

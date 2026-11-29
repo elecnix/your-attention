@@ -17,7 +17,11 @@ export function endProcessTree(child: Spawned): void {
     spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' }).on('error', () => child.kill());
     return;
   }
-  const signal = (s: NodeJS.Signals): void => { try { process.kill(-pid, s); } catch { /* the group has already ended */ } };
+  // A child spawned detached leads its own group, and every process it started shares that group. A child that was not
+  // spawned detached leads none, so the signal goes to the child alone.
+  const signal = (s: NodeJS.Signals): void => {
+    try { process.kill(-pid, s); } catch { try { child.kill(s); } catch { /* it ended already */ } }
+  };
   signal('SIGTERM');
   setTimeout(() => signal('SIGKILL'), GRACE_MS).unref();
 }

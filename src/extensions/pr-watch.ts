@@ -119,6 +119,12 @@ export class PrWatches {
   /** End every watch, as the service stops. */
   stop(): void {
     this.stopped = true;
+    this.dropAll();
+  }
+
+  /** End every watch without stopping the watcher: a dropped connection lists the cards again when it reopens, so no
+   * watch outlives the card it follows while the service cannot hear that the card moved. */
+  dropAll(): void {
     for (const runs of this.perCard.values()) for (const run of runs.values()) run.end();
     this.perCard.clear();
   }
@@ -188,8 +194,9 @@ export class PrWatches {
       if (run.ended || this.stopped) return;
       run.restarts++;
       if (run.restarts > MAX_RESTARTS) {
-        this.deps.log(`${prRef(run.pr)}: gh monitor exited ${run.restarts} times, so the card is no longer watched`);
-        this.endRun(cardId, ref, run, true);
+        // The pull request itself is fine, so the next connection starts this watch again rather than forget it.
+        this.deps.log(`${prRef(run.pr)}: gh monitor exited ${run.restarts} times, so the card is not watched until the service reconnects`);
+        this.endRun(cardId, ref, run, false);
         return;
       }
       this.deps.log(`${prRef(run.pr)}: gh monitor exited, so the watch restarts in ${RESTART_MS / 1000} s`);
@@ -319,7 +326,7 @@ export async function runPrWatch(cfg: PrWatchConfig, signal: AbortSignal): Promi
     await watcher.seed(cards);
     log(`${cards.length} card${cards.length === 1 ? '' : 's'} waiting for the person, and ${cards.filter((c) => cardPullRequests(c.card).length).length} naming a pull request`);
   };
-  const stream: ExtensionStreamConfig = { url: cfg.url, token: cfg.token, name, hooks: ['card.changed'], log, fetcher, signal, onOpen: seed };
+  const stream: ExtensionStreamConfig = { url: cfg.url, token: cfg.token, name, hooks: ['card.changed'], log, fetcher, signal, onOpen: seed, onClose: () => watcher.dropAll() };
   try {
     await runExtensionStream(stream, (ev) => { if (ev.type === 'hook' && ev.hook === 'card.changed') watcher.changed(ev.card, ev.state); });
   } finally {

@@ -182,6 +182,16 @@ describe('the watcher follows the cards it hears about', () => {
     assert.equal(s.started.length, 1, 'a merged pull request is not watched again');
   });
 
+  it('drops every watch when the connection does, and starts them again from the cards it lists on reconnect', async () => {
+    const s = watcher();
+    await s.watcher.seed([{ card, state: 'open' }]);
+    s.watcher.dropAll();
+    await s.watcher.settled();
+    assert.deepEqual(s.stopped, [pr], 'a dropped connection leaves no watch behind');
+    await s.watcher.seed([{ card, state: 'open' }]);
+    assert.deepEqual(s.started, [pr, pr], 'the reconnect lists the card again, so its watch comes back');
+  });
+
   it('reads the cards still open when it reconnects, and keeps the watches it already has', async () => {
     const s = watcher();
     await s.watcher.seed([{ card, state: 'open' }]);
