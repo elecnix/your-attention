@@ -141,8 +141,8 @@ Passkey == /\ asked > 0
            /\ spent' = TRUE
            /\ LET opens == (IF OriginChecked THEN ~WrongOrigin ELSE TRUE)
               IN /\ passUnlocks' = (IF opens THEN passUnlocks + 1 ELSE passUnlocks)
-                 /\ IF opens THEN unlocked' = TRUE /\ everUnlocked' = TRUE
-                    ELSE UNCHANGED <<unlocked, everUnlocked>>
+                 /\ \/ opens /\ unlocked' = TRUE /\ everUnlocked' = TRUE
+                    \/ ~opens /\ UNCHANGED <<unlocked, everUnlocked>>
            /\ UNCHANGED <<exempt, tries, lockouts, inLockout, since, didRead, didAnswer, filed, asked, held>>
 
 \* A tab enrols a passkey. The shipped inbox asks it to be unlocked and to prove the PIN.
