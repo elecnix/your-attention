@@ -854,7 +854,7 @@ export function App() {
       // Replies agents sent before linked follow-ups stay on the card. No new reply can appear: a follow-up is a card that follows this one.
       current.replies.slice().reverse().map((r) => h('div', { className: 'reply-msg', key: r.at }, h('b', null, `Agent reply · ${time(r.at)}`), h(LinkedText, { ...links, text: r.text, diagrams: false }))),
       a && a.late && h('div', { className: 'note late' }, `You sent this answer after the agent took the card back (${CLOSED_LABEL[a.late.kind] || 'Closed'}: ${a.late.outcome}). It went to the agent marked as a late answer, with that outcome quoted.`),
-      a && h('div', { className: 'note ok' }, `Your answer: ${describe(current, a)}`),
+      a && h('div', { className: 'note ok' }, current.to ? `${current.toTitle || current.to}'s answer: ${describe(current, a)}` : `Your answer: ${describe(current, a)}`),
       // A grant stays revocable on a card in the outbox or Sent until its ceiling passes, and a secret the agent holds
       // ends here too, on a click, since an answered card takes no answer to carry the revocation.
       a && h(GrantRevoke, { card: current, answer: a }),
@@ -870,7 +870,7 @@ export function App() {
       h(TriagePushback, { card: current }),
       // Approvals on a closed card are never sent, so a card closed before a live answer offers none.
       current.approvals && current.approvals.length > 0 && !(current.closed && (!a || a.late)) && h(Approvals, { card: current, answer: a, picks: picksOf(current), onToggle: (i, on) => toggleApproval(current, i, on) }),
-      current.archivedAt || (current.to && !a) ? null
+      current.archivedAt || current.to ? null
         : current.broadcast && !current.closed
         ? h(BroadcastForm, { key: current.id, card: current, cards: state.cards, presence: state.presence, guidance: state.guidance, onDone: skip, onSkip: skip, onDismiss: (comment) => dismiss(current, {}, comment) })
         : current.html !== undefined

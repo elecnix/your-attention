@@ -252,6 +252,24 @@ describe('which cards push, the rules the open page follows', () => {
     assert.equal((await read(sent[0]!, quiet))['title'], 'Right now');
   });
 
+  it('pushes nothing for a card that went to another person, which this person cannot answer', async () => {
+    const { inbox, owner, agent, store, sent, settle } = setup();
+    const phone = await device('phone');
+    inbox.savePush(owner, { ...phone });
+    // The contact an acceptance makes: a peer token standing for it, and an address book entry that may send.
+    const { token } = await inbox.createToken('alice', 'peer');
+    store.put('contacts', 'k1', { id: 'k1', name: 'alice', title: 'Alice', url: 'http://a.test', token: 'x', peer: token.id, canSend: true, canReceive: false, createdAt: 1 });
+    store.put('tokens', token.id, { ...token, contact: 'k1' });
+    const pushes = (): number => sent.filter((x) => x.url.startsWith('https://push.example.invalid')).length;
+    inbox.postCard(agent, { id: 'to-alice', agent: 's1', title: 'Ship it?', text: 'For alice.', to: 'alice' });
+    await settle();
+    assert.equal(pushes(), 0, 'a card that waits on another person raises no notice here');
+    // A card for this person still pushes, so the rule is about `to` and not about pushes in general.
+    inbox.postCard(agent, { id: 'for-me', agent: 's1', title: 'Ship it?', text: 'For me.' });
+    await settle();
+    assert.equal(pushes(), 1);
+  });
+
   it('applies the same rule on the page and on the server', () => {
     const state = {
       cards: [{ id: 'c', agent: 'a', kind: 'ask', title: 'T', priority: 'soon', tags: { topic: 'billing' }, createdAt: 1 }],

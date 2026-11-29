@@ -354,6 +354,20 @@ describe('a peer token', () => {
   });
 });
 
+describe('a relay route', () => {
+  it('refuses a body of null rather than failing on it', async () => {
+    const { n, a } = await two();
+    await a.inbox.acceptInvite(a.owner, { link: await invite(n), url: 'http://a.test', title: 'Alice' });
+    const peer = n.store.list<Contact>('contacts')[0];
+    assert.ok(peer);
+    // Each route reads its body through optional chaining, so a null body names no card and the call is refused.
+    await assert.rejects(async () => n.inbox.relayAnswer({ token: peer.peer, role: 'peer' }, null as never), (e: InboxError) => e.status === 403);
+    assert.throws(() => n.inbox.relayAck({ token: peer.peer, role: 'peer' }, null as never), (e: InboxError) => e.status === 403);
+    // A close names the card it closes, so no card is a card this inbox does not know.
+    assert.throws(() => n.inbox.relayClose({ token: peer.peer, role: 'peer' }, null as never), (e: InboxError) => e.status === 404);
+  });
+});
+
 describe('a contact either side removes', () => {
   it('stops the next card, and says why on the card and on the contact', async () => {
     const { n, a } = await accepted();

@@ -1396,7 +1396,8 @@ export class Inbox {
     // A card no triage hook screens reaches the person at once. An agent's ask or secret card waits for the hook, and a
     // card for another person is not this person's to screen.
     const screened = !to && (kind === 'ask' || kind === 'secret') && caller.token !== '';
-    const shown = screened ? { card, first: false } : this.reached(card);
+    // A card for another person never reaches this person, so it is not news here and pushes to nobody.
+    const shown = to || screened ? { card, first: false } : this.reached(card);
     this.store.put('cards', id, shown.card);
     this.store.index(id, searchText(card));
     if (card.version === 1 && caller.token !== '') {

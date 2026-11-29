@@ -73,7 +73,7 @@ Make(who) == /\ invite = "none"
 
 \* The other inbox accepts it: the redemption fills both books, and writes the invite used.
 Accept == /\ invite = "live"
-          /\ made + TTL > now
+          /\ (Expires => made + TTL > now)
           /\ invite' = "spent"
           /\ redemptions' = redemptions + 1
           /\ contacts' = [contacts EXCEPT !["a"] = @ \cup {"b"}, !["b"] = @ \cup {"a"}]
@@ -83,7 +83,7 @@ Accept == /\ invite = "live"
 \* two stores would leave. Only a build without SpendsOnce takes it.
 AcceptLoose == /\ ~SpendsOnce
                /\ invite = "live"
-               /\ made + TTL > now
+               /\ (Expires => made + TTL > now)
                /\ redemptions' = redemptions + 1
                /\ contacts' = [contacts EXCEPT !["a"] = @ \cup {"b"}, !["b"] = @ \cup {"a"}]
                /\ UNCHANGED <<now, made, askedBy, invite, card, answerFrom, secretOnCard, revoked, crossedAfterRevoke, peerActs>>
@@ -109,11 +109,10 @@ Post == /\ card = "none"
         /\ secretOnCard' = CarriesSecret
         /\ UNCHANGED <<now, made, askedBy, invite, redemptions, contacts, answerFrom, revoked, crossedAfterRevoke, peerActs>>
 
-\* The card crosses, which needs the contact in a's book, and, while the code is not spent, an acceptance
-\* that the invariant then catches.
+\* The card crosses, which needs the contact in a's book: the removal in Revoke is the one guard, and a card that
+\* crosses after a removal it never made is what RemovalStopsRelay catches.
 Cross == /\ card = "stored"
          /\ "b" \in contacts["a"]
-         /\ (RevokeStops => ~revoked)
          /\ card' = "crossed"
          /\ crossedAfterRevoke' = revoked
          /\ UNCHANGED <<now, made, askedBy, invite, redemptions, contacts, answerFrom, secretOnCard, revoked, peerActs>>
@@ -138,9 +137,11 @@ WrongAnswer == /\ AnswersAnywhere
 
 \* The person removes the sender.
 Revoke == /\ card # "none"
+          /\ "b" \in contacts["a"]
           /\ ~revoked
           /\ revoked' = TRUE
-          /\ contacts' = [contacts EXCEPT !["a"] = @ \ {"b"}]
+          \* The code takes the token back when the person removes a contact, and the book loses the entry with it.
+          /\ contacts' = IF RevokeStops THEN [contacts EXCEPT !["a"] = @ \ {"b"}] ELSE contacts
           /\ UNCHANGED <<now, made, askedBy, invite, redemptions, card, answerFrom, secretOnCard, crossedAfterRevoke, peerActs>>
 
 \* A peer token reaches a route that is not one of the four relay routes.

@@ -26,6 +26,13 @@ test('a card that went to another person waits in its own section, and takes no 
   await expect(page.getByRole('button', { name: 'Send answer' })).toHaveCount(0);
 });
 
+test('a card that went out keeps no answer form once the other person answered, and names them', async ({ page }) => {
+  await story(page, 'page--another-person');
+  await page.locator('.q', { hasText: 'Rotate the staging key?' }).click();
+  await expect(page.locator('.note.ok', { hasText: "Alice's answer" })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Send answer' })).toHaveCount(0);
+});
+
 test('a card another inbox sent says who sent it and where it is answered', async ({ page }) => {
   await story(page, 'page--another-person');
   await page.locator('.q', { hasText: 'Approve the Friday deploy' }).click();
