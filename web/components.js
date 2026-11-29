@@ -1781,7 +1781,7 @@ function AgentRow({ agent, pinned, showId, onTogglePin, writing, onWrite, onClos
     writing && h('form', { className: 'agent-compose', onSubmit: send },
       h('textarea', {
         rows: 2, 'aria-label': 'Message', value: text, placeholder: `Message to ${agent.name}`,
-        onChange: (e) => type(e.target.value),
+        onChange: (e) => setText(e.target.value),
         // Command+Enter or Control+Enter sends, as it does on a card.
         onKeyDown: (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(e); },
       }),
