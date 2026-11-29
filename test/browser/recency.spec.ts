@@ -58,8 +58,10 @@ test('the four groups come in order, newest first inside each, and the choice re
   await expect(heading).toHaveCSS('text-transform', 'uppercase');
   await expect(heading).toHaveJSProperty('tagName', 'H3');
 
-  // A card that arrives takes the top of Last hour.
+  // A card that arrives takes the top of Last hour. Its moment is pinned to the clock the page reads, so the test does not
+  // depend on the date the machine runs it.
   await post('re-arrived', 'Just arrived', 'now');
+  inbox.backdate('re-arrived', NOW - MIN);
   await expect.poll(async () => await titles(page)).toEqual(['Just arrived', 'Twenty minutes ago', 'Three hours ago', 'Monday morning', 'Last week']);
 
   // The inbox keeps the choice, so this page and the next one group the same way.

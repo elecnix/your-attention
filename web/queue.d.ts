@@ -66,4 +66,4 @@ export function samePin(a: Pin, b: Pin): boolean;
 export function movePin(pins: Pin[], pin: Pin, delta: number): Pin[];
 export function after(order: Card[], id: string | null): string | null;
 /** Whether a card that just arrived raises a notification: not when its group is collapsed, unless it is at the highest level. */
-export function notifies(state: InboxState, card: Card, collapsed?: ReadonlySet<string>, groupBy?: string, pins?: Pin[]): boolean;
+export function notifies(state: InboxState, card: Card, collapsed?: ReadonlySet<string>, groupBy?: string, pins?: Pin[], clock?: QueueClock): boolean;

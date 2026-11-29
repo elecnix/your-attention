@@ -188,9 +188,9 @@ export function buildQueue(state, groupBy, pins = [], collapsed = new Set(), opt
 /** Whether a card that just arrived raises a notification. A card in a collapsed group raises none, unless it is at the highest
  * level: muting a group must never hide an urgent card. The page decides this for the Notification API, and the inbox for
  * each device it pushes to, so both follow one rule. `groupBy` and `pins` default to the inbox's settings. */
-export function notifies(state, card, collapsed = new Set(), groupBy = (state.settings || {}).groupBy || 'none', pins = (state.settings || {}).pins || []) {
+export function notifies(state, card, collapsed = new Set(), groupBy = (state.settings || {}).groupBy || 'none', pins = (state.settings || {}).pins || [], clock) {
   if (!collapsed.size) return true;
-  const q = buildQueue(state, groupBy, pins, collapsed);
+  const q = buildQueue(state, groupBy, pins, collapsed, clock);
   const top = (state.levels || [])[0];
   return !q.hidden.has(card.id) || (!!top && q.levelOf(card) === top.id);
 }

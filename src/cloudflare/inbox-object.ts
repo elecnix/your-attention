@@ -121,7 +121,7 @@ export class InboxObject {
       // The hosted service always counts usage. A single-inbox deployment sends nothing.
       usageAlwaysOn: env.MODE === 'hosted',
       // The page's own rule for which cards notify, so a push follows what the open page would do.
-      pushRule: (state, card, collapsed) => notifies(state, card, collapsed),
+      pushRule: (state, card, collapsed, clock) => notifies(state, card, collapsed, (state.settings || {}).groupBy || 'none', (state.settings || {}).pins || [], clock),
     });
     // Open requests keep the object awake and billed, so events go over hibernating WebSockets only.
     this.handle = createHandler(this.inbox, { heartbeatMs: 2000, streams: false, telemetry: { source: 'hosted', destination: 'the operator of this hosted service', blocked: () => this.usageBlocked() } });
