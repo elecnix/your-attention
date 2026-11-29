@@ -470,8 +470,6 @@ function SecretAccess({ props }) {
   React.useEffect(() => { if (entry) { entry.publicKey = publicKey; entry.candidates = candidates; } }, [entry, publicKey, candidates]);
   const failure = sealFailures.get(card)?.get(name);
   const canSeal = !!(window.isSecureContext && crypto.subtle);
-  // The close took the request back, so there is nothing to grant here, and the field says so instead of asking.
-  if (closed) return h('div', { className: 'note' }, CLOSED_SECRET);
   const change = (next) => {
     if (sealFailures.get(card)?.delete(name)) secretsChanged();
     const fields = typedSecrets.get(card) ?? new Map();
@@ -483,6 +481,12 @@ function SecretAccess({ props }) {
   const option = (value, text, detail, disabled = false) => h('label', { key: value, className: `access-option${disabled ? ' unavailable' : ''}${choice.pick === value ? ' picked' : ''}` },
     h('input', { type: 'radio', name: group, value, checked: choice.pick === value, disabled, onChange: () => change({ pick: value }) }),
     h('span', { className: 'access-text' }, h('span', { className: 'access-label' }, text), detail && h('span', { className: 'access-detail' }, detail)));
+  // The close took the request back, so no value goes anywhere: the field keeps the one answer that sends none, and says
+  // why the rest are gone. The inbox answers the same sentence to a value a stale tab sends anyway.
+  if (closed) return h('fieldset', { className: 'secret secret-access' },
+    h('legend', null, `Who may read ${name}`),
+    h('div', { className: 'note' }, CLOSED_SECRET),
+    option('decline', `Decline: the agent gets no access to ${name}`));
   // A pick that a revision made unavailable keeps its radio checked but disabled, shows no ceiling, and sends nothing.
   const picked = candidates.find((c) => c.ready && candidateKey(c) === choice.pick);
   const until = Date.now() + (choice.ceiling ?? DEFAULT_CEILING);

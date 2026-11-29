@@ -72,6 +72,23 @@ test('each field of a card is answered on its own: one grant and one decline', a
   expect(values['DEPLOY_TOKEN']).toBeUndefined();
 });
 
+test('a closed card keeps the decline, which sends no value, and takes no grant', async ({ page }) => {
+  await story(page, 'page--secret-access-closed-card');
+  await page.locator('.q', { hasText: 'Two secrets for the deploy' }).click();
+  const show = page.getByRole('button', { name: 'Show card' });
+  if (await show.isVisible()) await show.click();
+  const ai = field(page, 'OPENAI_API_KEY');
+  await expect(ai.getByText('This card is closed, so no session would receive the value. Ask the agent to post the card again.')).toBeVisible();
+  // The candidates and the ceiling are gone, and the decline, which sends no value, stays.
+  await expect(ai.getByLabel(/OpenAI key, personal/)).toHaveCount(0);
+  await expect(ai.getByLabel('OPENAI_API_KEY access ends at most after')).toHaveCount(0);
+  await ai.getByLabel('Decline: the agent gets no access to OPENAI_API_KEY').check();
+  await page.getByRole('button', { name: 'Send answer' }).click();
+  const values = await posted(page);
+  expect(values['OPENAI_API_KEY']).toEqual({ decline: true });
+  expect(values['DATABASE_URL']).toBeUndefined();
+});
+
 test('a typed value is sealed to the card key, and only its private key opens it', async ({ page }) => {
   await openCard(page);
   const token = field(page, 'DEPLOY_TOKEN');

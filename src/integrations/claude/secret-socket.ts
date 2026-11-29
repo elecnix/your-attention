@@ -93,7 +93,12 @@ export async function serveSecrets(secrets: SecretRequests, agent: string, sessi
   const listen = async (): Promise<void> => {
     const old = process.umask(0o177);
     try {
-      await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(file, () => resolve()); });
+      await new Promise<void>((resolve, reject) => {
+        // The listener goes once the listen answers, so a rebind does not leave one more behind on the same server.
+        const failed = (e: Error): void => reject(e);
+        server.once('error', failed);
+        server.listen(file, () => { server.off('error', failed); resolve(); });
+      });
     } finally {
       process.umask(old);
     }
@@ -114,12 +119,17 @@ export async function serveSecrets(secrets: SecretRequests, agent: string, sessi
   /** Take the path back from whichever channel holds it, and serve on it again. The commands read one path, so the process
    * that holds the values is the one that serves it. Closing the server first releases its descriptor, and libuv removes
    * whatever socket sits at the path with it, which a takeover replaces anyway. */
-  const rebind = async (): Promise<boolean> => {
-    await new Promise<void>((resolve) => { server.close(() => resolve()); });
-    fs.rmSync(file, { force: true });
-    await listen();
-    mine = identity();
-    return owns();
+  let binding: Promise<boolean> | undefined;
+  const rebind = (): Promise<boolean> => {
+    // One rebind at a time: two would unlink each other's socket and one would listen on a server that is already open.
+    binding ??= (async () => {
+      await new Promise<void>((resolve) => { server.close(() => resolve()); });
+      fs.rmSync(file, { force: true });
+      await listen();
+      mine = identity();
+      return owns();
+    })().finally(() => { binding = undefined; });
+    return binding;
   };
   // libuv removes the socket's path when the server closes, whichever socket the path holds by then. So once another
   // channel's socket sits there, close leaves the server open: another channel serves that path now, and its socket must

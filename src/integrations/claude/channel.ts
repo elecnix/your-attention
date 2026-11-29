@@ -281,10 +281,12 @@ let opening: Promise<boolean> | undefined;
  * than assumes: the process that is about to hold a value takes the path, and serves it. */
 const openSecretSocket = (): Promise<boolean> => {
   if (secretSocket?.owns()) return Promise.resolve(true);
-  const served = secretSocket
+  // The work starts inside the dedupe, so two grants that arrive together share one rebind instead of two that unlink
+  // each other's socket.
+  opening ??= (secretSocket
     ? secretSocket.rebind()
-    : serveSecrets(secrets, agent, session).then((s) => { secretSocket = s; return s.owns(); });
-  opening ??= served.then((owns) => { socketError = ''; return owns; }, (e: unknown) => {
+    : serveSecrets(secrets, agent, session).then((s) => { secretSocket = s; return s.owns(); })
+  ).then((owns) => { socketError = ''; return owns; }, (e: unknown) => {
     socketError = (e as Error).message;
     log('no socket for secrets:', socketError);
     // A failed open may succeed later, such as once a folder exists, so the next grant tries again.

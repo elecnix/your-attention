@@ -315,8 +315,9 @@ export class BodyRenderer {
         this.textField(n, form ?? '', false, undefined, true);
         return;
       case 'SecretAccess':
-        if (this.ctx.closed) { doc.para([{ text: CLOSED_SECRET, style: s.warn }], { first: this.pad() }); return; }
-        this.access(n, form ?? '');
+        // The close took the request back, so the field keeps the one answer that sends no value.
+        if (this.ctx.closed) doc.para([{ text: CLOSED_SECRET, style: s.warn }], { first: this.pad() });
+        this.access(n, form ?? '', !!this.ctx.closed);
         return;
       case 'PrivilegedAction':
         // The terminal client seals no password to the broker yet, so it shows the command and sends the person to the page.
@@ -599,7 +600,7 @@ export class BodyRenderer {
 
   /** SecretAccess(name, publicKey, candidates): the candidates by instance, then Decline and Type a value. A grant shows
    * its ceiling, which the arrow keys change, and a typed value goes in a secret field that the view seals. */
-  private access(n: ElementNode, form: string): void {
+  private access(n: ElementNode, form: string, closed = false): void {
     const p = n.props;
     const name = str(p['name']);
     const candidates = accessCandidates(str(p['candidates']));
@@ -614,7 +615,7 @@ export class BodyRenderer {
     this.ctx.secrets.set(name, str(p['publicKey']));
     type Item = { value: string; label: string; detail: string; ready: boolean; head?: string };
     const items: Item[] = [];
-    for (const grp of candidateGroups(candidates)) {
+    for (const grp of closed ? [] : candidateGroups(candidates)) {
       grp.candidates.forEach((c, i) => items.push({
         value: candidateKey(c), label: c.label, ready: c.ready,
         detail: c.ready ? candidateDetail(c) : `${candidateDetail(c)} · unavailable: ${c.reason || `its source is ${c.status}`}`,
@@ -622,7 +623,7 @@ export class BodyRenderer {
       }));
     }
     items.push({ value: 'decline', label: `Decline: the agent gets no access to ${name}`, detail: '', ready: true, head: candidates.length ? 'Other answers' : `No source on the inbox's computers holds ${name}. Type its value, or decline.` });
-    items.push({ value: 'type', label: `Type a value for ${name} instead`, detail: '', ready: true });
+    if (!closed) items.push({ value: 'type', label: `Type a value for ${name} instead`, detail: '', ready: true });
     const id = this.nextId('access', `${form}/${name}`);
     const hiKey = `${id}:hi`;
     const first = items.findIndex((it) => it.ready);

@@ -49,9 +49,12 @@ describe('the secrets socket of the Claude Code channel', { skip: process.platfo
       assert.equal(await first.rebind(), true);
       assert.equal(second.owns(), false);
       assert.deepEqual(await ask(first.path, { op: 'token' }), {});
-      // A channel that lost the path leaves the winner's socket alone when it closes.
+      // A channel that lost the path leaves the winner's socket alone when it closes. libuv unlinks a closed server's
+      // path a turn later, so the check waits for the turn and then asks the socket, which a removed path fails.
       second.close();
+      await new Promise((r) => setTimeout(r, 20));
       assert.ok(fs.existsSync(first.path), 'the channel that serves the path keeps its socket');
+      assert.deepEqual(await ask(first.path, { op: 'token' }), {}, 'and it still answers');
     } finally {
       first.close();
       second.close();
