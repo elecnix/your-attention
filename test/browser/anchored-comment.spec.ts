@@ -28,7 +28,7 @@ async function textCard(text = TEXT): Promise<{ id: string; title: string }> {
  * its first or last character. The text is drawn in more than one node around a link, so the needle is found by its offset
  * in the whole element. A pixel inside a glyph only, since Chromium leaves the caret where it is when the point falls
  * between two of them, and a drag from such a point selects nothing at all. */
-async function textAt(page: Page, selector: string, needle: string, which: 'whole' | 'first' | 'last'): Promise<{ x?: number; y?: number }> {
+async function textAt(page: Page, selector: string, needle: string, which: 'whole' | 'first' | 'last'): Promise<{ x?: number; y?: number; bottom?: number; right?: number }> {
   return page.evaluate(({ selector, needle, which }) => {
     const root = document.querySelector(selector);
     if (!root) throw new Error(`no ${selector}`);
@@ -69,14 +69,14 @@ async function textAt(page: Page, selector: string, needle: string, which: 'whol
       return {};
     }
     const r = range.getBoundingClientRect();
-    return { x: Math.round(which === 'last' ? r.right - 1 : r.left + 1), y: Math.round(r.y + r.height / 2) };
+    return { x: Math.round(which === 'last' ? r.right - 1 : r.left + 1), y: Math.round(r.y + r.height / 2), bottom: Math.round(r.bottom), right: Math.round(r.right) };
   }, { selector, needle, which });
 }
 
 /** The middle of the first or last character of `needle`, as the page draws it in that element. */
-async function char(page: Page, selector: string, needle: string, which: 'first' | 'last' = 'first'): Promise<{ x: number; y: number }> {
-  const { x, y } = await textAt(page, selector, needle, which);
-  return { x: x!, y: y! };
+async function char(page: Page, selector: string, needle: string, which: 'first' | 'last' = 'first'): Promise<{ x: number; y: number; bottom: number; right: number }> {
+  const { x, y, bottom, right } = await textAt(page, selector, needle, which);
+  return { x: x!, y: y!, bottom: bottom!, right: right! };
 }
 
 /** Open a card and wait until it is drawn where it will stay: its fonts loaded and two frames painted, since a drag read
@@ -110,11 +110,11 @@ test('a drag over the text offers the icon, and the form opens at the selection'
   const text = page.locator('.focus-card .card-text');
   await dragOver(page, '.focus-card .card-text', 'keep a rollback that has been rehearsed');
   await expect(icon(page)).toBeVisible();
-  // The icon sits at the end of the selection, below the line it ends on, and not over the words.
+  // The icon sits at the end of the selection and below the line it ends on, so it covers none of the selected words.
   const selectionEnd = await char(page, '.focus-card .card-text', 'keep a rollback that has been rehearsed', 'last');
   const placed = await icon(page).boundingBox();
-  expect(placed!.x).toBeGreaterThan(selectionEnd.x - 24);
-  expect(placed!.y).toBeGreaterThanOrEqual(selectionEnd.y);
+  expect(placed!.x).toBeGreaterThan(selectionEnd.right - placed!.width - 1);
+  expect(placed!.y).toBeGreaterThanOrEqual(selectionEnd.bottom - 1);
 
   await icon(page).click();
   await expect(form(page)).toBeVisible();
@@ -271,6 +271,22 @@ test('Cancel brings the icon back over the words it quoted', async ({ page }) =>
   await expect(icon(page)).toBeVisible();
   await icon(page).click();
   await expect(form(page).locator('.anchor-quote')).toHaveText('Take a backup first');
+});
+
+test('a quote that crosses an inline element is still on the card', async ({ page }) => {
+  const card = await textCard('Run `npm test`.');
+  await inbox.open(page);
+  await focus(page, card.title);
+  // The selection starts inside the code span and ends on the period after it, with no space at either side.
+  await dragOver(page, '.focus-card .card-text', 'npm test.');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await form(page).getByRole('textbox').fill('And check the coverage report.');
+  await form(page).getByRole('button', { name: 'Add comment' }).click();
+  await expect(page.locator('.anchors .anchor-item')).toHaveCount(1);
+  // Every word is still drawn, so the remark says nothing about them being gone.
+  await page.waitForTimeout(250);
+  await expect(page.locator('.anchors .anchor-gone')).toHaveCount(0);
 });
 
 test('the revision diff and the agent replies take no remark', async ({ page }) => {

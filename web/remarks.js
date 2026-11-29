@@ -92,16 +92,20 @@ const clamp = (v, low, high) => Math.max(low, Math.min(v, Math.max(low, high)));
  * the page compares the quote with this text to say whether the words it names are still on the card. The history is not
  * the card: a revision that removed the words still shows them in its diff, and the person's own answer quotes them. */
 const NOT_CURRENT = '.anchors, details.earlier, .changes, .receipt, .note, .meta, .tags, .origin, .from, .chain, .reply-msg, .followup';
-function drawnText(box) {
+function drawnTexts(box) {
   const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
-  let out = '';
+  // Two readings of the same text. A selection across an inline element, such as the words around a code span, keeps the
+  // nodes' own spacing, so the tight reading matches it. A selection across two paragraphs holds the page's whitespace
+  // between them, so the spaced reading matches that one. Every word counts, not the first 200: only a quote is capped.
+  let tight = '';
+  let spaced = '';
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (node.parentElement && node.parentElement.closest(NOT_CURRENT)) continue;
-    out += `${node.textContent} `;
+    tight += node.textContent ?? '';
+    spaced += `${node.textContent} `;
   }
-  // Every word the card draws, not only the first 200: a remark may quote words from any part of the card, and only the
-  // quote itself is capped.
-  return out.replace(/\s+/g, ' ').trim();
+  const one = (text) => text.replace(/\s+/g, ' ').trim();
+  return [one(tight), one(spaced)];
 }
 
 /** The remarks of a card, and the icon and form over a selection that adds one. `sent` holds the remarks of the answer the
@@ -131,8 +135,8 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
     const measure = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        const drawn = drawnText(box);
-        const next = all.map((r) => !drawn.includes(r.quote));
+        const drawn = drawnTexts(box);
+        const next = all.map((r) => !drawn.some((text) => text.includes(r.quote)));
         // The same answer keeps the old array, so a mutation elsewhere on the card redraws nothing here.
         setAway((old) => (old.length === next.length && old.every((v, i) => v === next[i]) ? old : next));
       });
