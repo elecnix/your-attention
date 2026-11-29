@@ -4,8 +4,7 @@
 import { spawn } from 'node:child_process';
 import type { Card, CardState, PullRequest } from '../core/types.ts';
 import { endProcessTree } from './child.ts';
-import type { ExtensionStreamConfig, InboxCall } from './card-hook.ts';
-import { runExtensionStream } from './card-hook.ts';
+import { inboxCaller, runExtensionStream, type ExtensionStreamConfig, type InboxCall } from './card-hook.ts';
 import { cardPullRequests, monitorEvents, prAddress, prRef, readPullRequestStatus, requiredFailing, type MonitorEvent } from './pull-request-status.ts';
 
 /** What a watch knows about its pull request: a conflict it has reported, and each failing check it has seen. */
@@ -292,24 +291,13 @@ export interface PrWatchConfig {
 /** A page of `GET /v1/search`, as the watcher lists the open cards. */
 interface SearchPage { results: { card: Card; state: CardState }[]; nextCursor?: string }
 
-/** The watcher's GET or POST to the inbox. */
-function inboxCall(cfg: PrWatchConfig, fetcher: typeof fetch): InboxCall {
-  const base = cfg.url.replace(/\/$/, '');
-  const auth = { authorization: `Bearer ${cfg.token}`, 'content-type': 'application/json' };
-  return async <T>(route: string, body?: unknown): Promise<T> => {
-    const res = await fetcher(`${base}${route}`, { method: body === undefined ? 'GET' : 'POST', headers: auth, body: body === undefined ? undefined : JSON.stringify(body) });
-    if (!res.ok) throw new Error(`${route} answered ${res.status}: ${(await res.text()).slice(0, 200)}`);
-    return (await res.json()) as T;
-  };
-}
-
 /** Follow the pull requests of the cards waiting for the person until `signal` aborts. */
 export async function runPrWatch(cfg: PrWatchConfig, signal: AbortSignal): Promise<void> {
   const log = cfg.log ?? ((...a: unknown[]) => console.error(new Date().toISOString(), `[${cfg.name ?? 'pr-watch'}]`, ...a));
   const fetcher = cfg.fetcher ?? fetch;
   const gh = cfg.gh ?? ['gh'];
   const name = cfg.name ?? 'pr-watch';
-  const call = inboxCall(cfg, fetcher);
+  const call = inboxCaller(cfg.url, cfg.token, fetcher);
   const watcher = new PrWatches({
     name,
     call,

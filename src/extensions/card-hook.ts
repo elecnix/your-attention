@@ -53,6 +53,17 @@ export function limiter(asked: number): <T>(task: () => Promise<T>) => Promise<T
   };
 }
 
+/** The GET and POST a connection makes to the inbox with its token. */
+export function inboxCaller(url: string, token: string, fetcher: typeof fetch = fetch): InboxCall {
+  const base = url.replace(/\/$/, '');
+  const auth = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+  return async <T>(route: string, body?: unknown): Promise<T> => {
+    const res = await fetcher(`${base}${route}`, { method: body === undefined ? 'GET' : 'POST', headers: auth, body: body === undefined ? undefined : JSON.stringify(body) });
+    if (!res.ok) throw new Error(`${route} answered ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    return (await res.json()) as T;
+  };
+}
+
 /** Run `check` on each new card until `signal` aborts. Reconnects after a drop, and the inbox resends calls it missed. */
 export async function runCardHook(cfg: CardHookConfig, check: CardCheck, signal: AbortSignal): Promise<void> {
   const log = cfg.log ?? ((...a: unknown[]) => console.error(new Date().toISOString(), `[${cfg.name}]`, ...a));
@@ -60,11 +71,7 @@ export async function runCardHook(cfg: CardHookConfig, check: CardCheck, signal:
   const base = cfg.url.replace(/\/$/, '');
   const auth = { authorization: `Bearer ${cfg.token}`, 'content-type': 'application/json' };
   const run = limiter(cfg.concurrency ?? 3);
-  const call: InboxCall = async <T>(route: string, body?: unknown): Promise<T> => {
-    const res = await fetcher(`${base}${route}`, { method: body === undefined ? 'GET' : 'POST', headers: auth, body: body === undefined ? undefined : JSON.stringify(body) });
-    if (!res.ok) throw new Error(`${route} answered ${res.status}: ${(await res.text()).slice(0, 200)}`);
-    return (await res.json()) as T;
-  };
+  const call = inboxCaller(cfg.url, cfg.token, fetcher);
   const decide = async (ev: CardCreated): Promise<void> => {
     let ruling: Ruling;
     // By its deadline the inbox has passed the card, so a check still running then gives up its slot: a check that
