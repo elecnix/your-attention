@@ -797,7 +797,8 @@ export function App() {
       id, id,
       !Array.isArray(pin) && sentNotes[pin.agent])),
     groups.length ? groups.map(([title, items, tag, id]) => group(title, items, 'Nothing waiting', undefined, tag && h(TagPin, { tag, on: false, onToggle: togglePin }), id)) : group('Waiting for you', [], 'Nothing waiting'),
-    group('Waiting on someone else', someone, 'Nobody else', 'sent', undefined, SECTION_ID.someone),
+    // The section appears only when a card waits on another person, so an inbox without one reads as it always did.
+    someone.length > 0 && group('Waiting on someone else', someone, 'Nobody else', 'sent', undefined, SECTION_ID.someone),
     group('Outbox: not read by the agent yet', outbox, 'Empty', 'sent', undefined, SECTION_ID.outbox),
     group('Sent, newest first', sent, 'Nothing sent yet', 'sent', dealt.length > 0 && h(ClearButton, { count: dealt.length }), SECTION_ID.sent),
     dealt.length > 0 && h('button', { className: 'btn clear-dealt', onClick: () => api(`${BASE}v1/archive`, {}) },
