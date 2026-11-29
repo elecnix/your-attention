@@ -289,6 +289,60 @@ test('a quote that crosses an inline element is still on the card', async ({ pag
   await expect(page.locator('.anchors .anchor-gone')).toHaveCount(0);
 });
 
+test('a typed remark survives the form closing', async ({ page }) => {
+  const card = await textCard();
+  await inbox.open(page);
+  await focus(page, card.title);
+  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await form(page).getByRole('textbox').fill('Check that it restores.');
+  // A click elsewhere closes the form. What the person typed waits for the next time they open it on those words.
+  await page.locator('.focus-card .card-title').click();
+  await expect(form(page)).toBeHidden();
+  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await expect(form(page).getByRole('textbox')).toHaveValue('Check that it restores.');
+});
+
+test('the icon Cancel brings back stays after the click settles', async ({ page }) => {
+  const card = await textCard();
+  await inbox.open(page);
+  await focus(page, card.title);
+  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await form(page).getByRole('textbox').click();
+  await page.waitForTimeout(400);
+  await form(page).getByRole('button', { name: 'Cancel' }).click();
+  await expect(icon(page)).toBeVisible();
+  // The Cancel click's own pointerup must not read the selection the field's focus ended, a settle later.
+  await page.waitForTimeout(400);
+  await expect(icon(page)).toBeVisible();
+});
+
+test('a late answer carries the remarks the card waited with', async ({ page }) => {
+  const card = await textCard();
+  await inbox.open(page);
+  await focus(page, card.title);
+  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await form(page).getByRole('textbox').fill('Check that it restores.');
+  await form(page).getByRole('button', { name: 'Add comment' }).click();
+  // The person leaves a word in the answer box, the agent takes the card back, and the card offers to send it anyway.
+  await page.locator('.focus-card textarea').last().fill('One more thing.');
+  await inbox.agent.close(card.id, 'retracted', 'Picked another card.');
+  await expect(page.locator('.closed-line .tag')).toHaveText('Retracted by agent');
+  await page.getByRole('button', { name: 'Show card' }).click();
+  await expect(page.locator('.anchors .anchor-item')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Send to the agent anyway' }).click();
+  await expect.poll(async () => (await inbox.detail(card.id)).answer?.comments).toEqual([
+    { quote: 'Take a backup first', text: 'Check that it restores.' },
+  ]);
+});
+
 test('the revision diff and the agent replies take no remark', async ({ page }) => {
   posted += 1;
   const id = `anchor-revised-${posted}`;

@@ -680,12 +680,15 @@ export function App() {
     try { sealed = await sealSecrets(c.id, secretFieldsOf(c), c.version); } catch (e) { return String(e.message || e); }
     const images = pastedImages.payload(c.id);
     const revokeSecrets = secretMarks[c.id] || [];
-    const res = await api(`${BASE}v1/cards/${c.id}/answer`, { values: { ...draft.values, ...sealed }, comment: draft.comment, version: c.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
+    // The remarks the card waited with travel with the late answer, as the answer draft does.
+    const comments = readRemarks(c.id);
+    const res = await api(`${BASE}v1/cards/${c.id}/answer`, { values: { ...draft.values, ...sealed }, comment: draft.comment, ...(comments.length ? { comments } : {}), version: c.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
     if (!res.ok) return (await res.json().catch(() => ({}))).error || `the inbox answered ${res.status}`;
     clearPasted(c.id);
     forgetSecrets(c.id);
     clearSecretMarks(c.id);
     forgetDrafts(c.id);
+    clearRemarks(c.id);
     return null;
   };
   // Discard the draft of a card its agent took back. The form under the closed line starts empty again.
@@ -876,7 +879,7 @@ export function App() {
       current.approvals && current.approvals.length > 0 && !(current.closed && (!a || a.late)) && h(Approvals, { card: current, answer: a, picks: picksOf(current), onToggle: (i, on) => toggleApproval(current, i, on) }),
       // The remarks on the card's text, each under the words it quotes, so the person sees what the answer will carry before
       // the form that sends it. The icon they add one with is drawn over the selection itself.
-      h(Anchors, { key: `anchors:${current.id}`, card: current, boxRef: cardBoxRef, sent: a ? a.comments : undefined, resetAt: a ? a.savedAt : 0, enabled: !current.closed && !current.archivedAt && !current.broadcast }),
+      h(Anchors, { key: `anchors:${current.id}`, card: current, boxRef: cardBoxRef, sent: a ? a.comments : undefined, resetAt: a ? a.savedAt : 0, enabled: !current.archivedAt && !current.broadcast && current.closed?.kind !== 'dismissed' }),
       current.archivedAt ? null
         : current.broadcast && !current.closed
         ? h(BroadcastForm, { key: current.id, card: current, cards: state.cards, presence: state.presence, guidance: state.guidance, onDone: skip, onSkip: skip, onDismiss: (comment) => dismiss(current, {}, comment) })
