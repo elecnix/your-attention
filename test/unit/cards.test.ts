@@ -6,7 +6,7 @@ import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import type { AgentEvent, Card } from '../../src/core/types.ts';
 import { guidanceDiff } from '../../web/answers.js';
 import { SHORT_CODE_ALPHABET, SHORT_CODE_LENGTH } from '../../src/core/sign-in.ts';
-import { setup } from './fixture.ts';
+import { NOW, setup } from './fixture.ts';
 
 describe('patch edits', () => {
   it('replaces text that occurs once, and keeps the earlier version', () => {
@@ -55,6 +55,22 @@ describe('card states', () => {
     assert.equal(inbox.setStatus(agent, 'c1', 'waiting on CI').status, 'waiting on CI');
     assert.equal(inbox.setStatus(agent, 'c1', '').status, undefined);
     assert.throws(() => inbox.setStatus({ token: 'other', role: 'agent' }, 'c1', 'x'), /another client/);
+  });
+
+  it('records when the agent set its label, and keeps that moment when the label repeats', () => {
+    const { inbox, agent, clock } = setup();
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q' });
+    assert.equal(inbox.getCard('c1').statusAt, undefined);
+    clock.advance(60_000);
+    const labelled = inbox.setStatus(agent, 'c1', 'waiting on CI');
+    assert.equal(labelled.statusAt, clock.now());
+    assert.equal(labelled.updatedAt, NOW, 'a label is not a revision, so the card keeps its version time');
+    // The same label again is the same moment: a session that repeats its state does not move the card up the list.
+    clock.advance(60_000);
+    assert.equal(inbox.setStatus(agent, 'c1', 'waiting on CI').statusAt, labelled.statusAt);
+    // A new label is a new moment, and clearing it leaves none.
+    assert.equal(inbox.setStatus(agent, 'c1', 'blocked').statusAt, clock.now());
+    assert.equal(inbox.setStatus(agent, 'c1', '').statusAt, undefined);
   });
 
   it('expires a card nobody answered', () => {

@@ -86,7 +86,7 @@ export function listRows(m: Model, width: number): Row[] {
   if (!q || !s) return [];
   const { s: st, g } = m.theme;
   const rows: Row[] = [];
-  const groupLabel = m.groupBy === 'none' ? 'nothing' : m.groupBy.startsWith('tag:') ? m.groupBy.slice(4) : m.groupBy;
+  const groupLabel = m.groupBy === 'none' ? 'nothing' : m.groupBy === 'recency' ? 'last modified' : m.groupBy.startsWith('tag:') ? m.groupBy.slice(4) : m.groupBy;
   rows.push({ spans: [{ text: 'Group by ', style: st.dim }, { text: groupLabel, style: st.link }, { text: '  (g)', style: st.dim }], target: 'list:group' });
   // A heading opens or collapses its group, and a collapsed group keeps its heading and its count while its cards hide.
   const section = (title: string, cards: Card[], empty: string, sent: boolean, id?: string) => {

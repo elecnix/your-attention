@@ -29,6 +29,8 @@ export interface TestInbox {
   /** One card and its answer, as the owner's `GET /v1/cards/<id>` returns them, draft included. */
   detail(id: string): Promise<{ card: Card; answer?: Answer }>;
   /** Store replies on a card, as an inbox wrote them before linked follow-ups. Nothing posts a reply now. Call it before the page opens. */
+  /** Move a card's last change back, as an inbox that saw it earlier would have it. Call it before the page opens. */
+  backdate(id: string, at: number): void;
   seedReplies(id: string, texts: string[]): void;
   /** Receive answers for one agent, into a list the test reads. `origin` is what the connection reports about its
    * session, which the inbox keeps on the agent's presence. */
@@ -61,7 +63,13 @@ export async function startInbox(opts: { usage?: boolean; pinPrompt?: boolean; a
       const res = await fetch(`${server.url}/v1/cards/${encodeURIComponent(id)}`, { headers: { authorization: `Bearer ${server.ownerToken}` } });
       return (await res.json()) as { card: Card; answer?: Answer };
     },
-    seedReplies(id, texts) {
+    /** Move a card's last change back, as an inbox that saw it earlier would have it. Call it before the page opens. */
+  backdate(id, at) {
+    const store = (server.inbox as unknown as { store: Storage }).store;
+    const card = store.get<Card>('cards', id)!;
+    store.put('cards', id, { ...card, createdAt: Math.min(card.createdAt, at), updatedAt: at });
+  },
+  seedReplies(id, texts) {
       const store = (server.inbox as unknown as { store: Storage }).store;
       const card = store.get<Card>('cards', id)!;
       store.put('cards', id, { ...card, replies: texts.map((text, i) => ({ text, at: i + 1, seenAt: null })) });

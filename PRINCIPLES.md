@@ -78,7 +78,7 @@ Fixed buttons fit few questions, and guidance that is too precise turns into fix
 
 ### DP12: Cards show a priority and come one at a time
 
-The inbox shows one card at a time, highest priority first. It comes with default priority levels and definitions, such as decide now, decide soon and can wait. Agents can rename the levels and change their definitions. A level can also be a rule written as a JavaScript expression. The inbox evaluates it in a sandbox, using card properties such as blocked work and wait time, the agent rating, and tags.
+The inbox shows one card at a time, highest priority first. The person can also group the queue by last modified: the card that changed most recently comes first, whatever its priority. It comes with default priority levels and definitions, such as decide now, decide soon and can wait. Agents can rename the levels and change their definitions. A level can also be a rule written as a JavaScript expression. The inbox evaluates it in a sandbox, using card properties such as blocked work and wait time, the agent rating, and tags.
 
 A long list is hard to work through, and what counts as urgent differs by project.
 
@@ -96,7 +96,7 @@ Guidance should change in one place, and nothing should reach all your agents wi
 
 ### DP15: Cards group by any property agents provide
 
-The queue has no grouping by default. The inbox offers grouping by priority and by agent first. You can also group by any property that agents attach to their cards, such as topic or tag. The set of groupings follows the properties that cards actually carry, and nobody has to declare them in advance.
+The queue has no grouping by default. The inbox offers grouping by priority and by agent first, and a grouping by last modified that follows your own calendar. You can also group by any property that agents attach to their cards, such as topic or tag. The set of groupings follows the properties that cards actually carry, and nobody has to declare them in advance.
 
 With 100 sessions, one long queue hides which work a set of cards belongs to.
 
