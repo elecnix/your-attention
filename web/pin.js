@@ -8,7 +8,10 @@ const { React } = window.__OpenUI;
 const send = (method, path, body) => fetch(BASE + path, { method, headers: { 'content-type': 'application/json', 'x-your-attention': '1' }, body: J(body) })
   .then(async (r) => ({ status: r.status, body: await r.json().catch(() => ({})) }));
 // The PIN never leaves the page. It derives a key with the salt and iterations of GET /v1/pin, and sends the key.
-const pinState = () => fetch(`${BASE}v1/pin`).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`the inbox answered ${r.status}`))));
+// A connection the inbox has held idle gets closed, and a request the browser had already sent on it can come back as a
+// reset. This is a GET, so a second ask costs nothing and a lock screen still learns that it is locked and for how long.
+const once = (fn) => fn().catch(() => fn());
+const pinState = () => once(() => fetch(`${BASE}v1/pin`).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`the inbox answered ${r.status}`)))));
 const currentKey = async (pin, onProgress) => { const s = await pinState(); return pinKey(pin, s.salt, s.iterations, onProgress); };
 // A page without Web Crypto, such as a phone at the plain-HTTP address of your own inbox, derives the key in seconds, and says how far it got.
 const progressText = (fraction) => (fraction === null ? null : `Checking the PIN on this device: ${Math.floor(fraction * 100)}%`);
@@ -97,7 +100,8 @@ export function PinUnlock({ onUnlocked }) {
   // The passkeys this inbox holds, so the button appears only when one could open this tab.
   const [passkeys, setPasskeys] = React.useState(0);
   React.useEffect(() => {
-    fetch(`${BASE}v1/pin`).then((r) => (r.ok ? r.json() : null)).then((s) => { if (s && s.lockedUntil) setUntil(s.lockedUntil); if (s && s.passkeys) setPasskeys(s.passkeys); }, () => {});
+    // The lock state and the passkeys in one ask, which happens once more when a connection resets under it.
+    pinState().then((s) => { if (s && s.lockedUntil) setUntil(s.lockedUntil); if (s && s.passkeys) setPasskeys(s.passkeys); }, () => {});
   }, []);
   React.useEffect(() => {
     if (!until) return undefined;
