@@ -18,6 +18,8 @@ const NOT_TEXT = 'form, textarea, input, select, button, .anchors, .note.ok, .re
  * waits longer there than a mouse release needs. */
 const SETTLE_MS = 120;
 const SETTLE_TOUCH_MS = 350;
+/** The remarks of an answer that has none, as one value, so an omitted `sent` prop keeps the effect's dependencies still. */
+const NONE = [];
 const LABEL = 'Comment on the selected text';
 
 export const remarksKey = (id) => `remarks:${id}`;
@@ -105,7 +107,7 @@ function drawnText(box) {
 /** The remarks of a card, and the icon and form over a selection that adds one. `sent` holds the remarks of the answer the
  * card already has, which the card lists under the text like the waiting ones. `enabled` is false once the card closed or
  * left the inbox, and `resetAt` changes when an answer is sent, which clears what the device kept. */
-export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = [] }) {
+export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
   const [list, setList] = React.useState(() => readRemarks(card.id));
   const [anchor, setAnchor] = React.useState(null);
   // The icon hangs over words whose place on the page a scroll changes, so a scroll takes it away. The form is anchored
@@ -124,7 +126,7 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = [] }) {
   const all = [...list, ...sent];
   React.useEffect(() => {
     const box = boxRef.current;
-    if (!box || !all.length) { setAway([]); return; }
+    if (!box || !all.length) { setAway((old) => (old.length ? NONE : old)); return; }
     let frame = 0;
     const measure = () => {
       cancelAnimationFrame(frame);
@@ -199,10 +201,12 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = [] }) {
   }, [enabled, boxRef, card.id]);
 
   const iconRef = React.useRef(null);
-  // Closing the form reads the selection again, so the icon comes back only while the person still has one.
+  // Closing the form brings the icon back over the words it was opened with, or over a selection the person still has.
+  // The field's focus ended the selection the icon was drawn over, so the form's own copy answers for it.
   const close = () => {
+    const opened = draft;
     setDraft(null);
-    const a = boxRef.current ? anchorIn(boxRef.current) : undefined;
+    const a = (boxRef.current ? anchorIn(boxRef.current) : undefined) ?? opened;
     setAnchor(a);
     setIconShown(!!a);
     if (a) setTimeout(() => iconRef.current?.focus(), 0);

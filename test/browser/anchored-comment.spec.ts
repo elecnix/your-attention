@@ -131,6 +131,8 @@ test('a drag over the text offers the icon, and the form opens at the selection'
   await expect(list.locator('.anchor-item')).toHaveCount(1);
   await expect(list.locator('.anchor-quote')).toHaveText('keep a rollback that has been rehearsed');
   await expect(list.locator('.anchor-text')).toHaveText('Who rehearses it, and when?');
+  // The heading is the list's first child, so the remark under it starts without the separator the others get.
+  expect(await list.locator('.anchor-item').first().evaluate((el) => getComputedStyle(el).borderTopWidth)).toBe('0px');
   // The list sits below the text of the card.
   const [textBox, listBox] = await Promise.all([text.boundingBox(), list.boundingBox()]);
   expect(listBox!.y).toBeGreaterThan(textBox!.y);
@@ -252,6 +254,23 @@ test('the form stays while the field has focus and the person types', async ({ p
   const fieldBox = await field.evaluate((el) => ({ overflow: getComputedStyle(el).overflowY, scroll: el.scrollHeight, client: el.clientHeight }));
   expect(fieldBox.overflow).toBe('auto');
   expect(fieldBox.scroll).toBeGreaterThan(fieldBox.client);
+});
+
+test('Cancel brings the icon back over the words it quoted', async ({ page }) => {
+  const card = await textCard();
+  await inbox.open(page);
+  await focus(page, card.title);
+  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  // The field takes focus and ends the selection, so the icon must come back from the words the form opened with.
+  await form(page).getByRole('textbox').click();
+  await page.waitForTimeout(400);
+  await form(page).getByRole('button', { name: 'Cancel' }).click();
+  await expect(form(page)).toBeHidden();
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await expect(form(page).locator('.anchor-quote')).toHaveText('Take a backup first');
 });
 
 test('the revision diff and the agent replies take no remark', async ({ page }) => {

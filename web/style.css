@@ -330,7 +330,8 @@
   .anchor-list { margin: 12px 0 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
   .anchor-head { margin-bottom: 4px; color: var(--muted); font-size: calc(13px * var(--text-scale)); }
   .anchor-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; align-items: start; padding: 8px 0; border-top: 1px solid var(--line); }
-  .anchor-item:first-of-type { border-top: 0; padding-top: 0; }
+  /* The heading is the first child, so the first remark is the first item after it, not the first of its tag. */
+  .anchor-head + .anchor-item { border-top: 0; padding-top: 0; }
   .anchor-item > .anchor-quote, .anchor-item > .anchor-text, .anchor-item > .anchor-gone { grid-column: 1; }
   .anchor-item > .btn { grid-column: 2; grid-row: 1 / span 4; }
   .anchor-text { white-space: pre-wrap; overflow-wrap: anywhere; }
