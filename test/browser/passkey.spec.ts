@@ -91,6 +91,24 @@ test('a browser without WebAuthn still lists and removes a passkey', async ({ pa
   await expect(panel.getByText('This inbox holds no passkey yet.')).toBeVisible();
 });
 
+test('an IP address lists the passkey and offers no way to add one', async ({ page }) => {
+  await virtualAuthenticator(page);
+  await enrolPasskey(page);
+
+  // The same inbox at 127.0.0.1: a different host, so a fresh sign-in, and a host that no credential can bind to.
+  const ip = await page.context().newPage();
+  await ip.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}`);
+  await ip.getByLabel('PIN').fill('2468');
+  await ip.getByRole('button', { name: 'Unlock' }).click();
+  await expect(ip.locator('.bar .pill.on')).toBeVisible();
+  await ip.getByRole('button', { name: 'Passkeys' }).click();
+  const panel = ip.getByRole('form', { name: 'Passkeys' });
+  // The enrolments belong to the inbox, so they list here, and the sentence explains why Add is gone.
+  await expect(panel.locator('.passkey-label')).toHaveText('This browser');
+  await expect(panel.getByText(/This address is an IP address/)).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Add a passkey' })).toHaveCount(0);
+});
+
 test('a passkey prompt that never answers leaves the PIN working', async ({ page }) => {
   await virtualAuthenticator(page);
   await enrolPasskey(page);

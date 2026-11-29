@@ -30,7 +30,7 @@ function fieldsOf(summary, detail) {
     ['Options', options],
     ['Questions', questions],
     ['Reply', (card.replies || []).map((r) => r.text).join(' · ')],
-    ['Answer', answer ? [answer.comment, ...Object.values(answer.values || {}).map(flat)].filter(Boolean).join(' · ') : ''],
+    ['Answer', answer ? [answer.comment, ...(answer.comments || []).flatMap((c) => [c.quote, c.text]), ...Object.values(answer.values || {}).map(flat)].filter(Boolean).join(' · ') : ''],
     ['Outcome', summary.closed ? summary.closed.outcome || '' : ''],
   ];
 }
