@@ -255,6 +255,19 @@ describe('a card for another person', () => {
     }), (e: InboxError) => e.status === 403 && /sends no cards/.test(e.message));
   });
 
+  it('keeps the contact on a repost, and refuses a repost for a second person', async () => {
+    const { n, a } = await two();
+    await a.inbox.acceptInvite(a.owner, { link: await invite(n, 'alice', 'Nicolas'), url: 'http://a.test', title: 'Alice' });
+    await a.inbox.acceptInvite(a.owner, { link: await invite(n, 'bob', 'Nicolas'), url: 'http://a2.test', title: 'Bob' });
+    const posted = n.inbox.postCard(n.agent, card({ id: 'keep-1', to: 'alice' }));
+    // A post with the same id and no `to` keeps the contact, so the answer still finds the card it belongs to.
+    const again = n.inbox.postCard(n.agent, card({ id: 'keep-1' }));
+    assert.equal(again.to, 'alice');
+    assert.equal(again.toTitle, 'Alice');
+    assert.throws(() => n.inbox.postCard(n.agent, card({ id: posted.id, to: 'bob' })), (e: InboxError) => e.status === 409);
+    await settle(n, a);
+  });
+
   it('refuses a revision and a dismissal here, since the other person answers it', async () => {
     const { n, a } = await accepted();
     const posted = n.inbox.postCard(n.agent, card({ to: 'alice' }));

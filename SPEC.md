@@ -945,7 +945,7 @@ Storing the card comes first. The inbox then posts that card to the contact at `
 
 The relay includes the title, the text, the recommendation, the options with their ids, `multiple`, the questions, the body, the priority, the rating, the tags, the pull requests, `expiresAt`, and the files at https addresses. It includes neither the origin, nor the template, nor a `file:` address. A relay that fails records `relayError {at, reason}` on the card, and the contact's `lastError` for the person to read.
 
-The recipient posts it as any card, with its own card id and its own triage, so a card of another person meets the same checks as a local one. The relay copies the option ids, so an answer's pick means the same on both sides. A `relayedFrom` of `{inbox, url, title, card, agent, contact, name?}` says where it came from: `card` is the id here, and `contact` specifies the sender in this inbox's book. One contact may leave at most 25 of its cards unanswered here. Past that, the inbox answers 429, so one address cannot fill the queue.
+The recipient posts it as any card, with its own card id and its own triage, so a card of another person meets the same checks as a local one. The relay copies the option ids, so an answer's pick means the same on both sides. A `relayedFrom` of `{inbox, url, title, card, agent, contact, name?}` says where it came from: `card` is the id here, and `contact` specifies the sender in this inbox's book. One contact may leave at most 25 of its cards unanswered here. Past that, the inbox answers 429, so one address cannot fill the queue. The limit guards against a flood, and it does not bound a burst: calls already in flight may leave one or two more.
 
 ### The answer, and what returns
 

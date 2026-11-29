@@ -851,8 +851,8 @@ export function App() {
       // A card another inbox relayed says where it came from, and which agent asked: the other person's, not one here.
       current.relayedFrom && h('div', { className: 'note relayed' },
         `Sent by ${current.relayedFrom.name || current.agent} from ${current.relayedFrom.title}'s inbox, where it is answered.`),
-      // A card that went to another person waits on them: nobody here answers it.
-      current.to && !a && h('div', { className: 'note relayed' },
+      // A card that went to another person waits on them: nobody here answers it. A closed card waits on nobody.
+      current.to && !a && !current.closed && h('div', { className: 'note relayed' },
         `Waiting for ${current.toTitle || current.to}, who answers on their own inbox. The answer comes back here, and the agent hears it then.`),
       // A card that changed hands says so, each time, with why: one that moved silently would read as the new agent's own.
       reassignments(current, state.cards, state.presence).map((r) => h('div', { className: 'note reassigned', key: `reassigned-${r.at}` }, `${r.text} · ${time(r.at)}`)),

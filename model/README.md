@@ -4,7 +4,7 @@ A person grants a secret in their inbox, and a Bellwether parent hands it to the
 
 Some breaches here are open defects in the code as it stands. One row depends on a placement your-attention doesn't have yet, and two are limits the Bellwether author accepts and documents. The table below says which is which.
 
-Eight more specs cover the inbox's security surface: which token reaches which route, who may pair, what the PIN gates, what an invite buys, which budget a write may spend, what a code needs before it is computed, and who approves a password. Each names the claim it holds or breaks, and the calibration configuration that prices the guard it removes.
+Seven more specs cover the inbox's security surface: which token reaches which route, who may pair, what the PIN gates, what an invite buys, which budget a write may spend, what a code needs before it is computed, and who approves a password. Each names the claim it holds or breaks, and the calibration configuration that prices the guard it removes. `Relay.tla` follows a card to another person and the answer back, and it names its verdicts the same way.
 
 Layout and scope follow `bellwether/model`: a spec per subject, a configuration per invariant, `run-all.sh`, `check.sh` with a memory ceiling, and this file with every verdict and the trace behind it. It follows your-attention at `87b1df1`, where #228 and #234 have merged and the security specs were added, and Bellwether at `dcdff9b`, where the sealed relay of issue #209 (pull request #316) and the relay forward of issue #310 (pull request #314) have merged. Each row names the commit it was judged against.
 

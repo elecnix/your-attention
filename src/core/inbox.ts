@@ -1299,6 +1299,7 @@ export class Inbox {
     if (before && before.token !== caller.token && caller.role !== 'owner') throw new InboxError(403, 'another client owns this card');
     // A card for another person: the address book holds the name, and nothing that must not cross goes with it.
     const to = input.to === undefined || input.to === null ? undefined : this.sendableContact(input.to);
+    if (to && before?.to && before.to !== to.name) throw new InboxError(409, `this card waits on ${before.toTitle ?? before.to}, and a card reaches one other person only: post a new card for ${to.name}`);
     if (to) {
       if (opts.relayedFrom) throw new InboxError(400, 'a card that came from another inbox reaches no third one');
       const carried = relayCarried(input);
@@ -1400,7 +1401,8 @@ export class Inbox {
       // A revision keeps the record of who set each tag for the keys the card still carries. A client never sends it.
       tagFrom: keptTagFrom(before?.tagFrom, mergedTags.tags),
       pullRequests,
-      ...(to ? { to: to.name, toTitle: to.title } : {}),
+      // A repost keeps the contact the card went to, so a later answer still finds the card it belongs to.
+      ...(to ? { to: to.name, toTitle: to.title } : before?.to ? { to: before.to, toTitle: before.toTitle } : {}),
       ...(opts.relayedFrom ? { relayedFrom: opts.relayedFrom } : {}),
       follows: input.follows ?? before?.follows,
       followedBy: before?.followedBy,
