@@ -2980,11 +2980,20 @@ export class Inbox {
     return next;
   }
 
+  /** A card that changes hands takes the credential its new agent last connected with, so the card follows the agent
+   * rather than the client that posted it. A card the person posted belongs to no client, so it keeps the owner token
+   * it carries, which every connection of its agent takes. With no connection on record, the card keeps its own. */
+  private credentialFor(card: Card, agent: string): string | undefined {
+    const writer = card.token ?? '';
+    if (writer && this.store.get<Token>('tokens', writer)?.role === 'owner') return card.token;
+    return this.store.get<Presence>('presence', agent)?.token ?? card.token;
+  }
+
   /** A successor agent takes over a card, and with it any answer not yet delivered. */
   claim(caller: Caller, id: string, agent: string): Card {
     const card = this.getCard(id);
     if (caller.role !== 'owner' && card.token !== caller.token) throw new InboxError(403, 'another client owns this card');
-    const token = caller.role === 'owner' ? card.token : caller.token;
+    const token = caller.role === 'owner' ? this.credentialFor(card, String(agent)) : caller.token;
     // A guidance card stays the inbox's system card: the successor takes over as the agent that proposed the text.
     const next = card.kind === 'system' && card.broadcast
       ? { ...card, token, broadcast: { ...card.broadcast, from: String(agent) } }
@@ -3015,7 +3024,7 @@ export class Inbox {
     const at = this.now();
     const entry: Reassignment = { from: card.agent, ...(to ? { to } : {}), at, why };
     // A new holder gets the hour that an agent which never connected has before its card reads orphaned.
-    const next: Card = { ...card, ...(to ? { agent: to, updatedAt: at } : {}), reassignedFrom: [...(card.reassignedFrom ?? []), entry] };
+    const next: Card = { ...card, ...(to ? { agent: to, updatedAt: at, token: this.credentialFor(card, to) } : {}), reassignedFrom: [...(card.reassignedFrom ?? []), entry] };
     this.store.put('cards', id, next);
     this.emit({ type: 'change', card: id });
     if (to) {
@@ -4304,7 +4313,7 @@ export class Inbox {
     this.usage.saw('agents', agent);
     if (instance) this.usage.saw('instances', instance);
     if (caller.token) this.usage.saw('tokens', caller.token);
-    this.setPresence(agent, true, opts.channelOff, opts.origin);
+    this.setPresence(agent, true, opts.channelOff, opts.origin, caller.token);
     if (!opts.resumed) send({ type: 'hello', agent, version: 1, guidance: this.guidance().version });
     // A revoke the agent missed goes before anything else, so its session ends the grant before its next command.
     this.sendRevokes(agent);
@@ -4329,8 +4338,9 @@ export class Inbox {
 
   /** `channelOff` is undefined for a connection that says nothing about the channel, which keeps what is stored. An
    * `origin` the connection reports replaces the stored one, and a connection that reports none keeps it, as it does
-   * for the channel. */
-  private setPresence(agent: string, online: boolean, channelOff?: boolean, reported?: unknown): void {
+   * for the channel. A connection that came with a token records it, so a card that changes hands can follow its agent
+   * to the credential that serves it. */
+  private setPresence(agent: string, online: boolean, channelOff?: boolean, reported?: unknown, token?: string): void {
     const before = this.store.get<Presence>('presence', agent);
     const off = channelOff ?? before?.channelOff;
     const origin = connectionOrigin(reported) ?? before?.origin;
@@ -4339,6 +4349,8 @@ export class Inbox {
     if (off) next.channelOff = true;
     delete next.origin;
     if (origin) next.origin = origin;
+    delete next.token;
+    if (token) next.token = token;
     // A live connection has no closing time, and one left from an earlier close would arm the alarm for a past moment.
     if (online) delete next.leftAt;
     this.store.put<Presence>('presence', agent, next);
@@ -4697,7 +4709,7 @@ export class Inbox {
     const cards = this.store.list<CardSummary>('summaries').sort((a, b) => a.createdAt - b.createdAt);
     const answers: Record<string, AnswerSummary> = {};
     for (const c of cards) if (c.answer) answers[c.id] = c.answer;
-    const presence = Object.fromEntries(this.store.list<Presence>('presence').map((p) => [p.agent, p]));
+    const presence = Object.fromEntries(this.store.list<Presence>('presence').map((p) => [p.agent, publicPresence(p)]));
     const levels = this.priorities();
     const states: Record<string, CardState> = {};
     const priorities: Record<string, string> = {};
@@ -4755,7 +4767,7 @@ export class Inbox {
       .map((c) => { const f = c.body !== undefined ? this.fallbackBody?.(c.body) : undefined; return f ? { ...c, bodyFallback: f } : c; });
     const shown = new Set(cards.map((c) => c.id));
     const answers = Object.fromEntries(this.store.list<Answer>('answers').filter((a) => shown.has(a.card)).map((a) => [a.card, a]));
-    const presence = Object.fromEntries(this.store.list<Presence>('presence').map((p) => [p.agent, p]));
+    const presence = Object.fromEntries(this.store.list<Presence>('presence').map((p) => [p.agent, publicPresence(p)]));
     const now = this.now();
     const states = Object.fromEntries(cards.map((c) => {
       const s = cardState(c, answers[c.id]);
@@ -5132,7 +5144,6 @@ export function publicCard(card: Card): Card {
   return { ...rest, closed: { kind, outcome, at } };
 }
 
-
 /** Why a call failed, in the words a person reads on the card. */
 function reasonOf(e: unknown): string {
   const message = e instanceof Error ? e.message : String(e);
@@ -5262,6 +5273,13 @@ function relayCarried(card: NewCard): string | undefined {
   if (card.approvals?.length) return 'a card for another person carries no approval: the inbox types that sentence into a session on this machine, and the other person\'s answer must not type here.';
   if (card.attachments?.some((f) => !f || f.ref !== undefined || /^data:/.test(String(f.src ?? '')))) return 'a card for another person carries no pasted file, since its bytes would leave this inbox. Attach an https address instead.';
   return undefined;
+}
+
+/** A presence row without the id of the token its agent last connected with, which stays on the server as a card's
+ * token does. */
+export function publicPresence(p: Presence): Presence {
+  const { token: _token, ...rest } = p;
+  return rest;
 }
 
 /** Whether the person already had this card, so a revision of it never pushes. A card stored before pushes existed has no

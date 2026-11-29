@@ -61,7 +61,7 @@ const LIST: [name: string, syntax: string, summary: string][] = [
   ['triage', 'triage login', 'sign in to OpenRouter for the default judge'],
   ['triage', 'triage feedback [--verdict any|agree|disagree|partly]', "as the owner: one line of JSON per card triage pushed back on, with\nthe reason, the agent's feedback and how the card ended"],
   ['pr-watch', 'pr-watch [--name NAME] [--gh PATH]', "follow the pull requests a waiting card names, and send the card back to\nits agent when one conflicts or a required check fails"],
-  ['bellwether', 'bellwether [--once] [--home DIR]', "as the owner: when Bellwether retires an agent, hand each of its cards to\nits nearest living ancestor, or to you when none is alive"],
+  ['bellwether', 'bellwether [--once]', "as the owner: when Bellwether retires an agent, hand each of its cards to\nits nearest living ancestor, or to you when none is alive"],
   ['service', 'service serve|triage|pr-watch|bellwether [--write]', 'print or write a launchd or systemd unit'],
   ['bridge', 'bridge [--upstream URL] [--port 4815] [--mdns]', 'offer a remote inbox on this machine'],
   ['offer', 'offer ssh <host> [--remote-port 4815]', 'offer this inbox on another machine over SSH'],
@@ -185,8 +185,7 @@ const OPTIONS: Record<string, [string, string][]> = {
     ['--gh PATH', 'the gh command, gh on the PATH by default'],
   ],
   bellwether: [
-    ['--once', 'read retire.log once, apply what it says, and exit'],
-    ['--home DIR', "Bellwether's home, BELLWETHER_HOME or ~/.bellwether by default"],
+    ['--once', 'ask Bellwether about the waiting cards once, apply what it answers, and exit'],
   ],
   service: [
     ['serve|triage|pr-watch|bellwether', 'the command the unit runs; options after it go to that command'],
