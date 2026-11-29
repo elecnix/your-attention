@@ -39,8 +39,8 @@ export async function handle(mode: 'secret-pre' | 'secret-post', input: HookInpu
   const reply = await ask(file, { op: 'token' });
   const token = reply?.['token'];
   if (typeof token !== 'string') return undefined;
-  // updatedInput replaces the whole input, so the other fields go back as they came. No permission decision: the
-  // person's rules and mode judge the rewritten command as they would any other.
+  // updatedInput replaces the whole input, so the other fields go back as they came. A rewritten command carries no
+  // permission decision: the person's rules and mode judge it as they would any other. The refusal above is one.
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { ...input.tool_input, command: rewrite(command, file, token, READER) } } };
 }
 

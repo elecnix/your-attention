@@ -17,10 +17,10 @@ function keyOf(body: string): JsonWebKey {
 }
 
 /** A session that posted the card asking for `name`, and what an answer to it seals to. */
-async function asked(secrets: SecretRequests, name: string, purpose?: string) {
+async function asked(secrets: SecretRequests, name: string, purpose?: string, id = `card-${name}`) {
   const body = `key = widget secret ${JSON.stringify({ name, ...(purpose === undefined ? {} : { purpose }) })}`;
   const sealing = await secrets.prepare(body);
-  const card = { id: `card-${name}`, title: `Need ${name}`, agent: AGENT, secrets: [name], body: sealing.body } as unknown as Card;
+  const card = { id, title: `Need ${name}`, agent: AGENT, secrets: [name], body: sealing.body } as unknown as Card;
   sealing.keep(card.id);
   return { card, publicKey: keyOf(sealing.body!) };
 }
@@ -53,6 +53,26 @@ describe('a command that reads a secret the session asked for', () => {
     const sealing = await secrets.prepare('root = Form("DB", b, [f])\nb = Buttons([])\nf = widget secret_access {"name": "DATABASE_URL", "purpose": "the release deploy", "candidates": []}');
     sealing.keep('card-db');
     assert.match(secrets.missingIn('psql "$DATABASE_URL"', AGENT) ?? '', /DATABASE_URL, waiting on card card-db for the release deploy/);
+  });
+
+  it('refuses a name a nested shell expands from a single-quoted script, and not one quoted as text', async () => {
+    const secrets = new SecretRequests(() => NOW);
+    await asked(secrets, 'DEPLOY_TOKEN');
+    assert.match(secrets.missingIn('bash -c \'printf %s "$DEPLOY_TOKEN"\'', AGENT) ?? '', /waiting on card card-DEPLOY_TOKEN/);
+    assert.match(secrets.missingIn('eval "printf %s \\"$DEPLOY_TOKEN\\""', AGENT) ?? '', /waiting on card card-DEPLOY_TOKEN/);
+    assert.equal(secrets.missingIn("printf '%s' '$DEPLOY_TOKEN'", AGENT), undefined);
+  });
+
+  it('keeps another card\'s request for the same name when one card is declined', async () => {
+    const secrets = new SecretRequests(() => NOW);
+    const older = await asked(secrets, 'DEPLOY_TOKEN', 'the release deploy', 'card-older');
+    const newer = await asked(secrets, 'DEPLOY_TOKEN', 'the nightly deploy', 'card-newer');
+    // The older card is declined; `newer` is the request the session keeps waiting on.
+    await secrets.receiveDetail(older.card, { card: older.card.id, version: 1, comment: '', savedAt: NOW, values: { DEPLOY_TOKEN: { decline: true } } } as unknown as Answer);
+    assert.match(secrets.missingIn('printf %s "$DEPLOY_TOKEN"', AGENT) ?? '', new RegExp(`waiting on card ${newer.card.id} for the nightly deploy`));
+    // Declining the card that asked last ends the refusal for that name.
+    await secrets.receiveDetail(newer.card, { card: newer.card.id, version: 1, comment: '', savedAt: NOW, values: { DEPLOY_TOKEN: { decline: true } } } as unknown as Answer);
+    assert.equal(secrets.missingIn('printf %s "$DEPLOY_TOKEN"', AGENT), undefined);
   });
 
   it('reports nothing waiting once the person declines the card', async () => {

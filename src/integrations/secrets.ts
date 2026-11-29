@@ -118,8 +118,9 @@ export class SecretRequests {
       // A decline or a revoke is the newest decision about this name, so it ends a grant an earlier card gave.
       if (isDecline(value)) {
         this.grants.end(card.agent, name);
-        // The card is decided, so a later command that reads the name reports nothing waiting on it.
-        this.asked.delete(name);
+        // The card is decided, so a later command that reads the name reports nothing waiting on it. Another card's
+        // request for the same name stays, since the person has not decided that one.
+        if (this.asked.get(name)?.card === card.id) this.asked.delete(name);
         lines.push(`The person declined access to ${name} on card ${card.id}, so this session has no ${name}.`);
         continue;
       }
@@ -171,8 +172,12 @@ export class SecretRequests {
    * every name it reads is held. A shell that expands a name with no value sends, say, an Authorization header with
    * nothing in it, and the failure that follows reads as an expired login, so the command fails here instead. */
   missingIn(command: string, agent: string): string | undefined {
-    // A name inside single quotes, or behind an escaped dollar, is text the shell does not expand.
-    const expands = command.replace(/\\\$/g, '').replace(/'[^']*'/g, '');
+    // A name behind an escaped dollar is text the shell leaves alone. A single-quoted span is text to the shell that
+    // runs the command, but a nested shell or an `eval` expands it again, so the span comes out only when the command
+    // hands nothing to one of those.
+    const nested = /\beval\b|\b(?:ba|z|k|da)?sh\b[^|;&]*\s-c\b/.test(command);
+    const unescaped = command.replace(/\\\$/g, '');
+    const expands = nested ? unescaped : unescaped.replace(/'[^']*'/g, '');
     const held = new Set(this.names(agent));
     const asks: string[] = [];
     for (const [name, { card, purpose }] of this.asked) {
