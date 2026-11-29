@@ -176,7 +176,7 @@ flowchart TB
   INBOX -- "POST /v1/otp/redeem by the posting session: one code, sealed to the card's key" --> GR
 ```
 
-- A harness refuses a command that reads a name its session asked for on a card, while no live grant holds that name, and the refusal reports the card and its purpose. A command that ran with the variable empty would fail as the tool's own authentication error, which sends its reader after the wrong problem.
+- pi and Claude Code refuse a command that reads a name their session asked for on a card, while no live grant holds that name, and the refusal reports the card and its purpose. opencode doesn't refuse one yet, and a session there reads the sentence about the grant alone. A command that ran with the variable empty would fail as the tool's own authentication error, which sends its reader after the wrong problem.
 - The inbox stores a hash of each token, never the token. Only the machine or tab named in its box holds the secret.
 - An owner token is the only key that signs in a new browser. A browser gets one from a sign-in code, or once from `POST /new`. A sign-in code has a long form for links and an 8-character short form to type. The inbox refuses every short code for 15 minutes after 10 wrong ones. The page removes `#token=` and `#signin=` from the address bar, so a bookmarked address signs nobody in.
 - Losing every owner credential closes the page. A cloud inbox's address does not sign a browser in, its sign-in link works once within five minutes, and an agent token cannot make a sign-in code, so recovery means a new inbox. The cards in the old one remain in a place nobody can open.

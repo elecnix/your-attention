@@ -203,6 +203,14 @@ export class SecretRequests {
     return `This command reads ${asks.join(' and ')}, so it would run without the value. It did not run.`;
   }
 
+  /** Drops the requests of `card` for names its latest version no longer asks for, which a revision can remove. */
+  keepOnly(card: string, names: string[]): void {
+    for (const name of [...this.asked.keys()]) {
+      if (names.includes(name)) continue;
+      if ((this.asked.get(name) ?? []).some((e) => e.card === card)) this.forget(name, card);
+    }
+  }
+
   /** Drops every request `card` made, for a card the agent closed or answered for good. */
   forgetCard(card: string): void {
     for (const name of [...this.asked.keys()]) this.forget(name, card);
