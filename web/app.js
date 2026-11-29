@@ -239,6 +239,27 @@ export function App() {
   }); }, [state, closing, groupBy, pins, collapsedGroups]);
   const refreshRef = React.useRef(refresh);
   refreshRef.current = refresh;
+  // An answer sends two changes in a row, and a busy inbox sends many. The page reads the whole state once for the burst:
+  // a change starts a short timer, and every change before it fires joins the same read.
+  const burstRef = React.useRef(null);
+  const refreshSoon = React.useCallback(() => {
+    if (burstRef.current) return;
+    burstRef.current = setTimeout(() => { burstRef.current = null; refreshRef.current(); }, CHANGE_BURST_MS);
+  }, []);
+  const refreshSoonRef = React.useRef(refreshSoon);
+  refreshSoonRef.current = refreshSoon;
+  // The answer the inbox saved, folded into the page's state at once, so the outbox reads it without another read of the
+  // whole state. The delivery it does not carry yet comes with the next one.
+  const applyAnswer = (id, saved) => {
+    if (!saved || typeof saved.savedAt !== 'number') return;
+    const answer = { version: saved.version ?? 0, savedAt: saved.savedAt, deliveredAt: saved.deliveredAt ?? null, readAt: saved.readAt ?? null, forcedAt: saved.forcedAt ?? null };
+    setState((s) => s && ({
+      ...s,
+      answers: { ...s.answers, [id]: answer },
+      // A late answer leaves the card as closed: it went out, and the card keeps the state its agent gave it.
+      states: { ...s.states, [id]: s.cards.find((card) => card.id === id)?.closed ? s.states[id] : 'answered' },
+    }));
+  };
 
   // The build the inbox runs, read once: GET /v1/state carries no version, and the GitHub mark names it on hover. The
   // short commit tells apart two builds of one release.
@@ -397,7 +418,7 @@ export function App() {
     let closed = false;
     const onEvent = (type, event) => {
       if (type === 'beat' || type === 'pong') { last = Date.now(); setUp(true); }
-      if (type === 'change' || type === 'presence') refreshRef.current();
+      if (type === 'change' || type === 'presence') refreshSoonRef.current();
       if (type === 'code') setCodeReady(true);
       // The inbox asks this browser for a code from a key it stores. The answer holds no word the person reads.
       if (type === 'otp.mint' && event) answerMint(event, BASE);
@@ -746,6 +767,8 @@ export function App() {
       if (c.privileged?.length) refusePrivileged(c.id, c.privileged, why);
       return restore(c, entry, why);
     }
+    // The reply carries the answer, so the outbox shows it now instead of waiting for the next read of the whole state.
+    applyAnswer(c.id, await res.json().catch(() => null));
     // The inbox has it, so its notice goes and the draft the person sent leaves this device.
     sweepRef.current(stateRef.current, true, c.id);
     clearPasted(c.id);
@@ -980,6 +1003,7 @@ export function App() {
           const entry = sendCard(current);
           const res = await api(`${BASE}v1/cards/${current.id}/answer`, { values: { ...values, ...approvalValues(current, picksOf(current)) }, comment, ...(comments.length ? { comments } : {}), version: current.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
           if (!res.ok) { restore(current, entry, await refusal(res)); return false; }
+          applyAnswer(current.id, await res.json().catch(() => null));
           sweepRef.current(stateRef.current, true, current.id);
           clearPasted(current.id);
           clearRemarks(current.id);
@@ -1047,6 +1071,8 @@ export function App() {
 }
 
 const IDLE_RELOAD_MS = 3000;
+// How long a change from the page socket waits for the changes beside it, so one answer reads the state once.
+const CHANGE_BURST_MS = 120;
 const FOCUS_KEY = `focusMode:${VIEWER}`;
 const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 // An inbox at a loopback, private network or .local address runs on a computer, where `your-attention open` signs in.
