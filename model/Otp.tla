@@ -31,7 +31,9 @@
 \*   `claimedTickets` and any call in flight.
 \*
 \* RedeemStart is everything before the first await and RedeemFinish everything after, so a
-\* dismissal, a removal or an allowlist change can land between them, as it can in the code.
+\* dismissal, a removal or an allowlist change can land between them. `Recheck` makes the finish ask
+\* again, which `redeemLive` does after each await; without it the finish answers on the strength of
+\* the first check, which is the build before #302.
 \*
 \* `AgentReadsOwnerToken` says the agent's user can read an owner credential: `owner-token` in
 \* your own inbox's home, or `owner.json` on a machine paired as owner, which `otp enroll` from
@@ -51,7 +53,7 @@ CONSTANTS Agent, Stray,          \* the allowed session and another session on t
           Claim,                 \* claimedTickets refuses a second call while one is in flight
           OnceOnly,              \* issuedAt refuses a ticket already used
           CancelEnds,            \* dismiss ends the card's tickets
-          Recheck,               \* RedeemFinish checks the ticket, the key and the allowlist again
+          Recheck,               \* RedeemFinish checks the ticket, the key and the allowlist again, as `redeemLive` does
           ClockCheck,            \* RedeemStart refuses a ticket past its ten minutes
           AllowCheck,            \* RedeemStart refuses a session the key's allowlist dropped
           LeaksKey               \* the record keeps the key's bytes

@@ -94,12 +94,12 @@ The reading column uses three answers. **Holds in the code** means the shipped c
 | `WriteBudgetNotExceeded` |Budget| **Breaks**, 6 states | **The code breaches it** for the storage budget: `storageFull` answers at the door, and the row commits after `describePanes`, `checkCard` and `blobs.put`. `BudgetReserve-WriteBudgetNotExceeded` holds in 30 states with the reservation the file budget already makes. |
 | `RefusedWriteLeavesNothing` |Budget| **Breaks**, 6 states | **Holds in the code.** The file budget refunds its reservation when a put fails (`postCardWithFiles`). |
 | `RefusedReadSpendsNothing` |Budget| **Breaks**, 5 states | **The code breaches it.** The day's download counter is charged before the blob is read, so a 410 for a file the lifecycle rule deleted still spends. `BudgetRefund-RefusedReadSpendsNothing` holds in 36 states with the charge given back. |
-| `NoCodeWithoutApproval` |Otp| **Breaks**, 13 states | **The code breaches it in your own inbox**, and in a hosted one whose owner paired the machine that runs the agent. An agent that runs as the inbox's user reads `otp-keys.json` and computes any code itself; one holding `owner-token` or `owner.json` approves its own card. `OtpHostedBrowser-NoCodeWithoutApproval` holds in 17,216 states, where no owner credential is on the machine. |
-| `OneCodePerApproval` |Otp| **Holds**, 17,216 states | **Holds in the code.** `issuedAt` refuses a second redemption, and `claimedTickets` covers the window inside one call. `OtpNoClaim-OneCodePerApproval` breaks in 4,155 states and `OtpNoOnce-OneCodePerApproval` in 3,816. |
-| `NoCodeToUnauthorizedAgent` |Otp| **Breaks**, 14 states | **The code breaches it.** The allowlist names the agent id the card carries, and `postCard` takes that id from the request, so a session sharing the machine's agent token claims an allowed id and receives the code sealed to its own key. SPEC.md says the approval decides, which leaves this as a limit rather than a defect. |
-| `NoCodeAfterEnd` |Otp| **Breaks**, 1,849 states | **The code breaches it.** `otpRedeem` checks the ticket, then awaits three times, then sends the code without checking again; a dismissal or a removal inside those awaits still yields a code. `OtpRecheck-NoCodeAfterEnd` holds in 14,976 states with the second check. |
-| `ApprovalBindsTheKey` |Otp| **Holds**, 17,216 states | **Holds in the code** for the shipped clients, which send the version they showed, and `decideOtp` refuses another. `OtpNoVersion-ApprovalBindsTheKey` breaks in 3,381 states for an answer without a version, after a patch to another key. |
-| `HostedHoldsNoPlaintext` |Otp| **Breaks**, 3 states | **The code breaches it, by design.** `OTP_KEY_SECRET` wraps each key, and the Worker that holds the secret unwraps it to compute a code, so a dump plus the Worker's environment is enough. `docs/hosted-inbox-encryption.md` says so. `OtpDeviceWrap-HostedHoldsNoPlaintext` holds in 17,216 states with the wrap on the person's device. |
+| `NoCodeWithoutApproval` |Otp| **Breaks**, 13 states | **The code breaches it in your own inbox**, and in a hosted one whose owner paired the machine that runs the agent. An agent that runs as the inbox's user reads `otp-keys.json` and computes any code itself; one holding `owner-token` or `owner.json` approves its own card. `OtpHostedBrowser-NoCodeWithoutApproval` holds in 14,976 states, where no owner credential is on the machine. |
+| `OneCodePerApproval` |Otp| **Holds**, 14,976 states | **Holds in the code.** `issuedAt` refuses a second redemption, `claimedTickets` covers the window inside one call, and `redeemLive` reads `issuedAt` again after each await. `OtpNoClaim-OneCodePerApproval` breaks in 4,109 states and `OtpNoOnce-OneCodePerApproval` in 3,776. |
+| `NoCodeToUnauthorizedAgent` |Otp| **Breaks**, 14 states | **The code breaches it.** The allowlist stores the agent id the card carries, and `postCard` takes that id from the request, so a session sharing the machine's agent token claims an allowed id and receives the code sealed to its own key. SPEC.md gives the approval as the guard, which leaves this as a limit rather than a defect. |
+| `NoCodeAfterEnd` |Otp| **Holds**, 14,976 states | **Holds in the code** since #302: `redeemLive` reads the ticket and the key record after each await, so a dismissal, a removal or an allowlist change inside the window answers 410, 409 or 403 and no code leaves. `OtpNoRecheck-NoCodeAfterEnd` breaks in 1,849 states as the build before #302 did. |
+| `ApprovalBindsTheKey` |Otp| **Holds**, 14,976 states | **Holds in the code** for the released clients, which send the version they showed, and `decideOtp` refuses another. `OtpNoVersion-ApprovalBindsTheKey` breaks in 3,361 states for an answer without a version, after a patch to another key. |
+| `HostedHoldsNoPlaintext` |Otp| **Breaks**, 3 states | **The code breaches it, by design.** `OTP_KEY_SECRET` wraps each key, and the Worker that stores the secret unwraps it to compute a code, so a dump plus the Worker's environment is enough. `docs/hosted-inbox-encryption.md` says so. `OtpDeviceWrap-HostedHoldsNoPlaintext` holds in 14,976 states with the wrap on the person's device. |
 | `ApprovalFromPerson` |Approve| **Holds**, 41 states | **Holds in the code.** The answer route calls `owner()`, and `openPrivileged` runs only inside it. `ApproveAgent-ApprovalFromPerson` breaks in 27 states without that call. |
 | `OneCommandOnOneMachine` |Approve| **Holds**, 41 states | **Holds in the code.** `commandDifference` and `machineDifference` refuse the run on the first differing character. `ApproveNoCheck-OneCommandOnOneMachine` breaks in 11 states without them. |
 | `PasswordStaysWithTheBroker` |Approve| **Holds**, 41 states | **Holds in the code.** The page seals to the key `GET /v1/privileged/key` answers, and `openPrivileged` deletes the field from `values` before it runs anything. `ApproveAgentKey-PasswordStaysWithTheBroker` breaks in 2 states when the page seals to the key on the card. |
@@ -270,12 +270,12 @@ The question the three earlier `Otp` rows did not ask is who can make the inbox 
 
 | Invariant | Local, same user | Local, other user | Hosted, browser owner | Hosted, owner file |
 | --- | --- | --- | --- | --- |
-| `NoCodeWithoutApproval` | **Breaks**, 13 | Holds, 17,216 | Holds, 17,216 | **Breaks**, 519 |
-| `OneCodePerApproval` | Holds, 136,200 | Holds, 17,216 | Holds, 17,216 | Holds, 52,576 |
+| `NoCodeWithoutApproval` | **Breaks**, 13 | Holds, 14,976 | Holds, 14,976 | **Breaks**, 519 |
+| `OneCodePerApproval` | Holds, 127,720 | Holds, 14,976 | Holds, 14,976 | Holds, 44,896 |
 | `NoCodeToUnauthorizedAgent` | **Breaks**, 14 | **Breaks**, 858 | **Breaks**, 858 | **Breaks**, 572 |
-| `NoCodeAfterEnd` | **Breaks**, 2,713 | **Breaks**, 1,849 | **Breaks**, 1,849 | **Breaks**, 1,695 |
-| `ApprovalBindsTheKey` | Holds, 136,200 | Holds, 17,216 | Holds, 17,216 | Holds, 52,576 |
-| `HostedHoldsNoPlaintext` | Holds, 136,200 | Holds, 17,216 | **Breaks**, 3 | **Breaks**, 3 |
+| `NoCodeAfterEnd` | Holds, 127,720 | Holds, 14,976 | Holds, 14,976 | Holds, 44,896 |
+| `ApprovalBindsTheKey` | Holds, 127,720 | Holds, 14,976 | Holds, 14,976 | Holds, 44,896 |
+| `HostedHoldsNoPlaintext` | Holds, 127,720 | Holds, 14,976 | **Breaks**, 3 | **Breaks**, 3 |
 
 `NoCodeWithoutApproval`, 13 states, local with the agent as the inbox's user:
 
@@ -291,7 +291,7 @@ The inbox saved `npm` in `otp-keys.json`, mode 0600 in a folder of mode 0700 (`s
 Enroll → Post → Approve → RedeemStart → RedeemFinish   ✗ NoCodeWithoutApproval   (approval.by = "agent")
 ```
 
-The agent posts its own card, then answers it with the owner token it read from `owner.json`. `readOtp` (`src/core/inbox.ts:2901`) checks the role on the token, and the token is an owner token. The person never saw the card. A hosted inbox whose only owner credential is a browser does not have this path: `OtpHostedBrowser-NoCodeWithoutApproval` holds in 17,216 states.
+The agent posts its own card, then answers it with the owner token it read from `owner.json`. `readOtp` (`src/core/inbox.ts:2901`) checks the role on the token, and the token is an owner token. The person never saw the card. A hosted inbox whose only owner credential is a browser does not have this path: `OtpHostedBrowser-NoCodeWithoutApproval` holds in 14,976 states.
 
 `NoCodeToUnauthorizedAgent`, 858 states, either hosted deployment:
 
@@ -300,27 +300,27 @@ Enroll → Post(a2 claims a1) → Read → Approve → RedeemStart → RedeemFin
 ✗ NoCodeToUnauthorizedAgent
 ```
 
-`npm` allows `a1`. Session `a2` posts the card with `agent: "a1"` (`postCard`, `src/core/inbox.ts:899`), which `checkOtp` (`:2888`) accepts because the id is allowed. The person reads a card that says `a1` and approves it, and the code is sealed to `a2`'s key, which is the only private key in that session's memory. The allowlist names an id, and an id is a claim. `OtpNotSelfReported-NoCodeToUnauthorizedAgent` holds in 5,000 states when the card names its poster.
+`npm` allows `a1`. Session `a2` posts the card with `agent: "a1"` (`postCard`, `src/core/inbox.ts:899`), which `checkOtp` (`:2888`) accepts because the id is allowed. The person reads a card that says `a1` and approves it, and the code is sealed to `a2`'s key, which is the only private key in that session's memory. The allowlist stores an id, and the card supplies the id. `OtpNotSelfReported-NoCodeToUnauthorizedAgent` holds in 5,000 states when the card names its poster.
 
-`NoCodeAfterEnd`, 1,849 states, the code as merged:
+`NoCodeAfterEnd`, 1,849 states, the build before #302:
 
 ```
 Enroll → Post → Read → Approve → RedeemStart → Dismiss → RedeemFinish
 ✗ NoCodeAfterEnd
 ```
 
-`otpRedeem` runs its checks (`src/core/inbox.ts:3006-3019`), claims the ticket in memory, then awaits `store.load`, `issueCode` and `sealValue` (`:3025-3028`). Its comment says "From here on nothing awaits" (`:3033`), which is true of the writes below it. The dismissal lands in one of those three awaits, `dismiss` ends the ticket (`endCardTickets`, `:2601`, #252) and tells the person `Nothing was sent to the agent`, and the code leaves anyway. Removal of the key lands the same way: the record is deleted before the awaits, the key was read inside them, and nothing asks again.
+That build checked the ticket (`src/core/inbox.ts:3006-3019`), claimed it, then awaited `store.load`, `issueCode` and `sealValue` (`:3025-3030`) and sent the code without asking again. The dismissal landed in one of those awaits, `dismiss` ended the ticket (`endCardTickets`, `:2601`, #252) and told the person `Nothing was sent to the agent`, and the code left anyway.
 
-`OtpRecheck-NoCodeAfterEnd` holds in 14,976 states when `otpRedeem` re-reads the ticket, the record and the allowlist after its awaits, which is two `store.get` calls after the last await and no new state.
+#302 added `redeemLive` (`:3056`), which reads the ticket and the key record after each await and refuses a dismissal, a removal, an allowlist change or a ticket another call issued. `OtpHostedBrowser-NoCodeAfterEnd` holds in 14,976 states with it, and `OtpNoRecheck-NoCodeAfterEnd` is the calibration that breaks without it.
 
-`ApprovalBindsTheKey`, 3,381 states, an answer that omits the version:
+`ApprovalBindsTheKey`, 3,361 states, an answer that omits the version:
 
 ```
 Enroll → Enroll → Post(k1) → Read → Patch(k2) → Approve → RedeemStart → RedeemFinish
 ✗ ApprovalBindsTheKey
 ```
 
-`decideOtp` refuses an approval when `version !== card.version`, and the page (`web/app.js:671`) and the terminal client (`src/tui/app.ts:165`) send the version they showed. `Number(input.version ?? card.version)` takes the card's own version when a caller sends none, so an HTTP client that omits it approves a key it never showed. The shipped clients are safe, and the guard is the client's. `OtpNoVersion-ApprovalBindsTheKey` prices it.
+`decideOtp` refuses an approval when `version !== card.version`, and the page (`web/app.js:671`) and the terminal client (`src/tui/app.ts:165`) send the version they showed. `Number(input.version ?? card.version)` takes the card's own version when a caller sends none, so an HTTP client that omits it approves a key it never showed. The released clients are safe, and the guard sits on the client side of the wire. `OtpNoVersion-ApprovalBindsTheKey` prices it.
 
 `HostedHoldsNoPlaintext`, 3 states:
 
@@ -328,9 +328,9 @@ Enroll → Enroll → Post(k1) → Read → Patch(k2) → Approve → RedeemStar
 Enroll   ✗ HostedHoldsNoPlaintext
 ```
 
-The hosted key store encrypts with a key that HKDF derives from `OTP_KEY_SECRET` and the inbox's id (`src/cloudflare/otp-keys.ts`), and the Worker that computes a code holds the secret too. The encryption covers a dump of the Durable Object's storage alone. `docs/hosted-inbox-encryption.md` states it: `OTP_KEY_SECRET` belongs to the Worker, so the operator can decrypt it. `OtpDeviceWrap-HostedHoldsNoPlaintext` holds in 17,216 states with the wrap on the person's device, which is what that document's plan moves to.
+The hosted key store encrypts with a key that HKDF derives from `OTP_KEY_SECRET` and the inbox's id (`src/cloudflare/otp-keys.ts`), and the Worker that computes a code stores the secret too. The encryption covers a dump of the Durable Object's storage alone. `docs/hosted-inbox-encryption.md` states it: `OTP_KEY_SECRET` belongs to the Worker, so the operator can decrypt it. `OtpDeviceWrap-HostedHoldsNoPlaintext` holds in 14,976 states with the wrap on the person's device, which is what that document's plan moves to.
 
-The earlier rows keep their meaning. `TicketEndsWithTheCard` now holds in the code, since #252: `Otp-TicketEndsWithTheCard` passes in 17,216 states, and `OtpKeepTicket-TicketEndsWithTheCard` breaks in 337 without `endCardTickets`. `TicketOnce` is `OneCodePerApproval`, and `KeyStaysInTheStore` still holds: `OtpLeak-KeyStaysInTheStore` breaks in 826 states when the record keeps the bytes.
+The earlier rows keep their meaning. `TicketEndsWithTheCard` now holds in the code, since #252: `Otp-TicketEndsWithTheCard` passes in 14,976 states, and `OtpKeepTicket-TicketEndsWithTheCard` breaks in 337 without `endCardTickets`. `TicketOnce` is `OneCodePerApproval`, and `KeyStaysInTheStore` still holds: `OtpLeak-KeyStaysInTheStore` breaks in 826 states when the record keeps the bytes.
 
 ### The pairing code is decoration
 
@@ -411,47 +411,46 @@ Each row is one file, named without `.cfg`, as `run-all.sh` prints it.
 | `InviteLoose-OnlyItsOwnInbox` | **Breaks**, 11 states |
 | `Invite-OnlyItsOwnInbox` | **Holds**, 164 states |
 | `Invite-SpendsOnce` | **Holds**, 164 states |
-| `Otp-KeyStaysInTheStore` | **Holds**, 17,216 states |
-| `Otp-TicketEndsWithTheCard` | **Holds**, 17,216 states |
-| `Otp-TicketOnce` | **Holds**, 17,216 states |
-| `OtpDeviceWrap-HostedHoldsNoPlaintext` | **Holds**, 17,216 states |
-| `OtpHostedBrowser-ApprovalBindsTheKey` | **Holds**, 17,216 states |
+| `Otp-KeyStaysInTheStore` | **Holds**, 14,976 states |
+| `Otp-TicketEndsWithTheCard` | **Holds**, 14,976 states |
+| `Otp-TicketOnce` | **Holds**, 14,976 states |
+| `OtpDeviceWrap-HostedHoldsNoPlaintext` | **Holds**, 14,976 states |
+| `OtpHostedBrowser-ApprovalBindsTheKey` | **Holds**, 14,976 states |
 | `OtpHostedBrowser-HostedHoldsNoPlaintext` | **Breaks**, 3 states |
-| `OtpHostedBrowser-NoCodeAfterEnd` | **Breaks**, 1,849 states |
+| `OtpHostedBrowser-NoCodeAfterEnd` | **Holds**, 14,976 states |
 | `OtpHostedBrowser-NoCodeToUnauthorizedAgent` | **Breaks**, 858 states |
-| `OtpHostedBrowser-NoCodeWithoutApproval` | **Holds**, 17,216 states |
-| `OtpHostedBrowser-OneCodePerApproval` | **Holds**, 17,216 states |
-| `OtpHostedOwnerFile-ApprovalBindsTheKey` | **Holds**, 52,576 states |
+| `OtpHostedBrowser-NoCodeWithoutApproval` | **Holds**, 14,976 states |
+| `OtpHostedBrowser-OneCodePerApproval` | **Holds**, 14,976 states |
+| `OtpHostedOwnerFile-ApprovalBindsTheKey` | **Holds**, 44,896 states |
 | `OtpHostedOwnerFile-HostedHoldsNoPlaintext` | **Breaks**, 3 states |
-| `OtpHostedOwnerFile-NoCodeAfterEnd` | **Breaks**, 1,695 states |
+| `OtpHostedOwnerFile-NoCodeAfterEnd` | **Holds**, 44,896 states |
 | `OtpHostedOwnerFile-NoCodeToUnauthorizedAgent` | **Breaks**, 572 states |
 | `OtpHostedOwnerFile-NoCodeWithoutApproval` | **Breaks**, 519 states |
-| `OtpHostedOwnerFile-OneCodePerApproval` | **Holds**, 52,576 states |
+| `OtpHostedOwnerFile-OneCodePerApproval` | **Holds**, 44,896 states |
 | `OtpKeepTicket-TicketEndsWithTheCard` | **Breaks**, 337 states |
 | `OtpLeak-KeyStaysInTheStore` | **Breaks**, 826 states |
-| `OtpLocalOtherUser-ApprovalBindsTheKey` | **Holds**, 17,216 states |
-| `OtpLocalOtherUser-HostedHoldsNoPlaintext` | **Holds**, 17,216 states |
-| `OtpLocalOtherUser-NoCodeAfterEnd` | **Breaks**, 1,849 states |
+| `OtpLocalOtherUser-ApprovalBindsTheKey` | **Holds**, 14,976 states |
+| `OtpLocalOtherUser-HostedHoldsNoPlaintext` | **Holds**, 14,976 states |
+| `OtpLocalOtherUser-NoCodeAfterEnd` | **Holds**, 14,976 states |
 | `OtpLocalOtherUser-NoCodeToUnauthorizedAgent` | **Breaks**, 858 states |
-| `OtpLocalOtherUser-NoCodeWithoutApproval` | **Holds**, 17,216 states |
-| `OtpLocalOtherUser-OneCodePerApproval` | **Holds**, 17,216 states |
-| `OtpLocalSameUser-ApprovalBindsTheKey` | **Holds**, 136,200 states |
-| `OtpLocalSameUser-HostedHoldsNoPlaintext` | **Holds**, 136,200 states |
-| `OtpLocalSameUser-NoCodeAfterEnd` | **Breaks**, 2,713 states |
+| `OtpLocalOtherUser-NoCodeWithoutApproval` | **Holds**, 14,976 states |
+| `OtpLocalOtherUser-OneCodePerApproval` | **Holds**, 14,976 states |
+| `OtpLocalSameUser-ApprovalBindsTheKey` | **Holds**, 127,720 states |
+| `OtpLocalSameUser-HostedHoldsNoPlaintext` | **Holds**, 127,720 states |
+| `OtpLocalSameUser-NoCodeAfterEnd` | **Holds**, 127,720 states |
 | `OtpLocalSameUser-NoCodeToUnauthorizedAgent` | **Breaks**, 14 states |
 | `OtpLocalSameUser-NoCodeWithoutApproval` | **Breaks**, 13 states |
-| `OtpLocalSameUser-OneCodePerApproval` | **Holds**, 136,200 states |
+| `OtpLocalSameUser-OneCodePerApproval` | **Holds**, 127,720 states |
 | `OtpNoAllow-NoCodeToUnauthorizedAgent` | **Breaks**, 876 states |
-| `OtpNoClaim-OneCodePerApproval` | **Breaks**, 4,155 states |
+| `OtpNoClaim-OneCodePerApproval` | **Breaks**, 4,109 states |
 | `OtpNoClock-NoCodeAfterEnd` | **Breaks**, 1,849 states |
-| `OtpNoOnce-OneCodePerApproval` | **Breaks**, 3,816 states |
+| `OtpNoOnce-OneCodePerApproval` | **Breaks**, 3,776 states |
 | `OtpNoOwnerCheck-NoCodeWithoutApproval` | **Breaks**, 519 states |
 | `OtpNoOwnerCheckNoFile-NoCodeWithoutApproval` | **Breaks**, 519 states |
 | `OtpNoRecheck-NoCodeAfterEnd` | **Breaks**, 1,849 states |
-| `OtpNoVersion-ApprovalBindsTheKey` | **Breaks**, 3,381 states |
+| `OtpNoVersion-ApprovalBindsTheKey` | **Breaks**, 3,361 states |
 | `OtpNotSelfReported-NoCodeToUnauthorizedAgent` | **Holds**, 5,000 states |
-| `OtpRecheck-NoCodeAfterEnd` | **Holds**, 14,976 states |
-| `OtpReplay-TicketOnce` | **Breaks**, 3,816 states |
+| `OtpReplay-TicketOnce` | **Breaks**, 3,776 states |
 | `Pair-CodeProvesClient` | **Breaks**, 25 states |
 | `Pair-ExpiryEndsTheRequest` | **Holds**, 4,764 states |
 | `PairMintsOnAsk-UnapprovedReadsNothing` | **Breaks**, 2 states |
@@ -502,7 +501,7 @@ Each row is one file, named without `.cfg`, as `run-all.sh` prints it.
 | `Token-SealedNeverForwarded` | **Holds**, 1,536 states |
 | `TokenUnguarded-NoRoleEscalation` | **Breaks**, 10 states |
 
-Fifty-six configurations hold and Sixty-five break. The three `Report-*` rows without `Forward` model the daemon before #314, and they are the calibration for the forwarding change. A row the sections above do not name is a calibration: it restores one guard, or drops one, so the invariant beside it has a price.
+Sixty-seven configurations hold and Sixty-nine break. The three `Report-*` rows without `Forward` model the daemon before #314, and they are the calibration for the forwarding change. A row the sections above do not name is a calibration: it restores one guard, or drops one, so the invariant beside it has a price.
 
 ## The record of a secret
 
