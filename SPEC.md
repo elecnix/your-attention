@@ -802,7 +802,7 @@ A key belongs to the inbox. At enrollment, the person names the sessions allowed
 session stray may not ask for a code from the key npm. The person allows it with `your-attention otp allow npm stray`, then the session posts the card again
 ```
 
-The session reports its agent id, and every session that holds the machine's agent token can report any id. The allowlist only stops sessions from asking by mistake. The approval decides. Even a session that copies an allowed id gets a code only for a card it posted itself, sealed to its own key, after the person reads that card and approves it.
+The session reports its agent id, and a credential can put only the sessions it connected on an otp card, so the inbox refuses one that specifies another live credential's session with 403. The machine's agent token still lets any session report any id, so the allowlist only stops sessions from asking by mistake. The approval decides. Even a session that copies an allowed id gets a code only for a card it posted itself, sealed to its own key, after the person reads that card and approves it. Redemption reads the credential again, so a ticket stops working once another credential has connected the session it specifies.
 
 ### The otp widget
 
