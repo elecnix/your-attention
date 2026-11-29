@@ -102,7 +102,13 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
     const place = async () => ({ ...origin, name: sessionName.read(), ...(await herdrPlace(pane)) });
     // A one-time code becomes a grant inside card_otp, and the Bash hooks read it from the socket the first grant opens.
     const deliver = async () => ((await openSecretSocket()) ? undefined : `This session could not open the socket its Bash commands read secrets from (${socketError}), so commands do not get the code. Tell the person.`);
-    return text(await runTool({ inbox: need(), secrets, agent, origin: place, arrival: 'as a channel event', deliverGrants: deliver, asked: () => answeringAsk }, req.params.name, args));
+    const answer = text(await runTool({ inbox: need(), secrets, agent, origin: place, arrival: 'as a channel event', deliverGrants: deliver, asked: () => answeringAsk }, req.params.name, args));
+    // A card that asks for a secret opens the socket too, so the hook can refuse a command that reads the name before
+    // the person answers. A failure is logged and does not fail the post.
+    // The open is awaited: the person answers, and the session's next command reads the name, so a command that arrives
+    // before the socket exists would run without the refusal.
+    if (req.params.name === 'card_post' && secrets.askedFor) await openSecretSocket();
+    return answer;
   } catch (e) {
     return { ...text(String((e as Error).message)), isError: true };
   }

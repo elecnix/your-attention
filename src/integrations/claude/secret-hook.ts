@@ -31,6 +31,11 @@ export async function handle(mode: 'secret-pre' | 'secret-post', input: HookInpu
   if (!fs.existsSync(file)) return undefined;
   const command = input.tool_input?.['command'];
   if (typeof command !== 'string') return undefined;
+  // A value that never arrived must not reach the person as the tool's own authentication error.
+  const refused = await ask(file, { op: 'guard', command });
+  if (typeof refused?.['error'] === 'string') {
+    return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: refused['error'] } };
+  }
   const reply = await ask(file, { op: 'token' });
   const token = reply?.['token'];
   if (typeof token !== 'string') return undefined;

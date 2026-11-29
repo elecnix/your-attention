@@ -37,7 +37,7 @@ function privateDir(dir: string): void {
   if ((st.mode & 0o077) !== 0) fs.chmodSync(dir, 0o700);
 }
 
-type Request = { op: 'token' } | { op: 'env'; token: string } | { op: 'mask'; value: unknown };
+type Request = { op: 'token' } | { op: 'env'; token: string } | { op: 'mask'; value: unknown } | { op: 'guard'; command: string };
 
 /** Serve the grants of `agent` on the socket of `session`, until `close`. `owns` says whether this server's socket is
  * still the one at its path: another channel of the same session replaces it with one that holds none of these grants, and
@@ -79,6 +79,12 @@ export async function serveSecrets(secrets: SecretRequests, agent: string, sessi
       return { env };
     }
     if (req.op === 'mask') return { value: secrets.maskDeep(req.value) };
+    // A command that reads a name the session asked for, with no live grant behind it, fails with the card rather than
+    // in the tool's own authentication error.
+    if (req.op === 'guard') {
+      const why = secrets.missingIn(req.command, agent);
+      return why ? { error: why } : {};
+    }
     return { error: 'unknown request' };
   };
   const server = net.createServer((sock) => {

@@ -396,7 +396,7 @@ The built-in widget `secret` asks for one value, such as an API key, on a card o
 key = widget secret {"name": "OLLAMA_API_KEY"}
 ```
 
-`name` is a variable name. The `card_post` tool of each harness integration fills `publicKey`, an RSA-OAEP public key as JSON Web Key text, and keeps the private key in the memory of its session, under the posted card's id. A revision of the card makes a new key pair, and the session keeps the earlier keys, so an answer sealed for an earlier version still opens. The widget places a form with one field:
+`name` is a variable name, and `purpose` is one optional line that says what the value is for, such as the deploy it authorizes: the session quotes it in the line it reads with the grant, and in a refusal. The `card_post` tool of each harness integration fills `publicKey`, an RSA-OAEP public key as JSON Web Key text, and keeps the private key in the memory of its session, under the posted card's id. A revision of the card makes a new key pair, and the session keeps the earlier keys, so an answer sealed for an earlier version still opens. The widget places a form with one field:
 
 ```
 key = Form("OLLAMA_API_KEY", key_buttons, [key_field])
@@ -556,6 +556,8 @@ Hooks, answer webhooks and triage get the answer without these fields, as for th
 ### Delivery in the session
 
 The integration opens the sealed value in memory. The session's grant store, `src/secrets/grant.ts`, keeps it with the idle window, the ceiling from `until` and the inbox's `case`, or for the `secret` widget a case id the session makes, and nothing writes it to a file. The model reads a line with the secret's name, the case id and both deadlines. That line says that every command it runs gets `$NAME`, and it never shows the value or a path. While the grant lives, the harness adds the variable to the environment of each command it starts. Each command counts as a use.
+
+When no live grant holds a name that a card of the session asked for, a command that reads that name fails before it runs. The refusal reports the card, whether it waits for an answer or the grant ended, and the purpose its placement gave. A shell that expands a missing name sends, say, an Authorization header with nothing in it, and the error that follows reads as an expired login rather than as an absent value, which is what the refusal prevents. pi refuses in its `tool_call` handler, for `bash` and `bash_bg`. Claude Code refuses in its `secret-pre` hook, and the channel opens the session's socket as soon as a card requests a sealed value, rather than at the first grant, so the first refused command finds it. A `secret_access` field is covered on the same terms once the card's placement gave the field a name.
 
 A `revoke` event ends the grant before the next command, and the model reads that the person revoked it. The session ignores a revoke for a grant it doesn't hold. The inbox sends one of those when it kept a revoke across a restart. When a later answer declines or revokes the same name, the earlier grant ends, because the newest decision about a name is the one that counts. If the stream delivers an answer after its `until`, the session doesn't hold a grant for it, and the model reads that it ended. A declined field doesn't become a grant, and neither does one the inbox already marked `revokedAt`.
 

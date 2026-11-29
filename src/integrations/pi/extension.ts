@@ -274,11 +274,16 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
   // A shell that cannot read a live grant fails the command with the reason, because running it with the variable
   // empty reports an expired login, not an absent code. A command that needs no secret runs as the model wrote it.
   pi.on('tool_call', async (event) => {
-    if (!SHELL_TOOLS.includes(event.toolName) || !shell) return undefined;
-    // This extension's own `bash` already gets the grants from its spawn hook, with no token and no second process.
-    if (event.toolName === 'bash' && bashIsOurs) return undefined;
+    if (!SHELL_TOOLS.includes(event.toolName)) return undefined;
     const command = event.input['command'];
     if (typeof command !== 'string') return undefined;
+    // A command that reads a name this session asked for, with no live grant behind it, fails here and names the card:
+    // a value that never arrived must not reach the person as the tool's own authentication error.
+    const missing = secrets.missingIn(command, agent);
+    if (missing) return { block: true, reason: missing };
+    if (!shell) return undefined;
+    // This extension's own `bash` already gets the grants from its spawn hook, with no token and no second process.
+    if (event.toolName === 'bash' && bashIsOurs) return undefined;
     let rewritten: string | undefined;
     try {
       rewritten = await shell.apply(command);

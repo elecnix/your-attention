@@ -1,0 +1,67 @@
+// A command that reads a name this session asked the person for, while no live grant holds it, must fail with the card
+// rather than run with an empty variable: an empty NPM_TOKEN makes npm answer with a browser-auth challenge, and a
+// person reading that debugs the wrong thing for an hour.
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { sealValue } from '../../src/core/sealed.ts';
+import { SecretRequests } from '../../src/integrations/secrets.ts';
+import type { Answer, Card } from '../../src/core/types.ts';
+
+const AGENT = 'pi:s1';
+const NOW = 1_800_000_000_000;
+
+/** The key the card places, which an answer to it seals to. */
+function keyOf(body: string): JsonWebKey {
+  const line = body.split('\n').find((l) => l.includes('widget secret'))!;
+  return JSON.parse(String((JSON.parse(line.slice(line.indexOf('{'))) as { publicKey: string }).publicKey)) as JsonWebKey;
+}
+
+/** A session that posted the card asking for `name`, and what an answer to it seals to. */
+async function asked(secrets: SecretRequests, name: string, purpose?: string) {
+  const body = `key = widget secret ${JSON.stringify({ name, ...(purpose === undefined ? {} : { purpose }) })}`;
+  const sealing = await secrets.prepare(body);
+  const card = { id: `card-${name}`, title: `Need ${name}`, agent: AGENT, secrets: [name], body: sealing.body } as unknown as Card;
+  sealing.keep(card.id);
+  return { card, publicKey: keyOf(sealing.body!) };
+}
+
+describe('a command that reads a secret the session asked for', () => {
+  it('stops with the card and the purpose it waits on, before the person answers', async () => {
+    const secrets = new SecretRequests(() => NOW);
+    const { card } = await asked(secrets, 'DEPLOY_TOKEN', 'the release deploy');
+    const why = secrets.missingIn('deploy --token "$DEPLOY_TOKEN"', AGENT);
+    assert.match(why ?? '', new RegExp(card.id));
+    assert.match(why ?? '', /the release deploy/);
+    assert.match(why ?? '', /waiting/);
+  });
+
+  it('leaves a command alone while the grant lives, and names the ended grant once it does not', async () => {
+    let now = NOW;
+    const secrets = new SecretRequests(() => now);
+    const { card, publicKey } = await asked(secrets, 'DEPLOY_TOKEN', 'the release deploy');
+    const answer = { card: card.id, version: 1, comment: '', savedAt: now, values: { DEPLOY_TOKEN: await sealValue(publicKey, 'a-deploy-token-not-real') } } as unknown as Answer;
+    const line = (await secrets.receiveDetail(card, answer)).text;
+    assert.match(line, /The card asked for it for the release deploy, so give it to the one command that does that\./);
+    assert.equal(secrets.missingIn('deploy --token "$DEPLOY_TOKEN"', AGENT), undefined);
+    // A deploy that outlives its ceiling must not run with the variable empty.
+    now += 2 * 60 * 60_000;
+    assert.match(secrets.missingIn('deploy --token "$DEPLOY_TOKEN"', AGENT) ?? '', /ended/);
+  });
+
+  it('reports nothing waiting once the person declines the card', async () => {
+    const secrets = new SecretRequests(() => NOW);
+    const { card } = await asked(secrets, 'DEPLOY_TOKEN', 'the release deploy');
+    await secrets.receiveDetail(card, { card: card.id, version: 1, comment: '', savedAt: NOW, values: { DEPLOY_TOKEN: { decline: true } } } as unknown as Answer);
+    assert.equal(secrets.missingIn('deploy --token "$DEPLOY_TOKEN"', AGENT), undefined);
+  });
+
+  it('reads a reference the shell expands, and leaves text and names nobody asked for alone', async () => {
+    const secrets = new SecretRequests(() => NOW);
+    await asked(secrets, 'DEPLOY_TOKEN');
+    assert.equal(secrets.missingIn("echo 'deploy --token \"$DEPLOY_TOKEN\"'", AGENT), undefined);
+    assert.equal(secrets.missingIn('printf %s \\$DEPLOY_TOKEN', AGENT), undefined);
+    assert.equal(secrets.missingIn('deploy --token "$OTHER_TOKEN"', AGENT), undefined);
+    assert.equal(secrets.missingIn('deploy --token "$DEPLOY_TOKEN"', AGENT) === undefined, false);
+    assert.equal(secrets.missingIn('deploy --token "${DEPLOY_TOKEN:?no token}"', AGENT) === undefined, false);
+  });
+});

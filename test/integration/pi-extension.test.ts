@@ -254,6 +254,27 @@ describe('a pi whose bash tool another extension owns', { skip: process.platform
     }
   });
 
+  it('stops a command that reads a secret before the person answers, and names the card', async () => {
+    const stand = piWithAnotherBash('pi-session-guard');
+    yourAttention(stand.api as never, async () => piTools);
+    await stand.on.get('session_start')?.({}, stand.context);
+    try {
+      await until(async () => (await state()).presence['pi:pi-session-guard']?.online);
+      await stand.registered.get('card_post')!.execute('call', { id: 'guard-card', title: 'Deploy token', body: 'root = Card([key])\nkey = widget secret {"name": "DEPLOY_TOKEN", "purpose": "the release deploy"}' }, undefined, undefined, stand.context);
+      // The value has not arrived, so the one command that needs it fails with the card rather than with npm's own
+      // authentication error. A command that reads no secret runs as the model wrote it.
+      assert.equal(await stand.run('bash', { command: 'printf %s "$DEPLOY_TOKEN"' }), 'blocked: This command reads DEPLOY_TOKEN, waiting on card guard-card for the release deploy, so it would run without the value. It did not run.');
+      assert.equal(await stand.run('bash', { command: 'echo fine' }), 'fine\n');
+      const card = ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.id === 'guard-card');
+      const publicKey = JSON.parse(JSON.parse(/SecretInput\("DEPLOY_TOKEN", ("(?:[^"\\]|\\.)*")\)/.exec(card!.body!)![1]!)) as JsonWebKey;
+      await h.owner('POST', '/v1/cards/guard-card/answer', { values: { DEPLOY_TOKEN: await seal(publicKey, 'deploy-token-not-real') } });
+      await until(() => stand.notes.find((m) => m.includes('guard-card')));
+      assert.equal(await stand.run('bash', { command: 'printf %s "$DEPLOY_TOKEN"' }), '[secret DEPLOY_TOKEN]');
+    } finally {
+      await stand.on.get('session_shutdown')?.({}, stand.context);
+    }
+  });
+
   it('keeps the grants and the socket a resumed session of the same id still holds', async () => {
     // pi reports session_start again when a session starts again in this process, and the grant it already received has
     // not ended, so the commands of the resumed session still read it.

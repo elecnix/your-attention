@@ -178,6 +178,28 @@ describe('the Claude Code channel', () => {
     for (const dir of [h.home, RUNTIME]) assert.deepEqual(filesHolding(dir, 'demo-value-not-real'), [], `no file under ${dir} holds the value`);
   });
 
+  it('refuses a Bash command that reads a secret before the person answers, and names the card', { skip: process.platform === 'win32' ? 'the session\'s commands read a Unix socket, which Windows does not serve' : false }, async () => {
+    const body = 'root = Card([key])\nkey = widget secret {"name": "GUARDED_TOKEN", "purpose": "the release deploy"}';
+    const posted = await mcp.callTool({ name: 'card_post', arguments: { id: 'cc-guard', title: 'Deploy token', text: 'For the release deploy.', body } });
+    assert.match(JSON.stringify(posted.content), /Posted card cc-guard/);
+    const env = { XDG_RUNTIME_DIR: RUNTIME };
+    // Posting the card opens the socket the hook asks, so the very first command that reads the name is refused.
+    const pre = await runHook(h, 'secret-pre', { session_id: SESSION, tool_name: 'Bash', tool_input: { command: 'printf %s "$GUARDED_TOKEN"' } }, { env });
+    const verdict = (JSON.parse(pre.out) as { hookSpecificOutput: { permissionDecision?: string; permissionDecisionReason?: string } }).hookSpecificOutput;
+    assert.equal(verdict.permissionDecision, 'deny');
+    assert.match(verdict.permissionDecisionReason ?? '', /GUARDED_TOKEN, waiting on card cc-guard for the release deploy/);
+    // A command that reads no secret runs as written.
+    const plain = await runHook(h, 'secret-pre', { session_id: SESSION, tool_name: 'Bash', tool_input: { command: 'echo fine' } }, { env });
+    assert.doesNotMatch(plain.out, /permissionDecision/);
+    // Once the person answers, the same command reads the value.
+    const card = ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.id === 'cc-guard');
+    const publicKey = JSON.parse(JSON.parse(/SecretInput\("GUARDED_TOKEN", ("(?:[^"\\]|\\.)*")\)/.exec(card!.body!)![1]!)) as JsonWebKey;
+    assert.equal((await h.owner('POST', '/v1/cards/cc-guard/answer', { values: { GUARDED_TOKEN: await seal(publicKey, 'guarded-value-not-real') } })).status, 200);
+    await until(() => notes.find((n) => n.meta.card_id === 'cc-guard'));
+    const second = await runHook(h, 'secret-pre', { session_id: SESSION, tool_name: 'Bash', tool_input: { command: 'printf %s "$GUARDED_TOKEN"' } }, { env });
+    assert.match((JSON.parse(second.out) as { hookSpecificOutput: { updatedInput?: { command: string } } }).hookSpecificOutput.updatedInput?.command ?? '', /^eval "\$\(/);
+  });
+
   it('refuses a secret sealed after the agent closed the card, so the person is never told a key arrived', async () => {
     const posted = await mcp.callTool({ name: 'card_post', arguments: { id: 'cc-late-key', title: 'Need the demo key', text: 'To set the CI secret.', body: 'root = Card([key])\nkey = widget secret {"name": "LATE_API_KEY"}' } });
     assert.match(JSON.stringify(posted.content), /Posted card cc-late-key/);

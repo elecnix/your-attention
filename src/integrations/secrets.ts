@@ -29,6 +29,11 @@ export class SecretRequests {
   private readonly grants: Grants;
   private readonly redactor = new Redactor();
   private readonly now: () => number;
+  /** name -> the card that asked for it and the purpose it gave, for each sealed field this session posted. */
+  private readonly asked = new Map<string, { card: string; purpose?: string }>();
+  /** Every name this session has held a grant for, so a command that outlived one hears that it ended rather than that
+   * the person never answered. */
+  private readonly granted = new Set<string>();
 
   constructor(now: () => number = Date.now) {
     this.now = now;
@@ -52,13 +57,30 @@ export class SecretRequests {
     }
     const { publicKey, privateKey } = await newSealKeys();
     const key = JSON.stringify(publicKey);
-    const sealedOnly = addToPlacements(body, 'secret', { publicKey: key });
+    // What each sealed field asks for, so a command that reads the name before the person answers can fail with the
+    // card rather than run with an empty variable.
+    const asked: { name: string; purpose?: string }[] = [];
+    const sealedOnly = addToPlacements(body, 'secret', (vars) => {
+      const name = vars['name'];
+      if (typeof name === 'string' && ENV_NAME.test(name)) {
+        const purpose = typeof vars['purpose'] === 'string' ? vars['purpose'].trim() : '';
+        asked.push({ name, ...(purpose ? { purpose } : {}) });
+      }
+      return { publicKey: key };
+    });
     const access = addToPlacements(sealedOnly.body, 'secret_access', (_vars, i) => ({ publicKey: key, ...(found[i] === undefined ? {} : { candidates: found[i] }) }));
     // A one-time code is sealed to the same key, when the session redeems the ticket the person's approval gave it.
     const codes = addToPlacements(access.body, 'otp', { publicKey: key });
     const count = sealedOnly.count + access.count + codes.count;
     if (!count) return { body, count: 0, keep: () => {} };
-    return { body: codes.body, count, keep: (id) => this.remember(id, privateKey) };
+    return {
+      body: codes.body,
+      count,
+      keep: (id) => {
+        this.remember(id, privateKey);
+        for (const a of asked) this.asked.set(a.name, { card: id, ...(a.purpose ? { purpose: a.purpose } : {}) });
+      },
+    };
   }
 
   /** Keep the private key of a card's post, newest first, so an answer sealed for an earlier version still opens. */
@@ -87,7 +109,13 @@ export class SecretRequests {
       const name = card.kind === 'secret' && card.secret ? card.secret.name : field;
       const value = answer.values[field];
       // A decline or a revoke is the newest decision about this name, so it ends a grant an earlier card gave.
-      if (isDecline(value)) { this.grants.end(card.agent, name); lines.push(`The person declined access to ${name} on card ${card.id}, so this session has no ${name}.`); continue; }
+      if (isDecline(value)) {
+        this.grants.end(card.agent, name);
+        // The card is decided, so a later command that reads the name reports nothing waiting on it.
+        this.asked.delete(name);
+        lines.push(`The person declined access to ${name} on card ${card.id}, so this session has no ${name}.`);
+        continue;
+      }
       const access = isAccessGrant(value) ? value : undefined;
       const sealed = access ? access.sealed : value;
       if (!isSealed(sealed)) { lines.push(`The person did not send ${name} on card ${card.id}.`); continue; }
@@ -124,9 +152,30 @@ export class SecretRequests {
       const mask = plain.length < MIN_MASKED
         ? `${name} is shorter than ${MIN_MASKED} characters, so output that shows it is not masked.`
         : `Output that shows the value reads [secret ${name}].`;
-      lines.push(`${this.grants.describe(grant)} Every command you run gets it as $${name} in its environment: write "$${name}" in the command, and never print the value or write it to a file. ${mask}`);
+      this.granted.add(name);
+      const purpose = this.asked.get(name)?.purpose;
+      const forWhat = purpose ? ` The card asked for it for ${purpose}, so give it to the one command that does that.` : '';
+      lines.push(`${this.grants.describe(grant)}${forWhat} Every command you run gets it as $${name} in its environment: write "$${name}" in the command, and never print the value or write it to a file. ${mask}`);
     }
     return { text: lines.join('\n'), granted };
+  }
+
+  /** The sentence for a command that reads a name this session asked for while no live grant holds it, or undefined when
+   * every name it reads is held. A shell that expands a name with no value sends, say, an Authorization header with
+   * nothing in it, and the failure that follows reads as an expired login, so the command fails here instead. */
+  missingIn(command: string, agent: string): string | undefined {
+    // A name inside single quotes, or behind an escaped dollar, is text the shell does not expand.
+    const expands = command.replace(/\\\$/g, '').replace(/'[^']*'/g, '');
+    const held = new Set(this.names(agent));
+    const asks: string[] = [];
+    for (const [name, { card, purpose }] of this.asked) {
+      if (held.has(name) || !new RegExp(`\\$\\{?${name}(?![A-Za-z0-9_])`).test(expands)) continue;
+      asks.push(this.granted.has(name)
+        ? `${name}, whose grant on card ${card} ended`
+        : `${name}, waiting on card ${card}${purpose ? ` for ${purpose}` : ''}`);
+    }
+    if (!asks.length) return undefined;
+    return `This command reads ${asks.join(' and ')}, so it would run without the value. It did not run.`;
   }
 
   /** Whether this session received the answer that gave `ticket` and still holds its card's key, so a redemption would
@@ -195,6 +244,11 @@ export class SecretRequests {
   /** A masker for a command's output as it streams, so a value is masked before anything stores or shows it. */
   stream(): StreamMask {
     return this.redactor.stream();
+  }
+
+  /** Whether this session posted a card that asks for a sealed value, so its commands can name that card. */
+  get askedFor(): boolean {
+    return this.asked.size > 0;
   }
 
   /** Whether this session ever received a value, so a caller can skip masking. */
