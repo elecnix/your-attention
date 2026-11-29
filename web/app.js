@@ -93,6 +93,14 @@ export function App() {
   // Group by and the pins are the inbox's settings, so every page and the terminal client share them.
   // This page reads them from GET /v1/state and changes them with PUT /v1/settings.
   const [groupBy, setGroupBy] = React.useState('none');
+  // Under Group by last modified, cards cross a boundary as the clock passes an hour, local midnight or the start of the
+  // week. A tick once a minute redraws the list under the same keys, so a card that stays in its group keeps its place.
+  const [, setMinute] = React.useState(0);
+  React.useEffect(() => {
+    if (groupBy !== 'recency') return undefined;
+    const timer = setInterval(() => setMinute((n) => n + 1), 60_000);
+    return () => clearInterval(timer);
+  }, [groupBy]);
   // The pins, oldest first: a tag pin as [key, value], an agent pin as {agent}.
   const [pins, setPins] = React.useState([]);
   // What the inbox said after a send from a pinned heading, shown under that heading until the next one.
@@ -784,6 +792,7 @@ export function App() {
       h('label', { className: 'group-by' }, 'Group by ',
       h('select', { value: groupBy, onChange: (e) => { setGroupBy(e.target.value); saveSettings({ groupBy: e.target.value }); } },
         h('option', { value: 'none' }, 'nothing'), h('option', { value: 'priority' }, 'priority'), h('option', { value: 'agent' }, 'agent'),
+        h('option', { value: 'recency' }, 'last modified'),
         groupTags.map((k) => h('option', { key: k, value: `tag:${k}` }, k)))),
       searchField),
     // Every agent the inbox knows, folded away above the cards: the column holds the list, so no dialog hides it.
