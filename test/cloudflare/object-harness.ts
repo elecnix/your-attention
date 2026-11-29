@@ -8,9 +8,13 @@ export class FakeSocket {
   sent: string[] = [];
   attachment: unknown;
   closed: number | undefined;
+  /** How many times the object called close on this socket. */
+  closes = 0;
   lastPong: Date | null = new Date();
+  /** OPEN until the object closes the socket, then CLOSING, as a Workers WebSocket reports it. */
+  get readyState(): number { return this.closed === undefined ? 1 : 2; }
   send(t: string) { this.sent.push(t); }
-  close(code: number) { this.closed = code; }
+  close(code: number) { this.closed = code; this.closes++; }
   serializeAttachment(a: unknown) { this.attachment = structuredClone(a); }
   deserializeAttachment() { return structuredClone(this.attachment); }
   events() { return this.sent.map((s) => JSON.parse(s) as { type: string; card?: { id: string } }); }
@@ -34,8 +38,10 @@ const { InboxObject } = await import('../../src/cloudflare/inbox-object.ts');
 
 export type Obj = InstanceType<typeof InboxObject>;
 
-/** One inbox's stand-in runtime. `db` is the object's SQLite database, which an operator holding the storage reads. */
-export function runtime(extra: Record<string, unknown> = {}) {
+/** One inbox's stand-in runtime. `db` is the object's SQLite database, which an operator holding the storage reads.
+ * `extra` is read at each `make()`, so a test may change the environment before the next hibernation. With `listClosing`,
+ * `getWebSockets()` keeps listing a socket the object closed, as the platform does until the client answers the close. */
+export function runtime(extra: Record<string, unknown> = {}, opts: { listClosing?: boolean } = {}) {
   const db = new DatabaseSync(':memory:');
   const sockets: FakeSocket[] = [];
   const socketTags = new Map<FakeSocket, string[]>();
@@ -56,7 +62,7 @@ export function runtime(extra: Record<string, unknown> = {}) {
     },
     acceptWebSocket: (ws: FakeSocket, tags: string[] = []) => { sockets.push(ws); socketTags.set(ws, tags); },
     getTags: (ws: FakeSocket) => socketTags.get(ws) ?? [],
-    getWebSockets: () => sockets.filter((s) => s.closed === undefined),
+    getWebSockets: () => (opts.listClosing ? [...sockets] : sockets.filter((s) => s.closed === undefined)),
     setWebSocketAutoResponse: () => {},
     getWebSocketAutoResponseTimestamp: (ws: FakeSocket) => ws.lastPong,
   };
@@ -69,7 +75,9 @@ export function runtime(extra: Record<string, unknown> = {}) {
     },
   };
   const make = () => new InboxObject(ctx as never, { ...env, ...extra } as never);
-  return { make, sockets, blobs, db, alarm: () => alarm, waits };
+  // The platform clears an alarm when it fires, so `take` hands the moment over and leaves none set.
+  const take = () => { const at = alarm; alarm = undefined; return at; };
+  return { make, sockets, blobs, db, alarm: () => alarm, take, waits };
 }
 
 export async function call(obj: Obj, method: string, path: string, token?: string, body?: unknown) {

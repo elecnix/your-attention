@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { call, init, runtime, until } from './object-harness.ts';
-import { base32Decode, base32Encode, keyChecksum, totp, type OtpApproval, type OtpMint } from '../../src/core/otp.ts';
+import { base32Decode, base32Encode, keyChecksum, MINT_MS, totp, type OtpApproval, type OtpMint } from '../../src/core/otp.ts';
 import { newSealKeys, openSealed, sealValue } from '../../src/core/sealed.ts';
 import type { Answer } from '../../src/core/types.ts';
 
@@ -154,6 +154,30 @@ describe('a hosted inbox keeps one-time code keys sealed to a device', () => {
     assert.equal((await call(obj, 'POST', '/v1/otp/mint', owner, { request: mint.id, device: 'page-1', sealed })).status, 200);
     const res = await redeeming;
     assert.equal(res.status, 200, `the redemption answered: ${await res.clone().text()}`);
+  });
+
+  it('ends a silent wait at its deadline, on one alarm, and leaves nothing overdue behind it', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
+    const { rt, obj, owner } = await hosted();
+    const d = await newSealKeys();
+    await register(obj, owner, 'page-1', d);
+    await enroll(obj, owner, 'page-1', d);
+    const session = await newSealKeys();
+    const ticket = await approve(obj, owner, session.publicKey);
+    await pageOn(rt, obj, owner, 'page-1');
+    const redeeming = call(obj, 'POST', '/v1/otp/redeem', owner, { ticket, agent: SESSION });
+    const mint = await until(() => rt.sockets.at(-1)!.events().find((e) => e.type === 'otp.mint') as OtpMint | undefined);
+    assert.equal(mint.deadline - Date.now(), MINT_MS, 'the wait ends 15 seconds after the request');
+    const at = rt.take()!;
+    assert.ok(at <= mint.deadline, `the alarm is armed at ${at - Date.now()} ms, at or before the wait deadline`);
+    t.mock.timers.tick(mint.deadline - Date.now());
+    await obj.alarm();
+    const res = await redeeming;
+    assert.equal(res.status, 503, `the redemption answered: ${await res.clone().text()}`);
+    assert.match(((await res.json()) as { error: string }).error, /answered within 15 seconds/);
+    // The mint is settled and removed, so the only moment left is the page's own heartbeat.
+    const next = rt.take();
+    assert.ok(next !== undefined && next >= mint.deadline + 4 * 60_000, `nothing else is due: ${next === undefined ? 'no alarm' : next - Date.now()} ms`);
   });
 
   it('refuses a key a deployment enrolled under the Worker secret, at the post and again at the redeem', async () => {

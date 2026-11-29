@@ -80,6 +80,25 @@ describe('the purge of old cards', () => {
     assert.equal(inbox.nextDeadline(), undefined);
   });
 
+  it('keeps a long purge due at once across a restart, and forgets the moment once no card is due', async () => {
+    const { store, clock, blobs } = setup();
+    const inbox = new Inbox(store, clock.now, blobs);
+    for (let i = 0; i < PURGE_BATCH + 5; i++) {
+      inbox.postCard(agent, { id: `c${i}`, agent: 's1', title: 'q', text: 'x'.repeat(2_000) });
+      clock.advance(1000);
+    }
+    clock.advance(PURGE_AFTER_MS);
+    assert.deepEqual(await inbox.purge(), { removed: PURGE_BATCH });
+    const filled = clock.now();
+    assert.equal(inbox.nextDeadline(), filled, 'the pass filled its batch, so the rest is due at once');
+    // The platform wakes a new object on the same storage, whose memory is gone: the drain still comes at once.
+    assert.equal(new Inbox(store, clock.now, blobs).nextDeadline(), filled);
+    clock.advance(5 * 60_000);
+    assert.equal(inbox.nextDeadline(), filled, 'the moment stays where the last pass left it, never moving to now');
+    assert.deepEqual(await inbox.purge(), { removed: 5 });
+    assert.equal(inbox.nextDeadline(), undefined, 'the queue is done, so the next card asks again');
+  });
+
   it('names the earliest purge time as the next deadline, so an idle inbox wakes for it', async () => {
     const { inbox, clock } = setup();
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q' });

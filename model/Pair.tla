@@ -8,8 +8,8 @@
 \* `collectPairing` reads the request, returns the secret only when it is `approved` and still
 \* holds one, and writes the request back without it in the same synchronous step, so two polls
 \* cannot both take it. `sweep` denies a request still pending after `PAIRING_TTL_MS` (ten
-\* minutes) and drops a secret nobody collected, and `nextDeadline` arms the alarm for exactly
-\* that moment.
+\* minutes) and drops a secret nobody collected, and `nextDeadline` arms the alarm for that
+\* moment, never sooner than a second after the last run and never later than a minute past it.
 \*
 \* `collectPairing` itself reads no clock. The expiry is the sweep's, which is why `Swept` is a
 \* constant: your own inbox sweeps every second (`serve`), and the Durable Object arms an alarm.
