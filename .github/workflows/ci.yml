@@ -68,6 +68,11 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - name: build the stories
         run: npm run storybook:build
+      - name: no plaintext secret file in a home
+        # #275: a file in `~/.your-attention/secrets/` that no live grant names is a leftover of the layout #193
+        # removed, or a test that wrote into the real home. The check reads paths and the inbox's records, never a file.
+        run: npm run check:secrets
+
       - name: browser tests
         run: npm run test:browser
 

@@ -118,6 +118,7 @@ gate "typecheck (tsc-rs)" npm run typecheck:tsc-rs
 
 # 3. the test job, one gate per step. CI runs it on Ubuntu, macOS and Windows;
 # a Windows run has caught a file lock that Linux never showed.
+gate "secrets (no plaintext file in a home)" npm run check:secrets
 gate "test (unit)" npm run test:unit
 gate "test (integration)" npm run test:integration
 

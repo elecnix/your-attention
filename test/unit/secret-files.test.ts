@@ -1,0 +1,103 @@
+// The check that fails a plaintext secret file in a home, proved with invented values only. #275 found 219 such files
+// under one machine's `~/.your-attention/secrets/` and 123 under another's: leftovers of the layout #193 removed, and
+// fixtures that a test answered into the real home. A check that reads no file is the point, so this suite writes a
+// marker into a file and then asserts the report does not hold it.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { SqliteStorage } from '../../src/adapters/sqlite.ts';
+import type { SecretRecord } from '../../src/core/types.ts';
+import { check, secretFiles, staleFiles } from '../../scripts/secret-files.ts';
+
+const MARKER = 'invented-value-that-must-never-be-reported';
+
+/** A home with the given files, each holding the marker, and the way to remove it. */
+function home(files: string[], testFiles: Record<string, string> = {}): { home: string; root: string; done: () => void } {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-secret-files-'));
+  for (const file of files) {
+    const full = path.join(dir, 'secrets', ...file.split('/'));
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, MARKER);
+  }
+  const root = path.join(dir, 'repo');
+  fs.mkdirSync(path.join(root, 'test'), { recursive: true });
+  for (const [file, text] of Object.entries(testFiles)) fs.writeFileSync(path.join(root, 'test', file), text);
+  return { home: dir, root, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+
+/** The record of a grant the inbox holds live, or one that ended, written to the home's database as the inbox keeps it. */
+function grant(home: string, record: Partial<SecretRecord> & Pick<SecretRecord, 'agent' | 'name' | 'card'>): void {
+  const store = new SqliteStorage(path.join(home, 'inbox.sqlite'));
+  try {
+    const full: SecretRecord = {
+      id: 's1', token: 't1', field: 'value', receivedAt: 1_000, expiresAt: 4_000, ceiling: 5_000, opens: 0,
+      scope: 'session', case: 'c1', state: 'live', ...record,
+    };
+    store.put('secrets', full.id, full);
+  } finally {
+    store.close();
+  }
+}
+
+describe('a plaintext secret file in a home', () => {
+  it('fails under the layout #193 removed, and the report says the path and never what the file holds', () => {
+    const { home: dir, root, done } = home(['claude_2f19801a/card-8f20ff50/WORKOS_STAFF_API_KEY', 'claude_2f19801a/HA_TOKEN']);
+    try {
+      const result = check(dir, root);
+      assert.equal(result.stale.length, 2);
+      assert.deepEqual(result.stale.map((s) => s.kind), ['pre-#193 leftover', 'pre-#193 leftover']);
+      assert.deepEqual(result.stale.map((s) => s.file), ['secrets/claude_2f19801a/HA_TOKEN', 'secrets/claude_2f19801a/card-8f20ff50/WORKOS_STAFF_API_KEY']);
+      assert.ok(!result.lines.join('\n').includes(MARKER), 'the report never holds a value');
+      assert.ok(!JSON.stringify(result.stale).includes(MARKER), 'a finding never holds a value');
+    } finally { done(); }
+  });
+
+  it('passes a file that a live grant names, and fails the same file once the grant expires', () => {
+    const { home: dir, root, done } = home(['pi_01a2/card-33f3addc/LUKS_PASSPHRASE']);
+    try {
+      grant(dir, { agent: 'pi:01a2', name: 'LUKS_PASSPHRASE', card: '33f3addc', expiresAt: Date.now() + 60_000 });
+      assert.equal(check(dir, root).stale.length, 0);
+      const later = staleFiles(dir, { now: Date.now() + 120_000 });
+      assert.equal(later.length, 1, 'a grant past its ceiling names nothing');
+      assert.equal(later[0]?.kind, 'pre-#193 leftover');
+    } finally { done(); }
+  });
+
+  it('recognises a test fixture by the agent ids the test suite uses', () => {
+    const { home: dir, root, done } = home(['s-secret/card-6f8f3397/DEMO_TOKEN'], {
+      'answering.spec.ts': "await askSecret(secrets, { agent: 's-secret', name: 'DEMO_TOKEN' });",
+    });
+    try {
+      const result = check(dir, root);
+      assert.equal(result.stale.length, 1);
+      assert.equal(result.stale[0]?.kind, 'test fixture');
+      assert.match(result.lines.join('\n'), /s-secret/);
+    } finally { done(); }
+  });
+
+  it('fails a path no layout explains, rather than guessing which grant wrote it', () => {
+    const { home: dir, root, done } = home(['one-name-only']);
+    try {
+      const result = check(dir, root);
+      assert.equal(result.stale.length, 1);
+      assert.equal(result.stale[0]?.kind, 'unknown layout');
+    } finally { done(); }
+  });
+
+  it('answers nothing for a home with no secrets folder, and lists a file without following a symlink out of the home', () => {
+    const { home: dir, root, done } = home([]);
+    try {
+      assert.deepEqual(secretFiles(dir), []);
+      assert.equal(check(dir, root).stale.length, 0);
+      const outside = path.join(dir, 'outside');
+      fs.mkdirSync(outside);
+      fs.writeFileSync(path.join(outside, 'VALUE'), MARKER);
+      fs.mkdirSync(path.join(dir, 'secrets', 'agent'), { recursive: true });
+      fs.symlinkSync(outside, path.join(dir, 'secrets', 'agent', 'linked'));
+      const listed = secretFiles(dir).map((f) => f.file);
+      assert.deepEqual(listed, ['secrets/agent/linked'], 'a linked folder is listed as one entry and never walked');
+    } finally { done(); }
+  });
+});

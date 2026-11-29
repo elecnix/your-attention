@@ -3,20 +3,22 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import yourAttention from '../../src/integrations/pi/extension.ts';
 import type { Card } from '../../src/core/types.ts';
+import { setHome } from '../home-env.ts';
 import { callAt, start, until, type Harness } from './harness.ts';
 
 let h: Harness;
 // The card's origin reads the herdr pane of the process that posts it, which here is the terminal that runs the tests.
 const saved = { pane: process.env['HERDR_PANE_ID'], tags: process.env['YOUR_ATTENTION_TAGS'] };
+let restoreHome = (): void => {};
 before(async () => {
   h = await start();
-  process.env['YOUR_ATTENTION_HOME'] = h.home;
+  restoreHome = setHome(h.home);
   process.env['YOUR_ATTENTION_TAGS'] = 'repo=acme/store,topic=billing';
   delete process.env['HERDR_PANE_ID'];
 });
 after(async () => {
   await handlers.get('session_shutdown')?.({}, ctx);
-  delete process.env['YOUR_ATTENTION_HOME'];
+  restoreHome();
   for (const [k, v] of [['HERDR_PANE_ID', saved.pane], ['YOUR_ATTENTION_TAGS', saved.tags]] as const) {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;

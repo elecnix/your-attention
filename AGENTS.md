@@ -202,6 +202,7 @@ npm run typecheck        # tsgo and tsc-rs, and both must pass
 npm test                 # unit, then integration
 npm run test:cloudflare  # the Durable Object, and the hosted build on wrangler dev
 npm run check:principles # every PRINCIPLES.md link reaches a heading, and the unit tests run it too
+npm run check:secrets    # no plaintext secret file sits in a home that no live grant names
 npm run storybook:build && npm run test:browser   # Playwright, after building the stories
 vale sync && vale *.md   # prose rules, the same ones CI runs
 ```
