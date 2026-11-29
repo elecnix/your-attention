@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { Presence } from '../../src/core/types.ts';
-import { agentList, searchAgents, visibleAgents } from '../../web/agents.js';
+import { agentList, searchAgents, visibleAgents, withPresence } from '../../web/agents.js';
 
 const HOUR = 60 * 60 * 1000;
 const NOW = 1_800_000_000_000;
@@ -175,5 +175,17 @@ describe('the agents a search finds', () => {
 
   it('keeps the order of the section among the agents it finds', () => {
     assert.deepEqual(ids(searchAgents(rows, '/')), ['claude:regal-6', 'cli:nightly']);
+  });
+});
+
+describe('the rows a search found', () => {
+  it('join the state\'s presence under their own keys, and an empty find leaves it as it was', () => {
+    const live = { 'pi:here': { agent: 'pi:here', online: true, lastSeen: NOW } } as Record<string, Presence>;
+    assert.equal(withPresence(live, []), live, 'no row found sends the state\'s own record back');
+    const gone = { agent: 'pi:gone', online: false, lastSeen: NOW - HOUR, origin: { name: 'release' } } as Presence;
+    const rows = agentList({ cards: [], presence: withPresence(live, [gone]) }, NOW);
+    assert.deepEqual(rows.map((r) => r.id), ['pi:here', 'pi:gone']);
+    assert.equal(rows[1]?.name, 'release', 'the found row names its agent, though the state sent none');
+    assert.equal(rows[1]?.label, 'Last seen 1 h ago');
   });
 });

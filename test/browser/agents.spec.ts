@@ -263,3 +263,35 @@ test('tells two sessions of one name apart with the id, and leaves the id off a 
   two.stop();
   three.stop();
 });
+
+test('finds through the search an agent whose row the state leaves out, and keeps a shown card\'s own agent in it', async ({ page }) => {
+  // A session that left three days ago keeps its presence row on the server, and no card names it: GET /v1/state leaves
+  // that row out, so only the inbox's own search finds it.
+  await inbox.putPresence({
+    agent: 'claude:gone', online: false, lastSeen: Date.now() - 3 * 24 * 60 * 60_000, leftAt: Date.now() - 3 * 24 * 60 * 60_000,
+    origin: { harness: 'claude-code', name: 'storage', herdrPane: 'w12:p3' },
+  });
+  // A session gone as long, whose card is still on show: the state sends its row, so the card and its row agree.
+  await inbox.putPresence({
+    agent: 'claude:asks', online: false, lastSeen: Date.now() - 4 * 24 * 60 * 60_000, leftAt: Date.now() - 4 * 24 * 60 * 60_000,
+    origin: { harness: 'claude-code', name: 'release', herdrPane: 'w12:p4' },
+  });
+  await inbox.agent.post({ id: 'dp-card', agent: 'claude:asks', title: 'Which region goes first?', origin: { harness: 'claude-code', name: 'release' } });
+  // What the page reads carries the row of the card's agent alone.
+  const state = await page.request.get(`${inbox.server.url}/v1/state`, { headers: { authorization: `Bearer ${inbox.server.ownerToken}` } });
+  const presence = ((await state.json()) as { presence: Record<string, unknown> }).presence;
+  expect(Object.keys(presence).sort()).toEqual(['claude:asks']);
+  await expand(page);
+
+  // The search reads the whole inbox, so the session that left is still there to write to, by its name and by its pane.
+  await search(page).fill('stor');
+  await expect(row(page, 'storage')).toContainText('Last seen');
+  await expect(row(page, 'storage')).toHaveClass(/offline/);
+  await expect(row(page, 'storage')).toContainText('Open pane');
+  await search(page).fill('w12:p3');
+  await expect(row(page, 'storage')).toHaveCount(1);
+  // The card's agent reads offline from the row the state keeps, and a card still sends to it.
+  await search(page).fill('release');
+  await expect(row(page, 'release')).toContainText('Last seen');
+  await expect(row(page, 'release')).not.toContainText('Connected now');
+});

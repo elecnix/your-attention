@@ -464,6 +464,8 @@ export const PURGE_BATCH = 100;
 export const STORAGE_HEADROOM = 0.2;
 /** How long the sweep keeps the presence row of an agent after it went offline. */
 export const PRESENCE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+/** The most presence rows one search of GET /v1/agents sends, so a busy inbox never answers with all of them. */
+export const AGENT_SEARCH_LIMIT = 50;
 /** How long a card the person sent to an agent waits for it. A session that never comes back leaves nothing behind. */
 export const SENT_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 /** How long the URL of an image the person sent answers, counted from the delivery that gave it out. */
@@ -4644,7 +4646,7 @@ export class Inbox {
     const cards = this.store.list<CardSummary>('summaries').sort((a, b) => a.createdAt - b.createdAt);
     const answers: Record<string, AnswerSummary> = {};
     for (const c of cards) if (c.answer) answers[c.id] = c.answer;
-    const presence = Object.fromEntries(this.store.list<Presence>('presence').map((p) => [p.agent, publicPresence(p)]));
+    const presence = this.shownPresence(cards);
     const levels = this.priorities();
     const states: Record<string, CardState> = {};
     const priorities: Record<string, string> = {};
@@ -4653,6 +4655,49 @@ export class Inbox {
       priorities[c.id] = this.effectivePriority(c, levels, c.answer);
     }
     return { cards, answers, presence, states, priorities, levels, settings: this.settings(), guidance: this.guidance() };
+  }
+
+  /** The presence rows a client reads: the ones a connection holds now, the ones Bellwether still counts alive an hour
+   * after they left, and the ones of an agent a shown card or a pin names. Any other row belongs to a session gone days
+   * ago, and only GET /v1/agents answers for it, so a busy inbox keeps 30 days of rows without sending them on every
+   * read of the state, which the page fetches after each answer: 3,000 dead rows made it 775 KiB, and it is 5.5 KiB
+   * without them. */
+  private shownPresence(cards: readonly (Card | CardSummary)[]): Record<string, Presence> {
+    const named = new Set<string>();
+    for (const c of cards) {
+      named.add(c.agent);
+      if (c.proposedBy) named.add(c.proposedBy);
+      // Both ends of a change of hands are named on the card, so both rows stay. A summary keeps the last change, and a
+      // whole card keeps every one.
+      const last = (c as CardSummary).lastReassignment;
+      const changes: NonNullable<Card['reassignedFrom']> = (c as Card).reassignedFrom ?? (last ? [last] : []);
+      for (const r of changes) {
+        named.add(r.from);
+        if (r.to) named.add(r.to);
+      }
+    }
+    for (const pin of this.settings().pins ?? []) if (!Array.isArray(pin)) named.add(pin.agent);
+    const now = this.now();
+    const presence: Record<string, Presence> = {};
+    for (const p of this.store.list<Presence>('presence')) {
+      const read = p.online || now - (p.leftAt ?? p.lastSeen) < ORPHAN_MS || named.has(p.agent);
+      if (read) presence[p.agent] = publicPresence(p);
+    }
+    return presence;
+  }
+
+  /** GET /v1/agents?q=: the presence rows whose id, session name or pane carries a search, newest connection first, the
+   * ones a connection holds now ahead of them. The Agents section reads every agent the inbox knows, offline ones
+   * included, and the state sends only the rows a client reads, so a session that left days ago is found here. An empty
+   * search answers nothing: the section lists the online rows from the state itself. */
+  findAgents(query: string): { agents: Presence[]; more: boolean } {
+    const q = String(query ?? '').trim().toLowerCase();
+    if (!q) return { agents: [], more: false };
+    const rows = this.store.list<Presence>('presence')
+      .filter((p) => p.agent !== SYSTEM_AGENT)
+      .filter((p) => [p.agent, p.origin?.name, p.origin?.herdrPane].some((v) => typeof v === 'string' && v.toLowerCase().includes(q)))
+      .sort((a, b) => Number(b.online) - Number(a.online) || (b.leftAt ?? b.lastSeen) - (a.leftAt ?? a.lastSeen));
+    return { agents: rows.slice(0, AGENT_SEARCH_LIMIT).map(publicPresence), more: rows.length > AGENT_SEARCH_LIMIT };
   }
 
   /** GET /v1/cards/<id>: the whole card, its answer, its state, and the rev of its summary. `owner` keeps what only the
@@ -4702,7 +4747,7 @@ export class Inbox {
       .map((c) => { const f = c.body !== undefined ? this.fallbackBody?.(c.body) : undefined; return f ? { ...c, bodyFallback: f } : c; });
     const shown = new Set(cards.map((c) => c.id));
     const answers = Object.fromEntries(this.store.list<Answer>('answers').filter((a) => shown.has(a.card)).map((a) => [a.card, a]));
-    const presence = Object.fromEntries(this.store.list<Presence>('presence').map((p) => [p.agent, publicPresence(p)]));
+    const presence = this.shownPresence(cards);
     const now = this.now();
     const states = Object.fromEntries(cards.map((c) => {
       const s = cardState(c, answers[c.id]);
