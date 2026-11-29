@@ -51,6 +51,19 @@ describe('Cite leaves the TLA+ specifications out of its scope', () => {
     assert.equal(matches('model/Otp.tla', '/'), false);
   });
 
+  it('reads a block list whole, with comments and blank lines between its items', () => {
+    const scope = readCiteConfig(path.join(ROOT, 'test', 'fixtures', 'cite-block.yml'));
+    assert.deepEqual(scope.ignore, ['model/**', 'docs/vendor/**']);
+    assert.equal(skipPattern('model/Otp.tla', scope.ignore), 'model/**');
+    assert.equal(skipPattern('docs/vendor/x.md', scope.ignore), 'docs/vendor/**');
+    assert.equal(skipPattern('src/core/inbox.ts', scope.ignore), undefined);
+  });
+
+  it('keeps a glob escape an escape, so an escaped star matches a star', () => {
+    assert.equal(matches('model/*.tla', 'model/\\*.tla'), true, 'an escaped star is a literal star');
+    assert.equal(matches('model/Otp.tla', 'model/\\*.tla'), false, 'and not a wildcard');
+  });
+
   it('adds no pattern when the config names none', () => {
     assert.deepEqual(readCiteConfig(path.join(ROOT, 'test', 'fixtures', 'cite-none.yml')).ignore, []);
     assert.deepEqual(reviewable(['model/Otp.tla'], []), ['model/Otp.tla']);

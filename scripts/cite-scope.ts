@@ -31,7 +31,10 @@ export function readCiteConfig(file: string): CiteScope {
     if (rest) return { file, ignore: parseInline(rest, file) };
     const ignore: string[] = [];
     for (let j = i + 1; j < lines.length; j += 1) {
-      const item = /^\s*-\s*(.*)$/.exec(lines[j]!);
+      const line2 = lines[j]!;
+      // A blank line or a comment between items belongs to the list; the next key ends it.
+      if (!line2.trim() || line2.trim().startsWith('#')) continue;
+      const item = /^\s*-\s*(.*)$/.exec(line2);
       if (!item) break;
       const value = stripComment(item[1]!).trim();
       if (!value) continue;
@@ -73,8 +76,10 @@ function parseInline(rest: string, file: string): string[] {
 /** A repository-relative path as Cite compares it: no leading `./` or `/`, no repeated slash, no `.` or `..` segments,
  * and no trailing slash. */
 export function normalise(file: string): string {
+  // A repository path and a glob both separate on `/`, and a backslash is a glob escape rather than a separator, so this
+  // never rewrites one.
   const parts: string[] = [];
-  for (const part of file.replaceAll('\\', '/').split('/')) {
+  for (const part of file.split('/')) {
     if (part === '' || part === '.') continue;
     if (part === '..') { parts.pop(); continue; }
     parts.push(part);
