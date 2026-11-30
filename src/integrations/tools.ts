@@ -58,7 +58,7 @@ export const cardTools: CardTool[] = [
           'Mermaid(source) draws a diagram from Mermaid source given as a string: flow = Mermaid("flowchart TD\\n  A --> B"). The built-in widget places the same: flow = widget mermaid {"source": "flowchart TD\\n  A --> B"}. The inbox parses each diagram when you post or patch, and answers 400 with mermaid\'s error for one that does not parse.',
           'Example:\nroot = Card([intro, risks, pr12, after])\nintro = TextContent("#12 adds retries to the uploader.")\nrisks = Table([Col("Risk", ["Duplicate uploads"]), Col("Likelihood", ["low"])])\npr12 = Form("pr12", none, [merge, note12])\nnone = Buttons([])\nmerge = FormControl("Merge #12?", RadioGroup("merge12", [RadioItem("Merge it", "", "yes"), RadioItem("Wait", "", "no")]))\nnote12 = FormControl("Comment on #12", Input("note12", "Optional"))\nafter = TextContent("#13 changes the deploy script, so it goes second.")',
         ].join(' ') },
-        tags: { type: 'object', additionalProperties: { type: 'string' }, description: 'Properties for grouping, such as topic. Reuse a value that card_guidance lists when one fits, so the inbox groups your card with the ones that already set it.' },
+        tags: { type: 'object', additionalProperties: { type: 'string' }, description: 'Properties for grouping, such as topic. Reuse a value that card_guidance lists when one fits, so the inbox groups your card with the ones that already set it. Each key and value is at most this inbox\'s maxTagChars setting, 64 characters unless the person changed it.' },
         pullRequests: {
           description: 'The GitHub pull request this card is about, as structured data: {owner, repo, number}, or an array of them when the card concerns several (1 to 20). Use it on a card that reviews, merges or reports on a pull request, so widgets and triage read the identifier directly. Store only the identifier, never a title, address or state, which go stale: GitHub is the source. A single pull request stays a single object. The pr tag keeps its own text beside this field; this field does not replace it yet.',
           oneOf: [
@@ -116,7 +116,7 @@ export const cardTools: CardTool[] = [
   },
   {
     name: 'card_tag',
-    description: 'Set the tags on any card in the inbox, whether this session posted it or another agent did, so a search finds it and the queue groups it. A tag only groups and finds a card, and never changes what it asks or what the person answers. The card records which client set each tag. A key with an empty value removes that key. The card keeps at most 10 tags, and each key and value is at most 100 characters. This changes that card alone; card_tags sets the default tags that every card of this session inherits.',
+    description: 'Set the tags on any card in the inbox, whether this session posted it or another agent did, so a search finds it and the queue groups it. A tag only groups and finds a card, and never changes what it asks or what the person answers. The card records which client set each tag. A key with an empty value removes that key. The card keeps at most 10 tags, and each key and value fits this inbox\'s maxTagChars setting, which starts at 64 characters. This changes that card alone; card_tags sets the default tags that every card of this session inherits.',
     schema: {
       type: 'object',
       properties: {
@@ -132,7 +132,7 @@ export const cardTools: CardTool[] = [
     schema: {
       type: 'object',
       properties: {
-        tags: { type: 'object', additionalProperties: { type: 'string' }, description: 'Tag keys and values to merge into the defaults, such as {repo: "acme/api", topic: "billing"}. At most 10 keys, and each key and value at most 100 characters.' },
+        tags: { type: 'object', additionalProperties: { type: 'string' }, description: 'Tag keys and values to merge into the defaults, such as {repo: "acme/api", topic: "billing"}. At most 10 keys, and each key and value fits this inbox\'s maxTagChars setting, which starts at 64 characters.' },
         remove: { type: 'array', items: { type: 'string' }, description: 'Tag keys to drop from the defaults.' },
         clear: { type: 'boolean', description: 'true drops every default tag this session holds. The inbox clears first, then merges tags, then drops remove.' },
       },

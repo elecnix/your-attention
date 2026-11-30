@@ -5,7 +5,18 @@ export const PROTOCOL_VERSION = 1;
 
 /** The card tag limit: a card and an agent's default tags share it. */
 export const MAX_TAGS = 10;
-export const MAX_TAG_CHARS = 100;
+/** How long a tag key or value may be, until the owner changes `maxTagChars`. 64 fits a sha256 and still leaves a tag a
+ * label the person scans. */
+export const DEFAULT_MAX_TAG_CHARS = 64;
+/** The bounds of `maxTagChars`: a key or value of 16 characters still names something, and 200 is a sentence's worth. */
+export const MIN_TAG_CHARS = 16;
+export const MAX_TAG_CHARS_LIMIT = 200;
+
+/** The most characters the inbox keeps of a tag key or value: the setting, within its bounds, whatever a stored row says. */
+export function tagLimit(settings: Pick<Settings, 'maxTagChars'> | undefined): number {
+  const set = settings?.maxTagChars;
+  return typeof set === 'number' && Number.isInteger(set) && set >= MIN_TAG_CHARS && set <= MAX_TAG_CHARS_LIMIT ? set : DEFAULT_MAX_TAG_CHARS;
+}
 
 /** A card holds at most this many pull requests, whether it stores one or an array. */
 export const MAX_PULL_REQUESTS = 20;
@@ -331,6 +342,8 @@ export interface CardGuidance extends Guidance {
   /** The widgets an agent can place, one line each with when to use it, or absent when the inbox lists none. */
   widgets?: string;
   tags?: TagCount[];
+  /** The most characters a tag key or value may have here, which is the inbox's `maxTagChars` setting. */
+  maxTagChars?: number;
 }
 
 /** A default tag an agent keeps in the inbox: its value, and what set it, such as card_tags or YOUR_ATTENTION_TAGS. */
@@ -384,6 +397,8 @@ export type Pin = [string, string] | { agent: string };
 export interface Settings {
   /** Lets cards carry their own HTML and scripts, in a sandboxed frame. */
   allowHtml: boolean;
+  /** How long a tag key or value may be, from MIN_TAG_CHARS to MAX_TAG_CHARS_LIMIT. Absent means DEFAULT_MAX_TAG_CHARS. */
+  maxTagChars?: number;
   /** The queue's grouping: none, priority, agent or tag:<key>. Absent until the owner picks one. */
   groupBy?: string;
   /** The pins, oldest first: a tag pin as [key, value], an agent pin as {agent}. Absent until the owner pins one. */
@@ -751,8 +766,9 @@ export type AgentEvent =
   | { type: 'hello'; agent: string; version: number; guidance: number }
   | AnswerEvent
   | { type: 'guidance'; id: string; guidance: Guidance }
-  /** The inbox's require-a-card rule changed. A session holding an environment override ignores it. */
-  | { type: 'settings'; id: string; requireCard: RequireCardSettings }
+  /** The settings a session reads changed, with the values in force: the require-a-card rule, and how long a tag may be.
+   * A session holding an environment override of the rule ignores that half. */
+  | { type: 'settings'; id: string; requireCard: RequireCardSettings; maxTagChars: number }
   /** `by` names who sent the card back: triage, or the inbox page when it could not draw the card. `extension` names
    * the triage extension, and only a card it sent back takes feedback. */
   | { type: 'returned'; id: string; card: Card; reason: string; by?: string; extension?: string; pushback?: string }

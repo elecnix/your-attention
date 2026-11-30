@@ -1,0 +1,169 @@
+// The tag limit is the inbox's maxTagChars setting: 64 characters unless the owner changes it, from 16 to 200. A post
+// past it is refused, and a tag stored longer before the limit existed shows cut to it, on the page as in the inbox.
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { Inbox, InboxError } from '../../src/core/inbox.ts';
+import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
+import { DEFAULT_MAX_TAG_CHARS, type AgentEvent, type Card } from '../../src/core/types.ts';
+import { cardTools } from '../../src/integrations/tools.ts';
+import { buildQueue, groupByFits, type InboxState } from '../../web/queue.js';
+import { agent, httpInbox } from './fixture.ts';
+
+const fresh = (store = new MemoryStorage()) => new Inbox(store, () => 1_000, new MemoryBlobs());
+const shown = (inbox: Inbox, id: string) => inbox.summaryState().cards.find((c) => c.id === id)?.tags;
+const refusal = (fn: () => unknown): string => {
+  try { fn(); } catch (e) { assert.ok(e instanceof InboxError, String(e)); assert.equal(e.status, 400); return e.message; }
+  throw new Error('expected a refusal');
+};
+
+/** A card as an inbox from before the limit stored it: its tags went in whole, whatever their length. */
+const legacy = (id: string, tags: Record<string, string>): Card => ({ id, agent: 's1', token: 'ta', kind: 'ask', title: 'old', priority: 'now', deliver: 'stream', version: 1, createdAt: 1, updatedAt: 1, replies: [], tags });
+
+describe('the tag limit', () => {
+  it('is 64 characters unless the owner changes it', () => {
+    assert.equal(DEFAULT_MAX_TAG_CHARS, 64);
+    assert.equal(fresh().settings().maxTagChars, 64);
+  });
+
+  it('posts a 64-character tag and shows it whole', () => {
+    const inbox = fresh();
+    const value = 'v'.repeat(64);
+    const key = 'k'.repeat(64);
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q', tags: { [key]: value } });
+    assert.deepEqual(inbox.getCard('c1').tags, { [key]: value });
+    assert.deepEqual(shown(inbox, 'c1'), { [key]: value });
+  });
+
+  it('refuses a 65-character tag value or key, naming the setting and the limit', () => {
+    const inbox = fresh();
+    const value = refusal(() => inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q', tags: { topic: 'v'.repeat(65) } }));
+    assert.match(value, /topic/);
+    assert.match(value, /maxTagChars/);
+    assert.match(value, /\b64\b/);
+    const key = refusal(() => inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q', tags: { ['k'.repeat(65)]: 'v' } }));
+    assert.match(key, /maxTagChars/);
+    assert.match(key, /\b64\b/);
+    assert.equal(inbox.summaryState().cards.length, 0, 'nothing was stored');
+  });
+
+  it('leaves a 32-character md5 and a 64-character sha256 untouched', () => {
+    const inbox = fresh();
+    const md5 = '9e107d9d372bb6826bd81d3542a419d6';
+    const sha256 = 'd7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592';
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q', tags: { md5, sha256 } });
+    assert.deepEqual(shown(inbox, 'c1'), { md5, sha256 });
+  });
+
+  it('takes a setting of 16 and of 200, and refuses 15, 201 and anything but a whole number, naming the bounds', () => {
+    const inbox = fresh();
+    assert.equal(inbox.setSettings({ maxTagChars: 16 }).maxTagChars, 16);
+    assert.equal(inbox.settings().maxTagChars, 16);
+    assert.equal(inbox.setSettings({ maxTagChars: 200 }).maxTagChars, 200);
+    for (const bad of [15, 201, 64.5, '64', null, 0]) {
+      const message = refusal(() => inbox.setSettings({ maxTagChars: bad as number }));
+      assert.match(message, /maxTagChars/);
+      assert.match(message, /16/);
+      assert.match(message, /200/);
+    }
+    assert.equal(inbox.settings().maxTagChars, 200, 'a refused write changes nothing');
+  });
+
+  it('holds every tag write to the setting: a post, a tag on a posted card, a default tag, a pin and Group by', () => {
+    const inbox = fresh();
+    inbox.setSettings({ maxTagChars: 16 });
+    const seventeen = 'x'.repeat(17);
+    assert.match(refusal(() => inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q', tags: { topic: seventeen } })), /maxTagChars.*16|16.*maxTagChars/);
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q', tags: { topic: 'x'.repeat(16) } });
+    assert.match(refusal(() => inbox.tagCard(agent, 'c1', { topic: seventeen })), /\b16\b/);
+    assert.match(refusal(() => inbox.setDefaultTags(agent, { agent: 's1', tags: { topic: seventeen } })), /\b16\b/);
+    assert.match(refusal(() => inbox.setSettings({ pins: [['topic', seventeen]] })), /\b16\b/);
+    assert.throws(() => inbox.setSettings({ groupBy: `tag:${seventeen}` }), InboxError);
+    assert.equal(inbox.setSettings({ groupBy: `tag:${'x'.repeat(16)}` }).groupBy, `tag:${'x'.repeat(16)}`);
+    // A write that raises the limit takes a pin of the new length in the same request.
+    assert.deepEqual(inbox.setSettings({ maxTagChars: 17, pins: [['topic', seventeen]] }).pins, [['topic', seventeen]]);
+  });
+
+  it('shows a tag stored longer before the limit cut to it, never dropped, and follows a later change of the limit', () => {
+    const store = new MemoryStorage();
+    const long = `note: ${'n'.repeat(82)}`;
+    store.put('cards', 'old', legacy('old', { triage: long, repo: 'acme/api' }));
+    const inbox = fresh(store);
+    assert.equal(inbox.getCard('old').tags?.['triage'], long, 'the card keeps what it stored');
+    assert.deepEqual(shown(inbox, 'old'), { triage: long.slice(0, 64), repo: 'acme/api' });
+    assert.deepEqual(inbox.tagsInUse().find((t) => t.key === 'triage')?.values.map((v) => v.value), [long.slice(0, 64)]);
+    inbox.setSettings({ maxTagChars: 100 });
+    assert.equal(shown(inbox, 'old')?.['triage'], long, 'a higher limit shows the whole tag');
+    inbox.setSettings({ maxTagChars: 16 });
+    assert.equal(shown(inbox, 'old')?.['triage'], long.slice(0, 16));
+    // A patch keeps the card's tags as they are, so the stored tag stays and still shows cut.
+    inbox.patchCard(agent, 'old', [{ old: 'old', new: 'old, revised' }], 'title');
+    assert.equal(shown(inbox, 'old')?.['triage'], long.slice(0, 16));
+  });
+
+  it('tells each connected session when the limit changes, with the rule it already sends', () => {
+    const inbox = fresh();
+    const events: AgentEvent[] = [];
+    inbox.connect(agent, 's1', (ev) => events.push(ev));
+    inbox.setSettings({ maxTagChars: 32 });
+    const sent = events.filter((e): e is Extract<AgentEvent, { type: 'settings' }> => e.type === 'settings');
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0]!.maxTagChars, 32);
+    assert.equal(sent[0]!.requireCard.mode, 'off', 'the event carries the rule in force beside the limit');
+    inbox.setSettings({ allowHtml: true });
+    assert.equal(events.filter((e) => e.type === 'settings').length, 2, 'a later write states the settings in force again');
+  });
+
+  it('names the limit in GET /v1/guidance, and the tools name the setting instead of a number of their own', async () => {
+    const inbox = fresh();
+    inbox.setSettings({ maxTagChars: 48 });
+    assert.equal(inbox.cardGuidance().maxTagChars, 48);
+    for (const name of ['card_post', 'card_tag', 'card_tags']) {
+      const text = JSON.stringify(cardTools.find((t) => t.name === name));
+      assert.match(text, /maxTagChars/, name);
+      assert.match(text, new RegExp(`\\b${DEFAULT_MAX_TAG_CHARS}\\b`), name);
+      assert.doesNotMatch(text, /100 characters/, name);
+    }
+  });
+
+  it('reads and writes the setting through PUT /v1/settings, for the owner only', async () => {
+    const { call, owner: ownerToken, agentA } = await httpInbox();
+    assert.equal((await call('PUT', '/v1/settings', { token: agentA, body: { maxTagChars: 32 } })).status, 403);
+    const saved = await call('PUT', '/v1/settings', { token: ownerToken, body: { maxTagChars: 32 } });
+    assert.equal(((await saved.json()) as { maxTagChars: number }).maxTagChars, 32);
+    assert.equal(((await (await call('GET', '/v1/settings', { token: ownerToken })).json()) as { maxTagChars: number }).maxTagChars, 32);
+    const refused = await call('PUT', '/v1/settings', { token: ownerToken, body: { maxTagChars: 201 } });
+    assert.equal(refused.status, 400);
+    assert.match(((await refused.json()) as { error: string }).error, /16.*200/);
+  });
+});
+
+describe('the page and the tag limit', () => {
+  it('groups by a tag cut at the inbox limit, whether it reads a summary or a whole card', () => {
+    const store = new MemoryStorage();
+    // Two values a person reads as one, because they part company past the 64th character.
+    const first = `${'r'.repeat(64)}-one`;
+    const second = `${'r'.repeat(64)}-two`;
+    store.put('cards', 'a', legacy('a', { repo: first }));
+    store.put('cards', 'b', { ...legacy('b', { repo: second }), createdAt: 2 });
+    const old = fresh(store);
+    const summaries = old.summaryState() as unknown as InboxState;
+    const whole = { ...old.state(), states: summaries.states } as unknown as InboxState;
+    for (const state of [summaries, whole]) {
+      const q = buildQueue(state, 'tag:repo');
+      assert.deepEqual(q.groups.map(([title, items]) => [title, items.map((c) => c.id)]), [[first.slice(0, 64), ['a', 'b']]]);
+      // A pin of the value the page shows matches both cards.
+      const pinned = buildQueue(state, 'none', [['repo', first.slice(0, 64)]]);
+      assert.deepEqual(pinned.pinned.map((p) => p.items.map((c) => c.id)), [['a', 'b']]);
+    }
+  });
+
+  it('copies a device Group by only when its key fits the inbox limit', () => {
+    assert.equal(groupByFits('tag:topic', 64), true);
+    assert.equal(groupByFits(`tag:${'k'.repeat(64)}`, 64), true);
+    assert.equal(groupByFits(`tag:${'k'.repeat(65)}`, 64), false);
+    assert.equal(groupByFits(`tag:${'k'.repeat(65)}`, 100), true);
+    assert.equal(groupByFits('tag:', 64), false);
+    assert.equal(groupByFits('agent', 64), true);
+    assert.equal(groupByFits('week', 64), false);
+  });
+});

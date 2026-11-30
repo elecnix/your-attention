@@ -112,6 +112,18 @@ export function movePin(pins, pin, delta) {
   return next;
 }
 
+/** The most characters a tag key or value has, as the inbox reports it, or its default when an older inbox does not. */
+export const tagChars = (state) => (Number.isInteger(state && state.settings && state.settings.maxTagChars) ? state.settings.maxTagChars : 64);
+
+/** Whether a Group by value is one the inbox takes: the choices it knows, or a tag key that fits the tag limit. The page
+ * copies a device's stored choice only through this, so a key the inbox would refuse never reaches it. */
+export function groupByFits(groupBy, maxTagChars) {
+  if (['none', 'priority', 'agent', 'recency'].includes(groupBy)) return true;
+  if (typeof groupBy !== 'string' || !groupBy.startsWith('tag:')) return false;
+  const key = groupBy.slice(4).trim();
+  return key.length >= 1 && key.length <= tagChars({ settings: { maxTagChars } });
+}
+
 /** The card states that wait for the person. A notice for a card in any other state has outlived its card. */
 export const WAITING_STATES = ['open', 'orphaned', 'held'];
 
@@ -142,7 +154,10 @@ export function buildQueue(state, groupBy, pins = [], collapsed = new Set(), opt
     ? (a, b) => asked(a) - asked(b) || changedAt(b) - changedAt(a) || rank(a) - rank(b) || a.id.localeCompare(b.id)
     : (a, b) => asked(a) - asked(b) || rank(a) - rank(b) || a.createdAt - b.createdAt;
   const pending = visible.filter((c) => waiting(st(c))).sort(compare);
-  const tagOf = (c, key) => String((c.tags || {})[key] || '').trim();
+  // A tag reads cut to the inbox's tag limit, which is what the inbox stores and what a card's summary carries, so the
+  // page groups and pins the same value the person sees, even on a tag stored longer before the limit.
+  const chars = tagChars(state);
+  const tagOf = (c, key) => [...String((c.tags || {})[key] || '').trim()].slice(0, chars).join('');
   // The inbox's own cards come first, above every pinned group and every Group by choice, so an approval never waits
   // behind a pin. A system card keeps out of the groups, even when it carries the tag a pin matches.
   const systems = pending.filter((c) => c.kind === 'system');
