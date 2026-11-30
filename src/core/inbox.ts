@@ -3179,6 +3179,10 @@ export class Inbox {
     try { stored = await store.load(ticket.key); } catch (e) { throw new InboxError(500, `the key ${ticket.key} is damaged: ${(e as Error)?.message || 'it does not read'}. The inbox sent no code. Enroll it again with \`your-attention otp enroll ${ticket.key}\``); }
     if (!stored) throw new InboxError(500, `the key ${ticket.key} is missing from ${store.holder}, so the inbox sent no code. Enroll it again with \`your-attention otp enroll ${ticket.key}\``);
     if (stored.kind === 'legacy') throw new InboxError(409, otpLegacyText(ticket.key));
+    // A page that is not open cannot supply the secret, so the refusal comes at once rather than after the wait.
+    if (!this.pages.size) {
+      throw new InboxError(503, `no client supplied the opening secret: no page of the owner has a connection open, and a code needs one to release the key ${ticket.key}. Open the page on a client that keeps the secret, and redeem again before the ticket ends at ${utc(ticket.expiresAt)}`);
+    }
     const deadline = this.now() + this.otpMintMs;
     const id = randomId(16);
     const answered = await new Promise<{ kek: string } | { error: string }>((resolve) => {

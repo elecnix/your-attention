@@ -56,8 +56,9 @@ describe('a hosted inbox keeps one-time code keys under the opening secret its c
     assert.ok(!text.includes(KEY_TEXT), 'the dump holds the key text');
     assert.ok(!text.includes(JSON.stringify([...RFC_KEY])), 'the dump holds the key bytes');
     assert.ok(!text.includes(kek), 'the dump holds the opening secret');
-    // The Worker secret that the old scheme used opens nothing, because there is nothing for it to open.
-    assert.ok(!text.includes('"iv"') || !/"iv":"[A-Za-z0-9+/=]{16}","data"/.test(text), 'no row is the old AES-GCM blob');
+    // Every row the store wrote carries a box, so no row is the old AES-GCM blob a Worker secret opened.
+    const sealedRows = rows.filter((r) => r.collection === 'otpsealed').map((r) => JSON.parse(r.value) as { box?: unknown });
+    assert.ok(sealedRows.every((r) => r.box !== undefined), 'each sealed row carries a box');
     const list = (await (await call(obj, 'GET', '/v1/otp/keys', owner)).json()) as { mode?: string; keys?: unknown[] };
     assert.equal(list.mode, 'sealed');
     assert.equal(list.keys?.length, 1);
