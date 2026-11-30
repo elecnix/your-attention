@@ -674,6 +674,18 @@ switch (command) {
         break;
       }
       if (sub === 'enroll') {
+        // What this inbox takes, read before the person types anything. A hosted inbox seals a key under an opening
+        // secret and its key list says so with `mode: sealed`. One deployed before that answers no mode, and it refuses
+        // the plain key and code with 400 while keeping neither: refusing here costs the person no typing.
+        const { mode } = await inbox.otpKeys();
+        if (mode !== 'sealed' && (await inbox.inboxKind()) === 'hosted') {
+          fail(`The inbox at ${inbox.url} is a hosted inbox deployed before it sealed one-time code keys under an opening secret: its GET /v1/otp/keys answers no mode, so redeploy it before you enroll a key here. Nothing was enrolled.`);
+        }
+        // A hosted inbox receives the key only under this client's opening secret. That file is read before the
+        // questions too, since a machine without it cannot enroll anything.
+        const sealed = mode === 'sealed';
+        const kek = sealed ? readKek(homeDir()) : undefined;
+        if (sealed && !kek) fail(`No opening secret on this computer. Run \`your-attention otp kek\` to make one, or paste the one another client holds with \`your-attention otp kek --from\`; then enroll again. Nothing was enrolled.`);
         const t = terminal();
         let key: string;
         let code: string;
@@ -685,16 +697,13 @@ switch (command) {
           t.close();
         }
         // Without --allow, enrolling an existing label again keeps the sessions it allowed.
-        const { mode } = await inbox.otpKeys();
-        if (mode !== 'sealed') {
+        if (!sealed) {
           const k = await inbox.otpEnroll(label!, { key, code, ...(values.allow ? { allow: values.allow } : {}) });
           console.log(`Enrolled ${k.label}. The inbox checked your code against it. ${allowed(k.allow)}`);
           break;
         }
-        // A hosted inbox receives the key only under this client's opening secret, checks the code, and stores ciphertext
-        // it cannot open. A code then needs a client that holds the same secret, with the page open at that mint.
-        const kek = readKek(homeDir());
-        if (!kek) fail(`No opening secret on this computer. Run \`your-attention otp kek\` to make one, or paste the one another client holds with \`your-attention otp kek --from\`; then enroll again. Nothing was enrolled.`);
+        // The inbox checks the code again and stores ciphertext it cannot open. A code then needs a client that holds
+        // the same secret, with the page open at that mint.
         const bytes = readKey(key);
         const at = Date.now();
         if (!(await verifyTotp(bytes, code.replace(/\s/g, ''), at))) fail(`The code does not match the key at ${new Date(at).toISOString().slice(11, 19)} UTC: check that you copied the whole key, then type the code your authenticator shows now. Nothing was enrolled.`);

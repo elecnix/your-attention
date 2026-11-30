@@ -129,9 +129,13 @@ export class InboxObject {
     const storage = new DurableSqlStorage(ctx.storage.sql);
     this.inbox = new Inbox(storage, Date.now, new R2Blobs(env.FILES, ctx.id.toString()), {
       build: workerBuild(env.COMMIT),
+      // The Worker serves the hosted service and, in single mode, one person's own inbox. A client reads which from
+      // GET /v1/info before it sends a one-time code key, which only a hosted inbox seals.
+      kind: env.MODE === 'hosted' ? 'hosted' : 'own',
       keepPresence: true,
-      // One-time code keys, sealed on the person's devices: the inbox stores only ciphertext it cannot open, and a
-      // code needs a device of the person's online. The Worker secret OTP_KEY_SECRET opens nothing here.
+      // One-time code keys, sealed under the opening secret a person's client holds: the inbox stores only ciphertext
+      // it cannot open, and a code needs a client that holds the secret online. The Worker secret OTP_KEY_SECRET opens
+      // nothing here.
       otpKeys: sealedOtpKeys(storage),
       // A redemption waits on a device inside the request, so the alarm is set when that wait registers its deadline.
       onAlarmNeeded: () => { void this.schedule(); },
