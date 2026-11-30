@@ -33,6 +33,13 @@ describe('http', () => {
     assert.equal(((await res.json()) as { protocol: number }).protocol, 1);
   });
 
+  it('names the kind of inbox in its info: your own unless the platform says hosted', async () => {
+    const { call } = await setup();
+    assert.equal(((await (await call('GET', '/v1/info')).json()) as { kind?: unknown }).kind, 'own');
+    const hosted = createHandler(new Inbox(new MemoryStorage(), Date.now, undefined, { kind: 'hosted' }), { heartbeatMs: 50 });
+    assert.equal(((await (await hosted(new Request('http://inbox.test/v1/info'))).json()) as { kind?: unknown }).kind, 'hosted');
+  });
+
   it('refuses every other route without a token', async () => {
     const { call } = await setup();
     for (const [m, p] of [['GET', '/v1/state'], ['POST', '/v1/cards'], ['GET', '/v1/stream?agent=x'], ['GET', '/v1/search?q=x']] as const) {
