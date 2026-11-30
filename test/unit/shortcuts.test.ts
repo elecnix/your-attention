@@ -22,7 +22,9 @@ const press = (over: Partial<FakeEvent> = {}): FakeEvent => ({
 });
 
 /** A target inside a field of this kind: `closest` answers the one selector a browser would match. */
-const inA = (field: string) => ({ closest: (selector: string) => (selector.split(',').some((s) => s.trim() === field) ? { tagName: field } : null) });
+const inA = (field: string, value: string | null = null) => ({
+  closest: (selector: string) => (selector.split(',').some((s) => s.trim() === field) ? { tagName: field, getAttribute: (name: string) => (name === 'contenteditable' ? value : null) } : null),
+});
 
 /** A document that records the key listeners the module binds, and can press a key on them. */
 function stubPage() {
@@ -77,6 +79,14 @@ describe('a key pressed in a field belongs to the field', () => {
       assert.equal(inField(inA(field)), true, `${field} holds the key`);
       assert.equal(wantsSkip(press({ metaKey: true, target: inA(field) }), true), false, `${field} holds the skip key`);
     }
+  });
+
+  it('reads the nearest contenteditable, so an island of contenteditable=false inside an editor is not a field', () => {
+    assert.equal(inField(inA('[contenteditable]', 'false')), false, 'nothing types into an island that refuses editing');
+    assert.equal(wantsSkip(press({ ctrlKey: true, target: inA('[contenteditable]', 'false') }), false), true);
+    assert.equal(inField(inA('[contenteditable]', 'true')), true);
+    assert.equal(inField(inA('[contenteditable]', '')), true, 'an empty value means editable');
+    assert.equal(inField(inA('[contenteditable]', 'plaintext-only')), true);
   });
 
   it('leaves a key pressed elsewhere on the page to the page', () => {

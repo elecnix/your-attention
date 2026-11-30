@@ -10,7 +10,11 @@ export const FIELD = 'input, textarea, select, [contenteditable]';
 
 /** Whether this element, or one it sits in, is a field the person types in. */
 export function inField(target) {
-  return !!(target && typeof target.closest === 'function' && target.closest(FIELD));
+  if (!target || typeof target.closest !== 'function') return false;
+  const el = target.closest(FIELD);
+  if (!el) return false;
+  // An island of contenteditable="false" inside an editor refuses the keys, and it is the nearest declaration that says so.
+  return typeof el.getAttribute !== 'function' || el.getAttribute('contenteditable') !== 'false';
 }
 
 /** Whether this key press is Shift+Command+period on a Mac, or Shift+Control+period elsewhere. */

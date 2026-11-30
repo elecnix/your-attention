@@ -551,6 +551,9 @@ export function App() {
     window.scrollTo(0, to.pageY);
   }, [!!focusMode]);
 
+  // The key skips the card on screen, and the sign-in, lock and loading screens hold none: they clear the handler the
+  // page drew before them, so the key does nothing there.
+  if (auth !== 'ok' || !state) skipRef.current = null;
   if (auth === 'needed') {
     const phone = h('p', null, 'On a phone: on a page that is signed in, tap the phone button at the top, then scan its QR code, or type its code above. The code works once, within 5 minutes.');
     // A device with no address bar, such as an iPhone Home Screen app, signs in with a typed code or a pasted link.

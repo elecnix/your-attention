@@ -16,6 +16,8 @@ test.beforeAll(async () => {
 test.afterAll(() => { storybook?.close(); });
 
 const story = (page: Page, id: string) => page.goto(`${base}/iframe.html?id=${id}&viewMode=story`);
+/** Whether the browser drawing the page is a Mac, read in that browser rather than in this process. */
+const macOn = (page: Page) => page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent));
 /** The chip of the button with this name, and the button itself. */
 const skip = (page: Page) => page.getByRole('button', { name: 'Skip for now' });
 const chip = (page: Page) => page.locator('.key-chip');
@@ -24,10 +26,11 @@ test('the Skip for now chip shows on hover and on keyboard focus, and at no othe
   await story(page, 'page--queue');
   await page.locator('.q', { hasText: 'Store sessions in SQLite or Postgres?' }).click();
   const button = skip(page);
-  await expect(button).toHaveAttribute('aria-keyshortcuts', skipAria());
+  const mac = await macOn(page);
+  await expect(button).toHaveAttribute('aria-keyshortcuts', skipAria(mac));
   // The chip is decorative, so the label alone names the button.
   await expect(button).toHaveAccessibleName('Skip for now');
-  await expect(chip(page)).toHaveText(skipChip());
+  await expect(chip(page)).toHaveText(skipChip(mac));
   await expect(chip(page)).toHaveCSS('opacity', '0');
   // The page scrolls the card into view, so the box a hover is compared against is the one on screen.
   await button.scrollIntoViewIfNeeded();
@@ -55,9 +58,10 @@ for (const [id, name] of [['cards--html-allowed', 'an HTML card'], ['cards--guid
   test(`the Skip for now button the page draws itself carries the key too, on ${name}`, async ({ page }) => {
     await story(page, id!);
     const button = skip(page);
-    await expect(button).toHaveAttribute('aria-keyshortcuts', skipAria());
+    const mac = await macOn(page);
+    await expect(button).toHaveAttribute('aria-keyshortcuts', skipAria(mac));
     await expect(button).toHaveAccessibleName('Skip for now');
-    await expect(chip(page)).toHaveText(skipChip());
+    await expect(chip(page)).toHaveText(skipChip(mac));
     await expect(chip(page)).toHaveCSS('opacity', '0');
     await button.scrollIntoViewIfNeeded();
     const box = await button.boundingBox();
@@ -66,6 +70,35 @@ for (const [id, name] of [['cards--html-allowed', 'an HTML card'], ['cards--guid
     expect(await button.boundingBox()).toEqual(box);
   });
 }
+
+test('the key does nothing on the lock screen, where no card waits', async ({ page }) => {
+  const inbox = await startInbox();
+  try {
+    await inbox.server.inbox.pin.set('2468');
+    await inbox.agent.post({ id: 'lock-1', agent: 's-lock', title: 'Locked on this one', priority: 'now', options: [{ id: 'o1', label: 'Yes' }] });
+    await inbox.agent.post({ id: 'lock-2', agent: 's-lock', title: 'Not this one', priority: 'soon', options: [{ id: 'o1', label: 'Yes' }] });
+    await page.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}`);
+    await page.getByLabel('PIN').fill('2468');
+    await page.getByRole('button', { name: 'Unlock' }).click();
+    await page.locator('.bar .pill.on').waitFor();
+    await page.locator('.q', { hasText: 'Locked on this one' }).click();
+    await expect(page.locator('.focus-card .card-title')).toHaveText('Locked on this one');
+    // The lock screen holds no card, so the key keeps the address on the card the person left.
+    const address = page.url();
+    await page.getByRole('button', { name: 'Lock this tab' }).click();
+    await expect(page.getByRole('heading', { name: 'Unlock your inbox' })).toBeVisible();
+    // The PIN field keeps the key for itself, so the lock screen's background is where the page must refuse it.
+    await page.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : undefined));
+    await page.keyboard.press('ControlOrMeta+Shift+Period');
+    expect(page.url()).toBe(address);
+    await page.getByLabel('PIN').fill('2468');
+    await page.getByRole('button', { name: 'Unlock' }).click();
+    await expect(page.locator('.focus-card .card-title')).toHaveText('Locked on this one');
+  } finally {
+    inbox.server.inbox.pin.clear();
+    await inbox.close();
+  }
+});
 
 test('the key opens the next card, and leaves a field, an extra modifier and focus mode alone', async ({ page }) => {
   const inbox = await startInbox();
