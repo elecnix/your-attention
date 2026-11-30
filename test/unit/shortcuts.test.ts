@@ -16,6 +16,7 @@ const press = (over: Partial<FakeEvent> = {}): FakeEvent => ({
   ctrlKey: false,
   altKey: false,
   isComposing: false,
+  repeat: false,
   target: { closest: () => null },
   defaultPrevented: false,
   preventDefault() { this.defaultPrevented = true; },
@@ -64,8 +65,10 @@ describe('the skip shortcut is Shift+Command+period on a Mac, and Shift+Control+
     assert.equal(wantsSkip(press({ ctrlKey: true, shiftKey: false }), false), false);
   });
 
-  it('refuses a key held while an input method composes', () => {
+  it('refuses a key held while an input method composes, and one the person is holding down', () => {
     assert.equal(wantsSkip(press({ metaKey: true, isComposing: true }), true), false);
+    assert.equal(wantsSkip(press({ metaKey: true, repeat: true }), true), false, 'a held key skips one card, not a dozen');
+    assert.equal(wantsSkip(press({ ctrlKey: true, repeat: true }), false), false);
   });
 
   it('refuses every key that is not the period, such as the comma beside it', () => {
@@ -131,6 +134,16 @@ describe('the binding runs the skip handler, and nothing else does', () => {
       assert.equal(skips, 1, 'the key itself still skips');
       stop();
     }
+  });
+
+  it('skips once for a key the person holds down, and not for each repeat the keyboard sends', () => {
+    const page = stubPage();
+    let skips = 0;
+    const stop = bindSkipKey(page.target, true, () => { skips += 1; });
+    page.press(press({ metaKey: true }));
+    for (let i = 0; i < 5; i += 1) page.press(press({ metaKey: true, repeat: true }));
+    assert.equal(skips, 1);
+    stop();
   });
 
   it('stops listening once the page unbinds it', () => {

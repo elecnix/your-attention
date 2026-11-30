@@ -19,7 +19,8 @@ export function inField(target) {
 
 /** Whether this key press is Shift+Command+period on a Mac, or Shift+Control+period elsewhere. */
 export function isSkipKey(e, mac = IS_MAC) {
-  if (!e || e.isComposing) return false;
+  // A key the person holds down skips one card, not every card the keyboard reports while it is held.
+  if (!e || e.isComposing || e.repeat) return false;
   // Some layouts keep the period under Shift and the browser reports `.`. Others type another character there, a `:` on a
   // German layout or a `>` on a US one, so the key's place, where a US keyboard puts the period, carries those. The
   // modifiers below decide the rest.

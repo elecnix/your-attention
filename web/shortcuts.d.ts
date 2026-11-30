@@ -7,6 +7,7 @@ export interface KeyPress {
   ctrlKey: boolean;
   altKey: boolean;
   isComposing: boolean;
+  repeat?: boolean;
   target: unknown;
   preventDefault(): void;
 }
