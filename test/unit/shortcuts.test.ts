@@ -77,6 +77,9 @@ describe('the skip shortcut is Shift+Command+period on a Mac, and Shift+Control+
     assert.equal(wantsSkip(press({ metaKey: true, key: ':', code: 'Period' }), true), true);
     // A colon from any other key stays that key's own, so the shortcut does not take it.
     assert.equal(wantsSkip(press({ ctrlKey: true, key: ':', code: 'Semicolon' }), false), false);
+    // A `>` from a key that is not the period, as a German layout's Shift+< types it, belongs to that key.
+    assert.equal(wantsSkip(press({ metaKey: true, key: '>', code: 'IntlBackslash' }), true), false);
+    assert.equal(wantsSkip(press({ ctrlKey: true, key: '>', code: 'IntlBackslash' }), false), false);
   });
 });
 
