@@ -1,8 +1,8 @@
-import type { Answer, Card, CardState, CloseKind, SecretInfo } from '../src/core/types.ts';
+import type { Answer, Card, CardReplace, CardState, CloseKind, SecretInfo } from '../src/core/types.ts';
 import type { CardSummary } from '../src/core/summary.ts';
 
 /** GET /v1/cards/<id>. */
-export interface CardDetail { card: Card; answer?: Answer; state: CardState; rev?: string; secrets?: SecretInfo[] }
+export interface CardDetail { card: Card; answer?: Answer; state: CardState; rev?: string; secrets?: SecretInfo[]; replaces?: CardReplace[] }
 export interface CardDetails {
   get(summary: CardSummary | null | undefined): CardDetail | undefined;
   want(summaries: (CardSummary | null | undefined)[]): void;

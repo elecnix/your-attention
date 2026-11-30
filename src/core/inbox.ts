@@ -27,7 +27,7 @@ import { UNKNOWN_BUILD, type Build } from './version.ts';
 import type {
   Reassignment, AgentEvent, AnchoredComment, Answer, AnswerEvent, Approval, ApprovalPlace, ApprovalResult, AskQuestion, Broadcast, Card, CardGuidance, CardState, CardVersion, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
   Attachment, NewAttachment, SentImage, Option, PersonPresence, Pin, PinChange, PresenceOrigin, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, Role, SentCard, Settings, Subscription, TagCount, Template, Token,
-  FeedbackFinding, FeedbackVerdict, LateAnswer, OpenCards, Sealed, TriageFeedback, TriagePushback, SecretInfo, SecretRecord,
+  FeedbackFinding, FeedbackVerdict, LateAnswer, OpenCards, Sealed, TriageFeedback, TriagePushback, SecretInfo, SecretRecord, CardReplace,
 } from './types.ts';
 
 /** A sign-in code as the inbox keeps it in `meta`. A code made before short codes has no `short`. */
@@ -4780,7 +4780,7 @@ export class Inbox {
 
   /** GET /v1/cards/<id>: the whole card, its answer, its state, and the rev of its summary. `owner` keeps what only the
    * person reads, such as the draft they left on a card they dismissed. */
-  cardDetail(id: string, owner = false): { card: Card; answer?: Answer; state: CardState; rev?: string; secrets: SecretInfo[] } {
+  cardDetail(id: string, owner = false): { card: Card; answer?: Answer; state: CardState; rev?: string; secrets: SecretInfo[]; replaces?: CardReplace[] } {
     const card = this.getCard(id);
     // A record whose deadline passed ends before this reply reads the answer, so its ciphertext never rides out once more.
     this.settleSecrets(card.agent);
@@ -4789,15 +4789,26 @@ export class Inbox {
     const fallback = card.body !== undefined ? this.fallbackBody?.(card.body) : undefined;
     const summary = this.store.get<CardSummary>('summaries', id);
     const shown = this.shownBroadcast(owner && card.closed ? { ...publicCard(card), closed: card.closed } : publicCard(card));
+    const live = this.store.list<SecretRecord>('secrets').filter((r) => r.agent === card.agent && secretLive(r, this.now()));
+    // The live record a value sent here would replace, named with the field that asks for it, so the person replaces one
+    // deliberately rather than by a name that reads the same. A record this card gave is the card's own answer, not a
+    // replacement, so it draws nothing.
+    const replaces: CardReplace[] = [];
+    if (!card.closed) {
+      for (const field of sealedFields(card)) {
+        const name = card.kind === 'secret' && card.secret ? card.secret.name : field;
+        const held = live.find((r) => r.name === name && r.card !== card.id);
+        if (held) replaces.push({ field, secret: secretInfo(held) });
+      }
+    }
     return {
       card: fallback ? { ...shown, bodyFallback: fallback } : shown,
       ...(answer ? { answer } : {}),
       state: this.shownState(card, this.store.get<Presence>('presence', card.agent), answer),
       ...(summary ? { rev: summary.rev } : {}),
       // What this agent holds now, so the person sees it on a card they are already reading and can uncheck one.
-      secrets: this.store.list<SecretRecord>('secrets')
-        .filter((r) => r.agent === card.agent && secretLive(r, this.now()))
-        .map(secretInfo),
+      secrets: live.map(secretInfo),
+      ...(replaces.length ? { replaces } : {}),
     };
   }
 

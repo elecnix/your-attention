@@ -126,7 +126,7 @@ export async function runTool(ctx: ToolContext, name: string, args: Record<strin
       }
       const sealing = await ctx.secrets.prepare(card.body, (q) => inbox.secretLookup(q));
       const posted = await inbox.post({ ...card, body: sealing.body });
-      sealing.keep(posted.id);
+      sealing.keep(posted.id, posted.createdAt);
       const inherited = posted.inheritedTags ?? [];
       const tags = inherited.length ? `It took the default tags ${inherited.join(', ')}.` : 'It took no default tags.';
       const open = describeOpenCards(posted.openCards);

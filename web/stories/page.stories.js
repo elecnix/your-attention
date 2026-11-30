@@ -3,6 +3,7 @@ import { App } from '../app.js';
 import { h } from '../env.js';
 import { PNG, card } from './render.js';
 import { SEVERAL, accessCard } from './access.js';
+import { BUILTIN_WIDGETS, expandWidgets } from '../../src/core/widgets.ts';
 
 export default { title: 'Page' };
 
@@ -19,7 +20,8 @@ function fakeInbox(state) {
       // The reply carries the secrets this agent holds at its root, as GET /v1/cards/<id> does, and `secrets` maps a
       // card id to its list so a card whose agent holds none answers without one.
       const secrets = state.secrets && state.secrets[c ? c.id : ''];
-      return c ? Response.json({ card: c, answer: state.answers[c.id], state: state.states[c.id], rev: c.rev, ...(secrets ? { secrets } : {}) }) : new Response('{}', { status: 404 });
+      const replaces = state.replaces && state.replaces[c ? c.id : ''];
+      return c ? Response.json({ card: c, answer: state.answers[c.id], state: state.states[c.id], rev: c.rev, ...(secrets ? { secrets } : {}), ...(replaces ? { replaces } : {}) }) : new Response('{}', { status: 404 });
     }
     // Each change the page sends, for a test to read.
     if (init && init.method) { (window.__posted = window.__posted || []).push({ path, body: init.body ? JSON.parse(init.body) : undefined }); return Response.json({ ok: true }); }
@@ -40,7 +42,7 @@ function page(list, extra = {}) {
   // The page fetches a whole card when its summary's rev changes, so each fixture has one.
   const cards = list.map((c) => ({ rev: 1, ...c }));
   const states = Object.fromEntries(cards.map((c) => [c.id, c.state || 'open']));
-  fakeInbox({ cards, answers: extra.answers || {}, presence: extra.presence || { 'claude:demo': { agent: 'claude:demo', online: true, lastSeen: Date.now() } }, states, priorities: {}, levels: [{ id: 'now', label: 'Decide now', definition: '' }, { id: 'soon', label: 'Decide soon', definition: '' }, { id: 'later', label: 'Can wait', definition: '' }], settings: { allowHtml: false }, guidance: { text: '', version: 1 }, secrets: extra.secrets || {} });
+  fakeInbox({ cards, answers: extra.answers || {}, presence: extra.presence || { 'claude:demo': { agent: 'claude:demo', online: true, lastSeen: Date.now() } }, states, priorities: {}, levels: [{ id: 'now', label: 'Decide now', definition: '' }, { id: 'soon', label: 'Decide soon', definition: '' }, { id: 'later', label: 'Can wait', definition: '' }], settings: { allowHtml: false }, guidance: { text: '', version: 1 }, secrets: extra.secrets || {}, replaces: extra.replaces || {} });
   try { localStorage.clear(); } catch {}
   const root = document.createElement('div');
   window.__OpenUI.createRoot(root).render(h(App));
@@ -91,6 +93,29 @@ export const SecretHoldingsCard = {
     card({ id: 'plain', title: 'Rename the retry flag?' }),
   ], { secrets: { held: HELD_ON_PAGE } }),
 };
+// A card that asks for a name its agent already holds from an earlier card: the reply names the record a value sent here
+// would replace, and the page says so above the form rather than leaving the person to learn it from the agent's command.
+const secretWidget = BUILTIN_WIDGETS.find((w) => w.name === 'secret').versions[0];
+const passphraseBody = expandWidgets([
+  'root = Card([intro, key])',
+  'intro = TextContent("The vault keeps the management key encrypted with this passphrase.")',
+  `key = widget secret ${JSON.stringify({ name: 'VAULT_PASSPHRASE', purpose: 'the openrouter management key', publicKey: JSON.stringify({ kty: 'RSA', n: 'AQAB', e: 'AQAB' }) })}`,
+].join('\n'), () => ({ name: 'secret', ...secretWidget })).body;
+const HELD_PASSPHRASE = (() => {
+  const now = Date.now();
+  return { id: 'held-pass', agent: 'claude:demo', name: 'VAULT_PASSPHRASE', card: 'terraform', field: 'VAULT_PASSPHRASE', receivedAt: now - 45 * 60_000, expiresAt: now + 15 * 60_000, ceiling: now + 15 * 60_000, opens: 1, scope: 'session', case: 'P8XK', state: 'live' };
+})();
+export const SecretReplacesCard = {
+  render: () => page([
+    card({ id: 'ask', title: 'Passphrase for the openrouter management key?', body: passphraseBody, secrets: ['VAULT_PASSPHRASE'] }),
+    card({ id: 'terraform', state: 'answered', title: 'Passphrase for the terraform apply?', text: 'The vault keeps the terraform configuration encrypted with this passphrase.' }),
+  ], { replaces: { ask: [{ field: 'VAULT_PASSPHRASE', secret: HELD_PASSPHRASE }] } }),
+};
+// The same card where its agent holds nothing under that name: no record to replace, so nothing says there is one.
+export const SecretNoReplaceCard = {
+  render: () => page([card({ id: 'ask', title: 'Passphrase for the openrouter management key?', body: passphraseBody, secrets: ['VAULT_PASSPHRASE'] })]),
+};
+
 // The same list on a card already answered: read-only, with a Forget button per row that ends the record on the spot.
 export const SecretHoldingsAnsweredCard = {
   render: () => page([

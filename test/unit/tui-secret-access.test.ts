@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { before, describe, it } from 'node:test';
 import { newSealKeys, openSealed } from '../../src/core/sealed.ts';
-import type { Card, Sealed } from '../../src/core/types.ts';
+import type { Card, Sealed, SecretInfo } from '../../src/core/types.ts';
 import { loadParser } from '../../src/tui/body.ts';
 import { accessBody } from '../../web/stories/access.js';
 import { setup } from './tui-pane.ts';
@@ -34,6 +34,17 @@ describe('a secret_access field in the terminal', () => {
     assert.match(t, /unavailable: the vault is locked/);
     assert.match(t, /Decline: the agent gets no access to OPENAI_API_KEY/);
     assert.match(t, /Type a value for DEPLOY_TOKEN instead/);
+  });
+
+  it('says above the form which record a value sent here would replace', async () => {
+    const t = await twoFields();
+    // The records GET /v1/cards/<id> sends at its root, one per field whose name the agent already holds elsewhere.
+    t.view.replaces = [
+      { field: 'OPENAI_API_KEY', secret: { id: 'held-1', agent: 'a1', name: 'OPENAI_API_KEY', card: 'older', field: 'OPENAI_API_KEY', receivedAt: 0, expiresAt: Date.UTC(2026, 11, 30, 7, 0), ceiling: 0, opens: 0, scope: 'session', case: 'K7Q2', state: 'live' } as unknown as SecretInfo },
+    ];
+    assert.match(t.text(), /The agent already holds OPENAI_API_KEY from "older" until/);
+    assert.match(t.text(), /a value you send here\s+replaces it/);
+    assert.equal(t.text().match(/The agent already holds/g)?.length, 1, 'a name no record holds says nothing');
   });
 
   it('sends nothing for a field the person left alone', async () => {

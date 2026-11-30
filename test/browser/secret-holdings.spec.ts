@@ -1,6 +1,7 @@
 // The secrets an agent holds, listed at the end of a card: the rows with when each arrived, the card it came from and
 // its deadline; the checkbox that takes one back with the answer; the same list read-only on a card already answered,
-// whose Forget button ends the record on the spot; and a card whose agent holds nothing drawing nothing at all.
+// whose Forget button ends the record on the spot; a card whose agent holds nothing drawing nothing at all; and the line
+// above the form that names the record a value sent there would replace.
 // Run `npm run storybook:build` first.
 import { expect, test, type Page } from '@playwright/test';
 import { serveStories } from './stories-server.ts';
@@ -41,6 +42,18 @@ test('a card lists the secrets its agent holds, with when each arrived, the card
   // Every row starts checked: the person keeps the secret unless they take it back.
   await expect(take(page, 'OLLAMA_API_KEY')).toBeChecked();
   await expect(take(page, 'DATABASE_URL')).toBeChecked();
+});
+
+test('says above the form which record a value sent here would replace, and says it only where a name is already held', async ({ page }) => {
+  await story(page, 'page--secret-replaces-card');
+  await openCard(page, 'Passphrase for the openrouter management key?');
+  const note = page.locator('.focus-card .note', { hasText: 'The agent already holds VAULT_PASSPHRASE' });
+  await expect(note).toBeVisible();
+  await expect(note).toContainText('from "Passphrase for the terraform apply?"');
+  await expect(note).toContainText('until ');
+  await expect(note).toContainText('A value you send here replaces it.');
+  // A field whose name no record holds draws the note nowhere.
+  await expect(page.locator('.focus-card .note', { hasText: 'The agent already holds OPENAI_API_KEY' })).toHaveCount(0);
 });
 
 test('unchecking a secret sends its id as revokeSecrets with the answer, and leaves the rest of the answer alone', async ({ page }) => {

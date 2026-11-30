@@ -160,6 +160,14 @@ export interface SecretRecord {
 /** A secret record as a client sees it: never its ciphertext, never the token that posted it. */
 export type SecretInfo = Omit<SecretRecord, 'token' | 'sealed' | 'openedBy' | 'told'>;
 
+/** A live record a card would replace: the answer field the card asks through, and the record the person's answer takes
+ * over. A card that asks for a name an agent already holds is where a value nobody meant to replace would arrive, so
+ * the card says which record its answer would replace, and which card gave it. */
+export interface CardReplace {
+  field: string;
+  secret: SecretInfo;
+}
+
 /** What a secret card that an older inbox stored asks for. */
 export interface SecretRequest {
   /** The name the agent uses for the value, such as OLLAMA_API_KEY. */

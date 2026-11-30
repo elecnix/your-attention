@@ -611,7 +611,7 @@ export function App() {
   // Until its first copy arrives, the card on screen is its summary, and the pane says it is loading. The reply carries
   // the secrets this agent holds at its root, which the card itself never holds: its own `secrets` names the fields the
   // card asks for, so the records go under another key.
-  const current = detail && detail.card ? { ...detail.card, rev: shown.rev, heldSecrets: detail.secrets || [] } : shown;
+  const current = detail && detail.card ? { ...detail.card, rev: shown.rev, heldSecrets: detail.secrets || [], replaces: detail.replaces || [] } : shown;
   pinnedRef.current = current ? current.id : null;
   lastVisitRef.current = null;
   focusRef.current = current ? current.id : null;
@@ -1001,6 +1001,10 @@ export function App() {
       h(TriagePushback, { card: current }),
       // Approvals on a closed card are never sent, so a card closed before a live answer offers none.
       current.approvals && current.approvals.length > 0 && !(current.closed && (!a || a.late)) && h(Approvals, { card: current, answer: a, picks: picksOf(current), onToggle: (i, on) => toggleApproval(current, i, on) }),
+      // A name this card asks for that its agent already holds from another card: a value sent here replaces that one, and
+      // the person reads so above the form rather than learning it from the agent's next command.
+      !a && !current.archivedAt && (current.replaces || []).map((r) => h('div', { key: `replaces-${r.secret.id}`, className: 'note warn', role: 'note' },
+        `The agent already holds ${r.secret.name} from "${(state.cards.find((c) => c.id === r.secret.card) || {}).title || r.secret.card}", until ${new Date(r.secret.expiresAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}. A value you send here replaces it.`)),
       // The remarks on the card's text, each under the words it quotes, so the person sees what the answer will carry before
       // the form that sends it. The icon they add one with is drawn over the selection itself.
       h(Anchors, { key: `anchors:${current.id}`, card: current, boxRef: cardBoxRef, sent: a ? a.comments : undefined, resetAt: a ? a.savedAt : 0, enabled: !current.archivedAt && !current.broadcast && current.closed?.kind !== 'dismissed' }),
