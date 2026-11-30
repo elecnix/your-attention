@@ -167,7 +167,14 @@ export function createPlugin(z: unknown) {
       const box = inbox;
       if (!box || followed.has(session) || checked.has(session)) return;
       checked.add(session);
-      const mine = (await box.list().catch(() => ({ results: [] }))).results.some(({ card, state }) => card.agent === agentOf(session) && state !== 'closed' && state !== 'read');
+      const me = agentOf(session);
+      const mine = (await box.list().catch(() => ({ results: [] }))).results.some(({ card, state }) => {
+        if (card.agent === me && state !== 'closed' && state !== 'read') return true;
+        // The person forwarded a card away from this session, which no longer holds it: the notice of the move reaches
+        // the session on a stream of its own, and this is the only stream that hears it.
+        const last = card.reassignedFrom?.at(-1);
+        return last?.by === 'person' && last.from === me && last.to !== undefined && last.leftReadAt === undefined && card.agent !== me;
+      });
       if (mine) follow(session);
     };
 

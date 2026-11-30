@@ -58,7 +58,10 @@ export function agentList(state, now = Date.now()) {
 /** The harness as the person reads it, and nothing for one this page does not know. */
 const HARNESS = { claude: 'Claude Code', pi: 'pi', opencode: 'OpenCode', herdr: 'herdr' };
 export function harnessName(harness) {
-  return HARNESS[harness] || (harness ? String(harness) : '');
+  if (!harness) return '';
+  // The name comes from a connection, so it can be any word: an own check keeps `constructor` and `toString` from
+  // reaching Object.prototype, where they would print a function in the dialog instead of the name reported.
+  return Object.hasOwn(HARNESS, harness) ? HARNESS[harness] : String(harness);
 }
 
 /** When this agent posted the newest card it carries, for an agent whose presence row the inbox pruned. */
