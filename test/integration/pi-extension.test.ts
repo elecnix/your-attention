@@ -159,7 +159,7 @@ describe('the pi extension', () => {
     await h.owner('POST', `/v1/cards/${id}/answer`, { values: { PI_KEY: await seal(publicKey, 'pi-value-not-real') } });
     const msg = await until(() => sent.find((m) => m.text.includes(String(id))));
     assert.doesNotMatch(msg.text, /pi-value-not-real/);
-    assert.match(msg.text, /PI_KEY is available to this session until .* \(case [0-9a-f]+\)\. Every command you run gets it as \$PI_KEY/);
+    assert.match(msg.text, /PI_KEY is available to this session until .* \(case [0-9a-f]+\)\. Every command you run from now gets it as \$PI_KEY in its environment/);
     assert.ok(tools.has('bash'), 'the extension rebuilt the bash tool once a grant arrived');
     const out = await tools.get('bash')!.execute('call-b', { command: 'printf "%s|%s" "$PI_KEY" "${#PI_KEY}"' }, undefined, undefined, ctx);
     assert.equal(out.content[0]!.text, '[secret PI_KEY]|17');
@@ -327,11 +327,53 @@ describe('a pi whose bash tool another extension owns', { skip: process.platform
     try {
       await until(async () => (await state()).presence['pi:pi-session-no-socket']?.online);
       const msg = await answerSecret(stand, 'no-socket-key', 'NPM_OTP', 'otp-value-not-real');
+      assert.doesNotMatch(msg, /Every command/, 'the carrier is installed, and no command of this session reads it');
+      assert.match(msg, /A command may run without it: this session has the carrier for a granted value, but nothing confirmed that a command reads the grant store/);
+      assert.doesNotMatch(msg, /restart/i, 'the carrier is installed, so a restart is not what this session needs');
       assert.match(msg, /The commands of this session do not get the value where the answer says it goes: .*longer than the 103 bytes.*Tell the person\./);
       assert.equal(await stand.run('bash', { command: 'echo "len=${#NPM_OTP}"' }), 'len=0\n');
     } finally {
       if (saved === undefined) delete process.env['XDG_RUNTIME_DIR'];
       else process.env['XDG_RUNTIME_DIR'] = saved;
+      await stand.on.get('session_shutdown')?.({}, stand.context);
+    }
+  });
+
+  it('says the value is readable only in this conversation, and names the restart, when the session has no carrier at all', async () => {
+    // pi's tools module does not load, so the extension installs no bash tool, and the session has no socket either.
+    const stand = piWithAnotherBash('pi-session-no-carrier');
+    yourAttention(stand.api as never, async () => undefined);
+    const saved = process.env['XDG_RUNTIME_DIR'];
+    process.env['XDG_RUNTIME_DIR'] = path.join(os.tmpdir(), 'x'.repeat(120));
+    await stand.on.get('session_start')?.({}, stand.context);
+    try {
+      await until(async () => (await state()).presence['pi:pi-session-no-carrier']?.online);
+      const msg = await answerSecret(stand, 'no-carrier-key', 'NPM_OTP', 'otp-value-not-real');
+      assert.doesNotMatch(msg, /Every command/, 'nothing promises a command a value it never gets');
+      assert.match(msg, /No command in this session gets it: this session has no carrier for a granted value, so \$NPM_OTP is readable only in this conversation/);
+      assert.match(msg, /restarting the session, which loads its extension again, is the one action that changes that/);
+      assert.match(msg, /A restart drops the grant, so answer the card again after it/);
+      assert.match(msg, /The commands of this session do not get the value where the answer says it goes: .*longer than the 103 bytes/);
+      assert.equal(await stand.run('bash', { command: 'echo "len=${#NPM_OTP}"' }), 'len=0\n');
+    } finally {
+      if (saved === undefined) delete process.env['XDG_RUNTIME_DIR'];
+      else process.env['XDG_RUNTIME_DIR'] = saved;
+      await stand.on.get('session_shutdown')?.({}, stand.context);
+    }
+  });
+
+  it('promises the environment when the session has no bash tool of its own and its socket serves the commands', async () => {
+    // pi's tools module does not load, so this extension registers no bash tool, and the socket serves `bash` instead.
+    const stand = piWithAnotherBash('pi-session-socket-only');
+    yourAttention(stand.api as never, async () => undefined);
+    await stand.on.get('session_start')?.({}, stand.context);
+    try {
+      await until(async () => (await state()).presence['pi:pi-session-socket-only']?.online);
+      const msg = await answerSecret(stand, 'socket-only-key', 'NPM_OTP', 'otp-value-not-real');
+      assert.match(msg, /Every command you run from now gets it as \$NPM_OTP in its environment/);
+      assert.doesNotMatch(msg, /do not get the value/);
+      assert.equal(await stand.run('bash', { command: 'printf "%s" "$NPM_OTP"' }), '[secret NPM_OTP]');
+    } finally {
       await stand.on.get('session_shutdown')?.({}, stand.context);
     }
   });

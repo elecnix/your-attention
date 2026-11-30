@@ -5,10 +5,11 @@ import os from 'node:os';
 import { Type } from 'typebox';
 import { Client, describeAdvice, describeAnswer, describeOpenCards, describeReassigned, describeReturned, describeSentCard, loadConfig, NO_INBOX, waitForConfig } from '../../client.ts';
 import type { NewCard } from '../../core/types.ts';
+import { sealedFields } from '../../core/sealed.ts';
 import { herdrPlace } from '../herdr/place.ts';
 import { saveAnswerImages } from '../images.ts';
 import { createPromptCards, type PromptEvent } from './prompt.ts';
-import { SecretRequests } from '../secrets.ts';
+import { SecretRequests, type GrantDelivery } from '../secrets.ts';
 import { installSecretBash, loadPiTools, type PiTools } from './secret-bash.ts';
 import { SHELL_TOOLS, shellToolsLeftOut, startSecretShell, whoRunsBash, type SecretShell, type ToolInfo } from './secret-shell.ts';
 import { runTool } from '../run-tool.ts';
@@ -112,10 +113,11 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
   let shell: SecretShell | null = null;
   /** Whether pi runs this extension's `bash`, whose spawn hook puts the grants in each command's environment. */
   let bashIsOurs = false;
-  /** What became of a grant: the sentence the model reads when some tool of the session doesn't get it, and whether no
-   * command does, which is the case that must keep a one-time ticket unspent. */
-  interface Delivery { text?: string; refuses: boolean }
-  const delivered: Delivery = { refuses: false };
+  /** What became of a grant: the way the value arrives, which the answer about it states, the sentence the model reads
+   * when some tool of the session doesn't get it, and whether no command does, which is the case that must keep a
+   * one-time ticket unspent. */
+  interface Delivery { state: GrantDelivery; text?: string; refuses: boolean }
+  const delivered: Delivery = { state: 'environment', refuses: false };
   /** Whether this session's commands get the grants, which they do from the first grant on. */
   let secretBashOn: Promise<Delivery> | undefined;
   /** A `bash` that another extension registered first is the one pi runs, so the session gets its grants through a
@@ -145,7 +147,10 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
       const text = bashIsOurs
         ? `The commands you run through ${leftOut.join(' or ')} do not get the value where the answer says it goes: ${started.why}. The \`bash\` tool still does. Tell the person.`
         : `The commands of this session do not get the value where the answer says it goes: ${started.why}. Tell the person.`;
-      return { refuses: !bashIsOurs, text };
+      // A session with no carrier at all tells the person to restart it. A session whose carrier is installed, and whose
+      // commands nothing confirmed to read the store, is a different defect, and says so rather than promising a restart
+      // that would not fix it. `rebuilt` is installSecretBash's own answer, so the state never drifts from it.
+      return { state: bashIsOurs ? 'environment' : rebuilt ? 'unknown' : 'none', refuses: !bashIsOurs, text };
     })().then((delivery) => { if (delivery.text !== undefined) secretBashOn = undefined; return delivery; });
     return secretBashOn;
   };
@@ -225,12 +230,13 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
         // An answer to a prompt card is typed into the pane, and the model hears nothing: the prompt already asked it.
         if (prompts.owns(ev.card.id)) { await prompts.answered(ev.card, ev.answer); return; }
         pending.set(ev.id, () => client.ack(ev.card.id));
-        const received = await secrets.receiveDetail(ev.card, ev.answer);
+        // The carrier goes in before the answer is written, because the line about each granted value states how that
+        // value arrives, and only installSecretBash's own answer says so. A card with no sealed field grants nothing.
+        const carries = sealedFields(ev.card).length > 0 || (ev.card.otp?.length ?? 0) > 0;
+        const delivery = carries ? await deliverGrants(ctx.sessionManager.getCwd()) : undefined;
+        const received = await secrets.receiveDetail(ev.card, ev.answer, delivery?.state);
         let sealed = received.text;
-        if (received.granted.length) {
-          const delivery = await deliverGrants(ctx.sessionManager.getCwd());
-          if (delivery.text) sealed += `\n${delivery.text}`;
-        }
+        if (received.granted.length && delivery?.text) sealed += `\n${delivery.text}`;
         const what = `The person answered card "${ev.card.title}" (id ${ev.card.id}):\n${describeAnswer(ev.card, ev.answer, await saveAnswerImages(client, agent, ev.answer))}${sealed ? `\n${sealed}` : ''}${describeOpenCards(ev.openCards)}`;
         const text = `[your-attention answer ${ev.id}] ${what}`;
         // Steer by default; start a new turn when the agent is idle.
