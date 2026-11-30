@@ -10,7 +10,7 @@ import { dataPoint } from '../core/telemetry.ts';
 import type { PresenceOrigin, Role } from '../core/types.ts';
 import { notifies } from '../../web/queue.js';
 import { DurableSqlStorage, R2Blobs } from './storage.ts';
-import { deviceOtpKeys } from './otp-keys.ts';
+import { sealedOtpKeys } from './otp-keys.ts';
 import type { Env } from './worker.ts';
 
 /** What each agent socket keeps across hibernation. */
@@ -132,7 +132,7 @@ export class InboxObject {
       keepPresence: true,
       // One-time code keys, sealed on the person's devices: the inbox stores only ciphertext it cannot open, and a
       // code needs a device of the person's online. The Worker secret OTP_KEY_SECRET opens nothing here.
-      otpKeys: deviceOtpKeys(storage),
+      otpKeys: sealedOtpKeys(storage),
       // A redemption waits on a device inside the request, so the alarm is set when that wait registers its deadline.
       onAlarmNeeded: () => { void this.schedule(); },
       uploadLimitBytes: uploadLimit(env.UPLOAD_LIMIT_BYTES),
@@ -159,7 +159,7 @@ export class InboxObject {
   private attach(ws: WebSocket, resumed = false): Conn {
     const a = ws.deserializeAttachment() as SocketAttachment;
     if (a.page) {
-      const conn = pageSocket(this.inbox, { send: (t) => ws.send(t), close: (c, r) => ws.close(c, r) }, a.viewer, a.gated ? { unlock: a.unlock } : undefined, a.device);
+      const conn = pageSocket(this.inbox, { send: (t) => ws.send(t), close: (c, r) => ws.close(c, r) }, a.viewer, a.gated ? { unlock: a.unlock } : undefined);
       this.sockets.set(ws, conn);
       return conn;
     }

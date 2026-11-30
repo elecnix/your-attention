@@ -13,7 +13,7 @@ import { highlightParts, matchCard, searchTerms } from './search.js';
 import { arrivals, notifiable, readFocusMode, releaseNotice } from './focus.js';
 import { Anchors, clearRemarks, readRemarks } from './remarks.js';
 import { settingsWrites } from './settings-writes.js';
-import { answerMint, deviceId } from './otp-device.js';
+import { answerOpen } from './otp-device.js';
 
 const { React, createRoot } = window.__OpenUI;
 
@@ -161,7 +161,6 @@ export function App() {
   const settingPinRef = React.useRef(false);
   const connRef = React.useRef(null);
   // This browser's device id, when it stores a key for the codes a hosted inbox asks it for.
-  const deviceRef = React.useRef(undefined);
   // A locked tab keeps its connections closed, even when the address changes.
   const lockedRef = React.useRef(false);
   lockedRef.current = auth === 'locked';
@@ -427,8 +426,9 @@ export function App() {
       if (type === 'beat' || type === 'pong') { last = Date.now(); setUp(true); }
       if (type === 'change' || type === 'presence') refreshSoonRef.current();
       if (type === 'code') setCodeReady(true);
-      // The inbox asks this browser for a code from a key it stores. The answer holds no word the person reads.
-      if (type === 'otp.mint' && event) answerMint(event, BASE);
+      // The inbox asks this browser for the opening secret that seals its keys, for one mint. It computes the code
+      // itself and drops the secret before it answers, so the answer holds no word the person reads.
+      if (type === 'otp.open' && event) answerOpen(event, BASE);
     };
     const stop = () => {
       if (es) es.close();
@@ -439,7 +439,7 @@ export function App() {
     // The server-sent event stream, for an inbox that serves no page socket. It is not a resting place: the hosted
     // build refuses it with 410, so a stream that fails sends the page back to the socket instead of leaving it dead.
     const overStream = () => {
-      es = new EventSource(withUnlock(`${BASE}v1/events?viewer=${encodeURIComponent(VIEWER)}${deviceRef.current ? `&device=${encodeURIComponent(deviceRef.current)}` : ''}`));
+      es = new EventSource(withUnlock(`${BASE}v1/events?viewer=${encodeURIComponent(VIEWER)}`));
       es.onopen = () => refreshRef.current();
       es.onerror = () => {
         if (closed) return;
@@ -449,7 +449,7 @@ export function App() {
         retry = setTimeout(overSocket, 5000);
       };
       for (const type of ['beat', 'change', 'presence', 'code']) es.addEventListener(type, () => onEvent(type));
-      es.addEventListener('otp.mint', (e) => { try { onEvent('otp.mint', JSON.parse(e.data)); } catch {} });
+      es.addEventListener('otp.open', (e) => { try { onEvent('otp.open', JSON.parse(e.data)); } catch {} });
     };
     // Where a socket is served, a plain request on its address answers 200. The status classifies a failed upgrade,
     // which the browser reports without one: 410, 404 and 426 mean this inbox serves no page socket, and 423 means
@@ -469,7 +469,7 @@ export function App() {
     let refusals = 0;
     const overSocket = () => {
       let opened = false;
-      ws = new WebSocket(new URL(withUnlock(`${BASE}v1/ws?page=1&viewer=${encodeURIComponent(VIEWER)}${deviceRef.current ? `&device=${encodeURIComponent(deviceRef.current)}` : ''}`), location.href).href.replace(/^http/, 'ws'));
+      ws = new WebSocket(new URL(withUnlock(`${BASE}v1/ws?page=1&viewer=${encodeURIComponent(VIEWER)}`), location.href).href.replace(/^http/, 'ws'));
       ws.onopen = () => {
         opened = true;
         refusals = 0;
@@ -493,8 +493,6 @@ export function App() {
       };
     };
     const connect = async () => {
-      // The socket says which device this browser holds the key for, so the inbox asks it for a code.
-      deviceRef.current = await deviceId().catch(() => undefined);
       return signIn().then(() => {
         stop();
         refreshRef.current();
@@ -1058,7 +1056,7 @@ export function App() {
       h('span', { className: `pill status-pill ${up ? 'on' : 'down'}`, title: up ? 'Inbox connected' : reach === 'reconnecting' ? 'Inbox reconnecting' : 'Inbox unreachable' }, h('span', { className: 'pill-text' }, up ? 'Inbox connected' : reach === 'reconnecting' ? 'Inbox reconnecting' : 'Inbox unreachable')),
       h(TemplatesLink, { cards: state ? state.cards : [], presence: state ? state.presence : {} }),
       h(DevicesLink),
-      h(OneTimeCodesLink, { onDevice: (id) => { deviceRef.current = id; if (connRef.current) connRef.current.connect(); } }),
+      h(OneTimeCodesLink, { onKek: () => { if (connRef.current) connRef.current.connect(); } }),
       h(PhoneLink),
       // The release the inbox runs, on hover, so a deployment can be told apart without opening anything.
       h('a', { className: 'repo', href: 'https://github.com/elecnix/your-attention', target: '_blank', rel: 'noopener noreferrer', 'aria-label': 'Your Attention on GitHub', title: release ? `Your Attention ${release} on GitHub` : 'Your Attention on GitHub' },

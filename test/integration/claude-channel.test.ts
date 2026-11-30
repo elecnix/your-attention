@@ -145,7 +145,7 @@ describe('the Claude Code channel', () => {
     const note = await until(() => notes.find((n) => n.meta.card_id === id));
     assert.doesNotMatch(note.content, /demo-value-not-real/);
     assert.match(note.content, /DEMO_API_KEY: \(sealed\)/);
-    assert.match(note.content, /DEMO_API_KEY is available to this session until .* \(case [0-9a-f]+\)\. Every command you run gets it as \$DEMO_API_KEY/);
+    assert.match(note.content, /DEMO_API_KEY is available to this session until .* \(case [0-9a-f]+\)\. Every command you run from now gets it as \$DEMO_API_KEY/);
     if (process.platform === 'win32') return;
 
     const env = { XDG_RUNTIME_DIR: RUNTIME };

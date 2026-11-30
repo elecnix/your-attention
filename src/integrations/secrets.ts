@@ -13,6 +13,21 @@ import { MIN_MASKED, Redactor, type StreamMask } from '../secrets/redact.ts';
 /** A name the shells read as a variable. */
 export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
+/** How this session's commands get a granted value, as the harness that carries it knows at the moment it renders the
+ * answer. `environment` means a command reads the grant store from now on; `none` means the session has no carrier for
+ * a granted value at all; `unknown` means the carrier is installed and nothing confirmed that a command reads the store.
+ * A harness whose build always carries every grant, such as the Claude Code channel or opencode, passes nothing. */
+export type GrantDelivery = 'environment' | 'none' | 'unknown';
+
+/** The sentence that says how a granted `name` arrives, in words a model can quote to the person rather than a flag it
+ * has to interpret. Only the carrier of the session knows which one is true, so a harness that cannot say keeps the
+ * promise, which is what every command of it gets. */
+export function arrival(name: string, delivery: GrantDelivery = 'environment'): string {
+  if (delivery === 'none') return `No command in this session gets it: this session has no carrier for a granted value, so $${name} is readable only in this conversation, and restarting the session, which loads its extension again, is the one action that changes that. A restart drops the grant, so answer the card again after it.`;
+  if (delivery === 'unknown') return `A command may run without it: this session has the carrier for a granted value, but nothing confirmed that a command reads the grant store, which is a defect in the session and not a setting to change, so $${name} is readable only in this conversation until it is fixed. Check with \`echo \${${name}:+set}\` before relying on it, and tell the person.`;
+  return `Every command you run from now gets it as $${name} in its environment: write "$${name}" in the command, and never print the value or write it to a file.`;
+}
+
 /** The command as the shell reads it when it runs no other shell: the text of each single-quoted span outside double
  * quotes becomes nothing, because the shell leaves it alone, and a dollar behind a backslash becomes nothing for the
  * same reason. Inside double quotes a single quote is an ordinary character, and a backslash escapes only `$`, a
@@ -152,8 +167,10 @@ export class SecretRequests {
     return (await this.receiveDetail(card, answer)).text;
   }
 
-  /** As `receive`, with the names this answer granted, so a harness can add a line about its commands only then. */
-  async receiveDetail(card: Card, answer: Answer): Promise<{ text: string; granted: string[] }> {
+  /** As `receive`, with the names this answer granted, so a harness can add a line about its commands only then. The
+   * harness that carries the value says which of the ways it arrives in, which the line about each granted value
+   * states; a harness that passes nothing carries every grant. */
+  async receiveDetail(card: Card, answer: Answer, delivery?: GrantDelivery): Promise<{ text: string; granted: string[] }> {
     const lines: string[] = [];
     const granted: string[] = [];
     for (const field of card.otp ?? []) {
@@ -280,7 +297,7 @@ export class SecretRequests {
       const replaced = hold.replaced && hold.replaced.value !== plain
         ? ` It replaces the value card ${hold.replaced.card || 'an earlier card'} gave (case ${hold.replaced.caseId}) under the same name.`
         : '';
-      lines.push(`${this.grants.describe(hold.grant)}${replaced}${forWhat} Every command you run gets it as $${name} in its environment: write "$${name}" in the command, and never print the value or write it to a file. ${mask}`);
+      lines.push(`${this.grants.describe(hold.grant)}${replaced}${forWhat} ${arrival(name, delivery)} ${mask}`);
     }
     return { text: lines.join('\n'), granted };
   }

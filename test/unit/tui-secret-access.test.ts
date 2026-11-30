@@ -15,10 +15,10 @@ const CANDIDATES = [
 ];
 
 /** A card with one SecretAccess field per entry, each in a form of its own, and the pane that draws it. */
-async function pane(fields: { name: string; candidates: unknown[] }[]) {
+async function pane(fields: { name: string; candidates: unknown[] }[], deliver: Card['deliver'] = 'stream') {
   const keys = await newSealKeys();
   const body = accessBody(fields, 'A card that asks for secrets.', keys.publicKey);
-  const c: Card = { id: 'acc', agent: 'a1', kind: 'ask', title: 'Secrets', priority: 'now', deliver: 'stream', version: 1, createdAt: 0, updatedAt: 0, replies: [], body, secrets: fields.map((f) => f.name) };
+  const c: Card = { id: 'acc', agent: 'a1', kind: 'ask', title: 'Secrets', priority: 'now', deliver, version: 1, createdAt: 0, updatedAt: 0, replies: [], body, secrets: fields.map((f) => f.name) };
   return { keys, ...setup(c, {}, 90) };
 }
 const twoFields = () => pane([{ name: 'OPENAI_API_KEY', candidates: CANDIDATES }, { name: 'DEPLOY_TOKEN', candidates: [] }]);
@@ -26,6 +26,16 @@ const twoFields = () => pane([{ name: 'OPENAI_API_KEY', candidates: CANDIDATES }
 before(async () => { await loadParser(); });
 
 describe('a secret_access field in the terminal', () => {
+  it('says no session would receive a value on a card that delivers to none, and keeps the decline', async () => {
+    const { text, view } = await pane([{ name: 'OPENAI_API_KEY', candidates: CANDIDATES }], 'none');
+    const shown = text();
+    assert.match(shown, /This card sends its answer to no session, so the inbox takes no value for this field/);
+    // The candidates and the ceiling go, and the decline, which sends no value, stays.
+    assert.doesNotMatch(shown, /OpenAI key, personal/);
+    assert.match(shown, /Decline: the agent gets no access to OPENAI_API_KEY/);
+    assert.deepEqual((await view.sealedAnswer()).values, {});
+  });
+
   it('shows each candidate with its source and instance, grouped by instance, and an unavailable one as such', async () => {
     const t = (await twoFields()).text();
     assert.match(t, /On laptop/);

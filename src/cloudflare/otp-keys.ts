@@ -1,44 +1,35 @@
-// The hosted inbox's one-time code keys. Each key reaches this inbox only as a wrap the person's device made: RSA-OAEP
-// wraps the AES key that seals the key's bytes, and the device keeps the private half, so the Durable Object's storage
-// holds ciphertext its own code cannot open. A code is computed on a device that stores a wrap, when a redemption asks
-// it, so a dump of the storage plus the Worker's environment yields no key. Rows an earlier scheme encrypted under the
-// Worker secret OTP_KEY_SECRET read as legacy: the inbox refuses them and says to enroll the key again.
-import type { DeviceOtpKeys, StoredOtpKey } from '../core/otp.ts';
-import type { Sealed } from '../core/types.ts';
+// The hosted inbox's one-time code keys. A key reaches this inbox only as ciphertext under the opening secret that the
+// person's paired clients hold: AES-256-GCM with the key's label as associated data, written by a client, and opened by
+// the inbox only inside one mint, for as long as that request runs. A dump of the storage, and the Worker's own
+// environment, open nothing. Rows an earlier scheme encrypted under the Worker secret OTP_KEY_SECRET read as legacy: the
+// inbox refuses them and says to enroll the key again. SPEC.md#key-storage says why this is the exception to the rule
+// that tokens are hashed, and why the secret a key is sealed under never rests here.
+import { isOtpSeal, type OtpSeal, type SealedOtpKeys, type StoredOtpKey } from '../core/otp.ts';
 import type { Storage } from '../core/storage.ts';
 
-/** What the store keeps for a key: one wrap per device, or the fields of the AES-GCM blob the Worker secret opened. */
+/** What the store keeps for a key: the box a client sealed, or the fields of the AES-GCM blob the Worker secret opened. */
 interface StoredRow {
-  wraps?: Record<string, Sealed>;
+  box?: OtpSeal;
   iv?: string;
   data?: string;
 }
 
-export function deviceOtpKeys(store: Storage): DeviceOtpKeys {
+export function sealedOtpKeys(store: Storage): SealedOtpKeys {
   const row = (label: string) => store.get<StoredRow>('otpsealed', label);
-  const legacy = (r: StoredRow | undefined): boolean => !!r && (!!r.iv || !r.wraps || Array.isArray(r.wraps));
+  // A row an earlier scheme wrote carries the blob at its top level, and no box.
+  const legacy = (r: StoredRow | undefined): boolean => !!r && !isOtpSeal(r.box);
   return {
-    mode: 'device',
-    holder: 'the hosted inbox, sealed to your devices, which it cannot open: a code needs one of them online',
-    save: async (label, device, wrapped) => {
-      const before = row(label);
-      // A row an earlier scheme wrote opens nothing, so it goes: a wrap keeps the other wraps the devices made.
-      const wraps = before && !legacy(before) && before.wraps ? { ...before.wraps, [device]: wrapped } : { [device]: wrapped };
-      store.put('otpsealed', label, { wraps });
+    mode: 'sealed',
+    holder: 'the hosted inbox, sealed under the opening secret your paired clients hold, which it reads for one code and never keeps',
+    save: async (label, box) => {
+      if (!isOtpSeal(box)) throw new Error('a sealed key is the box a client made: its iv and its ciphertext, as text');
+      store.put('otpsealed', label, { box });
     },
     load: async (label): Promise<StoredOtpKey | undefined> => {
       const r = row(label);
       if (!r) return undefined;
       if (legacy(r)) return { kind: 'legacy' };
-      return { kind: 'device', wraps: r.wraps ?? {} };
-    },
-    drop: async (label, device) => {
-      const r = row(label);
-      if (!r?.wraps || legacy(r)) return;
-      const wraps = { ...r.wraps };
-      delete wraps[device];
-      if (Object.keys(wraps).length) store.put('otpsealed', label, { wraps });
-      else store.delete('otpsealed', label);
+      return { kind: 'box', box: r.box! };
     },
     remove: async (label) => { store.delete('otpsealed', label); },
   };

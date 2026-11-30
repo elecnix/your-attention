@@ -37,18 +37,37 @@ after(async () => {
 type Handler = (event: unknown, ctx: unknown) => unknown;
 const handlers = new Map<string, Handler>();
 const tools = new Map<string, { execute: (...a: unknown[]) => Promise<{ content: { text: string }[] }> }>();
+/** pi's refusal of a message that names no way to queue it while a turn is processing. */
+const PI_BUSY = "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message";
+/** What the stand-in refused, so a test that never hears a message can say what pi answered. */
+const refusals: string[] = [];
 /** What the extension delivered as the person's own words: a user message starts a turn. */
 const sent: { text: string; options?: { deliverAs?: string } }[] = [];
 /** What pi recorded as the extension's own message: role `custom`, with the type the extension gave it. */
 const announced: { message: { customType: string; content: string; display: boolean; details?: unknown }; options?: { triggerTurn?: boolean; deliverAs?: string } }[] = [];
 let idle = true;
+/**
+ * Whether pi is processing a turn at the moment a message arrives, which is pi's own state and not the one
+ * `ctx.isIdle()` answers: a turn can start between the reading of the idle state and the call. pi refuses a message
+ * that names no way to queue it while a turn is processing, and this stand-in throws exactly what pi throws.
+ */
+let streaming = false;
+/** Whether pi refuses every message, as it does when the session is shutting down. */
+let refusing = false;
+/** Whether pi refuses the next message even when it names a way to queue it, and takes the one after. */
+let refuseOnce = false;
 /** The name pi reports for the session, which /name changes while the session runs. */
 let piName = 'card inbox';
 const ctx = { isIdle: () => idle, sessionManager: { getSessionId: () => 'pi-session-1', getCwd: () => '/repo', getSessionName: () => piName } };
 const pi = {
   on: (name: string, fn: Handler) => { handlers.set(name, fn); },
   registerTool: (t: { name: string; execute: (...a: unknown[]) => Promise<{ content: { text: string }[] }> }) => { tools.set(t.name, t); },
-  sendUserMessage: (text: string, options?: { deliverAs?: string }) => { sent.push({ text, options }); },
+  sendUserMessage: (text: string, options?: { deliverAs?: string }) => {
+    if (refuseOnce) { refuseOnce = false; refusals.push(PI_BUSY); throw new Error(PI_BUSY); }
+    if (refusing) { refusals.push(PI_BUSY); throw new Error(PI_BUSY); }
+    if (streaming && options?.deliverAs === undefined) { refusals.push(PI_BUSY); throw new Error(PI_BUSY); }
+    sent.push({ text, options });
+  },
   sendMessage: (message: { customType: string; content: string; display: boolean; details?: unknown }, options?: { triggerTurn?: boolean; deliverAs?: string }) => { announced.push({ message, options }); },
 };
 
@@ -77,6 +96,21 @@ const piTools = {
 };
 
 const state = async () => (await h.stored()) as { states: Record<string, string>; presence: Record<string, { online: boolean }> };
+
+/** The extension's own log, where a message it could not deliver is recorded. */
+const logged = (): string => {
+  const file = path.join(h.home, 'pi-extension.log');
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+};
+
+/** The message that carries `id`, or a failure that quotes the log, which says why the session never heard it. */
+async function delivered(id: string): Promise<{ text: string; options?: { deliverAs?: string } }> {
+  try {
+    return await until(() => sent.find((m) => m.text.includes(id)), 3000);
+  } catch {
+    throw new Error(`the session never heard ${id}; pi refused: ${refusals.join(' | ') || 'nothing'}; the extension logged: ${logged()}`);
+  }
+}
 
 describe('the pi extension', () => {
   it('registers the card tools and connects on session start', async () => {
@@ -113,7 +147,7 @@ describe('the pi extension', () => {
     assert.match(res.content[0]!.text, /Posted card pi-1/);
     await h.owner('POST', '/v1/cards/pi-1/answer', { values: { choice: 'o2' } });
     const msg = await until(() => sent.find((m) => m.text.includes('pi-1')));
-    assert.equal(msg.options, undefined, 'an idle agent gets a new turn');
+    assert.equal(msg.options?.deliverAs, 'steer', 'the idle choice, which pi ignores while nothing streams');
     assert.match(msg.text, /choice: No/);
     await handlers.get('context')?.({ messages: [{ role: 'user', content: msg.text }] }, ctx);
     await until(async () => (await state()).states['pi-1'] === 'read' || undefined);
@@ -159,7 +193,7 @@ describe('the pi extension', () => {
     await h.owner('POST', `/v1/cards/${id}/answer`, { values: { PI_KEY: await seal(publicKey, 'pi-value-not-real') } });
     const msg = await until(() => sent.find((m) => m.text.includes(String(id))));
     assert.doesNotMatch(msg.text, /pi-value-not-real/);
-    assert.match(msg.text, /PI_KEY is available to this session until .* \(case [0-9a-f]+\)\. Every command you run gets it as \$PI_KEY/);
+    assert.match(msg.text, /PI_KEY is available to this session until .* \(case [0-9a-f]+\)\. Every command you run from now gets it as \$PI_KEY in its environment/);
     assert.ok(tools.has('bash'), 'the extension rebuilt the bash tool once a grant arrived');
     const out = await tools.get('bash')!.execute('call-b', { command: 'printf "%s|%s" "$PI_KEY" "${#PI_KEY}"' }, undefined, undefined, ctx);
     assert.equal(out.content[0]!.text, '[secret PI_KEY]|17');
@@ -176,6 +210,98 @@ describe('the pi extension', () => {
     await tools.get('card_post')!.execute('call-3', { id: 'pi-3', title: 'Tests too?', text: 'A card.' }, undefined, undefined, ctx);
     await h.owner('POST', '/v1/cards/pi-3/answer', { comment: 'later', delivery: 'followUp' });
     assert.equal((await until(() => sent.find((m) => m.text.includes('pi-3')))).options?.deliverAs, 'followUp');
+  });
+
+  it('queues an answer when a turn starts between the idle read and the call', async () => {
+    // The extension reads the idle state and sends a moment later. A turn that starts in that window makes pi refuse a
+    // message that names no way to queue it, and the answer is lost. The session reads as idle here and pi is processing
+    // at the call, which is the state pi checks.
+    idle = true;
+    streaming = true;
+    try {
+      await tools.get('card_post')!.execute('call-race', { id: 'pi-race', title: 'Race the turn?', text: 'A card.' }, undefined, undefined, ctx);
+      await h.owner('POST', '/v1/cards/pi-race/answer', { comment: 'after the turn' });
+      const msg = await delivered('pi-race');
+      assert.equal(msg.options?.deliverAs, 'steer', 'the idle choice, which pi ignores while nothing streams');
+      // The stream survives the refusal, so the next answer still reaches the session.
+      await tools.get('card_post')!.execute('call-race-2', { id: 'pi-race-2', title: 'Still there?', text: 'A card.' }, undefined, undefined, ctx);
+      await h.owner('POST', '/v1/cards/pi-race-2/answer', { comment: 'and again' });
+      await delivered('pi-race-2');
+    } finally {
+      idle = true;
+      streaming = false;
+    }
+  });
+
+  it('queues a card the person sent when a turn starts between the idle read and the call', async () => {
+    idle = true;
+    streaming = true;
+    try {
+      await tools.get('card_post')!.execute('call-sent-race', { id: 'pi-sent-race', title: 'Before the race?', text: 'A card.' }, undefined, undefined, ctx);
+      const agent = (await h.card('pi-sent-race'))!.agent;
+      const res = await h.owner('POST', '/v1/send', { agent, text: 'Please rebase on main.' });
+      assert.equal(res.status, 201);
+      const { id } = (await res.json()) as { id: string };
+      const msg = await delivered(id);
+      assert.equal(msg.options?.deliverAs, 'steer', 'the idle choice, which pi ignores while nothing streams');
+      // The card is acknowledged only once the model's context holds the message.
+      await handlers.get('context')?.({ messages: [{ role: 'user', content: msg.text }] }, ctx);
+      await until(() => h.server.inbox.sent(id)?.readAt ?? undefined);
+    } finally {
+      idle = true;
+      streaming = false;
+      // The card the person sent stays open otherwise, and an open card is what the asks below are for.
+      await tools.get('card_close')!.execute('call-sent-race-close', { card_id: 'pi-sent-race', kind: 'retracted', outcome: 'The race test is over.' }, undefined, undefined, ctx).catch(() => {});
+    }
+  });
+
+  it('retries a refused message once as a follow-up', async () => {
+    // A refusal can name a way to queue the message and still fail, as pi can while a session shuts down. The retry
+    // queues the message behind the turn rather than dropping it.
+    idle = true;
+    streaming = true;
+    refuseOnce = true;
+    const refused = refusals.length;
+    try {
+      await tools.get('card_post')!.execute('call-retry', { id: 'pi-retry', title: 'Try again?', text: 'A card.' }, undefined, undefined, ctx);
+      await h.owner('POST', '/v1/cards/pi-retry/answer', { comment: 'retried' });
+      const msg = await delivered('pi-retry');
+      assert.equal(msg.options?.deliverAs, 'followUp', 'the retry queues it behind the turn');
+      assert.equal(refusals.length - refused, 1, 'the first attempt was refused, and the retry was not');
+    } finally {
+      idle = true;
+      streaming = false;
+      refuseOnce = false;
+    }
+  });
+
+  it('records an answer pi refuses twice, and never acknowledges it as read', async () => {
+    idle = true;
+    streaming = true;
+    refusing = true;
+    const before = logged().length;
+    const refused = refusals.length;
+    try {
+      await tools.get('card_post')!.execute('call-refused', { id: 'pi-refused', title: 'Never arrives?', text: 'A card.' }, undefined, undefined, ctx);
+      await h.owner('POST', '/v1/cards/pi-refused/answer', { comment: 'refused' });
+      // pi is asked twice, so the retry is what carries the message when the first attempt fails.
+      try {
+        await until(() => (refusals.length - refused >= 2 ? true : undefined));
+      } catch {
+        throw new Error(`pi was not asked twice; it refused: ${refusals.slice(refused).join(' | ') || 'nothing'}; the extension logged: ${logged().slice(before)}`);
+      }
+      const said = logged().slice(before);
+      assert.match(said, /could not deliver/);
+      assert.match(said, /Agent is already processing/);
+      // The session never took the answer, so nothing acknowledges it: the card stays delivered, not read.
+      await new Promise((r) => setTimeout(r, 200));
+      await handlers.get('context')?.({ messages: [{ role: 'user', content: 'something else' }] }, ctx);
+      assert.equal((await state()).states['pi-refused'], 'delivered');
+    } finally {
+      idle = true;
+      streaming = false;
+      refusing = false;
+    }
   });
 
   it('announces new guidance as the extension\'s own message, which an idle session is not started for', async () => {
@@ -327,11 +453,53 @@ describe('a pi whose bash tool another extension owns', { skip: process.platform
     try {
       await until(async () => (await state()).presence['pi:pi-session-no-socket']?.online);
       const msg = await answerSecret(stand, 'no-socket-key', 'NPM_OTP', 'otp-value-not-real');
+      assert.doesNotMatch(msg, /Every command/, 'the carrier is installed, and no command of this session reads it');
+      assert.match(msg, /A command may run without it: this session has the carrier for a granted value, but nothing confirmed that a command reads the grant store/);
+      assert.doesNotMatch(msg, /restart/i, 'the carrier is installed, so a restart is not what this session needs');
       assert.match(msg, /The commands of this session do not get the value where the answer says it goes: .*longer than the 103 bytes.*Tell the person\./);
       assert.equal(await stand.run('bash', { command: 'echo "len=${#NPM_OTP}"' }), 'len=0\n');
     } finally {
       if (saved === undefined) delete process.env['XDG_RUNTIME_DIR'];
       else process.env['XDG_RUNTIME_DIR'] = saved;
+      await stand.on.get('session_shutdown')?.({}, stand.context);
+    }
+  });
+
+  it('says the value is readable only in this conversation, and names the restart, when the session has no carrier at all', async () => {
+    // pi's tools module does not load, so the extension installs no bash tool, and the session has no socket either.
+    const stand = piWithAnotherBash('pi-session-no-carrier');
+    yourAttention(stand.api as never, async () => undefined);
+    const saved = process.env['XDG_RUNTIME_DIR'];
+    process.env['XDG_RUNTIME_DIR'] = path.join(os.tmpdir(), 'x'.repeat(120));
+    await stand.on.get('session_start')?.({}, stand.context);
+    try {
+      await until(async () => (await state()).presence['pi:pi-session-no-carrier']?.online);
+      const msg = await answerSecret(stand, 'no-carrier-key', 'NPM_OTP', 'otp-value-not-real');
+      assert.doesNotMatch(msg, /Every command/, 'nothing promises a command a value it never gets');
+      assert.match(msg, /No command in this session gets it: this session has no carrier for a granted value, so \$NPM_OTP is readable only in this conversation/);
+      assert.match(msg, /restarting the session, which loads its extension again, is the one action that changes that/);
+      assert.match(msg, /A restart drops the grant, so answer the card again after it/);
+      assert.match(msg, /The commands of this session do not get the value where the answer says it goes: .*longer than the 103 bytes/);
+      assert.equal(await stand.run('bash', { command: 'echo "len=${#NPM_OTP}"' }), 'len=0\n');
+    } finally {
+      if (saved === undefined) delete process.env['XDG_RUNTIME_DIR'];
+      else process.env['XDG_RUNTIME_DIR'] = saved;
+      await stand.on.get('session_shutdown')?.({}, stand.context);
+    }
+  });
+
+  it('promises the environment when the session has no bash tool of its own and its socket serves the commands', async () => {
+    // pi's tools module does not load, so this extension registers no bash tool, and the socket serves `bash` instead.
+    const stand = piWithAnotherBash('pi-session-socket-only');
+    yourAttention(stand.api as never, async () => undefined);
+    await stand.on.get('session_start')?.({}, stand.context);
+    try {
+      await until(async () => (await state()).presence['pi:pi-session-socket-only']?.online);
+      const msg = await answerSecret(stand, 'socket-only-key', 'NPM_OTP', 'otp-value-not-real');
+      assert.match(msg, /Every command you run from now gets it as \$NPM_OTP in its environment/);
+      assert.doesNotMatch(msg, /do not get the value/);
+      assert.equal(await stand.run('bash', { command: 'printf "%s" "$NPM_OTP"' }), '[secret NPM_OTP]');
+    } finally {
       await stand.on.get('session_shutdown')?.({}, stand.context);
     }
   });
@@ -433,7 +601,7 @@ describe('the asks for a card', () => {
       await sleep(MINUTE * 1.5);
       assert.equal(asks().length, 0, 'nothing before two minutes');
       await until(() => asks().length === 1 || undefined);
-      assert.equal(asks()[0]!.options, undefined, 'the ask starts a run of its own');
+      assert.equal(asks()[0]!.options?.deliverAs, 'steer', 'the ask starts a run of its own, and names a way to queue it');
       // The run the ask started is the session's own: it keeps the stretch, so the next ask lands at 5 minutes.
       await turnStart();
       await turnEnd();
@@ -473,6 +641,26 @@ describe('the asks for a card', () => {
       await h.owner('POST', '/v1/cards/pi-4/answer', { comment: 'ok' });
     } finally {
       delete process.env['YOUR_ATTENTION_REQUIRE_CARD'];
+    }
+  });
+
+  it('asks with a way to queue the message when pi is processing a turn', async () => {
+    idle = true;
+    streaming = true;
+    process.env['YOUR_ATTENTION_REQUIRE_CARD'] = '1';
+    const asks = () => sent.filter((m) => m.text.includes('no open card'));
+    const before = asks().length;
+    try {
+      await handlers.get('agent_start')?.({}, ctx);
+      await handlers.get('agent_settled')?.({}, ctx);
+      const ask = await until(() => (asks().length > before ? asks().at(-1) : undefined)).catch(() => {
+        throw new Error(`the session was never asked for a card; the extension logged: ${logged()}`);
+      });
+      assert.equal(ask.options?.deliverAs, 'steer', 'the ask names a way to queue it, which pi ignores when nothing streams');
+    } finally {
+      delete process.env['YOUR_ATTENTION_REQUIRE_CARD'];
+      idle = true;
+      streaming = false;
     }
   });
 });

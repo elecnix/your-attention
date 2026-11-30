@@ -3,7 +3,7 @@
 // value in a store shaped like the page renderer's, {form: {field: {value}}}, so web/answers.js turns it into the
 // same answer the page sends. A component the terminal cannot draw says so, with the card's address in the browser.
 import type { ElementNode, ParseResult } from '@openuidev/lang-core';
-import { CEILINGS, CLOSED_SECRET, DEFAULT_CEILING, GRANT_IDLE_MS, accessCandidates, candidateDetail, candidateGroups, candidateKey, type AccessCandidate, type AccessChoice } from '../../web/answers.js';
+import { CEILINGS, DEFAULT_CEILING, GRANT_IDLE_MS, accessCandidates, candidateDetail, candidateGroups, candidateKey, type AccessCandidate, type AccessChoice } from '../../web/answers.js';
 import { Doc, type Span } from './doc.ts';
 import { editKey, editPaste, editRows, cursorPos, indexAt, type EditState } from './edit.ts';
 import type { KeyEvent } from './input.ts';
@@ -88,9 +88,9 @@ export interface BodyContext {
   address: string;
   /** Which inbox holds the keys of the card's one-time codes, as the inbox set it on the card. */
   otpHolder?: string | undefined;
-  /** Whether the card's agent closed it, which took its request back: a value sealed on it now would open in no session,
-   * so a secret field says that instead of drawing an input. */
-  closed?: boolean | undefined;
+  /** Why a value sealed on this card would open in no session, as `sealedNowhere` says, or undefined when the session
+   * that asked still receives the answer: a secret field says why in place of drawing an input. */
+  nowhere?: string | undefined;
   /** The values of the options the card recommends, by field name: its `choice` field with the recommendation to show inside the one it recommends, and each question's field. */
   recommended?: Record<string, { values: string[]; text?: string | undefined }>;
 }
@@ -310,14 +310,14 @@ export class BodyRenderer {
         this.textField(n, form ?? '', n.typeName === 'TextArea');
         return;
       case 'SecretInput':
-        if (this.ctx.closed) { doc.para([{ text: CLOSED_SECRET, style: s.warn }], { first: this.pad() }); return; }
+        if (this.ctx.nowhere) { doc.para([{ text: this.ctx.nowhere, style: s.warn }], { first: this.pad() }); return; }
         this.ctx.secrets.set(str(p['name']), str(p['publicKey']));
         this.textField(n, form ?? '', false, undefined, true);
         return;
       case 'SecretAccess':
-        // The close took the request back, so the field keeps the one answer that sends no value.
-        if (this.ctx.closed) doc.para([{ text: CLOSED_SECRET, style: s.warn }], { first: this.pad() });
-        this.access(n, form ?? '', !!this.ctx.closed);
+        // No session would receive a value, so the field keeps the one answer that sends no value.
+        if (this.ctx.nowhere) doc.para([{ text: this.ctx.nowhere, style: s.warn }], { first: this.pad() });
+        this.access(n, form ?? '', !!this.ctx.nowhere);
         return;
       case 'PrivilegedAction':
         // The terminal client seals no password to the broker yet, so it shows the command and sends the person to the page.
@@ -334,6 +334,7 @@ export class BodyRenderer {
         doc.para([{ text: `One-time code from the key ${key}`, style: s.bold }], { first: this.pad() });
         doc.para([{ text: 'For: ', style: s.dim }, { text: sanitize(str(p['purpose'])) }], { first: this.pad() });
         doc.para([{ text: 'Key kept by: ', style: s.dim }, { text: sanitize(this.ctx.otpHolder || 'this inbox') }], { first: this.pad() });
+        doc.para([{ text: 'Approving is what releases the code: the inbox mints it when this session redeems the ticket, so a publish always passes through you.', style: s.dim }], { first: this.pad() });
         const item = (label: string, description: string, value: string) => ({ type: 'element', typeName: 'RadioItem', props: { label, description, value } });
         this.choices({ type: 'element', typeName: 'RadioGroup', props: { name, items: [
           item(`Approve one code from ${key}`, 'The agent gets a ticket that gives it one fresh code within 10 minutes. You never see the code.', 'approve'),
