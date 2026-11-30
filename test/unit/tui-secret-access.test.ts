@@ -52,9 +52,11 @@ describe('a secret_access field in the terminal', () => {
     t.view.replaces = [
       { field: 'OPENAI_API_KEY', secret: { id: 'held-1', agent: 'a1', name: 'OPENAI_API_KEY', card: 'older', field: 'OPENAI_API_KEY', receivedAt: 0, expiresAt: Date.UTC(2026, 11, 30, 7, 0), ceiling: 0, opens: 0, scope: 'session', case: 'K7Q2', state: 'live' } as unknown as SecretInfo },
     ];
-    assert.match(t.text(), /The agent already holds OPENAI_API_KEY from "older" until/);
-    assert.match(t.text(), /a value you send here\s+replaces it/);
-    assert.equal(t.text().match(/The agent already holds/g)?.length, 1, 'a name no record holds says nothing');
+    // The pane wraps the line at 90 columns, and the deadline's spelling follows the machine's locale, so the sentence
+    // is read with its whitespace folded: where the wrap falls is the terminal's business, not this test's.
+    const drawn = t.text().replace(/\s+/g, ' ');
+    assert.match(drawn, /The agent already holds OPENAI_API_KEY from "older" until .*: a value you send here replaces it\./);
+    assert.equal(drawn.match(/The agent already holds/g)?.length, 1, 'a name no record holds says nothing');
   });
 
   it('sends nothing for a field the person left alone', async () => {
