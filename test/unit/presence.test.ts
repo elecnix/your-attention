@@ -17,7 +17,7 @@ describe('the agent pill of a card', () => {
     const pill = presenceOf(card, state({ 'claude:s1': { agent: 'claude:s1', online: true, lastSeen: 1, channelOff: true } }));
     assert.equal(pill?.[0], 'off');
     assert.match(pill?.[1] ?? '', /Channel off/);
-    assert.match(pill?.[1] ?? '', /development-channels flag/);
+    assert.match(pill?.[1] ?? '', /channels option naming this plugin/);
   });
 
   it('says the agent is listening when its channel is on', () => {
