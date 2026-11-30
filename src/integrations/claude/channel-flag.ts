@@ -1,25 +1,34 @@
 // Whether the Claude Code session that started this channel turned channel notifications on.
 // Claude Code discards every channel notification of a session started without them, so the
 // inbox tells the person when their session cannot receive an answer. The answer comes from the
-// session's own command line, because the client tells the server nothing about its registration:
+// harness's own command line, because the client tells the server nothing about its registration.
 // `--channels` lists a plugin on the approved allowlist, and `--dangerously-load-development-channels`
-// lists one outside it, and either form makes this channel live.
+// lists a plugin or a bare server, and either option makes this channel live.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 
 /** The two options that make a session register a channel, one for a plugin on the approved allowlist and one for a
- * plugin or a server it does not list. Each takes every following word up to the next option, and each may repeat. */
-const FLAGS = ['--channels', '--dangerously-load-development-channels'];
+ * plugin or a server it does not list. Each takes its entries joined with `=`, or as every word up to the next option,
+ * and each may repeat. Claude Code splits no comma-separated list: `--channels=a,b` names one entry, `a,b`, which
+ * matches no installed plugin. */
+export const CHANNELS_FLAG = '--channels';
+export const DEVELOPMENT_FLAG = '--dangerously-load-development-channels';
+const FLAGS = [CHANNELS_FLAG, DEVELOPMENT_FLAG];
 const OURS = 'your-attention';
-/** Whether a channel entry of either option names this channel. An entry reads `server:<name>` or
- * `plugin:<name>@<marketplace>`, and Claude Code compares the second part of a plugin entry with the server name. */
-function ours(entry: string): boolean {
-  for (const part of entry.split(',')) {
-    const at = part.indexOf(':');
-    const name = part.slice(at + 1);
-    if (at > 0 && part.slice(0, at) === 'server' && name === OURS) return true;
-    if (at > 0 && part.slice(0, at) === 'plugin' && name.split('@')[0] === OURS) return true;
-  }
+
+/** Whether one option's value names this channel in a form Claude Code loads. The allowlisted option loads an
+ * installed plugin only, and refuses a bare server with "not on the approved channels allowlist"; the development
+ * option loads either. A plugin entry reads `plugin:<name>@<marketplace>`, and Claude Code compares its name with
+ * the server name. */
+function ours(flag: string, entry: string): boolean {
+  // One entry, never a list: Claude Code compares a comma string with an installed plugin as a whole.
+  if (entry.includes(',')) return false;
+  const at = entry.indexOf(':');
+  if (at <= 0) return false;
+  const kind = entry.slice(0, at);
+  const name = entry.slice(at + 1);
+  if (kind === 'plugin') return name.includes('@') && name.split('@')[0] === OURS;
+  if (kind === 'server') return flag === DEVELOPMENT_FLAG && name === OURS;
   return false;
 }
 
@@ -115,12 +124,12 @@ export function channelEnabled(argv: readonly string[] | undefined): boolean | u
     const word = argv[i] ?? '';
     const joined = FLAGS.find((flag) => word.startsWith(`${flag}=`));
     if (joined) {
-      if (ours(word.slice(joined.length + 1))) return true;
+      if (ours(joined, word.slice(joined.length + 1))) return true;
       continue;
     }
     if (FLAGS.includes(word)) {
-      // The option takes every word up to the one that opens a dash, as the CLI reads it.
-      for (let j = i + 1; j < argv.length && !(argv[j] ?? '').startsWith('-'); j++) if (ours(argv[j] ?? '')) return true;
+      // The option takes every word up to the next one that opens a dash, as the CLI reads it.
+      for (let j = i + 1; j < argv.length && !(argv[j] ?? '').startsWith('-'); j++) if (ours(word, argv[j] ?? '')) return true;
       continue;
     }
     // `-p` and `--print` take the prompt as their own value, so that word is never a flag, and the words after it are
@@ -128,4 +137,64 @@ export function channelEnabled(argv: readonly string[] | undefined): boolean | u
     if (word === '-p' || word === '--print') i++;
   }
   return false;
+}
+
+/** How far above a channel server the harness may sit. The plugin's runner and an `sh -c` put one or two processes
+ * in between, and a bound keeps a broken parent chain from walking forever. */
+const HARNESS_DEPTH = 8;
+
+const SHELLS = ['sh', 'bash', 'dash', 'zsh', 'ksh', 'fish'];
+const RUNNERS = ['npm', 'npx', 'pnpm', 'bunx', 'yarn', 'deno', 'env'];
+
+/** Whether a process is a transparent launcher between the harness and the channel server, such as the plugin's
+ * runner, `sh -c`, or a package runner. Its command line is not the harness's, so the search goes above it. */
+export function isLauncher(argv: readonly string[]): boolean {
+  const exe = (argv[0] ?? '').split('/').pop() ?? '';
+  if (RUNNERS.includes(exe)) return true;
+  if (SHELLS.includes(exe) && argv.includes('-c')) return true;
+  // The plugin ships claude-plugin-runner.js, which starts the CLI it finds on PATH. Node may take flags
+  // before the script, so every word is checked.
+  return argv.some((word) => (word.split('/').pop() ?? '').startsWith('claude-plugin-runner'));
+}
+
+/** The parent of a process, from `/proc` on Linux and from ps elsewhere. Undefined when neither answers. */
+export function parentPid(pid: number): number | undefined {
+  try {
+    // `pid (comm) state ppid ...`, and comm is the one field that may hold spaces and parentheses.
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const ppid = Number(stat.slice(stat.lastIndexOf(')') + 1).trim().split(/\s+/)[1]);
+    if (Number.isInteger(ppid)) return ppid;
+  } catch { /* no /proc, as on macOS and Windows */ }
+  try {
+    const out = execFileSync('ps', ['-o', 'ppid=', '-p', String(pid)], { encoding: 'utf8' }).trim();
+    return /^\d+$/.test(out) ? Number(out) : undefined;
+  } catch {
+    // Windows has no ps, and a process that ended before the read leaves nothing to read.
+    return undefined;
+  }
+}
+
+/** The harness command line above a channel server. The direct parent is often not the harness: the plugin starts
+ * the server through `claude-plugin-runner.js`, and an `sh -c` can sit in between, so the search climbs past the
+ * transparent launchers and returns the first process that is not one, which is the harness. `undefined` when not
+ * even the direct parent can be read. */
+export function harnessArgs(
+  pid: number,
+  argsOf: (pid: number) => string[] | undefined = parentArgs,
+  ppidOf: (pid: number) => number | undefined = parentPid,
+  depth: number = HARNESS_DEPTH,
+): string[] | undefined {
+  let current = pid;
+  let argv = argsOf(current);
+  if (argv === undefined) return undefined;
+  for (let level = 0; level < depth && current > 1; level++) {
+    if (!isLauncher(argv)) return argv;
+    const above = ppidOf(current);
+    if (above === undefined) return argv;
+    current = above;
+    const next = argsOf(current);
+    if (next === undefined) return argv;
+    argv = next;
+  }
+  return argv;
 }
