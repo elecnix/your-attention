@@ -44,10 +44,15 @@ test('the Skip for now button names its key in the page\'s own tooltip, which sh
   await expect(button).toHaveAccessibleName('Skip for now');
   await button.scrollIntoViewIfNeeded();
   const box = await button.boundingBox();
+  const row = await page.locator('.openui-buttons').first().boundingBox();
+  const dismiss = await page.locator('.ib-titled').first().boundingBox();
   await button.hover();
   expect(await tooltip(button)).toBe(skipTip(mac));
-  // The tooltip takes no room, and it stays out of the name a screen reader reads.
+  // The tooltip takes no room, so neither the button nor the row around it moves, and it stays out of the name a screen
+  // reader reads.
   expect(await button.boundingBox()).toEqual(box);
+  expect(await page.locator('.openui-buttons').first().boundingBox()).toEqual(row);
+  expect(await page.locator('.ib-titled').first().boundingBox()).toEqual(dismiss);
   await expect(button).toHaveAccessibleName('Skip for now');
   await page.mouse.move(0, 0);
   expect(await tooltip(button)).toBe('none');
