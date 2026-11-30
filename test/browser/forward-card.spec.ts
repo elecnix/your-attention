@@ -62,7 +62,9 @@ test('forwards a card the person already answered, and hands the answer to the a
     body: JSON.stringify({ comment: 'Yes, once.' }),
   });
   expect(saved.ok).toBe(true);
-  const lead = inbox.listen('claude:lead-answered', { name: 'release lead', harness: 'claude', host: 'laptop' });
+  // A name of its own, because the earlier test's agent keeps its row for a moment after its stream closes, and two
+  // rows with one name would both answer the search for it.
+  const lead = inbox.listen('claude:lead-answered', { name: 'answer taker', harness: 'claude', host: 'laptop' });
   try {
     await inbox.open(page);
     // The answered card waits in the outbox, with its receipt, and it still takes the forward action.
@@ -71,9 +73,9 @@ test('forwards a card the person already answered, and hands the answer to the a
     await expect(focus.locator('.receipt')).toBeVisible();
     await focus.getByRole('button', { name: 'Forward to another agent' }).click();
     const dialog = page.getByRole('dialog', { name: 'Forward this card' });
-    await dialog.getByRole('radio', { name: /release lead/ }).check();
+    await dialog.getByRole('radio', { name: /answer taker/ }).check();
     await dialog.getByRole('button', { name: 'Forward', exact: true }).click();
-    await expect(focus.locator('.note.reassigned')).toContainText('Forwarded from fix-login to release lead by you');
+    await expect(focus.locator('.note.reassigned')).toContainText('Forwarded from fix-login to answer taker by you');
     // The answer the person already sent waits for the agent that took the card, and its stream receives it there.
     await expect.poll(async () => (await inbox.state()).states['fwd-answered']).toBe('delivered');
     await expect.poll(() => lead.events.find((e) => e.type === 'answer')?.type).toBe('answer');
