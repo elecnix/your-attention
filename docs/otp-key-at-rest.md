@@ -1,17 +1,14 @@
-# A one-time code key at rest in a hosted inbox
+# The opening secret, supplied per mint or held in the isolate
 
-The card and the page's answer stay the same. They differ over what sits at rest and who computes a code.
+The hosted inbox stores each one-time code key as AES-256-GCM ciphertext under one opening secret, with the checksum beside it. Paired clients keep a copy of that secret, and the Worker reads it in memory to compute one code, writing neither. The variants differ in how long the Worker keeps it.
 
-| | A, under a Worker secret | B, sealed to an owner-held capability |
+| | Supplied per mint | Held while the isolate lives |
 | --- | --- | --- |
-| At rest | Key bytes as AES-256-GCM ciphertext in an `otpsealed` row under a dedicated Worker secret, with a nonce and the checksum | Key bytes sealed with `src/core/sealed.ts` to a capability the owner alone reproduces, so the inbox stores a wrap it cannot open |
-| When the inbox issues a code | The Worker alone: `issueCode` reads the row | A tab on an owner device reproduces the capability, then the inbox opens the row |
-| Owner away from every device | A code comes back | `otpRedeem` answers 503, unless a second wrap under a Worker secret sits there too, which is A |
-| Operator with the Cloudflare account | The key itself, so every past and future code | Ciphertext, until the next redemption, then only what a page the Worker serves captures, as `hosted-inbox-encryption.md` admits |
-| A storage dump | The key, with the secret in the environment | Nothing: a checksum is a hash |
+| When the inbox needs an owner client | Every code, because the secret arrives with that request | Once per isolate, after a deploy and after the isolate recycles |
+| What a memory dump yields | The opening secret and one key, during that request | The opening secret, and so every key it opens, while the isolate holds it |
+| How long the exposure lasts | One mint request, milliseconds | From the supply until Cloudflare recycles the isolate, which no inbox-side bound can set: minutes or hours, and a deploy ends it at once |
+| What a restart does | Nothing, since the request ends with nothing held | A mint refuses, naming the missing client, until a client supplies the secret again |
 
-`src/core/passkey.ts` authenticates and does nothing more. It keeps the credential id, an ES256 or RS256 public key, and the origin, then checks a signature over one challenge, with user verification and without the PRF extension. A signature doesn't open a ciphertext. Presence becomes a key only through the WebAuthn PRF extension (unused here, unevenly supported), a PIN that `src/core/pin.ts` turns into a PBKDF2 key kept as a SHA-256, or the Secure Enclave identity merged in #332, where a Mac opens its key behind a fingerprint. A PIN works from any device with a tab the PIN opened. The Mac route keeps an approval on that machine and costs a fingerprint.
+Only the held variant serves a publish with nobody present, and its price is every key at once from one dump during the window.
 
-Either reading edits `src/cloudflare/otp-keys.ts`, `StoredOtpKey` and the holder sentence in `src/core/otp.ts`, `otpEnroll`, `otpRedeem`, `src/cli.ts`, `web/components.js`, SPEC#key-storage, the AGENTS.md trust diagram, and `hosted-inbox-encryption.md`. A adds a Worker secret. B adds a step by the owner to every redemption.
-
-Under A a publish at three in the morning succeeds alone. Under B each redemption needs a device there to unwrap. The price of A is the key in the operator's reach.
+Either variant falls to deploy rights, and to a client whose copy sits in a file another process can read. Neither changes the storage claim. Cloudflare's storage, without a client, opens nothing.
