@@ -30,6 +30,14 @@ async function alarmAfter(obj: InstanceType<typeof InboxObject>, server: FakeSoc
 }
 
 describe('the inbox Durable Object', () => {
+  it('names in GET /v1/info the kind of inbox it serves, so a client knows which key it takes', async () => {
+    const hosted = runtime({ MODE: 'hosted' });
+    assert.equal(((await (await call(hosted.make(), 'GET', '/v1/info')).json()) as { kind?: unknown }).kind, 'hosted');
+    // A single-inbox deployment serves one person's own inbox, even though a client seals a key for it too.
+    const single = runtime({ MODE: 'single' });
+    assert.equal(((await (await call(single.make(), 'GET', '/v1/info')).json()) as { kind?: unknown }).kind, 'own');
+  });
+
   it('names the version its bundled package declares and the commit its deploy set', async () => {
     const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string };
     const commit = 'a'.repeat(40);

@@ -11,7 +11,9 @@ import { checkMermaid } from '../adapters/mermaid.ts';
 import { bodyErrors, fallbackBody } from '../adapters/openui-body.ts';
 import { SqliteStorage } from '../adapters/sqlite.ts';
 import { randomId } from '../core/crypto.ts';
+import type { OtpKeyStore } from '../core/otp.ts';
 import type { SecretSources } from '../core/secret-sources.ts';
+import type { Storage } from '../core/storage.ts';
 import { createHandler, originParam } from '../core/http.ts';
 import { nodeBuild } from './build.ts';
 import type { ApprovalSender, Caller } from '../core/inbox.ts';
@@ -73,6 +75,9 @@ export interface ServeOptions {
   /** Run the privileged actions the owner approves. The default runs each one on this machine, as this user, or over
    * ssh on a machine of machines.jsonl in the home. Tests pass their own runners, and `false` turns privileged actions off. */
   privileged?: PrivilegedRunner | PrivilegedRunner[] | false;
+  /** Where the inbox keeps the one-time code keys the owner enrolls. The default keeps your own inbox's in its
+   * otp-keys.json. A test passes the hosted inbox's store, which seals each key under an opening secret. */
+  otpKeys?: (store: Storage) => OtpKeyStore;
 }
 
 export interface RunningServer {
@@ -128,7 +133,7 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
   const home = opts.home ?? homeDir();
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const store = new SqliteStorage(path.join(home, 'inbox.sqlite'));
-  const inbox = new Inbox(store, Date.now, new FileBlobs(path.join(home, 'files')), { build: nodeBuild(), checkDiagram: checkMermaid, checkBody: bodyErrors, fallbackBody, approvals: opts.approvals ?? herdrApprovals(), fetch: opts.fetch, secretSources: opts.secretSources, privileged: opts.privileged === false ? undefined : opts.privileged ?? defaultRunners(home, log), otpKeys: fileOtpKeys(home, instanceName()), pushRule: (state, card, collapsed, clock) => notifies(state, card, collapsed, (state.settings || {}).groupBy || 'none', (state.settings || {}).pins || [], clock), notice: (line) => log(line) });
+  const inbox = new Inbox(store, Date.now, new FileBlobs(path.join(home, 'files')), { build: nodeBuild(), checkDiagram: checkMermaid, checkBody: bodyErrors, fallbackBody, approvals: opts.approvals ?? herdrApprovals(), fetch: opts.fetch, secretSources: opts.secretSources, privileged: opts.privileged === false ? undefined : opts.privileged ?? defaultRunners(home, log), otpKeys: opts.otpKeys?.(store) ?? fileOtpKeys(home, instanceName()), pushRule: (state, card, collapsed, clock) => notifies(state, card, collapsed, (state.settings || {}).groupBy || 'none', (state.settings || {}).pins || [], clock), notice: (line) => log(line) });
   const secret = await localToken(inbox, home, 'owner');
   await localToken(inbox, home, 'agent');
   await localToken(inbox, home, 'extension');

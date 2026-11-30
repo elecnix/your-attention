@@ -12,3 +12,8 @@ export interface Build {
 /** What an inbox reports when its platform handed it no build, such as in a test. No release has this version, and
  * the usage collector refuses a report that carries it. */
 export const UNKNOWN_BUILD: Build = { version: 'unknown' };
+
+/** Which inbox answers at an address: your own, which runs on a computer its user owns, or a hosted one, which runs on
+ * the operator's platform. A client reads it from `GET /v1/info` before it sends what only one of them takes, such as a
+ * one-time code key, which a hosted inbox seals under an opening secret and your own keeps in a file. */
+export type InboxKind = 'own' | 'hosted';

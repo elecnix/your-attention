@@ -30,6 +30,13 @@ after(async () => { await (s as CliServer | undefined)?.close(); });
 const cliWithInput = (input: string, ...args: string[]) => runCliWithInput(s.env, input, ...args);
 
 describe('a one-time code on your own inbox', () => {
+  it('names itself your own in GET /v1/info, with the key list mode a client reads before it enrolls', async () => {
+    const info = (await (await fetch(`${s.url}/v1/info`)).json()) as { kind?: unknown };
+    assert.equal(info.kind, 'own');
+    const keys = (await (await fetch(`${s.url}/v1/otp/keys`, { headers: { authorization: `Bearer ${s.read('owner-token')}` } })).json()) as { mode?: unknown };
+    assert.equal(keys.mode, 'file');
+  });
+
   it('enrolls a key from a pipe, gives an approved session a fresh code in its commands, and the digits appear nowhere else', async () => {
     const cliOut: string[] = [];
     // A wrong code is refused, and nothing is stored.
