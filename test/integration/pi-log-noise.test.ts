@@ -19,7 +19,7 @@ function runExtension(home: string, extraEnv: NodeJS.ProcessEnv = {}): { stdout:
   const script = `
 const { default: yourAttention } = await import(${JSON.stringify(url)});
 const handlers = new Map();
-const pi = { on: (name, fn) => handlers.set(name, fn), registerTool: () => {}, sendUserMessage: () => {} };
+const pi = { on: (name, fn) => handlers.set(name, fn), registerTool: () => {}, sendUserMessage: () => {}, sendMessage: () => {} };
 yourAttention(pi, async () => undefined);
 const ctx = { isIdle: () => true, sessionManager: { getSessionId: () => 'pi-log-noise', getCwd: () => '/repo', getSessionName: () => 'log noise' } };
 await handlers.get('session_start')({}, ctx);

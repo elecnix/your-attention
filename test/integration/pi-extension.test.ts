@@ -37,7 +37,10 @@ after(async () => {
 type Handler = (event: unknown, ctx: unknown) => unknown;
 const handlers = new Map<string, Handler>();
 const tools = new Map<string, { execute: (...a: unknown[]) => Promise<{ content: { text: string }[] }> }>();
+/** What the extension delivered as the person's own words: a user message starts a turn. */
 const sent: { text: string; options?: { deliverAs?: string } }[] = [];
+/** What pi recorded as the extension's own message: role `custom`, with the type the extension gave it. */
+const announced: { message: { customType: string; content: string; display: boolean; details?: unknown }; options?: { triggerTurn?: boolean; deliverAs?: string } }[] = [];
 let idle = true;
 /** The name pi reports for the session, which /name changes while the session runs. */
 let piName = 'card inbox';
@@ -46,6 +49,7 @@ const pi = {
   on: (name: string, fn: Handler) => { handlers.set(name, fn); },
   registerTool: (t: { name: string; execute: (...a: unknown[]) => Promise<{ content: { text: string }[] }> }) => { tools.set(t.name, t); },
   sendUserMessage: (text: string, options?: { deliverAs?: string }) => { sent.push({ text, options }); },
+  sendMessage: (message: { customType: string; content: string; display: boolean; details?: unknown }, options?: { triggerTurn?: boolean; deliverAs?: string }) => { announced.push({ message, options }); },
 };
 
 /** pi's createBashTool and createLocalBashOperations as pi runs them: the spawn hook gives the environment, and the
@@ -172,6 +176,24 @@ describe('the pi extension', () => {
     await tools.get('card_post')!.execute('call-3', { id: 'pi-3', title: 'Tests too?', text: 'A card.' }, undefined, undefined, ctx);
     await h.owner('POST', '/v1/cards/pi-3/answer', { comment: 'later', delivery: 'followUp' });
     assert.equal((await until(() => sent.find((m) => m.text.includes('pi-3')))).options?.deliverAs, 'followUp');
+  });
+
+  it('announces new guidance as the extension\'s own message, which an idle session is not started for', async () => {
+    // The person approves new guidance. The announcement is not a request the person typed into this session, so it
+    // arrives as a custom message with this extension's type, the way a Bellwether message does, and the model reads it
+    // as a note from a tool.
+    idle = true;
+    const proposed = await h.owner('POST', '/v1/guidance', { replace_all_with: 'Show the link, not the number.', message: 'One rule the last cards needed.' });
+    assert.equal(proposed.status, 201);
+    const { id } = (await proposed.json()) as { id: string };
+    assert.equal((await h.owner('POST', `/v1/cards/${id}/answer`, { values: { choice: 'approve', agents: ['pi:pi-session-1'] } })).status, 200);
+    const note = await until(() => announced.find((n) => n.message.content.includes('Show the link, not the number.')));
+    assert.equal(note.message.customType, 'your-attention');
+    assert.equal(note.message.display, true, 'the person sees the announcement in the transcript');
+    assert.match(note.message.content, /^\[your-attention\] The person approved new card guidance, version \d+\. Follow it from now on:\nShow the link, not the number\.$/);
+    // Its own kind of entry is what tells a session this is not the person: an announcement starts no turn of its own.
+    assert.equal(note.options?.triggerTurn, undefined, 'an idle session is not started for an announcement');
+    assert.equal(sent.filter((m) => m.text.includes('Show the link, not the number.')).length, 0, 'and it never arrives as a user message');
   });
 });
 

@@ -35,6 +35,7 @@ const pi = {
   on: (name: string, fn: Handler) => { handlers.set(name, fn); },
   registerTool: (t: { name: string }) => { tools.set(t.name, t); },
   sendUserMessage: (text: string) => { sent.push(text); },
+  sendMessage: () => {},
 };
 
 const PROMPT_SCREEN = [
