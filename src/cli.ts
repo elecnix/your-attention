@@ -675,8 +675,8 @@ switch (command) {
       }
       if (sub === 'enroll') {
         // What this inbox takes, read before the person types anything. A hosted inbox seals a key under an opening
-        // secret and its key list says so with `mode: sealed`. One deployed before that answers no mode, and it refuses
-        // the plain key and code with 400 while keeping neither: refusing here costs the person no typing.
+        // secret and its key list says so with `mode: sealed`. One deployed before that answers no mode, and it seals a
+        // plain key under the Worker secret the opening secret replaced: refusing here costs the person no typing.
         const { mode } = await inbox.otpKeys();
         if (mode !== 'sealed' && (await inbox.inboxKind()) === 'hosted') {
           fail(`The inbox at ${inbox.url} is a hosted inbox deployed before it sealed one-time code keys under an opening secret: its GET /v1/otp/keys answers no mode, so redeploy it before you enroll a key here. Nothing was enrolled.`);
