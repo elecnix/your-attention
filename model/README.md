@@ -320,7 +320,7 @@ Enroll → Enroll → Post(k1) → Read → Patch(k2) → Approve → RedeemStar
 ✗ ApprovalBindsTheKey
 ```
 
-`decideOtp` refuses an approval when `version !== card.version`, and the page (`web/app.js:689`) and the terminal client (`src/tui/app.ts:157`) send the version they showed. `Number(input.version ?? card.version)` takes the card's own version when a caller sends none, so an HTTP client that omits it approves a key it never showed. The released clients are safe, and the guard sits on the client side of the wire. `OtpNoVersion-ApprovalBindsTheKey` prices it.
+`decideOtp` refuses an approval when `version !== card.version`, and the page (`web/app.js:691`) and the terminal client (`src/tui/app.ts:157`) send the version they showed. `Number(input.version ?? card.version)` takes the card's own version when a caller sends none, so an HTTP client that omits it approves a key it never showed. The released clients are safe, and the guard sits on the client side of the wire. `OtpNoVersion-ApprovalBindsTheKey` prices it.
 
 `HostedHoldsNoPlaintext`, 3 states, the build before #307:
 
