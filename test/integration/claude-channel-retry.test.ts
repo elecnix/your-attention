@@ -16,6 +16,8 @@ import { ROOT, callAt, start, until, type Harness } from './harness.ts';
 const CLI = path.join(ROOT, 'src/cli.ts');
 const CHANNEL_ARGS = ['--disable-warning=ExperimentalWarning', CLI, 'claude-channel'];
 const FLAG = '--dangerously-load-development-channels=server:your-attention';
+// The allowlisted form the fleet starts with, which lists the plugin and two more channels.
+const CHANNELS = '--channels=plugin:your-attention@elecnix-plugins --channels=plugin:gh-monitor@elecnix-plugins --channels=plugin:bellwether@elecnix-plugins';
 // A 60 second wait does not fit a test, so the channel reads its retry window from the environment.
 const RETRY_MS = 300;
 // herdr and ps are POSIX tools, and the fake herdr below is a shell script. Windows runs neither path.
@@ -202,25 +204,33 @@ describe('the channel at startup', () => {
     }
   });
 
-  it('reports Channel off only for a session whose parent lacks the flag', { skip: posixOnly }, async () => {
-    // A parent whose command line carries the flag, as Claude Code's does. ps reads the process title.
-    const wrapper = path.join(h.home, 'claude-parent.mjs');
-    fs.writeFileSync(wrapper, `import { spawn } from 'node:child_process';
-process.title = 'claude ${FLAG}';
+  it('reports Channel off only for a session whose parent names no channel', { skip: posixOnly }, async () => {
+    // Parents whose command lines carry a channels option, as Claude Code's does. ps reads the process title.
+    const parent = (name: string, options: string): string => {
+      const file = path.join(h.home, `claude-parent-${name}.mjs`);
+      fs.writeFileSync(file, `import { spawn } from 'node:child_process';
+process.title = 'claude ${options}';
 const [script] = process.argv.slice(2);
 const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', script, 'claude-channel'], { stdio: 'inherit', env: process.env });
 child.on('exit', (code) => process.exit(code ?? 0));
 `);
+      return file;
+    };
+    const wrapper = parent('dev', FLAG);
+    const allowlisted = parent('channels', CHANNELS);
     const presenceOf = async (session: string): Promise<{ channelOff?: boolean } | undefined> =>
       ((await h.stored()) as { presence: Record<string, { channelOff?: boolean }> }).presence[`claude:${session}`];
     const without = await connectChannel('startup-session-2', process.execPath, CHANNEL_ARGS);
     const flagged = await connectChannel('startup-session-3', process.execPath, [wrapper, CLI]);
+    const listed = await connectChannel('startup-session-4', process.execPath, [allowlisted, CLI]);
     try {
       assert.equal((await presenceOf('startup-session-2'))?.channelOff, true);
       assert.equal((await presenceOf('startup-session-3'))?.channelOff, undefined);
+      assert.equal((await presenceOf('startup-session-4'))?.channelOff, undefined, 'the allowlisted --channels form names this plugin too');
     } finally {
       await without.close();
       await flagged.close();
+      await listed.close();
     }
   });
 });
