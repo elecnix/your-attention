@@ -348,8 +348,9 @@ export class CardView {
     // A body stored before the inbox checked bodies may not draw whole: the inbox sends what the page draws in its place.
     if (card.bodyFallback) doc.para([{ text: 'Warning: part of this card did not draw, because its body has an error. The source from that error on is at the end of the card.', style: st.warn }]);
     // A name this card asks for that the agent already holds from another card: a value sent here replaces it, and the
-    // person reads that before the field rather than learning it from the agent's next command.
-    for (const r of this.replaces) {
+    // person reads that before the field rather than learning it from the agent's next command. An answered card takes
+    // no new value, so it says nothing about replacing one.
+    for (const r of this.saved ? [] : this.replaces) {
       const from = s.cards.find((c) => c.id === r.secret.card)?.title ?? r.secret.card;
       doc.para([{ text: `The agent already holds ${sanitize(r.secret.name)} from "${sanitize(from)}" until ${time(r.secret.expiresAt)}: a value you send here replaces it.`, style: st.warn }]);
     }
