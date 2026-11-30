@@ -15,12 +15,13 @@ interface Latency {
   answerOk?: boolean;
   titles: { title: string; at: number }[];
   frames: number[];
+  states: number[];
 }
 
 /** Record, in the page, when Send answer is clicked, when the answer's POST resolves, and when each card title appears. */
 async function watchAnswer(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    const marks: { click?: number; answerStart?: number; answerEnd?: number; answerOk?: boolean; titles: { title: string; at: number }[]; frames: number[] } = { titles: [], frames: [] };
+    const marks: { click?: number; answerStart?: number; answerEnd?: number; answerOk?: boolean; titles: { title: string; at: number }[]; frames: number[]; states: number[] } = { titles: [], frames: [], states: [] };
     (window as unknown as { answer: typeof marks }).answer = marks;
     // Every frame the page draws, so a test can say which one the next card arrived in.
     const frame = () => { marks.frames.push(performance.now()); requestAnimationFrame(frame); };
@@ -31,6 +32,8 @@ async function watchAnswer(page: Page): Promise<void> {
       const at = performance.now();
       const isAnswer = /\/v1\/cards\/[^/]+\/answer$/.test(url);
       if (isAnswer) marks.answerStart = at;
+      // Every read of the whole state, which one answer used to make twice.
+      if (/\/v1\/state$/.test(url)) marks.states.push(at);
       const settled = (ok: boolean) => { if (!isAnswer) return; marks.answerEnd = performance.now(); marks.answerOk = ok; };
       const sent = request(input, init);
       sent.then(() => settled(true), () => settled(false));
@@ -128,4 +131,23 @@ test('two answers in a row both reach the agent', async ({ page }) => {
   await expect.poll(async () => Object.keys((await inbox.state()).answers).filter((id) => id.startsWith('burst-')).sort()).toEqual(['burst-one', 'burst-two']);
   const second = heard.events.filter((e) => e.type === 'answer').at(-1);
   expect(second?.type === 'answer' && second.answer.comment).toBe('And the second.');
+});
+
+test('one answer reads the whole state once, not once per change it causes', async ({ page }) => {
+  await watchAnswer(page);
+  // The agent's stream is open, so the inbox sends the delivery change as well as the save that answers a card.
+  inbox.listen('s-latency');
+  await inbox.agent.post({ id: 'once-one', agent: 's-latency', title: 'The card answered once', priority: 'now' });
+  await inbox.agent.post({ id: 'once-two', agent: 's-latency', title: 'The card that follows it', priority: 'now' });
+  await inbox.open(page);
+  await openCard(page, 'The card answered once');
+  // Nothing else is happening on this inbox, so every state read from here on belongs to this answer.
+  await page.evaluate(() => { (window as unknown as { answer: Latency }).answer.states.length = 0; });
+  await page.getByRole('button', { name: 'Send answer' }).click();
+  await expect(page.locator('.card-title')).toHaveText('The card that follows it');
+  // The answer reaches the agent, which is the second of the two changes the inbox sends for one answer.
+  await expect.poll(async () => (await inbox.detail('once-one')).answer?.deliveredAt ?? 0).toBeGreaterThan(0);
+  await page.waitForTimeout(600);
+  const m = await marks(page);
+  expect(m.states).toHaveLength(1);
 });
