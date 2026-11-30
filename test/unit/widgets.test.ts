@@ -98,3 +98,84 @@ describe('widget limits and records', () => {
     assert.deepEqual(inbox.getCard('p2').widgets, [{ name: 'pull-request', version: 1 }, { name: 'note', version: 1 }]);
   });
 });
+
+// A placement the inbox never fills reads as prose. The person then sees the line and no field, and the agent that
+// asked for a secret hears nothing: the card was accepted. So a placement outside the body is refused, named with
+// the field it belongs in.
+describe('a placement outside the body', () => {
+  const secret = 'key = widget secret {"name": "API_KEY", "purpose": "the deploy"}';
+  const place = (inbox: Inbox, text: string, extra: Record<string, unknown> = {}) => inbox.postCard({ token: 'ta', role: 'agent' }, { id: 'w1', agent: 's1', title: 'The deploy key?', text, ...extra });
+
+  it('is refused in text, naming the field and the widget', () => {
+    const inbox = new Inbox(new MemoryStorage());
+    assert.throws(() => place(inbox, `The deploy needs a key.\n\n${secret}`), (e: InboxError) => e.status === 400 && /the text places the widget secret/.test(e.message) && /goes in body/.test(e.message) && /no field/.test(e.message));
+    assert.throws(() => inbox.getCard('w1'), /unknown card/);
+  });
+
+  it('is refused in a question, in the recommendation and in the title', () => {
+    const inbox = new Inbox(new MemoryStorage());
+    assert.throws(() => place(inbox, 'Pick one.', { questions: [{ question: 'Which?', text: secret, options: [{ label: 'A' }, { label: 'B' }] }] }), /question 1's text places the widget secret/);
+    assert.throws(() => place(inbox, 'Pick one.', { recommendation: secret }), /the recommendation places the widget secret/);
+    assert.throws(() => place(inbox, 'Pick one.', { title: secret }), /the title places the widget secret/);
+  });
+
+  it('is refused when a patch lands it in the text, and taken in the body', () => {
+    const inbox = new Inbox(new MemoryStorage());
+    inbox.postCard({ token: 'ta', role: 'agent' }, { id: 'w2', agent: 's1', title: 'The deploy key?', text: 'The deploy needs a key.' });
+    assert.throws(() => inbox.patchCard({ token: 'ta', role: 'agent' }, 'w2', [{ old: 'The deploy needs a key.', new: `The deploy needs a key.\n\n${secret}` }], 'text'), /the text places the widget secret/);
+    // The same request in the body draws the field, so the placement is what the refusal is about.
+    const body = `root = Card([intro, key])\nintro = TextContent("The deploy needs a key.")\nkey = widget secret {"name": "API_KEY", "publicKey": "{\\"kty\\":\\"RSA\\",\\"n\\":\\"AQAB\\",\\"e\\":\\"AQAB\\"}"}`;
+    const posted = inbox.postCard({ token: 'ta', role: 'agent' }, { id: 'w3', agent: 's1', title: 'The deploy key?', body });
+    assert.match(posted.body ?? '', /SecretInput\("API_KEY", "\{/);
+  });
+
+  it('draws a placement inside a fenced block as the example it is', () => {
+    const inbox = new Inbox(new MemoryStorage());
+    const text = ['To ask for a secret, write this line in the body:', '', '```', secret, '```'].join('\n');
+    assert.doesNotThrow(() => place(inbox, text));
+  });
+});
+
+// A Windows client, or an agent whose JSON carries `\r\n`, ends each line with a carriage return. A line ending that
+// way is still a placement, and a fenced example still an example.
+describe('a placement whose line ends with a carriage return', () => {
+  const secret = 'key = widget secret {"name": "API_KEY", "purpose": "the deploy"}';
+  const place = (inbox: Inbox, text: string, extra: Record<string, unknown> = {}) => inbox.postCard({ token: 'ta', role: 'agent' }, { id: 'w1', agent: 's1', title: 'The deploy key?', text, ...extra });
+
+  it('is refused in the text, the title and a question', () => {
+    const inbox = new Inbox(new MemoryStorage());
+    assert.throws(() => place(inbox, `The deploy needs a key.\r\n\r\n${secret}\r\n`), /the text places the widget secret/);
+    assert.throws(() => place(inbox, 'Pick one.\r\n', { title: `The key?\r\n${secret}\r\n` }), /the title places the widget secret/);
+    assert.throws(() => place(inbox, 'Pick one.', { questions: [{ question: 'Which?', text: `One:\r\n${secret}`, options: [{ label: 'A' }, { label: 'B' }] }] }), /question 1's text places the widget secret/);
+  });
+
+  it('is still an example inside a fenced block', () => {
+    const inbox = new Inbox(new MemoryStorage());
+    assert.doesNotThrow(() => place(inbox, ['To ask for a secret, write this line in the body:', '', '```', secret, '```'].join('\r\n')));
+  });
+
+  it('is placed in the body, so the card asks for the secret', () => {
+    const inbox = new Inbox(new MemoryStorage());
+    const put = JSON.stringify({ name: 'API_KEY', publicKey: JSON.stringify({ kty: 'RSA', n: 'AQAB', e: 'AQAB' }) });
+    const body = ['root = Card([intro, key])', 'intro = TextContent("The deploy needs a key.")', `key = widget secret ${put}`].join('\r\n');
+    const card = inbox.postCard({ token: 'ta', role: 'agent' }, { id: 'w5', agent: 's1', title: 'The deploy key?', body });
+    assert.match(card.body ?? '', /SecretInput\("API_KEY", "\{/);
+    assert.doesNotMatch(card.body ?? '', /widget secret/);
+  });
+});
+
+// The refusal is about what an agent posts, as the diagram check is. The inbox's own system cards quote an agent's
+// words, and a guidance proposal keeps the proposed text in the card's `text`, so a quoted placement line must post.
+describe('a system card that quotes a placement line', () => {
+  const secret = 'key = widget secret {"name": "API_KEY", "purpose": "the deploy"}';
+
+  it('is taken as a guidance proposal, and refused on an agent card with the same text', () => {
+    const inbox = new Inbox(new MemoryStorage());
+    const proposal = `Place a widget in the body, never in the text:\n\n${secret}`;
+    const card = inbox.proposeGuidance(proposal, 'State where a widget placement goes, so the next agent puts it in the body.');
+    assert.equal(card.kind, 'system');
+    assert.match(card.text ?? '', /widget secret/);
+    const other = new Inbox(new MemoryStorage());
+    assert.throws(() => other.postCard({ token: 'ta', role: 'agent' }, { id: 'w6', agent: 's1', title: 'The deploy key?', text: proposal }), /the text places the widget secret/);
+  });
+});

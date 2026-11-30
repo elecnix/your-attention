@@ -13,7 +13,7 @@ import { commandDifference, machineDifference, maskPassword, MAX_COMMAND_CHARS, 
 import { GRANT_MAX_MS, type AccessGrant, type SecretQuery, type SecretSources, type SourceInfo, type Candidate } from './secret-sources.ts';
 import { endReason, endSecret, initialCeiling, isGrantValue, MAX_RETENTION_MS, newSecretId, noteOpened, sameSealed, secretInfo, secretLive, TOMBSTONE_MS } from './secret-records.ts';
 import { MAX_DIAGRAMS, bodyProblemsMessage, checkDiagrams, diagramMessage, findDiagrams, requireChecked, type CheckedDiagrams, type DiagramCheck } from './diagrams.ts';
-import { BUILTIN_WIDGETS, distinctWidgets, expandWidgets, fill, respond, type WidgetSource } from './widgets.ts';
+import { BUILTIN_WIDGETS, distinctWidgets, expandWidgets, fill, placementMessage, placementsIn, respond, type WidgetSource } from './widgets.ts';
 import { WAITING_STATES, cardState, recipient } from './card-state.ts';
 import { LiveIndexStorage, revokedUnannounced, type LiveCard } from './live.ts';
 import { PinLock } from './pin.ts';
@@ -26,7 +26,7 @@ import { MAX_PULL_REQUESTS, MAX_TAGS } from './types.ts';
 import { UNKNOWN_BUILD, type Build, type InboxKind } from './version.ts';
 import type {
   Reassignment, AgentEvent, AnchoredComment, Answer, AnswerEvent, Approval, ApprovalPlace, ApprovalResult, AskQuestion, Broadcast, Card, CardGuidance, CardState, CardVersion, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
-  Attachment, NewAttachment, SentImage, Option, PersonPresence, Pin, PinChange, PresenceOrigin, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, Role, SentCard, Settings, Subscription, TagCount, Template, Token,
+  Attachment, NewAttachment, SentImage, Option, PersonPresence, Pin, PinChange, PresenceOrigin, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, Role, SentCard, Settings, Subscription, TagCount, Template, Token, CardKind,
   FeedbackFinding, FeedbackVerdict, LateAnswer, OpenCards, Sealed, TriageFeedback, TriagePushback, SecretInfo, SecretRecord, CardReplace,
 } from './types.ts';
 
@@ -374,7 +374,7 @@ export const DEFAULT_PRIORITIES: PriorityLevel[] = [
   { id: 'later', label: 'Can wait', definition: 'The answer refines the work later.' },
 ];
 /** The version of `DEFAULT_GUIDANCE`. It moves whenever that text changes, so a client reads the words it has not seen. */
-export const DEFAULT_GUIDANCE_VERSION = 7;
+export const DEFAULT_GUIDANCE_VERSION = 8;
 export const DEFAULT_GUIDANCE = [
   'On a card, "you" is the person who reads it. Write about yourself in the third person, as "this agent" or the name in `from`, never "I" or "we", so the person always knows who acts.',
   'Write each card so the person can answer it without opening the session.',
@@ -391,7 +391,7 @@ export const DEFAULT_GUIDANCE = [
   'When an action needs the person\'s own words in a session, post the sentence as an approval on the card instead of asking the person to type it there.',
   'A card title is one line of plain text: no Markdown and no links. Name the thing there, as "PR #93 — an empty list no longer looks like a success". Put the link in `text`, or in a field label in the body: both read inline Markdown.',
   'When the person answers a card, post this agent\'s response as a new card with `follows: "<answered card id>"`, not only as a message in the session, and follow up on any card the same way. The inbox links the two cards both ways, so the person reads the response beside the answer. There is no reply to a card.',
-  'Never ask for a secret, such as an API key, in a text field. Place the secret widget in the card body, `key = widget secret {"name": "API_KEY"}`, and card_post seals it for this session. For a secret a source on the person\'s computer already keeps, place `db = widget secret_access {"name": "DATABASE_URL", "query": {"name": "DATABASE_URL"}}`: card_post looks up its candidates, and the person grants one for a time.',
+  'Never ask for a secret, such as an API key, in a text field. Place the secret widget in the card body, `key = widget secret {"name": "API_KEY"}`, and card_post seals it for this session. For a secret a source on the person\'s computer already keeps, place `db = widget secret_access {"name": "DATABASE_URL", "query": {"name": "DATABASE_URL"}}`: card_post looks up its candidates, and the person grants one for a time. A line that places a widget belongs in body alone: the page draws text, the recommendation and a question\'s words as prose, so the inbox refuses a widget placed there rather than draw the line and no field.',
   'Search earlier answers before you post, and never ask the same thing twice.',
 ].join('\n');
 export const MAX_ATTACHMENTS = 10;
@@ -968,6 +968,7 @@ export class Inbox {
     if (input.rating !== undefined && !(Number.isInteger(input.rating) && input.rating >= 1 && input.rating <= 5)) throw new InboxError(400, 'rating must be 1 to 5');
     if (!input.multiple && Array.isArray(input.options) && input.options.filter((o) => o?.recommended === true).length > 1) throw new InboxError(400, 'a card without multiple takes at most one recommended option');
     checkQuestions(input.questions);
+    checkPlacements(input, input.kind ?? 'ask');
     // The pull requests the card is about, as the caller gives them: one object or an array. Stored as given, so a reader
     // sees which shape it has; a repost without the field leaves the card without one, as a repost of its text does.
     const pullRequests = input.pullRequests === undefined ? undefined : checkPullRequests(input.pullRequests);
@@ -5021,6 +5022,24 @@ function checkQuestions(questions: unknown): void {
     }
     if (!q.multiSelect && q.options.filter((o) => o.recommended === true).length > 1) throw new InboxError(400, `${at}: a question without multiSelect takes at most one recommended option`);
   });
+}
+
+/** The page draws the title, the text, the recommendation and a question's words as prose, and fills a widget only
+ * where it draws OpenUI Lang, which is the body. So a card that places a widget in one of them is refused here, since
+ * the line would show as text and the person would see no field for it, as a secret asked for this way gets. The rule
+ * covers what an agent posts, as the diagram check does: the inbox's own system cards quote an agent's words, such as a
+ * guidance proposal that keeps the proposed text in the card, and the person decides on that quote. */
+function checkPlacements(input: NewCard, kind: CardKind): void {
+  if (kind === 'system') return;
+  const fields: [string, unknown][] = [['title', input.title], ['text', input.text], ['recommendation', input.recommendation]];
+  for (const [i, q] of (Array.isArray(input.questions) ? input.questions : []).entries()) {
+    if (!q || typeof q !== 'object') continue;
+    fields.push([`question ${index(i)}`, q.question], [`question ${index(i)}'s text`, q.text]);
+  }
+  for (const [field, value] of fields) {
+    const placements = placementsIn(value);
+    if (placements.length) throw new InboxError(400, placementMessage(field, placements));
+  }
 }
 
 /** A cursor is where the next page starts in the matched list, encoded so a caller treats it as opaque. */

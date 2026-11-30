@@ -43,8 +43,8 @@ describe('the channel asks an inactive session for a card', () => {
     asks.length = 0;
     const since = Date.now();
     write({ since, asks: 0 });
-    await sleep(MINUTE * 1.5);
-    assert.equal(asks.length, 0, 'nothing before two minutes');
+    // The first ask waits for the second minute, and its own time below says so. A test that measured the silence with
+    // its own clock failed on a loaded runner, where a 300 ms sleep ran past the 400 ms the ask waits for.
     await until(() => asks.length === 1 || undefined, 5000);
     askAnswered();
     await until(() => asks.length === 2 || undefined, 5000);
