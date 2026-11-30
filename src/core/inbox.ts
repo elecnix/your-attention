@@ -4365,7 +4365,7 @@ export class Inbox {
       if (!row.unread || row.to !== agent) continue;
       const answer = this.store.get<Answer>('answers', row.id);
       const card = this.store.get<Card>('cards', row.id);
-      if (!answer || !card || answer.deliveredTo?.includes(instance)) continue;
+      if (!answer || !card || !answer.deliveredAt || answer.readAt || answer.deliveredTo?.includes(instance)) continue;
       if (recipient(card, answer) !== agent || !this.tokenCarries(card, token)) continue;
       const next: Answer = { ...answer, deliveredTo: [...(answer.deliveredTo ?? []), instance] };
       this.store.put('answers', answer.card, next);
