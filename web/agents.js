@@ -7,6 +7,15 @@ import { agentName } from './queue.js';
 /** The agent id the inbox itself posts under, which is no session to send a card to. */
 const SYSTEM_AGENT = 'system';
 
+/** The state's presence with the rows a server search found folded under it: a session that left days ago keeps its row
+ * on the server, and GET /v1/state leaves it out, so a found row is what makes that agent a row of the list. A row the
+ * state sends wins, because the state is the later read: an agent that reconnects while a query stands reads online. */
+export function withPresence(presence = {}, rows = []) {
+  const missing = rows.filter((p) => p && p.agent && !(p.agent in presence));
+  if (!missing.length) return presence;
+  return { ...presence, ...Object.fromEntries(missing.map((p) => [p.agent, p])) };
+}
+
 /** The agents of GET /v1/state, connected ones first, then the one seen most recently, then by the name each reports. */
 export function agentList(state, now = Date.now()) {
   const cards = state.cards || [];

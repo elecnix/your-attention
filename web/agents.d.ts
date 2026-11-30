@@ -23,6 +23,9 @@ export interface ListedAgent {
   label: string;
 }
 
+/** The state's presence with the rows a server search found folded under it, by agent id. */
+export function withPresence(presence?: Record<string, Presence>, rows?: Presence[]): Record<string, Presence>;
+
 export function agentList(state: { cards?: CardSummary[]; presence?: Record<string, Presence> }, now?: number): ListedAgent[];
 
 /** The rows the section shows: the agents online now while the search is empty, and every agent the inbox knows when a

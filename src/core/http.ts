@@ -469,6 +469,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     };
 
     if (method === 'GET' && a === 'state') { owner(); return json(inbox.summaryState()); }
+    if (method === 'GET' && a === 'agents' && !b) { owner(); return json(inbox.findAgents(url.searchParams.get('q') ?? '')); }
     if (method === 'POST' && a === 'archive' && !b) return json(inbox.archive(me));
     if (method === 'POST' && a === 'sign-in-codes' && !b) return json(inbox.createSignInCode(me), 201);
     if (method === 'GET' && a === 'addresses' && !b) { owner(); return json({ addresses: options.networkAddresses?.() ?? [] }); }
