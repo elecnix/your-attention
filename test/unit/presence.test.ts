@@ -1,11 +1,14 @@
 // The agent pill a card shows: listening, busy, or a session that cannot receive an answer.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { Presence } from '../../src/core/types.ts';
-import type { CardState } from '../../src/core/types.ts';
-import { presenceOf, type InboxState } from '../../web/queue.js';
+import type { Answer, CardState, Presence } from '../../src/core/types.ts';
+import { presenceOf, waitingAnswer, type InboxState } from '../../web/queue.js';
 
 const state = (presence: Record<string, Presence>, states: Record<string, CardState> = {}): InboxState => ({ cards: [], answers: {}, states, presence });
+const answeredState = (presence: Record<string, Presence>, held: boolean): InboxState => ({
+  cards: [], presence, states: { c1: 'answered' },
+  answers: { c1: { version: 1, savedAt: 2, deliveredAt: null, readAt: null, forcedAt: null, ...(held ? { held: { at: 3, why: 'No session will take this answer.' } } : {}) } },
+});
 const card = { id: 'c1', agent: 'claude:s1', deliver: 'stream' } as const;
 const gone = { 'claude:s1': { agent: 'claude:s1', online: false, lastSeen: 1 } };
 
@@ -21,12 +24,32 @@ describe('the agent pill of a card', () => {
     assert.deepEqual(presenceOf(card, state({ 'claude:s1': { agent: 'claude:s1', online: true, lastSeen: 1 } })), ['on', 'Agent listening']);
   });
 
-  it('says the session is not connected, never offline or gone, and adds that another session can take an orphaned card', () => {
+  it('says the session is not connected, never offline or gone, and what an orphaned card does with the answer', () => {
     const pill = presenceOf(card, state(gone));
     assert.deepEqual(pill, ['off', 'Not connected: the answer waits until this session reconnects']);
     assert.doesNotMatch(pill?.[1] ?? '', /offline|gone/);
     const orphaned = presenceOf(card, state(gone, { c1: 'orphaned' }));
     assert.equal(orphaned?.[0], 'off');
-    assert.match(orphaned?.[1] ?? '', /^Not connected: the answer waits until this session reconnects, and another session can take the card$/);
+    assert.match(orphaned?.[1] ?? '', /^Not connected: no session is coming back for this card, so the answer is kept for whichever session takes the card$/);
+  });
+
+  it('keeps the same notice once the person answered and the owner holds the answer', () => {
+    const pill = presenceOf(card, answeredState(gone, true));
+    assert.deepEqual(pill, ['off', 'Not connected: no session is coming back for this card, so the answer is kept for whichever session takes the card']);
+    // An answer that simply waits for its session keeps the reconnect sentence.
+    assert.deepEqual(presenceOf(card, answeredState(gone, false)), ['off', 'Not connected: the answer waits until this session reconnects']);
+  });
+});
+
+describe('what the receipt says about an answer that has not gone', () => {
+  const answer = (change: Partial<Answer> = {}): Pick<Answer, 'deliveredAt' | 'undelivered' | 'held'> => ({ deliveredAt: null, ...change });
+
+  it('says the owner holds it, because no session will take it', () => {
+    assert.equal(waitingAnswer(answer({ held: { at: 2, why: 'No session will take this answer: it has been gone an hour.' } })), 'No session will take this answer: it has been gone an hour.');
+  });
+
+  it('says why a connection cannot carry it, then the plain sentence, in the order the inbox learned them', () => {
+    assert.equal(waitingAnswer(answer({ undelivered: 'This answer cannot reach s1.' })), 'This answer cannot reach s1.');
+    assert.equal(waitingAnswer(answer()), 'Not delivered yet: its session is not connected');
   });
 });

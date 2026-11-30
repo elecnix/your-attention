@@ -53,15 +53,25 @@ export function presenceOf(card, state) {
   if (left) return ['off', `No agent left: ${left.why}, and no agent above it is alive. The answer waits until another session takes the card`];
   const p = state.presence[card.agent];
   if (!p || !p.online) {
-    // An orphaned card says, in the same notice, that another session can take it. The card's state label says
-    // nothing more, so the person reads one notice for one fact.
-    return ['off', state.states[card.id] === 'orphaned'
-      ? 'Not connected: the answer waits until this session reconnects, and another session can take the card'
+    // An orphaned card, and one whose answer the owner already holds, has no session coming back for it, so the answer
+    // is kept for whichever session takes the card. The card's state label says nothing more, so the person reads one
+    // notice for one fact.
+    const answer = state.answers && state.answers[card.id];
+    const kept = state.states[card.id] === 'orphaned' || !!(answer && answer.held);
+    return ['off', kept
+      ? 'Not connected: no session is coming back for this card, so the answer is kept for whichever session takes the card'
       : 'Not connected: the answer waits until this session reconnects'];
   }
   if (p.channelOff) return ['off', 'Channel off: this session started without the development-channels flag, so answers cannot reach it'];
   const unread = state.cards.some((c) => c.agent === card.agent && state.states[c.id] === 'delivered');
   return unread ? ['busy', 'Agent busy: it has an answer it has not read yet'] : ['on', 'Agent listening'];
+}
+
+/** What the receipt says about an answer that has not gone yet: the sentence for the reason the owner holds it, then the
+ * one the inbox recorded for a connection that cannot carry it, and the plain one for a session with no connection. */
+export function waitingAnswer(answer) {
+  if (answer.held) return answer.held.why;
+  return answer.undelivered || 'Not delivered yet: its session is not connected';
 }
 
 /** How triage treated a card, for the badge in its header: `none` when no extension checked it, `checking` while one is

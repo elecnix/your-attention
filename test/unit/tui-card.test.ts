@@ -48,13 +48,24 @@ const SEQUENCE = [
 ].join('\n');
 
 describe('the card pane of a card whose agent has no connection', () => {
-  it('shows one notice, worded as the connection the inbox knows, and adds that another session can take an orphaned card', () => {
+  it('shows one notice, worded as the connection the inbox knows, and what an orphaned card does with the answer', () => {
     const c = card({ id: 'orph', title: 'Ship it?', text: 'A card.' });
     const { text } = setup(c, { states: { orph: 'orphaned' } });
     const drawn = text();
     assert.equal(drawn.match(/Not connected/g)?.length, 1, drawn);
-    assert.match(drawn, /Not connected: the answer waits until this session reconnects, and\s+another session can take the card/);
+    assert.match(drawn, /Not connected: no session is coming back for this card, so the answer\s+is kept for whichever session takes the card/);
     assert.doesNotMatch(drawn, /its agent is gone|Agent offline/);
+  });
+
+  it('draws a held answer as held for the next session, with the reason the inbox keeps it', () => {
+    const c = card({ id: 'held', title: 'Ship it?', text: 'A card.' });
+    const view = new CardView(c, { theme, address: () => '', act: () => {}, fileText: () => undefined, now: () => 600_000 });
+    view.saved = { card: 'held', version: 1, values: {}, comment: 'Yes.', delivery: 'default', savedAt: 500_000, deliveredAt: null, readAt: null, forcedAt: null, previous: [], held: { at: 500_001, why: 'No session will take this answer: its session has not been connected for an hour, so the inbox keeps the answer for whichever session takes the card.' } };
+    const s: InboxState = { cards: [summarize(c, undefined)], answers: {}, presence: {}, states: { held: 'answered' } };
+    const drawn = plain(view.build(70, s, buildQueue(s, 'none')));
+    assert.match(drawn, /Held for the next session/);
+    assert.match(drawn, /No session will take this answer/);
+    assert.doesNotMatch(drawn, /Not delivered yet/);
   });
 });
 

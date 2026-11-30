@@ -3,7 +3,7 @@
 import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api, h, notify, report, store, time, unlockToken, withUnlock } from './env.js';
 import { PasskeyForm, PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
-import { OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState } from './components.js';
+import { OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState, waitingAnswer } from './components.js';
 import { after, agentName, buildQueue, movePin, notifies, reassignments, samePin, SECTION_ID } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
 import { sweepNotices } from './push.js';
@@ -251,13 +251,16 @@ export function App() {
   // whole state. The delivery it does not carry yet comes with the next one.
   const applyAnswer = (id, saved) => {
     if (!saved || typeof saved.savedAt !== 'number') return;
-    const answer = { version: saved.version ?? 0, savedAt: saved.savedAt, deliveredAt: saved.deliveredAt ?? null, readAt: saved.readAt ?? null, forcedAt: saved.forcedAt ?? null };
+    // The reason an answer that has not gone is held or waiting travels with the reply, so the receipt tells the truth at
+    // once instead of waiting for the next read of the whole state.
+    const reason = (a) => ({ ...(a && a.undelivered ? { undelivered: a.undelivered } : {}), ...(a && a.held ? { held: a.held } : {}) });
+    const answer = { version: saved.version ?? 0, savedAt: saved.savedAt, deliveredAt: saved.deliveredAt ?? null, readAt: saved.readAt ?? null, forcedAt: saved.forcedAt ?? null, ...reason(saved) };
     setState((s) => {
       if (!s) return s;
       // A read that landed first may hold this answer and a delivery the reply does not carry: the fold keeps those marks.
       const held = s.answers[id];
       const newer = held && held.savedAt >= answer.savedAt;
-      const merged = newer ? { ...answer, deliveredAt: held.deliveredAt ?? answer.deliveredAt, readAt: held.readAt ?? answer.readAt, forcedAt: held.forcedAt ?? answer.forcedAt } : answer;
+      const merged = newer ? { ...answer, deliveredAt: held.deliveredAt ?? answer.deliveredAt, readAt: held.readAt ?? answer.readAt, forcedAt: held.forcedAt ?? answer.forcedAt, ...reason(held) } : answer;
       // The card keeps a state it already went past: delivered, read, or the closed state its agent gave a late answer.
       const state = s.states[id];
       const kept = ['answered', 'delivered', 'read', 'closed'].includes(state) ? state : 'answered';
@@ -1022,10 +1025,10 @@ export function App() {
       // The secrets this agent holds, after the form that answers the card and before its receipt: an unchecked one is
       // taken back with that answer.
       !a && !current.archivedAt && h(SecretHoldings, { secrets: heldSecrets, cards: state.cards, marks: revokeSecrets, onMark: (id, on) => markSecret(current.id, id, on) }),
-      a && !a.deliveredAt && a.undelivered && h('div', { className: 'note' }, a.undelivered),
+      a && !a.deliveredAt && (a.undelivered || a.held) && h('div', { className: 'note' }, waitingAnswer(a)),
       a && h('div', { className: 'receipt' },
         h(Icon, { name: 'answered', cls: 's answered', tip: `Stored at ${time(a.savedAt)}` }),
-        h(Icon, { name: 'delivered', cls: 's delivered', dim: !a.deliveredAt, tip: a.deliveredAt ? `Delivered at ${time(a.deliveredAt)}` : a.undelivered || 'Not delivered yet: its session is not connected' }),
+        h(Icon, { name: 'delivered', cls: 's delivered', dim: !a.deliveredAt, tip: a.deliveredAt ? `Delivered at ${time(a.deliveredAt)}` : waitingAnswer(a) }),
         h(Icon, { name: 'read', cls: 's read', dim: !a.readAt, tip: a.readAt ? `Read by the agent at ${time(a.readAt)}` : 'Not read by the agent yet' }),
         !a.readAt && h('button', { className: 'btn', onClick: () => api(`${BASE}v1/cards/${current.id}/force`, {}) }, a.forcedAt ? `Force-sent at ${time(a.forcedAt)}. Send again` : 'Force-send')),
       backlinks.length > 0 && h('div', { className: 'chain' }, 'Linked from ', backlinks.map((c, i) => h(React.Fragment, { key: c.id }, i ? ', ' : '', h('a', { onClick: () => open(c.id) }, c.title)))),

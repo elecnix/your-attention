@@ -2706,10 +2706,12 @@ export class Inbox {
     const card = this.getCard(id);
     if (caller.role !== 'owner' && card.token !== caller.token) throw new InboxError(403, 'another client owns this card');
     const token = caller.role === 'owner' ? this.credentialFor(card, String(agent)) : caller.token;
-    // A guidance card stays the inbox's system card: the successor takes over as the agent that proposed the text.
+    // A guidance card stays the inbox's system card: the successor takes over as the agent that proposed the text. Any
+    // other card gets the hour that an agent which never connected has before its card reads orphaned, as a reassignment
+    // gives its new holder.
     const next = card.kind === 'system' && card.broadcast
       ? { ...card, token, broadcast: { ...card.broadcast, from: String(agent) } }
-      : { ...card, agent: String(agent), token };
+      : { ...card, agent: String(agent), token, updatedAt: this.now() };
     this.store.put('cards', id, next);
     this.emit({ type: 'change', card: id });
     this.flush(String(agent));
@@ -3900,7 +3902,7 @@ export class Inbox {
 
   /** Answers that wait because no open connection carries their card. An agent with no connection, and an agent whose
    * connections use another credential than the card's, both leave the answer here: the list holds every answer that
-   * no stream can take, as `flush` decides it, and the answer's `undelivered` says why when a connection is the reason. */
+   * no stream can take, as `flush` decides it, and its `undelivered` or `held` says why. */
   deadLetters(): { card: Card; answer: Answer }[] {
     const waiting: { card: Card; answer: Answer }[] = [];
     for (const row of this.store.list<LiveCard>('live')) {
@@ -4353,9 +4355,31 @@ export class Inbox {
   /** Record on the answer why it still waits, and say so once on the inbox's log. The page reads the reason with the
    * answer, so the person who sees `answered` learns why no agent heard of it. */
   private noteUndelivered(card: Card, answer: Answer, reason: string): void {
-    if (answer.undelivered === reason) return;
-    this.store.put('answers', card.id, { ...answer, undelivered: reason });
+    if (answer.undelivered === reason && !answer.held) return;
+    const next: Answer = { ...answer, undelivered: reason };
+    delete next.held;
+    this.store.put('answers', card.id, next);
     this.notice(`card ${card.id}: the answer for ${card.agent} waits, because its connection uses another credential of this inbox than the card did, so a session must use the same credential for its tools and for its stream`);
+    this.emit({ type: 'change', card: card.id });
+  }
+
+  /** Record that the inbox owner holds the answer, because no session will take it, and say so once on the inbox's log.
+   * A later connection of the agent, or a claim, still takes the answer and clears this. */
+  private noteHeld(card: Card, answer: Answer, why: string): void {
+    if (answer.held?.why === why && !answer.undelivered) return;
+    const next: Answer = { ...answer, held: { at: this.now(), why } };
+    delete next.undelivered;
+    this.store.put('answers', card.id, next);
+    this.notice(`card ${card.id}: no session will take the answer for ${card.agent}, so the inbox holds it for whichever session takes the card`);
+    this.emit({ type: 'change', card: card.id });
+  }
+
+  /** Stop holding an answer whose card moved to an agent that may still connect, such as after a claim. It waits for
+   * that agent as any answer to an offline agent does, and the hold comes back if no session takes it within the hour. */
+  private releaseHeld(card: Card, answer: Answer): void {
+    const next: Answer = { ...answer };
+    delete next.held;
+    this.store.put('answers', card.id, next);
     this.emit({ type: 'change', card: card.id });
   }
 
@@ -4384,12 +4408,20 @@ export class Inbox {
       const subs = this.streamsFor(card, agent);
       if (!subs.length) {
         const reason = this.undeliveredBecause(card, agent);
-        if (reason) this.noteUndelivered(card, answer, reason);
+        if (reason) { this.noteUndelivered(card, answer, reason); continue; }
+        // No connection of this agent is open. When no session is coming back for the card either, no stream will ever
+        // take the answer, so the inbox owner holds it for whichever session takes the card, instead of the card
+        // promising a reconnect that never comes.
+        const held = card.deliver === 'stream' && this.noSessionComing(card, this.store.get<Presence>('presence', card.agent), this.now());
+        if (held) this.noteHeld(card, answer, this.heldWhy(card));
+        // A card that moved to an agent that may still connect no longer sits under a hold its earlier agent earned.
+        else if (answer.held) this.releaseHeld(card, answer);
         continue;
       }
       const to = subs.map((f) => this.instances.get(f)).filter((x): x is string => !!x);
       const next: Answer = { ...answer, deliveredAt: this.now(), ...(to.length ? { deliveredTo: to } : {}) };
       delete next.undelivered;
+      delete next.held;
       this.store.put('answers', answer.card, next);
       const ev: AgentEvent = { type: 'answer', id: randomId(6), card: publicCard(card), answer: next, openCards: this.openCards(card.token ?? '', agent, card.id) };
       for (const send of subs) send(ev);
@@ -4769,14 +4801,30 @@ export class Inbox {
     };
   }
 
+  /** Whether no session will take a card's answer any more: its agent retired with no living ancestor, or its session
+   * has not connected for an hour. This is the fact `orphaned` reads, and a state read calls it once per card, so it
+   * builds no sentence. */
+  private noSessionComing(c: Card | CardSummary, p: Presence | undefined, now: number): boolean {
+    if (leftWithoutAgent(c)) return true;
+    // A row whose connection closed carries `leftAt`, the moment it left, which the sweep turns into `online: false` a
+    // moment later. A card no connection ever reported counts from the card itself, as it always has.
+    const goneAt = p ? (p.online ? p.leftAt : p.lastSeen) : (c.updatedAt ?? c.createdAt);
+    return goneAt !== undefined && now - goneAt > ORPHAN_MS;
+  }
+
+  /** The reason the owner holds an answer, worded for the person. Only a flush builds it. */
+  private heldWhy(c: Card | CardSummary): string {
+    const kept = 'so the inbox keeps the answer for whichever session takes the card';
+    const left = leftWithoutAgent(c);
+    if (left) return `No session will take this answer: ${left.why}, and no agent above it is alive, ${kept}.`;
+    return `No session will take this answer: its session has not been connected for an hour, ${kept}.`;
+  }
+
   /** Whether an open card's agent has left long ago, so another session can claim it. A row the sweep pruned counts as gone,
    * and so does a card whose agent never connected, once the card itself is old enough. */
   private orphaned(c: Card | CardSummary, s: CardState, p: Presence | undefined, now: number): boolean {
     if (s !== 'open' || c.deliver !== 'stream') return false;
-    // The agent retired and no ancestor of it was alive to take the card, so no session will reconnect for it.
-    if (leftWithoutAgent(c)) return true;
-    if (p) return !p.online && now - p.lastSeen > ORPHAN_MS;
-    return now - (c.updatedAt ?? c.createdAt) > ORPHAN_MS;
+    return this.noSessionComing(c, p, now);
   }
 
   /** A card's state, with orphaned for an open card whose agent left long ago: another session can claim it. */

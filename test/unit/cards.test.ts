@@ -109,6 +109,80 @@ describe('card states', () => {
   });
 });
 
+describe('an answer no session can take', () => {
+  it('holds it for the owner instead of promising a reconnect, and a claim hands it to the session that takes the card', async () => {
+    const { inbox, agent, clock } = setup();
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Which schema?' });
+    inbox.connect(agent, 's1', () => {})();
+    clock.advance(ORPHAN_MS + 1);
+    inbox.sweep();
+    assert.equal(inbox.state().states['c1'], 'orphaned');
+    const answer = await inbox.answer('c1', { comment: 'The new one.' });
+    assert.equal(answer.savedAt, clock.now());
+    assert.equal(answer.deliveredAt, null, 'no session took it');
+    assert.match(answer.held?.why ?? '', /keeps the answer for whichever session takes the card/);
+    assert.equal(inbox.state().states['c1'], 'answered', 'the person answered it, so it moves to the outbox');
+    assert.deepEqual(inbox.deadLetters().map((d) => d.card.id), ['c1'], 'an agent can still find the answer');
+    const heard: AgentEvent[] = [];
+    inbox.connect(agent, 's2', (e) => heard.push(e));
+    inbox.claim(agent, 'c1', 's2');
+    const delivered = inbox.cardDetail('c1', true).answer;
+    assert.equal(delivered?.deliveredAt, clock.now());
+    assert.equal(delivered?.held, undefined, 'the answer is no longer held');
+    assert.ok(heard.some((e) => e.type === 'answer' && e.card.id === 'c1'), 'the session that took the card heard the answer');
+    assert.deepEqual(inbox.deadLetters(), []);
+  });
+
+  it('holds the answer of a card whose agent retired with no living ancestor', async () => {
+    const { inbox, agent, owner } = setup();
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Which schema?' });
+    inbox.reassign(owner, 'c1', { why: 'the session that posted it retired' });
+    assert.equal(inbox.state().states['c1'], 'orphaned');
+    const answer = await inbox.answer('c1', { comment: 'The new one.' });
+    assert.equal(answer.deliveredAt, null);
+    assert.match(answer.held?.why ?? '', /keeps the answer for whichever session takes the card/);
+    assert.match(answer.held?.why ?? '', /retired/);
+  });
+
+  it('still waits within the hour, because the inbox cannot know yet whether a session returns', async () => {
+    const { inbox, agent, clock } = setup();
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Which schema?' });
+    inbox.connect(agent, 's1', () => {})();
+    clock.advance(ORPHAN_MS - 1);
+    const answer = await inbox.answer('c1', { comment: 'The new one.' });
+    assert.equal(answer.deliveredAt, null);
+    assert.equal(answer.held, undefined, 'the session may still reconnect');
+    assert.deepEqual(inbox.deadLetters().map((d) => d.card.id), ['c1']);
+  });
+
+  it('drops the hold when a successor takes the card, since that agent may still connect', async () => {
+    const { inbox, agent, clock } = setup();
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Which schema?' });
+    inbox.connect(agent, 's1', () => {})();
+    clock.advance(ORPHAN_MS + 1);
+    assert.ok((await inbox.answer('c1', { comment: 'The new one.' })).held);
+    // A session claims the card without a connection of its own: the answer waits for it, and no earlier hold says it
+    // never will. The hold comes back only once an hour has passed with no session.
+    inbox.claim(agent, 'c1', 's2');
+    assert.equal(inbox.cardDetail('c1', true).answer?.held, undefined);
+    assert.deepEqual(inbox.deadLetters().map((d) => d.card.id), ['c1'], 'the answer still waits for the agent that took the card');
+  });
+
+  it('sends a held answer to its own session when it reconnects before another takes the card', async () => {
+    const { inbox, agent, clock } = setup();
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Which schema?' });
+    inbox.connect(agent, 's1', () => {})();
+    clock.advance(ORPHAN_MS + 1);
+    await inbox.answer('c1', { comment: 'The new one.' });
+    const heard: AgentEvent[] = [];
+    inbox.connect(agent, 's1', (e) => heard.push(e));
+    const delivered = inbox.cardDetail('c1', true).answer;
+    assert.equal(delivered?.deliveredAt, clock.now(), 'the session that came back took its own answer');
+    assert.equal(delivered?.held, undefined);
+    assert.ok(heard.some((e) => e.type === 'answer' && e.card.id === 'c1'));
+  });
+});
+
 describe('templates', () => {
   it('fills a card body from the latest version, or a pinned one', () => {
     const { inbox, agent } = setup();
