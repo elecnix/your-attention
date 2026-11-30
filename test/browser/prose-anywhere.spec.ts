@@ -100,7 +100,7 @@ test('a card that only uses text then body draws as it did before', async ({ pag
   // about the card either. Everything else is compared as it is drawn.
   const settled = (html: string) => html.trim()
     .replace(/_r_\d+_/g, '_r_N_')
-    .replace(/(<kbd class="key-chip [^"]*" aria-hidden="true">)[^<]*(<\/kbd>)/g, '$1KEY$2')
+    .replace(/(<kbd class="key-chip)[^"]*(" aria-hidden="true">)[^<]*(<\/kbd>)/g, '$1$2KEY$3')
     .replace(/ aria-keyshortcuts="[^"]*"/g, ' aria-keyshortcuts="KEY"');
   const drawn = await page.locator('.card-body').innerHTML();
   const before = fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'legacy-body.html'), 'utf8');
