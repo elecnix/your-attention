@@ -70,6 +70,8 @@ for (const { picks, stored, banner, tagged, stripIds, ...card } of LABEL_ONLY) {
     const ev = heard.events.find((e) => e.type === 'answer');
     expect(ev?.type === 'answer' && ev.answer.values).toEqual(stored);
     await page.goto(`${inbox.server.url}/#card=${card.id}`);
+    // The page reads a card's address when it loads, so opening the card again means loading it again.
+    await page.reload();
     await expect(page.locator('.note.ok')).toContainText(`Your answer: ${banner}`);
   });
 }
@@ -81,8 +83,10 @@ test('a card stored without ids keeps its label answer when the agent patches it
   await page.getByText('Go ahead', { exact: true }).click();
   await page.getByRole('button', { name: 'Send answer' }).click();
   await expect.poll(async () => (await inbox.state()).answers['patched']?.values).toEqual({ choice: 'Go ahead' });
-  // Open the card by its address, so the page shows it whatever the queue focuses.
+  // Open the card by its address, so the page shows it whatever the queue focuses. The page reads the address when it
+  // loads, so a card it already drew needs the load again.
   await page.goto(`${inbox.server.url}/#card=patched`);
+  await page.reload();
   await expect(page.locator('.focus-card .card-title')).toHaveText('Ship the release?');
   await expect(page.locator('.note.ok')).toContainText('Your answer: Go ahead');
   await inbox.agent.patch('patched', [{ old: 'build is', new: 'build is still' }]);
