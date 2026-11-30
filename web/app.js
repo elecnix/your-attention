@@ -83,9 +83,23 @@ export function App() {
   const lastVisitRef = React.useRef(cardInAddress() ? null : store.get('focus:current'));
   const [closing, setClosing] = React.useState({});
   const [fresh, setFresh] = React.useState({});
+  // The cards whose answer the page sent and has not heard about: the queue reads them as answered at the click, so the
+  // card leaves at once and the card after it opens. The inbox's own state replaces that guess as it arrives.
+  const [sending, setSending] = React.useState({});
+  // The reason the inbox gave for refusing an answer, by card, until the person sends it again.
+  const [answerErrors, setAnswerErrors] = React.useState({});
   const pinnedRef = React.useRef(null);
   const focusRef = React.useRef(null);
-  React.useEffect(() => installPaste(() => focusRef.current), []);
+  // The last time the person pressed a key, the pointer or a field, so a failed answer puts its card back only while they
+  // have not moved on to reading or typing on the card it opened.
+  const touchedRef = React.useRef(0);
+  React.useEffect(() => {
+    const touch = () => { touchedRef.current = Date.now(); };
+    // A wheel or a finger on the page counts too: a refusal must not pull the person back in the middle of a scroll.
+    const events = ['keydown', 'pointerdown', 'input', 'wheel', 'touchstart'];
+    for (const e of events) window.addEventListener(e, touch, true);
+    return () => { for (const e of events) window.removeEventListener(e, touch, true); };
+  }, []);  React.useEffect(() => installPaste(() => focusRef.current), []);
   const knownRef = React.useRef(null);
   const reportedFocus = React.useRef(undefined);
   // Escape clears the card pane; nothing takes the pane again until the person picks a card.
@@ -213,6 +227,11 @@ export function App() {
       setPins((pins) => (Array.isArray(settings.pins) && JSON.stringify(pins) !== JSON.stringify(settings.pins) ? settings.pins : pins));
     }
     setState(s);
+    // A card whose answer the inbox now holds needs no guess of the page's: the queue and the outbox read the inbox.
+    setSending((guess) => {
+      const known = Object.entries(guess).filter(([id]) => !['answered', 'delivered', 'read', 'closed'].includes(s.states[id]));
+      return known.length === Object.keys(guess).length ? guess : Object.fromEntries(known);
+    });
     // A card answered in the terminal, closed by its agent, expired or dismissed leaves its notice behind until now.
     sweepRef.current(s);
   }); }, [state, closing, groupBy, pins, collapsedGroups]);
@@ -524,7 +543,7 @@ export function App() {
   if (auth === 'locked') return h(PinUnlock, { onUnlocked: unlocked });
   if (!state) return h('div', { className: 'done' }, 'Loading…');
 
-  const all = buildQueue(state, groupBy, pins, collapsedGroups);
+  const all = buildQueue(awaitingAnswer(state, sending), groupBy, pins, collapsedGroups);
   const { byId, st, levelOf, label, waiting, pending, tagKeys, dealt } = all;
   // A search shows the cards that match, from the summaries and from every whole card the page has fetched. The counts that
   // belong to the whole inbox, such as how many cards Clear removes, still come from the unfiltered queue.
@@ -532,7 +551,7 @@ export function App() {
   const matches = new Map();
   if (terms.length) for (const c of state.cards) { const m = matchCard(terms, c, details.get(c)); if (m) matches.set(c.id, m); }
   const { systems, pinned: pinnedGroups, outbox, sent, groups, order } = terms.length
-    ? buildQueue({ ...state, cards: state.cards.filter((c) => matches.has(c.id)) }, groupBy, pins, collapsedGroups)
+    ? buildQueue({ ...awaitingAnswer(state, sending), cards: state.cards.filter((c) => matches.has(c.id)) }, groupBy, pins, collapsedGroups)
     : all;
   const visible = state.cards;
   const levels = state.levels || [];
@@ -624,23 +643,50 @@ export function App() {
   const next = (id) => after(order, id);
   // Skip opens the next card.
   const skip = () => { pinnedRef.current = null; go(next(current && current.id)); };
+  // Open the card after the answered one, and say which card that was, for a caller that may have to come back.
+  const moveOn = (id) => {
+    // The queue of the draw the person answered in: the reply may already have moved their card to the outbox, and the
+    // newest queue would no longer know where it stood.
+    const then = next(id);
+    const nextCard = then === id ? null : then;
+    if (focusRef.current !== id) return { then: nextCard, touched: touchedRef.current, opened: false };
+    pinnedRef.current = null;
+    if (nextCard) go(nextCard);
+    else {
+      setFocus(null);
+      // In focus mode the pane says nothing needs you, from the top of the screen.
+      if (focusModeRef.current) window.scrollTo(0, 0);
+    }
+    return { then: nextCard, touched: touchedRef.current, opened: true };  };
   // An answer opens the card after the answered one as soon as the inbox has it, so a card you skipped stays skipped.
-  // Nothing it draws waits for the answer's reply: the next card is on screen, and its whole copy arrives ahead of time.
+  // Nothing it draws waits for the answer's reply: the next card is on screen, and its whole copy arrived ahead of time.
   const answered = (id, taken = true) => {
     // An answer the inbox refused leaves the card waiting, with what the person typed, so its notice stays and nothing moves.
     if (!taken) return;
     // The answer goes first, and its notice goes with it, without waiting for the state to catch up.
     sweepRef.current(stateRef.current, true, id);
-    // The order of the draw the person answered in: by the time the reply arrives, their card has left the queue, and
-    // the newest queue would no longer know where it stood.
-    const then = next(id);
-    if (focusRef.current !== id) return;
-    pinnedRef.current = null;
-    if (then && then !== id) return go(then);
-    setFocus(null);
-    // In focus mode the pane says nothing needs you, from the top of the screen.
-    if (focusModeRef.current) window.scrollTo(0, 0);
+    moveOn(id);
   };
+  // A card whose answer is on its way opens the next card now, before the answer leaves the page. What the next card shows
+  // came from the inbox already, so the reply only decides whether this card comes back.
+  const sendCard = (c) => {
+    const entry = { at: Date.now(), version: c.version, ...moveOn(c.id) };
+    setSending((all) => ({ ...all, [c.id]: entry }));
+    setAnswerErrors((all) => (all[c.id] ? { ...all, [c.id]: '' } : all));
+    return entry;
+  };
+  // A refused answer puts the card back with what the person typed, unless they have moved on to another card or typed
+  // since the click. The form reads its draft, which this page kept because the inbox did not take the answer.
+  const restore = (c, entry, why) => {
+    setSending((all) => { if (!(c.id in all)) return all; const left = { ...all }; delete left[c.id]; return left; });
+    // A value the page could not seal says why in its own field, so the card comes back without a second explanation.
+    if (why) setAnswerErrors((all) => ({ ...all, [c.id]: why }));
+    if (entry.opened && focusRef.current === entry.then && touchedRef.current === entry.touched) go(c.id);
+  };
+  // Why the inbox refused an answer, in the words it chose.
+  const refusal = async (res) => {
+    const body = await res.json().catch(() => ({}));
+    return body.error || `the inbox answered ${res.status}`;  };
   const open = (id) => { go(id); setFresh((f) => ({ ...f, [id]: false })); };
   // Dismiss closes the card without telling the agent, and the inbox keeps what the person had on screen as a draft that
   // only the owner reads. The card leaves the queue for Sent, as an answer does.
@@ -678,9 +724,11 @@ export function App() {
     const { values: picked, comment } = formValues(ev.formState);
     if (ev.humanFriendlyMessage === 'dismiss') return dismiss(c, answerValues(c, picked), comment);
     if (c.kind === 'blocked' && ev.humanFriendlyMessage !== 'send answer') return api(`${BASE}v1/cards/${c.id}/open`, {});
+    // The next card opens now, and the answer goes behind it. Nothing the page draws reads the reply.
+    const entry = sendCard(c);
     let sealed;
     // A secret that cannot be sealed stops the answer, and its field says why: the person typed it to send it.
-    try { sealed = await sealSecrets(c.id, secretFieldsOf(c), c.version); } catch { return; }
+    try { sealed = await sealSecrets(c.id, secretFieldsOf(c), c.version); } catch { return restore(c, entry, ''); }
     // Approvals on a closed card are never sent, so an answer to one carries none.
     const values = { ...answerValues(c, picked), ...sealed, ...(c.closed ? {} : approvalValues(c, picksOf(c))) };
     const images = pastedImages.payload(c.id);
@@ -689,15 +737,20 @@ export function App() {
     // The secrets the person unchecked on this card go with the answer, which is the only thing that revokes them.
     const revokeSecrets = secretMarks[c.id] || [];
     const res = await api(`${BASE}v1/cards/${c.id}/answer`, { values, comment, ...(comments.length ? { comments } : {}), version: c.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
-    // A card with a privileged action stays on screen when the broker refuses, and its field says why nothing ran.
-    if (!res.ok && c.privileged?.length) { refusePrivileged(c.id, c.privileged, (await res.json().catch(() => ({}))).error || `the inbox answered ${res.status}`); return; }
+    // A refusal brings the card back, with its text and the reason, and the answers the person sends next still go.
+    if (!res.ok) {
+      const why = await refusal(res);
+      // A card with a privileged action says why nothing ran in the field that asked for the password, and on the card.
+      if (c.privileged?.length) refusePrivileged(c.id, c.privileged, why);
+      return restore(c, entry, why);
+    }
+    // The inbox has it, so its notice goes and the draft the person sent leaves this device.
+    sweepRef.current(stateRef.current, true, c.id);
     clearPasted(c.id);
     forgetSecrets(c.id);
     clearSecretMarks(c.id);
     store.del(`draft:${c.id}:${c.version}`);
-    // A refused answer keeps the remarks, so the person sends them again with the next try instead of retyping them.
-    if (res.ok) clearRemarks(c.id);
-    answered(c.id, res.ok);
+    clearRemarks(c.id);
   }
 
   // Send the draft of a card its agent took back, as a late answer. The page stays on the card, which then shows the
@@ -876,6 +929,8 @@ export function App() {
         pres && !current.archivedAt && h('span', { className: `pill small ${pres[0]}` }, pres[1]),
         h(CardAge, { card: current }),
         h(FocusToggle, { on: !!focusMode, arrived: arrived.length, onToggle: () => toggleFocusRef.current() })),
+      // The inbox refused the answer this card sent, and the card came back with what the person typed.
+      answerErrors[current.id] && h('div', { className: 'note warn', role: 'alert' }, `Your answer did not reach the inbox: ${answerErrors[current.id]}. What you typed is still on the card.`),
       // A system card an agent asked for names that agent, as the agent's own card does, and the person still answers it.
       h(CardTags, { tags: current.tags, isPinned, onToggle: togglePin, agent: current.proposedBy || current.agent, name: agentName(current.proposedBy || current.agent, state.cards, state.presence), agentPinned: isAgentPinned(current.proposedBy || current.agent) }),
       current.triage && current.triage.state === 'passed' && /did not answer|failed/.test(current.triage.reason || '') && h('div', { className: 'note' }, `Triage did not check this card: ${current.triage.reason}`),
@@ -920,7 +975,18 @@ export function App() {
         : current.broadcast && !current.closed
         ? h(BroadcastForm, { key: current.id, card: current, cards: state.cards, presence: state.presence, guidance: state.guidance, onDone: skip, onSkip: skip, onDismiss: (comment) => dismiss(current, {}, comment) })
         : current.html !== undefined
-        ? h(HtmlCard, { key: current.id, card: current, onSkip: skip, allowed: !!(state.settings && state.settings.allowHtml), onAnswer: (values, comment) => { const images = pastedImages.payload(current.id); const comments = readRemarks(current.id); return api(`${BASE}v1/cards/${current.id}/answer`, { values: { ...values, ...approvalValues(current, picksOf(current)) }, comment, ...(comments.length ? { comments } : {}), version: current.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) }).then((res) => { clearPasted(current.id); if (res.ok) clearRemarks(current.id); skip(); }); }, onDismiss: (values, comment) => dismiss(current, values, comment) })
+        ? h(HtmlCard, { key: current.id, card: current, onSkip: skip, allowed: !!(state.settings && state.settings.allowHtml), onAnswer: async (values, comment) => {
+          const images = pastedImages.payload(current.id);
+          const comments = readRemarks(current.id);
+          // The card opens the next one now, as any other card does, and comes back if the inbox refuses.
+          const entry = sendCard(current);
+          const res = await api(`${BASE}v1/cards/${current.id}/answer`, { values: { ...values, ...approvalValues(current, picksOf(current)) }, comment, ...(comments.length ? { comments } : {}), version: current.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
+          if (!res.ok) { restore(current, entry, await refusal(res)); return false; }
+          sweepRef.current(stateRef.current, true, current.id);
+          clearPasted(current.id);
+          clearRemarks(current.id);
+          return true;
+        }, onDismiss: (values, comment) => dismiss(current, values, comment) })
         : h(CardProse.Provider, { value: proseText }, h(CardView, { key: `${current.id}:${a ? a.savedAt : 0}:${discarded[current.id] || 0}`, draftKey, card: current, recommendationText, onAction: (ev) => onAction(current, ev) })),
       // The secrets this agent holds, after the form that answers the card and before its receipt: an unchecked one is
       // taken back with that answer.
@@ -992,6 +1058,20 @@ const LAPTOP_HOST = /^(localhost|127(\.\d{1,3}){3}|\[::1\]|0\.0\.0\.0|10(\.\d{1,
 function reloadPage() {
   store.set('scroll:y', window.scrollY);
   location.reload();
+}
+
+// The state the page draws while answers are on their way: a card being answered reads as answered, so it leaves the
+// queue at the click and the card after it is the next one. The inbox's own state replaces the guess as it arrives.
+function awaitingAnswer(state, sending) {
+  const ids = Object.keys(sending);
+  if (!ids.length) return state;
+  const answers = { ...state.answers };
+  const states = { ...state.states };
+  for (const id of ids) {
+    answers[id] = { version: sending[id].version, savedAt: sending[id].at, deliveredAt: null, readAt: null, forcedAt: null };
+    states[id] = 'answered';
+  }
+  return { ...state, answers, states };
 }
 
 // The pins an older page kept on this device, as [key, value] pairs. A page that finds them here and none in the inbox
