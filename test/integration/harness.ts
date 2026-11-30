@@ -59,15 +59,24 @@ export async function start(extra: Partial<ServeOptions> = {}): Promise<Harness>
   return h;
 }
 
-/** Wait until `check` returns a value, or fail after `ms`. */
-export async function until<T>(check: () => T | undefined | Promise<T | undefined>, ms = 5000): Promise<T> {
-  const end = Date.now() + ms;
+/** Wait until `check` returns a value, or fail after `ms`, saying what it waited for. A wait names its condition with
+ * `what` when a test's reader would not recognize it from the check alone, and the check's own source stands in when it
+ * does, so a bare "timed out" never names nothing. */
+export async function until<T>(check: () => T | undefined | Promise<T | undefined>, ms = 5000, what = source(check)): Promise<T> {
+  const started = Date.now();
   for (;;) {
     const v = await check();
     if (v !== undefined && v !== false) return v;
-    if (Date.now() > end) throw new Error('timed out');
+    const waited = Date.now() - started;
+    if (waited > ms) throw new Error(`timed out after ${waited} ms of ${ms} ms waiting for ${what}`);
     await new Promise((r) => setTimeout(r, 50));
   }
+}
+
+/** One check's source on one line, short enough for an error message. */
+function source(check: () => unknown): string {
+  const text = check.toString().replace(/\s+/g, ' ').trim();
+  return text.length > 200 ? `${text.slice(0, 200)}…` : text;
 }
 
 export const ROOT = path.resolve(import.meta.dirname, '..', '..');
@@ -99,9 +108,23 @@ export function runHook(h: Harness, mode: string, input: Record<string, unknown>
  * process holds its SQLite file until it exits, so a delete right after the kill fails with EBUSY. */
 export async function stopAndRemove(child: ChildProcess, home: string): Promise<void> {
   const exited = new Promise<void>((r) => { if (child.exitCode !== null || child.signalCode !== null) r(); else child.once('exit', () => r()); });
+  // The timer goes when the exit comes: a timer left behind holds the run's event loop, and the suite would linger.
+  const wait = (ms: number): Promise<boolean> => new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms);
+    void exited.then(() => { clearTimeout(timer); resolve(true); });
+  });
   child.kill();
-  await Promise.race([exited, new Promise<void>((r) => setTimeout(r, 5000))]);
+  // A process that ignores the first signal, or never reaches its handlers, would otherwise hold the run for good: the
+  // kill that cannot be caught follows, and the home goes once that process has let go of it.
+  if (!(await wait(2000))) child.kill('SIGKILL');
+  await wait(5000);
   fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+}
+
+/** The last of what a process printed, for the error of a start that failed. */
+function tail(lines: string[], limit = 2000): string {
+  const text = lines.join('').trim();
+  return text ? (text.length > limit ? `…${text.slice(-limit)}` : text) : '(nothing)';
 }
 
 /** Call one route of a test inbox as the token's owner or agent. */
@@ -147,8 +170,9 @@ export function runCliWithInput(env: NodeJS.ProcessEnv, input: string, ...args: 
 }
 
 /** Start `your-attention serve` as its own process in a temporary home, which is what tests of the CLI itself need.
- * `setup` runs in that home before the inbox starts, for state the inbox reads once at start, such as its secret sources. */
-export async function serveForTest(prefix = 'ya-cli-', setup?: (env: NodeJS.ProcessEnv, yaHome: string) => Promise<void>, opts: { output?: string[] } = {}): Promise<CliServer> {
+ * `setup` runs in that home before the inbox starts, for state the inbox reads once at start, such as its secret sources.
+ * `startMs` is how long the inbox gets to write its address, 5 seconds by default. */
+export async function serveForTest(prefix = 'ya-cli-', setup?: (env: NodeJS.ProcessEnv, yaHome: string) => Promise<void>, opts: { output?: string[]; startMs?: number } = {}): Promise<CliServer> {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   const yaHome = path.join(home, '.your-attention');
   const env = { ...process.env, HOME: home, USERPROFILE: home, YOUR_ATTENTION_HOME: yaHome };
@@ -162,30 +186,50 @@ export async function serveForTest(prefix = 'ya-cli-', setup?: (env: NodeJS.Proc
   if (setup) {
     try { await setup(env, yaHome); } catch (e) { fs.rmSync(home, { recursive: true, force: true }); throw e; }
   }
-  const serve: ChildProcess = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', ...CLI_ARGS, 'serve', '--port', '0', '--host', '127.0.0.1', '--no-mdns'], { env, stdio: opts.output ? ['ignore', 'pipe', 'pipe'] : 'ignore' });
-  // A test that searches what the inbox printed, such as for a leaked secret, collects both streams.
-  if (opts.output) for (const s of [serve.stdout, serve.stderr]) s?.on('data', (b: Buffer) => opts.output!.push(b.toString('utf8')));
+  const serve: ChildProcess = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', ...CLI_ARGS, 'serve', '--port', '0', '--host', '127.0.0.1', '--no-mdns'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  // Everything the inbox prints is kept, because a start that fails has to say why. A test that searches what the inbox
+  // printed, such as for a leaked secret, collects the same lines in its own list, whole.
+  const printed: string[] = [];
+  const sink = opts.output ?? printed;
+  for (const s of [serve.stdout, serve.stderr]) s?.on('data', (b: Buffer) => {
+    sink.push(b.toString('utf8'));
+    // Only the tail reaches an error message, so the copy kept for one holds the tail too.
+    if (sink === printed && printed.length > 400) printed.splice(0, printed.length - 400);
+  });
   // Right after the spawn: a failed spawn emits `error` on the next tick, which would otherwise kill the test process
-  // before the cleanup below exists.
-  serve.on('error', () => {});
+  // before the cleanup below exists. The same event, and the exit, are what tells a slow start from one that ended.
+  let ended: string | undefined;
+  serve.on('error', (e: Error) => { ended ??= `the process did not start: ${e.message}`; });
+  serve.on('close', (code, signal) => { ended ??= signal ? `signal ${signal}` : `code ${code}`; });
   const file = path.join(yaHome, 'server.json');
+  const waitMs = opts.startMs ?? 5000;
   let url = '';
+  // The error a start throws when the process ends first, which is the one message a wait must not rewrite.
+  let exited: Error | undefined;
   try {
-    // A server that fails to boot leaves no address, and this waits a few seconds for one. Either way the child and its
-    // home must go, or a failed start leaks both for the rest of the run.
+    // A server that fails to boot leaves no address, and this waits for one. Either way the child and its home must go,
+    // or a failed start leaks both for the rest of the run.
     ({ url } = await until(() => {
+      // A process that has ended never writes the file, so waiting out the deadline would only hide what it said.
+      if (ended) throw (exited ??= new Error(`your-attention serve exited with ${ended} before it wrote ${file}. It printed: ${tail(sink)}`));
       if (!fs.existsSync(file)) return undefined;
-      // The server creates the file and writes it in two steps, so a reader can catch it empty. That is a fact about
-      // this wait, not about the server: the next poll reads the whole file.
+      // The server writes the file by a rename, so a reader sees it whole or not at all. A read that fails anyway is a
+      // fact about that moment, and the next poll reads the file again.
       try {
         return JSON.parse(fs.readFileSync(file, 'utf8')) as { url: string };
       } catch {
         return undefined;
       }
-    }));
+    }, waitMs, `an inbox that writes ${file}`));
   } catch (e) {
+    // What the home holds says which step the inbox reached: a token file is a store and a token made, a .tmp file is a
+    // write that never landed. A process that ended during the last poll reports its code here, not one rewritten wait.
+    const left = fs.existsSync(yaHome) ? fs.readdirSync(yaHome).sort() : undefined;
+    const homeSays = left === undefined ? `The inbox's home ${yaHome} does not exist` : left.length ? `Its home holds: ${left.join(', ')}` : 'Its home holds nothing';
+    const state = ended ? `it ended with ${ended}` : `it is still running as pid ${serve.pid}`;
     await stopAndRemove(serve, home);
-    throw e;
+    if (e === exited) throw e;
+    throw new Error(`your-attention serve wrote no ${file} in ${waitMs} ms, and ${state}. ${homeSays}. It printed: ${tail(sink)}`, { cause: e });
   }
   return {
     home,

@@ -54,11 +54,13 @@ let owner = '';
 let agent = '';
 
 async function until<T>(check: () => Promise<T | undefined>, ms = 10_000): Promise<T> {
-  const end = Date.now() + ms;
+  const started = Date.now();
   for (;;) {
     const v = await check();
     if (v !== undefined) return v;
-    if (Date.now() > end) throw new Error('timed out');
+    const waited = Date.now() - started;
+    // A wait that gives up says what it waited for: the check's own source stands in when nothing else names it.
+    if (waited > ms) throw new Error(`timed out after ${waited} ms of ${ms} ms waiting for ${check.toString().replace(/\s+/g, ' ').slice(0, 200)}`);
     await new Promise((r) => setTimeout(r, 100));
   }
 }
