@@ -34,6 +34,7 @@ const pi = {
   on: (name: string, handler: Handler) => { handlers.set(name, handler); },
   registerTool: (t: { name: string; execute: (...a: unknown[]) => Promise<{ content: { text: string }[] }> }) => { tools.set(t.name, t); },
   sendUserMessage: () => {},
+  sendMessage: () => {},
 };
 
 const defaults = async (agent: string) => ((await (await callAt(h.server.url, h.agentToken, 'GET', `/v1/tags?agent=${encodeURIComponent(agent)}`)).json()) as { tags: Record<string, { value: string; from: string }> }).tags;

@@ -70,7 +70,12 @@ interface PiApi {
     execute(id: string, params: Record<string, unknown>, signal: AbortSignal | undefined, onUpdate: unknown, ctx: PiContext): Promise<ToolResult>;
   }): void;
   sendUserMessage(content: string, options?: { deliverAs?: 'steer' | 'followUp' }): void;
+  /** A message of this extension's own, which pi records as `role: "custom"` with the type it carries. */
+  sendMessage(message: { customType: string; content: string; display: boolean; details?: unknown }, options?: { triggerTurn?: boolean; deliverAs?: 'steer' | 'followUp' | 'nextTurn' }): void;
 }
+
+/** The type pi records with a message this extension sent, as Bellwether sends its own under `bellwether`. */
+const ANNOUNCEMENT = 'your-attention';
 
 interface ToolResultEvent { toolName: string; content: unknown[]; structuredContent?: unknown; details?: unknown }
 interface ToolResultChange { content?: unknown[]; structuredContent?: unknown; details?: unknown }
@@ -89,6 +94,15 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
   /** The session's name now: /name renames a session while it runs, so each use asks pi again. */
   let sessionName: () => string | undefined = () => undefined;
   const here = (): NewCard['origin'] => origin && { ...origin, name: sessionName() };
+  /**
+   * An announcement from this extension, never the person's own words. pi records it as a message of this extension's
+   * type, so a session reads it as a note from a tool and the transcript says who sent it, and an idle session is not
+   * started for one: the model reads it at its next turn. A session in the middle of a turn reads it once that turn
+   * ends, as it read a note queued behind the turn before.
+   */
+  const announce = (content: string, details: Record<string, unknown> = {}): void => {
+    pi.sendMessage({ customType: ANNOUNCEMENT, content, display: true, details }, { deliverAs: 'followUp' });
+  };
   let stop: AbortController | undefined;
   // Receipt id -> card id, for answers sent but not yet in the model context.
   // Receipt id -> the acknowledgment to send once the model's context holds that receipt: an answer's, or a notice's.
@@ -178,8 +192,7 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
           const note = ev.type === 'guidance'
             ? `[your-attention] The person approved new card guidance, version ${ev.guidance.version}. Follow it from now on:\n${ev.guidance.text}`
             : `[your-attention] ${ev.type === 'advice' ? describeAdvice(ev) : describeReturned(ev)}`;
-          if (ctx.isIdle()) pi.sendUserMessage(note);
-          else pi.sendUserMessage(note, { deliverAs: 'followUp' });
+          announce(note, ev.type === 'guidance' ? { guidance: String(ev.guidance.version) } : { card_id: ev.card.id });
           return;
         }
         if (ev.type === 'card' || ev.type === 'reassigned') {
@@ -198,16 +211,14 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
           // A revoke for a grant this session doesn't hold, such as one the inbox kept across a restart, changes nothing.
           if (!secrets.revoke(ev.case)) return;
           const note = `[your-attention] The person revoked ${ev.field} on card ${ev.card.id} (case ${ev.case}). Commands no longer get $${ev.field}.`;
-          if (ctx.isIdle()) pi.sendUserMessage(note);
-          else pi.sendUserMessage(note, { deliverAs: 'followUp' });
+          announce(note, { card_id: ev.card.id });
           return;
         }
         if (ev.type === 'secret') {
           // A record this session never held, such as one the inbox kept across a restart, changes nothing here.
           const note = secrets.ended(ev.secret, ev.reason);
           if (!note) return;
-          if (ctx.isIdle()) pi.sendUserMessage(`[your-attention] ${note}`);
-          else pi.sendUserMessage(`[your-attention] ${note}`, { deliverAs: 'followUp' });
+          announce(`[your-attention] ${note}`, { card_id: ev.secret.card });
           return;
         }
         if (ev.type !== 'answer') return;

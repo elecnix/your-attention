@@ -97,6 +97,7 @@ describe('the pi extension, started before its inbox', () => {
     on: (name: string, fn: Handler) => { handlers.set(name, fn); },
     registerTool: (t: { name: string; execute: (...a: unknown[]) => Promise<{ content: { text: string }[] }> }) => { tools.set(t.name, t); },
     sendUserMessage: () => {},
+    sendMessage: () => {},
   };
   const later = laterHome();
   before(() => { home = later.open('ya-later-pi-'); });
