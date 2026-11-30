@@ -578,31 +578,40 @@ test('the buttons in a card row line up on one height, and the dismiss button st
   await inbox.server.inbox.setSettings({ allowHtml: true });
   await inbox.open(page);
   const dismiss = 'Dismiss without telling the agent';
-  /** The rendered box of each button in a row, and of the icon inside the dismiss button, read in one layout. */
-  const measure = (row: import('@playwright/test').Locator) => row.evaluate((el, names) => {
-    const [send, skip, dismiss] = names;
-    const button = (name: string) => [...el.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === name || b.getAttribute('aria-label') === name)!;
-    const box = (node: Element) => { const b = node.getBoundingClientRect(); return { x: b.x, y: b.y, width: b.width, height: b.height }; };
-    const icon = button(dismiss!);
-    return { send: box(button(send!)), skip: box(button(skip!)), icon: box(icon), glyph: box(icon.querySelector('svg')!) };
-  }, ['Send answer', 'Skip for now', dismiss]);
-  /** Every button reaches the same height, and the icon button is a square with its glyph in the middle. */
-  const expectLined = async (row: import('@playwright/test').Locator, at: string) => {
-    const { send, skip, icon, glyph } = await measure(row);
+  /** The boxes of the two text buttons and the icon button, and of the icon, read in one layout. */
+  const measure = (row: import('@playwright/test').Locator, text: string, icon: string) => row.evaluate((el, names: string[]) => {
+    const texts = [...el.querySelectorAll(names[0]!)];
+    const box = (node: Element) => {
+      const b = node.getBoundingClientRect();
+      return { top: b.top, width: b.width, height: b.height, centreX: b.x + b.width / 2, centreY: b.y + b.height / 2 };
+    };
+    const iconButton = el.querySelector(names[1]!)!;
+    return { send: box(texts[0]!), skip: box(texts[1]!), icon: box(iconButton), glyph: box(iconButton.querySelector('svg')!) };
+  }, [text, icon] as string[]);
+  /** The three visible buttons stand on one top edge and reach one height, and the icon button is a square, its glyph
+   * centred. Reading the rendered boxes means a later token change that breaks the match fails this test. */
+  const expectLined = async (row: import('@playwright/test').Locator, text: string, icon: string, at: string) => {
+    const { send, skip, icon: dismissBox, glyph } = await measure(row, text, icon);
     expect(Math.abs(skip.height - send.height), `Skip for now against Send answer ${at}`).toBeLessThanOrEqual(0.5);
-    expect(icon.height, `the dismiss button against Send answer ${at}`).toBeCloseTo(send.height, 0);
-    expect(icon.width + 0.5, `the dismiss button stays square ${at}`).toBeGreaterThanOrEqual(icon.height);
-    expect(Math.abs((glyph.x + glyph.width / 2) - (icon.x + icon.width / 2)), `the glyph's centre across ${at}`).toBeLessThanOrEqual(1);
-    expect(Math.abs((glyph.y + glyph.height / 2) - (icon.y + icon.height / 2)), `the glyph's centre down ${at}`).toBeLessThanOrEqual(1);
+    expect(Math.abs(dismissBox.height - send.height), `the dismiss button against Send answer ${at}`).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(skip.top - send.top), `Skip for now's top ${at}`).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(dismissBox.top - send.top), `the dismiss button's top ${at}`).toBeLessThanOrEqual(0.5);
+    expect(dismissBox.width + 0.5, `the dismiss button stays square ${at}`).toBeGreaterThanOrEqual(dismissBox.height);
+    expect(Math.abs(glyph.centreX - dismissBox.centreX), `the glyph's centre across ${at}`).toBeLessThanOrEqual(1);
+    expect(Math.abs(glyph.centreY - dismissBox.centreY), `the glyph's centre down ${at}`).toBeLessThanOrEqual(1);
   };
-  for (const [title, row] of [['One row of widget buttons', '.openui-buttons'], ['One row of HTML buttons', '.html-answer-actions']] as const) {
+  const rows = [
+    ['One row of widget buttons', '.openui-buttons', '.openui-button-base', '.openui-icon-button'],
+    ['One row of HTML buttons', '.html-answer-actions', '.btn', '.icon-btn'],
+  ] as const;
+  for (const [title, row, text, icon] of rows) {
     await page.locator('.q', { hasText: title }).click();
     const buttons = page.locator(`.focus-card ${row}`).last();
     await expect(buttons.getByRole('button', { name: dismiss })).toBeVisible();
-    await expectLined(buttons, `on ${title}`);
+    await expectLined(buttons, text, icon, `on ${title}`);
     // The row reads one height from the design tokens, so a larger text scale moves all three together.
     await page.evaluate(() => document.documentElement.style.setProperty('--text-scale', '1.4'));
-    await expectLined(buttons, `at a larger text scale on ${title}`);
+    await expectLined(buttons, text, icon, `at a larger text scale on ${title}`);
     await page.evaluate(() => document.documentElement.style.removeProperty('--text-scale'));
   }
 });
