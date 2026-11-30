@@ -21,8 +21,9 @@ export function inField(target) {
 export function isSkipKey(e, mac = IS_MAC) {
   if (!e || e.isComposing) return false;
   // Shift+period reaches the page as `.` where Command is held, and as `>` where Shift supplies the character, by
-  // browser and platform. The modifiers below decide the rest.
-  if (e.key !== '.' && e.key !== '>') return false;
+  // browser and platform. A keyboard whose Shift+period types another character, such as the `:` of a German layout,
+  // reports that character instead, so the place of the key carries it there. The modifiers below decide the rest.
+  if (e.key !== '.' && e.key !== '>' && e.code !== 'Period') return false;
   if (!e.shiftKey) return false;
   return mac ? e.metaKey && !e.ctrlKey && !e.altKey : e.ctrlKey && !e.metaKey && !e.altKey;
 }

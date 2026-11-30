@@ -112,6 +112,12 @@ test('the key opens the next card, and leaves a field, an extra modifier and foc
     // The key itself opens the next card in queue order, as the button does.
     await page.keyboard.press('ControlOrMeta+Shift+Period');
     await expect(title).toHaveText('Land on this one');
+    // A German layout types a colon on Shift+period, and the place of the key finds it there too.
+    await page.evaluate(() => {
+      const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: ':', code: 'Period', shiftKey: true, ctrlKey: !mac, metaKey: mac, bubbles: true }));
+    });
+    await expect(title).toHaveText('Skip this one');
     // Shift+Command+period in the comment field belongs to the field, which types its character.
     await page.locator('.q', { hasText: 'Skip this one' }).click();
     await expect(title).toHaveText('Skip this one');

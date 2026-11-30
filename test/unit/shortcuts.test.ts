@@ -10,6 +10,7 @@ type FakeEvent = KeyPress & { defaultPrevented: boolean };
 /** A key press as the page sees it, with the element that had focus as its target. */
 const press = (over: Partial<FakeEvent> = {}): FakeEvent => ({
   key: '.',
+  code: 'Period',
   shiftKey: true,
   metaKey: false,
   ctrlKey: false,
@@ -68,7 +69,14 @@ describe('the skip shortcut is Shift+Command+period on a Mac, and Shift+Control+
   });
 
   it('refuses every key that is not the period, such as the comma beside it', () => {
-    assert.equal(wantsSkip(press({ metaKey: true, key: ',' }), true), false);
+    assert.equal(wantsSkip(press({ metaKey: true, key: ',', code: 'Comma' }), true), false);
+  });
+
+  it('finds the period by its place on a keyboard whose Shift+period types another character, such as the colon of a German layout', () => {
+    assert.equal(wantsSkip(press({ ctrlKey: true, key: ':', code: 'Period' }), false), true);
+    assert.equal(wantsSkip(press({ metaKey: true, key: ':', code: 'Period' }), true), true);
+    // A colon from any other key stays that key's own, so the shortcut does not take it.
+    assert.equal(wantsSkip(press({ ctrlKey: true, key: ':', code: 'Semicolon' }), false), false);
   });
 });
 

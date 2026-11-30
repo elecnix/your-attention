@@ -1,6 +1,7 @@
 /** A key press as the page reads it: the key, the modifiers it was pressed with, and the element that had focus. */
 export interface KeyPress {
   key: string;
+  code?: string;
   shiftKey: boolean;
   metaKey: boolean;
   ctrlKey: boolean;
