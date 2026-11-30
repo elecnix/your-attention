@@ -109,6 +109,9 @@ describe('a second card that asks for a name the session already holds', () => {
     assert.deepEqual(s.secrets.env(AGENT), {}, 'the decline ended the value card b1 gave');
 
     const again = await s.secrets.receiveDetail(a.card, a.answer);
+    // Card b1's ask is what keeps the name undelivered until now, so drop it: with nothing waiting, only a guard on the
+    // decision itself keeps the older value out.
+    s.secrets.forgetCard('b1');
     assert.deepEqual(s.secrets.env(AGENT), {}, 'an older answer does not arm the name again');
     assert.match(again.text, /follows card c1 on that name/);
   });
