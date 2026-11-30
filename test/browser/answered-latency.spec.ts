@@ -84,6 +84,8 @@ test('the next card draws in the same frame as the click, before the answer come
   expect(at - m.click!).toBeLessThan(100);
   // And the answer has not come back yet: the page draws from what it already has.
   expect(m.answerEnd).toBeUndefined();
+  // This test lets the delayed answer finish before it ends, so it never lands in the inbox a later test reads.
+  await expect.poll(async () => (await inbox.detail('frame-one')).answer?.savedAt ?? 0).toBeGreaterThan(0);
 });
 
 test('an answer the inbox refuses puts the card back, with its text and the reason', async ({ page }) => {
@@ -126,7 +128,7 @@ test('two answers in a row both reach the agent', async ({ page }) => {
   await page.locator('.focus-card textarea').fill('And the second.');
   await page.getByRole('button', { name: 'Send answer' }).click();
   await expect(page.locator('.card-title')).toHaveText('The card after both');
-  await expect.poll(async () => Object.keys((await inbox.state()).answers).sort()).toEqual(['burst-one', 'burst-two']);
+  await expect.poll(async () => Object.keys((await inbox.state()).answers).filter((id) => id.startsWith('burst-')).sort()).toEqual(['burst-one', 'burst-two']);
   const second = heard.events.filter((e) => e.type === 'answer').at(-1);
   expect(second?.type === 'answer' && second.answer.comment).toBe('And the second.');
 });
