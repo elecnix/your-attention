@@ -40,7 +40,7 @@ describe('waiting for a condition', () => {
   it('names what it waited for and for how long', async () => {
     const failure = await until(() => undefined, 100, 'the answer line').then(() => undefined, (e: unknown) => e as Error);
     assert.match(failure?.message ?? '', /timed out after \d+ ms of 100 ms waiting for the answer line/);
-    const unnamed = await until(() => (false as boolean) || undefined, 100).then(() => undefined, (e: unknown) => e as Error);
-    assert.match(unnamed?.message ?? '', /timed out after \d+ ms of 100 ms waiting for \(\) => \(false/, 'an unnamed wait shows its check');
+    const unnamed = await until((): undefined => undefined, 100).then(() => undefined, (e: unknown) => e as Error);
+    assert.match(unnamed?.message ?? '', /timed out after \d+ ms of 100 ms waiting for \(\) => undefined/, 'an unnamed wait shows its check');
   });
 });
