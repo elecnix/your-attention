@@ -2,6 +2,7 @@
 // send its verdict back. Triage uses it, and so does the example in examples/triage-agent. A check that throws passes
 // the card, because a broken check must never keep a card from the person.
 import type { FailurePolicy, HookEvent, HookName, ScreenMode } from '../core/hooks.ts';
+import { createLog } from '../log.ts';
 
 export interface Ruling {
   verdict: 'pass' | 'return';
@@ -66,7 +67,7 @@ export function inboxCaller(url: string, token: string, fetcher: typeof fetch = 
 
 /** Run `check` on each new card until `signal` aborts. Reconnects after a drop, and the inbox resends calls it missed. */
 export async function runCardHook(cfg: CardHookConfig, check: CardCheck, signal: AbortSignal): Promise<void> {
-  const log = cfg.log ?? ((...a: unknown[]) => console.error(new Date().toISOString(), `[${cfg.name}]`, ...a));
+  const log = cfg.log ?? createLog(cfg.name);
   const fetcher = cfg.fetcher ?? fetch;
   const base = cfg.url.replace(/\/$/, '');
   const auth = { authorization: `Bearer ${cfg.token}`, 'content-type': 'application/json' };
@@ -137,7 +138,7 @@ export interface ExtensionStreamConfig {
 /** Hold the extension stream open until `signal` aborts, reconnecting after a drop. The inbox resends a card.created
  * call that the drop lost, and a hook that observes changes lists the state it missed when `onOpen` runs. */
 export async function runExtensionStream(cfg: ExtensionStreamConfig, onEvent: (ev: HookEvent) => void): Promise<void> {
-  const log = cfg.log ?? ((...a: unknown[]) => console.error(new Date().toISOString(), `[${cfg.name}]`, ...a));
+  const log = cfg.log ?? createLog(cfg.name);
   const fetcher = cfg.fetcher ?? fetch;
   const base = cfg.url.replace(/\/$/, '');
   const auth = { authorization: `Bearer ${cfg.token}`, 'content-type': 'application/json' };

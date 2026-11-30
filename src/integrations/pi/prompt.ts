@@ -10,8 +10,10 @@ import type { Answer, Card, CloseKind, NewCard } from '../../core/types.ts';
 import { runHerdr } from '../herdr/approve.ts';
 import { type Herdr, trimScreen } from '../herdr/blocked.ts';
 import { herdrPlace } from '../herdr/place.ts';
+import { createLog } from '../../log.ts';
 
-const log = (...a: unknown[]): void => console.error('[your-attention]', ...a);
+// A prompt card is posted from inside the session it belongs to, so its records go beside the extension's own file.
+const log = createLog('pi-prompt');
 
 const PANE = /^[\w:]+$/;
 

@@ -6,6 +6,7 @@ import type { Card, CardState, PullRequest } from '../core/types.ts';
 import { endProcessTree } from './child.ts';
 import { inboxCaller, runExtensionStream, type ExtensionStreamConfig, type InboxCall } from './card-hook.ts';
 import { cardPullRequests, monitorEvents, prAddress, prRef, readPullRequestStatus, requiredFailing, type MonitorEvent } from './pull-request-status.ts';
+import { createLog } from '../log.ts';
 
 /** What a watch knows about its pull request: a conflict it has reported, and each failing check it has seen. */
 export interface WatchState { conflict: boolean; failing: Set<string> }
@@ -305,7 +306,7 @@ interface SearchPage { results: { card: Card; state: CardState }[]; nextCursor?:
 
 /** Follow the pull requests of the cards waiting for the person until `signal` aborts. */
 export async function runPrWatch(cfg: PrWatchConfig, signal: AbortSignal): Promise<void> {
-  const log = cfg.log ?? ((...a: unknown[]) => console.error(new Date().toISOString(), `[${cfg.name ?? 'pr-watch'}]`, ...a));
+  const log = cfg.log ?? createLog(cfg.name ?? 'pr-watch');
   const fetcher = cfg.fetcher ?? fetch;
   const gh = cfg.gh ?? ['gh'];
   const name = cfg.name ?? 'pr-watch';
