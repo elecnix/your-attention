@@ -85,8 +85,6 @@ export function App() {
   const [fresh, setFresh] = React.useState({});
   const pinnedRef = React.useRef(null);
   const focusRef = React.useRef(null);
-  // The card after the one on screen, in the queue order of the last draw: an answer reads it once its request resolves.
-  const nextRef = React.useRef(() => null);
   React.useEffect(() => installPaste(() => focusRef.current), []);
   const knownRef = React.useRef(null);
   const reportedFocus = React.useRef(undefined);
@@ -624,7 +622,6 @@ export function App() {
   };
   // The card after this one, in the order the queue shows, wrapping around at the end.
   const next = (id) => after(order, id);
-  nextRef.current = next;
   // Skip opens the next card.
   const skip = () => { pinnedRef.current = null; go(next(current && current.id)); };
   // An answer opens the card after the answered one as soon as the inbox has it, so a card you skipped stays skipped.
@@ -634,7 +631,9 @@ export function App() {
     if (!taken) return;
     // The answer goes first, and its notice goes with it, without waiting for the state to catch up.
     sweepRef.current(stateRef.current, true, id);
-    const then = nextRef.current(id);
+    // The order of the draw the person answered in: by the time the reply arrives, their card has left the queue, and
+    // the newest queue would no longer know where it stood.
+    const then = next(id);
     if (focusRef.current !== id) return;
     pinnedRef.current = null;
     if (then && then !== id) return go(then);
