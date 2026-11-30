@@ -388,7 +388,7 @@ export class Client {
     return this.ackOrRelease<Card>(`/v1/cards/${encodeURIComponent(ev.card.id)}/ack`, { notice: 'forwarded', at }, () => this.releaseDeparture(ev));
   }
   releaseDeparture(ev: Extract<AgentEvent, { type: 'forwarded' }>): void { this.seen.delete(departureKey(ev)); }
-  /** The person forwards a waiting card to another agent, which takes it and its answer. */
+  /** The person forwards a card to another agent, which takes it and its answer. */
   forward(id: string, agent: string): Promise<Card> {
     return this.call('POST', `/v1/cards/${encodeURIComponent(id)}/forward`, { to: agent });
   }

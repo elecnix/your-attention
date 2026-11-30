@@ -1056,8 +1056,8 @@ export function AgentMessageDialog({ agent, name, onClose, onSent }) {
         h('button', { type: 'button', className: 'btn', onClick: () => ref.current?.close() }, 'Cancel'))));
 }
 
-/** The way a waiting card goes to an agent the person picks. The card keeps its id and its question, its answer goes to
- * the agent they chose, and the agent that had it hears that it moved. */
+/** The way a card goes to an agent the person picks, from any state. The card keeps its id and its question, its answer
+ * goes to the agent they chose, and the agent that had it hears that it moved. */
 export function ForwardCard({ card, state }) {
   const [open, setOpen] = React.useState(false);
   const [sent, setSent] = React.useState('');

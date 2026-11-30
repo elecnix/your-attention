@@ -2755,9 +2755,9 @@ export class Inbox {
     return this.handOver(card, { ...(to ? { to } : {}), why });
   }
 
-  /** The person forwards a card that waits for them to an agent they pick, which becomes its agent, so its answer goes
-   * there. Nothing picks the agent for them: the card keeps its id and its question, and the inbox records who moved it.
-   * Only a card nobody answered moves, because an answer the person already sent is no longer theirs to redirect. */
+  /** The person forwards a card to an agent they pick, which becomes its agent, so its answer goes there. Nothing picks
+   * the agent for them: the card keeps its id and its question, and the inbox records who moved it. A card moves from any
+   * state, and the forward clears its close, so an answer the person already sent waits for the agent that took it. */
   forward(caller: Caller, id: string, input: { to?: unknown }): Card {
     if (caller.role !== 'owner') throw new InboxError(403, 'only the person forwards a card');
     const card = this.getCard(id);
