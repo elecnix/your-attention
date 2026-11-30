@@ -96,12 +96,14 @@ test('a card that only uses text then body draws as it did before', async ({ pag
   const lede = page.locator('.focus-card > .card-text');
   await expect(lede).toHaveText('The lede, with bold.');
   // Radix numbers the radio buttons it mounts across the page, so those ids differ between runs and say nothing about
-  // the card. The key chip beside Skip for now spells its key for the platform the page runs on, which says nothing
-  // about the card either. Everything else is compared as it is drawn.
+  // the card. Skip for now names its key in a tooltip, which reaches the body as an attribute, and the page wraps that
+  // button to write it, while the wrapper draws no box: none of that says anything about the card. Everything else is
+  // compared as it is drawn.
   const settled = (html: string) => html.trim()
     .replace(/_r_\d+_/g, '_r_N_')
-    .replace(/<kbd class="key-chip (?:mac|other)" aria-hidden="true">[^<]*<\/kbd>/g, '<kbd class="key-chip" aria-hidden="true">KEY</kbd>')
-    .replace(/ aria-keyshortcuts="(?:Meta|Control)\+Shift\+\."/g, ' aria-keyshortcuts="KEY"');
+    .replace(/ aria-keyshortcuts="[^"]*"/g, '')
+    .replace(/(<button class="openui-button-base[^"]*") data-tip="[^"]*"/g, '$1')
+    .replace(/<span class="skip-tip-box">([\s\S]*?)<\/span>/g, '$1');
   const drawn = await page.locator('.card-body').innerHTML();
   const before = fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'legacy-body.html'), 'utf8');
   expect(settled(drawn)).toBe(settled(before));

@@ -15,7 +15,7 @@ import { agentName, presenceOf, triageState, waitingAnswer } from './queue.js';
 import { agentList, harnessName, searchAgents, visibleAgents, withPresence } from './agents.js';
 import { linkOutcome } from './details.js';
 import { drawStrips, onPastedChange, pastedImages } from './paste-images.js';
-import { IS_MAC, skipAria, skipChip } from './shortcuts.js';
+import { skipAria, skipTip } from './shortcuts.js';
 
 export { agentName, answerValues, approvalValues, cardSource, describe, formValues, parseSource, presenceOf, recommendedOptions, secretFieldsOf, triageState, waitingAnswer };
 
@@ -23,16 +23,11 @@ const { React, Renderer, openuiChatLibrary } = window.__OpenUI;
 // Code on every card copies with a click, on the page and in each story.
 installCopy();
 
-// The key that skips the open card, as a chip beside the Skip for now label. It shows while the pointer rests on the
-// button or the keyboard focuses it, in space the button always reserves, so nothing on the page moves.
-export function KeyChip() {
-  return h('kbd', { className: `key-chip ${IS_MAC ? 'mac' : 'other'}`, 'aria-hidden': 'true' }, skipChip());
-}
-
-// Skip for now for the cards the page draws itself, in an HTML card's footer and a guidance proposal. It carries the key
-// for a screen reader, and the chip stays out of its name: the label is the button's name.
+// Skip for now for the cards the page draws itself, in an HTML card's footer and a guidance proposal. The key it answers
+// shows as the page's own tooltip while the pointer rests on the button or the keyboard focuses it. The tooltip stays out
+// of the button's name, which is the label alone, and it takes no room, so the button measures as it does without a key.
 export function SkipButton({ onClick }) {
-  return h('button', { type: 'button', className: 'btn skip-button', 'aria-keyshortcuts': skipAria(), onClick }, 'Skip for now', h(KeyChip));
+  return h('button', { type: 'button', className: 'btn', 'aria-keyshortcuts': skipAria(), 'data-tip': skipTip(), onClick }, 'Skip for now');
 }
 
 // CheckWithText(label, check, [content]): a check box, and a label that shows the content when clicked, such as text the
@@ -269,18 +264,20 @@ function ProseTextContent(args) {
 // buttons ends with Dismiss, whose name says what it does to the agent.
 const PlainIconButton = openuiChatLibrary.components.IconButton.component;
 const TitledIconButton = (args) => h('span', { className: 'ib-titled', title: String(args.props.name ?? '') }, h(PlainIconButton, args));
-// OpenUI's Button takes no prop for a key or a chip, so the page wraps the one labelled Skip for now: the chip goes in
-// the space the button reserves, and the key is written on the button itself, which React never sets, leaving the label
-// as the button's accessible name.
+// OpenUI's Button takes no prop for a key or a tooltip, so the page wraps the one labelled Skip for now: it writes both on
+// the button itself, and the label stays the button's name. The wrapper draws no box, so the button sits in its row as it
+// did before it had a tooltip.
 const PlainButton = openuiChatLibrary.components.Button.component;
 const ButtonWithSkipKey = (args) => {
   const skip = String(args.props?.label ?? '') === 'Skip for now';
   const host = React.useRef(null);
   React.useEffect(() => {
     const button = skip && host.current ? host.current.querySelector('button') : null;
-    if (button) button.setAttribute('aria-keyshortcuts', skipAria());
-  }, [skip]);
-  return skip ? h('span', { ref: host, className: 'skip-key' }, h(PlainButton, args), h(KeyChip)) : h(PlainButton, args);
+    if (!button) return;
+    button.setAttribute('aria-keyshortcuts', skipAria());
+    button.setAttribute('data-tip', skipTip());
+  });
+  return skip ? h('span', { ref: host, className: 'skip-tip-box' }, h(PlainButton, args)) : h(PlainButton, args);
 };
 
 const library = extendLibrary(openuiChatLibrary, {

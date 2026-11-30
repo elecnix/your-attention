@@ -344,8 +344,8 @@ export function App() {
     return () => document.removeEventListener('keydown', key, true);
   }, []);
 
-  // Shift+Command+period on a Mac, Shift+Control+period elsewhere, skips the open card as its Skip for now button does.
-  // The chip beside the button's label names the key, and a key pressed in a field belongs to the field.
+  // The skip key, as `SKIP_KEY` in shortcuts.js spells it, skips the open card as its Skip for now button does. The
+  // button's tooltip names the key, and a key pressed in a field belongs to the field.
   React.useEffect(() => bindSkipKey(document, IS_MAC, () => skipRef.current && skipRef.current()), []);
 
   // Command+K on a Mac, Control+K elsewhere, focuses the search field from anywhere on the page, a field of the card included.
@@ -1197,6 +1197,8 @@ function QueueResizer({ width, onResize }) {
     el.addEventListener('pointercancel', up);
   };
   const key = (e) => {
+    // A key the page already took, such as the skip shortcut, is not this one's to act on too.
+    if (e.defaultPrevented) return;
     const step = e.shiftKey ? 64 : 16;
     if (e.key === 'ArrowLeft') set(width - step);
     else if (e.key === 'ArrowRight') set(width + step);
