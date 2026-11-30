@@ -556,16 +556,6 @@ interface DefaultTagRow {
 }
 
 /**
- * A card's tags as a reader sees them: each key and value cut to the tag limit in force, never dropped, so a tag stored
- * before the limit existed or before the owner raised it still shows, cut to what the inbox keeps now.
- */
-function shownTags(tags: Record<string, string> | undefined, limit: number): Record<string, string> | undefined {
-  if (!tags) return undefined;
-  const entries = Object.entries(tags).map(([k, v]): [string, string] => [tagText(k, limit), tagText(v, limit)]).filter(([k]) => k);
-  return entries.length ? Object.fromEntries(entries) : undefined;
-}
-
-/**
  * The tags a card stores: the agent's default tags under the card's own. A key on the card wins, and a key the card
  * passes with an empty string drops that default for that card alone. Defaults past the tag limit lose, so the card's
  * own tags always fit. Returns the merged tags, and the keys the card took from the defaults.
@@ -4138,7 +4128,7 @@ export class Inbox {
     const tagCut = this.maxTagChars();
     const results = matched.slice(offset, offset + limit).map(({ card, answer }): SearchResult => {
       const shown = publicCard(card);
-      return { card: shown.tags ? { ...shown, tags: shownTags(shown.tags, tagCut) } : shown, ...(answer ? { answer } : {}), state: this.shownState(card, this.store.get<Presence>('presence', card.agent), answer) };
+      return { card: shown.tags ? { ...shown, tags: cleanTags(shown.tags, tagCut) } : shown, ...(answer ? { answer } : {}), state: this.shownState(card, this.store.get<Presence>('presence', card.agent), answer) };
     });
     return offset + limit < matched.length ? { results, nextCursor: writeCursor(offset + limit) } : { results };
   }
@@ -4874,7 +4864,7 @@ export class Inbox {
   } {
     const limit = this.maxTagChars();
     const cards = this.store.list<CardSummary>('summaries').sort((a, b) => a.createdAt - b.createdAt)
-      .map((c): CardSummary => (c.tags ? { ...c, tags: shownTags(c.tags, limit) } : c));
+      .map((c): CardSummary => (c.tags ? { ...c, tags: cleanTags(c.tags, limit) } : c));
     const answers: Record<string, AnswerSummary> = {};
     for (const c of cards) if (c.answer) answers[c.id] = c.answer;
     const { presence, hidden } = this.shownPresence(cards);
@@ -4945,7 +4935,7 @@ export class Inbox {
     const fallback = card.body !== undefined ? this.fallbackBody?.(card.body) : undefined;
     const summary = this.store.get<CardSummary>('summaries', id);
     const publicShown = this.shownBroadcast(owner && card.closed ? { ...publicCard(card), closed: card.closed } : publicCard(card));
-    const shown = publicShown.tags ? { ...publicShown, tags: shownTags(publicShown.tags, this.maxTagChars()) } : publicShown;
+    const shown = publicShown.tags ? { ...publicShown, tags: cleanTags(publicShown.tags, this.maxTagChars()) } : publicShown;
     const live = this.store.list<SecretRecord>('secrets').filter((r) => r.agent === card.agent && secretLive(r, this.now()));
     // The live record a value sent here would replace, named with the field that asks for it, so the person replaces one
     // deliberately rather than by a name that reads the same. A record this card gave is the card's own answer, not a
@@ -5006,7 +4996,7 @@ export class Inbox {
   } {
     const limit = this.maxTagChars();
     const cards = this.store.list<Card>('cards').filter((c) => !c.archivedAt).map((c) => this.shownBroadcast(publicCard(c))).sort((a, b) => a.createdAt - b.createdAt)
-      .map((c) => (c.tags ? { ...c, tags: shownTags(c.tags, limit) } : c))
+      .map((c) => (c.tags ? { ...c, tags: cleanTags(c.tags, limit) } : c))
       // A body stored before the inbox checked bodies may not draw whole, so the page gets what it can draw.
       .map((c) => { const f = c.body !== undefined ? this.fallbackBody?.(c.body) : undefined; return f ? { ...c, bodyFallback: f } : c; });
     const shown = new Set(cards.map((c) => c.id));
