@@ -10,7 +10,7 @@ import { bodyProblemsMessage, checkDiagrams, findDiagrams } from './core/diagram
 import { InboxError, type SearchFilters, type SearchPage, type TriageFeedbackRecord } from './core/inbox.ts';
 import { isSealed, secretAccesses } from './core/sealed.ts';
 import type { AccessGrant, Candidate, SecretQuery, SourceInfo } from './core/secret-sources.ts';
-import type { AgentEvent, Answer, Card, CardGuidance, CardState, CloseKind, DefaultTags, DefaultTagsWrite, FeedbackFinding, FeedbackVerdict, GuidanceEdit, NewCard, OpenCards, Origin, PublicSubscription, PullRequest, Sealed, SecretInfo, SentCard, Template } from './core/types.ts';
+import type { AgentEvent, Answer, Card, CardGuidance, CardReplace, CardState, CloseKind, DefaultTags, DefaultTagsWrite, FeedbackFinding, FeedbackVerdict, GuidanceEdit, NewCard, OpenCards, Origin, PublicSubscription, PullRequest, Sealed, SecretInfo, SentCard, Template } from './core/types.ts';
 import { homeDir } from './node/home.ts';
 import { questionLines } from '../web/answers.js';
 import { answerFields, cardAt, cardFields, describeFields, type FieldId } from '../web/field-ids.js';
@@ -320,7 +320,7 @@ export class Client {
   list(opts: SearchFilters = {}): Promise<{ results: { card: Card; state: CardState }[]; nextCursor?: string }> {
     return this.call('GET', `/v1/cards${filterParams(opts)}`);
   }
-  get(id: string): Promise<{ card: Card; state: string; secrets?: SecretInfo[] }> { return this.call('GET', `/v1/cards/${encodeURIComponent(id)}`); }
+  get(id: string): Promise<{ card: Card; state: string; secrets?: SecretInfo[]; replaces?: CardReplace[] }> { return this.call('GET', `/v1/cards/${encodeURIComponent(id)}`); }
   close(id: string, kind: CloseKind, outcome: string, ifUnanswered = false): Promise<Card> {
     return this.call('POST', `/v1/cards/${encodeURIComponent(id)}/close`, { kind, outcome, ifUnanswered });
   }

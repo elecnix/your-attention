@@ -7,7 +7,7 @@ import { accessValue, answerValues, cardSource, changeSteps, describe, formValue
 import { cardAge } from '../../web/age.js';
 import { CLOSED_LABEL, STATE_LABEL, agentName, presenceOf, reassignments, waitingAnswer, type InboxState, type Queue } from '../../web/queue.js';
 import type { CardSummary } from '../core/summary.ts';
-import type { Answer, Attachment, Card, Presence, SecretInfo } from '../core/types.ts';
+import type { Answer, Attachment, Card, CardReplace, Presence, SecretInfo } from '../core/types.ts';
 import { BodyRenderer, FormStore, parse, type Action, type BodyContext, type Widget } from './body.ts';
 import { Doc, type Span } from './doc.ts';
 import type { KeyEvent } from './input.ts';
@@ -84,6 +84,9 @@ export class CardView {
   readonly access: BodyContext['access'] = new Map();
   /** The secrets this agent holds, as GET /v1/cards/<id> lists them: metadata only, and live records only. */
   holdings: SecretInfo[] = [];
+  /** The live records a value sent on this card would replace, as GET /v1/cards/<id> lists them: the agent already
+   * holds the same name from another card, so the person replaces one deliberately. */
+  replaces: CardReplace[] = [];
   focus: string | undefined;
   /** Where the focus goes at the first draw, when the card was entered before it had stops. */
   private pendingFocus: 'first' | 'last' | undefined;
@@ -344,6 +347,14 @@ export class CardView {
     };
     // A body stored before the inbox checked bodies may not draw whole: the inbox sends what the page draws in its place.
     if (card.bodyFallback) doc.para([{ text: 'Warning: part of this card did not draw, because its body has an error. The source from that error on is at the end of the card.', style: st.warn }]);
+    // A name this card asks for that the agent already holds from another card: a value sent here replaces it, and the
+    // person reads that before the field rather than learning it from the agent's next command. An answered card takes
+    // no new value, so it says nothing about replacing one.
+    for (const r of this.saved ? [] : this.replaces) {
+      const from = s.cards.find((c) => c.id === r.secret.card)?.title ?? r.secret.card;
+      doc.para([{ text: `The agent already holds ${sanitize(r.secret.name)} from "${sanitize(from)}" until ${time(r.secret.expiresAt)}: a value you send here replaces it.`, style: st.warn }]);
+    }
+
     const result = parse(terminalSource(card.bodyFallback ? { ...card, body: card.bodyFallback.body } : card, s.cards, onlineAgents(s), s.presence));
     if (!result) doc.para([{ text: 'Loading the form…', style: st.dim }]);
     else {

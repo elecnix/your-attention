@@ -61,7 +61,7 @@ describe('a secret grant', () => {
 
   it('is killed by its case id, and takes effect on the next take', () => {
     const { grants } = store();
-    const grant = grants.hold({ name: 'K', agent: 'pi:s1', value: 'v', until: T0 + 60 * MIN });
+    const { grant } = grants.hold({ name: 'K', agent: 'pi:s1', value: 'v', until: T0 + 60 * MIN });
     assert.equal(grants.revoke('nope'), false, 'an unknown case id revokes nothing');
     assert.equal(grants.revoke(grant.caseId), true);
     assert.equal(grants.take('pi:s1', 'K'), undefined, 'revocation does not wait for the next expiry');
@@ -69,8 +69,8 @@ describe('a secret grant', () => {
 
   it('replaces an earlier grant for the same name, and its case id stops meaning anything', () => {
     const { grants } = store();
-    const first = grants.hold({ name: 'K', agent: 'pi:s1', value: 'old', until: T0 + 60 * MIN });
-    const second = grants.hold({ name: 'K', agent: 'pi:s1', value: 'new', until: T0 + 60 * MIN });
+    const { grant: first } = grants.hold({ name: 'K', agent: 'pi:s1', value: 'old', until: T0 + 60 * MIN });
+    const { grant: second } = grants.hold({ name: 'K', agent: 'pi:s1', value: 'new', until: T0 + 60 * MIN });
     assert.equal(grants.take('pi:s1', 'K'), 'new');
     assert.equal(grants.revoke(first.caseId), false, 'the handle of a replaced decision no longer exists');
     assert.equal(grants.revoke(second.caseId), true);
@@ -88,7 +88,7 @@ describe('a secret grant', () => {
 
   it('says the case id and both clocks, and never the value', () => {
     const { grants } = store();
-    const grant = grants.hold({ name: 'K', agent: 'pi:s1', value: 'hunter2', until: T0 + 60 * MIN, idleMs: 5 * MIN });
+    const { grant } = grants.hold({ name: 'K', agent: 'pi:s1', value: 'hunter2', until: T0 + 60 * MIN, idleMs: 5 * MIN });
     const said = grants.describe(grant);
     assert.ok(!said.includes('hunter2'), 'the text a card shows carries no value');
     assert.ok(said.includes(grant.caseId), 'the handle can be copied out of the card');
@@ -97,7 +97,7 @@ describe('a secret grant', () => {
 
   it('will not be talked past a day, whatever the card asked for', () => {
     const { grants } = store();
-    const grant = grants.hold({ name: 'K', agent: 'pi:s1', value: 'v', until: T0 + 7 * 24 * 60 * MIN });
+    const { grant } = grants.hold({ name: 'K', agent: 'pi:s1', value: 'v', until: T0 + 7 * 24 * 60 * MIN });
     assert.equal(grant.until, T0 + MAX_UNTIL_MS);
   });
 

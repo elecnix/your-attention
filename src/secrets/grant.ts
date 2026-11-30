@@ -29,6 +29,15 @@ export interface Grant {
   grantedAt: number;
   /** A short handle for this approval, meant to be copied into a message or a log line. */
   caseId: string;
+  /** The card whose answer gave this value, or `''` for a caller that names none. Two cards that ask for one variable
+   * name give two different values, and the name alone cannot say which answer a command is about to read. */
+  card: string;
+  /** When that card was posted, which decides the name: the newest card that asked for it owns the value, whatever
+   * order the answers arrive in. */
+  askedAt: number;
+  /** Where the card falls among the ones that asked for the name, when the posting session knows. It parts two cards
+   * posted in the same millisecond, which `askedAt` alone cannot. */
+  order: number;
 }
 
 export interface HoldOptions {
@@ -41,6 +50,31 @@ export interface HoldOptions {
   now?: number;
   /** The case id the inbox gave this approval, which the person sees on the card. A new one when absent. */
   caseId?: string;
+  /** The card whose answer this value is, when that card was posted, and where it falls among the cards that asked for
+   * the name. */
+  card?: string;
+  askedAt?: number;
+  order?: number;
+}
+
+/** The card a value came from, as the store compares two answers that arrive under one name. */
+export type CardRef = Pick<Grant, 'card' | 'askedAt' | 'order'>;
+
+/** Whether the card behind `a` was posted after the one behind `b`. The moment decides, and the order parts two cards
+ * whose moments are the same millisecond, such as two cards a session posts in one turn. */
+export function postedAfter(a: CardRef, b: CardRef): boolean {
+  return a.askedAt !== b.askedAt ? a.askedAt > b.askedAt : a.order > b.order;
+}
+
+/** What one `hold` did. A value that arrives under a name the store already holds is never swapped in silently: the
+ * caller learns which value it took over, or that a newer card's value stands and this one was not held. */
+export interface Hold {
+  /** The grant this call made, whether or not the store kept it. */
+  grant: Grant;
+  /** The grant whose value this one took over, when the two differ. */
+  replaced?: Grant;
+  /** The grant the store kept instead, because a card posted after this one already gave the value. `grant` is not held. */
+  kept?: Grant;
 }
 
 const key = (agent: string, name: string): string => `${agent}\u0000${name}`;
@@ -55,10 +89,12 @@ export class Grants {
   }
 
   /**
-   * Hold `value` for `agent` until `until`. Holding a name again replaces the earlier grant and its case id, since
-   * a second approval of the same secret is a new decision and the old handle must stop meaning anything.
+   * Hold `value` for `agent` until `until`. Holding a name again from the same card, or from a card posted after the one
+   * that gave the value, replaces the earlier grant and its case id, since a second approval of the same secret is a new
+   * decision and the old handle must stop meaning anything. An answer from a card posted *before* the one whose value is
+   * held does not take the name back: a duplicate of that answer must not put an older value in place of a newer one.
    */
-  hold(options: HoldOptions): Grant {
+  hold(options: HoldOptions): Hold {
     const now = options.now ?? this.now();
     const grant: Grant = {
       name: options.name,
@@ -69,9 +105,19 @@ export class Grants {
       usedAt: now,
       grantedAt: now,
       caseId: options.caseId ?? randomId(4),
+      card: options.card ?? '',
+      askedAt: options.askedAt ?? now,
+      order: options.order ?? 0,
     };
-    this.held.set(key(grant.agent, grant.name), grant);
-    return grant;
+    const at = key(grant.agent, grant.name);
+    const current = this.held.get(at);
+    if (current && this.alive(current, now) && current.card !== grant.card && postedAfter(current, grant)) {
+      return { grant, kept: current };
+    }
+    this.held.set(at, grant);
+    // A value the same card sent again, unchanged, takes over nothing, so a comment added to the card reads as before.
+    const replaced = current && (current.card !== grant.card || current.value !== grant.value) ? current : undefined;
+    return { grant, ...(replaced ? { replaced } : {}) };
   }
 
   /**
@@ -92,8 +138,13 @@ export class Grants {
 
   /** Whether a live grant exists for `name`, without taking it or restarting its clock. */
   live(agent: string, name: string, now = this.now()): boolean {
+    return this.grant(agent, name, now) !== undefined;
+  }
+
+  /** The live grant of `name`, with the card that gave it, without taking it or restarting its clock. */
+  grant(agent: string, name: string, now = this.now()): Grant | undefined {
     const grant = this.held.get(key(agent, name));
-    return grant !== undefined && this.alive(grant, now);
+    return grant !== undefined && this.alive(grant, now) ? grant : undefined;
   }
 
   /** The names this agent may use right now, for a caller about to inject each of them. */
@@ -105,11 +156,13 @@ export class Grants {
 
   /**
    * Every live grant of this agent as `{name: value}`, for the environment of one command it is about to start. Each
-   * one counts as a use, so its idle window restarts, and a dead one is dropped as it is found.
+   * one counts as a use, so its idle window restarts, and a dead one is dropped as it is found. `allow` leaves out a
+   * name whose value a newer card's answer is about to decide.
    */
-  env(agent: string, now = this.now()): Record<string, string> {
+  env(agent: string, now = this.now(), allow?: (name: string) => boolean): Record<string, string> {
     const entries: [string, string][] = [];
     for (const name of this.names(agent, now)) {
+      if (allow && !allow(name)) continue;
       const value = this.take(agent, name, now);
       if (value !== undefined) entries.push([name, value]);
     }
@@ -125,6 +178,15 @@ export class Grants {
     if (!grant || grant.grantedAt > at) return false;
     this.held.delete(key(agent, name));
     return this.alive(grant, now);
+  }
+
+  /** Ends the grant of `name` for `agent` unless a card posted after the one `ref` names gave the value it holds, and
+   * says whether one was live. A decision on an earlier card is not a decision about a later card's approval, so it
+   * leaves that value alone. */
+  endUnlessNewer(agent: string, name: string, ref: CardRef, now = this.now()): boolean {
+    const grant = this.held.get(key(agent, name));
+    if (!grant || postedAfter(grant, ref)) return false;
+    return this.end(agent, name, now);
   }
 
   /** Ends the grant of `name` for `agent`, whatever its case id, and says whether one was live. A later answer that
