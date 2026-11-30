@@ -9,7 +9,12 @@ import { ownerConfig, Client } from '../client.ts';
 import { parseCommand, usageError } from '../cli-usage.ts';
 import { terminal } from '../node/pin-prompt.ts';
 import { decryptWithPassphrase } from './age.ts';
-import { ageDirs, ensureIdentity, envelopePath, folderPath, identityPath, isPassphraseFile, writeEnvelope } from './age-source.ts';
+import { ageDirs, isPassphraseFile } from './age-source.ts';
+import {
+  ensureIdentity, envelopePath, envelopeRecipients, folderPath, identityPath, isRecipient, migrateIdentity, readIdentity,
+  readRecovery, recipientOf, recoveryPath, resealEnvelopes, shortRecipient, writeEnvelope, writeRecovery,
+} from './identity.ts';
+import type { GuardedIdentity, Migration } from './identity.ts';
 import { moduleFile } from './node-source.ts';
 import { BUILTINS, editableEntries, instanceName, loadSecretSources, originFolder, readSourceEntries, writeSourceEntries } from './registry.ts';
 import type { SourceEntry } from './source.ts';
@@ -151,11 +156,16 @@ async function addAgeDir(home: string, dir: string | undefined): Promise<void> {
   requireFolder(folder);
   // Before the identity: a file this command can't rewrite stops it with nothing made.
   editable(home);
-  const recipient = await ensureIdentity(home);
+  let identity: GuardedIdentity;
+  try { identity = await ensureIdentity(home); } catch (e) { fail((e as Error).message); }
   setAgeDirs(home, (dirs) => (dirs.includes(folder) ? dirs : [...dirs, folder]));
+  const recovery = readRecovery(home);
   const lines = [
     `The age source reads the *.age files of ${tilde(folder)}.`,
-    `Its identity is ${tilde(identityPath(home))}. A file encrypted to ${recipient} opens with it.`,
+    `Its identity is ${tilde(identityPath(home))}: a Secure Enclave key that asks for a fingerprint each time it opens an envelope.`,
+    recovery.length === 0
+      ? `No recovery recipient is set, so an envelope written now would be lost with this computer. Make a key where it can stay offline with \`age-keygen -o recovery.txt\`, keep that file off this computer, and run \`your-attention secret age recovery add --from recovery.txt\`.`
+      : `Each envelope is also encrypted to ${recovery.length} recovery recipient${recovery.length === 1 ? '' : 's'} in ${tilde(recoveryPath(home))}, so a lost computer is not a lost vault.`,
   ];
   if (passphraseFiles(folder).length > 0 && !fs.existsSync(envelopePath(home, folder))) {
     lines.push(`Some files there are encrypted with a passphrase. Give it once with \`your-attention secret age passphrase ${tilde(folder)}\`, which reads it on stdin.`);
@@ -194,9 +204,87 @@ async function setPassphrase(home: string, dir: string | undefined): Promise<voi
   if (probe) {
     try { await decryptWithPassphrase(probe, passphrase); } catch { fail(`That passphrase does not open ${tilde(probe)}, so nothing changed.`); }
   }
-  await writeEnvelope(home, folder, passphrase);
+  try { await writeEnvelope(home, folder, passphrase); } catch (e) { fail((e as Error).message); }
   const reads = ageDirs(readSourceEntries(home).find((e) => e.builtin && e.name === 'age')?.settings ?? {}).includes(folder);
-  console.log(`Kept the passphrase of ${tilde(folder)} in ${tilde(envelopePath(home, folder))}, encrypted to the identity.${reads ? '' : ` Add the folder with \`your-attention secret age dir add ${tilde(folder)}\` so the age source reads it.`}`);
+  const recovery = readRecovery(home);
+  console.log(`Kept the passphrase of ${tilde(folder)} in ${tilde(envelopePath(home, folder))}, encrypted to the Secure Enclave key and to ${recovery.length} recovery recipient${recovery.length === 1 ? '' : 's'}.${reads ? '' : ` Add the folder with \`your-attention secret age dir add ${tilde(folder)}\` so the age source reads it.`}`);
+}
+
+/** Move a plaintext identity to a Secure Enclave key, in the one line that says what it moved. */
+async function migrateAgeIdentity(home: string): Promise<void> {
+  let moved: Migration;
+  try { moved = await migrateIdentity(home, { folders: ageDirsToChange(home) }); } catch (e) { fail((e as Error).message); }
+  const parts = [`${moved.rewritten} envelope${moved.rewritten === 1 ? '' : 's'}`];
+  if (moved.files > 0) parts.push(`${moved.files} file${moved.files === 1 ? '' : 's'}`);
+  console.log(`Moved the identity to a Secure Enclave key at ${tilde(moved.identity.file)}, which asks for a fingerprint, and rewrote ${parts.join(' and ')} to it and to ${moved.recovery} recovery recipient${moved.recovery === 1 ? '' : 's'}. The plaintext key is gone.`);
+}
+
+function listRecovery(home: string): void {
+  const recipients = readRecovery(home);
+  if (recipients.length === 0) {
+    console.log(`No recovery recipient is set, so an envelope opens only with this computer's Secure Enclave key. Make a key where it can stay offline with \`age-keygen -o recovery.txt\`, keep that file off this computer, and run \`your-attention secret age recovery add --from recovery.txt\`.`);
+    return;
+  }
+  console.log(`Recovery recipients, which every envelope is encrypted to as well, from ${tilde(recoveryPath(home))}:\n\n${recipients.map((r) => `  ${r}`).join('\n')}`);
+}
+
+/** The identity a rewrite of the envelopes reads with, or undefined while the identity is not yet a Secure Enclave key. */
+function guardedNow(home: string): GuardedIdentity | undefined {
+  try { return readIdentity(identityPath(home)); } catch { return undefined; }
+}
+
+async function addRecovery(home: string, values: { recipient?: string; from?: string }): Promise<void> {
+  let recipient = values.recipient;
+  if (values.from) {
+    if (recipient) usageError(COMMAND, 'age recovery add takes a recipient or --from an identity file, not both');
+    try { recipient = await recipientOf(values.from); } catch (e) { fail((e as Error).message); }
+  }
+  if (!recipient) usageError(COMMAND, 'age recovery add needs a recipient (age1…), or --from an identity file');
+  if (!isRecipient(recipient)) fail(`${recipient} is not an age recipient: one starts with age1, such as age1tag1q….`);
+  const identity = guardedNow(home);
+  if (identity && recipient === identity.recipient) {
+    fail(`${shortRecipient(recipient)} is this computer's own Secure Enclave key, so it recovers nothing this computer cannot open itself. Give a key that stays off this computer.`);
+  }
+  const previous = readRecovery(home);
+  const next = [...new Set([...previous, recipient])];
+  const listed = previous.includes(recipient);
+  const said = listed ? `${shortRecipient(recipient)} was already a recovery recipient` : `Added the recovery recipient ${shortRecipient(recipient)}`;
+  if (!identity) {
+    // No Secure Enclave key yet, so no envelope can be rewritten: a migration reads the old key and does that.
+    writeRecovery(home, next);
+    console.log(`${said}. ${fs.existsSync(identityPath(home)) ? 'The envelopes are rewritten by `your-attention secret age migrate`, which moves the plaintext identity to a Secure Enclave key.' : 'Every envelope this computer writes is encrypted to it as well.'}`);
+    return;
+  }
+  // The envelopes move first and the list second, so a tap that never comes leaves both as they were.
+  let rewritten: number;
+  try { rewritten = await resealEnvelopes(home, [...new Set([identity.recipient, ...next])], { readWith: identity.file }); }
+  catch (e) {
+    fail(`Nothing changed: the envelopes were not rewritten (${(e as Error).message}), so ${shortRecipient(recipient)} ${listed ? 'is still a recovery recipient' : 'is not a recovery recipient'}.`);
+  }
+  writeRecovery(home, next);
+  console.log(rewritten === 0
+    ? `${said}. There was no envelope to rewrite yet.`
+    : `${said}, and rewrote ${rewritten} envelope${rewritten === 1 ? '' : 's'} to it. Each rewrite opened an envelope with the Secure Enclave key, so each asked for a fingerprint.`);
+}
+
+async function removeRecovery(home: string, recipient: string | undefined): Promise<void> {
+  if (!recipient) usageError(COMMAND, 'age recovery remove needs a recipient');
+  const previous = readRecovery(home);
+  if (!previous.includes(recipient)) fail(`${recipient} is not a recovery recipient. \`your-attention secret age recovery list\` lists them.`);
+  const next = previous.filter((r) => r !== recipient);
+  const identity = guardedNow(home);
+  let rewritten = 0;
+  if (identity) {
+    // The envelopes move first and the list second, so a tap that never comes leaves both as they were.
+    try { rewritten = await resealEnvelopes(home, [...new Set([identity.recipient, ...next])], { readWith: identity.file }); }
+    catch (e) { fail(`Nothing changed: the envelopes were not rewritten (${(e as Error).message}), so ${shortRecipient(recipient)} is still a recovery recipient.`); }
+  }
+  writeRecovery(home, next);
+  if (!identity) {
+    console.log(`Removed the recovery recipient ${shortRecipient(recipient)} from the list. The envelopes still open with it, and rewriting them takes \`your-attention secret age migrate\` with at least one recovery recipient in the list.`);
+    return;
+  }
+  console.log(`Removed the recovery recipient ${shortRecipient(recipient)}, and rewrote ${rewritten} envelope${rewritten === 1 ? '' : 's'} without it.${next.length === 0 ? ` The envelopes now open only with this computer's Secure Enclave key: a lost computer loses them.` : ''}`);
 }
 
 /** The inbox this machine paired with as owner, or a stop that says how to pair. */
@@ -246,7 +334,7 @@ export async function secretCommand(args: string[], home: string): Promise<void>
   const { values, positionals } = parseCommand(COMMAND, {
     args,
     allowPositionals: true,
-    options: { name: { type: 'string' }, form: { type: 'string' }, command: { type: 'string' }, agent: { type: 'string' } },
+    options: { name: { type: 'string' }, form: { type: 'string' }, command: { type: 'string' }, agent: { type: 'string' }, from: { type: 'string' } },
   });
   const [group, action, ...more] = positionals;
   const extra = (allowed: number): void => {
@@ -271,6 +359,13 @@ export async function secretCommand(args: string[], home: string): Promise<void>
     if (action === 'passphrase') {
       if (more.length > 1) usageError(COMMAND, 'age passphrase reads the passphrase on stdin, never as an argument');
       return setPassphrase(home, more[0]);
+    }
+    if (action === 'migrate') { extra(0); return migrateAgeIdentity(home); }
+    if (action === 'recovery') {
+      if (more[0] === 'list' || more[0] === undefined) { extra(1); return listRecovery(home); }
+      if (more[0] === 'add') { extra(2); return addRecovery(home, { recipient: more[1], from: values.from }); }
+      if (more[0] === 'remove') { extra(2); return removeRecovery(home, more[1]); }
+      usageError(COMMAND, `unknown subcommand age recovery ${more[0]}`);
     }
     usageError(COMMAND, `unknown subcommand age ${[action, ...more].filter(Boolean).join(' ')}`);
   }

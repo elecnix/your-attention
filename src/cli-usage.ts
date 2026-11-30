@@ -71,7 +71,9 @@ const LIST: [name: string, syntax: string, summary: string][] = [
   ['secret', 'secret source add <file://folder> [--name NAME] [--form node|stdio] [--command CMD]', 'add a secret source from a folder on this computer'],
   ['secret', 'secret source remove <name>', 'remove a secret source; its folder stays as it is'],
   ['secret', 'secret age dir add|remove <dir>', 'choose the folders of *.age files the built-in age source reads'],
-  ['secret', 'secret age passphrase <dir>', "keep a folder's passphrase, read on stdin, in an envelope that only\nthis computer's age identity opens"],
+  ['secret', 'secret age passphrase <dir>', "keep a folder's passphrase, read on stdin, in an envelope that this\ncomputer's key and its recovery recipients open"],
+  ['secret', 'secret age migrate', 'move a plaintext age identity to a Secure Enclave key, and rewrite every\nenvelope to it'],
+  ['secret', 'secret age recovery list|add|remove [RECIPIENT]', 'the offline keys every envelope is encrypted to as well, so a lost\ncomputer is not a lost vault; add takes --from an identity file'],
   ['machines', 'machines [list]', 'list the machines a privileged action may run on over ssh, from machines.jsonl'],
   ['machines', 'machines sudoers <name>', 'print the sudoers rule that machine needs, for /etc/sudoers.d/your-attention there'],
   ['telemetry', 'telemetry status|on|off|show|reset-id', 'read or change the anonymous usage counts, off unless you turn them on'],
@@ -195,6 +197,7 @@ const OPTIONS: Record<string, [string, string][]> = {
     ['--name NAME', 'with source add: the name of the source, the folder name by default'],
     ['--form node|stdio', 'with source add: a module to import, the default, or an executable to start'],
     ['--command CMD', 'with source add: the executable and its arguments, run in the folder'],
+    ['--from FILE', 'with age recovery add: the identity file whose recipient to keep, which stays in that file'],
   ],
   telemetry: [
     ['status', 'say whether usage counts are on, the default'],

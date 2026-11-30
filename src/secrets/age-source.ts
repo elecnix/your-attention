@@ -1,13 +1,13 @@
 // The built-in age source. It reads the *.age files of the folders in its `dirs` setting, and opens each one with the
 // instance's identity, or with the passphrase that the folder's envelope keeps encrypted to that identity. So a
-// release asks nothing, and the folder's files stay as they are. SPEC.md#the-age-source holds the contract.
-import { createHash } from 'node:crypto';
+// release asks for nothing but a fingerprint, and the folder's files stay as they are. SPEC.md#the-age-source holds
+// the contract.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { sealValue } from '../core/sealed.ts';
 import type { SecretQuery, SourceCandidate } from '../core/secret-sources.ts';
-import { decryptWithIdentity, decryptWithPassphrase, firstLine, run } from './age.ts';
+import { decryptWithIdentity, decryptWithPassphrase, run } from './age.ts';
+import { TAP_TIMEOUT_MS, envelopePath, folderPath, identityPath, readIdentity } from './identity.ts';
 import type { Detected, SecretSource } from './source.ts';
 
 export interface AgeSourceOptions {
@@ -15,53 +15,16 @@ export interface AgeSourceOptions {
   settings: Record<string, unknown>;
   /** The `age` binary, `age` on the PATH by default. */
   age?: string;
-  /** The `age-keygen` binary, beside it by default. */
-  ageKeygen?: string;
-}
-
-export const identityPath = (home: string): string => path.join(home, 'age', 'identity.txt');
-
-/** A folder as the settings name it, with `~/` read as the home folder. */
-export function folderPath(dir: string): string {
-  return path.resolve(dir === '~' ? os.homedir() : dir.startsWith('~/') ? path.join(os.homedir(), dir.slice(2)) : dir);
-}
-
-/** Where the passphrase of a folder is kept, encrypted to the identity: one file per folder, named by its path. */
-export function envelopePath(home: string, dir: string): string {
-  return path.join(home, 'age', 'envelopes', `${createHash('sha256').update(folderPath(dir)).digest('hex')}.age`);
+  /** The Secure Enclave plugin, `age-plugin-se` on the PATH by default. */
+  plugin?: string;
+  /** How long a decryption may wait for the tap, 30 seconds by default. */
+  tapTimeoutMs?: number;
 }
 
 /** The folders of the settings, in order. */
 export function ageDirs(settings: Record<string, unknown>): string[] {
   const dirs = settings['dirs'];
   return Array.isArray(dirs) ? dirs.filter((d): d is string => typeof d === 'string' && d !== '').map(folderPath) : [];
-}
-
-/** The recipient of the instance's identity, made with age-keygen the first time. The file is readable only by this user. */
-export async function ensureIdentity(home: string, ageKeygen = 'age-keygen'): Promise<string> {
-  const file = identityPath(home);
-  if (!fs.existsSync(file)) {
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    const made = await run(ageKeygen, ['-o', file]);
-    if (made.code !== 0) throw new Error(`age-keygen could not make ${file}: ${firstLine(made.stderr)}`);
-    fs.chmodSync(file, 0o600);
-  }
-  const shown = await run(ageKeygen, ['-y', file]);
-  if (shown.code !== 0) throw new Error(`age-keygen could not read ${file}: ${firstLine(shown.stderr)}`);
-  return shown.stdout.trim();
-}
-
-/** Keep a folder's passphrase in its envelope, encrypted to the identity. The passphrase never reaches argv or a file. */
-export async function writeEnvelope(home: string, dir: string, passphrase: string, age = 'age'): Promise<string> {
-  const recipient = await ensureIdentity(home);
-  const file = envelopePath(home, dir);
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.tmp`;
-  const made = await run(age, ['-r', recipient, '-o', tmp], { input: passphrase });
-  if (made.code !== 0) { fs.rmSync(tmp, { force: true }); throw new Error(`age could not write the envelope: ${firstLine(made.stderr)}`); }
-  fs.chmodSync(tmp, 0o600);
-  fs.renameSync(tmp, file);
-  return file;
 }
 
 /** Whether an age file was encrypted with a passphrase, read from its header, in the binary or the armored form. */
@@ -118,12 +81,18 @@ export function ageSource(options: AgeSourceOptions): SecretSource {
   const age = options.age ?? 'age';
   const dirs = ageDirs(options.settings);
   const identity = identityPath(home);
+  const tapTimeoutMs = options.tapTimeoutMs ?? TAP_TIMEOUT_MS;
 
   return {
     async detect(): Promise<Detected> {
       // run rejects with "age is not installed, or not on the PATH" when there is no such command.
       try { await run(age, ['--version']); } catch (e) { return { status: 'off', reason: (e as Error).message }; }
       if (!fs.existsSync(identity)) return { status: 'off', reason: `no identity file at ${identity}; run \`your-attention secret age dir add <dir>\` to make one` };
+      // A plaintext key, or one the Secure Enclave releases without a fingerprint, is refused here, with its sentence.
+      try { readIdentity(identity); } catch (e) { return { status: 'off', reason: (e as Error).message }; }
+      // The key is nothing without the plugin that drives the hardware, which is what asks for the fingerprint.
+      try { await run(options.plugin ?? 'age-plugin-se', ['--help']); }
+      catch { return { status: 'off', reason: 'age-plugin-se is not installed, or not on the PATH, so nothing can ask the Secure Enclave for the fingerprint that opens this identity' }; }
       if (dirs.length === 0) return { status: 'off', reason: 'no folder of age files is set; add one with `your-attention secret age dir add <dir>`' };
       if (!dirs.some((d) => fs.existsSync(d))) return { status: 'off', reason: `none of its folders exists: ${dirs.join(', ')}` };
       return { status: 'ready' };
@@ -153,16 +122,19 @@ export function ageSource(options: AgeSourceOptions): SecretSource {
     },
 
     async release(id, publicKey) {
+      // The identity is read before age is asked to use it, so a plaintext key never reaches a decryption. A Secure
+      // Enclave key makes age-plugin-se ask for the person's fingerprint, once per envelope.
+      readIdentity(identity);
       const hit = findFile(dirs, id);
       if (!hit) throw new Error(`The age source has no age file at ${id} in its folders.`);
       let value: string;
       if (isPassphraseFile(hit.real)) {
         const envelope = envelopePath(home, hit.dir);
         if (!fs.existsSync(envelope)) throw new Error(`The age source has no passphrase for ${hit.dir}. Give it one with \`your-attention secret age passphrase ${hit.dir}\`.`);
-        const passphrase = await decryptWithIdentity(envelope, identity, { age });
+        const passphrase = await decryptWithIdentity(envelope, identity, { age, timeoutMs: tapTimeoutMs });
         value = await decryptWithPassphrase(hit.real, passphrase, { age });
       } else {
-        value = await decryptWithIdentity(hit.real, identity, { age });
+        value = await decryptWithIdentity(hit.real, identity, { age, timeoutMs: tapTimeoutMs });
       }
       // A file written by `echo` ends with a newline, which no variable means to hold.
       return sealValue(publicKey, value.replace(/\r?\n$/, ''));
