@@ -147,14 +147,41 @@ const SHELLS = ['sh', 'bash', 'dash', 'zsh', 'ksh', 'fish'];
 const RUNNERS = ['npm', 'npx', 'pnpm', 'bunx', 'yarn', 'deno', 'env'];
 
 /** Whether a process is a transparent launcher between the harness and the channel server, such as the plugin's
- * runner, `sh -c`, or a package runner. Its command line is not the harness's, so the search goes above it. */
-export function isLauncher(argv: readonly string[]): boolean {
-  const exe = (argv[0] ?? '').split('/').pop() ?? '';
+ * runner, `sh -c`, or a package runner. Its command line is not the harness's, so the search goes above it. It takes
+ * the raw words, because a launcher's script is a word the option scan drops. */
+export function isLauncher(words: readonly string[]): boolean {
+  const exe = (words[0] ?? '').split('/').pop() ?? '';
   if (RUNNERS.includes(exe)) return true;
-  if (SHELLS.includes(exe) && argv.includes('-c')) return true;
+  if (SHELLS.includes(exe) && words.includes('-c')) return true;
   // The plugin ships claude-plugin-runner.js, which starts the CLI it finds on PATH. Node may take flags
   // before the script, so every word is checked.
-  return argv.some((word) => (word.split('/').pop() ?? '').startsWith('claude-plugin-runner'));
+  return words.some((word) => (word.split('/').pop() ?? '').startsWith('claude-plugin-runner'));
+}
+
+/** The raw words of a process's command line. /proc keeps them exact, and ps prints them joined with spaces. A
+ * launcher is named by a word the option scan of parentArgs drops, such as the script after `node`, so the search
+ * reads this view too. Undefined when neither source answers. */
+export function parentWords(pid: number): string[] | undefined {
+  try {
+    return procArgs(fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8'));
+  } catch { /* no /proc, as on macOS and Windows */ }
+  try {
+    const line = execFileSync('ps', ['-ww', '-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).trim();
+    return line ? line.split(/\s+/) : undefined;
+  } catch {
+    // Windows has no ps, and a process that ended before the read leaves nothing to read.
+    return undefined;
+  }
+}
+
+/** The three views of one process that the search above a channel server needs. */
+export interface AncestorReaders {
+  /** The option view channelEnabled reads, which keeps a prompt out of the flags. */
+  args(pid: number): string[] | undefined;
+  /** The raw words, which name a launcher even when the word opens no dash. */
+  words(pid: number): string[] | undefined;
+  /** The parent of a process. */
+  ppid(pid: number): number | undefined;
 }
 
 /** The parent of a process, from `/proc` on Linux and from ps elsewhere. Undefined when neither answers. */
@@ -174,27 +201,30 @@ export function parentPid(pid: number): number | undefined {
   }
 }
 
+const SYSTEM_READERS: AncestorReaders = { args: parentArgs, words: parentWords, ppid: parentPid };
+
 /** The harness command line above a channel server. The direct parent is often not the harness: the plugin starts
  * the server through `claude-plugin-runner.js`, and an `sh -c` can sit in between, so the search climbs past the
- * transparent launchers and returns the first process that is not one, which is the harness. `undefined` when not
- * even the direct parent can be read. */
+ * transparent launchers and returns the option view of the first process that is not one, which is the harness.
+ * `undefined` when not even the direct parent can be read. */
 export function harnessArgs(
   pid: number,
-  argsOf: (pid: number) => string[] | undefined = parentArgs,
-  ppidOf: (pid: number) => number | undefined = parentPid,
+  readers: AncestorReaders = SYSTEM_READERS,
   depth: number = HARNESS_DEPTH,
 ): string[] | undefined {
   let current = pid;
-  let argv = argsOf(current);
+  let argv = readers.args(current);
   if (argv === undefined) return undefined;
+  let words = readers.words(current) ?? argv;
   for (let level = 0; level < depth && current > 1; level++) {
-    if (!isLauncher(argv)) return argv;
-    const above = ppidOf(current);
+    if (!isLauncher(words)) return argv;
+    const above = readers.ppid(current);
     if (above === undefined) return argv;
     current = above;
-    const next = argsOf(current);
+    const next = readers.args(current);
     if (next === undefined) return argv;
     argv = next;
+    words = readers.words(current) ?? argv;
   }
   return argv;
 }

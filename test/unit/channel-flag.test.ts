@@ -121,36 +121,45 @@ describe('the grammar Claude Code reads', () => {
 describe('finding the harness above the channel server', () => {
   const HARNESS = ['/Users/me/bin/claude', '--dangerously-load-development-channels=server:your-attention'];
   const RUNNER = ['node', '/Users/me/.claude/plugins/cache/x/bin/claude-plugin-runner.js', 'claude-channel'];
-  const tree = (entries: Record<number, { ppid?: number; argv: string[] }>) => ({
-    args: (pid: number): string[] | undefined => entries[pid]?.argv,
+  // What the option scan keeps of a runner started without node flags: the script is a word that opens no dash.
+  const RUNNER_OPTIONS = ['node'];
+  const tree = (entries: Record<number, { ppid?: number; argv: string[]; options?: string[] }>) => ({
+    args: (pid: number): string[] | undefined => entries[pid]?.options ?? entries[pid]?.argv,
+    words: (pid: number): string[] | undefined => entries[pid]?.argv,
     ppid: (pid: number): number | undefined => entries[pid]?.ppid,
   });
 
   it('reads the harness command line above the plugin runner', () => {
     const t = tree({ 100: { ppid: 1, argv: HARNESS }, 50: { ppid: 100, argv: RUNNER } });
-    assert.deepEqual(harnessArgs(50, t.args, t.ppid), HARNESS);
+    assert.deepEqual(harnessArgs(50, t), HARNESS);
   });
 
-  it('reads it above a shell, and above a runner under a shell', () => {
+  it('reads it above a runner the ps option scan reduced to the node word', () => {
+    // On macOS the runner reads as ['node'] in the option view, so only the raw words name the script.
+    const t = tree({ 100: { ppid: 1, argv: HARNESS }, 50: { ppid: 100, argv: RUNNER, options: RUNNER_OPTIONS } });
+    assert.deepEqual(harnessArgs(50, t), HARNESS);
+  });
+
+  it('reads it above a shell, and above a shell above a runner', () => {
     const shell = ['/bin/sh', '-c', 'your-attention claude-channel'];
     const one = tree({ 100: { ppid: 1, argv: HARNESS }, 60: { ppid: 100, argv: shell } });
-    assert.deepEqual(harnessArgs(60, one.args, one.ppid), HARNESS);
+    assert.deepEqual(harnessArgs(60, one), HARNESS);
     const two = tree({ 100: { ppid: 1, argv: HARNESS }, 60: { ppid: 50, argv: shell }, 50: { ppid: 100, argv: RUNNER } });
-    assert.deepEqual(harnessArgs(50, two.args, two.ppid), HARNESS);
+    assert.deepEqual(harnessArgs(60, two), HARNESS);
   });
 
   it('returns a direct parent that is not a launcher, even when it is no harness', () => {
     const t = tree({ 200: { ppid: 1, argv: ['node', '--test'] } });
-    assert.deepEqual(harnessArgs(200, t.args, t.ppid), ['node', '--test']);
+    assert.deepEqual(harnessArgs(200, t), ['node', '--test']);
   });
 
   it('stops at the depth bound instead of walking a cycle of launchers', () => {
     const shell = (word: string): string[] => ['/bin/sh', '-c', word];
     const t = tree({ 10: { ppid: 11, argv: shell('a') }, 11: { ppid: 12, argv: shell('b') }, 12: { ppid: 10, argv: shell('c') } });
-    assert.deepEqual(harnessArgs(10, t.args, t.ppid, 2), shell('c'));
+    assert.deepEqual(harnessArgs(10, t, 2), shell('c'));
   });
 
   it('says nothing when it cannot read the direct parent', () => {
-    assert.equal(harnessArgs(9, () => undefined, () => undefined), undefined);
+    assert.equal(harnessArgs(9, { args: () => undefined, words: () => undefined, ppid: () => undefined }), undefined);
   });
 });
