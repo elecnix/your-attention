@@ -21,7 +21,7 @@ import { SessionName } from './session-name.ts';
 import { CardAsks } from '../card-asks.ts';
 import { envRequireCard, holdsCard, minuteMs, NO_CARD, ruleFromView } from '../require-card.ts';
 import { fileStore, stretchFile } from './card-stretch.ts';
-import { devChannelEnabled, parentArgs } from './channel-flag.ts';
+import { channelEnabled, parentArgs } from './channel-flag.ts';
 import { boxState, runHerdr } from '../herdr/approve.ts';
 import { herdrPlace } from '../herdr/place.ts';
 import { cardTools } from '../tools.ts';
@@ -45,9 +45,9 @@ const secrets = new SecretRequests();
  * prompts, and the person can rename it with /rename. A read costs a stat, plus the bytes the transcript gained. */
 const sessionName = new SessionName(session);
 const origin = { harness: 'claude-code', session, host: os.hostname(), cwd: process.env['CLAUDE_PROJECT_DIR'] ?? process.cwd(), herdrPane: pane };
-// Claude Code discards every channel notification of a session started without the flag, so the inbox shows
-// that this session cannot receive an answer. An unreadable command line claims nothing.
-const channelOff = devChannelEnabled(parentArgs(process.ppid)) === false;
+// Claude Code discards every channel notification of a session started without one of its two channels options, so
+// the inbox shows that this session cannot receive an answer. An unreadable command line claims nothing.
+const channelOff = channelEnabled(parentArgs(process.ppid)) === false;
 /** How long a pushed answer waits in the transcript before the channel sends it again. */
 const retryMs = Number(process.env['YOUR_ATTENTION_CHANNEL_RETRY_MS']);
 const RETRY_MS = retryMs > 0 ? retryMs : 60_000;/** A client that never asks for a tool still gets its answers, so a push waits for registration at most this long. */
@@ -337,7 +337,7 @@ async function pushUntilSeen(what: string, card: string, receipt: string, body: 
 
 /** Follow the inbox for answers. The stream reconnects by itself after an inbox restart and across a new link. */
 function listen(client: Client): void {
-  log('connected to', client.url, 'as', agent, channelOff ? '(channel off: the session started without the development-channels flag)' : '');
+  log('connected to', client.url, 'as', agent, channelOff ? '(channel off: the session started without a channels option naming this plugin)' : '');
   asks.resync();
   void client.stream(agent, async (ev) => {
     // Each event the channel pushes starts a turn the session did not ask for: activity, which ends the stretch.
