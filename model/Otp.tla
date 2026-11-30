@@ -6,12 +6,12 @@
 \* enrollment allows, and `Stray`, which it does not. Both sessions hold the machine's one agent
 \* token, so the token never tells them apart.
 \*
-\* The code is at `b7709b3`: `otpEnroll` (:3089) is owner-only, `checkOtp` (:2948) accepts the agent
-\* id the card carries and `ownsAgent` (:2968) keeps it with the credential that holds it, `readOtp`
-\* (:2976) refuses an approval from any role but owner, `decideOtp` (:2992) mints one ticket and makes
-\* the first decision final, `dismiss` (:2644) ends a card's tickets, `otpRemove` (:3134) and
-\* `otpAllow` (:3122) change a key, and `otpRedeem` (:3145) checks the ticket, then either asks a
-\* device (`mintOnDevice`, :3211) or computes the code itself, and asks `redeemLive` (:3277) again
+\* The code is at `50209cc`: `otpEnroll` (:3115) is owner-only, `checkOtp` (:2974) accepts the agent
+\* id the card carries and `ownsAgent` (:2994) keeps it with the credential that holds it, `readOtp`
+\* (:3002) refuses an approval from any role but owner, `decideOtp` (:3018) mints one ticket and makes
+\* the first decision final, `dismiss` (:2670) ends a card's tickets, `otpRemove` (:3160) and
+\* `otpAllow` (:3148) change a key, and `otpRedeem` (:3171) checks the ticket, then either asks a
+\* device (`mintOnDevice`, :3237) or computes the code itself, and asks `redeemLive` (:3303) again
 \* after each await. `SPEC.md` has the contract and `model/README.md` has the argument.
 \*
 \* `RedeemStart` is everything before the first await and `RedeemFinish` everything after the last,
