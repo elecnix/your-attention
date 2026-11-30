@@ -95,7 +95,8 @@ export function App() {
   const touchedRef = React.useRef(0);
   React.useEffect(() => {
     const touch = () => { touchedRef.current = Date.now(); };
-    const events = ['keydown', 'pointerdown', 'input'];
+    // A wheel or a finger on the page counts too: a refusal must not pull the person back in the middle of a scroll.
+    const events = ['keydown', 'pointerdown', 'input', 'wheel', 'touchstart'];
     for (const e of events) window.addEventListener(e, touch, true);
     return () => { for (const e of events) window.removeEventListener(e, touch, true); };
   }, []);  React.useEffect(() => installPaste(() => focusRef.current), []);
