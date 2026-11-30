@@ -264,6 +264,7 @@ const library = extendLibrary(openuiChatLibrary, {
   SecretAccess,
   PrivilegedAction,
   OneTimeCode,
+  OtpEnroll,
   FormControl: MarkdownFormControl,
   OptionCards: RecommendingOptionCards,
   Table: MarkdownTable,
@@ -672,6 +673,88 @@ function OneTimeCode({ props }) {
     h('span', { className: 'hint' }, 'The code goes to the asking session only, sealed to its key. The inbox records when it issued a code, never which one.'));
 }
 
+// OtpEnroll(name, key, allow, purpose): the enrolment of a one-time code key, which the otp_enroll widget places. The
+// key is read here, in the page, and Send answer checks it against the code the person's authenticator shows and seals
+// it to this browser's device key, so the key never crosses to the inbox and the agent's answer names it alone. The
+// typed key stays in this tab's memory, out of the form state and so out of every saved draft. The enrolment runs in
+// sealSecrets, with the answer, so one press either enrols the key and answers, or answers nothing and says why.
+const typedEnrols = new Map(); // card id -> Map(field name -> {key, allow, purpose, text, code, version})
+// How this inbox keeps its keys, read once for every enrol field on the page: `device` seals here, and `file` keeps
+// each key in a file only its user reads, which a page cannot write.
+let keyStoreRead = null;
+function keyStore() {
+  keyStoreRead ??= fetch(`${BASE}v1/otp/keys`).then(async (res) => {
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || `the inbox answered ${res.status}`);
+    return { mode: String(body.mode ?? ''), holder: String(body.holder ?? '') };
+  }).catch((e) => { keyStoreRead = null; throw e; });
+  return keyStoreRead;
+}
+/** Keep the enrolment typed on a card until Send answer enrols it, or forget it when `entry` is empty. */
+function rememberEnrol(card, name, entry) {
+  if (sealFailures.get(card)?.delete(name)) secretsChanged();
+  const fields = typedEnrols.get(card) ?? new Map();
+  if (entry) fields.set(name, entry);
+  else fields.delete(name);
+  typedEnrols.set(card, fields);
+}
+const sessionsOf = (text) => String(text ?? '').split(/[\s,]+/).filter(Boolean);
+function OtpEnroll({ props }) {
+  const card = React.useContext(SecretScope);
+  const closed = React.useContext(SealedClosed);
+  const { version } = React.useContext(OtpScope);
+  const name = String(props.name ?? '');
+  const label = String(props.key ?? '');
+  const purpose = String(props.purpose ?? '');
+  const held = () => typedEnrols.get(card)?.get(name);
+  const [text, setText] = React.useState(() => held()?.text ?? '');
+  const [code, setCode] = React.useState(() => held()?.code ?? '');
+  const [allow, setAllow] = React.useState(() => (held()?.allow ?? sessionsOf(props.allow)).join(' '));
+  const [store, setStore] = React.useState(null);
+  const [error, setError] = React.useState('');
+  const [, redraw] = React.useState(0);
+  React.useEffect(() => { const f = () => redraw((n) => n + 1); secretWatchers.add(f); return () => { secretWatchers.delete(f); }; }, []);
+  React.useEffect(() => {
+    let live = true;
+    keyStore().then((s) => { if (live) setStore(s); }, (e) => { if (live) setError(String(e.message || e)); });
+    return () => { live = false; };
+  }, []);
+  // A revision of the card may change the label or the purpose, which the person read before typing the key: the field
+  // starts again rather than enrol words they did not read.
+  React.useEffect(() => {
+    const entry = held();
+    if (entry && (entry.key !== label || entry.purpose !== purpose)) { setText(''); setCode(''); rememberEnrol(card, name, undefined); }
+  }, [card, name, label, purpose]);
+  const failure = sealFailures.get(card)?.get(name);
+  const remember = (next) => {
+    const sessions = sessionsOf(next.allow);
+    const entry = { key: label, purpose, allow: sessions, text: next.text, code: next.code, version };
+    rememberEnrol(card, name, entry.text || entry.code ? entry : undefined);
+  };
+  if (closed) return h('div', { className: 'note' }, CLOSED_SECRET);
+  if (!window.isSecureContext || !crypto.subtle) return h('div', { className: 'note warn' }, 'This page cannot seal a one-time code key over plain HTTP from another machine. Open the inbox on the machine that runs it, or over HTTPS.');
+  if (error) return h('div', { className: 'note warn', role: 'alert' }, `The inbox didn't say how it keeps its one-time code keys, so this field asks for nothing: ${error}. Reload the page to try again.`);
+  if (!store) return h('div', { className: 'hint', role: 'status' }, 'Reading how this inbox keeps its keys…');
+  // A key an inbox of your own keeps sits in a file only that inbox's user writes, so a page enrols none: the card
+  // says so rather than asking for a key it cannot store.
+  if (store.mode !== 'device') {
+    return h('fieldset', { className: 'secret otp-enrol' },
+      h('legend', null, `Enrol the key ${label}`),
+      h('div', { className: 'note' }, `${store.holder[0]?.toUpperCase()}${store.holder.slice(1)}. This page cannot write that file, so enroll the key from the command line: `, h('code', null, `your-attention otp enroll ${label}`)));
+  }
+  return h('fieldset', { className: 'secret otp-enrol' },
+    h('legend', null, `Enrol the key ${label}`),
+    h('dl', { className: 'otp-facts' },
+      h('dt', null, 'For'), h('dd', { className: 'otp-purpose' }, purpose),
+      h('dt', null, 'Key kept by'), h('dd', null, store.holder)),
+    h('div', { className: 'pin-row' },
+      h('label', null, 'Sessions that may ask ', h('input', { value: allow, onChange: (e) => { setAllow(e.target.value); remember({ text, code, allow: e.target.value }); }, placeholder: 'release-session', autoComplete: 'off', 'aria-label': `Sessions that may ask for a code from ${label}` }))),
+    h('label', null, 'The key, hidden ', h('textarea', { value: text, onChange: (e) => { setText(e.target.value); remember({ text: e.target.value, code, allow }); }, rows: 2, spellCheck: false, autoComplete: 'off', 'aria-label': `The key ${label} to enrol`, style: { width: '100%' } })),
+    h('label', null, 'The code your authenticator shows now ', h('input', { value: code, onChange: (e) => { setCode(e.target.value); remember({ text, code: e.target.value, allow }); }, inputMode: 'numeric', autoComplete: 'one-time-code', 'aria-label': `The code your authenticator shows for ${label}`, style: { width: '8em' } })),
+    failure && h('div', { className: 'note warn', role: 'alert' }, `Nothing was enrolled, and nothing was sent: ${failure}.`),
+    h('span', { className: 'hint' }, 'Send answer checks that code against the key, seals the key to this browser, and sends the inbox a wrap it cannot open. The agent hears which key went, and never sees the key.'));
+}
+
 /** The Revoke button of each granted field on an answered card, until its ceiling passes. The inbox records the
  * revocation, and the agent stream tells the session, which ends the grant before its next command. */
 export function GrantRevoke({ card, answer }) {
@@ -762,10 +845,18 @@ export function SecretHoldings({ secrets, cards, marks = [], onMark, onForget })
 export async function sealSecrets(card, names, version) {
   const typed = typedSecrets.get(card) ?? new Map();
   for (const name of [...typed.keys()]) if (!names.includes(name)) typed.delete(name);
+  // An enrolment counts for the card version it was typed on, as a one-time code choice does: a revision may change the
+  // label or the purpose, and the field clears itself, so nothing enrols words the person did not read.
+  const enrols = new Map();
+  for (const [name, f] of [...(typedEnrols.get(card) ?? new Map())]) {
+    if (version !== undefined && f.version !== version) { typedEnrols.get(card).delete(name); continue; }
+    if (!String(f.text ?? '').trim()) { typedEnrols.get(card).delete(name); continue; }
+    enrols.set(name, f);
+  }
   // A one-time code choice counts for the card version it was made on. A revision may change the key or the purpose even
   // where the page could not draw the field to clear it, so a choice from another version is dropped, never sent.
   for (const [name, f] of [...typed]) if (f.otp && version !== undefined && f.version !== version) typed.delete(name);
-  if (!typed.size) return {};
+  if (!typed.size && !enrols.size) return {};
   const failed = new Map();
   const out = {};
   // A grant or a decline needs no sealing. The ceiling counts from the moment Send answer is pressed.
@@ -800,9 +891,15 @@ export async function sealSecrets(card, names, version) {
       }
     }
   }
+  // An enrolment is a page action, not a sealed value: the page checks the code against the key, seals the key to this
+  // browser's device key, and the answer names the key it enrolled. The key never reaches the inbox or the answer.
+  for (const [name, f] of enrols) {
+    try { out[name] = (await enrollCodeKey(BASE, f.key, f.text, f.code, f.allow)).label; }
+    catch (e) { failed.set(name, String(e.message || e)); }
+  }
   sealFailures.set(card, failed);
   secretsChanged();
-  if (failed.size) throw new Error(`could not seal ${[...failed.keys()].join(', ')}`);
+  if (failed.size) throw new Error(`could not seal or enrol ${[...failed.keys()].join(', ')}`);
   return out;
 }
 
@@ -826,6 +923,7 @@ async function brokerKey() {
 /** Drop what was typed in a card's secret fields, once the answer went or the card was dismissed. */
 export function forgetSecrets(card) {
   typedSecrets.delete(card);
+  typedEnrols.delete(card);
   sealFailures.delete(card);
   secretsChanged();
 }
