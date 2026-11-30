@@ -98,10 +98,7 @@ export function App() {
     const events = ['keydown', 'pointerdown', 'input'];
     for (const e of events) window.addEventListener(e, touch, true);
     return () => { for (const e of events) window.removeEventListener(e, touch, true); };
-  }, []);
-  // The card after the one on screen, in the queue order of the last draw: an answer reads it once its request resolves.
-  const nextRef = React.useRef(() => null);
-  React.useEffect(() => installPaste(() => focusRef.current), []);
+  }, []);  React.useEffect(() => installPaste(() => focusRef.current), []);
   const knownRef = React.useRef(null);
   const reportedFocus = React.useRef(undefined);
   // Escape clears the card pane; nothing takes the pane again until the person picks a card.
@@ -664,12 +661,13 @@ export function App() {
   };
   // The card after this one, in the order the queue shows, wrapping around at the end.
   const next = (id) => after(order, id);
-  nextRef.current = next;
   // Skip opens the next card.
   const skip = () => { pinnedRef.current = null; go(next(current && current.id)); };
   // Open the card after the answered one, and say which card that was, for a caller that may have to come back.
   const moveOn = (id) => {
-    const then = nextRef.current(id);
+    // The queue of the draw the person answered in: the reply may already have moved their card to the outbox, and the
+    // newest queue would no longer know where it stood.
+    const then = next(id);
     const nextCard = then === id ? null : then;
     if (focusRef.current !== id) return { then: nextCard, touched: touchedRef.current, opened: false };
     pinnedRef.current = null;
@@ -709,8 +707,7 @@ export function App() {
   // Why the inbox refused an answer, in the words it chose.
   const refusal = async (res) => {
     const body = await res.json().catch(() => ({}));
-    return body.error || `the inbox answered ${res.status}`;
-  };
+    return body.error || `the inbox answered ${res.status}`;  };
   const open = (id) => { go(id); setFresh((f) => ({ ...f, [id]: false })); };
   // Dismiss closes the card without telling the agent, and the inbox keeps what the person had on screen as a draft that
   // only the owner reads. The card leaves the queue for Sent, as an answer does.
