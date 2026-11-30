@@ -3,7 +3,7 @@
 import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api, h, notify, report, store, time, unlockToken, withUnlock } from './env.js';
 import { PasskeyForm, PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
-import { OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState, waitingAnswer } from './components.js';
+import { OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardProse, ForwardCard, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState, waitingAnswer } from './components.js';
 import { after, agentName, buildQueue, movePin, notifies, reassignments, samePin, SECTION_ID } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
 import { sweepNotices } from './push.js';
@@ -974,6 +974,11 @@ export function App() {
       current.from && h('div', { className: 'from' }, `From ${current.from}`),
       // A card that changed hands says so, each time, with why: one that moved silently would read as the new agent's own.
       reassignments(current, state.cards, state.presence).map((r) => h('div', { className: 'note reassigned', key: `reassigned-${r.at}` }, `${r.text} · ${time(r.at)}`)),
+      // A card that waits for the person goes to an agent they pick. A blocked or dialog card keeps its own session, whose
+      // prompt takes the answer, and a system card takes none at all.
+      !current.archivedAt && !current.closed && (s === 'open' || s === 'orphaned') && !current.dialog
+        && current.kind !== 'system' && current.kind !== 'blocked' && current.deliver !== 'none'
+        && h(ForwardCard, { key: `forward:${current.id}`, card: current, state }),
       (o.harness || o.host || o.herdrWorkspace || o.herdrTab) && h('div', { className: 'origin' },
         h('span', null, [o.name, o.harness, o.host, o.cwd].filter(Boolean).join(' · ')),
         (o.herdrWorkspace || o.herdrTab) && h('span', { className: 'herdr-place' },

@@ -24,6 +24,9 @@ export interface LiveCard {
   waiting?: true;
   /** A change of hands whose notice the new agent has not acknowledged, which `sendReassignments` sends. */
   notice?: { to: string; token: string };
+  /** A forward an agent lost the card to whose notice it has not acknowledged, which `sendDepartures` sends. One entry for
+   * each loss, because a notice that replaced the one before would leave the first agent waiting for an answer. */
+  left?: { agent: string; token: string }[];
   /** A revoked grant the session has not heard of, which `sendRevokes` sends. */
   revoke?: true;
   /** The moment triage stops waiting, and the moment the card expires. `deadlines()` and `sweep` read these. */
@@ -65,6 +68,9 @@ export function liveOf(card: Card, answer: Answer | undefined): LiveCard | undef
   if (card.kind !== 'system' && WAITING_STATES.has(cardState(card, answer))) { row.waiting = true; live = true; }
   const last = card.reassignedFrom?.at(-1);
   if (last?.to && last.noticeReadAt === undefined) { row.notice = { to: last.to, token: card.token ?? '' }; live = true; }
+  // Each forward the agent that held the card has not heard of, and only while that agent does not hold it again.
+  const lost = (card.reassignedFrom ?? []).filter((r) => r.by === 'person' && r.to !== undefined && r.leftReadAt === undefined && r.from !== card.agent);
+  if (lost.length) { row.left = lost.map((r) => ({ agent: r.from, token: r.fromToken ?? '' })); live = true; }
   if (answer && revokedUnannounced(answer)) { row.revoke = true; live = true; }
   if (card.triage?.state === 'pending' && card.triage.deadline) { row.triage = card.triage.deadline; live = true; }
   // An expiry ends a card nobody answered: an answer ends the wait instead, as `answer` and `sweep` both read it.

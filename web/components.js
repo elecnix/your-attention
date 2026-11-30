@@ -3,6 +3,7 @@ import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, api, h, store, time } fro
 import { disablePush, enablePush, isIos, pushSupport } from './push.js';
 import { enroll as enrollCodeKey, forgetKek, kek, saveKek } from './otp-device.js';
 import { cardAge } from './age.js';
+import { agentList, harnessName, visibleAgents } from './agents.js';
 import { extendLibrary } from './library-spec.js';
 import { bodyFaults, fallbackSources } from './body-faults.js';
 import { SESSION_LINK, codeBlock, renderInline, renderMarkdown } from './markdown.js';
@@ -1054,6 +1055,82 @@ export function AgentMessageDialog({ agent, name, onClose, onSent }) {
       h('div', { className: 'agent-compose-actions' },
         h('button', { type: 'submit', className: 'btn primary', disabled: busy || (!draft && !pasted.length) }, busy ? 'Sending\u2026' : 'Send'),
         h('button', { type: 'button', className: 'btn', onClick: () => ref.current?.close() }, 'Cancel'))));
+}
+
+/** The way a waiting card goes to an agent the person picks. The card keeps its id and its question, its answer goes to
+ * the agent they chose, and the agent that had it hears that it moved. */
+export function ForwardCard({ card, state }) {
+  const [open, setOpen] = React.useState(false);
+  const [sent, setSent] = React.useState('');
+  return h(React.Fragment, null,
+    h('div', { className: 'forward-row' },
+      h('button', {
+        type: 'button', className: 'btn forward-open', 'aria-haspopup': 'dialog',
+        title: 'Hand this card to another agent, which takes its answer', onClick: () => setOpen(true),
+      }, 'Forward to another agent'),
+      sent && h('span', { className: 'note ok forward-sent', role: 'status' }, sent)),
+    open && h(ForwardDialog, {
+      card, state,
+      onClose: () => setOpen(false),
+      onForwarded: (name) => { setSent(`Forwarded to ${name}. Its answer goes there now.`); setOpen(false); },
+    }));
+}
+
+/** The agents a card can go to, as the Agents section lists them: a connection now first, then the ones seen, or heard
+ * from on a card, most recently. Each row names the harness and the machine the session reported, so the person picks a
+ * session rather than an id. The receiving agent keeps the card: this first version offers it no way to refuse. */
+export function ForwardDialog({ card, state, onClose, onForwarded }) {
+  const ref = React.useRef(null);
+  const [to, setTo] = React.useState('');
+  const [query, setQuery] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState('');
+  React.useEffect(() => {
+    if (ref.current && !ref.current.open) ref.current.showModal();
+  }, []);
+  // The agent that has the card is no destination, and neither is the inbox's own system agent. While the search is
+  // empty the list is the agents a card reaches now, and a name typed finds one that is offline: its card waits for the
+  // session, as a card the person sent an offline agent does.
+  const agents = agentList(state).filter((a) => a.id !== card.agent);
+  const matches = visibleAgents(agents, query, to || null);
+  const picked = agents.find((a) => a.id === to);
+  async function forward(e) {
+    e.preventDefault();
+    if (!picked || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const res = await api(`${BASE}v1/cards/${encodeURIComponent(card.id)}/forward`, { to: picked.id });
+      if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) || {}).error || `the inbox answered ${res.status}`);
+      ref.current?.close();
+      onForwarded(picked.name);
+    } catch (err) {
+      // A refusal says why in the dialog, and nothing moves: the card stays with the agent that has it.
+      setError(`The card did not move: ${String((err && err.message) || err)}`);
+      setBusy(false);
+    }
+  }
+  return h(BarDialog, { dialogRef: ref, className: 'dialog-frame forward-dialog', titleId: 'forward-title', title: 'Forward this card', onClose },
+    h('p', { className: 'muted' }, 'The card keeps its question and its id, and its answer goes to the agent you pick. The agent that has it now hears that it moved. A card that waits for an agent that is offline goes when its session connects.'),
+    agents.length > 0 && h('input', {
+      type: 'search', className: 'forward-search', value: query, autoComplete: 'off', spellCheck: false,
+      'aria-label': 'Search the agents', placeholder: 'Name, id, directory, pane',
+      onChange: (e) => setQuery(e.target.value),
+    }),
+    !agents.length && h('p', { className: 'muted' }, 'No other agent has connected to this inbox or posted a card here.'),
+    matches.length > 0 && h('ul', { className: 'forward-agents' }, matches.map((a) => h('li', { key: a.id, className: a.online ? 'forward-agent' : 'forward-agent offline' },
+      h('label', null,
+        h('input', { type: 'radio', name: 'forward-agent', value: a.id, checked: to === a.id, onChange: () => setTo(a.id) }),
+        h('span', { className: 'forward-name' }, a.name),
+        h('span', { className: 'forward-facts' }, [harnessName(a.harness), a.host].filter(Boolean).join(' · ')),
+        h('span', { className: `forward-state ${a.status}`, title: a.label }, a.online ? 'Connected now' : a.label))))),
+    agents.length > 0 && !matches.length && h('p', { className: 'muted' }, query.trim()
+      ? 'No agent matches this search.'
+      : 'No agent is connected now. Type a name to find one that is offline.'),
+    error && h('p', { className: 'note warn', role: 'alert' }, error),
+    h('div', { className: 'qr-actions' },
+      h('button', { type: 'button', className: 'btn primary', disabled: !picked || busy, onClick: forward }, busy ? 'Forwarding…' : 'Forward'),
+      h('button', { type: 'button', className: 'btn', onClick: () => ref.current?.close() }, 'Cancel')));
 }
 
 /** The paper plane at the end of a pinned agent's name: a click opens the composer for that agent, so the person writes

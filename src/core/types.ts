@@ -537,22 +537,33 @@ export interface Card {
   reassignedFrom?: Reassignment[];
 }
 
-/** One change of hands: the card left `from` because an agent retired. `to` is the nearest living ancestor that took
- * it, and a reassignment without `to` found no living ancestor, so the card waits on the person, orphaned. */
+/** One change of hands: the card left `from` because an agent retired, or because the person forwarded it. `to` is the
+ * agent that took it, and a retirement with no living ancestor leaves `to` out, so the card waits on the person,
+ * orphaned. */
 export interface Reassignment {
   /** The agent that held the card. */
   from: string;
   /** The agent that holds it now. None when no ancestor is alive. */
   to?: string;
   at: number;
-  /** Why, in a few words, such as `fix-login retired`. */
+  /** Why, in a few words, such as `fix-login retired`, or `the person forwarded it` when they moved it themselves. */
   why: string;
+  /** `person` when the person forwarded the card rather than the inbox moving it on a retirement report. Absent on a
+   * move the inbox made, and on a move stored before forwarding existed. */
+  by?: 'person';
   /** When the inbox first sent the notice to a stream of `to`. Until then the notice waits, as an undelivered answer does.
    * A send hands the event to a socket and proves nothing about the session, so the notice goes again to each new
    * connection until `noticeReadAt`. */
   noticeSentAt?: number;
   /** When the session of `to` acknowledged the notice, after it handed the notice to its model. */
   noticeReadAt?: number;
+  /** The credential the card left, which the agent that lost it uses to acknowledge the notice of the move. It is
+   * stored and never sent to a client, as the card's own token is. */
+  fromToken?: string;
+  /** When the inbox first sent the agent that lost the card the notice that the person forwarded it away, and when that
+   * agent acknowledged it. Until then the inbox sends the notice again on each connection of that agent. */
+  leftSentAt?: number;
+  leftReadAt?: number;
 }
 
 /** The close a late answer came after. */
@@ -757,8 +768,11 @@ export type AgentEvent =
    * session drops the grant before its next command. An inbox keeps one for a stream that was closed, and sends it
    * first when one opens. */
   | { type: 'secret'; id: string; secret: SecretInfo; reason: 'revoked' | 'forgotten' | 'expired' }
-  /** The inbox gave this agent a card whose agent retired, because this agent is its nearest living ancestor. */
-  | { type: 'reassigned'; id: string; card: Card; from: string; why: string; at: number };
+  /** The inbox gave this agent a card whose agent retired, because this agent is its nearest living ancestor, or the
+   * person forwarded it. `by` is `person` when the person chose this agent. */
+  | { type: 'reassigned'; id: string; card: Card; from: string; why: string; at: number; by?: 'person' }
+  /** The person forwarded this agent's card to `to`, so the card and its answer are no longer this session's. */
+  | { type: 'forwarded'; id: string; card: Card; from: string; to: string; at: number };
 
 /** What pages receive. They refetch state on "change". A page that holds a device's key also receives that device's
  * code requests. */

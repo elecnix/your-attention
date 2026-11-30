@@ -13,8 +13,11 @@ export interface ListedAgent {
   cwd: string | null;
   /** The herdr pane the session reported with its connection, when presence carries one. */
   pane: string | null;
+  /** The harness and the machine the session reported with its connection, when presence carries them. */
+  harness: string | null;
+  host: string | null;
   online: boolean;
-  /** When the inbox last saw this agent, or null while it is connected or when it never connected. */
+  /** When the inbox last saw this agent, or when it posted the newest card it carries, or null while it is connected. */
   lastSeen: number | null;
   /** The session drops channel notifications, so a card pushed there never reaches its model. */
   channelOff: boolean;
@@ -25,6 +28,9 @@ export interface ListedAgent {
 
 /** The state's presence with the rows a server search found folded under it, by agent id. */
 export function withPresence(presence?: Record<string, Presence>, rows?: Presence[]): Record<string, Presence>;
+
+/** The harness as the person reads it, such as `Claude Code`, or an empty string for one nobody knows. */
+export function harnessName(harness?: string | null): string;
 
 export function agentList(state: { cards?: CardSummary[]; presence?: Record<string, Presence> }, now?: number): ListedAgent[];
 

@@ -194,7 +194,8 @@ export class Client {
       ? `${ev.card.id}:${ev.answer.savedAt}:${ev.answer.forcedAt ?? 0}`
       : ev.type === 'card' ? sentKey(ev)
         : ev.type === 'reassigned' ? noticeKey(ev)
-          : ev.type === 'returned' || ev.type === 'advice' ? pushbackNoticeKey(ev)
+          : ev.type === 'forwarded' ? departureKey(ev)
+            : ev.type === 'returned' || ev.type === 'advice' ? pushbackNoticeKey(ev)
             : undefined;
     if (key === undefined) return true;
     if (this.seen.has(key)) return false;
@@ -321,8 +322,9 @@ export class Client {
     return this.call('GET', `/v1/cards${filterParams(opts)}`);
   }
   get(id: string): Promise<{ card: Card; state: string; secrets?: SecretInfo[]; replaces?: CardReplace[] }> { return this.call('GET', `/v1/cards/${encodeURIComponent(id)}`); }
-  close(id: string, kind: CloseKind, outcome: string, ifUnanswered = false): Promise<Card> {
-    return this.call('POST', `/v1/cards/${encodeURIComponent(id)}/close`, { kind, outcome, ifUnanswered });
+  close(id: string, kind: CloseKind, outcome: string, ifUnanswered = false, agent?: string): Promise<Card> {
+    // A caller that names its session lets the inbox refuse to close a card that changed hands away from it.
+    return this.call('POST', `/v1/cards/${encodeURIComponent(id)}/close`, { kind, outcome, ifUnanswered, ...(agent === undefined ? {} : { agent }) });
   }
   /** Patch a card. The reply carries `fields`, the IDs of the new version, which differ from every earlier one's. */
   async patch(id: string, edits: { old: string; new: string }[], field?: string, pullRequests?: PullRequest | PullRequest[] | null): Promise<Card & { warning?: string; fields: FieldId[] }> {
@@ -379,6 +381,17 @@ export class Client {
   /** Forget a notice this process handed on but could not get acknowledged, so the copy the inbox sends on the next
    * connection reaches the handler instead of being dropped as one already seen. */
   releaseNotice(ev: Extract<AgentEvent, { type: 'reassigned' }>): void { this.seen.delete(noticeKey(ev)); }
+  /** Tell the inbox the session showed the notice that the person forwarded its card away, so the inbox stops sending
+   * it. The move's time names which forward the session read, so a late acknowledgment never marks a later one. */
+  ackDeparture(ev: Extract<AgentEvent, { type: 'forwarded' }>): Promise<Card> {
+    const at = ev.at;
+    return this.ackOrRelease<Card>(`/v1/cards/${encodeURIComponent(ev.card.id)}/ack`, { notice: 'forwarded', at }, () => this.releaseDeparture(ev));
+  }
+  releaseDeparture(ev: Extract<AgentEvent, { type: 'forwarded' }>): void { this.seen.delete(departureKey(ev)); }
+  /** The person forwards a waiting card to another agent, which takes it and its answer. */
+  forward(id: string, agent: string): Promise<Card> {
+    return this.call('POST', `/v1/cards/${encodeURIComponent(id)}/forward`, { to: agent });
+  }
   /** Tell the inbox the session has the card the person sent it, so the inbox stops sending it. Call it only once the
    * card reached the model: until then the inbox sends it again on each connection. */
   ackSent(ev: Extract<AgentEvent, { type: 'card' }>): Promise<SentCard> {
@@ -645,6 +658,11 @@ function noticeKey(ev: Extract<AgentEvent, { type: 'reassigned' }>): string {
   return `reassigned:${ev.card.id}:${ev.at}`;
 }
 
+/** The key that tells one forward away from this session from another: the card and the time the person moved it. */
+function departureKey(ev: Extract<AgentEvent, { type: 'forwarded' }>): string {
+  return `forwarded:${ev.card.id}:${ev.at}`;
+}
+
 /** The key that tells one triage pushback from another: the card and the record the inbox wrote, never the card's
  * version, since a card that moved on still carries the same judgement and one version can hold several of them. A
  * return the page or an extension on card.changed made appends no record, and every copy of that one send carries the
@@ -713,9 +731,18 @@ export function describeSentCard(ev: Extract<AgentEvent, { type: 'card' }>, base
   return `The person sent this session a card, ${ev.card.id}: "${ev.card.title}"${text}${appendix} Reply with a card of your own if there is something to say, and carry on with what you were doing.`;
 }
 
-/** The one line a session hears when the inbox gives it a card whose agent retired. */
+/** The one line a session hears when the inbox gives it a card whose agent retired, or one the person forwarded to it. */
 export function describeReassigned(ev: Extract<AgentEvent, { type: 'reassigned' }>): string {
+  if (ev.by === 'person') {
+    return `The person forwarded card ${ev.card.id} ("${ev.card.title}") from ${ev.from} to this session, so its answer comes here now. Read the card as theirs, answer it if it asks you something, and act on the answer as you would on the answer to your own card.`;
+  }
   return `Card ${ev.card.id} ("${ev.card.title}") was reassigned to you because ${ev.why}: it was ${ev.from}'s, and you are its nearest living ancestor. The answer comes to this session now.`;
+}
+
+/** The one line a session hears when the person forwards its card to another agent, so it stops waiting for an answer
+ * that goes elsewhere. */
+export function describeForwarded(ev: Extract<AgentEvent, { type: 'forwarded' }>): string {
+  return `The person forwarded card ${ev.card.id} ("${ev.card.title}") from this session to ${ev.to}, so the answer goes there now. Stop waiting for it: do not patch or close the card, and post a new card, with follows: "${ev.card.id}", if its question needs you again.`;
 }
 
 /** How each close kind reads in a late answer's first line, said to the agent that closed the card. */

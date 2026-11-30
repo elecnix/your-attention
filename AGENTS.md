@@ -61,6 +61,7 @@ test/browser/      Playwright on the page, two people in two browser contexts, a
 | any but `closed` | the person dismisses it, and the agent hears nothing | `closed` |
 | `open` | the person answers a system card, and the inbox applies the answer | `closed` |
 | `closed` | the person answers after the close | `answered` |
+| any | the person forwards the card to another agent | `open`, or the state its answer implies |
 | any but `closed` and `read` | its agent retires, and an ancestor runs | the same state, held by that ancestor |
 | `open` | its agent retires, and no ancestor runs | `orphaned` |
 

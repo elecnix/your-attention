@@ -850,7 +850,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
           // A null JSON body names no field, and the inbox refuses it rather than failing on a property read.
           return json(inbox.revokeGrant(me, b, String(body?.['field'] ?? '')));
         case 'close':
-          return json(publicCard(inbox.close(me, b, body['kind'] as CloseKind, String(body['outcome'] ?? ''), body['ifUnanswered'] === true)));
+          // A session names itself, so one that no longer holds a card it once posted cannot close it.
+          return json(publicCard(inbox.close(me, b, body['kind'] as CloseKind, String(body['outcome'] ?? ''), body['ifUnanswered'] === true, typeof body['agent'] === 'string' ? body['agent'] : undefined)));
         case 'dismiss':
           owner();
           return json(publicCard(inbox.dismiss(me, b, { values: body['values'], comment: body['comment'] })));
@@ -860,6 +861,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
         case 'ack':
           // `{notice: "reassigned", at}` acknowledges the notice of the change of hands at `at`, and leaves the answer alone.
           if (body?.['notice'] === 'reassigned') return json(inbox.ackNotice(me, b, body['at']));
+          // The agent the person forwarded a card away from hears it on its own stream, and acknowledges that notice here.
+          if (body?.['notice'] === 'forwarded') return json(inbox.ackDeparture(me, b, body['at']));
           return json(inbox.ack(me, b));
         case 'patch':
           // pullRequests is its own parameter, beside the text edits: null or an empty array clears it, and leaving it out
@@ -876,6 +879,9 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
           return json(publicCard(inbox.claim(me, b, String(body['agent'] ?? ''))));
         case 'reassign':
           return json(publicCard(inbox.reassign(me, b, body ?? {})));
+        case 'forward':
+          // The person hands a waiting card to an agent they pick, which takes it and its answer.
+          return json(publicCard(inbox.forward(me, b, body ?? {})));
         case 'draw-fault':
           return json(publicCard(inbox.drawFault(me, b, body)));
         case 'return':

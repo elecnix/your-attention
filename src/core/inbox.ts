@@ -19,7 +19,7 @@ import { LiveIndexStorage, revokedUnannounced, type LiveCard } from './live.ts';
 import { PinLock } from './pin.ts';
 import { PasskeyLock } from './passkey.ts';
 import { MemoryBlobs, type BlobStore, type Storage } from './storage.ts';
-import { cleanTags, SummarizedStorage, type AnswerSummary, type CardSummary, type ClearedCard } from './summary.ts';
+import { cleanTags, publicMove, SummarizedStorage, type AnswerSummary, type CardSummary, type ClearedCard } from './summary.ts';
 import { Usage } from './telemetry.ts';
 import { generateVapid, sendPush, b64urlDecode, type Vapid } from './webpush.ts';
 import { MAX_PULL_REQUESTS, MAX_TAGS } from './types.ts';
@@ -439,6 +439,8 @@ export const MAX_TAG_CHARS = 100;
 export const MAX_AGENT_CHARS = 80;
 /** The longest reason a reassignment keeps, such as `fix-login retired`. */
 export const MAX_REASSIGN_WHY = 200;
+/** Why a card the person forwarded changed hands, which the card keeps in place of a retirement. */
+export const FORWARDED_WHY = 'the person forwarded it';
 /** How long a sign-in code from the phone dialog works. */
 export const SIGN_IN_CODE_TTL_MS = 5 * 60 * 1000;
 const MAX_SIGN_IN_CODES = 5;
@@ -973,6 +975,11 @@ export class Inbox {
     if (kind === 'secret' && before?.kind !== 'secret') throw new InboxError(400, 'the secret card kind was removed. Place the secret widget in the card body instead: key = widget secret {"name": "API_KEY"}. The card_post tool fills its public key. A session that started before this change must restart to load that tool');
     const now = this.now();
     if (before && before.token !== caller.token && caller.role !== 'owner') throw new InboxError(403, 'another client owns this card');
+    // A card that changed hands belongs to the agent that holds it. A session that still posted under the old id, and
+    // often under the same token, would otherwise write itself back as the card's agent and drop the record of the move.
+    if (before?.reassignedFrom?.length && caller.role !== 'owner' && agent !== before.agent) {
+      throw new InboxError(409, `card ${id} belongs to ${before.agent} now: it changed hands, and a session that no longer holds it cannot revise it. Post a new card, with follows: "${id}", if its question needs you again`);
+    }
     // A card that carries an answer or a draft already names an option by its label. An id derived now would leave
     // that pick pointing at no option, so the card keeps its options as they are.
     const picked = !!this.store.get<Answer>('answers', id) || !!before?.closed?.draft;
@@ -1073,6 +1080,9 @@ export class Inbox {
       // A card triage sent back opens again when the agent revises it.
       closed: before?.closed?.kind === 'returned' ? undefined : before?.closed,
       replies: before?.replies ?? [],
+      // A revision changes what the card asks, never who holds it: the record of each change of hands stays, with the
+      // notice an agent that lost the card has not acknowledged.
+      ...(before?.reassignedFrom ? { reassignedFrom: before.reassignedFrom } : {}),
     };
     // The inbox's own system cards quote an agent's words, such as proposed guidance, and the page shows a diagram there as its source.
     if (!this.clientChecks && (kind !== 'system' || caller.token !== '')) requireChecked(findDiagrams(card), checked);
@@ -2640,9 +2650,13 @@ export class Inbox {
     return closed;
   }
 
-  /** The agent retracts its card or answers it itself. */
-  close(caller: Caller, id: string, kind: CloseKind, outcome: string, ifUnanswered = false): Card {
+  /** The agent retracts its card or answers it itself. `agent` is the id the session closes it as, and a session that no
+   * longer holds a card that changed hands cannot close it, whatever credential the two of them share. */
+  close(caller: Caller, id: string, kind: CloseKind, outcome: string, ifUnanswered = false, agent?: string): Card {
     const card = this.owned(caller, id);
+    if (agent !== undefined && caller.role !== 'owner' && agent !== card.agent) {
+      throw new InboxError(403, `card ${id} belongs to ${card.agent} now: it changed hands, and a session that no longer holds it cannot close it`);
+    }
     if (!CLOSE_KINDS.has(kind)) throw new InboxError(400, 'unknown close kind');
     const answer = this.store.get<Answer>('answers', id);
     if (ifUnanswered && answer) throw new InboxError(409, 'the person already answered this card');
@@ -2719,10 +2733,15 @@ export class Inbox {
   /** The owner hands a card whose agent retired to `to`, the nearest living ancestor of that agent, with the reason. With
    * no `to`, no ancestor is alive: the card stays where it is and reads `orphaned`, so it waits on the person. The card
    * keeps each change of hands, and the new agent's stream hears it once, now or when it next connects. */
-  reassign(caller: Caller, id: string, input: { to?: unknown; why?: unknown }): Card {
+  reassign(caller: Caller, id: string, input: { to?: unknown; why?: unknown; from?: unknown }): Card {
     if (caller.role !== 'owner') throw new InboxError(403, 'only the owner reassigns a card');
     const card = this.getCard(id);
     const why = typeof input.why === 'string' ? input.why.trim() : '';
+    // The watcher plans a move for the agent it read the card from. A card the person forwarded in between no longer
+    // holds that agent, and the plan says nothing about the one it holds now, so the plan does not apply.
+    if (input.from !== undefined && (typeof input.from !== 'string' || input.from !== card.agent)) {
+      throw new InboxError(409, `the card is with ${card.agent} now, so a move planned for ${String(input.from)} does not apply`);
+    }
     if (!why || why.length > MAX_REASSIGN_WHY || /[\r\n]/.test(why)) throw new InboxError(400, `why must be one line of 1 to ${MAX_REASSIGN_WHY} characters`);
     if (input.to !== undefined && input.to !== null && typeof input.to !== 'string') throw new InboxError(400, 'to must be an agent id, or null when no ancestor is alive');
     const to = typeof input.to === 'string' && input.to !== '' ? input.to : undefined;
@@ -2733,18 +2752,73 @@ export class Inbox {
     if (to === card.agent) throw new InboxError(409, `the card is already with ${to}`);
     // A second notice of the same retirement finds the card already waiting on the person, and changes nothing.
     if (!to && leftWithoutAgent(card)) return card;
+    return this.handOver(card, { ...(to ? { to } : {}), why });
+  }
+
+  /** The person forwards a card that waits for them to an agent they pick, which becomes its agent, so its answer goes
+   * there. Nothing picks the agent for them: the card keeps its id and its question, and the inbox records who moved it.
+   * Only a card nobody answered moves, because an answer the person already sent is no longer theirs to redirect. */
+  forward(caller: Caller, id: string, input: { to?: unknown }): Card {
+    if (caller.role !== 'owner') throw new InboxError(403, 'only the person forwards a card');
+    const card = this.getCard(id);
+    if (typeof input.to !== 'string' || !input.to.trim()) throw new InboxError(400, 'to must name the agent the card goes to');
+    const to = input.to.trim();
+    if (to.length > MAX_AGENT_CHARS) throw new InboxError(400, `to must be at most ${MAX_AGENT_CHARS} characters`);
+    if (to === SYSTEM_AGENT) throw new InboxError(400, 'the inbox posts under its own agent, which takes no card');
+    if (card.kind === 'system' || card.deliver !== 'stream') throw new InboxError(409, 'only a card that waits for the person changes hands');
+    // A blocked card and a dialog card are answered into the session that waits at its prompt. The agent the person
+    // picks has no prompt to fill, so the card would take an answer nothing reads, and its prompt would wait for ever.
+    if (card.kind === 'blocked' || card.dialog) throw new InboxError(409, 'this card waits at its own prompt, so its answer goes back to the session that opened it and the card cannot be forwarded');
+    if (to === card.agent) throw new InboxError(409, `the card is already with ${to}`);
+    return this.handOver(card, { to, why: FORWARDED_WHY, by: 'person' });
+  }
+
+  /** One change of hands, for a retirement the watcher reports and for a forward the person makes. A new holder gets the
+   * hour that an agent which never connected has before its card reads orphaned, takes the credential its agent last
+   * connected with, and hears the move on its stream, now or when it next connects. The agent that loses the card keeps
+   * the notice of the move, so it can hear that the card went away. */
+  private handOver(card: Card, move: { to?: string; why: string; by?: 'person' }): Card {
     const at = this.now();
-    const entry: Reassignment = { from: card.agent, ...(to ? { to } : {}), at, why };
-    // A new holder gets the hour that an agent which never connected has before its card reads orphaned.
-    const next: Card = { ...card, ...(to ? { agent: to, updatedAt: at, token: this.credentialFor(card, to) } : {}), reassignedFrom: [...(card.reassignedFrom ?? []), entry] };
-    this.store.put('cards', id, next);
-    this.emit({ type: 'change', card: id });
+    const { to } = move;
+    const entry: Reassignment = {
+      from: card.agent, ...(to ? { to } : {}), at, why: move.why,
+      ...(move.by ? { by: move.by } : {}),
+      // The credential the card leaves under is what its former agent acknowledges the notice with.
+      ...(to && card.token ? { fromToken: card.token } : {}),
+    };
+    const person = move.by === 'person';
+    // A new holder gets the hour that an agent which never connected has before its card reads orphaned. A card the
+    // person forwards is open again whatever its close said: its answer goes where they sent it, and the state then
+    // follows the answer, so an answered card reads answered until the new holder takes it.
+    const next: Card = {
+      ...card,
+      ...(to ? { agent: to, updatedAt: at, token: this.credentialFor(card, to) } : {}),
+      ...(person ? { closed: undefined, expiresAt: undefined } : {}),
+      reassignedFrom: [...(card.reassignedFrom ?? []), entry],
+    };
+    this.store.put('cards', card.id, next);
+    // The answer the person redirects waits for the agent that took the card, as a new answer does: it is stored, then
+    // delivered, then read again there, and the earlier holder's receipt says nothing about this one.
+    if (person && to && this.store.get<Answer>('answers', card.id)) this.redirectAnswer(card.id);
+    this.emit({ type: 'change', card: card.id });
     if (to) {
-      this.sendReassignments(to, { card: id });
-      // An answer the retired agent never received goes to the new holder, as a claim sends it.
+      this.sendReassignments(to, { card: card.id });
+      // An answer the earlier agent never received goes to the new holder, as a claim sends it.
       this.flush(to);
+      // The agent that lost the card may still run and still wait for an answer, so it hears where the card went.
+      if (person) this.sendDepartures({ card: card.id, at });
     }
-    return this.store.get<Card>('cards', id) ?? next;
+    return this.store.get<Card>('cards', card.id) ?? next;
+  }
+
+  /** A card the person forwards takes its answer with it, and the new holder has read none of it: the answer waits for that
+   * holder, and its delivery, its read receipt and any hold or late mark the earlier agent earned go. What the person
+   * sent stays, the values, the comment and the images. */
+  private redirectAnswer(id: string): void {
+    const answer = this.store.get<Answer>('answers', id);
+    if (!answer) return;
+    const { deliveredTo: _deliveredTo, late: _late, undelivered: _undelivered, held: _held, ...kept } = answer;
+    this.store.put<Answer>('answers', id, { ...kept, deliveredAt: null, readAt: null, forcedAt: null });
   }
 
   /** Tell this agent's streams about each card the inbox gave it whose notice no session acknowledged yet. A send only
@@ -2770,9 +2844,61 @@ export class Inbox {
       if (!WAITING_STATES.has(cardState(card, this.store.get<Answer>('answers', card.id)))) continue;
       const sent: Card = last.noticeSentAt !== undefined ? card : { ...card, reassignedFrom: [...card.reassignedFrom!.slice(0, -1), { ...last, noticeSentAt: this.now() }] };
       if (sent !== card) this.store.put('cards', card.id, sent);
-      const ev: AgentEvent = { type: 'reassigned', id: randomId(6), card: publicCard(sent), from: last.from, why: last.why, at: last.at };
+      const ev: AgentEvent = { type: 'reassigned', id: randomId(6), card: publicCard(sent), from: last.from, why: last.why, at: last.at, ...(last.by ? { by: last.by } : {}) };
       for (const send of subs) send(ev);
     }
+  }
+
+  /** Tell each agent the person forwarded a card away from, so a session that still waits for that card knows its answer
+   * goes elsewhere. A forward can move a card twice, and each loss is its own notice: one that a later notice replaced
+   * would leave the first agent waiting for an answer that never comes. `to` limits the send to the stream that just
+   * connected, and `card` to the card that just moved, as a reassignment notice does. A notice goes to the agent the card
+   * left, under the credential it left with, which a card the person posted lets any connection of that agent take. */
+  private sendDepartures(only: { card?: string; at?: number } & ({ to?: undefined } | { to: AgentSend; token: string; agent: string }) = {}): void {
+    const cards: Card[] = only.card
+      ? [this.getCard(only.card)]
+      : this.store.list<LiveCard>('live').filter((l) => l.left?.length)
+        .map((l) => this.store.get<Card>('cards', l.id)).filter((c): c is Card => !!c);
+    for (const card of cards) {
+      // A forward tells the agent it left. A connection hears every notice that still waits, and a move that just happened
+      // tells that one alone, so a card that moves twice does not repeat the notice the first agent already holds.
+      const pending = (card.reassignedFrom ?? []).filter((r) => r.by === 'person' && r.to !== undefined && r.leftReadAt === undefined && r.from !== card.agent && (only.at === undefined || r.at === only.at));
+      const at = this.now();
+      const sends: { entry: Reassignment; subs: AgentSend[] }[] = [];
+      const kept = new Map<Reassignment, Reassignment>();
+      for (const entry of pending) {
+        const subs = only.to
+          ? (entry.from === only.agent && this.tokenCarriesAs(entry.fromToken ?? '', only.token) ? [only.to] : [])
+          : this.streamsUnder(entry.from, entry.fromToken);
+        if (!subs.length) continue;
+        sends.push({ entry, subs });
+        kept.set(entry, entry.leftSentAt !== undefined ? entry : { ...entry, leftSentAt: at });
+      }
+      if (!sends.length) continue;
+      const sent: Card = { ...card, reassignedFrom: card.reassignedFrom!.map((r) => kept.get(r) ?? r) };
+      this.store.put('cards', card.id, sent);
+      for (const { entry, subs } of sends) {
+        const moved = kept.get(entry)!;
+        const ev: AgentEvent = { type: 'forwarded', id: randomId(6), card: publicCard(sent), from: moved.from, to: moved.to!, at: moved.at };
+        for (const send of subs) send(ev);
+      }
+    }
+  }
+
+  /** The agent the person forwarded a card away from acknowledges the notice, so the inbox stops sending it. Only a
+   * credential that held the card under the token it left with may acknowledge it, and `at` names the forward, so an
+   * acknowledgment of an earlier move that arrives late never marks a later one read. */
+  ackDeparture(caller: Caller, id: string, at: unknown): Card {
+    if (typeof at !== 'number') throw new InboxError(400, 'at must be the time of the forward the notice told of');
+    const card = this.getCard(id);
+    const entry = card.reassignedFrom?.find((r) => r.at === at && r.by === 'person' && r.to !== undefined);
+    if (!entry) throw new InboxError(404, 'no notice of a forward at that time for this card');
+    if (caller.role !== 'owner' && !this.tokenCarriesAs(entry.fromToken ?? '', caller.token)) throw new InboxError(403, 'another client held this card');
+    if (entry.leftReadAt !== undefined) return publicCard(card);
+    const next: Card = { ...card, reassignedFrom: card.reassignedFrom!.map((r) => (r === entry ? { ...r, leftReadAt: this.now() } : r)) };
+    this.store.put('cards', id, next);
+    this.emit({ type: 'change', card: id });
+    return publicCard(next);
   }
 
   /** The agent's session showed the notice of the change of hands at `at`, so the inbox stops sending it. Only the last
@@ -4204,6 +4330,8 @@ export class Inbox {
     this.flushSecretEnds(agent);
     // A card the inbox gave this agent while it was away, because the agent that asked retired.
     this.sendReassignments(agent, { to: send, token: caller.token });
+    // A card the person forwarded away from this agent while it was away, which its session still waits for.
+    this.sendDepartures({ to: send, token: caller.token, agent });
     this.flush(agent);
     // A card the person sent while this agent was away goes out as soon as it connects, as a waiting answer does, and
     // so does one no session acknowledged.
@@ -4264,7 +4392,12 @@ export class Inbox {
    * goes to the agent id whatever credential its stream uses, as a card the person sends to an agent does. A card a client
    * posted goes only to that client's connections, so another client with the same agent name never receives it. */
   private tokenCarries(card: Card, token: string): boolean {
-    const writer = card.token ?? '';
+    return this.tokenCarriesAs(card.token ?? '', token);
+  }
+
+  /** Whether a connection under `token` carries a card a client under `writer` posted, or a card the person posted with
+   * the owner token `writer`, which every connection of its agent takes. */
+  private tokenCarriesAs(writer: string, token: string): boolean {
     if (writer === token) return true;
     return writer !== '' && this.store.get<Token>('tokens', writer)?.role === 'owner';
   }
@@ -4275,6 +4408,20 @@ export class Inbox {
     for (const [k, subs] of this.agents) {
       const i = k.indexOf('\n');
       if (k.slice(i + 1) !== agent || !this.tokenCarries(card, k.slice(0, i))) continue;
+      out.push(...subs);
+    }
+    return out;
+  }
+
+  /** Every opened connection of `agent` under `token`, for a notice about a card the agent no longer holds, so the card's
+   * own credential cannot say which streams may take it. An unknown credential is the card the person posted: its
+   * owner token carries every connection of that agent. */
+  private streamsUnder(agent: string, token: string | undefined): AgentSend[] {
+    const out: AgentSend[] = [];
+    for (const [k, subs] of this.agents) {
+      const i = k.indexOf('\n');
+      if (k.slice(i + 1) !== agent) continue;
+      if (token !== undefined && !this.tokenCarriesAs(token, k.slice(0, i))) continue;
       out.push(...subs);
     }
     return out;
@@ -5173,10 +5320,13 @@ export function leftWithoutAgent(c: { agent: string; reassignedFrom?: Reassignme
 }
 
 export function publicCard(card: Card): Card {
-  const { token: _token, pushed: _pushed, ...rest } = card;
-  if (!rest.closed?.draft) return rest;
-  const { kind, outcome, at } = rest.closed;
-  return { ...rest, closed: { kind, outcome, at } };
+  const { token: _token, pushed: _pushed, reassignedFrom, ...rest } = card;
+  // The credential the card left under lets its former agent acknowledge the notice of the move, and belongs to nobody
+  // else, so no client reads it.
+  const shown = reassignedFrom ? { ...rest, reassignedFrom: reassignedFrom.map(publicMove) } : rest;
+  if (!shown.closed?.draft) return shown;
+  const { kind, outcome, at } = shown.closed;
+  return { ...shown, closed: { kind, outcome, at } };
 }
 
 /** A presence row without the id of the token its agent last connected with, which stays on the server as a card's

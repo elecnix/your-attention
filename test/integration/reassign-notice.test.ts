@@ -12,6 +12,8 @@ after(async () => { await h.stop(); });
 
 type Notice = Extract<AgentEvent, { type: 'reassigned' }>;
 const notices = (events: AgentEvent[], card: string): Notice[] => events.filter((e): e is Notice => e.type === 'reassigned' && e.card.id === card);
+type Departed = Extract<AgentEvent, { type: 'forwarded' }>;
+const departures = (events: AgentEvent[], card: string): Departed[] => events.filter((e): e is Departed => e.type === 'forwarded' && e.card.id === card);
 
 describe('the notice of a card that changed hands', () => {
   it('reaches the handler again on the next connection when its acknowledgment failed', async () => {
@@ -59,6 +61,46 @@ describe('the notice of a card that changed hands', () => {
       // The state a page reads never carries the connection credential the move recorded.
       assert.equal((await h.stored()).presence['claude:far-parent']?.token, undefined);
     } finally { listener.stop(); }
+  });
+
+  it('tells both agents when the person forwards a card: the one that took it, and the one that lost it', async () => {
+    const child = new Client({ url: h.server.url, token: h.agentToken });
+    const parent = new Client({ url: h.server.url, token: h.agentToken });
+    assert.equal((await h.postAsAgent({ id: 'rn-forward', agent: 'claude:child', title: 'Which schema?' })).status, 201);
+    const lost = h.listen(child, 'claude:child');
+    const took = h.listen(parent, 'claude:parent');
+    try {
+      await until(async () => (await h.stored()).presence['claude:parent']?.online);
+      const forward = await h.owner('POST', '/v1/cards/rn-forward/forward', { to: 'claude:parent' });
+      assert.equal(forward.status, 200);
+      const arrival = await until(() => notices(took.events, 'rn-forward')[0]);
+      assert.equal(arrival.by, 'person', 'the agent that took the card reads the move as the person\'s');
+      assert.equal(arrival.from, 'claude:child');
+      const departure = await until(() => departures(lost.events, 'rn-forward')[0]);
+      assert.equal(departure.from, 'claude:child');
+      assert.equal(departure.to, 'claude:parent');
+      // Each agent acknowledges its own notice, and the card's state stays waiting on the person.
+      await parent.ackNotice(arrival);
+      await child.ackDeparture(departure);
+      assert.equal((await h.card('rn-forward'))?.agent, 'claude:parent');
+      // The answer goes to the agent that took the card, and the agent that lost it hears no answer.
+      assert.equal((await h.owner('POST', '/v1/cards/rn-forward/answer', { comment: 'The second one.' })).status, 200);
+      const answer = await until(() => took.events.find((e) => e.type === 'answer' && e.card.id === 'rn-forward'));
+      assert.ok(answer.type === 'answer');
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(lost.events.filter((e) => e.type === 'answer' && e.card.id === 'rn-forward').length, 0);
+      // An acknowledged departure notice does not come again on the next connection.
+      lost.stop();
+      await lost.ended;
+      const again = h.listen(child, 'claude:child');
+      await until(() => again.events.find((e) => e.type === 'hello'));
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(departures(again.events, 'rn-forward').length, 0);
+      again.stop();
+    } finally {
+      lost.stop();
+      took.stop();
+    }
   });
 
   it('drops a second copy of a notice the handler already has, while its acknowledgment is still to come', async () => {

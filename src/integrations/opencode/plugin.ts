@@ -5,7 +5,7 @@
 // OpenCode hands plugins its own Zod, as tool.schema from @opencode-ai/plugin, and wants tool arguments in it.
 // The plugin takes that Zod as an argument, so this package needs no Zod of its own.
 import os from 'node:os';
-import { Client, describeAdvice, describeAnswer, describeOpenCards, describeReassigned, describeReturned, describeSentCard, loadConfig, NO_INBOX, waitForConfig } from '../../client.ts';
+import { Client, describeAdvice, describeAnswer, describeForwarded, describeOpenCards, describeReassigned, describeReturned, describeSentCard, loadConfig, NO_INBOX, waitForConfig } from '../../client.ts';
 import type { AgentEvent, Origin } from '../../core/types.ts';
 import { herdrPlace } from '../herdr/place.ts';
 import { runTool } from '../run-tool.ts';
@@ -131,6 +131,12 @@ export function createPlugin(z: unknown) {
           const receipt = `notice ${ev.id}`;
           pending.set(receipt, () => box.ackNotice(ev));
           await send(session, `[your-attention ${receipt}] ${describeReassigned(ev)}`);
+          return;
+        }
+        if (ev.type === 'forwarded') {
+          const receipt = `notice ${ev.id}`;
+          pending.set(receipt, () => box.ackDeparture(ev));
+          await send(session, `[your-attention ${receipt}] ${describeForwarded(ev)}`);
           return;
         }
         if (ev.type === 'revoke') {

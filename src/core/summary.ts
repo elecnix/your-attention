@@ -4,7 +4,7 @@
 // only those of the cards it shows. A hosted request gets 10 ms of CPU time, too little to read every whole card.
 import { randomId } from './crypto.ts';
 import type { Collection, SearchHit, Storage } from './storage.ts';
-import { MAX_TAG_CHARS, MAX_TAGS, type Answer, type Card } from './types.ts';
+import { MAX_TAG_CHARS, MAX_TAGS, type Answer, type Card, type Reassignment } from './types.ts';
 
 /** The most cards the hosted inbox's state shows, so its request fits 10 ms of CPU time. wrangler.jsonc sets it in SHOWN_CARDS_LIMIT. */
 export const HOSTED_SHOWN_CARDS = 500;
@@ -18,6 +18,13 @@ const MAX_LINKS = 20;
 export function tagText(text: string): string {
   // `\s` covers the line breaks a renderer honours except NEL, which JSON.stringify emits raw, so it goes too.
   return text.replace(/[\s\u0085\u2028\u2029]+/g, ' ').trim().slice(0, MAX_TAG_CHARS);
+}
+
+/** One change of hands as a client reads it: without the credential the card left under, which only the agent that lost
+ * the card uses to acknowledge the notice of the move. */
+export function publicMove(r: Reassignment): Reassignment {
+  const { fromToken: _fromToken, ...move } = r;
+  return move;
 }
 
 /** A card's tags as the inbox stores them, at most MAX_TAGS, with an empty key dropped. */
@@ -103,7 +110,7 @@ export function summarize(card: Card, answer: Answer | undefined): CardSummary {
     triage: card.triage ? { state: card.triage.state } : undefined,
     links: links.length ? links : undefined, preview: text ? text.slice(0, PREVIEW_CHARS) : undefined,
     answer: answer ? { version: answer.version, savedAt: answer.savedAt, deliveredAt: answer.deliveredAt, readAt: answer.readAt, forcedAt: answer.forcedAt, ...(answer.undelivered ? { undelivered: answer.undelivered } : {}), ...(answer.held ? { held: answer.held } : {}) } : undefined,
-    lastReassignment: card.reassignedFrom?.at(-1),
+    lastReassignment: card.reassignedFrom?.at(-1) && publicMove(card.reassignedFrom.at(-1)!),
     rev: randomId(6),
   };
 }

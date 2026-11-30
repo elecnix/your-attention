@@ -233,7 +233,7 @@ export async function runTool(ctx: ToolContext, name: string, args: Record<strin
       return `The inbox issued a code from the key ${r.key} for "${r.purpose}". ${line}`;
     }
     case 'card_close':
-      await inbox.close(String(args['card_id']), args['kind'] as CloseKind, String(args['outcome'] ?? ''));
+      await inbox.close(String(args['card_id']), args['kind'] as CloseKind, String(args['outcome'] ?? ''), false, agent);
       // A card the agent takes back asks for nothing more, so a command that reads its name stops waiting on it.
       ctx.secrets.forgetCard(String(args['card_id']));
       return 'Closed.';
