@@ -175,6 +175,17 @@ describe('granting a secret_access field', () => {
     assert.equal(await openSealed(keys.privateKey, v.sealed), 'postgres://demo:not-real@localhost/demo');
   });
 
+  it('refuses a grant on a card that delivers to no session, before any source releases a value', async () => {
+    const { inbox, keys, released } = await setup();
+    inbox.postCard(agent, { id: 'a1', agent: 's1', title: 'Database?', body: accessBody(keys.publicKey), deliver: 'none' });
+    await assert.rejects(inbox.answer('a1', { values: { DATABASE_URL: grant() } }), rejects(409, /this card sends its answer to no session, so the inbox takes no value for this field/));
+    assert.deepEqual(released, [], 'the source released nothing');
+    assert.equal(inbox.state().answers['a1'], undefined, 'nothing is stored');
+    // A decline is no value, so it still goes.
+    const declined = await inbox.answer('a1', { values: { DATABASE_URL: { decline: true } } });
+    assert.deepEqual(declined.values['DATABASE_URL'], { decline: true });
+  });
+
   it('caps the ceiling at 24 hours after the answer, and refuses one already past', async () => {
     const { inbox, keys } = await setup();
     inbox.postCard(agent, { id: 'a1', agent: 's1', title: 'Database?', body: accessBody(keys.publicKey) });

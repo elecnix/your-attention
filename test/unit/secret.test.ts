@@ -12,6 +12,7 @@ import { SecretRequests } from '../../src/integrations/secrets.ts';
 import { cardTools } from '../../src/integrations/tools.ts';
 import type { Client } from '../../src/client.ts';
 import type { Card, NewCard } from '../../src/core/types.ts';
+import type { AgentEvent } from '../../src/core/types.ts';
 import { seal } from '../../web/sealed.js';
 import { withoutIds } from './fixture.ts';
 
@@ -190,6 +191,25 @@ describe('the secret widget', () => {
     const last = seen.filter((e) => e.hook === 'answer.saved').at(-1);
     assert.deepEqual(last?.answer?.previous.map((p) => p.values), [{ note: 'first' }]);
     assert.doesNotMatch(JSON.stringify(last?.answer), /A256GCM/);
+  });
+
+  it('refuses a sealed value on a card that delivers to no session, and stores no answer', async () => {
+    const inbox = new Inbox(new MemoryStorage());
+    const { keys, body } = await secretBody('OLLAMA_API_KEY');
+    // A card that only shows state: no stream takes its answer, so a value sealed there would open in no session.
+    inbox.postCard(agent, { id: 'nobody-hears', agent: 's1', title: 'Key?', body, deliver: 'none' });
+    const heard: AgentEvent[] = [];
+    inbox.connect(agent, 's1', (ev) => heard.push(ev));
+    await assert.rejects(
+      inbox.answer('nobody-hears', { values: { OLLAMA_API_KEY: await seal(keys.publicKey, 'sk-not-real') } }),
+      (e: Error & { status?: number }) => e.status === 409 && /^OLLAMA_API_KEY: this card sends its answer to no session, so the inbox takes no value for this field\. Ask the agent to post a card that waits for an answer\.$/.test(e.message),
+    );
+    assert.equal(inbox.state().answers['nobody-hears'], undefined, 'nothing is stored');
+    assert.deepEqual(inbox.listSecrets(owner), [], 'no record of a value nobody could open');
+    assert.deepEqual(heard.filter((e) => e.type === 'answer'), []);
+    // An empty field declines, so the person still answers the card, and the inbox keeps that answer.
+    const empty = await inbox.answer('nobody-hears', { values: { OLLAMA_API_KEY: '' } });
+    assert.deepEqual(empty.values, {});
   });
 
   it('describes a sealed value to the agent without its ciphertext', async () => {
