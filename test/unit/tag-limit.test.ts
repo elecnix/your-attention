@@ -7,7 +7,7 @@ import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import { DEFAULT_MAX_TAG_CHARS, type AgentEvent, type Card } from '../../src/core/types.ts';
 import { cardTools } from '../../src/integrations/tools.ts';
 import { buildQueue, groupByFits, type InboxState } from '../../web/queue.js';
-import { agent, httpInbox } from './fixture.ts';
+import { agent, httpInbox, oneCardInbox } from './fixture.ts';
 
 const fresh = (store = new MemoryStorage()) => new Inbox(store, () => 1_000, new MemoryBlobs());
 const shown = (inbox: Inbox, id: string) => inbox.summaryState().cards.find((c) => c.id === id)?.tags;
@@ -16,8 +16,9 @@ const refusal = (fn: () => unknown): string => {
   throw new Error('expected a refusal');
 };
 
-/** A card as an inbox from before the limit stored it: its tags went in whole, whatever their length. */
-const legacy = (id: string, tags: Record<string, string>): Card => ({ id, agent: 's1', token: 'ta', kind: 'ask', title: 'old', priority: 'now', deliver: 'stream', version: 1, createdAt: 1, updatedAt: 1, replies: [], tags });
+/** A card as an inbox from before the limit stored it: the card the fixture posts, with tags it stored whole whatever
+ * their length. */
+const legacy = (id: string, tags: Record<string, string>): Card => ({ ...oneCardInbox().getCard('c1'), id, tags });
 
 describe('the tag limit', () => {
   it('is 64 characters unless the owner changes it', () => {
@@ -96,7 +97,7 @@ describe('the tag limit', () => {
     inbox.setSettings({ maxTagChars: 16 });
     assert.equal(shown(inbox, 'old')?.['triage'], long.slice(0, 16));
     // A patch keeps the card's tags as they are, so the stored tag stays and still shows cut.
-    inbox.patchCard(agent, 'old', [{ old: 'old', new: 'old, revised' }], 'title');
+    inbox.patchCard(agent, 'old', [{ old: 'Which one?', new: 'Which one, revised?' }], 'title');
     assert.equal(shown(inbox, 'old')?.['triage'], long.slice(0, 16));
   });
 
@@ -143,7 +144,7 @@ describe('the page and the tag limit', () => {
     // Two values a person reads as one, because they part company past the 64th character.
     const first = `${'r'.repeat(64)}-one`;
     const second = `${'r'.repeat(64)}-two`;
-    store.put('cards', 'a', legacy('a', { repo: first }));
+    store.put('cards', 'a', { ...legacy('a', { repo: first }), createdAt: 1 });
     store.put('cards', 'b', { ...legacy('b', { repo: second }), createdAt: 2 });
     const old = fresh(store);
     const summaries = old.summaryState() as unknown as InboxState;
