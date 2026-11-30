@@ -26,48 +26,39 @@ export const AGENT_ID = /^\S{1,80}$/;
 /** How long a device has to compute a code after a redemption asks it. A code lives 30 seconds, so a wait past this
  * fails the redemption instead of handing back a step that has gone. */
 export const MINT_MS = 15_000;
-/** A device id, as the page that keeps a key pair makes it, or as a client chose one. */
-export const DEVICE_ID = /^[\w-]{4,64}$/;
+/** The opening secret, as a client holds it and sends it: 32 bytes as 64 lowercase hex digits. */
+export const KEK_TEXT = /^[0-9a-f]{64}$/;
+/** The bytes the opening secret is made of, so a client can make one. */
+export const KEK_BYTES = 32;
 
-/** A device that stores the sealed copy of at least one key: the page that enrolled it, or one a client sealed to. */
-export interface OtpDevice {
-  id: string;
-  name: string;
-  /** The device's RSA public key as JSON Web Key text. Only the device holds the private half, so an inbox cannot open
-   * a wrap. */
-  publicKey: string;
-  enrolledAt: number;
+/** One key's bytes, sealed under the opening secret with AES-256-GCM, the label as associated data so a box cannot be
+ * moved to another key. The inbox stores this and cannot open it: a client supplies the secret for one mint. */
+export interface OtpSeal {
+  iv: string;
+  data: string;
 }
 
-/** A device as the owner reads it, with the keys it stores the only wrap of. */
-export interface OtpDeviceInfo extends OtpDevice {
-  keys: string[];
-}
-
-/** What the inbox asks a device for: the wrap it stores, the checksum of the key's bytes, and the card's public key
- * the code is sealed to. A device opens the wrap, checks the bytes against the checksum, computes the code, and seals
- * it to the card's key. */
-export interface OtpMint {
-  type: 'otp.mint';
+/** What a hosted inbox asks the page for, when a redemption needs a code: the opening secret alone. The inbox reads the
+ * key, checks its checksum, computes one code, and drops both before it answers. */
+export interface OtpOpen {
+  type: 'otp.open';
   id: string;
-  device: string;
   key: string;
   purpose: string;
   field: string;
   card: string;
-  wrapped: Sealed;
-  checksum: string;
   publicKey: string;
   deadline: number;
 }
 
-/** What a hosted inbox stores for one key: a wrap per device that sealed it, or a row the Worker-secret scheme wrote,
+/** What a hosted inbox stores for one key: a box under the opening secret, or a row the Worker-secret scheme wrote,
  * which this inbox no longer opens. */
-export type StoredOtpKey = { kind: 'device'; wraps: Record<string, Sealed> } | { kind: 'legacy' };
+export type StoredOtpKey = { kind: 'box'; box: OtpSeal } | { kind: 'legacy' };
 
 /** Where an inbox keeps its keys, and what a redemption needs from it. Your own inbox writes a file of mode 0600 in its
- * home folder, and reads a key inside a redemption to compute one code. The hosted inbox stores only what a device
- * sealed: it never opens a wrap, and a redemption asks a device that stores one for the code. */
+ * home folder, and reads a key inside a redemption to compute one code. A hosted inbox stores only bytes sealed under
+ * the opening secret its paired clients hold, which it never keeps: a redemption takes that secret from the page for
+ * one code, and writes neither. */
 export interface FileOtpKeys {
   readonly mode: 'file';
   /** Which inbox holds the keys, and how, in a phrase the card shows: "your own inbox on mbp, in a file only its
@@ -79,21 +70,19 @@ export interface FileOtpKeys {
   remove(label: string): Promise<void>;
 }
 
-export interface DeviceOtpKeys {
-  readonly mode: 'device';
+export interface SealedOtpKeys {
+  readonly mode: 'sealed';
   readonly holder: string;
-  /** Add `device`'s wrap of the key's bytes, keeping the wraps of the other devices. */
-  save(label: string, device: string, wrapped: Sealed): Promise<void>;
-  /** The wraps this inbox stores for a key, or the mark of a row an earlier scheme wrote, which it cannot open. */
+  /** Store the box a client sealed, over any box this label had. */
+  save(label: string, box: OtpSeal): Promise<void>;
+  /** The box this inbox stores for a key, or the mark of a row an earlier scheme wrote, which it cannot open. */
   load(label: string): Promise<StoredOtpKey | undefined>;
-  /** Drop one device's wrap, as removing the device does. */
-  drop(label: string, device: string): Promise<void>;
   remove(label: string): Promise<void>;
 }
 
-export type OtpKeyStore = FileOtpKeys | DeviceOtpKeys;
+export type OtpKeyStore = FileOtpKeys | SealedOtpKeys;
 
-/** What the inbox keeps about an enrolled key in its own storage. The key itself stays in the key store. */
+/** What the inbox keeps about an enrolled key in its own storage. The key itself lives in the key store. */
 export interface OtpKeyRecord {
   label: string;
   /** The agent ids that may post a card for this key. */
@@ -101,9 +90,9 @@ export interface OtpKeyRecord {
   /** SHA-256 of the key's bytes, hex, taken at enrollment, so a key that changed in storage is refused. */
   checksum: string;
   enrolledAt: number;
-  /** The devices that store a wrap of this key, by id. A hosted inbox reads it to know whom to ask for a code. The
-   * wraps themselves sit in the key store, keyed by the same ids. */
-  devices?: string[];
+  /** Set on a key a hosted inbox sealed under the opening secret. A record without it is a row the Worker-secret scheme
+   * wrote, which this inbox no longer opens, and which the person enrolls again. */
+  sealed?: 'opening-secret';
   /** When the inbox last issued a code from this key. Never which code. */
   lastIssuedAt?: number;
 }
@@ -114,8 +103,6 @@ export interface OtpKeyInfo {
   allow: string[];
   enrolledAt: number;
   lastIssuedAt?: number;
-  /** The devices that store a wrap of this key, by id. */
-  wraps?: string[];
   /** A key the Worker-secret scheme enrolled, which this inbox no longer opens: it needs enrolling again. */
   legacy?: true;
 }
@@ -123,6 +110,44 @@ export interface OtpKeyInfo {
 /** What a hosted inbox says about a key an earlier scheme enrolled: it opens nothing, and the person enrolls it again. */
 export function otpLegacyText(label: string): string {
   return `the key ${label} was enrolled under the Worker-secret scheme this inbox no longer opens: enroll it again from the page, or with \`your-attention otp enroll ${label}\`. The inbox sent no code`;
+}
+
+const b64 = (bytes: Uint8Array): string => btoa(String.fromCharCode(...bytes));
+const unb64 = (text: string): Uint8Array => Uint8Array.from(atob(String(text)), (c) => c.charCodeAt(0));
+
+/** The opening secret as an AES-GCM key, or a refusal that says what a client sends. */
+async function kekKey(kek: string): Promise<CryptoKey> {
+  if (!KEK_TEXT.test(kek)) throw new InboxError(400, "the opening secret is 32 bytes as 64 lowercase hex digits, such as the one `your-attention otp kek` prints");
+  const raw = new Uint8Array(KEK_BYTES);
+  for (let i = 0; i < KEK_BYTES; i++) raw[i] = parseInt(kek.slice(i * 2, i * 2 + 2), 16);
+  return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+/** A new opening secret, for the client that makes the first copy of it. */
+export function newKek(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(KEK_BYTES)), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** Seal one key's bytes under the opening secret, with its label as associated data. */
+export async function sealOtpKey(kek: string, label: string, bytes: Uint8Array): Promise<OtpSeal> {
+  const key = await kekKey(kek);
+  const iv = crypto.getRandomValues(new Uint8Array(new ArrayBuffer(12)));
+  const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: new TextEncoder().encode(label) }, key, new Uint8Array(bytes));
+  return { iv: b64(iv), data: b64(new Uint8Array(data as ArrayBuffer)) };
+}
+
+export const isOtpSeal = (v: unknown): v is OtpSeal =>
+  !!v && typeof v === 'object' && typeof (v as OtpSeal).iv === 'string' && typeof (v as OtpSeal).data === 'string';
+
+/** Open one key's bytes, refusing when the secret is not the one that sealed them or the box moved to another label. */
+export async function openOtpKey(kek: string, label: string, box: OtpSeal): Promise<Uint8Array> {
+  const key = await kekKey(kek);
+  try {
+    const opened = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(box.iv) as BufferSource, additionalData: new TextEncoder().encode(label) }, key, unb64(box.data) as BufferSource);
+    return new Uint8Array(opened);
+  } catch {
+    throw new InboxError(400, `the opening secret does not open the key ${label}: a wrong secret leaves every byte of it closed, so nothing was enrolled or issued`);
+  }
 }
 
 /** A ticket the person's approval minted, in the inbox's storage. */

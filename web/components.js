@@ -1,7 +1,7 @@
 // The parts of the page, each one renderable alone, as the stories do.
 import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, api, h, store, time } from './env.js';
 import { disablePush, enablePush, isIos, pushSupport } from './push.js';
-import { deviceRecord, enroll as enrollCodeKey, ensureDevice } from './otp-device.js';
+import { enroll as enrollCodeKey, forgetKek, kek, saveKek } from './otp-device.js';
 import { cardAge } from './age.js';
 import { extendLibrary } from './library-spec.js';
 import { bodyFaults, fallbackSources } from './body-faults.js';
@@ -670,7 +670,7 @@ function OneTimeCode({ props }) {
     h('div', { role: 'group', 'aria-label': `Approve or decline the code from ${key}`, className: 'access-group' },
       option('approve', `Approve one code from ${key}`, 'The agent gets a ticket that gives it one fresh code within 10 minutes. You never see the code.'),
       option('decline', 'Decline', 'The agent gets no ticket and no code.')),
-    h('span', { className: 'hint' }, 'The code goes to the asking session only, sealed to its key. The inbox records when it issued a code, never which one.'));
+    h('span', { className: 'hint' }, 'Approving is what releases the code: the inbox mints it from the opening secret when the session redeems the ticket, so a publish always passes through you. The code goes to the asking session only, sealed to its key, and the inbox records when it issued a code, never which one.'));
 }
 
 // OtpEnroll(name, key, allow, purpose): the enrolment of a one-time code key, which the otp_enroll widget places. The
@@ -711,12 +711,14 @@ function OtpEnroll({ props }) {
   const [code, setCode] = React.useState(() => held()?.code ?? '');
   const [allow, setAllow] = React.useState(() => (held()?.allow ?? sessionsOf(props.allow)).join(' '));
   const [store, setStore] = React.useState(null);
+  const [holds, setHolds] = React.useState(null);
   const [error, setError] = React.useState('');
   const [, redraw] = React.useState(0);
   React.useEffect(() => { const f = () => redraw((n) => n + 1); secretWatchers.add(f); return () => { secretWatchers.delete(f); }; }, []);
   React.useEffect(() => {
     let live = true;
     keyStore().then((s) => { if (live) setStore(s); }, (e) => { if (live) setError(String(e.message || e)); });
+    kek().then((k) => { if (live) setHolds(k ?? null); }, () => {});
     return () => { live = false; };
   }, []);
   // A revision of the card may change the label or the purpose, which the person read before typing the key: the field
@@ -737,10 +739,16 @@ function OtpEnroll({ props }) {
   if (!store) return h('div', { className: 'hint', role: 'status' }, 'Reading how this inbox keeps its keys…');
   // A key an inbox of your own keeps sits in a file only that inbox's user writes, so a page enrols none: the card
   // says so rather than asking for a key it cannot store.
-  if (store.mode !== 'device') {
+  if (store.mode !== 'sealed') {
     return h('fieldset', { className: 'secret otp-enrol' },
       h('legend', null, `Enrol the key ${label}`),
       h('div', { className: 'note' }, `${store.holder[0]?.toUpperCase()}${store.holder.slice(1)}. This page cannot write that file, so enroll the key from the command line: `, h('code', null, `your-attention otp enroll ${label}`)));
+  }
+  // The key is sealed under the opening secret this browser must hold to seal another one.
+  if (!holds) {
+    return h('fieldset', { className: 'secret otp-enrol' },
+      h('legend', null, `Enrol the key ${label}`),
+      h('div', { className: 'note' }, 'This browser holds no opening secret yet. Paste the one `your-attention otp kek` prints into the one-time codes panel, then enroll here.'));
   }
   return h('fieldset', { className: 'secret otp-enrol' },
     h('legend', null, `Enrol the key ${label}`),
@@ -1815,14 +1823,14 @@ export function DevicesLink() {
       h('div', { className: 'qr-actions' }, h('button', { type: 'button', className: 'btn primary', onClick: close, autoFocus: confirming === null }, 'Close'))));
 }
 
-/** The one-time code keys of a hosted inbox, and the devices that store them. This browser can be one: it keeps a key
- * pair that never leaves it, seals each key the person enrolls, and computes a code while the page is open. The inbox
- * stores only the wraps, so a code needs a device online, and a code while the device is asleep cannot happen. */
-export function OneTimeCodesLink({ onDevice = () => {}, startOpen = false, device = undefined }) {
+/** The one-time code keys of a hosted inbox, and the opening secret that seals them. Every key is ciphertext under that
+ * secret, which this browser may hold: it sends the secret for one mint, the inbox opens the key, computes one code and
+ * drops both, so nothing rests in the inbox and a dump of its storage opens nothing. */
+export function OneTimeCodesLink({ onKek = () => {}, startOpen = false, holds = undefined }) {
   const [open, setOpen] = React.useState(startOpen);
   const [list, setList] = React.useState(null);
-  const [devices, setDevices] = React.useState(null);
-  const [mine, setMine] = React.useState(device ?? null);
+  const [held, setHeld] = React.useState(holds ?? null);
+  const [paste, setPaste] = React.useState('');
   const [error, setError] = React.useState(null);
   const [busy, setBusy] = React.useState(null);
   const [confirming, setConfirming] = React.useState(null);
@@ -1833,11 +1841,10 @@ export function OneTimeCodesLink({ onDevice = () => {}, startOpen = false, devic
     if (!res.ok) throw new Error(((await res.json().catch(() => ({}))).error) || 'The inbox refused that.');
     return res.json().catch(() => ({}));
   };
-  const load = () => Promise.all([fetch(`${BASE}v1/otp/keys`), fetch(`${BASE}v1/otp/devices`), device === undefined ? deviceRecord().catch(() => undefined) : Promise.resolve({ id: device })])
-    .then(async ([keys, all, record]) => {
+  const load = () => Promise.all([fetch(`${BASE}v1/otp/keys`), holds === undefined ? kek() : Promise.resolve(holds)])
+    .then(async ([keys, mine]) => {
       setList(keys.ok ? await keys.json() : null);
-      setDevices(all.ok ? (await all.json()).devices : []);
-      setMine(record ? record.id : null);
+      setHeld(mine ?? null);
       setError(null);
     }, (e) => setError(e.message || 'The list did not load.'));
   React.useEffect(() => {
@@ -1845,12 +1852,21 @@ export function OneTimeCodesLink({ onDevice = () => {}, startOpen = false, devic
     if (ref.current && !ref.current.open) ref.current.showModal();
     load();
   }, [open]);
-  const close = () => { ref.current?.close(); setOpen(false); setList(null); setDevices(null); setError(null); setConfirming(null); };
-  // The device key is made here, in this browser, and registered with its public half alone.
-  const useThisBrowser = () => {
-    setBusy('this browser');
-    ensureDevice(BASE)
-      .then((record) => { setMine(record.id); onDevice(record.id); return load(); }, (e) => setError(e.message || 'This browser did not become a device.'))
+  const close = () => { ref.current?.close(); setOpen(false); setList(null); setHeld(null); setError(null); setConfirming(null); setPaste(''); };
+  // The opening secret is the person's, made by `your-attention otp kek`: this browser keeps its copy, and the inbox
+  // never has one.
+  const keep = (e) => {
+    e.preventDefault();
+    setBusy('kek');
+    setError(null);
+    saveKek(paste)
+      .then((value) => { setPaste(''); setHeld(value); onKek(); return load(); }, (err) => setError(err.message || 'This browser did not keep it.'))
+      .finally(() => setBusy(null));
+  };
+  const forget = () => {
+    setBusy('forget');
+    forgetKek()
+      .then(() => { setHeld(null); setConfirming(null); onKek(); }, (err) => setError(err.message || 'It stayed.'))
       .finally(() => setBusy(null));
   };
   const submit = (e) => {
@@ -1868,16 +1884,9 @@ export function OneTimeCodesLink({ onDevice = () => {}, startOpen = false, devic
       .then(() => load(), (e) => setError(e.message || 'The key stayed.'))
       .finally(() => { setBusy(null); setConfirming(null); });
   };
-  const removeDevice = (id) => {
-    setBusy(id);
-    write('DELETE', `v1/otp/devices/${encodeURIComponent(id)}`)
-      .then(() => load(), (e) => setError(e.message || 'The device stayed.'))
-      .finally(() => { setBusy(null); setConfirming(null); });
-  };
-  const nameOf = (id) => (devices || []).find((d) => d.id === id)?.name || id;
   const fact = (k) => [
     k.allow?.length ? `Sessions that may ask: ${k.allow.join(', ')}` : 'No session may ask for it yet',
-    k.legacy ? 'sealed under the old Worker-secret scheme, which this inbox no longer opens: enroll it again' : k.wraps?.length ? `sealed to ${k.wraps.map(nameOf).join(', ')}` : '',
+    k.legacy ? 'sealed under the old Worker-secret scheme, which this inbox no longer opens: enroll it again' : '',
   ].filter(Boolean).join(' · ');
   return h(React.Fragment, null,
     h(BarIconButton, { className: 'codes-open', label: 'One-time codes', onClick: () => setOpen(true) },
@@ -1889,13 +1898,21 @@ export function OneTimeCodesLink({ onDevice = () => {}, startOpen = false, devic
       !list && !error && h('p', { className: 'muted' }, 'Reading the list…'),
       list && h('p', null, `${list.holder[0].toUpperCase()}${list.holder.slice(1)}.`),
       list && list.mode === 'file' && h('p', { className: 'muted' }, 'This inbox reads its keys in a file only its user reads. Enroll one from the command line: ', h('code', null, 'your-attention otp enroll <label> --allow <session id>')),
-      list && list.mode === 'device' && h(React.Fragment, null,
-        h('p', null, mine
-          ? 'This browser stores a key for the codes it computes. Keep this page open while an agent redeems a ticket, because the inbox cannot compute a code itself.'
-          : 'A code is computed by a device that stores the key, so this inbox needs one of them online. A code while the device is asleep cannot happen.'),
-        !mine && h('div', { className: 'usage-actions' },
-          h('button', { type: 'button', className: 'btn primary', onClick: useThisBrowser, disabled: busy !== null }, busy === 'this browser' ? 'Making a key…' : 'Use this browser for one-time codes')),
-        mine && h('form', { className: 'usage-notice', 'aria-label': 'Enroll a one-time code key', onSubmit: submit },
+      list && list.mode === 'sealed' && h(React.Fragment, null,
+        h('p', null, held
+          ? 'This browser holds the opening secret, so it can supply it when a session redeems an approved card. The inbox opens one key with it, computes one code, and drops both before it answers.'
+          : 'A code is minted from the opening secret your clients hold. Paste this browser\'s copy to let an approved card release a code here.'),
+        !held && h('form', { className: 'usage-notice', 'aria-label': 'Paste the opening secret', onSubmit: keep },
+          h('label', null, 'The opening secret ', h('input', { value: paste, onChange: (e) => setPaste(e.target.value), placeholder: '64 hex digits', autoComplete: 'off', spellCheck: false, style: { width: '100%' } })),
+          h('p', { className: 'muted' }, 'Make one with ', h('code', null, 'your-attention otp kek'), ', which prints it once and keeps it in a file only you read.'),
+          h('div', { className: 'usage-actions' }, h('button', { type: 'submit', className: 'btn primary', disabled: busy !== null }, busy === 'kek' ? 'Keeping it…' : 'Keep it in this browser'))),
+        held && (confirming === 'forget'
+          ? h('div', { className: 'usage-actions' },
+            h('span', { className: 'note warn' }, 'A code then needs another client that holds it. No key is lost.'),
+            h('button', { type: 'button', className: 'btn', onClick: () => setConfirming(null) }, 'Keep it'),
+            h('button', { type: 'button', className: 'btn danger', onClick: forget, disabled: busy === 'forget', autoFocus: true }, 'Forget it'))
+          : h('div', { className: 'usage-actions' }, h('button', { type: 'button', className: 'btn', onClick: () => setConfirming('forget') }, 'Forget it here'))),
+        held && h('form', { className: 'usage-notice', 'aria-label': 'Enroll a one-time code key', onSubmit: submit },
           h('div', { className: 'pin-row' },
             h('label', null, 'Label ', h('input', { value: form.label, onChange: (e) => setForm({ ...form, label: e.target.value }), placeholder: 'npm', autoComplete: 'off' })),
             h('label', null, 'Sessions that may ask ', h('input', { value: form.allow, onChange: (e) => setForm({ ...form, allow: e.target.value }), placeholder: 'release-session', autoComplete: 'off' }))),
@@ -1910,19 +1927,7 @@ export function OneTimeCodesLink({ onDevice = () => {}, startOpen = false, devic
               h('button', { type: 'button', className: 'btn', onClick: () => setConfirming(null) }, 'Keep it'),
               h('button', { type: 'button', className: 'btn danger', onClick: () => removeKey(k.label), disabled: busy === k.label, autoFocus: true }, 'Remove it'))
             : h('button', { type: 'button', className: 'btn', onClick: () => setConfirming(`key:${k.label}`) }, 'Remove')))),
-        list.keys.length === 0 && h('p', { className: 'muted' }, 'No key is enrolled. Copy one from the service that made it, and its current code proves it whole.'),
-        (devices || []).length > 0 && h('div', null,
-          h('p', { className: 'muted' }, 'Devices that store a sealed key:'),
-          h('ul', { className: 'devices' }, devices.map((d) => h('li', { key: d.id, className: 'device' },
-            h('div', { className: 'device-what' },
-              h('span', { className: 'device-name' }, d.name),
-              h('span', { className: 'device-facts' }, d.keys.length ? `stores the key ${d.keys.join(', ')}` : 'stores no key')),
-            confirming === `device:${d.id}`
-              ? h('div', { className: 'device-actions' },
-                h('span', { className: 'note warn' }, 'A key sealed only to it cannot be computed after this.'),
-                h('button', { type: 'button', className: 'btn', onClick: () => setConfirming(null) }, 'Keep it'),
-                h('button', { type: 'button', className: 'btn danger', onClick: () => removeDevice(d.id), disabled: busy === d.id, autoFocus: true }, 'Remove it'))
-              : h('button', { type: 'button', className: 'btn', onClick: () => setConfirming(`device:${d.id}`) }, 'Remove')))))),
+        list.keys.length === 0 && h('p', { className: 'muted' }, 'No key is enrolled. Copy one from the service that made it, and its current code proves it whole.')),
       h('div', { className: 'qr-actions' }, h('button', { type: 'button', className: 'btn primary', onClick: close, autoFocus: confirming === null }, 'Close'))));
 }
 

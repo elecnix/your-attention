@@ -334,6 +334,7 @@ export class BodyRenderer {
         doc.para([{ text: `One-time code from the key ${key}`, style: s.bold }], { first: this.pad() });
         doc.para([{ text: 'For: ', style: s.dim }, { text: sanitize(str(p['purpose'])) }], { first: this.pad() });
         doc.para([{ text: 'Key kept by: ', style: s.dim }, { text: sanitize(this.ctx.otpHolder || 'this inbox') }], { first: this.pad() });
+        doc.para([{ text: 'Approving is what releases the code: the inbox mints it when this session redeems the ticket, so a publish always passes through you.', style: s.dim }], { first: this.pad() });
         const item = (label: string, description: string, value: string) => ({ type: 'element', typeName: 'RadioItem', props: { label, description, value } });
         this.choices({ type: 'element', typeName: 'RadioGroup', props: { name, items: [
           item(`Approve one code from ${key}`, 'The agent gets a ticket that gives it one fresh code within 10 minutes. You never see the code.', 'approve'),

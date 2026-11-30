@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { bodyErrors } from '../../src/adapters/openui-body.ts';
-import { deviceOtpKeys } from '../../src/cloudflare/otp-keys.ts';
+import { sealedOtpKeys } from '../../src/cloudflare/otp-keys.ts';
 import { Inbox, type Caller } from '../../src/core/inbox.ts';
 import { MemoryStorage } from '../../src/core/storage.ts';
 import { BUILTIN_WIDGETS, expandWidgets } from '../../src/core/widgets.ts';
@@ -26,7 +26,7 @@ const enrolBody = (values: Record<string, string>) => [
 /** An inbox whose body check is the one the page is held to, and whose key store is a hosted inbox's. */
 function hostedInbox() {
   const storage = new MemoryStorage();
-  return new Inbox(storage, () => 1_800_000_000_000, undefined, { checkBody: bodyErrors, otpKeys: deviceOtpKeys(storage) });
+  return new Inbox(storage, () => 1_800_000_000_000, undefined, { checkBody: bodyErrors, otpKeys: sealedOtpKeys(storage) });
 }
 
 const post = (inbox: Inbox, body: string): Card => inbox.postCard(agent, { id: 'c1', agent: SESSION, title: 'Enrol the npm key?', body });
@@ -35,7 +35,7 @@ describe('the otp_enroll widget', () => {
   it('is a built-in widget whose card the page draws whole, with the four values the form needs', () => {
     assert.ok(widget, 'the inbox has an otp_enroll widget');
     assert.equal(widget.versions[0]!.version, 1);
-    assert.match(widget.versions[0]!.when, /enrol/i, 'the catalog says when to place it');
+    assert.match(String(widget.versions[0]!.when), /enrol/i, 'the catalog says when to place it');
     const body = expandWidgets(enrolBody({ name: 'enrol_npm', key: 'npm', allow: SESSION, purpose: 'the npm publish of your-attention 1.4.0' }), (name) => {
       const found = BUILTIN_WIDGETS.find((w) => w.name === name);
       assert.ok(found, `unknown widget ${name}`);
@@ -60,7 +60,7 @@ describe('the otp_enroll widget', () => {
     assert.deepEqual(answer.values, { enrol_npm: 'npm' });
     const told = answer.responses!.join('\n');
     assert.match(told, /The answer field enrol_npm holds the label/);
-    assert.match(told, /a wrap it cannot open/);
+    assert.match(told, /sealed the key under the opening secret that client holds/);
     assert.match(told, /the one-time code key npm/);
   });
 

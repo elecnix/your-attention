@@ -1,5 +1,5 @@
 // The message model, version 1. SPEC.md describes each field and rule.
-import type { OtpMint } from './otp.ts';
+import type { OtpOpen } from './otp.ts';
 
 export const PROTOCOL_VERSION = 1;
 
@@ -759,7 +759,7 @@ export type PageEvent =
   | { type: 'presence'; agent: string; online: boolean }
   | { type: 'code' }
   | { type: 'beat'; at: number }
-  | OtpMint;
+  | OtpOpen;
 
 export interface NewCard {
   id?: string;

@@ -108,6 +108,27 @@ const otpBody = expandWidgets([
 ].join('\n'), () => ({ name: 'otp', ...otpWidget })).body;
 export const OneTimeCode = { render: () => mount(view(card({ title: 'Approve the npm publish of your-attention 1.4.0?', body: otpBody, otp: ['npm_config_otp'], otpHolder: 'your own inbox on mbp, in ~/.your-attention/otp-keys.json, which only its user reads', origin: { harness: 'claude', name: 'release agent', host: 'mbp' } }))) };
 
+// The otp_enroll widget: the person pastes the npm key and the code their authenticator shows, and Send answer seals the
+// key under the opening secret this browser keeps. The key never reaches the agent.
+const enrolWidget = BUILTIN_WIDGETS.find((w) => w.name === 'otp_enroll').versions[0];
+const enrolBody = expandWidgets([
+  'root = Card([intro, enrol])',
+  'intro = TextContent("A publish asks for a code from the npm key, so enrol it once and approve the code on a card from then on.")',
+  `enrol = widget otp_enroll ${JSON.stringify({ name: 'enrol_npm', key: 'npm', allow: 'release-session', purpose: 'the npm publish of your-attention 1.4.0' })}`,
+].join('\n'), () => ({ name: 'otp_enroll', ...enrolWidget })).body;
+export const OtpEnroll = {
+  render: () => {
+    const real = window.fetch;
+    window.fetch = (url, init) => {
+      if (init && init.method) return Promise.resolve(Response.json({ ok: true }));
+      return /v1\/otp\/keys$/.test(String(url))
+        ? Promise.resolve(Response.json({ mode: 'sealed', holder: 'the hosted inbox, sealed under the opening secret your paired clients hold, which it reads for one code and never keeps', keys: [] }))
+        : real(url, init);
+    };
+    return mount(view(card({ title: 'Enrol the npm key?', body: enrolBody })));
+  },
+};
+
 export const HtmlAllowed = { render: () => mount(h(HtmlCard, { card: card({ html: '<p style="font:16px sans-serif">Pick one:</p><button onclick="yourAttention.answer({colour:\'blue\'})">Blue</button>' }), allowed: true, onAnswer: () => {} })) };
 
 export const HtmlBlocked = { render: () => mount(h(HtmlCard, { card: card({ html: '<p>hidden</p>' }), allowed: false, onAnswer: () => {} })) };

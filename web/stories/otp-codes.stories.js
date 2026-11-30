@@ -1,5 +1,5 @@
-// The one-time codes dialog, on a stand-in hosted inbox: the keys it stores as wraps, the sessions allowed to ask, the
-// devices that hold each wrap, and this browser as one of them.
+// The one-time codes dialog, on a stand-in hosted inbox: every key is sealed under the opening secret the person's
+// clients keep, and this browser either keeps a copy of it or asks for one.
 import { h } from '../env.js';
 import { OneTimeCodesLink } from '../components.js';
 import { mount } from './render.js';
@@ -7,40 +7,36 @@ import { mount } from './render.js';
 export default { title: 'One-time codes' };
 
 const DAY = 24 * 60 * 60 * 1000;
-const DEVICE = 'a1b2c3d4e5f60718';
+const KEK = 'a'.repeat(63) + 'b';
 
 const KEYS = {
-  mode: 'device',
-  holder: 'the hosted inbox, sealed to your devices, which it cannot open: a code needs one of them online',
+  mode: 'sealed',
+  holder: 'the hosted inbox, sealed under the opening secret your paired clients hold, which it reads for one code and never keeps',
   keys: [
-    { label: 'npm', allow: ['release-session'], enrolledAt: Date.now() - 30 * DAY, lastIssuedAt: Date.now() - DAY, wraps: [DEVICE] },
+    { label: 'npm', allow: ['release-session'], enrolledAt: Date.now() - 30 * DAY, lastIssuedAt: Date.now() - DAY },
     { label: 'pypi', allow: [], enrolledAt: Date.now() - 90 * DAY, legacy: true },
   ],
 };
 
-const DEVICES = {
-  devices: [{ id: DEVICE, name: 'this browser on macOS', publicKey: '{}', enrolledAt: Date.now() - 30 * DAY, keys: ['npm'] }],
-};
-
-/** The two routes these components read, answered from fixtures. */
+/** The routes this component reads, answered from fixtures. */
 function standInInbox() {
   window.fetch = async (url, init) => {
     if (init && init.method) return Response.json({ ok: true });
     const path = String(url).replace(/^.*?(v1\/[^?]*).*$/, '$1');
-    return Response.json(path === 'v1/otp/keys' ? KEYS : path === 'v1/otp/devices' ? DEVICES : {});
+    return Response.json(path === 'v1/otp/keys' ? KEYS : {});
   };
 }
 
-export const SealedToThisBrowser = {
+export const SecretHeldHere = {
   render: () => {
     standInInbox();
-    return mount(h(OneTimeCodesLink, { startOpen: true, device: DEVICE }));
+    return mount(h(OneTimeCodesLink, { startOpen: true, holds: KEK }));
   },
 };
 
-export const NoDeviceYet = {
+export const SecretWantedHere = {
   render: () => {
     standInInbox();
-    return mount(h(OneTimeCodesLink, { startOpen: true, device: null }));
+    return mount(h(OneTimeCodesLink, { startOpen: true, holds: null }));
   },
 };

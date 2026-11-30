@@ -1,8 +1,8 @@
-// This browser's side of a hosted inbox's one-time code keys. It keeps a key pair that never leaves the device, seals
-// each key the person enrolls, and computes a code when the inbox asks for one, sealed to the card's key. The inbox
-// stores only the wraps and cannot open one, so a code needs this page open: a code while the device is asleep cannot
-// happen. The rules are SPEC.md#one-time-codes, and these functions mirror src/core/otp.ts the way pin-key.js mirrors
-// src/core/pin.ts: the terminal client and the page compute the same six digits.
+// This browser's side of a hosted inbox's one-time code keys. It keeps a copy of the opening secret that seals every key
+// the inbox stores, sends that secret for one mint, and lets the inbox compute the code and drop both. The inbox writes no
+// copy of either, so a dump of its storage opens nothing, and the secret lives on the person's clients. The rules are
+// SPEC.md#one-time-codes, and these functions mirror src/core/otp.ts the way pin-key.js mirrors src/core/pin.ts: the
+// terminal client and the page compute the same six digits.
 import { seal } from './sealed.js';
 
 const STEP_MS = 30_000;
@@ -105,7 +105,7 @@ export async function openSealed(privateKey, sealed) {
   return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(sealed.iv) }, aes, unb64(sealed.data)));
 }
 
-// ---- this browser's device key ----
+// ---- this browser's copy of the opening secret ----
 
 function idb() {
   return new Promise((resolve, reject) => {
@@ -135,65 +135,61 @@ async function writeDb(key, value) {
   });
 }
 
-const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-
-/** This browser's record, when it holds a device key: its id, its name and the pair. Never leaves this device. */
-export function deviceRecord() {
-  return readDb('device').catch(() => undefined);
+async function deleteDb(key) {
+  const db = await idb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).delete(key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
 }
 
-/** This browser's device id, or undefined when it holds no key. */
-export async function deviceId() {
-  return (await deviceRecord())?.id;
+/** The opening secret as a client holds and sends it: 32 bytes as 64 lowercase hex digits. */
+export const KEK_TEXT = /^[0-9a-f]{64}$/;
+
+/** This browser's record, when it holds the opening secret. A copy of this browser's storage reads it, which is the
+ * limit the design states: the inbox cannot read a key, and a client that keeps the secret in a file can be read. */
+export function kekRecord() {
+  return readDb('kek').catch(() => undefined);
 }
 
-/** Make this browser a device, or return the one it is. The private half never leaves it: the inbox stores the public
- * half alone, and a wrap it stores opens with this key only. */
-export async function ensureDevice(BASE) {
-  const before = await deviceRecord();
-  if (before) return before;
-  const pair = await crypto.subtle.generateKey({ name: 'RSA-OAEP', hash: 'SHA-256', modulusLength: 3072, publicExponent: new Uint8Array([1, 0, 1]) }, false, ['wrapKey', 'unwrapKey']);
-  const publicKey = await crypto.subtle.exportKey('jwk', pair.publicKey);
-  const id = hex(crypto.getRandomValues(new Uint8Array(8)));
-  const name = `this browser${navigator.userAgentData?.platform || navigator.platform ? ` on ${navigator.userAgentData?.platform || navigator.platform}` : ''}`;
-  const res = await fetch(`${BASE}v1/otp/devices/${encodeURIComponent(id)}`, { method: 'PUT', headers: { 'content-type': 'application/json', 'x-your-attention': '1' }, body: JSON.stringify({ name, publicKey: JSON.stringify(publicKey) }) });
-  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'the inbox did not register this browser');
-  const record = { id, name, publicKey, keyPair: pair };
-  await writeDb('device', record);
-  // Two tabs enrolling at once each make a pair; the last write wins, and the other tab holds no private key for it. So
-  // this tab keeps the record it wrote, and refuses rather than seal a key to a pair it cannot keep.
-  const kept = await deviceRecord();
-  if (kept?.id !== id) throw new Error('another tab of this browser made the device key while this one was making its own: reload the page, then enroll again');
-  return record;
+/** The opening secret this browser holds, or undefined when it holds none. */
+export async function kek() {
+  return (await kekRecord())?.kek;
 }
 
-/** Enroll a key sealed to this browser, which must be a device. The key text never leaves this function. */
+/** Keep the opening secret this person pasted, so this browser can supply it at a mint. */
+export async function saveKek(text) {
+  const value = String(text ?? '').trim().toLowerCase();
+  if (!KEK_TEXT.test(value)) throw new Error('an opening secret is 32 bytes as 64 lowercase hex digits, such as the one `your-attention otp kek` prints');
+  await writeDb('kek', { kek: value, at: Date.now() });
+  return value;
+}
+
+/** Forget this browser's copy. A mint then needs another client, and no key is lost: the inbox still holds it sealed. */
+export async function forgetKek() {
+  await deleteDb('kek');
+}
+
+/** Enroll a key sealed under the opening secret this browser holds. The key never reaches the inbox as plaintext it can
+ * read later: the page seals it with the secret, and the inbox checks the same code the page did. */
 export async function enroll(BASE, label, text, code, allow) {
-  const record = await ensureDevice(BASE);
-  const id = record.id;
+  const held = await kek();
+  if (!held) throw new Error('this browser holds no opening secret yet: paste the one `your-attention otp kek` prints into the one-time codes panel, then enroll again');
   const bytes = readKey(text);
   const at = Date.now();
-  if (!(await verifyTotp(bytes, String(code ?? '').replace(/\s/g, ''), at))) throw new Error(`the code does not match the key at ${new Date(at).toISOString().slice(11, 19)} UTC: check that you copied the whole key, then type the code your authenticator shows now`);
-  const wrapped = await seal(record.publicKey, base32Encode(bytes));
-  const res = await fetch(`${BASE}v1/otp/keys/${encodeURIComponent(label)}`, { method: 'PUT', headers: { 'content-type': 'application/json', 'x-your-attention': '1' }, body: JSON.stringify({ device: id, wrapped, checksum: await keyChecksum(bytes), ...(allow?.length ? { allow } : {}) }) });
+  const typed = String(code ?? '').replace(/\s/g, '');
+  if (!(await verifyTotp(bytes, typed, at))) throw new Error(`the code does not match the key at ${new Date(at).toISOString().slice(11, 19)} UTC: check that you copied the whole key, then type the code your authenticator shows now`);
+  const res = await fetch(`${BASE}v1/otp/keys/${encodeURIComponent(label)}`, { method: 'PUT', headers: { 'content-type': 'application/json', 'x-your-attention': '1' }, body: JSON.stringify({ key: base32Encode(bytes), code: typed, kek: held, ...(allow?.length ? { allow } : {}) }) });
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'the inbox refused the key');
   return res.json();
 }
 
-/** Answer a code request for this browser's device: open the wrap, check the bytes, compute the code for this moment,
- * and seal it to the card's key. A sentence that says why no code went is the answer when it cannot compute one. */
-export async function answerMint(event, BASE) {
-  const record = await deviceRecord();
-  if (!record || record.id !== event.device) return;
-  const mint = (body) => fetch(`${BASE}v1/otp/mint`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-your-attention': '1' }, body: JSON.stringify({ request: event.id, device: record.id, ...body }) }).catch(() => undefined);
-  try {
-    const bytes = base32Decode(await openSealed(record.keyPair.privateKey, event.wrapped));
-    if ((await keyChecksum(bytes)) !== event.checksum) throw new Error(`the key ${event.key} is damaged: its bytes no longer match the ones enrolled, so the inbox sent no code. Enroll it again`);
-    const at = Date.now();
-    const code = await totp(bytes, at);
-    if (!(await verifyTotp(bytes, code, at))) throw new Error(`the code computed from the key ${event.key} failed its own check, so the inbox sent no code. Enroll the key again`);
-    await mint({ sealed: await seal(JSON.parse(event.publicKey), code) });
-  } catch (e) {
-    await mint({ error: String(e?.message || e).slice(0, 400) });
-  }
+/** Answer a code request with the opening secret this browser holds. The inbox opens the key, checks its checksum,
+ * computes one code, and drops the secret and the key before it answers. */
+export async function answerOpen(event, BASE) {
+  const held = await kek();
+  if (!held || !event) return;
+  await fetch(`${BASE}v1/otp/open`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-your-attention': '1' }, body: JSON.stringify({ request: event.id, kek: held }) }).catch(() => undefined);
 }
