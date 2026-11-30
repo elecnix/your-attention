@@ -16,9 +16,11 @@ That is why the only source of an ancestor today is the ancestry call in `src/in
 
 ## The chain, recorded with the card
 
-A card gains an ordered list of the sessions above the poster, nearest first, and the posting client sends it with the card.
+The card gains one optional field, `successors`: an ordered list of agent ids, nearest first, at most 8. Each entry is the same `<harness>:<session>` string that the card's `agent` holds. The post body takes `successors`, the CLI takes `--successor` once per entry, and a revision may replace the list.
 
-A posting client may name the chain itself. `--successor` on the CLI and a field in the post body give one or more agent ids, which the inbox stores as given.
+The inbox checks each entry before it stores it. An entry holds 1 to 80 characters, the limit `reassign` already applies to a new agent, and it carries no line break. It does not repeat another entry, and it does not name the card's own agent. A list of more than 8 entries, a system card or a card with `deliver: "none"` is a 400, because no session waits on such a card.
+
+A posting client may name the chain itself, and the inbox stores the list as given once it passes those checks.
 
 Otherwise the inbox sends one question to an adapter, a command configured on the inbox.
 
@@ -32,11 +34,24 @@ The adapter replies with the sessions above that agent, nearest first.
 {"schema": 1, "chain": ["pi:9a01…", "pi:44de…"]}
 ```
 
-The inbox reads presence itself and takes only order from the adapter, so an adapter never has to judge which session runs.
+The inbox checks a reply the way it checks a declared list. `schema` must be 1, and `chain` must be an array of at most 8 agent ids. The inbox drops a duplicated entry and one that names the poster. The inbox reads presence itself and takes only order from the adapter, so an adapter never has to judge which session runs.
 
-A reply this version cannot read gives an empty chain. So does a command that fails, and so does one that takes longer than five seconds. The inbox logs the reason once, and it writes an empty chain rather than a wrong one.
+A reply with `"chain": []` stores an empty list, which says that the inbox asked and no session sits above the poster. Anything else stores no key at all: a missing field, another schema number, a value that is not a string, more than 8 entries, a command that fails, and a command that takes longer than five seconds. The inbox logs the reason once and never stores a list it could not read.
 
-Where nobody configures an adapter, every chain is empty, and the inbox behaves as it does today apart from the sentence on the card. The ancestry call that exists today becomes the default adapter rather than a special case in the core. An installation that has it keeps its behaviour, and one that uses another supervision tool replaces a command.
+Which of those fills the field depends on the card.
+
+| Case | `successors` on the card | At answer time |
+| --- | --- | --- |
+| the post names them | the list, after the checks | the walk follows it |
+| no list, an adapter configured | the list in the reply, or no key when the inbox cannot read the reply | the walk follows it, asking again when the list is older than the card's last change |
+| no list, no adapter | the field is absent | nothing changes |
+| a system card, or `deliver: "none"` | the post is refused with a 400 | no answer reaches it |
+
+## When no adapter is configured
+
+The adapter is optional, and a deployment does not need one. With no adapter configured and no `successors` in the post, the card stores no `successors` key at all. The answer route then runs the statements it runs today, in the same order: it stores the answer, calls `flush` on the card's agent, and `deadLetters` lists the answer when no stream can take it. No subprocess starts, no card changes hands at answer time, no event is emitted, and the answer row is the one this version writes today. The sentence on the card is the one visible difference, and it says that no session above the poster can take the answer.
+
+The ancestry call that exists today becomes the default adapter rather than a special case in the core. An installation that has it keeps its behaviour, and one that uses another supervision tool replaces a command.
 
 ## The sentence on the card
 
@@ -55,9 +70,11 @@ The third form is what a root session gets, and what a freed agent gets. The per
 The answer route changes in one place, after it stores the answer and before it delivers.
 
 1. When a stream of the card's agent carries the card's credential, delivery happens exactly as it does now. A connected session never loses its card.
-2. Otherwise the inbox captures the card and the answer, asks the adapter when the chain is empty or older than the card's last change, and then reads the card again. The read after the request keeps one writer: a claim, a close or a second answer that arrives meanwhile takes effect first, and the walk stops.
+2. Otherwise, with an adapter configured and the chain absent or older than the card's last change, the inbox asks the adapter. It captures the card and the answer first, and reads the card again after the request. The read after the request keeps one writer: a claim, a close or a second answer that arrives meanwhile takes effect first, and the walk stops.
 3. The walk takes the first session in the chain with an online presence row, then sets the card's agent and token through the same `reassign` the retirement path uses. A flush follows. The card records the move with its reason, and the successor receives the same `reassigned` notice as today.
-4. When that stream still cannot take the card, the walk continues to the next candidate in the same pass, so a stale presence row costs one hop and not the answer. With no candidate at all, the inbox reassigns the card with no successor. It reads **No agent left** with the reason, the answer waits in the outbox as `undelivered`, and the page shows that no session can receive it.
+4. When that stream still cannot take the card, the walk continues to the next candidate in the same pass, so a stale presence row costs one hop and not the answer.
+5. When the card carries no `successors` at all, the walk does nothing. That is the no-adapter case, and the answer route behaves as it does today.
+6. When the card names at least one successor and none of them has an online presence row, the inbox reassigns the card with no successor. It reads **No agent left** with the reason, the answer waits in the outbox as `undelivered`, and the page shows that no session can receive it.
 
 The walk runs inside the answer request, which already waits on file writes and privileged runs. The inbox stores the answer before the walk starts, so a slow adapter costs the page a moment and never the answer. A walk that does not finish leaves the card where it was, which is today's behaviour.
 
@@ -67,19 +84,22 @@ A freed session has no parent to report, and the card must say so before the per
 
 An ancestry call about such a session answers with no level above it. Bellwether either holds no record of the session or answers with a known agent whose chain is empty, and a chain that stops at a machine boundary names no reachable level either.
 
-So a card from a freed session is the empty-chain case. The posting client sends an empty chain, the card says *No session above this one can take your answer*, and the walk at answer time has one candidate, the person. It moves nothing, because a free is not a retirement and the session may still run: the card's answer belongs to it for as long as its stream is open. Once that stream goes, the answer waits for the person as any orphaned card does, and another session may claim it. [Handing a card to a session the person picks](https://github.com/elecnix/your-attention/issues/338) is the escape hatch, and it is separate work.
+So a card from a freed session is the empty case. The adapter answers with an empty list, the card says *No session above this one can take your answer*, and the walk at answer time has one candidate, the person. It moves nothing, because a free is not a retirement and the session may still run: the card's answer belongs to it for as long as its stream is open. Once that stream goes, the answer waits for the person as any orphaned card does, and another session may claim it. [Handing a card to a session the person picks](https://github.com/elecnix/your-attention/issues/338) is the escape hatch, and it is separate work.
 
 ## Tests
 
 Unit tests, with in-memory storage and a stubbed adapter:
 
-- posting with an adapter configured stores the chain the adapter replied with, in its order, and asks once per card;
-- posting with no adapter, or with a command that fails, stores an empty chain and logs once, and the card shows the empty-chain sentence;
+- posting with an adapter configured stores the successor list the adapter replied with, in its order, and asks once per card;
+- posting with no adapter stores no `successors` key, and an answer to that card moves nothing and emits no event;
+- posting with an adapter that fails, or that answers past five seconds, stores no list and logs once;
+- a post that names more than 8 successors, repeats one, names its own agent, or arrives on a system card is refused with a 400;
+- an adapter reply with another schema number, a value that is not a string, or one naming the poster gives an empty list and one log line;
 - an answer to a card whose agent has an open stream moves nothing and delivers as today;
 - an answer to a card whose agent has no stream and whose first heir has one moves the card to that heir, records the move with its reason, and delivers the same answer there, once;
 - an answer whose whole chain is offline leaves the card with no agent, and the answer records no delivery;
 - an answer whose first heir has a stale presence row hops to the next heir and delivers there;
-- a freed agent's card stores an empty chain, shows the empty-chain sentence before the answer, and the walk moves nothing;
+- a freed agent's card stores an empty list, shows the empty-list sentence before the answer, and the walk moves nothing;
 - a claim or a close between the adapter's reply and the write leaves the card as the claim or the close left it.
 
 Integration tests run the real server and the CLI: post, stop the posting session's stream, answer, and assert that the successor's stream receives the answer event with the card already its own.
