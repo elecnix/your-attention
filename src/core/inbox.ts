@@ -14,6 +14,8 @@ import { GRANT_MAX_MS, type AccessGrant, type SecretQuery, type SecretSources, t
 import { endReason, endSecret, initialCeiling, isGrantValue, MAX_RETENTION_MS, newSecretId, noteOpened, sameSealed, secretInfo, secretLive, TOMBSTONE_MS } from './secret-records.ts';
 import { MAX_DIAGRAMS, bodyProblemsMessage, checkDiagrams, diagramMessage, findDiagrams, requireChecked, type CheckedDiagrams, type DiagramCheck } from './diagrams.ts';
 import { BUILTIN_WIDGETS, distinctWidgets, expandWidgets, fill, respond, type WidgetSource } from './widgets.ts';
+import { WAITING_STATES, cardState, recipient } from './card-state.ts';
+import { LiveIndexStorage, revokedUnannounced, type LiveCard } from './live.ts';
 import { PinLock } from './pin.ts';
 import { PasskeyLock } from './passkey.ts';
 import { MemoryBlobs, type BlobStore, type Storage } from './storage.ts';
@@ -399,8 +401,9 @@ export const MAX_ANSWER_IMAGES = 10;
 export const UNREAD_ID_LIMIT = 20;
 /** How many open cards a post reply or an answer event lists. Past it, the count says how many more. */
 export const OPEN_CARDS_LIMIT = 10;
-/** The states of a card its agent still waits on: the person has not answered it, or the agent has not read the answer. */
-const WAITING_STATES = new Set<CardState>(['in-triage', 'held', 'open', 'orphaned', 'answered', 'delivered']);
+// The two facts the live index derives from a card and its answer, which `card-state.ts` holds so the index and the
+// readers agree on them.
+export { cardState };
 // The images of one answer share a byte budget, because the route reads a body of 16 MB and base64 costs four thirds:
 // ten images of 8 MB each would make a body no route accepts.
 export const MAX_ANSWER_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -493,18 +496,6 @@ function waitingSent(s: SentCard): boolean {
   return s.readAt === null;
 }
 
-/** A card's state follows from its closure and its answer. */
-export function cardState(card: Pick<Card, 'closed' | 'triage'> | CardSummary, answer: Pick<Answer, 'savedAt' | 'readAt' | 'deliveredAt'> | undefined): CardState {
-  // An answer saved after the agent closed the card still goes to the agent.
-  if (card.closed && !(answer && answer.savedAt > card.closed.at)) return 'closed';
-  if (!answer && card.triage?.state === 'pending') return 'in-triage';
-  if (!answer && card.triage?.state === 'held') return 'held';
-  if (!answer) return 'open';
-  if (answer.readAt) return 'read';
-  if (answer.deliveredAt) return 'delivered';
-  return 'answered';
-}
-
 /** What a card link shows of its target: its state, how it closed, and when the person answered or the card closed.
  * The outcome text of a close and the person's draft stay out, since a link only says which way the card ended. */
 export interface LinkOutcome { state: CardState; kind?: CloseKind; at?: number }
@@ -514,15 +505,6 @@ export function linkOutcome(card: Pick<Card, 'closed' | 'triage'>, answer: Pick<
   const state = cardState(card, answer);
   if (state === 'closed' && card.closed) return { state, kind: card.closed.kind, at: card.closed.at };
   return answer && state !== 'closed' ? { state, at: answer.savedAt } : { state };
-}
-
-/** The agent an answer goes to, or null for none. A guidance card closes as the person answers it, and its answer
- * still goes to the agent that proposed the text. */
-function recipient(card: Card, answer: Answer): string | null {
-  if (card.kind === 'system' && card.broadcast) return card.broadcast.from && card.token ? card.broadcast.from : null;
-  // A rule proposal travels the same way: the person answers it, and the agent that proposed it hears the outcome.
-  if (card.kind === 'system' && card.requireCard) return card.requireCard.from && card.token ? card.requireCard.from : null;
-  return card.deliver === 'stream' && cardState(card, answer) !== 'closed' ? card.agent : null;
 }
 
 /** Whether the agent closed this card, so an answer to it is a late answer. A dismissal is the person's own close, which
@@ -694,8 +676,9 @@ export class Inbox {
  * a post holds the room its card will take until it commits, so one that arrives meanwhile counts it as stored.
    * `attachmentReadsPerDay` caps how many files the inbox serves in a day. */
   constructor(store: Storage, now: () => number = Date.now, blobs: BlobStore = new MemoryBlobs(), opts: InboxOptions = {}) {
-    // Each write to a card or an answer also writes the card's summary, which GET /v1/state reads.
-    this.store = new SummarizedStorage(store);
+    // Each write to a card or an answer also writes the card's summary, which GET /v1/state reads, and the card's row in
+    // the live index, which every reader of live work reads instead of the whole history.
+    this.store = new LiveIndexStorage(new SummarizedStorage(store));
     this.now = now;
     this.blobs = blobs;
     this.uploadLimit = opts.uploadLimitBytes;
@@ -757,9 +740,11 @@ export class Inbox {
     for (const p of this.store.list<Pairing>('pairings')) {
       times.push({ kind: 'pairing', at: p.status === 'pending' || p.secret ? p.createdAt + PAIRING_TTL_MS : p.createdAt + PAIRING_KEEP_MS });
     }
-    for (const c of this.store.list<Card>('cards')) {
-      if (c.triage?.state === 'pending' && c.triage.deadline) times.push({ kind: 'triage', at: c.triage.deadline });
-      if (c.expiresAt && !c.closed && !this.store.get('answers', c.id)) times.push({ kind: 'expiry', at: c.expiresAt });
+    // The cards that still wait on a clock, and not the cards already answered, acknowledged or cleared. The row holds
+    // the moment itself, so the earliest deadline costs no read of a card.
+    for (const l of this.store.list<LiveCard>('live')) {
+      if (l.triage) times.push({ kind: 'triage', at: l.triage });
+      if (l.expiry) times.push({ kind: 'expiry', at: l.expiry });
     }
     const oldest = this.purgeQueue()[0];
     if (oldest) times.push(this.purgeDeadline(oldest.since));
@@ -2767,7 +2752,13 @@ export class Inbox {
    * again to each new connection until the agent acknowledges it. `to` limits the send to the stream that just
    * connected, and `card` to the card that just moved, so the streams already open don't hear an old notice twice. */
   private sendReassignments(agent: string, only: { card?: string } & ({ to?: undefined } | { to: AgentSend; token: string }) = {}): void {
-    for (const card of only.card ? [this.getCard(only.card)] : this.store.list<Card>('cards')) {
+    // A notice that no session acknowledged is live work, so the index names the cards that carry one. A caller that
+    // names a card reads that one, whatever its row says.
+    const cards: Card[] = only.card
+      ? [this.getCard(only.card)]
+      : this.store.list<LiveCard>('live').filter((l) => l.notice?.to === agent)
+        .map((l) => this.store.get<Card>('cards', l.id)).filter((c): c is Card => !!c);
+    for (const card of cards) {
       const last = card.reassignedFrom?.at(-1);
       if (card.agent !== agent || !last || last.to !== agent || last.noticeReadAt !== undefined) continue;
       // The stream a notice goes to carries the card, as an answer's streams do: a card the person posted goes to any
@@ -3501,7 +3492,10 @@ export class Inbox {
   /** Send each revoke this agent's streams have not heard yet, and record that they did. A card the person posted is
    * carried by any of its agent's streams, as its answer is. */
   private sendRevokes(agent: string): void {
-    for (const answer of this.store.list<Answer>('answers')) {
+    for (const row of this.store.list<LiveCard>('live')) {
+      if (!row.revoke || row.agent !== agent) continue;
+      const answer = this.store.get<Answer>('answers', row.id);
+      if (!answer || !revokedUnannounced(answer)) continue;
       const card = this.store.get<Card>('cards', answer.card);
       if (!card || card.agent !== agent) continue;
       const waiting = Object.entries(answer.values).filter(([, v]) => {
@@ -3908,29 +3902,37 @@ export class Inbox {
    * connections use another credential than the card's, both leave the answer here: the list holds every answer that
    * no stream can take, as `flush` decides it, and the answer's `undelivered` says why when a connection is the reason. */
   deadLetters(): { card: Card; answer: Answer }[] {
-    return this.store.list<Answer>('answers')
-      .filter((a) => !a.deliveredAt)
-      .map((a) => ({ card: this.getCard(a.card), answer: a }))
-      .filter(({ card, answer }) => { const to = recipient(card, answer); return to !== null && !this.streamsFor(card, to).length; });
+    const waiting: { card: Card; answer: Answer }[] = [];
+    for (const row of this.store.list<LiveCard>('live')) {
+      if (!row.pending) continue;
+      const answer = this.store.get<Answer>('answers', row.id);
+      const card = this.store.get<Card>('cards', row.id);
+      if (!answer || !card || answer.deliveredAt) continue;
+      const to = recipient(card, answer);
+      if (to !== null && !this.streamsFor(card, to).length) waiting.push({ card, answer });
+    }
+    return waiting;
   }
 
   /** The answers this caller has not consumed: stored, and never acknowledged. `agent` narrows it to one agent, which
    * is what a watcher asks about. The ids come with the count, so a caller can acknowledge them without a second read. */
   unread(caller: Caller, agent?: string): { unread: number; cards: string[] } {
-    const mine = this.store.list<Answer>('answers')
-      .filter((a) => !a.readAt)
-      .filter((a) => {
-        const card = this.store.get<Card>('cards', a.card);
-        if (!card) return false;
-        // A proposal card closes as the person answers it, and its answer waits for the agent that proposed the text.
-        const proposal = card.kind === 'system' && (card.broadcast ?? card.requireCard);
-        const from = card.broadcast?.from ?? card.requireCard?.from;
-        if (proposal ? recipient(card, a) === null : cardState(card, a) === 'closed') return false;
-        if (caller.role !== 'owner' && card.token !== caller.token) return false;
-        return agent === undefined || (proposal ? from : card.agent) === agent;
-      })
-      .map((a) => a.card)
-      .sort();
+    const mine: string[] = [];
+    for (const row of this.store.list<LiveCard>('live')) {
+      if (!row.unread) continue;
+      const a = this.store.get<Answer>('answers', row.id);
+      if (!a || a.readAt) continue;
+      const card = this.store.get<Card>('cards', a.card);
+      if (!card) continue;
+      // A proposal card closes as the person answers it, and its answer waits for the agent that proposed the text.
+      const proposal = card.kind === 'system' && (card.broadcast ?? card.requireCard);
+      const from = card.broadcast?.from ?? card.requireCard?.from;
+      if (proposal ? recipient(card, a) === null : cardState(card, a) === 'closed') continue;
+      if (caller.role !== 'owner' && card.token !== caller.token) continue;
+      if (agent !== undefined && (proposal ? from : card.agent) !== agent) continue;
+      mine.push(a.card);
+    }
+    mine.sort();
     return { unread: mine.length, cards: mine.slice(0, UNREAD_ID_LIMIT) };
   }
 
@@ -3940,9 +3942,10 @@ export class Inbox {
   openCards(token: string, agent: string, except?: string): OpenCards {
     const presence = this.store.get<Presence>('presence', agent);
     const levels = this.priorities();
-    const waiting = this.store.list<Card>('cards')
-      .filter((c) => c.id !== except && c.agent === agent && (c.token ?? '') === token && c.kind !== 'system')
-      .map((card) => ({ card, answer: this.store.get<Answer>('answers', card.id) }))
+    const waiting = this.store.list<LiveCard>('live')
+      .filter((l) => l.waiting && l.id !== except && l.agent === agent && l.token === token)
+      .map((l) => ({ card: this.store.get<Card>('cards', l.id), answer: this.store.get<Answer>('answers', l.id) }))
+      .filter((row): row is { card: Card; answer: Answer | undefined } => !!row.card)
       .map(({ card, answer }) => ({ card, answer, state: this.shownState(card, presence, answer) }))
       .filter(({ state }) => WAITING_STATES.has(state))
       .sort((a, b) => a.card.createdAt - b.card.createdAt || (a.card.id < b.card.id ? -1 : 1));
@@ -4358,22 +4361,26 @@ export class Inbox {
 
   /** Send a new agent process each answer an earlier process received but never read, such as one a session got before it restarted. */
   private resend(token: string, agent: string, send: AgentSend, instance: string): void {
-    for (const answer of this.store.list<Answer>('answers')) {
-      if (!answer.deliveredAt || answer.readAt || answer.deliveredTo?.includes(instance)) continue;
-      const card = this.store.get<Card>('cards', answer.card);
-      if (!card || recipient(card, answer) !== agent || !this.tokenCarries(card, token)) continue;
+    for (const row of this.store.list<LiveCard>('live')) {
+      if (!row.unread || row.to !== agent) continue;
+      const answer = this.store.get<Answer>('answers', row.id);
+      const card = this.store.get<Card>('cards', row.id);
+      if (!answer || !card || answer.deliveredTo?.includes(instance)) continue;
+      if (recipient(card, answer) !== agent || !this.tokenCarries(card, token)) continue;
       const next: Answer = { ...answer, deliveredTo: [...(answer.deliveredTo ?? []), instance] };
       this.store.put('answers', answer.card, next);
       send({ type: 'answer', id: randomId(6), card: publicCard(card), answer: next, openCards: this.openCards(card.token ?? '', agent, card.id) });
     }
   }
 
-  /** Deliver each answer the agent has not received yet, or record on it why no open connection can take it. */
+  /** Deliver each answer the agent has not received yet, or record on it why no open connection can take it. The live
+   * index says which answers those are, so the work follows the answers that wait and never the ones already taken. */
   private flush(agent: string): void {
-    for (const answer of this.store.list<Answer>('answers')) {
-      if (answer.deliveredAt) continue;
-      const card = this.store.get<Card>('cards', answer.card);
-      if (!card || recipient(card, answer) !== agent) continue;
+    for (const row of this.store.list<LiveCard>('live')) {
+      if (!row.pending || row.to !== agent) continue;
+      const answer = this.store.get<Answer>('answers', row.id);
+      const card = this.store.get<Card>('cards', row.id);
+      if (!answer || !card || answer.deliveredAt || recipient(card, answer) !== agent) continue;
       const subs = this.streamsFor(card, agent);
       if (!subs.length) {
         const reason = this.undeliveredBecause(card, agent);
@@ -4529,7 +4536,11 @@ export class Inbox {
         for (const image of sent.images ?? []) void this.blobs.delete(image.id ?? '');
       }
     }
-    for (const card of this.store.list<Card>('cards')) {
+    // The cards a clock still ends, which is the rows that carry one, and not every card the inbox has kept.
+    for (const row of this.store.list<LiveCard>('live')) {
+      if (row.triage === undefined && row.expiry === undefined) continue;
+      const card = this.store.get<Card>('cards', row.id);
+      if (!card) continue;
       const t = card.triage;
       if (t?.state === 'pending' && t.deadline && t.deadline <= now) {
         const late = (t.waiting ?? []).join(', ') || 'triage';

@@ -28,7 +28,7 @@ The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 G
 
 | Spec | Models | Invariants |
 | --- | --- | --- |
-| `Answer.tla` | the inbox handing an answer to the agent that posted the card | `NeverStranded`, `NoSilentDrop`, `NoStrangerGetsIt` |
+| `Answer.tla` | the inbox handing an answer to the agent that posted the card, and the live index the flush reads | `NeverStranded`, `NoSilentDrop`, `NoStrangerGetsIt`, `NoHistoryScan`, `LiveIndexCarriesTheAnswer` |
 | `Sealed.tla` | the sealed secret Bellwether carries from the inbox to a child | `OnlyGranteeHolds`, `RecordCarriesNoValue`, `ExpiryTakesNoGrant`, `DeclineReachesChild`, `ValueOutOfTranscript`, `RevokeStopsRead`, `RevokeStopsNextRead`, `ExpiryEndsAvailability` |
 | `SecretGrant.tla` | the record of a granted secret, from its grant to a revoke, a forget, a deadline and a hand-on | `ValueOnlyAgent`, `ValueOnlyGrantee`, `RevokedStopsRead`, `ExpiredNoHandOn`, `DeadHasNoCiphertext`, `WrongAgentNoValue`, `PlaintextNeverStored` |
 | `Free.tla` | one parent freeing one child | `FreeEndsEvents`, `FreeEndsReports`, `FreeEndsActs`, `FreeEndsReading` |
@@ -55,7 +55,9 @@ The reading column uses three answers. **Holds in the code** means the shipped c
 | --- | --- | --- | --- |
 | `NeverStranded` | Answer | **Breaks**, 5 states | **Holds in the code** since `21f2b76` (#228): `tokenCarries` routes an owner-written card by agent id. `Answer-NeverStranded` replays `8d1ee57`, where the answer waited under the owner token. |
 | `NoSilentDrop` | Answer | **Breaks**, 10 states | **Holds in the code** since `21f2b76`: `undeliveredBecause` and `noteUndelivered` put the reason on the answer. `AnswerSilence-NoSilentDrop` replays the route before it. |
-| `NoStrangerGetsIt` | Answer | **Holds**, 60 states | **Holds in the code** at `21f2b76`: `tokenCarries` keeps a second client of the same agent name out of an agent-written card's answer. |
+| `NoStrangerGetsIt` | Answer | **Holds**, 84 states | **Holds in the code** at `21f2b76`: `tokenCarries` keeps a second client of the same agent name out of an agent-written card's answer. |
+| `NoHistoryScan` | Answer | **Holds**, 98 states | **Holds in the code** since #327: `src/core/live.ts` keeps one `live` row per answer its agent has not acknowledged, so `flush` reads the answers that wait, never the ones already taken. `AnswerNoIndex-NoHistoryScan` breaks in 18 states as the scan before it did, and `AnswerSkipsOne-NoHistoryScan` breaks in 4. |
+| `LiveIndexCarriesTheAnswer` | Answer | **Holds**, 420 states | **Holds in the code** since #327: the reach, the why line, the isolation and the live index hold together, on the shipped route with two clients of one agent. |
 | `OnlyGranteeHolds` | Sealed | **Breaks**, 17 states | **The model cannot decide.** It depends on the `recipient` placement your-attention lacks. With it, 464 states hold. |
 | `RecordCarriesNoValue` | Sealed | **Holds**, 26 states | **Holds in the code.** `secret_seal` refuses a plain value. A daemon without that refusal puts it in the record within 23 states. |
 | `ExpiryTakesNoGrant` | Sealed | **Holds**, 464 states | **Holds in the code.** A request past `expiresAt` takes no grant (`secrets.ts`). |
@@ -128,6 +130,30 @@ The answer waits undelivered. The function has no logger, so nothing records why
 `AnswerOwnerRoute-NeverStranded` routes an owner-written card by agent id, the rule `deliverSent` already uses (`inbox.ts:3314`). It holds at 180 states. Agent-written cards keep the token rule, because the isolation below needs it.
 
 Routing every card by agent id costs that isolation. `AnswerAgentRoute-NoStrangerGetsIt` breaks in 21 states: client `t2` receives the answer to a card that `t1` wrote. `test/unit/inbox.test.ts` keeps that isolation, so a fix has to keep both properties.
+
+### The flush reads the answers that wait, not the inbox's history
+
+`flush` listed every answer ever stored, so the work of handing over one answer grew with the number of cards the inbox had kept. #327 reads a live index instead: one row per card whose answer its agent has not acknowledged, written by the same write that stores the answer and removed by the acknowledgment. `model/Answer.tla` states the index as `NoHistoryScan`.
+
+`Answer-NoHistoryScan` holds at 98 states, and `AnswerNoIndex-NoHistoryScan` breaks in 18. The break is the old scan, and its trace is the ordinary life of a card:
+
+```
+Init → Connect(t1-a) → Answer(card 2) → Flush(card 2) → Ack(card 2)   ✗ NoHistoryScan
+```
+
+The answer reached the agent and the agent acknowledged it, and the index still holds the card, because reading every answer means reading the ones already taken.
+
+`AnswerSkipsOne-NoHistoryScan` breaks in 4 states, at the write that stores the answer:
+
+```
+Init → Answer(card 2)   ✗ NoHistoryScan
+```
+
+Card 2 is the one the index skips. The break comes before any connection opens, which is the shape of the fault: a skipped answer is invisible to every later flush, so no configuration of connections or answers recovers it. `NoSilentDrop` stays quiet here, because it speaks only of a flush that ran, and the skipped card's flush never runs. That is why the completeness of the index is its own invariant rather than a consequence of the two above.
+
+`LiveIndexCarriesTheAnswer` holds at 420 states. It states the four together on the shipped route, with two clients of agent `a`, so the index buys its bounded read without costing the reach or the isolation.
+
+The model's index holds only what still waits, so `NoHistoryScan` holds by the transitions that write it. The price of getting that wrong is what the two calibrations state, and the unit tests hold the writes that keep the real index complete: `test/unit/live-index.test.ts` covers a skipped write, the migration of a store from before the index, and the acknowledgment that removes the last row.
 
 ### A granted value opens in the parent, not the child
 
@@ -382,15 +408,19 @@ Each row is one file, named without `.cfg`, as `run-all.sh` prints it.
 
 | Configuration | Result |
 | --- | --- |
-| `AnswerAgentRoute-NeverStranded` | **Holds**, 324 states |
+| `AnswerAgentRoute-NeverStranded` | **Holds**, 900 states |
 | `AnswerAgentRoute-NoStrangerGetsIt` | **Breaks**, 21 states |
+| `AnswerLiveIndex-LiveIndexCarriesTheAnswer` | **Holds**, 420 states |
 | `Answer-NeverStranded` | **Breaks**, 5 states |
-| `Answer-NoSilentDrop` | **Holds**, 30 states |
-| `Answer-NoStrangerGetsIt` | **Holds**, 60 states |
-| `AnswerOwnerRoute-NeverStranded` | **Holds**, 180 states |
-| `AnswerOwnerRoute-NoStrangerGetsIt` | **Holds**, 180 states |
-| `AnswerOwnerStream-NeverStranded` | **Holds**, 30 states |
+| `Answer-NoHistoryScan` | **Holds**, 98 states |
+| `AnswerNoIndex-NoHistoryScan` | **Breaks**, 18 states |
+| `Answer-NoSilentDrop` | **Holds**, 42 states |
+| `Answer-NoStrangerGetsIt` | **Holds**, 84 states |
+| `AnswerOwnerRoute-NeverStranded` | **Holds**, 420 states |
+| `AnswerOwnerRoute-NoStrangerGetsIt` | **Holds**, 420 states |
+| `AnswerOwnerStream-NeverStranded` | **Holds**, 42 states |
 | `AnswerSilence-NoSilentDrop` | **Breaks**, 10 states |
+| `AnswerSkipsOne-NoHistoryScan` | **Breaks**, 4 states |
 | `ApproveAgent-ApprovalFromPerson` | **Breaks**, 27 states |
 | `ApproveAgentKey-PasswordStaysWithTheBroker` | **Breaks**, 2 states |
 | `ApproveAgentTypes-NoAgentReachesThePane` | **Breaks**, 28 states |
@@ -503,7 +533,7 @@ Each row is one file, named without `.cfg`, as `run-all.sh` prints it.
 | `Token-SealedNeverForwarded` | **Holds**, 1,536 states |
 | `TokenUnguarded-NoRoleEscalation` | **Breaks**, 10 states |
 
-Sixty configurations hold and Sixty break. The three `Report-*` rows without `Forward` model the daemon before #314, and they are the calibration for the forwarding change. A row the sections above do not name is a calibration: it restores one guard, or drops one, so the invariant beside it has a price.
+Seventy configurations hold and Seventy break. The three `Report-*` rows without `Forward` model the daemon before #314, and they are the calibration for the forwarding change. A row the sections above do not name is a calibration: it restores one guard, or drops one, so the invariant beside it has a price.
 
 ## The record of a secret
 
@@ -542,7 +572,7 @@ Sixty configurations hold and Sixty break. The three `Report-*` rows without `Fo
 - **What the security specs leave out.** All nine subjects have a row above; these are the invariants I dropped, and why. The sealed value is `Sealed.tla`'s, unchanged. An invite carries no inbox id when it is issued, so "never grants an inbox it was not issued for" can only mean that one redemption makes one inbox and that its address opens that one, which `SpendsOnce` and `OnlyItsOwnInbox` state. `Otp.tla` models the key store's own file and the hosted wrap as three constants: `Mode`, `AgentReadsKeyStore` and `WrapAt`. It reads a file as a step and a wrapping key as a place, so a mode whose bytes a reader can use breaks `HostedHoldsNoPlaintext` in one step, which is why `OtpWorkerWrap-` still prices the build before #307. What it does not model is the file's mode bits and the platform's environment variables: 0600 is a step no other user takes. The audit line and the far side's `uname -n` check are a shell script that runs or exits 97 or 98, so a model would restate the script. The PIN's lockout ceiling, a day after eleven doublings, is a clock.
 - **The same user, again.** `Approve.tla` holds for an agent's path. A process of the same user holds the `owner-token` file, which is `pinExempt`, so it can answer a card and approve a command on the inbox's own machine. That is the boundary #209 states, and no invariant here claims otherwise.
 - **A ticket the inbox never spent.** A restart between `otpRedeem`'s awaits loses `claimedTickets` and the call, so the ticket stays unspent and a retry issues the code. The code that dies with the process never reached the session, so the retry delivers the first code the session could open. A lost response is different: the ticket is spent, and the agent posts a new card.
-- **A card beyond its answer.** `Answer.tla` stops at delivery. The rest of a card's life, including who may answer it, lives in `src/core/inbox.ts` and its unit tests.
+- **A card beyond its answer.** `Answer.tla` stops at the acknowledgment. The rest of a card's life, including who may answer it and what a change of hands does to the delivery, lives in `src/core/inbox.ts` and its unit tests.
 - **Machine failures.** No spec here crashes a daemon mid-write. `bellwether/model` covers that for Bellwether's own records, and its `Crossing.tla` covers a session moving between machines.
 
 ## Fixes and owners
