@@ -26,9 +26,11 @@ await handlers.get('session_start')({}, ctx);
 // The wait for an inbox would keep the process alive; the line this test is about is already written.
 process.exit(0);
 `;
+  // The debug flag comes from this call alone: one exported by the person running the suite would put a line on stderr
+  // and fail a test about a quiet screen.
   const run = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e', script], {
     encoding: 'utf8',
-    env: { ...process.env, YOUR_ATTENTION_HOME: home, ...extraEnv },
+    env: { ...process.env, YOUR_ATTENTION_DEBUG: '', YOUR_ATTENTION_HOME: home, ...extraEnv },
   });
   assert.equal(run.status, 0, `the extension failed: ${run.stderr}`);
   return { stdout: run.stdout, stderr: run.stderr, file: path.join(home, 'pi-extension.log') };
