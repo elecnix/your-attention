@@ -197,7 +197,13 @@
   .ico.dim { opacity: .35; }
   .ico path.fill { fill: currentColor; }
   .ico path.gap { stroke: var(--info-bg); stroke-width: 1.5; }
-  .ico:hover::after, .ico:focus-visible::after, button[data-tip]:hover::after, button[data-tip]:focus-visible::after { content: attr(data-tip) / ''; position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); white-space: nowrap; background: var(--ink); color: var(--bg); font-size: calc(12px * var(--text-scale)); font-weight: 500; padding: 4px 8px; border-radius: 6px; z-index: 20; pointer-events: none; }
+  .ico:hover::after, .ico:focus-visible::after, button[data-tip]:hover::after, button[data-tip]:focus-visible::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); white-space: nowrap; background: var(--ink); color: var(--bg); font-size: calc(12px * var(--text-scale)); font-weight: 500; padding: 4px 8px; border-radius: 6px; z-index: 20; pointer-events: none; }
+  /* Alternate text keeps the bubble out of the name a screen reader reads. A browser that cannot parse that form keeps the
+     plain content above and still draws the bubble, where the icons' names come from their aria-label and a button's name
+     would grow by the tooltip's words. */
+  @supports (content: "a" / "") {
+    .ico:hover::after, .ico:focus-visible::after, button[data-tip]:hover::after, button[data-tip]:focus-visible::after { content: attr(data-tip) / ""; }
+  }
   /* A button's tooltip is muted rather than inverted: it rests inside a row of card buttons, where a bubble of ink reads as
      a piece of the button. It keeps the size and the radius above, takes the panel's colour, and draws a hairline. */
   button[data-tip]:hover::after, button[data-tip]:focus-visible::after { background: var(--panel); color: var(--muted); border: 1px solid var(--line); }

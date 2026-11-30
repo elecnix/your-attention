@@ -596,7 +596,7 @@ test('the buttons in a card row line up on one height, and the dismiss button st
     expect(Math.abs(dismissBox.height - send.height), `the dismiss button against Send answer ${at}`).toBeLessThanOrEqual(0.5);
     expect(Math.abs(skip.top - send.top), `Skip for now's top ${at}`).toBeLessThanOrEqual(0.5);
     expect(Math.abs(dismissBox.top - send.top), `the dismiss button's top ${at}`).toBeLessThanOrEqual(0.5);
-    expect(dismissBox.width + 0.5, `the dismiss button stays square ${at}`).toBeGreaterThanOrEqual(dismissBox.height);
+    expect(Math.abs(dismissBox.width - dismissBox.height), `the dismiss button stays square ${at}`).toBeLessThanOrEqual(0.5);
     expect(Math.abs(glyph.centreX - dismissBox.centreX), `the glyph's centre across ${at}`).toBeLessThanOrEqual(1);
     expect(Math.abs(glyph.centreY - dismissBox.centreY), `the glyph's centre down ${at}`).toBeLessThanOrEqual(1);
   };
