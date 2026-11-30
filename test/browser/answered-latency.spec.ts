@@ -133,6 +133,8 @@ test('two answers in a row both reach the agent', async ({ page }) => {
 
 test('one answer reads the whole state once, not once per change it causes', async ({ page }) => {
   await watchAnswer(page);
+  // The agent's stream is open, so the inbox sends the delivery change as well as the save that answers a card.
+  inbox.listen('s-latency');
   await inbox.agent.post({ id: 'once-one', agent: 's-latency', title: 'The card answered once', priority: 'now' });
   await inbox.agent.post({ id: 'once-two', agent: 's-latency', title: 'The card that follows it', priority: 'now' });
   await inbox.open(page);
@@ -142,8 +144,8 @@ test('one answer reads the whole state once, not once per change it causes', asy
   await page.getByRole('button', { name: 'Send answer' }).click();
   await expect(page.locator('.card-title')).toHaveText('The card that follows it');
   // The answer reaches the agent, which is the second of the two changes the inbox sends for one answer.
-  await expect.poll(async () => (await inbox.detail('once-one')).answer?.savedAt).toBeGreaterThan(0);
-  await page.waitForTimeout(800);
+  await expect.poll(async () => (await inbox.detail('once-one')).answer?.deliveredAt ?? 0).toBeGreaterThan(0);
+  await page.waitForTimeout(600);
   const m = await marks(page);
   expect(m.states).toHaveLength(1);
 });

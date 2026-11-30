@@ -252,12 +252,17 @@ export function App() {
   const applyAnswer = (id, saved) => {
     if (!saved || typeof saved.savedAt !== 'number') return;
     const answer = { version: saved.version ?? 0, savedAt: saved.savedAt, deliveredAt: saved.deliveredAt ?? null, readAt: saved.readAt ?? null, forcedAt: saved.forcedAt ?? null };
-    setState((s) => s && ({
-      ...s,
-      answers: { ...s.answers, [id]: answer },
-      // A late answer leaves the card as closed: it went out, and the card keeps the state its agent gave it.
-      states: { ...s.states, [id]: s.cards.find((card) => card.id === id)?.closed ? s.states[id] : 'answered' },
-    }));
+    setState((s) => {
+      if (!s) return s;
+      // A read that landed first may hold this answer and a delivery the reply does not carry: the fold keeps those marks.
+      const held = s.answers[id];
+      const newer = held && held.savedAt >= answer.savedAt;
+      const merged = newer ? { ...answer, deliveredAt: held.deliveredAt ?? answer.deliveredAt, readAt: held.readAt ?? answer.readAt, forcedAt: held.forcedAt ?? answer.forcedAt } : answer;
+      // The card keeps a state it already went past: delivered, read, or the closed state its agent gave a late answer.
+      const state = s.states[id];
+      const kept = ['answered', 'delivered', 'read', 'closed'].includes(state) ? state : 'answered';
+      return { ...s, answers: { ...s.answers, [id]: merged }, states: { ...s.states, [id]: kept } };
+    });
   };
 
   // The build the inbox runs, read once: GET /v1/state carries no version, and the GitHub mark names it on hover. The
