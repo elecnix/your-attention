@@ -60,6 +60,9 @@ describe('the presence GET /v1/state sends', () => {
     const { inbox } = await withCards();
     const presence = inbox.summaryState().presence;
     assert.deepEqual(Object.keys(presence).sort(), ['claude:asks', 'claude:left', 'claude:live', 'claude:pinned', 'claude:proposer']);
+    // The count is what tells the Agents section its search has rows to find, in an inbox where the state sends no agent.
+    assert.equal(inbox.summaryState().presenceHidden, DEAD);
+    assert.equal(inbox.state().presenceHidden, DEAD);
     assert.deepEqual(Object.keys(inbox.state().presence).sort(), Object.keys(presence).sort());
     for (const p of Object.values(presence)) assert.equal(p.token, undefined, 'a row never sends its token');
   });
@@ -90,6 +93,13 @@ describe('GET /v1/agents?q=', () => {
     // The newest sessions come first, so the cut keeps the ones a person most likely means.
     assert.deepEqual(pane.agents.slice(0, 2).map((p) => p.agent), ['claude:live', 'claude:left']);
     for (const p of pane.agents) assert.equal(p.token, undefined, 'a row never sends its token');
+  });
+
+  it('counts no hidden row when the state sends every one', () => {
+    const store = new MemoryStorage();
+    const inbox = new Inbox(store, () => NOW);
+    store.put<Presence>('presence', 'claude:live', { agent: 'claude:live', online: true, lastSeen: NOW });
+    assert.equal(inbox.summaryState().presenceHidden, 0);
   });
 
   it('answers nothing for an empty search, and never lists the inbox itself', () => {

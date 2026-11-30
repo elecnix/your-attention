@@ -1856,6 +1856,9 @@ export function AllAgents({ state, pins = [], onTogglePin = () => {}, open: star
   // The list comes from the state the page already reads, so presence that moves reaches it as the page redraws, and
   // the rows the search found join it.
   const agents = agentList({ ...state, presence: withPresence(state.presence, found.agents) });
+  // Rows the state left out still name an agent the person may write to, so the field searches as long as the inbox has
+  // any presence row, even an inbox where the state sends no agent at all.
+  const someone = agents.length > 0 || (state.presenceHidden ?? 0) > 0;
   // The folded line counts the agents a card can go to now, which is the ones presence reports online.
   const online = agents.filter((a) => a.online);
   // The agent whose field is open keeps its row, so a draft stays when its session goes offline mid-write.
@@ -1872,11 +1875,11 @@ export function AllAgents({ state, pins = [], onTogglePin = () => {}, open: star
         h('span', { className: 'fold-name', id: 'all-agents-title' }, AGENTS_LABEL, !open && online.length > 0 && ` (${online.length})`))),
     open && h('div', { className: 'all-agents-body' },
       h('input', {
-        type: 'search', className: 'agents-search', value: query, disabled: !agents.length, autoComplete: 'off', spellCheck: false,
+        type: 'search', className: 'agents-search', value: query, disabled: !someone, autoComplete: 'off', spellCheck: false,
         'aria-label': 'Search the agents', placeholder: 'Name, id, directory, pane',
         onChange: (e) => setQuery(e.target.value),
       }),
-      agents.length > 0 && (matches.length
+      someone && (matches.length
         ? h('ul', { className: 'agents-list', 'aria-label': AGENTS_LABEL }, matches.map((a) => h(AgentRow, {
           key: a.id, agent: a, pinned: pinnedAgent(a.id), showId: sameName(a), onTogglePin,
           writing: writing === a.id, onWrite: () => setWriting((now) => (now === a.id ? null : a.id)), onClose: () => setWriting(null),
@@ -1886,7 +1889,7 @@ export function AllAgents({ state, pins = [], onTogglePin = () => {}, open: star
           : 'No agent is online now. The search finds one that is offline.')),
       // The inbox answers a search with the agents it saw most recently, so a broad word says the list is cut.
       found.more && h('p', { className: 'note muted agents-more' }, 'More agents match this search. Type more of the name to narrow it.'),
-      !agents.length && h('p', { className: 'note muted' }, 'Nobody to send to: no agent has connected to this inbox yet.')));
+      !someone && h('p', { className: 'note muted' }, 'Nobody to send to: no agent has connected to this inbox yet.')));
 }
 
 /** One agent of the list: the name its session reports, its id, what presence says, and where its newest card said it

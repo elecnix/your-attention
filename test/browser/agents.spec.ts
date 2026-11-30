@@ -295,3 +295,18 @@ test('finds through the search an agent whose row the state leaves out, and keep
   await expect(row(page, 'release')).toContainText('Last seen');
   await expect(row(page, 'release')).not.toContainText('Connected now');
 });
+
+test('searches an inbox whose every row is gone for days, where the state sends no agent at all', async ({ page }) => {
+  // No card on show and every connection closed long ago: the state carries no agent, and the rows live on the server.
+  const gone = Date.now() - 3 * 24 * 60 * 60_000;
+  await inbox.putPresence({ agent: 'claude:gone', online: false, lastSeen: gone, leftAt: gone, origin: { harness: 'claude-code', name: 'storage' } });
+  await expand(page);
+
+  // The section says nobody has connected only when the inbox has no row at all, so the field still searches these.
+  await expect(section(page)).not.toContainText('Nobody to send to');
+  await expect(search(page)).toBeEnabled();
+  await expect(rows(page)).toHaveCount(0);
+  await expect(section(page)).toContainText('No agent is online now. The search finds one that is offline.');
+  await search(page).fill('stor');
+  await expect(row(page, 'storage')).toContainText('Last seen');
+});

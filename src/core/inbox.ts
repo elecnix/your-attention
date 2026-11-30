@@ -4640,13 +4640,13 @@ export class Inbox {
   /** GET /v1/state: a summary of each card the page shows, with the states, presence and levels. It reads only the
    * summaries, so its time grows with the cards on show, never with the size of their text or the cleared ones. */
   summaryState(): {
-    cards: CardSummary[]; answers: Record<string, AnswerSummary>; presence: Record<string, Presence>; states: Record<string, CardState>;
-    priorities: Record<string, string>; levels: PriorityLevel[]; settings: Settings; guidance: Guidance;
+    cards: CardSummary[]; answers: Record<string, AnswerSummary>; presence: Record<string, Presence>; presenceHidden: number;
+    states: Record<string, CardState>; priorities: Record<string, string>; levels: PriorityLevel[]; settings: Settings; guidance: Guidance;
   } {
     const cards = this.store.list<CardSummary>('summaries').sort((a, b) => a.createdAt - b.createdAt);
     const answers: Record<string, AnswerSummary> = {};
     for (const c of cards) if (c.answer) answers[c.id] = c.answer;
-    const presence = this.shownPresence(cards);
+    const { presence, hidden } = this.shownPresence(cards);
     const levels = this.priorities();
     const states: Record<string, CardState> = {};
     const priorities: Record<string, string> = {};
@@ -4654,15 +4654,16 @@ export class Inbox {
       states[c.id] = this.shownState(c, presence[c.agent], c.answer);
       priorities[c.id] = this.effectivePriority(c, levels, c.answer);
     }
-    return { cards, answers, presence, states, priorities, levels, settings: this.settings(), guidance: this.guidance() };
+    return { cards, answers, presence, presenceHidden: hidden, states, priorities, levels, settings: this.settings(), guidance: this.guidance() };
   }
 
-  /** The presence rows a client reads: the ones a connection holds now, the ones Bellwether still counts alive an hour
-   * after they left, and the ones of an agent a shown card or a pin names. Any other row belongs to a session gone days
-   * ago, and only GET /v1/agents answers for it, so a busy inbox keeps 30 days of rows without sending them on every
-   * read of the state, which the page fetches after each answer: 3,000 dead rows made it 775 KiB, and it is 5.5 KiB
-   * without them. */
-  private shownPresence(cards: readonly (Card | CardSummary)[]): Record<string, Presence> {
+  /** The presence rows a client reads, and the number of rows it leaves out: a connection that holds one now, a row
+   * Bellwether still counts alive an hour after it left, and the row of an agent a shown card or a pin names. Any other
+   * row belongs to a session gone days ago, and only GET /v1/agents answers for it, so a busy inbox keeps 30 days of
+   * rows without sending them on every read of the state, which the page fetches after each answer: 3,000 dead rows
+   * made it 775 KiB, and it is 5.5 KiB without them. The count is what tells the Agents section that its search has
+   * something to find, even in an inbox where the state sends no agent at all. */
+  private shownPresence(cards: readonly (Card | CardSummary)[]): { presence: Record<string, Presence>; hidden: number } {
     const named = new Set<string>();
     for (const c of cards) {
       named.add(c.agent);
@@ -4679,11 +4680,13 @@ export class Inbox {
     for (const pin of this.settings().pins ?? []) if (!Array.isArray(pin)) named.add(pin.agent);
     const now = this.now();
     const presence: Record<string, Presence> = {};
+    let hidden = 0;
     for (const p of this.store.list<Presence>('presence')) {
       const read = p.online || now - (p.leftAt ?? p.lastSeen) < ORPHAN_MS || named.has(p.agent);
       if (read) presence[p.agent] = publicPresence(p);
+      else hidden++;
     }
-    return presence;
+    return { presence, hidden };
   }
 
   /** GET /v1/agents?q=: the presence rows whose id, session name or pane carries a search, newest connection first, the
@@ -4739,15 +4742,15 @@ export class Inbox {
   }
 
   state(): {
-    cards: Card[]; answers: Record<string, Answer>; presence: Record<string, Presence>; states: Record<string, CardState>;
-    priorities: Record<string, string>; levels: PriorityLevel[]; settings: Settings; guidance: Guidance;
+    cards: Card[]; answers: Record<string, Answer>; presence: Record<string, Presence>; presenceHidden: number;
+    states: Record<string, CardState>; priorities: Record<string, string>; levels: PriorityLevel[]; settings: Settings; guidance: Guidance;
   } {
     const cards = this.store.list<Card>('cards').filter((c) => !c.archivedAt).map((c) => this.shownBroadcast(publicCard(c))).sort((a, b) => a.createdAt - b.createdAt)
       // A body stored before the inbox checked bodies may not draw whole, so the page gets what it can draw.
       .map((c) => { const f = c.body !== undefined ? this.fallbackBody?.(c.body) : undefined; return f ? { ...c, bodyFallback: f } : c; });
     const shown = new Set(cards.map((c) => c.id));
     const answers = Object.fromEntries(this.store.list<Answer>('answers').filter((a) => shown.has(a.card)).map((a) => [a.card, a]));
-    const presence = this.shownPresence(cards);
+    const { presence, hidden } = this.shownPresence(cards);
     const now = this.now();
     const states = Object.fromEntries(cards.map((c) => {
       const s = cardState(c, answers[c.id]);
@@ -4756,7 +4759,7 @@ export class Inbox {
     const levels = this.priorities();
     // The answers are read already, so each card costs no storage read of its own.
     const priorities = Object.fromEntries(cards.map((c) => [c.id, this.effectivePriority(c, levels, answers[c.id])]));
-    return { cards, answers, presence, states, priorities, levels, settings: this.settings(), guidance: this.guidance() };
+    return { cards, answers, presence, presenceHidden: hidden, states, priorities, levels, settings: this.settings(), guidance: this.guidance() };
   }
 }
 

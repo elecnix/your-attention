@@ -8,6 +8,8 @@ export interface InboxState {
   cards: Card[];
   answers: Record<string, AnswerSummary>;
   presence: Record<string, Presence>;
+  /** How many presence rows the state left out, which tells the Agents section that its search has rows to find. */
+  presenceHidden?: number;
   states: Record<string, CardState>;
   priorities?: Record<string, string>;
   levels?: PriorityLevel[];
