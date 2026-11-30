@@ -138,7 +138,7 @@ Routing every card by agent id costs that isolation. `AnswerAgentRoute-NoStrange
 `Answer-NoHistoryScan` holds at 98 states, and `AnswerNoIndex-NoHistoryScan` breaks in 18. The break is the old scan, and its trace is the ordinary life of a card:
 
 ```
-Init → Connect(t1-a) → Answer(card 2) → Flush(card 2) → Ack(card 2)   ✗ NoHistoryScan
+Init → Connect(t1-a) → Answer(card 1) → Flush(card 1) → Ack(card 1)   ✗ NoHistoryScan
 ```
 
 The answer reached the agent and the agent acknowledged it, and the index still holds the card, because reading every answer means reading the ones already taken.
@@ -153,7 +153,7 @@ Card 2 is the one the index skips. The break comes before any connection opens, 
 
 `LiveIndexCarriesTheAnswer` holds at 420 states. It states the four together on the shipped route, with two clients of agent `a`, so the index buys its bounded read without costing the reach or the isolation.
 
-The model's index holds only what still waits, so `NoHistoryScan` holds by the transitions that write it. The price of getting that wrong is what the two calibrations state, and the unit tests hold the writes that keep the real index complete: `test/unit/live-index.test.ts` covers a skipped write, the migration of a store from before the index, and the acknowledgment that removes the last row.
+The model's index holds only what still waits, so `NoHistoryScan` holds by the transitions that write it. The price of getting that wrong is what the two calibrations state. On the code side, `test/unit/live-index.test.ts` covers the migration of a store from before the index, the acknowledgment that removes a card's last row, and the rows a connection reads at four thousand stored cards.
 
 ### A granted value opens in the parent, not the child
 
