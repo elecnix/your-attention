@@ -3,7 +3,7 @@
 import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api, h, notify, report, store, time, unlockToken, withUnlock } from './env.js';
 import { PasskeyForm, PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
-import { OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState } from './components.js';
+import { OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState } from './components.js';
 import { after, agentName, buildQueue, movePin, notifies, reassignments, samePin, SECTION_ID } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
 import { sweepNotices } from './push.js';
@@ -95,10 +95,12 @@ export function App() {
   const touchedRef = React.useRef(0);
   React.useEffect(() => {
     const touch = () => { touchedRef.current = Date.now(); };
-    const events = ['keydown', 'pointerdown', 'input'];
+    // A wheel or a finger on the page counts too: a refusal must not pull the person back in the middle of a scroll.
+    const events = ['keydown', 'pointerdown', 'input', 'wheel', 'touchstart'];
     for (const e of events) window.addEventListener(e, touch, true);
     return () => { for (const e of events) window.removeEventListener(e, touch, true); };
-  }, []);  React.useEffect(() => installPaste(() => focusRef.current), []);
+  }, []);
+  React.useEffect(() => installPaste(() => focusRef.current), []);
   const knownRef = React.useRef(null);
   const reportedFocus = React.useRef(undefined);
   // Escape clears the card pane; nothing takes the pane again until the person picks a card.
@@ -922,6 +924,8 @@ export function App() {
     const prevDetail = current.follows ? details.get(byId[current.follows]) : undefined;
     const prev = prevDetail && prevDetail.card;
     const texts = [current.text, current.recommendation, ...current.replies.map((r) => r.text), prev && prev.text];
+    // A body's prose draws card links too, so the cards it names load with the ones the text names.
+    if (detail.card.body) texts.push(detail.card.body);
     linked.want([...new Set([...linkIds(...texts), ...ownLinkIds(location.href, ...texts)])].filter((id) => !byId[id]));
     // Each card link says how its card ended: from the state for a card on show, from the lookup for one it leaves out.
     const links = { byId, open, lookup: linked.get, outcomeOf: (id) => summaryOutcome(byId[id], state.states[id], state.answers[id]) };
@@ -930,6 +934,8 @@ export function App() {
     const backlinks = visible.filter((c) => c.id !== current.id && (c.links || []).includes(current.id));
     const o = current.origin || {};
     const recommendationText = (text) => h(LinkedText, { ...links, text, diagrams: current.kind !== 'system', files: current.localFiles ? current.id : undefined });
+    // A body's prose draws as the card's text does, and keeps the heading levels it writes, as a body always drew them.
+    const proseText = (text) => h(LinkedText, { ...links, text, diagrams: current.kind !== 'system', files: current.localFiles ? current.id : undefined, headings: 0 });
     const card = h('div', { className: 'focus-card', ref: (el) => {
       cardBoxRef.current = el;
       if (!el || scrollToRef.current !== current.id) return;
@@ -1007,7 +1013,7 @@ export function App() {
           clearRemarks(current.id);
           return true;
         }, onDismiss: (values, comment) => dismiss(current, values, comment) })
-        : h(CardView, { key: `${current.id}:${a ? a.savedAt : 0}:${discarded[current.id] || 0}`, draftKey, card: current, recommendationText, onAction: (ev) => onAction(current, ev) }),
+        : h(CardProse.Provider, { value: proseText }, h(CardView, { key: `${current.id}:${a ? a.savedAt : 0}:${discarded[current.id] || 0}`, draftKey, card: current, recommendationText, onAction: (ev) => onAction(current, ev) })),
       // The secrets this agent holds, after the form that answers the card and before its receipt: an unchecked one is
       // taken back with that answer.
       !a && !current.archivedAt && h(SecretHoldings, { secrets: heldSecrets, cards: state.cards, marks: revokeSecrets, onMark: (id, on) => markSecret(current.id, id, on) }),

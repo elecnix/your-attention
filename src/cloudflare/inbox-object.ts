@@ -53,6 +53,18 @@ type Conn = AgentSocket | ReturnType<typeof pageSocket>;
 
 /** A socket that has not signed in this long after it opened closes. */
 const AUTH_LIMIT_MS = 10_000;
+/** Two alarm runs are never closer than this. A deadline that is due is taken at once, and everything else waits for
+ * this, so a deadline that stays in the past cannot make the object wake every 50 ms as it did in November. */
+export const ALARM_FLOOR_MS = 1000;
+/** How long a deadline that was already due when the last run started waits before the next try. Such a deadline did
+ * not clear, so it is stuck: a slow retry keeps the object working on it without an alarm storm. */
+export const ALARM_RETRY_MS = 60_000;
+/** Alarm runs in one minute that count as a storm, and the window that counts them. */
+export const ALARM_STORM_RUNS = 20;
+const ALARM_STORM_WINDOW_MS = 60_000;
+/** WebSocket.OPEN, which the Workers runtime and its stand-ins agree on. A socket the object closed is not a deadline:
+ * the platform keeps listing it until the client answers the close. */
+const SOCKET_OPEN = 1;
 /** The most agent sockets one inbox serves at once. The platform's own ceiling is 32,768 hibernating sockets per
  * object, so this is headroom we choose, not a limit we inherit. */
 const MAX_AGENT_SOCKETS = 512;
@@ -103,6 +115,13 @@ export class InboxObject {
   private readonly inbox: Inbox;
   private readonly handle: (req: Request) => Promise<Response>;
   private readonly sockets = new Map<WebSocket, Conn>();
+  /** When the last alarm ran, how many alarm runs this minute, and the minute a storm was last logged for. */
+  private lastAlarmRun: number | undefined;
+  private runMinute = 0;
+  private runsThisMinute = 0;
+  private stormLogged: number | undefined;
+  /** How many alarm runs in a row have left a deadline that was already due when they started. */
+  private overdue = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     this.ctx = ctx;
@@ -192,12 +211,51 @@ export class InboxObject {
     return this.socketClock(ws, now).deadline;
   }
 
-  /** Set the alarm for the next moment `sweep()` has work or a socket reaches its deadline. */
-  private async schedule(): Promise<void> {
+  /** Set the alarm for the next moment `sweep()` has work or a socket reaches its deadline. `runAt` is the moment the
+   * alarm that calls this started: a deadline that was already due then and still stands is stuck, so it waits
+   * ALARM_RETRY_MS, and a run that leaves one logs the fact. No run is sooner than ALARM_FLOOR_MS after the last one,
+   * which is the floor's only clock: a client that sends a request every 100 ms must not push a due alarm out of reach. */
+  private async schedule(runAt?: number): Promise<void> {
     this.sendUsage();
     const now = Date.now();
-    const at = Math.min(this.inbox.nextDeadline() ?? Infinity, ...this.ctx.getWebSockets().map((ws) => this.socketDeadline(ws, now)));
-    if (at !== Infinity) await this.ctx.storage.setAlarm(Math.max(at, now + 50));
+    const deadlines = this.inbox.deadlines();
+    for (const ws of this.ctx.getWebSockets()) if (ws.readyState === SOCKET_OPEN) deadlines.push({ kind: 'socket', at: this.socketDeadline(ws, now) });
+    // A deadline that had passed when the run started, and is still there, did not clear.
+    const stuck = runAt === undefined ? [] : deadlines.filter((d) => d.at < runAt);
+    const later = deadlines.filter((d) => runAt === undefined || d.at >= runAt).map((d) => d.at);
+    if (stuck.length) this.noteOverdue(stuck, now);
+    else if (runAt !== undefined) this.overdue = 0;
+    const candidates = stuck.length ? [...later, now + ALARM_RETRY_MS] : later;
+    if (!candidates.length) return;
+    // The floor counts from the last run alone. Measured from this call's clock, a client that asked often enough
+    // would move a due alarm out of reach, and the socket it should close would stay open.
+    const at = Math.max(Math.min(...candidates), (this.lastAlarmRun ?? -Infinity) + ALARM_FLOOR_MS);
+    await this.ctx.storage.setAlarm(at);
+  }
+
+  /** Say in the log that a run left deadlines overdue, and how many runs in a row did. One line a run at most, and a
+   * run comes no sooner than ALARM_RETRY_MS while the same deadline is stuck, so this line is about a minute apart. */
+  private noteOverdue(stuck: { kind: string; at: number }[], now: number): void {
+    this.overdue++;
+    const kinds: Record<string, number> = {};
+    for (const d of stuck) kinds[d.kind] = (kinds[d.kind] ?? 0) + 1;
+    const oldest = Math.min(...stuck.map((d) => d.at));
+    console.log(JSON.stringify({ event: 'alarm-overdue', runs: this.overdue, kinds, lateMs: now - oldest }));
+  }
+
+  /** Count the run, and say in the log when a minute holds more of them than ALARM_STORM_RUNS. The counter is the
+   * minute and its runs, so a storm shows up without anyone reading a graph. */
+  private countRun(at: number): void {
+    const minute = Math.floor(at / ALARM_STORM_WINDOW_MS) * ALARM_STORM_WINDOW_MS;
+    if (minute !== this.runMinute) {
+      this.runMinute = minute;
+      this.runsThisMinute = 0;
+    }
+    this.runsThisMinute++;
+    if (this.runsThisMinute >= ALARM_STORM_RUNS && this.stormLogged !== minute) {
+      this.stormLogged = minute;
+      console.log(JSON.stringify({ event: 'alarm-storm', runsInMinute: this.runsThisMinute }));
+    }
   }
 
   /** The open sockets of one kind. A page socket carries its tag from the day it was accepted; one accepted before the
@@ -327,36 +385,54 @@ export class InboxObject {
   }
 
   /** The platform alarm: sweep the inbox, purge old cards, call the answer webhooks that are due, and close sockets that did
-   * not sign in or stopped answering heartbeats. */
+   * not sign in or stopped answering heartbeats. Each stage runs in its own guard, because a throw in one used to skip
+   * the rescheduling below and, once the platform's six retries ran out, nothing swept again. */
   async alarm(): Promise<void> {
-    // Everything runs inside try/finally: a throw in the sweep used to skip the rescheduling below, and once the
-    // platform's six retries ran out nothing swept again, so a socket it had stopped tracking stayed counted for good.
+    const runAt = Date.now();
+    this.lastAlarmRun = runAt;
+    this.countRun(runAt);
     try {
-      this.inbox.sweep();
-      await this.inbox.purge();
-      await this.inbox.deliverAnswers();
-      const now = Date.now();
-      for (const ws of this.ctx.getWebSockets()) {
-        const clock = this.socketClock(ws, now);
-        if (clock.deadline > now) continue;
-        const a = ws.deserializeAttachment() as SocketAttachment;
-        // One structured line per close. It records both clocks, so a production close shows whether the platform's
-        // pong timestamp moves while the object is awake, which the WebSocket hibernation docs leave open.
-        console.log(JSON.stringify({
-          event: 'socket-close',
-          ...(a.page ? { page: true } : { agent: a.agent, instance: a.instance }),
-          deadline: clock.deadline,
-          now,
-          clock: clock.source,
-          ping: clock.ping,
-          pong: clock.pong,
-        }));
-        this.sockets.get(ws)?.close();
-        this.sockets.delete(ws);
-        ws.close(1001, 'missed heartbeats');
-      }
+      await this.stage('sweep', () => this.inbox.sweep());
+      await this.stage('purge', () => this.inbox.purge());
+      await this.stage('answers', () => this.inbox.deliverAnswers());
+      await this.stage('sockets', () => this.closeLateSockets());
     } finally {
-      await this.schedule();
+      await this.schedule(runAt);
+    }
+  }
+
+  /** One alarm stage, whose failure is logged and leaves the stages after it and the rescheduling to run. */
+  private async stage(name: string, run: () => unknown | Promise<unknown>): Promise<void> {
+    try {
+      await run();
+    } catch (error) {
+      console.log(JSON.stringify({ event: 'alarm-stage-failed', stage: name, error: (error as Error)?.message || String(error) }));
+    }
+  }
+
+  /** Close each socket that did not sign in or stopped answering heartbeats. A socket the object already closed is
+   * skipped: the platform keeps listing it until the client answers the close, and closing it again would throw. */
+  private closeLateSockets(): void {
+    const now = Date.now();
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws.readyState !== SOCKET_OPEN) continue;
+      const clock = this.socketClock(ws, now);
+      if (clock.deadline > now) continue;
+      const a = ws.deserializeAttachment() as SocketAttachment;
+      // One structured line per close. It records both clocks, so a production close shows whether the platform's
+      // pong timestamp moves while the object is awake, which the WebSocket hibernation docs leave open.
+      console.log(JSON.stringify({
+        event: 'socket-close',
+        ...(a.page ? { page: true } : { agent: a.agent, instance: a.instance }),
+        deadline: clock.deadline,
+        now,
+        clock: clock.source,
+        ping: clock.ping,
+        pong: clock.pong,
+      }));
+      this.sockets.get(ws)?.close();
+      this.sockets.delete(ws);
+      try { ws.close(1001, 'missed heartbeats'); } catch { /* the platform had it closing already */ }
     }
   }
 }

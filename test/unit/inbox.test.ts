@@ -452,12 +452,13 @@ describe('presence pruning', () => {
     assert.ok(saved.savedAt);
   });
 
-  it('leaves the pruned agent out of the state payload', () => {
+  it('leaves a row no client reads out of the state, and prunes it once its 30 days are up', () => {
     const { inbox, store, now } = present();
     store.put<Presence>('presence', 'old', { agent: 'old', online: false, lastSeen: now() - PRESENCE_KEEP_MS - 60_000 });
-    assert.equal(Object.keys(inbox.summaryState().presence).length, 1);
+    assert.deepEqual(Object.keys(inbox.summaryState().presence), [], 'a session gone days ago is not in the state');
+    assert.equal(store.get<Presence>('presence', 'old')?.agent, 'old', 'the inbox keeps its row until the sweep');
     inbox.sweep();
-    assert.deepEqual(Object.keys(inbox.summaryState().presence), []);
+    assert.equal(store.get<Presence>('presence', 'old'), undefined, 'the sweep prunes the row, and the search no longer finds it');
   });
 
   it('arms the next sweep for the earliest presence expiry', () => {

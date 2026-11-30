@@ -12,7 +12,7 @@ import { naturalSize, zoomSize, zoomedSvg } from './zoom.js';
 import { CEILINGS, CLOSED_SECRET, DEFAULT_CEILING, clock, DISMISS, GRANT_IDLE_MS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
 
 import { agentName, presenceOf, triageState } from './queue.js';
-import { agentList, searchAgents, visibleAgents } from './agents.js';
+import { agentList, searchAgents, visibleAgents, withPresence } from './agents.js';
 import { linkOutcome } from './details.js';
 import { drawStrips, onPastedChange, pastedImages } from './paste-images.js';
 
@@ -237,6 +237,21 @@ function MarkdownTable(args) {
   const renderNode = (n) => (n && n.type === MD_CELL ? h(React.Fragment, null, renderInline(h, n.text)) : args.renderNode(n));
   return PlainTable({ ...args, props: { ...args.props, columns }, renderNode });
 }
+// A body's prose draws the Markdown the card's text draws: card links, diagrams and file chips. The page provides the
+// renderer, since it holds the cards a link opens and the files this card may show; without one, OpenUI's own Markdown
+// draws, as a story that shows a card body alone does.
+export const CardProse = React.createContext(null);
+const PlainTextContent = openuiChatLibrary.components.TextContent.component;
+// The text tokens of OpenUI's TextContent, by the size it takes. A size it does not know draws at the default one.
+const TEXT_SIZE = { small: '--openui-text-body-sm', large: '--openui-text-body-lg', 'small-heavy': '--openui-text-body-sm-heavy', 'large-heavy': '--openui-text-body-lg-heavy' };
+function ProseTextContent(args) {
+  const prose = React.useContext(CardProse);
+  if (!prose) return h(PlainTextContent, args);
+  const drawn = prose(String(args.props?.text ?? ''));
+  const token = TEXT_SIZE[args.props?.size];
+  // A size the statement asks for stays the size it asked for, by the same token OpenUI's own TextContent sets.
+  return token ? h('div', { style: { font: `var(${token})` } }, drawn) : drawn;
+}
 // An icon button's name is its accessible label in OpenUI, and the page shows it as a tooltip too. Every card's row of
 // buttons ends with Dismiss, whose name says what it does to the agent.
 const PlainIconButton = openuiChatLibrary.components.IconButton.component;
@@ -252,6 +267,7 @@ const library = extendLibrary(openuiChatLibrary, {
   FormControl: MarkdownFormControl,
   OptionCards: RecommendingOptionCards,
   Table: MarkdownTable,
+  TextContent: ProseTextContent,
   IconButton: TitledIconButton,
 });
 /** The page's component list, as the inbox reads it from src/adapters/openui-library.ts. */
@@ -316,13 +332,16 @@ function CardBody({ draftKey, response, broken, onAction }) {
 
 // A body drawn on its own, as the person would see it on a card: a template filled in, or a widget placed. It takes no
 // answer, since a preview is a saved part and not a card. A body that does not read whole says so, with its fault.
+// Its prose draws as a card's does, without the cards this preview has no way to look up.
+const previewProse = (text) => h(LinkedText, { byId: {}, open: () => {}, text, headings: 0 });
 export function BodyPreview({ body }) {
   const [own, setOwn] = React.useState(null);
   const mine = own && own.body === body ? own : null;
   return h(React.Fragment, null,
     !mine && h(BodyCheck, { key: 'check', body, onParsed: (p) => setOwn({ body, faults: bodyFaults(body, p) }) }),
     mine && mine.faults.length > 0 && h('div', { className: 'note warn body-preview-fault' }, 'Part of this body does not draw. Its first fault reads: ', mine.faults[0]),
-    h('div', { className: 'card-body body-preview' }, h(Renderer, { response: body, library, onAction: () => {} })));
+    h(CardProse.Provider, { value: previewProse },
+      h('div', { className: 'card-body body-preview' }, h(Renderer, { response: body, library, onAction: () => {} }))));
 }
 
 // A card the agent closed while you looked at it, or one you dismissed: it collapses to its outcome, and opens again on
@@ -1036,7 +1055,7 @@ export function FileChip({ card, path }) {
 const OUTCOME_ICON = { answered: 'link-answered', 'taken-back': 'link-taken-back', dismissed: 'dismissed', expired: 'link-expired', returned: 'link-taken-back' };
 const outcomeMarker = (o) => o && h('span', { className: 'link-outcome', 'data-outcome': o.key }, chipIcon(OUTCOME_ICON[o.key] || 'circle'), o.word);
 
-export function LinkedText({ text, byId, open, diagrams = true, files, lookup = () => undefined, outcomeOf = () => undefined }) {
+export function LinkedText({ text, byId, open, diagrams = true, files, lookup = () => undefined, outcomeOf = () => undefined, headings = 2 }) {
   const hover = (...lines) => lines.filter(Boolean).join('\n\n').slice(0, 600);
   // A card the state leaves out: a cleared one keeps its muted look and adds its outcome; an unknown id shows as text.
   const leftOutHover = (other, o) => {
@@ -1072,7 +1091,7 @@ export function LinkedText({ text, byId, open, diagrams = true, files, lookup = 
     const title = other ? leftOutHover(other, o) : hover(o && o.title, preview) || undefined;
     return h('a', { key, href, className: other && other.archivedAt ? 'cleared-link' : 'card-link', title, onClick: (e) => { e.preventDefault(); open(id); } }, label, outcomeMarker(o));
   };
-  return h('div', { className: 'card-text markdown' }, renderMarkdown(h, text, { cardLink, breaks: true, diagram, fileLink, link }));
+  return h('div', { className: 'card-text markdown' }, renderMarkdown(h, text, { cardLink, breaks: true, diagram, fileLink, link, headingShift: headings }));
 }
 
 export const isImage = (t) => /^image\/(png|jpeg|gif|webp)$/.test(t);
@@ -1812,6 +1831,23 @@ export function OneTimeCodesLink({ onDevice = () => {}, startOpen = false, devic
 /** What the section's heading says, so the person and a test find the same words. */
 export const AGENTS_LABEL = 'Agents';
 
+/** The pause after the last keystroke before the section asks the inbox, so a name typed letter by letter costs one
+ * search rather than one per letter. */
+const SEARCH_PAUSE_MS = 150;
+
+/** What the section holds while its field is empty: no row found, and nothing cut. */
+const EMPTY_FIND = { agents: [], more: false };
+
+/** The whole inbox's presence rows for a search. GET /v1/agents answers the owner with the rows a session that left
+ * days ago keeps, which the state leaves out. A failure is no row rather than an error, because the state's own rows
+ * still answer the search. */
+async function searchInboxAgents(query) {
+  const res = await api(`${BASE}v1/agents?q=${encodeURIComponent(query.trim())}`).catch(() => null);
+  if (!res || !res.ok) return EMPTY_FIND;
+  const body = await res.json().catch(() => ({}));
+  return { agents: Array.isArray(body.agents) ? body.agents : [], more: body.more === true };
+}
+
 /** Every agent the inbox knows, in a section of the queue: folded away by default, and while the search is empty a row
  * for each agent that presence reports online now. A search reads every agent the inbox knows, offline ones included,
  * so a session that left is still found by its name, id, directory or pane, and its row reads offline. A message is a
@@ -1819,14 +1855,31 @@ export const AGENTS_LABEL = 'Agents';
  * replies with a card of its own (DP24). Its search sits in the section's own header, beside the list it filters, and
  * each row carries what the list is for: send that agent a card, pin it to the top of the queue, and open its pane when
  * presence reported one. The column holds the list, so no dialog hides it. */
-export function AllAgents({ state, pins = [], onTogglePin = () => {}, open: startOpen = false }) {
+export function AllAgents({ state, pins = [], onTogglePin = () => {}, open: startOpen = false, find = searchInboxAgents }) {
   // A story opens the section, since nothing clicks there.
   const [open, setOpen] = React.useState(startOpen);
   const [query, setQuery] = React.useState('');
   // The agent whose message field is open, at most one at a time, so the column keeps its height.
   const [writing, setWriting] = React.useState(null);
-  // The list comes from the state the page already reads, so presence that moves reaches it as the page redraws.
-  const agents = agentList(state);
+  // The rows the whole inbox has for this search, beyond the ones the state sends: a session that left days ago keeps
+  // its row on the server, and GET /v1/state sends only the rows a client reads.
+  const [found, setFound] = React.useState(EMPTY_FIND);
+  React.useEffect(() => {
+    const q = query.trim();
+    if (!q) { setFound(EMPTY_FIND); return undefined; }
+    let live = true;
+    // One request per pause in typing, so a name typed letter by letter costs one search.
+    const timer = setTimeout(() => {
+      find(q).then((rows) => { if (live) setFound(rows); }, () => { if (live) setFound(EMPTY_FIND); });
+    }, SEARCH_PAUSE_MS);
+    return () => { live = false; clearTimeout(timer); };
+  }, [query, find]);
+  // The list comes from the state the page already reads, so presence that moves reaches it as the page redraws, and
+  // the rows the search found join it.
+  const agents = agentList({ ...state, presence: withPresence(state.presence, found.agents) });
+  // Rows the state left out still name an agent the person may write to, so the field searches as long as the inbox has
+  // any presence row, even an inbox where the state sends no agent at all.
+  const someone = agents.length > 0 || (state.presenceHidden ?? 0) > 0;
   // The folded line counts the agents a card can go to now, which is the ones presence reports online.
   const online = agents.filter((a) => a.online);
   // The agent whose field is open keeps its row, so a draft stays when its session goes offline mid-write.
@@ -1843,11 +1896,11 @@ export function AllAgents({ state, pins = [], onTogglePin = () => {}, open: star
         h('span', { className: 'fold-name', id: 'all-agents-title' }, AGENTS_LABEL, !open && online.length > 0 && ` (${online.length})`))),
     open && h('div', { className: 'all-agents-body' },
       h('input', {
-        type: 'search', className: 'agents-search', value: query, disabled: !agents.length, autoComplete: 'off', spellCheck: false,
+        type: 'search', className: 'agents-search', value: query, disabled: !someone, autoComplete: 'off', spellCheck: false,
         'aria-label': 'Search the agents', placeholder: 'Name, id, directory, pane',
         onChange: (e) => setQuery(e.target.value),
       }),
-      agents.length > 0 && (matches.length
+      someone && (matches.length
         ? h('ul', { className: 'agents-list', 'aria-label': AGENTS_LABEL }, matches.map((a) => h(AgentRow, {
           key: a.id, agent: a, pinned: pinnedAgent(a.id), showId: sameName(a), onTogglePin,
           writing: writing === a.id, onWrite: () => setWriting((now) => (now === a.id ? null : a.id)), onClose: () => setWriting(null),
@@ -1855,7 +1908,9 @@ export function AllAgents({ state, pins = [], onTogglePin = () => {}, open: star
         : h('p', { className: 'note muted' }, query.trim()
           ? 'No agent matches this search.'
           : 'No agent is online now. The search finds one that is offline.')),
-      !agents.length && h('p', { className: 'note muted' }, 'Nobody to send to: no agent has connected to this inbox yet.')));
+      // The inbox answers a search with the agents it saw most recently, so a broad word says the list is cut.
+      found.more && h('p', { className: 'note muted agents-more' }, 'More agents match this search. Type more of the name to narrow it.'),
+      !someone && h('p', { className: 'note muted' }, 'Nobody to send to: no agent has connected to this inbox yet.')));
 }
 
 /** One agent of the list: the name its session reports, its id, what presence says, and where its newest card said it

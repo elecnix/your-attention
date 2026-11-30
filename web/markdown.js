@@ -59,11 +59,14 @@ function inline(h, text, key, opts = {}) {
     if (m[3] && m[3][0] === '_' && !underscoreEmphasis(text, m.index, m[3])) { re.lastIndex = m.index + 1; continue; }
     if (m.index > last) out.push(text.slice(last, m.index));
     const k = `${key}.${n++}`;
+    // A link's label reads inline Markdown too, as CommonMark reads it, so the path a label sets in code is code. It
+    // never takes a link of its own: a label inside a label is no link at all.
+    const inlineLabel = (text) => inline(h, text, `${k}.l`, { ...opts, link: (_href, inner) => inner, cardLink: undefined, fileLink: undefined });
     // A session link opens another agent's session in herdr, through the page, so it gets no new tab. A renderer can
     // take a link over, such as the page opening its own card links in place.
-    const a = (href, label) => opts.link?.(href, label, k) ?? (SESSION_LINK.test(href)
-      ? h('a', { key: k, href, className: 'session-link', title: 'Open this session in herdr' }, label)
-      : h('a', { key: k, href, target: '_blank', rel: 'noopener noreferrer' }, label));
+    const a = (href, text) => opts.link?.(href, text, k) ?? (SESSION_LINK.test(href)
+      ? h('a', { key: k, href, className: 'session-link', title: 'Open this session in herdr' }, inlineLabel(text))
+      : h('a', { key: k, href, target: '_blank', rel: 'noopener noreferrer' }, inlineLabel(text)));
     const file = (path, label) => (opts.fileLink ? opts.fileLink(path, label, k) : h('code', { key: k }, path));
     if (m[1]) out.push(h('code', { key: k }, m[1].slice(1, -1)));
     else if (m[2]) out.push(h('strong', { key: k }, inline(h, m[2].slice(2, -2), k, opts)));
@@ -200,7 +203,10 @@ export function renderMarkdown(h, src, opts = {}) {
       else blocks.push(codeBlock(h, code.join('\n'), key()));
     } else if (/^#{1,6}\s/.test(line)) {
       const level = /^#+/.exec(line)[0].length;
-      blocks.push(h(`h${Math.min(level + 2, 6)}`, { key: key() }, ins(line.replace(/^#+\s*/, ''), key())));
+      // A card's text sits under its title, so its headings start where the page's hierarchy has room. A body's prose
+      // keeps the levels it writes, as it drew them before the page drew a body's prose at all.
+      const shift = opts.headingShift ?? 2;
+      blocks.push(h(`h${Math.min(level + shift, 6)}`, { key: key() }, ins(line.replace(/^#+\s*/, ''), key())));
       i++;
     } else if (listItem(line)) {
       const list = readList(lines, i);

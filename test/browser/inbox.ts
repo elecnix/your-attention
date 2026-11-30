@@ -7,7 +7,7 @@ import { Client } from '../../src/client.ts';
 import type { ApprovalSender } from '../../src/core/inbox.ts';
 import type { PrivilegedRunner } from '../../src/core/privileged.ts';
 import type { Storage } from '../../src/core/storage.ts';
-import type { AgentEvent, Answer, Card, Origin } from '../../src/core/types.ts';
+import type { AgentEvent, Answer, Card, Origin, Presence } from '../../src/core/types.ts';
 import { serve, type RunningServer } from '../../src/node/server.ts';
 
 /** Open the dialog that the button of that name in the bar opens, and return it once its content shows. */
@@ -32,6 +32,8 @@ export interface TestInbox {
   /** Move a card's last change back, as an inbox that saw it earlier would have it. Call it before the page opens. */
   backdate(id: string, at: number): void;
   seedReplies(id: string, texts: string[]): void;
+  /** Keep a presence row as a connection that closed left it, for a session gone days ago. Call it before the page opens. */
+  putPresence(row: Presence): void;
   /** Receive answers for one agent, into a list the test reads. `origin` is what the connection reports about its
    * session, which the inbox keeps on the agent's presence. */
   listen(agentId: string, origin?: Origin): { events: AgentEvent[]; stop(): void };
@@ -73,6 +75,10 @@ export async function startInbox(opts: { usage?: boolean; pinPrompt?: boolean; a
       const store = (server.inbox as unknown as { store: Storage }).store;
       const card = store.get<Card>('cards', id)!;
       store.put('cards', id, { ...card, replies: texts.map((text, i) => ({ text, at: i + 1, seenAt: null })) });
+    },
+    putPresence(row) {
+      const store = (server.inbox as unknown as { store: Storage }).store;
+      store.put('presence', row.agent, row);
     },
     async tokens() {
       const res = await fetch(`${server.url}/v1/tokens`, { headers: { authorization: `Bearer ${server.ownerToken}` } });
