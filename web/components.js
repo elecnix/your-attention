@@ -760,7 +760,7 @@ function OtpEnroll({ props }) {
     h('label', null, 'The key, hidden ', h('textarea', { value: text, onChange: (e) => { setText(e.target.value); remember({ text: e.target.value, code, allow }); }, rows: 2, spellCheck: false, autoComplete: 'off', 'aria-label': `The key ${label} to enrol`, style: { width: '100%' } })),
     h('label', null, 'The code your authenticator shows now ', h('input', { value: code, onChange: (e) => { setCode(e.target.value); remember({ text, code: e.target.value, allow }); }, inputMode: 'numeric', autoComplete: 'one-time-code', 'aria-label': `The code your authenticator shows for ${label}`, style: { width: '8em' } })),
     failure && h('div', { className: 'note warn', role: 'alert' }, `Nothing was enrolled, and nothing was sent: ${failure}.`),
-    h('span', { className: 'hint' }, 'Send answer checks that code against the key, seals the key to this browser, and sends the inbox a wrap it cannot open. The agent hears which key went, and never sees the key.'));
+    h('span', { className: 'hint' }, 'Send answer checks that code against the key and seals the key with the opening secret this browser keeps. The inbox then holds the key encrypted and cannot open it, and approving a code card releases exactly one code. Anything that reads this browser\'s storage, or a file copy of the secret on a paired machine, reads the secret too. The agent hears which key went, and never sees the key.'));
 }
 
 /** The Revoke button of each granted field on an answered card, until its ceiling passes. The inbox records the
@@ -1900,8 +1900,9 @@ export function OneTimeCodesLink({ onKek = () => {}, startOpen = false, holds = 
       list && list.mode === 'file' && h('p', { className: 'muted' }, 'This inbox reads its keys in a file only its user reads. Enroll one from the command line: ', h('code', null, 'your-attention otp enroll <label> --allow <session id>')),
       list && list.mode === 'sealed' && h(React.Fragment, null,
         h('p', null, held
-          ? 'This browser holds the opening secret, so it can supply it when a session redeems an approved card. The inbox opens one key with it, computes one code, and drops both before it answers.'
-          : 'A code is minted from the opening secret your clients hold. Paste this browser\'s copy to let an approved card release a code here.'),
+          ? 'This browser holds the opening secret, so it can supply it when a session redeems an approved card. The inbox keeps every key encrypted under it, opens one key for the one code an approval releases, and drops the secret and the key before it answers.'
+          : 'Every key sits encrypted in this inbox, and a code needs the opening secret your clients hold. Paste this browser\'s copy to let an approved card release a code here.'),
+        h('p', { className: 'muted' }, 'Anything that reads this browser\'s storage reads the secret, and a copy kept in a file on a paired machine is readable by any process running as you.'),
         !held && h('form', { className: 'usage-notice', 'aria-label': 'Paste the opening secret', onSubmit: keep },
           h('label', null, 'The opening secret ', h('input', { value: paste, onChange: (e) => setPaste(e.target.value), placeholder: '64 hex digits', autoComplete: 'off', spellCheck: false, style: { width: '100%' } })),
           h('p', { className: 'muted' }, 'Make one with ', h('code', null, 'your-attention otp kek'), ', which prints it once and keeps it in a file only you read.'),
