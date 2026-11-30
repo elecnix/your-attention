@@ -69,7 +69,7 @@ interface PiApi {
     parameters: unknown;
     execute(id: string, params: Record<string, unknown>, signal: AbortSignal | undefined, onUpdate: unknown, ctx: PiContext): Promise<ToolResult>;
   }): void;
-  sendUserMessage(content: string, options?: { deliverAs?: 'steer' | 'followUp' }): void;
+  sendUserMessage(content: string, options?: { deliverAs?: 'steer' | 'followUp' }): void | Promise<void>;
   /** A message of this extension's own, which pi records as `role: "custom"` with the type it carries. */
   sendMessage(message: { customType: string; content: string; display: boolean; details?: unknown }, options?: { triggerTurn?: boolean; deliverAs?: 'steer' | 'followUp' | 'nextTurn' }): void;
 }
@@ -102,6 +102,30 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
    */
   const announce = (content: string, details: Record<string, unknown> = {}): void => {
     pi.sendMessage({ customType: ANNOUNCEMENT, content, display: true, details }, { deliverAs: 'followUp' });
+  };
+  /**
+   * A message in the person's own words into the session. `deliverAs` goes with every one of them: pi ignores it while
+   * nothing streams, and a turn that starts between the reading of the idle state and this call is a turn that refuses
+   * a message naming no way to queue it. A refusal is retried once as a follow-up, which queues behind that turn, and a
+   * message pi still refuses is written to the extension's log, because the error pi shows is not a record a person can
+   * read later. It answers whether the session took the message, so the caller never acknowledges what never arrived.
+   */
+  const deliver = async (text: string, deliverAs: 'steer' | 'followUp', what: string): Promise<boolean> => {
+    const attempt = async (as: 'steer' | 'followUp'): Promise<Error | undefined> => {
+      try {
+        await pi.sendUserMessage(text, { deliverAs: as });
+        return undefined;
+      } catch (e) {
+        return e as Error;
+      }
+    };
+    const first = await attempt(deliverAs);
+    if (!first) return true;
+    log(`could not deliver ${what} as ${deliverAs}, retrying it as a follow-up:`, first.message);
+    const retried = await attempt('followUp');
+    if (!retried) return true;
+    log(`could not deliver ${what}:`, retried.message);
+    return false;
   };
   let stop: AbortController | undefined;
   // Receipt id -> card id, for answers sent but not yet in the model context.
@@ -203,8 +227,10 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
           if (ev.type === 'reassigned') pending.set(ev.id, () => client.ackNotice(ev).catch((e: Error) => log('notice not acknowledged:', e.message)));
           if (ev.type === 'card') pending.set(`card ${ev.id}`, () => client.ackSent(ev).catch((e: Error) => log('sent card not acknowledged:', e.message)));
           const note = ev.type === 'card' ? `[your-attention card ${ev.id}] ${describeSentCard(ev, client.url)}` : `[your-attention notice ${ev.id}] ${describeReassigned(ev)}`;
-          if (ctx.isIdle()) pi.sendUserMessage(note);
-          else pi.sendUserMessage(note, { deliverAs: 'followUp' });
+          const what = ev.type === 'card' ? `the sent card ${ev.id}` : `the notice ${ev.id}`;
+          const receipt = ev.type === 'card' ? `card ${ev.id}` : ev.id;
+          // A message the session never took is never acknowledged: no receipt it would answer for is in the context.
+          if (!await deliver(note, ctx.isIdle() ? 'steer' : 'followUp', what)) pending.delete(receipt);
           return;
         }
         if (ev.type === 'revoke') {
@@ -233,9 +259,10 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
         }
         const what = `The person answered card "${ev.card.title}" (id ${ev.card.id}):\n${describeAnswer(ev.card, ev.answer, await saveAnswerImages(client, agent, ev.answer))}${sealed ? `\n${sealed}` : ''}${describeOpenCards(ev.openCards)}`;
         const text = `[your-attention answer ${ev.id}] ${what}`;
-        // Steer by default; start a new turn when the agent is idle.
-        if (ctx.isIdle()) pi.sendUserMessage(text);
-        else pi.sendUserMessage(text, { deliverAs: ev.answer.delivery === 'followUp' ? 'followUp' : 'steer' });
+        // Steer by default; a follow-up queues behind the turn when the person asked for one. pi ignores the choice while
+        // nothing streams, and a turn that starts in the meantime needs one.
+        const deliverAs: 'steer' | 'followUp' = ctx.isIdle() || ev.answer.delivery !== 'followUp' ? 'steer' : 'followUp';
+        if (!await deliver(text, deliverAs, `the answer to card ${ev.card.id}`)) pending.delete(ev.id);
       }, mine.signal, 'auto', { origin: here }).catch((e: Error) => log('stream stopped:', e.message));
     };
     const config = loadConfig();
@@ -272,8 +299,11 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
     store: memoryStore(),
     rule: async () => (inbox ? requireCardRule(inbox, agent) : { on: false, delays: [] }),
     hasOpenCard: async () => Boolean(inbox && holdsCard((await inbox.list()).results, agent)),
-    // The ask starts a run of its own, which agent_start below tells apart from activity.
-    ask: () => pi.sendUserMessage(NO_CARD),
+    // The ask starts a run of its own, which agent_start below tells apart from activity. A message pi refuses never
+    // left, so throwing here lets the asks schedule treat it as unsent and move on to its next delay.
+    ask: async () => {
+      if (!await deliver(NO_CARD, 'steer', 'the ask for a card')) throw new Error('pi refused the ask for a card');
+    },
     minuteMs: minuteMs(process.env),
     log,
   });
