@@ -65,6 +65,10 @@ export class SecretRequests {
   /** How many cards that ask for a sealed value this session has posted. It parts two cards posted in one millisecond,
    * so a value's identity is one that only ever moves forward. */
   private posted = 0;
+  /** name -> the newest card whose answer decided the name. A decision ends a value and frees the name, so this mark is
+   * what keeps an older answer from arming it again: a stream that hands the same answer twice must not put an earlier
+   * value back after the person declined, revoked or let the newer one end. */
+  private readonly decided = new Map<string, CardRef>();
 
   constructor(now: () => number = Date.now) {
     this.now = now;
@@ -171,12 +175,18 @@ export class SecretRequests {
       const ref = this.ref(name, card);
       // A decline or a revoke is the newest decision about this name, so it ends a grant an earlier card gave. It leaves
       // the value a card posted after this one gave, since this card's decision is not about that card's answer.
+      const overruled = this.overruled(name, ref);
       if (isDecline(value)) {
-        const held = this.grants.grant(card.agent, name);
-        const ended = this.grants.endUnlessNewer(card.agent, name, ref);
         // The card is decided, so a later command that reads the name reports nothing waiting on it. Another card's
         // request for the same name stays, since the person has not decided that one.
         this.forget(name, card.id);
+        if (overruled) {
+          lines.push(`The person declined access to ${name} on card ${card.id}, and this session already has a newer decision about that name from card ${overruled.card}, which this one does not change.`);
+          continue;
+        }
+        const held = this.grants.grant(card.agent, name);
+        const ended = this.grants.endUnlessNewer(card.agent, name, ref);
+        this.keepDecided(name, ref);
         const stays = !ended && held ? ` A card posted after this one gave a value under the same name, and that value stays.` : '';
         lines.push(`The person declined access to ${name} on card ${card.id}, so this session has no ${name}.${stays}`);
         continue;
@@ -205,10 +215,15 @@ export class SecretRequests {
       }
       if (!ENV_NAME.test(name)) { lines.push(`The person sent ${name} on card ${card.id}, but a shell variable can't take that name. Ask again with a name of letters, digits and underscores.`); continue; }
       const plain = await this.open(card.id, sealed);
+      if (plain === undefined && overruled) {
+        lines.push(`The person sent ${name} on card ${card.id}, but this session no longer has the key to open it, and card ${overruled.card} already decided that name after this one. This answer changes nothing. Ask again on a card posted now if you still need ${name}.`);
+        continue;
+      }
       if (plain === undefined) {
         // The value cannot be read, so this session has nothing for the name. Leaving the value another card gave in its
         // place would hand a command an answer this card never brought.
         const ended = this.grants.endUnlessNewer(card.agent, name, ref);
+        this.keepDecided(name, ref);
         lines.push(`The person sent ${name} on card ${card.id}, but this session no longer has the key to open it${ended ? `, so the value it held under the same name ended` : ''}. Ask again: post a new card that asks for it.`);
         continue;
       }
@@ -226,6 +241,12 @@ export class SecretRequests {
           ? ` This session still holds the value card ${other.card || 'an earlier card'} gave for ${name}, so a command that reads $${name} gets that value.`
           : '';
         lines.push(`The grant of ${name} on card ${card.id}${which} ended at ${new Date(until).toISOString().slice(0, 16).replace('T', ' ')} UTC, before it reached this session, so this session has no ${name} of its own.${kept} Ask again if you still need it.`);
+        continue;
+      }
+      if (overruled) {
+        const held = this.grants.grant(card.agent, name);
+        const value = held ? `Commands that read $${name} get the value card ${overruled.card} gave.` : `This session has none for ${name}, and card ${overruled.card} is where it would come from.`;
+        lines.push(`The person sent ${name} on card ${card.id}, but this session follows card ${overruled.card} on that name, because that card was posted after this one. ${value} This answer's value is not held. Post a card that asks for ${name} again if that value is not the one you need.`);
         continue;
       }
       const hold = this.grants.hold({
@@ -248,6 +269,7 @@ export class SecretRequests {
         continue;
       }
       granted.push(name);
+      this.keepDecided(name, ref);
       const mask = plain.length < MIN_MASKED
         ? `${name} is shorter than ${MIN_MASKED} characters, so output that shows it is not masked.`
         : `Output that shows the value reads [secret ${name}].`;
@@ -268,6 +290,20 @@ export class SecretRequests {
   private ref(name: string, card: Pick<Card, 'id' | 'createdAt'>): CardRef {
     const asked = this.asked.get(name)?.find((e) => e.card === card.id);
     return { card: card.id, askedAt: asked?.at ?? card.createdAt ?? this.now(), order: asked?.order ?? 0 };
+  }
+
+  /** The card whose answer decided this name, when a card posted after `ref` decided it: an answer from an older card
+   * cannot arm the name again, even after that value ended, since a revoke or a deadline must not let a stale answer
+   * the stream hands twice back in. */
+  private overruled(name: string, ref: CardRef): CardRef | undefined {
+    const decided = this.decided.get(name);
+    return decided && decided.card !== ref.card && postedAfter(decided, ref) ? decided : undefined;
+  }
+
+  /** Remember that `ref`'s card decided the name, unless a card posted after it did. */
+  private keepDecided(name: string, ref: CardRef): void {
+    const decided = this.decided.get(name);
+    if (!decided || decided.card === ref.card || postedAfter(ref, decided)) this.decided.set(name, ref);
   }
 
   /** The sentence for a command that reads a name this session asked for while no live grant holds it, or undefined when
@@ -341,6 +377,7 @@ export class SecretRequests {
     // The name was asked for on this card, so a command that reads it after the step says the grant ended, not that the
     // session still waits.
     this.granted.set(name, ref);
+    this.keepDecided(name, ref);
     this.redactor.add(name, plain);
     const left = Math.max(0, Math.round((until - now) / 1000));
     return `$${name} holds a fresh one-time code until ${new Date(until).toISOString().slice(11, 19)} UTC, ${left} seconds from now. Run the command that needs it at once: it reads the code from its environment. npm reads a variable named npm_config_otp with no --otp flag. Never put the code in a command's arguments, where ps shows it to every user of the machine, and never print it or write it to a file. Output that shows it reads [secret ${name}].`;

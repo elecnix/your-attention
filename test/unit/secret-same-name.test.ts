@@ -79,7 +79,7 @@ describe('a second card that asks for a name the session already holds', () => {
     const duplicate = await s.secrets.receiveDetail(first.card, first.answer);
     assert.deepEqual(s.secrets.env(AGENT), { [NAME]: 'passphrase-two' }, 'an older card never takes the name back');
     assert.deepEqual(duplicate.granted, [], 'the value it did not hold is not listed as granted');
-    assert.match(duplicate.text, /keeps the value card b1 gave/);
+    assert.match(duplicate.text, /follows card b1 on that name/);
   });
 
   it('keeps the newer card\'s value when an earlier card\'s answer arrives after it', async () => {
@@ -91,7 +91,26 @@ describe('a second card that asks for a name the session already holds', () => {
     s.clock.advance(MIN);
     const late = await s.secrets.receiveDetail(first.card, first.answer);
     assert.deepEqual(s.secrets.env(AGENT), { [NAME]: 'passphrase-two' });
-    assert.match(late.text, /keeps the value card b1 gave/);
+    assert.match(late.text, /follows card b1 on that name/);
+  });
+
+  it('does not let an older answer take the name back after a newer card decided it', async () => {
+    // The person declines the name on the newest card, so the value the card before it gave ends. A stream that hands
+    // the oldest answer again must not arm the name with an hour-old value.
+    const s = setup();
+    const a = await posted(s, 'a1', 'the terraform apply', 'passphrase-one');
+    s.clock.advance(GAP);
+    await posted(s, 'b1', 'the openrouter management key', 'passphrase-two');
+    s.clock.advance(GAP);
+    await runTool(s.ctx, 'card_post', { id: 'c1', title: 'Not this one?', body: `root = Card([field])\nfield = widget secret ${JSON.stringify({ name: NAME, purpose: 'the release' })}` });
+    await s.secrets.receiveDetail(s.inbox.getCard('c1'), {
+      card: 'c1', version: 1, comment: '', savedAt: T0 + 2 * GAP, values: { [NAME]: { decline: true } },
+    } as unknown as Answer);
+    assert.deepEqual(s.secrets.env(AGENT), {}, 'the decline ended the value card b1 gave');
+
+    const again = await s.secrets.receiveDetail(a.card, a.answer);
+    assert.deepEqual(s.secrets.env(AGENT), {}, 'an older answer does not arm the name again');
+    assert.match(again.text, /follows card c1 on that name/);
   });
 
   it('drops the name when this session cannot open the answer, rather than keep the other card\'s value', async () => {
