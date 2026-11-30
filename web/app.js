@@ -11,6 +11,7 @@ import { TemplatesLink } from './saved-view.js';
 import { cardDetails, linkIds, linkLookup, ownLinkIds, summaryOutcome } from './details.js';
 import { highlightParts, matchCard, searchTerms } from './search.js';
 import { arrivals, notifiable, readFocusMode, releaseNotice } from './focus.js';
+import { IS_MAC, bindSkipKey, inField } from './shortcuts.js';
 import { Anchors, clearRemarks, readRemarks } from './remarks.js';
 import { settingsWrites } from './settings-writes.js';
 import { answerOpen } from './otp-device.js';
@@ -90,6 +91,8 @@ export function App() {
   const [answerErrors, setAnswerErrors] = React.useState({});
   const pinnedRef = React.useRef(null);
   const focusRef = React.useRef(null);
+  // Skip for now for the key, while a card is on screen: the button's own handler, or nothing without a card.
+  const skipRef = React.useRef(null);
   // The last time the person pressed a key, the pointer or a field, so a failed answer puts its card back only while they
   // have not moved on to reading or typing on the card it opened.
   const touchedRef = React.useRef(0);
@@ -341,6 +344,10 @@ export function App() {
     return () => document.removeEventListener('keydown', key, true);
   }, []);
 
+  // Shift+Command+period on a Mac, Shift+Control+period elsewhere, skips the open card as its Skip for now button does.
+  // The chip beside the button's label names the key, and a key pressed in a field belongs to the field.
+  React.useEffect(() => bindSkipKey(document, IS_MAC, () => skipRef.current && skipRef.current()), []);
+
   // Command+K on a Mac, Control+K elsewhere, focuses the search field from anywhere on the page, a field of the card included.
   // The other modifier is left alone: Control+K on a Mac deletes to the end of the line in a text field.
   React.useEffect(() => {
@@ -369,7 +376,7 @@ export function App() {
     if (!codeReady) return undefined;
     let last = Date.now();
     const busy = () => { last = Date.now(); };
-    const editing = () => !!(document.activeElement && document.activeElement.closest('input, textarea, select, [contenteditable]'));
+    const editing = () => inField(document.activeElement);
     const check = () => {
       // New page code waits until focus ends, since a reload would lose where the page and the queue were scrolled.
       if (focusModeRef.current) return;
@@ -391,7 +398,7 @@ export function App() {
     const back = () => { const id = cardInAddress(); setCleared(!id && !!(history.state && history.state.cleared)); pinnedRef.current = id; setFocus(id); };
     // Escape in a field belongs to the field, so a half-typed answer stays on screen.
     const escape = (e) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable]'))) return;
+      if (e.key !== 'Escape' || e.defaultPrevented || inField(e.target)) return;
       // In focus mode, Escape ends focus and leaves the card on screen. A second Escape clears the pane.
       if (focusModeRef.current) { leaveFocusRef.current(); return; }
       // The sign-in token or code stays in the address until the sign-in request has used it.
@@ -544,6 +551,9 @@ export function App() {
     window.scrollTo(0, to.pageY);
   }, [!!focusMode]);
 
+  // The key skips the card on screen, and the sign-in, lock and loading screens hold none: they clear the handler the
+  // page drew before them, so the key does nothing there.
+  if (auth !== 'ok' || !state) skipRef.current = null;
   if (auth === 'needed') {
     const phone = h('p', null, 'On a phone: on a page that is signed in, tap the phone button at the top, then scan its QR code, or type its code above. The code works once, within 5 minutes.');
     // A device with no address bar, such as an iPhone Home Screen app, signs in with a typed code or a pasted link.
@@ -671,6 +681,8 @@ export function App() {
   const next = (id) => after(order, id);
   // Skip opens the next card.
   const skip = () => { pinnedRef.current = null; go(next(current && current.id)); };
+  // The shortcut runs the same handler, and a page with no card on screen has nothing to skip.
+  skipRef.current = current ? skip : null;
   // Open the card after the answered one, and say which card that was, for a caller that may have to come back.
   const moveOn = (id) => {
     // The queue of the draw the person answered in: the reply may already have moved their card to the outbox, and the
@@ -1093,7 +1105,6 @@ const IDLE_RELOAD_MS = 3000;
 // How long a change from the page socket waits for the changes beside it, so one answer reads the state once.
 const CHANGE_BURST_MS = 120;
 const FOCUS_KEY = `focusMode:${VIEWER}`;
-const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 // An inbox at a loopback, private network or .local address runs on a computer, where `your-attention open` signs in.
 const LAPTOP_HOST = /^(localhost|127(\.\d{1,3}){3}|\[::1\]|0\.0\.0\.0|10(\.\d{1,3}){3}|192\.168(\.\d{1,3}){2}|172\.(1[6-9]|2\d|3[01])(\.\d{1,3}){2}|\[f[cd][0-9a-f:]*\]|\[fe80:[0-9a-f:]*\]|[\w-]+\.local)$/i;
 
