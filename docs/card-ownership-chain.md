@@ -18,7 +18,7 @@ That is why the only source of an ancestor today is the ancestry call in `src/in
 
 The card gains one optional field, `successors`: an ordered list of agent ids, nearest first, at most 8. Each entry is the same `<harness>:<session>` string that the card's `agent` holds. The post body takes `successors`, the CLI takes `--successor` once per entry, and a revision may replace the list.
 
-The inbox checks each entry before it stores it. An entry holds 1 to 80 characters, the limit `reassign` already applies to a new agent, and it carries no line break. It does not repeat another entry, and it does not name the card's own agent. A list of more than 8 entries, a system card or a card with `deliver: "none"` is a 400, because no session waits on such a card.
+The inbox checks each entry before it stores it. An entry holds 1 to 80 characters, the limit `reassign` already applies to a new agent, and it carries no line break. It does not repeat another entry, and it does not name the card's own agent. A post that carries more than 8 entries is a 400. A post that carries `successors` at all on a system card, or on a card with `deliver: "none"`, is a 400 too, because no session waits on such a card. A post without the field is unaffected, on every kind of card.
 
 A posting client may name the chain itself, and the inbox stores the list as given once it passes those checks.
 
@@ -45,7 +45,7 @@ Which of those fills the field depends on the card.
 | the post names them | the list, after the checks | the walk follows it |
 | no list, an adapter configured | the list in the reply, or no key when the inbox cannot read the reply | the walk follows it, asking again when the list is older than the card's last change |
 | no list, no adapter | the field is absent | nothing changes |
-| a system card, or `deliver: "none"` | the post is refused with a 400 | no answer reaches it |
+| a system card, or `deliver: "none"` | a post carrying the field is a 400; one without it is unaffected | no answer reaches it |
 
 ## When no adapter is configured
 
@@ -55,26 +55,26 @@ The ancestry call that exists today becomes the default adapter rather than a sp
 
 ## The sentence on the card
 
-The stored chain does not promise a listener, so the page computes the sentence beside the presence pill from the chain and the current presence, the way it already computes the pill.
+The stored list does not promise a listener, so the page computes the sentence beside the presence pill from the list and the current presence, the way it already computes the pill.
 
-When the first reachable session has a stream, the card reads *If this session ends before you answer, your answer goes to `<name>`.*
+When at least one entry has a stream, the card reads *If this session ends before you answer, your answer goes to `<name>`*, and `<name>` is the first such entry, which is the one the walk takes first.
 
-When the chain is not empty and no session in it has a stream, the card reads *If this session ends before you answer, the answer comes to you, because no session above it can receive it.*
+When no entry has a stream, and the list holds at least one, the card reads *If this session ends before you answer, the answer comes to you unless a session above it reconnects first.*
 
-When the chain is empty, the card reads *No session above this one can take your answer, so if it ends before you answer, the answer comes to you.*
+When the list is empty, or the card carries none, the card reads *No session above this one can take your answer, so if it ends before you answer, the answer comes to you.*
 
-The third form is what a root session gets, and what a freed agent gets. The person reads the sentence before he writes, so the walk at answer time confirms a fact he already had rather than surprising him.
+The last form is what a root session gets, and what a freed agent gets. The person reads the sentence before he writes, and the walk at answer time follows the same rule the sentence describes, so the outcome matches what he read.
 
 ## The walk, at the moment the inbox saves the answer
 
 The answer route changes in one place, after it stores the answer and before it delivers.
 
 1. When a stream of the card's agent carries the card's credential, delivery happens exactly as it does now. A connected session never loses its card.
-2. Otherwise, with an adapter configured and the chain absent or older than the card's last change, the inbox asks the adapter. It captures the card and the answer first, and reads the card again after the request. The read after the request keeps one writer: a claim, a close or a second answer that arrives meanwhile takes effect first, and the walk stops.
-3. The walk takes the first session in the chain with an online presence row, then sets the card's agent and token through the same `reassign` the retirement path uses. A flush follows. The card records the move with its reason, and the successor receives the same `reassigned` notice as today.
-4. When that stream still cannot take the card, the walk continues to the next candidate in the same pass, so a stale presence row costs one hop and not the answer.
-5. When the card carries no `successors` at all, the walk does nothing. That is the no-adapter case, and the answer route behaves as it does today.
-6. When the card names at least one successor and none of them has an online presence row, the inbox reassigns the card with no successor. It reads **No agent left** with the reason, the answer waits in the outbox as `undelivered`, and the page shows that no session can receive it.
+2. When the card carries no `successors` at all, the walk does nothing. That is the no-adapter case, and the answer route behaves as it does today.
+3. Otherwise, with an adapter configured and the list absent or older than the card's last change, the inbox asks the adapter. It captures the card and the answer first, and reads the card again after the request. The read after the request keeps one writer: a claim, a close or a second answer that arrives meanwhile takes effect first, and the walk stops.
+4. The walk takes the first candidate whose presence row is online, then sets the card's agent and token through the same `reassign` the retirement path uses. A flush follows. The card records the move with its reason, and the successor receives the same `reassigned` notice as today.
+5. When that flush hands the answer to no stream, the candidate took the card without taking the answer, so the walk continues to the next candidate in the same pass. A stale presence row costs one hop and not the answer.
+6. When the walk runs out of candidates, the inbox reassigns the card with no successor, even when one of them still shows an online presence row. It reads **No agent left** with the reason, the answer waits in the outbox as `undelivered`, and the page shows that no session can receive it. The walk judges by what a stream took, never by what a presence row claims.
 
 The walk runs inside the answer request, which already waits on file writes and privileged runs. The inbox stores the answer before the walk starts, so a slow adapter costs the page a moment and never the answer. A walk that does not finish leaves the card where it was, which is today's behaviour.
 
@@ -94,11 +94,12 @@ Unit tests, with in-memory storage and a stubbed adapter:
 - posting with no adapter stores no `successors` key, and an answer to that card moves nothing and emits no event;
 - posting with an adapter that fails, or that answers past five seconds, stores no list and logs once;
 - a post that names more than 8 successors, repeats one, names its own agent, or arrives on a system card is refused with a 400;
-- an adapter reply with another schema number, a value that is not a string, or one naming the poster gives an empty list and one log line;
+- an adapter reply with another schema number, a value that is not a string, or more than 8 entries stores no `successors` key and logs once;
+- a reply whose only entry names the poster stores an empty list, and one that names the poster beside `pi:b` stores `["pi:b"]`;
 - an answer to a card whose agent has an open stream moves nothing and delivers as today;
 - an answer to a card whose agent has no stream and whose first heir has one moves the card to that heir, records the move with its reason, and delivers the same answer there, once;
-- an answer whose whole chain is offline leaves the card with no agent, and the answer records no delivery;
-- an answer whose first heir has a stale presence row hops to the next heir and delivers there;
+- an answer whose whole list is offline leaves the card with no agent, and the answer records no delivery;
+- an answer whose first candidate has an online presence row and no stream hops to the next candidate, and one with no next candidate ends with no agent;
 - a freed agent's card stores an empty list, shows the empty-list sentence before the answer, and the walk moves nothing;
 - a claim or a close between the adapter's reply and the write leaves the card as the claim or the close left it.
 
