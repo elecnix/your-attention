@@ -20,7 +20,7 @@ model/check.sh -json -workers 2 -config model/Sealed-RevokeStopsNextRead.cfg mod
 
 `check.sh` comes from `bellwether/model`, unchanged, and the ceiling matters. The checker keeps every state it has seen in memory, so a configuration without a bound grows until the machine swaps: on 2026-11-27 an unbounded run reached 19.8 GB and the kernel killed it.
 
-The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 GB by default. `-workers 2` keeps a loaded machine responsive. The five `Pair` configurations reach 4,764 distinct states, the `Pin` configurations 3,610, and the `Otp` ones at most 127,720. Everything else stays under 1,600, so a run that climbs past these has lost a guard rather than found a bigger problem. The largest `Otp` run holds about 43 MB at its peak, measured with `/usr/bin/time -l`, far under the ceiling. `EVERYSTATE` names the checker when `PATH` holds none. This machine keeps it at `~/.local/guards/everystate`.
+The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 GB by default. `-workers 2` keeps a loaded machine responsive. The five `Pair` configurations reach 4,764 distinct states, the `Pin` configurations 3,610, the `Otp` ones at most 127,720, and the `SameName` ones that hold: four at 10,134 and the fifth at 17,506. Everything else stays under 1,600, so a run that climbs past these has lost a guard rather than found a bigger problem. The largest `Otp` run holds about 43 MB at its peak, measured with `/usr/bin/time -l`, far under the ceiling. `EVERYSTATE` names the checker when `PATH` holds none. This machine keeps it at `~/.local/guards/everystate`.
 
 `package.json` stays as it is. The model needs nothing from the package, and the package runs exactly as before.
 
@@ -31,6 +31,7 @@ The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 G
 | `Answer.tla` | the inbox handing an answer to the agent that posted the card, and the live index the flush reads | `NeverStranded`, `NoSilentDrop`, `NoStrangerGetsIt`, `NoHistoryScan`, `LiveIndexCarriesTheAnswer` |
 | `Sealed.tla` | the sealed secret Bellwether carries from the inbox to a child | `OnlyGranteeHolds`, `RecordCarriesNoValue`, `ExpiryTakesNoGrant`, `DeclineReachesChild`, `ValueOutOfTranscript`, `RevokeStopsRead`, `RevokeStopsNextRead`, `ExpiryEndsAvailability` |
 | `SecretGrant.tla` | the record of a granted secret, from its grant to a revoke, a forget, a deadline and a hand-on | `ValueOnlyAgent`, `ValueOnlyGrantee`, `RevokedStopsRead`, `ExpiredNoHandOn`, `DeadHasNoCiphertext`, `WrongAgentNoValue`, `PlaintextNeverStored` |
+| `SameName.tla` | one variable name, two cards that asked for it, and the one slot a command's environment gives that name | `WaitingCardHidesTheName`, `OlderAnswerTakesNoNameBack`, `OlderDecisionLeavesNewer`, `UnreadableLeavesNoOlder`, `OlderAnswerCannotReArm` |
 | `Free.tla` | one parent freeing one child | `FreeEndsEvents`, `FreeEndsReports`, `FreeEndsActs`, `FreeEndsReading` |
 | `Report.tla` | a report from a child whose parent's record marks it exited | `CollectedOrRefused`, `NeverSilent`, `NoReportTwice` |
 | `Token.tla` | which role reaches which route, and what a webhook or hook is handed | `NoRoleEscalation`, `AgentNeverActsAsOwner`, `SealedNeverForwarded`, `OnlyOwnCards` |
@@ -46,6 +47,8 @@ The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 G
 `Free.tla` and `Report.tla` each model one pair of Bellwether machines.
 
 `SecretGrant.tla` follows the record the inbox keeps beside the card: who may read the value, what a revoke or a deadline does, and what a source may seal again for a live session. It is the record #154 adds, and it follows this branch rather than `21f2b76`.
+
+`SameName.tla` follows the other half of the same secret: the store a session keeps in its own process, which holds one value per variable name. Two cards ask for one name, each for a different secret, and the store writes the card that gave the value beside it, so a command that reads the name does not get an answer another card brought. It follows `ebfa9b6`, where the session also remembers the newest card whose answer decided a name.
 
 ## Verdicts
 
@@ -106,6 +109,11 @@ The reading column uses three answers. **Holds in the code** means the shipped c
 | `OneCommandOnOneMachine` |Approve| **Holds**, 41 states | **Holds in the code.** `commandDifference` and `machineDifference` refuse the run on the first differing character. `ApproveNoCheck-OneCommandOnOneMachine` breaks in 11 states without them. |
 | `PasswordStaysWithTheBroker` |Approve| **Holds**, 41 states | **Holds in the code.** The page seals to the key `GET /v1/privileged/key` answers, and `openPrivileged` deletes the field from `values` before it runs anything. `ApproveAgentKey-PasswordStaysWithTheBroker` breaks in 2 states when the page seals to the key on the card. |
 | `NoAgentReachesThePane` |Approve| **Holds**, 41 states | **Holds in the code.** `sendApprovals` returns early unless the answer came from an owner. |
+| `WaitingCardHidesTheName` |SameName| **Holds**, 10,134 states | At `ebfa9b6`: **Holds in the code.** `SecretRequests.names` and `env` leave out a name whose newest card has not given a value, so a command that reads it stops with the card and its purpose instead of running on an earlier card's answer. `SameNameNoWait-WaitingCardHidesTheName` breaks in 66 states without that filter. |
+| `OlderAnswerTakesNoNameBack` |SameName| **Holds**, 10,134 states | At `ebfa9b6`: **Holds in the code.** `hold` refuses an answer from a card posted before the one whose live value it holds, so a duplicate of an older answer holds nothing and the newer value stays. `SameNameNoOrder-OlderAnswerTakesNoNameBack` breaks in 675 states without that check. |
+| `OlderDecisionLeavesNewer` |SameName| **Holds**, 10,134 states | At `ebfa9b6`: **Holds in the code.** A decline and a revoke both end the name through `endUnlessNewer`, so a decision on an older card leaves a newer card's value alone. `SameNameEndAny-OlderDecisionLeavesNewer` breaks in 709 states when a decision ends the name whatever card gave the value. |
+| `UnreadableLeavesNoOlder` |SameName| **Holds**, 10,134 states | At `ebfa9b6`: **Holds in the code.** An answer the session cannot open ends the older value it would otherwise read. `SameNameUnreadableStays-UnreadableLeavesNoOlder` breaks in 689 states when that answer leaves the older value in place. |
+| `OlderAnswerCannotReArm` |SameName| **Holds**, 17,506 states | At `ebfa9b6`: **Holds in the code.** `overruled` refuses any answer from a card posted before the one whose answer decided the name, so a decision that ends a value does not let a duplicate of an older answer arm the name again. `SameNameReArm-OlderAnswerCannotReArm` breaks in 684 states without that mark. |
 
 ## Traces
 
@@ -533,7 +541,7 @@ Each row is one file, named without `.cfg`, as `run-all.sh` prints it.
 | `Token-SealedNeverForwarded` | **Holds**, 1,536 states |
 | `TokenUnguarded-NoRoleEscalation` | **Breaks**, 10 states |
 
-Seventy configurations hold and Seventy break. The three `Report-*` rows without `Forward` model the daemon before #314, and they are the calibration for the forwarding change. A row the sections above do not name is a calibration: it restores one guard, or drops one, so the invariant beside it has a price.
+Seventy-five configurations hold and Seventy-five break. The three `Report-*` rows without `Forward` model the daemon before #314, and they are the calibration for the forwarding change. A row the sections above do not name is a calibration: it restores one guard, or drops one, so the invariant beside it has a price.
 
 ## The record of a secret
 
@@ -563,6 +571,35 @@ Seventy configurations hold and Seventy break. The three `Report-*` rows without
 `RevokedStopsRead` and `ExpiredNoHandOn` hold because the inbox checks the record again after the source answers. The two `NoRecheck` siblings drop that check, and the value then leaves after a forget, a revoke or the deadline, on traces four steps long. The stored read takes one step, so there is no window to close there. `DeadHasNoCiphertext` holds only because the ending write clears the ciphertext in the same step; `SlowSweep` moves the clear to a later pass and breaks it on the next state.
 
 `SecretGrant.tla` runs one hand-on at a time. Two would interleave, and each would pass or fail its own re-check, so no verdict depends on their number.
+
+## The name a session holds
+
+`SameName.tla` models the store `src/secrets/grant.ts` keeps in a session's own process, where `SecretGrant.tla` models the record the inbox keeps beside the card. Two cards ask for one variable name, each for a different secret, and one name carries one value at a time because a command's environment has one slot per name. A value is identified by the card whose answer brought it, the moment that card was posted, and its place among the cards the session posted in one turn, so two answers that arrive in either order still say which card the name belongs to.
+
+The value itself stays out of the model: it is a tag, `va` or `vb`, because the question is which card's value a command reads rather than what the value is. A grant's life is one deadline, four steps after the answer, standing for the idle window and the ceiling together, since all the model needs is that a value ends.
+
+| Configuration | Result |
+| --- | --- |
+| `SameName-WaitingCardHidesTheName` | **Holds**, 10,134 states |
+| `SameNameNoWait-WaitingCardHidesTheName` | **Breaks**, 66 states, `PostPair -> Answer -> TakeValue` |
+| `SameName-OlderAnswerTakesNoNameBack` | **Holds**, 10,134 states |
+| `SameNameNoOrder-OlderAnswerTakesNoNameBack` | **Breaks**, 675 states, `PostPair -> Answer -> Answer -> TakeValue -> TakeValue` |
+| `SameName-OlderDecisionLeavesNewer` | **Holds**, 10,134 states |
+| `SameNameEndAny-OlderDecisionLeavesNewer` | **Breaks**, 709 states, `PostPair -> Answer -> Answer -> TakeValue -> Decline` |
+| `SameName-UnreadableLeavesNoOlder` | **Holds**, 10,134 states |
+| `SameName-OlderAnswerCannotReArm` | **Holds**, 17,506 states |
+| `SameNameReArm-OlderAnswerCannotReArm` | **Breaks**, 684 states, `PostPair -> Answer -> TakeValue -> Decline -> TakeValue` |
+| `SameNameUnreadableStays-UnreadableLeavesNoOlder` | **Breaks**, 689 states, `PostPair -> Answer -> Answer -> TakeValue -> Unreadable` |
+
+`WaitingCardHidesTheName` is the filter `names` and `env` apply, and `SameNameNoWait` drops it. The older card's value then reaches a command while the newer card still waits on the person, which is what the four-step trace shows.
+
+`OlderAnswerCannotReArm` is `overruled`, the mark that says which card decided the name, and `SameNameReArm` drops it. The newer card's value ends on the person's decline, and a duplicate of the older card's answer then arms the name with a value an hour old. The three calibration configurations beside the invariants above run with this mark off as well, because with it on it alone keeps all four of them: each of those three then prices the check it removes rather than the mark it shares.
+
+`OlderAnswerTakesNoNameBack` is `hold`'s refusal, and `SameNameNoOrder` takes it away. The older card's answer then replaces the newer card's value while that value still lives: the trace posts both cards in one turn and answers the newer one first, which is the order a stream that hands the same answer twice produces.
+
+`OlderDecisionLeavesNewer` is `endUnlessNewer`, and `SameNameEndAny` ends the name whatever card gave the value. The newer card's value reaches the store, and a decline on the older card takes it away.
+
+`UnreadableLeavesNoOlder` is the same check on the branch where the session cannot open the answer it was sent. `SameNameUnreadableStays` leaves the older value alone, so the session goes on serving a passphrase the person has since replaced.
 
 ## Limits
 
