@@ -24,13 +24,29 @@
 \* take. So `Route = "owner-agent"` with `WhyLine = TRUE` describes the shipped code, and
 \* the `token` route with `WhyLine = FALSE` replays 8d1ee57, which this spec was written
 \* against and where `Answer-NeverStranded` and `AnswerSilence-NoSilentDrop` break.
+\*
+\* The scan (issue #327). `flush` read every answer ever stored, so a server did work for
+\* each card it had kept rather than for each answer that still waits, and an inbox got
+\* slower with its own history. It now reads a live index: one row per answer its agent has
+\* not acknowledged, written by the same write that stores the answer, and removed by the
+\* acknowledgment. `index` below is that row set, so `NoHistoryScan` asks that it hold
+\* exactly the answers that wait, no more and no fewer. The acknowledgment is a point read
+\* of the card it names, so it reads nothing, whatever the inbox holds.
+\*
+\* Reading the index is only safe while it is complete: an answer the index skips is never
+\* tried, so it strands, and `NoSilentDrop` cannot see it because its flush never ran. That
+\* is what `AnswerSkipsOne-` states, and why `NoHistoryScan` is the invariant to keep.
 EXTENDS Naturals
 
-CONSTANTS Route,      \* "token": key(card.token, agent), what flush does today (inbox.ts:3432)
+CONSTANTS Route,      \* "token": key(card.token, agent), the lookup before #228 (inbox.ts:3432)
                       \* "agent": every connection of the agent id, what deliverSent does (inbox.ts:3314)
                       \* "owner-agent": the agent id for a card the owner wrote, the token for an agent's
           WhyLine,    \* TRUE: a flush that finds no connection records why (issue #183, first ask)
-          Clients     \* the connections this machine can hold, by name: "owner-a", "t1-a", "t2-a"
+          Clients,    \* the connections this machine can hold, by name: "owner-a", "t1-a", "t2-a"
+          IndexMode,  \* "live": the index holds the answers that wait, which is the code
+                      \* "all": the index holds every answer ever stored, which is the scan before #327
+                      \* "skips": the live index, less `Skipped`, which is an index a write forgot
+          Skipped     \* the answers `IndexMode = "skips"` leaves out of the index
 
 Cards == 1..2
 \* Card 1 is one the person's own command wrote with the owner token, as the reporter of
@@ -46,17 +62,28 @@ ConnAgent == [k \in Conn |-> "a"]
 VARIABLES
   conns,     \* the connections open now
   answered,  \* cards the person answered
+  acked,     \* cards whose agent acknowledged the answer it took
+  index,     \* the cards the flush reads: the live index, or the whole history without it
   got,       \* per card, the connections its answer reached
   tried,     \* per card, a flush ran and found no connection for the key it looked under
   why        \* per card, the flush recorded why it delivered nothing
 
-vars == <<conns, answered, got, tried, why>>
+vars == <<conns, answered, acked, index, got, tried, why>>
 
 Init == /\ conns = {}
         /\ answered = {}
+        /\ acked = {}
+        /\ index = {}
         /\ got = [c \in Cards |-> {}]
         /\ tried = [c \in Cards |-> FALSE]
         /\ why = [c \in Cards |-> FALSE]
+
+\* An answer still waits while its agent has not acknowledged it. The index exists to hold these, and nothing else.
+waits(c) == c \in answered /\ c \notin acked
+
+\* Whether the write that stores an answer puts it in the index. A live index does, and so does the scan before
+\* #327, which read every answer. A write that forgets leaves the answer out.
+Indexed(c) == IndexMode /= "skips" \/ c \notin Skipped
 
 \* The connections a flush reaches under this configuration's route.
 Subs(c) ==
@@ -73,30 +100,41 @@ Addressed(c) == {k \in conns : ConnAgent[k] = Addressee[c]}
 \* A session connects. A card posted with a token no session uses needs a session that
 \* connects with that token, which is how the reporter of issue #183 got his answers.
 Connect(k) == ~(k \in conns) /\ conns' = conns \cup {k}
-             /\ UNCHANGED <<answered, got, tried, why>>
+             /\ UNCHANGED <<answered, acked, index, got, tried, why>>
 Disconnect(k) == k \in conns /\ conns' = conns \ {k}
-                 /\ UNCHANGED <<answered, got, tried, why>>
+                 /\ UNCHANGED <<answered, acked, index, got, tried, why>>
 
-\* The person answers a card. The answer is stored whether or not a stream waits for it.
+\* The person answers a card. The answer is stored whether or not a stream waits for it, and the same write puts
+\* it in the index (the decorator `src/core/live.ts` keeps).
 Answer(c) == ~(c \in answered) /\ answered' = answered \cup {c}
-             /\ UNCHANGED <<conns, got, tried, why>>
+             /\ index' = index \cup (IF Indexed(c) THEN {c} ELSE {})
+             /\ UNCHANGED <<conns, acked, got, tried, why>>
 
-\* flush (inbox.ts:3427), run for the card on an answer, on a connect, and on a resume.
-\* It hands the answer to each connection the route reaches, and records the first send;
-\* the `else` branch is the first ask of issue #183, and the code has no such branch.
+\* The agent acknowledges the answer it took. It reads the card the acknowledgment names and nothing else, so the
+\* history the inbox holds cannot change what it does. The acknowledgment is also what ends the card's live row.
+Ack(c) ==
+  /\ waits(c)
+  /\ got[c] /= {}
+  /\ acked' = acked \cup {c}
+  /\ index' = IF IndexMode = "all" THEN index ELSE index \ {c}
+  /\ UNCHANGED <<conns, answered, got, tried, why>>
+
+\* flush, run for the card on an answer, on a connect, and on a resume. It reads the index, not every answer, so a
+\* card that is not in it is never tried. It hands the answer to each connection the route reaches, and records the
+\* first send; the `else` branch is the first ask of issue #183.
 Flush(c) ==
   LET s == Subs(c) IN
-  /\ c \in answered
+  /\ c \in index
   /\ IF s /= {}
      THEN /\ got' = [got EXCEPT ![c] = got[c] \cup s]
           /\ UNCHANGED <<tried, why>>
      ELSE /\ tried' = [tried EXCEPT ![c] = TRUE]
           /\ why' = [why EXCEPT ![c] = WhyLine]
           /\ UNCHANGED <<got>>
-  /\ UNCHANGED <<conns, answered>>
+  /\ UNCHANGED <<conns, answered, acked, index>>
 
 Next == \/ \E k \in Conn : Connect(k) \/ Disconnect(k)
-        \/ \E c \in Cards : Answer(c) \/ Flush(c)
+        \/ \E c \in Cards : Answer(c) \/ Flush(c) \/ Ack(c)
 Spec == Init /\ [][Next]_vars
 
 \* ---- Invariants ----
@@ -121,4 +159,16 @@ NoSilentDrop ==
 \* so any connection of the agent may take it, as deliverSent already allows (inbox.ts:3314).
 NoStrangerGetsIt ==
   \A c \in answered : \A k \in got[c] : ConnAgent[k] = Addressee[c] /\ (c \in OwnerWritten \/ ConnToken[k] = CardToken[c])
+
+\* #327 (the scan). The flush reads the live index, so the work of delivering an answer is the work of the answers
+\* that still wait: the index holds each of them, and nothing else. The first conjunct is what delivery rests on (an
+\* answer the index skips is never tried), and the second is what bounds the read (an answer already taken is not
+\* read again, however long the inbox has kept it).
+NoHistoryScan ==
+  /\ \A c \in Cards : waits(c) => c \in index
+  /\ \A c \in Cards : c \in index => waits(c)
+
+\* The whole claim: an answer reaches its agent without a read of the history, ties its silence to a flush that
+\* ran, and an answer whose agent may not take it reaches no stranger.
+LiveIndexCarriesTheAnswer == NoHistoryScan /\ NeverStranded /\ NoSilentDrop /\ NoStrangerGetsIt
 ====
