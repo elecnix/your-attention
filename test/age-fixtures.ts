@@ -2,6 +2,8 @@
 // terminal, which `script` provides here the way the vault does.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 
 /** Whether a command is on the PATH. */
 export const has = (command: string): boolean => spawnSync('sh', ['-c', `command -v ${command}`], { stdio: 'ignore' }).status === 0;
@@ -23,4 +25,105 @@ export function encryptWithPassphrase(source: string, out: string, passphrase: s
     child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(Buffer.concat(stderr).toString('utf8')))));
     child.stdin.end(`${passphrase}\n${passphrase}\n`);
   });
+}
+
+/** A new age identity, and its recipient. The tests use one as the Secure Enclave key's public half and one as the
+ * offline recovery key, on a machine where no enclave can guard a key. */
+export function makeAgeKey(dir: string): { file: string; recipient: string } {
+  const file = path.join(dir, `age-key-${Math.random().toString(16).slice(2)}.txt`);
+  const made = spawnSync('age-keygen', ['-o', file], { encoding: 'utf8' });
+  assert.equal(made.status, 0, made.stderr);
+  const shown = spawnSync('age-keygen', ['-y', file], { encoding: 'utf8' });
+  assert.equal(shown.status, 0, shown.stderr);
+  return { file, recipient: shown.stdout.trim() };
+}
+
+/** The bytes of a Secure Enclave identity, in the shape age-plugin-se writes. The body stands in for a key only the
+ * hardware can use, and `recipient` is the public half: where there is no enclave, a test gives the recipient of a key
+ * it holds, so encryption and the recovery path still run real age. */
+export function guardedIdentityText(recipient: string, accessControl = 'any biometry or passcode'): string {
+  return [
+    '# created: 2026-11-30T00:00:00Z',
+    `# access control: ${accessControl}`,
+    `# public key: ${recipient}`,
+    'AGE-PLUGIN-SE-1QJPQZSP3SGQNCVYP75XQYUNTXXQ7UVQTPSPKY6TYQSZZGHW42YCYSRQRWP6KYPZPQS02PE5UQSDU8E8MXUGTHQVJYSSP96608RWYQ2L7M9D2VP57PV7E7S2EEN6RFAXU7JGE2E6R08AG0TS6S6N25HJC9PRJSKFR8P5JCDE3XQYQCQMJDDHSYQGQXQRSCQNTWSPQZPPS9CXQYAMTQS59AWW35JXJN4VDMJPDT2C769XQT4EUYM5G80YFT9EJ7FSAHGJJM82KZMFPCWF4LL9NQPCVQF3XXQSPPYCQWRQZDDMQYQGZXQTSCQMTD9JQGYYNTKD3R3QKFJPE785TG4E3SV9DXQNSCQMJDDKSGGPVG9FDECN7GR2LD06ZLM358XCW0R7V5YE640DEL5PDYWMXL9N5GUCYYRQZV4JRZ0PS8GXQXCTRDSCNXVQGPSPK7CMTQYQSZVQFPSZX7ER9DSQSZQFSPYXQGMMNVAHQZQGPXQRSCQN0VYQSZQFSPQXQXMMTVSQSZQGSNGYW8',
+    '',
+  ].join('\n');
+}
+
+/** Put a Secure Enclave identity in a home, so a test needs no enclave to have one. */
+export function writeGuardedIdentity(home: string, recipient: string, accessControl?: string): string {
+  const file = path.join(home, 'age', 'identity.txt');
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, guardedIdentityText(recipient, accessControl), { mode: 0o600 });
+  return file;
+}
+
+/** A stand-in for age-plugin-se on a machine without a Secure Enclave: it records what it was asked, and writes the
+ * identity the test gave it in the shape the real plugin writes. `askedIn(dir)` reads the record. */
+export function standInPlugin(dir: string, recipient: string): string {
+  fs.writeFileSync(path.join(dir, 'identity.fixture'), guardedIdentityText(recipient));
+  const file = path.join(dir, 'age-plugin-se');
+  fs.writeFileSync(file, [
+    '#!/bin/sh',
+    '# Stands in for age-plugin-se where no Secure Enclave exists: it records what it was asked, and writes the identity',
+    '# the test gave it, in the shape the real plugin writes.',
+    `printf '%s\\n' "$*" >> '${path.join(dir, 'asked')}'`,
+    'case "$1" in',
+    '  keygen)',
+    '    out=',
+    '    while [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift 2;; *) shift;; esac; done',
+    `    cp '${path.join(dir, 'identity.fixture')}' "$out"`,
+    '    ;;',
+    'esac',
+    '',
+  ].join('\n'), { mode: 0o755 });
+  return file;
+}
+
+/** The calls a stand-in recorded, one line each. */
+export function askedIn(dir: string): string[] {
+  try {
+    return fs.readFileSync(path.join(dir, 'asked'), 'utf8').trim().split('\n').filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+/** A stand-in for `age` in a test: it records the identity it was handed, and answers a decryption only for a Secure
+ * Enclave identity, the way the plugin asks the hardware and refuses anything it cannot use. */
+export function stubAge(dir: string, value: string, options: { echoSource?: boolean } = {}): string {
+  const file = path.join(dir, 'age');
+  fs.writeFileSync(file, [
+    '#!/bin/sh',
+    '# Stands in for age in a test: it records each call, and answers a decryption only when the identity it was handed',
+    '# is a Secure Enclave key.',
+    `printf '%s\\n' "$*" >> '${path.join(dir, 'age-asked')}'`,
+    'case "$1" in --version) echo "age 1.3.1"; exit 0;; esac',
+    'identity=; source=',
+    'while [ $# -gt 0 ]; do case "$1" in -i) identity=$2; shift 2;; *) source=$1; shift;; esac; done',
+    'grep -q "^AGE-PLUGIN-SE-1" "$identity" 2>/dev/null || { echo "not a Secure Enclave identity, so nothing asks for a tap" >&2; exit 1; }',
+    options.echoSource ? 'printf "%s\\n" "$source"' : `printf '%s\\n' '${value}'`,
+    '',
+  ].join('\n'), { mode: 0o755 });
+  return file;
+}
+
+/** The calls the stand-in for `age` recorded, one line each. */
+export function ageAskedIn(dir: string): string[] {
+  try {
+    return fs.readFileSync(path.join(dir, 'age-asked'), 'utf8').trim().split('\n').filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+/** Whether this computer's `script` can run a command with the stdin this suite gives it. Node hands a child its `pipe`
+ * stdio as a socketpair, and macOS 27's BSD script calls tcgetattr on it and fails, so the passphrase path cannot run
+ * there. A test of that path skips with this answer rather than failing for the platform. */
+export function scriptTakesStdin(): boolean {
+  if (process.platform === 'win32') return false;
+  const argv = process.platform === 'darwin' ? ['-q', '/dev/null', 'sh', '-c', 'cat > /dev/null'] : ['-qec', 'cat > /dev/null', '/dev/null'];
+  const child = spawnSync('script', argv, { input: 'probe\n', encoding: 'utf8' });
+  return child.status === 0;
 }

@@ -1,20 +1,21 @@
 // `your-attention secret`: adding, listing and removing secret sources, and giving the age source its folders and
 // a folder's passphrase, all in a temporary home.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { newSealKeys, openSealed } from '../../src/core/sealed.ts';
-import { envelopePath, identityPath } from '../../src/secrets/age-source.ts';
+import { envelopePath, identityPath, readIdentity, readRecovery, writeRecovery } from '../../src/secrets/identity.ts';
 import { loadSecretSources, readSourceEntries } from '../../src/secrets/registry.ts';
-import { encryptWithPassphrase, has } from '../age-fixtures.ts';
+import { askedIn, encryptTo, encryptWithPassphrase, has, makeAgeKey, scriptTakesStdin, standInPlugin, writeGuardedIdentity } from '../age-fixtures.ts';
 import { runCli, runCliWithInput } from './harness.ts';
 
 const NO_AGE = process.platform === 'win32' ? 'the age source needs a POSIX terminal' : has('age') && has('age-keygen') && has('script') && has('mkfifo') ? false : 'age, age-keygen, script or mkfifo is missing';
 const EXAMPLE = path.resolve('examples/secret-source-stdio');
 const PASS = 'made up passphrase for the CLI';
+const NO_PASSPHRASE = scriptTakesStdin() ? false : "this computer's script cannot be handed a passphrase from a pipe";
 
 const homes: string[] = [];
 after(() => { for (const h of homes) fs.rmSync(h, { recursive: true, force: true }); });
@@ -105,8 +106,119 @@ describe('your-attention secret source', () => {
 });
 
 describe('your-attention secret age', { skip: NO_AGE }, () => {
-  it('makes the identity on first use, adds a folder, and keeps its passphrase from stdin in an envelope', async () => {
+  it('makes the key through age-plugin-se, adds a folder, and asks for a fingerprint', async () => {
     const { env, home } = scratch();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-secret-dir-'));
+    homes.push(dir);
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-secret-bin-'));
+    homes.push(bin);
+    const device = makeAgeKey(bin);
+    const plugin = standInPlugin(bin, device.recipient);
+    env['PATH'] = `${bin}:${env['PATH'] ?? ''}`;
+
+    const added = await runCli(env, 'secret', 'age', 'dir', 'add', dir);
+    assert.equal(added.code, 0, added.stderr);
+    assert.match(added.stdout, /Secure Enclave key that asks for a fingerprint/);
+    assert.match(added.stdout, /No recovery recipient is set/);
+    assert.equal(readIdentity(identityPath(home)).recipient, device.recipient);
+    assert.equal(fs.statSync(identityPath(home)).mode & 0o777, 0o600);
+    assert.deepEqual(readSourceEntries(home), [{ kind: 'secret', name: 'age', builtin: true, settings: { dirs: [dir] } }]);
+    assert.equal(askedIn(bin).length, 1);
+    assert.equal(fs.existsSync(plugin), true);
+
+    // A second folder reads the key it already has rather than making another one.
+    const second = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-secret-dir-'));
+    homes.push(second);
+    const again = await runCli(env, 'secret', 'age', 'dir', 'add', second);
+    assert.equal(again.code, 0, again.stderr);
+    assert.equal(askedIn(bin).length, 1);
+
+    const removed = await runCli(env, 'secret', 'age', 'dir', 'remove', second);
+    assert.equal(removed.code, 0, removed.stderr);
+    assert.deepEqual(readSourceEntries(home), [{ kind: 'secret', name: 'age', builtin: true, settings: { dirs: [dir] } }]);
+  });
+
+  it('keeps a recovery recipient from an identity file, lists it, and removes it', async () => {
+    const { env, home } = scratch();
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-secret-bin-'));
+    homes.push(bin);
+    const device = makeAgeKey(bin);
+    const recovery = makeAgeKey(bin);
+    writeGuardedIdentity(home, device.recipient);
+
+    // This computer's own key cannot recover anything it cannot open itself.
+    const own = await runCli(env, 'secret', 'age', 'recovery', 'add', device.recipient);
+    assert.equal(own.code, 1);
+    assert.match(own.stderr, /this computer's own Secure Enclave key/);
+    assert.deepEqual(readRecovery(home), []);
+
+    const added = await runCli(env, 'secret', 'age', 'recovery', 'add', '--from', recovery.file);
+    assert.equal(added.code, 0, added.stderr);
+    assert.deepEqual(readRecovery(home), [recovery.recipient]);
+    assert.match(added.stdout, /Added the recovery recipient age1/);
+    assert.match(added.stdout, /There was no envelope to rewrite yet/);
+
+    const listed = await runCli(env, 'secret', 'age', 'recovery', 'list');
+    assert.match(listed.stdout, new RegExp(recovery.recipient));
+
+    const refused = await runCli(env, 'secret', 'age', 'recovery', 'add', 'not-a-recipient');
+    assert.equal(refused.code, 1);
+    assert.match(refused.stderr, /is not an age recipient/);
+
+    const removed = await runCli(env, 'secret', 'age', 'recovery', 'remove', recovery.recipient);
+    assert.equal(removed.code, 0, removed.stderr);
+    assert.match(removed.stdout, /open only with this computer's Secure Enclave key/);
+    assert.deepEqual(readRecovery(home), []);
+  });
+
+  it('refuses a plaintext identity, and moves it with one line that says what it moved', async () => {
+    const { env, home } = scratch();
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-secret-bin-'));
+    homes.push(bin);
+    const old = makeAgeKey(bin);
+    const device = makeAgeKey(bin);
+    const recovery = makeAgeKey(bin);
+    standInPlugin(bin, device.recipient);
+    env['PATH'] = `${bin}:${env['PATH'] ?? ''}`;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-secret-dir-'));
+    homes.push(dir);
+    fs.mkdirSync(path.join(home, 'age', 'envelopes'), { recursive: true, mode: 0o700 });
+    fs.copyFileSync(old.file, identityPath(home));
+    const plain = path.join(home, 'plain');
+    fs.writeFileSync(plain, PASS);
+    encryptTo(old.recipient, plain, envelopePath(home, dir));
+    fs.rmSync(plain);
+    const kept = await runCli(env, 'secret', 'age', 'recovery', 'add', recovery.recipient);
+    assert.equal(kept.code, 0, kept.stderr);
+
+    // A command that needs the key says how to move it rather than using the plaintext one.
+    const refused = await runCli(env, 'secret', 'age', 'dir', 'add', dir);
+    assert.equal(refused.code, 1);
+    assert.match(refused.stderr, /plaintext key.*your-attention secret age migrate/);
+    assert.deepEqual(readSourceEntries(home), []);
+
+    const moved = await runCli(env, 'secret', 'age', 'migrate');
+    assert.equal(moved.code, 0, moved.stderr);
+    assert.match(moved.stdout, /^Moved the identity to a Secure Enclave key at .*identity\.txt, which asks for a fingerprint, and rewrote 1 envelope to it and to 1 recovery recipient\. The plaintext key is gone\.$/m);
+    assert.equal(readIdentity(identityPath(home)).recipient, device.recipient);
+    // The offline recovery key opens the envelope the migration rewrote.
+    const opened = spawnSync('age', ['-d', '-i', recovery.file, envelopePath(home, dir)], { encoding: 'utf8' });
+    assert.equal(opened.status, 0, opened.stderr);
+    assert.equal(opened.stdout, PASS);
+
+    const nothing = await runCli(env, 'secret', 'age', 'migrate');
+    assert.equal(nothing.code, 1);
+    assert.match(nothing.stderr, /already a Secure Enclave key/);
+  });
+
+  it('keeps the passphrase from stdin in an envelope the recovery key also opens', { skip: NO_PASSPHRASE }, async () => {
+    const { env, home } = scratch();
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-secret-bin-'));
+    homes.push(bin);
+    const device = makeAgeKey(bin);
+    const recovery = makeAgeKey(bin);
+    writeGuardedIdentity(home, device.recipient);
+    writeRecovery(home, [recovery.recipient]);
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-secret-dir-'));
     homes.push(dir);
     // A file encrypted with the passphrase, as a folder made by hand would hold.
@@ -117,9 +229,7 @@ describe('your-attention secret age', { skip: NO_AGE }, () => {
 
     const added = await runCli(env, 'secret', 'age', 'dir', 'add', dir);
     assert.equal(added.code, 0, added.stderr);
-    assert.ok(fs.existsSync(identityPath(home)));
-    assert.match(added.stdout, /age1\w+/);
-    assert.match(added.stdout, /passphrase/);
+    assert.match(added.stdout, /1 recovery recipient/);
     assert.deepEqual(readSourceEntries(home), [{ kind: 'secret', name: 'age', builtin: true, settings: { dirs: [dir] } }]);
 
     const wrong = await runCliWithInput(env, 'not the passphrase\n', 'secret', 'age', 'passphrase', dir);
@@ -129,18 +239,19 @@ describe('your-attention secret age', { skip: NO_AGE }, () => {
 
     const kept = await runCliWithInput(env, `${PASS}\n`, 'secret', 'age', 'passphrase', dir);
     assert.equal(kept.code, 0, kept.stderr);
+    assert.match(kept.stdout, /encrypted to the Secure Enclave key and to 1 recovery recipient/);
     assert.ok(fs.existsSync(envelopePath(home, dir)));
+    const opened = spawnSync('age', ['-d', '-i', recovery.file, envelopePath(home, dir)], { encoding: 'utf8' });
+    assert.equal(opened.status, 0, opened.stderr);
+    assert.equal(opened.stdout, PASS);
 
     const sources = loadSecretSources({ home, instance: 'laptop' });
-    const { candidates } = await sources.lookup({ name: 'TOKEN' });
-    const file = path.join(dir, 'TOKEN.age');
-    assert.deepEqual(candidates.map((c) => [c.source, c.id, c.label]), [['age', file, 'TOKEN']]);
-    const keys = await newSealKeys();
-    assert.equal(await openSealed(keys.privateKey, await sources.release('age', file, keys.publicKey)), 'made-up-value');
-
-    const removed = await runCli(env, 'secret', 'age', 'dir', 'remove', dir);
-    assert.equal(removed.code, 0, removed.stderr);
-    assert.deepEqual(readSourceEntries(home), [{ kind: 'secret', name: 'age', builtin: true, settings: { dirs: [] } }]);
+    try {
+      const { candidates } = await sources.lookup({ name: 'TOKEN' });
+      assert.deepEqual(candidates.map((c) => [c.source, c.id, c.label]), [['age', path.join(dir, 'TOKEN.age'), 'TOKEN']]);
+    } finally {
+      sources.close();
+    }
   });
 
   it('never takes the passphrase as an argument', async () => {
