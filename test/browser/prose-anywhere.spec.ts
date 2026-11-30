@@ -96,8 +96,12 @@ test('a card that only uses text then body draws as it did before', async ({ pag
   const lede = page.locator('.focus-card > .card-text');
   await expect(lede).toHaveText('The lede, with bold.');
   // Radix numbers the radio buttons it mounts across the page, so those ids differ between runs and say nothing about
-  // the card. Everything else is compared as it is drawn.
-  const settled = (html: string) => html.trim().replace(/_r_\d+_/g, '_r_N_');
+  // the card. The key chip beside Skip for now spells its key for the platform the page runs on, which says nothing
+  // about the card either. Everything else is compared as it is drawn.
+  const settled = (html: string) => html.trim()
+    .replace(/_r_\d+_/g, '_r_N_')
+    .replace(/(<kbd class="key-chip [^"]*" aria-hidden="true">)[^<]*(<\/kbd>)/g, '$1KEY$2')
+    .replace(/ aria-keyshortcuts="[^"]*"/g, ' aria-keyshortcuts="KEY"');
   const drawn = await page.locator('.card-body').innerHTML();
   const before = fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'legacy-body.html'), 'utf8');
   expect(settled(drawn)).toBe(settled(before));
