@@ -62,6 +62,11 @@ export const AgentOffline = {
   render: () => page([card({ id: 'off', title: 'Deploy now?', options: [{ id: 'y', label: 'Yes' }] })], { presence: { 'claude:demo': { agent: 'claude:demo', online: false, lastSeen: Date.now() - 600000 } } }),
 };
 
+// A session that started without a channels option that names this plugin: the card says so in place of listening.
+export const ChannelOff = {
+  render: () => page([card({ id: 'channel-off', title: 'Deploy now?', options: [{ id: 'y', label: 'Yes' }] })], { presence: { 'claude:demo': { agent: 'claude:demo', online: true, lastSeen: Date.now(), channelOff: true } } }),
+};
+
 export const NothingWaiting = { render: () => page([]) };
 
 // A card that asks for two secrets, on the whole page: Send answer posts each field's value to the stand-in inbox.

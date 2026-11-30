@@ -62,7 +62,7 @@ export function presenceOf(card, state) {
       ? 'Not connected: no session is coming back for this card, so the answer is kept for whichever session takes the card'
       : 'Not connected: the answer waits until this session reconnects'];
   }
-  if (p.channelOff) return ['off', 'Channel off: this session started without the development-channels flag, so answers cannot reach it'];
+  if (p.channelOff) return ['off', 'Channel off: this session started without a channels option naming this plugin, so answers cannot reach it'];
   const unread = state.cards.some((c) => c.agent === card.agent && state.states[c.id] === 'delivered');
   return unread ? ['busy', 'Agent busy: it has an answer it has not read yet'] : ['on', 'Agent listening'];
 }
