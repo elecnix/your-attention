@@ -15,7 +15,7 @@ import { agentName, presenceOf, triageState, waitingAnswer } from './queue.js';
 import { agentList, harnessName, searchAgents, visibleAgents, withPresence } from './agents.js';
 import { linkOutcome } from './details.js';
 import { drawStrips, onPastedChange, pastedImages } from './paste-images.js';
-import { skipAria, skipTip } from './shortcuts.js';
+import { skipAria, skipKeyName } from './shortcuts.js';
 
 export { agentName, answerValues, approvalValues, cardSource, describe, formValues, parseSource, presenceOf, recommendedOptions, secretFieldsOf, triageState, waitingAnswer };
 
@@ -27,7 +27,7 @@ installCopy();
 // shows as the page's own tooltip while the pointer rests on the button or the keyboard focuses it. The tooltip stays out
 // of the button's name, which is the label alone, and it takes no room, so the button measures as it does without a key.
 export function SkipButton({ onClick }) {
-  return h('button', { type: 'button', className: 'btn', 'aria-keyshortcuts': skipAria(), 'data-tip': skipTip(), onClick }, 'Skip for now');
+  return h('button', { type: 'button', className: 'btn', 'aria-keyshortcuts': skipAria(), 'data-tip': skipKeyName(), onClick }, 'Skip for now');
 }
 
 // CheckWithText(label, check, [content]): a check box, and a label that shows the content when clicked, such as text the
@@ -275,7 +275,7 @@ const ButtonWithSkipKey = (args) => {
     const button = skip && host.current ? host.current.querySelector('button') : null;
     if (!button) return;
     button.setAttribute('aria-keyshortcuts', skipAria());
-    button.setAttribute('data-tip', skipTip());
+    button.setAttribute('data-tip', skipKeyName());
   });
   return skip ? h('span', { ref: host, className: 'skip-tip-box' }, h(PlainButton, args)) : h(PlainButton, args);
 };

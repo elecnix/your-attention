@@ -198,6 +198,9 @@
   .ico path.fill { fill: currentColor; }
   .ico path.gap { stroke: var(--info-bg); stroke-width: 1.5; }
   .ico:hover::after, .ico:focus-visible::after, button[data-tip]:hover::after, button[data-tip]:focus-visible::after { content: attr(data-tip) / ''; position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); white-space: nowrap; background: var(--ink); color: var(--bg); font-size: calc(12px * var(--text-scale)); font-weight: 500; padding: 4px 8px; border-radius: 6px; z-index: 20; pointer-events: none; }
+  /* A button's tooltip is muted rather than inverted: it rests inside a row of card buttons, where a bubble of ink reads as
+     a piece of the button. It keeps the size and the radius above, takes the panel's colour, and draws a hairline. */
+  button[data-tip]:hover::after, button[data-tip]:focus-visible::after { background: var(--panel); color: var(--muted); border: 1px solid var(--line); }
   /* A button that names a key in its tooltip sits the bubble over itself, and the wrapper the page gives it draws no box,
      so the button keeps the place it has without a tooltip. */
   button[data-tip] { position: relative; }

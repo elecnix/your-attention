@@ -61,15 +61,13 @@ export function bindSkipKey(target, mac, onSkip) {
   return () => target.removeEventListener('keydown', key, true);
 }
 
-/** The skip key as a person reads it: glyphs on a Mac, as its menus draw them, and names joined with + elsewhere. */
+/** The skip key as a person reads it, which is what the Skip for now button's tooltip shows: glyphs on a Mac, as its
+ * menus draw them, and names joined with + elsewhere. The button keeps its own caption, so the tooltip holds no words. */
 export function skipKeyName(mac = IS_MAC) {
   const held = skipModifiers(mac);
   if (mac) return MAC_GLYPHS.filter(([name]) => held.includes(name)).map(([, glyph]) => glyph).join('') + SKIP_KEY.glyph;
   return [...OTHER_NAMES.filter(([name]) => held.includes(name)).map(([, spelled]) => spelled), SKIP_KEY.glyph].join('+');
 }
-
-/** The tooltip of a Skip for now button, which names the key. */
-export const skipTip = (mac = IS_MAC) => `Skip for now (${skipKeyName(mac)})`;
 
 /** The shortcut in the form `aria-keyshortcuts` takes. */
 export const skipAria = (mac = IS_MAC) => [...MODIFIERS.map(([name]) => name).filter((name) => skipModifiers(mac).includes(name)), SKIP_KEY.key].join('+');

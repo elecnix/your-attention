@@ -2,7 +2,7 @@
 // the button or the keyboard focuses it. The button keeps the box it has without a key, and the key opens the next card
 // unless a field has it. Run `npm run storybook:build` first, for the stories of a card the page draws.
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { SKIP_KEY, skipAria, skipModifiers, skipTip } from '../../web/shortcuts.js';
+import { SKIP_KEY, skipAria, skipKeyName, skipModifiers } from '../../web/shortcuts.js';
 import { startInbox } from './inbox.ts';
 import { serveStories } from './stories-server.ts';
 
@@ -33,8 +33,10 @@ test('the Skip for now button names its key in the page\'s own tooltip, which sh
   await page.locator('.q', { hasText: 'Store sessions in SQLite or Postgres?' }).click();
   const button = skip(page);
   const mac = await macOn(page);
-  await expect(button).toHaveAttribute('data-tip', skipTip(mac));
+  await expect(button).toHaveAttribute('data-tip', skipKeyName(mac));
   await expect(button).toHaveAttribute('aria-keyshortcuts', skipAria(mac));
+  // The tooltip holds the key alone, because the button already carries its caption.
+  expect(await button.getAttribute('data-tip')).not.toContain('Skip');
   // Nothing sits in the button but its label: no chip, and no glyph the key would add.
   await expect(button).toHaveText('Skip for now');
   expect(await button.locator(':scope > *').count()).toBe(0);
@@ -47,7 +49,32 @@ test('the Skip for now button names its key in the page\'s own tooltip, which sh
   const row = await page.locator('.openui-buttons').first().boundingBox();
   const dismiss = await page.locator('.ib-titled').first().boundingBox();
   await button.hover();
-  expect(await tooltip(button)).toBe(skipTip(mac));
+  expect(await tooltip(button)).toBe(skipKeyName(mac));
+  // The bubble is the page's own tooltip, muted rather than inverted: the panel's colour, the muted text, a hairline, and
+  // the 12px and 6px the icon tooltips use.
+  const drawn = await button.evaluate((node) => {
+    const bubble = getComputedStyle(node, '::after');
+    const token = (name: string) => {
+      const probe = document.createElement('span');
+      probe.style.color = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+      document.body.append(probe);
+      const { color } = getComputedStyle(probe);
+      probe.remove();
+      return color;
+    };
+    // The page may scale its text, so the 12px of the rule is read at that scale, as the icons' tooltips are.
+    const probe = document.createElement('span');
+    probe.style.cssText = 'position: absolute; visibility: hidden; font-size: calc(12px * var(--text-scale))';
+    document.body.append(probe);
+    const size = getComputedStyle(probe).fontSize;
+    probe.remove();
+    return {
+      background: bubble.backgroundColor, color: bubble.color, border: bubble.borderTopColor,
+      width: bubble.borderTopWidth, radius: bubble.borderTopLeftRadius, size: bubble.fontSize, shadow: bubble.boxShadow,
+      panel: token('--panel'), muted: token('--muted'), line: token('--line'), atScale: size,
+    };
+  });
+  expect(drawn).toEqual({ ...drawn, background: drawn.panel, color: drawn.muted, border: drawn.line, width: '1px', radius: '6px', size: drawn.atScale, shadow: 'none' });
   // The tooltip takes no room, so neither the button nor the row around it moves, and it stays out of the name a screen
   // reader reads.
   expect(await button.boundingBox()).toEqual(box);
@@ -60,7 +87,7 @@ test('the Skip for now button names its key in the page\'s own tooltip, which sh
   await page.getByRole('button', { name: 'Send answer' }).focus();
   await page.keyboard.press('Tab');
   await expect(button).toBeFocused();
-  expect(await tooltip(button)).toBe(skipTip(mac));
+  expect(await tooltip(button)).toBe(skipKeyName(mac));
   expect(await button.boundingBox()).toEqual(box);
   await page.keyboard.press('Shift+Tab');
   expect(await tooltip(button)).toBe('none');
@@ -93,14 +120,14 @@ for (const [id, name] of [['cards--html-allowed', 'an HTML card'], ['cards--guid
     await story(page, id!);
     const button = skip(page);
     const mac = await macOn(page);
-    await expect(button).toHaveAttribute('data-tip', skipTip(mac));
+    await expect(button).toHaveAttribute('data-tip', skipKeyName(mac));
     await expect(button).toHaveAttribute('aria-keyshortcuts', skipAria(mac));
     await expect(button).toHaveAccessibleName('Skip for now');
     await button.scrollIntoViewIfNeeded();
     expect(await tooltip(button)).toBe('none');
     const box = await button.boundingBox();
     await button.hover();
-    expect(await tooltip(button)).toBe(skipTip(mac));
+    expect(await tooltip(button)).toBe(skipKeyName(mac));
     expect(await button.boundingBox()).toEqual(box);
   });
 }

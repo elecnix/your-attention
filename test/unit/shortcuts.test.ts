@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { KeyPress } from '../../web/shortcuts.js';
-import { FIELD, MODIFIERS, SKIP_KEY, bindSkipKey, inField, isSkipKey, skipAria, skipKeyName, skipModifiers, skipTip, wantsSkip } from '../../web/shortcuts.js';
+import { FIELD, MODIFIERS, SKIP_KEY, bindSkipKey, inField, isSkipKey, skipAria, skipKeyName, skipModifiers, wantsSkip } from '../../web/shortcuts.js';
 
 type FakeEvent = KeyPress & { defaultPrevented: boolean };
 
@@ -68,10 +68,12 @@ describe('the skip key is one constant, which the handler, the tooltip and aria-
     assert.equal(wantsSkip(press({}, false), false), true);
   });
 
-  it('spells the tooltip with the key, in the glyphs of a Mac and the names of the other systems', () => {
-    assert.equal(skipTip(true), `Skip for now (${skipKeyName(true)})`);
-    assert.equal(skipTip(false), `Skip for now (${skipKeyName(false)})`);
+  it('spells the tooltip as the key alone, in the glyphs of a Mac and the names of the other systems', () => {
+    // The button already carries its caption, so the tooltip holds the key and no words: a Mac draws Option+Right as
+    // `⌥→`, and every other system spells Alt, as the page spells Command and Control.
     assert.ok(skipKeyName(true).endsWith(SKIP_KEY.glyph));
+    assert.equal(skipKeyName(true).includes('Skip'), false);
+    assert.equal(skipKeyName(false).includes('Skip'), false);
     assert.ok(skipKeyName(false).endsWith(SKIP_KEY.glyph));
     // A Mac draws a modifier as a glyph, and every other system names Alt, as the page names Command and Control.
     assert.equal(/^[⌃⌥⇧⌘]+$/u.test(skipKeyName(true).slice(0, -SKIP_KEY.glyph.length)), true);

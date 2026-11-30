@@ -45,9 +45,7 @@ export function isSkipKey(e: KeyPress, mac?: boolean): boolean;
 export function wantsSkip(e: KeyPress, mac?: boolean): boolean;
 /** Binds the skip key to a handler, and answers a way to unbind it. */
 export function bindSkipKey(target: KeyTarget, mac: boolean, onSkip: () => void): () => void;
-/** The skip key as a person reads it, in the spelling of the platform's menus. */
+/** The skip key as a person reads it, which is what the Skip for now button's tooltip shows. */
 export function skipKeyName(mac?: boolean): string;
-/** The tooltip of a Skip for now button, which names the key. */
-export function skipTip(mac?: boolean): string;
 /** The shortcut in the form `aria-keyshortcuts` takes. */
 export function skipAria(mac?: boolean): string;
