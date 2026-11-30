@@ -1,11 +1,27 @@
 // Whether the Claude Code session that started this channel turned channel notifications on.
 // Claude Code discards every channel notification of a session started without them, so the
-// inbox tells the person when their session cannot receive an answer.
+// inbox tells the person when their session cannot receive an answer. The answer comes from the
+// session's own command line, because the client tells the server nothing about its registration:
+// `--channels` lists a plugin on the approved allowlist, and `--dangerously-load-development-channels`
+// lists one outside it, and either form makes this channel live.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 
-const FLAG = '--dangerously-load-development-channels';
-const OURS = 'server:your-attention';
+/** The two options that make a session register a channel, one for a plugin on the approved allowlist and one for a
+ * plugin or a server it does not list. Each takes every following word up to the next option, and each may repeat. */
+const FLAGS = ['--channels', '--dangerously-load-development-channels'];
+const OURS = 'your-attention';
+/** Whether a channel entry of either option names this channel. An entry reads `server:<name>` or
+ * `plugin:<name>@<marketplace>`, and Claude Code compares the second part of a plugin entry with the server name. */
+function ours(entry: string): boolean {
+  for (const part of entry.split(',')) {
+    const at = part.indexOf(':');
+    const name = part.slice(at + 1);
+    if (at > 0 && part.slice(0, at) === 'server' && name === OURS) return true;
+    if (at > 0 && part.slice(0, at) === 'plugin' && name.split('@')[0] === OURS) return true;
+  }
+  return false;
+}
 
 /** The words of a command line that can hold an option, up to the word where the prompt starts.
  * ps joins the arguments with spaces and loses their quoting, so a prompt reads as a run of words.
@@ -42,8 +58,12 @@ export function psOptions(commandLine: string): string[] {
     options.push(word);
     // `-p` and `--print` take the prompt, and every later word belongs to it.
     if (word === '-p' || word === '--print') break;
-    // An option's value is the next word when it opens no dash. The development-channels flag
-    // reads its own value here too, so `--flag server:your-attention` counts.
+    // A channels option takes every word that opens no dash, not only the next one, so the scan reads them all.
+    if (FLAGS.includes(word)) {
+      while (i + 1 < words.length && !(words[i + 1] ?? '').startsWith('-')) options.push(words[++i] ?? '');
+      continue;
+    }
+    // An option's value is the next word when it opens no dash.
     const next = words[i + 1];
     if (next !== undefined && !next.startsWith('-')) {
       // `ps` joins the arguments with spaces and loses their quoting, so a value that opens a brace is a JSON
@@ -87,13 +107,22 @@ export function parentArgs(pid: number): string[] | undefined {
   }
 }
 
-/** Whether an argument vector enables this channel. `undefined` when there is no vector to read. */
-export function devChannelEnabled(argv: readonly string[] | undefined): boolean | undefined {
+/** Whether an argument vector enables this channel, through either option and in either spelling: the value joined
+ * with `=`, or every word the option takes up to the next one. `undefined` when there is no vector to read. */
+export function channelEnabled(argv: readonly string[] | undefined): boolean | undefined {
   if (argv === undefined) return undefined;
   for (let i = 1; i < argv.length; i++) {
     const word = argv[i] ?? '';
-    const value = word === FLAG ? argv[i + 1] : word.startsWith(`${FLAG}=`) ? word.slice(FLAG.length + 1) : undefined;
-    if (value?.split(',').includes(OURS)) return true;
+    const joined = FLAGS.find((flag) => word.startsWith(`${flag}=`));
+    if (joined) {
+      if (ours(word.slice(joined.length + 1))) return true;
+      continue;
+    }
+    if (FLAGS.includes(word)) {
+      // The option takes every word up to the one that opens a dash, as the CLI reads it.
+      for (let j = i + 1; j < argv.length && !(argv[j] ?? '').startsWith('-'); j++) if (ours(argv[j] ?? '')) return true;
+      continue;
+    }
     // `-p` and `--print` take the prompt as their own value, so that word is never a flag, and the words after it are
     // options again, since the CLI still reads them as such.
     if (word === '-p' || word === '--print') i++;
