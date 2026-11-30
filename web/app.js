@@ -98,8 +98,7 @@ export function App() {
     const events = ['keydown', 'pointerdown', 'input'];
     for (const e of events) window.addEventListener(e, touch, true);
     return () => { for (const e of events) window.removeEventListener(e, touch, true); };
-  }, []);
-  React.useEffect(() => installPaste(() => focusRef.current), []);
+  }, []);  React.useEffect(() => installPaste(() => focusRef.current), []);
   const knownRef = React.useRef(null);
   const reportedFocus = React.useRef(undefined);
   // Escape clears the card pane; nothing takes the pane again until the person picks a card.
@@ -687,8 +686,7 @@ export function App() {
   // Why the inbox refused an answer, in the words it chose.
   const refusal = async (res) => {
     const body = await res.json().catch(() => ({}));
-    return body.error || `the inbox answered ${res.status}`;
-  };
+    return body.error || `the inbox answered ${res.status}`;  };
   const open = (id) => { go(id); setFresh((f) => ({ ...f, [id]: false })); };
   // Dismiss closes the card without telling the agent, and the inbox keeps what the person had on screen as a draft that
   // only the owner reads. The card leaves the queue for Sent, as an answer does.
