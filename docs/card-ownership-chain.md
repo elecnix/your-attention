@@ -71,13 +71,13 @@ The ancestry call that exists today becomes the default adapter rather than a sp
 
 The stored chain does not promise a listener, so the page computes the sentence beside the presence pill from the field and the current presence, the way it already computes the pill. One of five sentences follows from what the card holds.
 
-When at least one entry has a stream, the card reads *If this session ends before you answer, your answer goes to `<name>`*, and `<name>` is the first such entry, which is the one the walk takes first.
+When at least one entry has a stream, the card reads *If this session ends before you answer, your answer goes to `<name>`*, and `<name>` is the first such entry. The sentence names the session the walk tries first, and the walk takes the next one above it when that session cannot take the answer.
 
-When the chain holds at least one entry and none of them has a stream, the card reads *If this session ends before you answer, the answer comes to you unless a session above it reconnects first.*
+When the chain holds at least one entry and none of them has a stream, the card reads *If this session ends before you answer, the answer comes to you unless a session above it can take it when you answer.*
 
-When the chain is empty, the card reads *No session above this one can take your answer, so if it ends before you answer, the answer comes to you.* A root session gets this, and so does a freed agent.
+When the chain is empty, the card reads *No session above this one can take your answer, so if it ends before you answer, the answer comes to you, unless a session above it can take it when you answer.* A root session gets this, and so does a freed agent.
 
-When the field records a `problem`, the card reads *The inbox could not read the chain above this session, so if it ends before you answer, the answer comes to you.*
+When the field records a `problem`, the card reads *The inbox could not read the chain above this session, so if it ends before you answer, the answer comes to you, unless a session above it can take it when you answer.*
 
 When the card carries no field at all, the card reads *This inbox is not told which sessions sit above this one, so if it ends before you answer, the answer comes to you.*
 
@@ -117,7 +117,7 @@ Unit tests, with in-memory storage and a stubbed adapter:
 - a card whose adapter failed at post is asked again when its answer arrives, and one whose field is older than the card's last change is asked again too;
 - an answer to a card whose agent has an open stream moves nothing and delivers as today;
 - an answer to a card whose agent has no stream and whose first heir has one moves the card to that heir, records the move with its reason, and delivers the same answer there, once;
-- an answer whose whole chain has no stream leaves the card with no agent, and the answer records no delivery;
+- an answer whose whole chain has no stream and no online presence row moves nothing, and the answer records no delivery;
 - an answer whose first candidate has an online presence row and no stream hops to the next candidate, and one with no next candidate ends with no agent;
 - a freed agent's card stores an empty chain, shows the empty-chain sentence before the answer, and the walk moves nothing;
 - a claim or a close between the adapter's reply and the write leaves the card as the claim or the close left it.
