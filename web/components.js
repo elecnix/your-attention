@@ -15,12 +15,25 @@ import { agentName, presenceOf, triageState, waitingAnswer } from './queue.js';
 import { agentList, searchAgents, visibleAgents, withPresence } from './agents.js';
 import { linkOutcome } from './details.js';
 import { drawStrips, onPastedChange, pastedImages } from './paste-images.js';
+import { IS_MAC, skipAria, skipChip } from './shortcuts.js';
 
 export { agentName, answerValues, approvalValues, cardSource, describe, formValues, parseSource, presenceOf, recommendedOptions, secretFieldsOf, triageState, waitingAnswer };
 
 const { React, Renderer, openuiChatLibrary } = window.__OpenUI;
 // Code on every card copies with a click, on the page and in each story.
 installCopy();
+
+// The key that skips the open card, as a chip beside the Skip for now label. It shows while the pointer rests on the
+// button or the keyboard focuses it, in space the button always reserves, so nothing on the page moves.
+export function KeyChip() {
+  return h('kbd', { className: `key-chip ${IS_MAC ? 'mac' : 'other'}`, 'aria-hidden': 'true' }, skipChip());
+}
+
+// Skip for now for the cards the page draws itself, in an HTML card's footer and a guidance proposal. It carries the key
+// for a screen reader, and the chip stays out of its name: the label is the button's name.
+export function SkipButton({ onClick }) {
+  return h('button', { type: 'button', className: 'btn skip-button', 'aria-keyshortcuts': skipAria(), onClick }, 'Skip for now', h(KeyChip));
+}
 
 // CheckWithText(label, check, [content]): a check box, and a label that shows the content when clicked, such as text the
 // person can edit before the agent uses it. Hovering the label previews the text. The label never ticks the box.
@@ -256,6 +269,19 @@ function ProseTextContent(args) {
 // buttons ends with Dismiss, whose name says what it does to the agent.
 const PlainIconButton = openuiChatLibrary.components.IconButton.component;
 const TitledIconButton = (args) => h('span', { className: 'ib-titled', title: String(args.props.name ?? '') }, h(PlainIconButton, args));
+// OpenUI's Button takes no prop for a key or a chip, so the page wraps the one labelled Skip for now: the chip goes in
+// the space the button reserves, and the key is written on the button itself, which React never sets, leaving the label
+// as the button's accessible name.
+const PlainButton = openuiChatLibrary.components.Button.component;
+const ButtonWithSkipKey = (args) => {
+  const skip = String(args.props?.label ?? '') === 'Skip for now';
+  const host = React.useRef(null);
+  React.useEffect(() => {
+    const button = skip && host.current ? host.current.querySelector('button') : null;
+    if (button) button.setAttribute('aria-keyshortcuts', skipAria());
+  }, [skip]);
+  return skip ? h('span', { ref: host, className: 'skip-key' }, h(PlainButton, args), h(KeyChip)) : h(PlainButton, args);
+};
 
 const library = extendLibrary(openuiChatLibrary, {
   CheckWithText,
@@ -270,6 +296,7 @@ const library = extendLibrary(openuiChatLibrary, {
   Table: MarkdownTable,
   TextContent: ProseTextContent,
   IconButton: TitledIconButton,
+  Button: ButtonWithSkipKey,
 });
 /** The page's component list, as the inbox reads it from src/adapters/openui-library.ts. */
 export const librarySchema = () => library.toJSONSchema();
@@ -1359,7 +1386,7 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss }) {
     h('label', null, 'Comment', h('textarea', { rows: 3, value: comment, placeholder: 'Anything to add?', onChange: (e) => { setComment(e.target.value); store.set(draftKey, e.target.value); draftsChanged(); } })),
     h('div', { className: 'html-answer-actions' },
       h('button', { type: 'button', className: 'btn primary', onClick: async () => { if (await onAnswer(await collect(), comment.trim())) store.del(draftKey); } }, 'Send answer'),
-      h('button', { type: 'button', className: 'btn', onClick: onSkip }, 'Skip for now'),
+      h(SkipButton, { onClick: onSkip }),
       onDismiss && h(DismissButton, { onClick: async () => onDismiss(await collect(), comment.trim()) })));
   if (!always && once !== card.id) {
     return h(React.Fragment, null, h('div', { className: 'note warn html-gate' },
@@ -1515,7 +1542,7 @@ export function BroadcastForm({ card, cards = [], presence = {}, guidance, onDon
         // Approving waits until the diff of these edits shows, so the person never approves a change they did not see.
         h('button', { type: 'button', className: 'btn primary', disabled: behind && !b.stale, title: behind && !b.stale ? 'Wait for the diff against the current guidance' : undefined, onClick: () => send('approve') }, 'Approve and send'),
         h('button', { type: 'button', className: 'btn', onClick: () => send('reject') }, 'Reject'),
-        h('button', { type: 'button', className: 'btn', onClick: onSkip }, 'Skip for now'),
+        h(SkipButton, { onClick: onSkip }),
         onDismiss && h(DismissButton, { onClick: () => onDismiss(comment.trim()) })),
       error && h('div', { className: 'note warn' }, error)));
 }

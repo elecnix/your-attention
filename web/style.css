@@ -282,6 +282,17 @@
   .btn:disabled { opacity: .5; cursor: default; }
   /* An icon button inside a row of card buttons, such as Dismiss: it keeps its own tooltip, so the span carries it. */
   .ib-titled { display: inline-flex; }
+  /* The key that skips the open card, as a chip beside the Skip for now label. The button keeps the chip's room at all
+     times, so the chip fades in while the pointer rests on the button or the keyboard focuses it without moving the
+     button or the row around it. The chip stays out of the button's accessible name. */
+  .skip-key { position: relative; display: inline-flex; }
+  .btn.skip-button { position: relative; }
+  .skip-key > .openui-button-base, .btn.skip-button { padding-right: calc(47px * var(--text-scale)); }
+  .skip-key:has(.key-chip.other) > .openui-button-base, .btn.skip-button:has(.key-chip.other) { padding-right: calc(72px * var(--text-scale)); }
+  .key-chip { position: absolute; top: 50%; right: 0.5em; transform: translateY(-50%); font-family: inherit; font-size: calc(15px * var(--text-scale)); line-height: 1; color: var(--muted); opacity: 0; pointer-events: none; transition: opacity .12s ease; }
+  .skip-key:hover .key-chip, .skip-key:has(> button:focus-visible) .key-chip,
+  .btn.skip-button:hover .key-chip, .btn.skip-button:focus-visible .key-chip { opacity: 1; }
+  @media (prefers-reduced-motion: reduce) { .key-chip { transition: none; } }
   /* What the person had typed on a card they dismissed. Only they read it. */
   .dismiss-draft { margin: 10px 0 0; padding: 10px 12px; border: 1px dashed var(--line); border-radius: 10px; background: var(--bg); }
   .dismiss-draft-head { font-size: calc(12px * var(--text-scale)); font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; margin-bottom: 4px; }
