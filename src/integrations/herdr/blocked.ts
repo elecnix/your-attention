@@ -14,9 +14,11 @@ import type { Answer, Card, CardState, NewCard } from '../../core/types.ts';
 import { parseDialog, type Dialog } from './dialog.ts';
 import { optionId } from '../../../web/answers.js';
 import { herdrPlace } from './place.ts';
+import { createLog } from '../../log.ts';
 
 const POLL_MS = Number(process.env['HERDR_BLOCKED_POLL_MS'] ?? 2000);
-const log = (...a: unknown[]): void => console.error(new Date().toISOString(), '[herdr-blocked]', ...a);
+// A sidecar draws nothing, and its pane may be a session's own: its records go to a file rather than over that screen.
+const log = createLog('herdr-blocked');
 
 interface HerdrAgent {
   pane_id: string;

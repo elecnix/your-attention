@@ -16,9 +16,11 @@ import { parseTagsFlag } from '../tags.ts';
 import { CardAsks, memoryStore } from '../card-asks.ts';
 import { type CardRule, envRequireCard, holdsCard, minuteMs, NO_CARD, ruleFromView } from '../require-card.ts';
 import { cardTools } from '../tools.ts';
+import { createLog } from '../../log.ts';
 
-// stdout belongs to pi, so a stream that stops for good says why on stderr instead of vanishing.
-const log = (...a: unknown[]): void => console.error('[your-attention]', ...a);
+// The session's screen is not a log sink: pi draws the session on the terminal behind stderr without capturing it, so
+// a record goes to `<home>/pi-extension.log`, and to stderr only when YOUR_ATTENTION_DEBUG asks for it.
+const log = createLog('pi-extension');
 
 /**
  * The rule this session obeys. A value in YOUR_ATTENTION_REQUIRE_CARD decides for the whole session and never reads the
