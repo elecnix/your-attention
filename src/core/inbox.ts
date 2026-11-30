@@ -23,7 +23,7 @@ import { cleanTags, publicMove, SummarizedStorage, type AnswerSummary, type Card
 import { Usage } from './telemetry.ts';
 import { generateVapid, sendPush, b64urlDecode, type Vapid } from './webpush.ts';
 import { MAX_PULL_REQUESTS, MAX_TAGS } from './types.ts';
-import { UNKNOWN_BUILD, type Build } from './version.ts';
+import { UNKNOWN_BUILD, type Build, type InboxKind } from './version.ts';
 import type {
   Reassignment, AgentEvent, AnchoredComment, Answer, AnswerEvent, Approval, ApprovalPlace, ApprovalResult, AskQuestion, Broadcast, Card, CardGuidance, CardState, CardVersion, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
   Attachment, NewAttachment, SentImage, Option, PersonPresence, Pin, PinChange, PresenceOrigin, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, Role, SentCard, Settings, Subscription, TagCount, Template, Token,
@@ -188,6 +188,9 @@ function agentList(v: unknown): string[] {
 export interface InboxOptions {
   /** The build this inbox runs, which GET /v1/info and the usage reports name. The platform reads it. */
   build?: Build;
+  /** Which inbox this is, which GET /v1/info names so a client knows what it may send before it sends it. The default is
+   * your own inbox: only a platform whose inbox is hosted says so. */
+  kind?: InboxKind;
   keepPresence?: boolean;
   uploadLimitBytes?: number | undefined;
   storageLimitBytes?: number | undefined;
@@ -663,6 +666,8 @@ export class Inbox {
   private vapid: Promise<Vapid> | undefined;
   /** The build this inbox runs. */
   readonly build: Build;
+  /** Which inbox this is, your own unless the platform said hosted. */
+  readonly kind: InboxKind;
   /** The usage counts the platform sends once a day, when the person left them on. */
   readonly usage: Usage;
   /** The PIN a browser tab types before it acts as the owner. */
@@ -705,6 +710,7 @@ export class Inbox {
     this.pushWait = opts.pushWait;
     this.notice = opts.notice ?? (() => {});
     this.build = opts.build ?? UNKNOWN_BUILD;
+    this.kind = opts.kind ?? 'own';
     this.usage = new Usage(store, now, { alwaysOn: opts.usageAlwaysOn, version: this.build.version });
     this.pin = new PinLock(store, now, opts.pinIterations);
     this.passkeys = new PasskeyLock(store, this.pin, now);
