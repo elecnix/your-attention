@@ -89,6 +89,19 @@ test('a closed card keeps the decline, which sends no value, and takes no grant'
   expect(values['DATABASE_URL']).toBeUndefined();
 });
 
+test('a card that delivers to no session says a value would reach nobody, and keeps the decline', async ({ page }) => {
+  await story(page, 'page--secret-access-nowhere-card');
+  await page.locator('.q', { hasText: 'Two secrets for the deploy' }).click();
+  const ai = field(page, 'OPENAI_API_KEY');
+  await expect(ai.getByText('This card sends its answer to no session, so the inbox takes no value for this field. Ask the agent to post a card that waits for an answer.')).toBeVisible();
+  await expect(ai.getByLabel(/OpenAI key, personal/)).toHaveCount(0);
+  await ai.getByLabel('Decline: the agent gets no access to OPENAI_API_KEY').check();
+  await page.getByRole('button', { name: 'Send answer' }).click();
+  const values = await posted(page);
+  expect(values['OPENAI_API_KEY']).toEqual({ decline: true });
+  expect(values['DATABASE_URL']).toBeUndefined();
+});
+
 test('a typed value is sealed to the card key, and only its private key opens it', async ({ page }) => {
   await openCard(page);
   const token = field(page, 'DEPLOY_TOKEN');

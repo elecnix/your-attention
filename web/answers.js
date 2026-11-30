@@ -12,6 +12,22 @@ const dismissButton = (name) => `${name} = IconButton(${J(DISMISS)}, Icon("eye-o
 // The inbox answers the same sentence to an answer a stale tab sends anyway.
 export const CLOSED_SECRET = 'This card is closed, so the inbox takes no value for this field. Ask the agent to post the card again.';
 
+// What a secret field says in place of its input when the card's answer goes to no stream. The agent stream is the one
+// reader that gets a sealed value, so a card whose `deliver` is `none` has no session to open it. The inbox answers the
+// same sentence to an answer a stale tab sends anyway.
+export const NOWHERE_SECRET = 'This card sends its answer to no session, so the inbox takes no value for this field. Ask the agent to post a card that waits for an answer.';
+
+/** Why a value sealed on this card would open in no session: its agent closed it and took the request back, or it
+ * delivers its answer to no stream. Null when the session that asked still receives the answer, as it does on a card the
+ * person dismissed, which the agent never hears of. A card stored before the field has no `deliver`, which reads as the
+ * default stream, as `presenceOf` in queue.js does. The inbox refuses a value with the same reason. */
+export function sealedNowhere(card) {
+  const kind = card.closed && card.closed.kind;
+  if (kind && kind !== 'dismissed') return CLOSED_SECRET;
+  if (card.deliver === 'none') return NOWHERE_SECRET;
+  return null;
+}
+
 // OpenUI Lang for a card that brings no body of its own.
 export function cardSource(c) {
   // A secret card that an older inbox stored asks for one value, in the field `sealed`, as the secret widget draws it.

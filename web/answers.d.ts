@@ -4,6 +4,12 @@ export const DISMISS: string;
 /** What a secret field says in place of its input on a card its agent closed, since a value sealed on it would open in no
  * session. The inbox answers the same sentence to an answer a stale tab sends anyway. */
 export const CLOSED_SECRET: string;
+/** What a secret field says in place of its input on a card that delivers its answer to no stream, since no session would
+ * open a value sealed on it. The inbox answers the same sentence to an answer a stale tab sends anyway. */
+export const NOWHERE_SECRET: string;
+/** Why a value sealed on this card would open in no session, or null when the session that asked still receives the
+ * answer: its agent closed it, or it delivers its answer to no stream. */
+export function sealedNowhere(card: { closed?: { kind: string } | undefined; deliver?: string | undefined }): string | null;
 /** OpenUI Lang for a card: its own body with the page's answer footer, or a form built from its options and questions. */
 export function cardSource(card: Card): string;
 /** The statements of OpenUI Lang source, by name. */

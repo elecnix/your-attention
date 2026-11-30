@@ -2830,6 +2830,10 @@ export class Inbox {
       // memory and nowhere else. The agent closed this card, which took the request back, so a value sealed on it could be
       // stored and never opened, and the person would believe they granted something. A decline is no value, so it stays.
       else if (agentClosed(posted)) throw new InboxError(409, `${field}: this card is closed, so the inbox takes no value for this field. Ask the agent to post the card again.`);
+      // The agent stream is the one reader that gets a sealed value, so a card that delivers to no stream has no session
+      // to open one: a value sealed there would be stored, promised to the person, and handed to nobody. A decline is no
+      // value, so it still goes, and a grant is refused here, before any source releases anything.
+      else if (posted.deliver !== 'stream') throw new InboxError(409, `${field}: this card sends its answer to no session, so the inbox takes no value for this field. Ask the agent to post a card that waits for an answer.`);
       else if (offered && isGrantChoice(v)) {
         if (!offered.candidates.some((c) => c.id === v.grant && c.source === v.source && c.instance === v.instance)) {
           throw new InboxError(400, `${field}: ${v.grant} from ${v.source} on ${v.instance} is not one the card offers`);

@@ -193,6 +193,15 @@ test('a secret typed in a field that a revision renamed is neither sealed nor se
   expect(Object.keys(ev.answer.values)).toEqual([]);
 });
 
+test('a card that delivers to no session says so in place of a secret field', async ({ page }) => {
+  await askSecret(new SecretRequests(), { agent: 's-secret-nowhere', name: 'NOWHERE_TOKEN', title: 'Token for a card that only shows state', priority: 'now', deliver: 'none' });
+  await inbox.open(page);
+  await page.locator('.q', { hasText: 'Token for a card that only shows state' }).click();
+  // No stream takes this card's answer, so the field says why before the person types, and draws no input.
+  await expect(page.locator('.note', { hasText: 'This card sends its answer to no session, so the inbox takes no value for this field.' })).toBeVisible();
+  await expect(page.getByLabel('NOWHERE_TOKEN')).toHaveCount(0);
+});
+
 test('a closed card says no session would receive a value, and draws no secret field', async ({ page }) => {
   const id = await askSecret(new SecretRequests(), { agent: 's-secret-closed', name: 'CLOSED_TOKEN', title: 'Token for a card taken back', priority: 'now' });
   await inbox.open(page);

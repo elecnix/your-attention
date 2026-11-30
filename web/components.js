@@ -9,7 +9,7 @@ import { SESSION_LINK, codeBlock, renderInline, renderMarkdown } from './markdow
 import { copyText, installCopy } from './copy.js';
 import { groupCode, readSignIn } from './sign-in.js';
 import { naturalSize, zoomSize, zoomedSvg } from './zoom.js';
-import { CEILINGS, CLOSED_SECRET, DEFAULT_CEILING, clock, DISMISS, GRANT_IDLE_MS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
+import { CEILINGS, DEFAULT_CEILING, clock, DISMISS, GRANT_IDLE_MS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, sealedNowhere, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
 
 import { agentName, presenceOf, triageState, waitingAnswer } from './queue.js';
 import { agentList, searchAgents, visibleAgents, withPresence } from './agents.js';
@@ -311,7 +311,7 @@ export function CardView({ draftKey, card, onAction, recommendationText }) {
   if (values.length) rec.choice = { values, note: text && recommendationText ? recommendationText(text) : null };
   // A one-time code field shows who asks and which inbox holds the key, which the inbox sets and the agent cannot.
   const otp = { holder: card.otpHolder || '', asker: agentName(card.agent, [card]), host: card.origin?.host || '', version: card.version };
-  return h(React.Fragment, null, checker, h(SecretScope.Provider, { value: card.id }, h(SealedClosed.Provider, { value: !!card.closed && card.closed.kind !== 'dismissed' }, h(OtpScope.Provider, { value: otp }, h(Recommended.Provider, { value: rec },
+  return h(React.Fragment, null, checker, h(SecretScope.Provider, { value: card.id }, h(SealedNowhere.Provider, { value: sealedNowhere(card) }, h(OtpScope.Provider, { value: otp }, h(Recommended.Provider, { value: rec },
     h(CardBody, { draftKey, response: cardSource(fallback !== undefined ? { ...card, body: fallback } : card), broken: fallback !== undefined, onAction }))))));
 }
 
@@ -453,16 +453,17 @@ export function DismissButton({ onClick }) {
 // memory, out of the form state and so out of every saved draft, until Send answer seals it with the agent's public key.
 // The inbox then stores only ciphertext.
 const SecretScope = React.createContext('');
-// Whether the card on screen is one its agent closed, which took its request back. A value sealed on it now would open in
-// no session, so its secret fields say that in place of their input, and the inbox refuses one a stale tab sends anyway.
-const SealedClosed = React.createContext(false);
+// Why a value sealed on the card on screen would open in no session, as `sealedNowhere` says, or null when the session
+// that asked still receives the answer. Its secret fields say why in place of their input, and the inbox refuses one a
+// stale tab sends anyway.
+const SealedNowhere = React.createContext(null);
 const typedSecrets = new Map(); // card id -> Map(field name -> {publicKey, value})
 const sealFailures = new Map(); // card id -> Map(field name -> why it could not be sealed)
 const secretWatchers = new Set();
 const secretsChanged = () => { for (const f of secretWatchers) f(); };
 function SecretInput({ props }) {
   const card = React.useContext(SecretScope);
-  const closed = React.useContext(SealedClosed);
+  const nowhere = React.useContext(SealedNowhere);
   const name = String(props.name ?? '');
   const publicKey = String(props.publicKey ?? '');
   const [value, setValue] = React.useState(() => typedSecrets.get(card)?.get(name)?.value ?? '');
@@ -471,9 +472,10 @@ function SecretInput({ props }) {
   const failure = sealFailures.get(card)?.get(name);
   // A revision of the card brings a new key: a value typed before it seals with the new one.
   React.useEffect(() => { const typed = typedSecrets.get(card)?.get(name); if (typed) typed.publicKey = publicKey; }, [card, name, publicKey]);
-  // A value typed before the close goes nowhere, so the field forgets it and Send answer seals nothing for it.
-  React.useEffect(() => { if (closed) rememberTyped(card, name, undefined); }, [closed, card, name]);
-  if (closed) return h('div', { className: 'note' }, CLOSED_SECRET);
+  // A value typed before the card became one with no session to receive it goes nowhere, so the field forgets it and
+  // Send answer seals nothing for it.
+  React.useEffect(() => { if (nowhere) rememberTyped(card, name, undefined); }, [nowhere, card, name]);
+  if (nowhere) return h('div', { className: 'note' }, nowhere);
   if (!window.isSecureContext || !crypto.subtle) {
     return h('div', { className: 'note warn' }, 'This page cannot seal a secret over plain HTTP from another machine. Open the inbox on the machine that runs it, or over HTTPS.');
   }
@@ -493,7 +495,7 @@ function SecretInput({ props }) {
 const minutes = (ms) => `${Math.round(ms / 60_000)} minutes`;
 function SecretAccess({ props }) {
   const card = React.useContext(SecretScope);
-  const closed = React.useContext(SealedClosed);
+  const nowhere = React.useContext(SealedNowhere);
   const name = String(props.name ?? '');
   const publicKey = String(props.publicKey ?? '');
   const candidates = React.useMemo(() => accessCandidates(String(props.candidates ?? '')), [props.candidates]);
@@ -505,8 +507,9 @@ function SecretAccess({ props }) {
   React.useEffect(() => { if (entry) { entry.publicKey = publicKey; entry.candidates = candidates; } }, [entry, publicKey, candidates]);
   const failure = sealFailures.get(card)?.get(name);
   const canSeal = !!(window.isSecureContext && crypto.subtle);
-  // A choice or a value from before the close goes nowhere either, so the field forgets it.
-  React.useEffect(() => { if (closed) rememberTyped(card, name, undefined); }, [closed, card, name]);
+  // A choice or a value from before the card became one with no session to receive it goes nowhere either, so the field
+  // forgets it.
+  React.useEffect(() => { if (nowhere) rememberTyped(card, name, undefined); }, [nowhere, card, name]);
   const change = (next) => {
     if (sealFailures.get(card)?.delete(name)) secretsChanged();
     const fields = typedSecrets.get(card) ?? new Map();
@@ -518,11 +521,11 @@ function SecretAccess({ props }) {
   const option = (value, text, detail, disabled = false) => h('label', { key: value, className: `access-option${disabled ? ' unavailable' : ''}${choice.pick === value ? ' picked' : ''}` },
     h('input', { type: 'radio', name: group, value, checked: choice.pick === value, disabled, onChange: () => change({ pick: value }) }),
     h('span', { className: 'access-text' }, h('span', { className: 'access-label' }, text), detail && h('span', { className: 'access-detail' }, detail)));
-  // The close took the request back, so no value goes anywhere: the field keeps the one answer that sends none, and says
+  // No session would receive a value, so no value goes anywhere: the field keeps the one answer that sends none, and says
   // why the rest are gone. The inbox answers the same sentence to a value a stale tab sends anyway.
-  if (closed) return h('fieldset', { className: 'secret secret-access' },
+  if (nowhere) return h('fieldset', { className: 'secret secret-access' },
     h('legend', null, `Who may read ${name}`),
-    h('div', { className: 'note' }, CLOSED_SECRET),
+    h('div', { className: 'note' }, nowhere),
     option('decline', `Decline: the agent gets no access to ${name}`));
   // A pick that a revision made unavailable keeps its radio checked but disabled, shows no ceiling, and sends nothing.
   const picked = candidates.find((c) => c.ready && candidateKey(c) === choice.pick);
