@@ -241,7 +241,17 @@
   .passkey-name { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); width: 12em; }
   .html-answer { display: grid; gap: 12px; margin-top: 14px; }
   .secret { display: grid; gap: 6px; }
-  .html-answer-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .html-answer-actions {
+    /* The same control height as an OpenUI row, from the label's line box, the 6px of vertical padding a .btn carries and
+       its border. The dismiss button takes that height and stays square, its icon centred, so the three buttons line up. */
+    display: flex; flex-wrap: wrap; gap: 8px;
+    font-size: calc(13px * var(--text-scale));
+    --control-h: calc(1lh + 2 * 6px + 2px);
+  }
+  .html-answer-actions .btn { min-height: var(--control-h); }
+  /* A button takes the browser's own font until a rule gives it one, and the row's line box is what the control height
+     counts, so the icon button inherits the row's font before it reads that height. */
+  .html-answer-actions .icon-btn { font: inherit; width: var(--control-h); height: var(--control-h); }
   .html-answer label { display: grid; gap: 4px; font-size: calc(14px * var(--text-scale)); font-weight: 600; }
   .html-answer textarea,
   .secret input { font: inherit; font-weight: 400; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
@@ -287,8 +297,21 @@
   .btn.primary { background: var(--accent); color: var(--bg); border-color: var(--accent); }
   .btn.danger { background: var(--bad); color: var(--bg); border-color: var(--bad); }
   .btn:disabled { opacity: .5; cursor: default; }
-  /* An icon button inside a row of card buttons, such as Dismiss: it keeps its own tooltip, so the span carries it. */
+  /* An icon button inside a row of card buttons, such as Dismiss: it keeps its own tooltip, so the span carries it. The
+     span draws the button, and the row lines up on one height: the text buttons reach that height from their font, their
+     padding and their border, and the icon button stretches to it and stays square, with its icon centred. No height in
+     pixels, so a larger --text-scale moves every button together, in both themes. */
   .ib-titled { display: inline-flex; }
+  .openui-buttons {
+    /* One control height for the row: the label's line box, the vertical padding and the border a text button reads from
+       the design tokens. The icon button takes that height rather than its own 36 pixels, and stays square. No fixed size
+       sits here, so a larger --text-scale moves every button together, in both themes. */
+    font: var(--openui-text-label-default);
+    --control-h: calc(1lh + 2 * (var(--openui-space-s) - 1px) + 2px);
+  }
+  .openui-buttons .openui-button-base { min-height: var(--control-h); }
+  .openui-buttons .ib-titled { display: flex; width: var(--control-h); height: var(--control-h); }
+  .openui-buttons .ib-titled > .openui-icon-button { width: 100%; height: 100%; }
   /* What the person had typed on a card they dismissed. Only they read it. */
   .dismiss-draft { margin: 10px 0 0; padding: 10px 12px; border: 1px dashed var(--line); border-radius: 10px; background: var(--bg); }
   .dismiss-draft-head { font-size: calc(12px * var(--text-scale)); font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; margin-bottom: 4px; }

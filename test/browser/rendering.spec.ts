@@ -571,6 +571,42 @@ test('a tall HTML card and a long attachment grow with the card, so the page is 
   expect(await md.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
 });
 
+test('the buttons in a card row line up on one height, and the dismiss button stays square with its icon centred', async ({ page }) => {
+  // A card whose body is widgets draws the row OpenUI keeps, and the page's own footer draws the same row for an HTML card.
+  await inbox.agent.post({ id: 'row-widgets', agent: 's-row', title: 'One row of widget buttons', priority: 'now', options: [{ id: 'y', label: 'Yes' }] });
+  await inbox.agent.post({ id: 'row-html', agent: 's-row', title: 'One row of HTML buttons', priority: 'now', html: '<p style="margin:0">One line</p>' });
+  await inbox.server.inbox.setSettings({ allowHtml: true });
+  await inbox.open(page);
+  const dismiss = 'Dismiss without telling the agent';
+  /** The rendered box of each button in a row, and of the icon inside the dismiss button, read in one layout. */
+  const measure = (row: import('@playwright/test').Locator) => row.evaluate((el, names) => {
+    const [send, skip, dismiss] = names;
+    const button = (name: string) => [...el.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === name || b.getAttribute('aria-label') === name)!;
+    const box = (node: Element) => { const b = node.getBoundingClientRect(); return { x: b.x, y: b.y, width: b.width, height: b.height }; };
+    const icon = button(dismiss!);
+    return { send: box(button(send!)), skip: box(button(skip!)), icon: box(icon), glyph: box(icon.querySelector('svg')!) };
+  }, ['Send answer', 'Skip for now', dismiss]);
+  /** Every button reaches the same height, and the icon button is a square with its glyph in the middle. */
+  const expectLined = async (row: import('@playwright/test').Locator, at: string) => {
+    const { send, skip, icon, glyph } = await measure(row);
+    expect(Math.abs(skip.height - send.height), `Skip for now against Send answer ${at}`).toBeLessThanOrEqual(0.5);
+    expect(icon.height, `the dismiss button against Send answer ${at}`).toBeCloseTo(send.height, 0);
+    expect(icon.width + 0.5, `the dismiss button stays square ${at}`).toBeGreaterThanOrEqual(icon.height);
+    expect(Math.abs((glyph.x + glyph.width / 2) - (icon.x + icon.width / 2)), `the glyph's centre across ${at}`).toBeLessThanOrEqual(1);
+    expect(Math.abs((glyph.y + glyph.height / 2) - (icon.y + icon.height / 2)), `the glyph's centre down ${at}`).toBeLessThanOrEqual(1);
+  };
+  for (const [title, row] of [['One row of widget buttons', '.openui-buttons'], ['One row of HTML buttons', '.html-answer-actions']] as const) {
+    await page.locator('.q', { hasText: title }).click();
+    const buttons = page.locator(`.focus-card ${row}`).last();
+    await expect(buttons.getByRole('button', { name: dismiss })).toBeVisible();
+    await expectLined(buttons, `on ${title}`);
+    // The row reads one height from the design tokens, so a larger text scale moves all three together.
+    await page.evaluate(() => document.documentElement.style.setProperty('--text-scale', '1.4'));
+    await expectLined(buttons, `at a larger text scale on ${title}`);
+    await page.evaluate(() => document.documentElement.style.removeProperty('--text-scale'));
+  }
+});
+
 test('a short HTML card shrinks to its content and stays that height', async ({ page }) => {
   await inbox.server.inbox.setSettings({ allowHtml: true });
   await inbox.agent.post({ id: 'short-html', agent: 's-short', title: 'A short HTML card', priority: 'now', html: '<p style="margin:0;height:40px">One line</p>' });
