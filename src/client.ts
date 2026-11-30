@@ -11,6 +11,7 @@ import { InboxError, type SearchFilters, type SearchPage, type TriageFeedbackRec
 import { isSealed, secretAccesses } from './core/sealed.ts';
 import type { AccessGrant, Candidate, SecretQuery, SourceInfo } from './core/secret-sources.ts';
 import type { AgentEvent, Answer, Card, CardGuidance, CardReplace, CardState, CloseKind, DefaultTags, DefaultTagsWrite, FeedbackFinding, FeedbackVerdict, GuidanceEdit, NewCard, OpenCards, Origin, PublicSubscription, PullRequest, Sealed, SecretInfo, SentCard, Template } from './core/types.ts';
+import type { InboxKind } from './core/version.ts';
 import { homeDir } from './node/home.ts';
 import { questionLines } from '../web/answers.js';
 import { answerFields, cardAt, cardFields, describeFields, type FieldId } from '../web/field-ids.js';
@@ -23,6 +24,26 @@ export interface ClientConfig {
   urls?: string[];
   /** The inbox id from GET /v1/info. Pairing saves it. Without it, the client learns it from the first link only. */
   id?: string;
+}
+
+/** What `GET /v1/info` answers, as a client reads it. */
+export interface InboxInfo {
+  name?: string;
+  id?: string;
+  protocol?: number;
+  /** Which inbox this is. A build from before the field answers none, and `inboxKindOf` reads that one. */
+  kind?: string;
+  /** What the inbox checks itself before it takes a card. */
+  checks?: { diagrams: boolean; body: boolean };
+}
+
+/** Which inbox answers at an address, read from `GET /v1/info` alone. A build that names `kind` is what it says. An
+ * older build left the field out, and the hosted one is the only build that checks neither diagrams nor bodies itself:
+ * your own inbox parses both before it takes a card, so it answers `true` to both, or names no `checks` at all. */
+export function inboxKindOf(info: InboxInfo | undefined): InboxKind {
+  if (info?.kind === 'hosted' || info?.kind === 'own') return info.kind;
+  const checks = info?.checks;
+  return checks && checks.diagrams === false && checks.body === false ? 'hosted' : 'own';
 }
 
 /** The inbox and token for an extension: YOUR_ATTENTION_URL with YOUR_ATTENTION_TOKEN, or the local extension token. */
@@ -264,6 +285,16 @@ export class Client {
    * posted the card redeems it, once. */
   otpRedeem(ticket: string, agent: string): Promise<{ card: string; field: string; key: string; purpose: string; sealed: Sealed; issuedAt: number; expiresAt: number }> {
     return this.call('POST', '/v1/otp/redeem', { ticket, agent });
+  }
+
+  /** What the inbox says about itself, from GET /v1/info, which needs no token. */
+  info(): Promise<InboxInfo> {
+    return this.call('GET', '/v1/info');
+  }
+
+  /** Which inbox answers at the first link, from GET /v1/info. */
+  async inboxKind(): Promise<InboxKind> {
+    return inboxKindOf(await this.info());
   }
 
   /** The one-time code keys of the inbox, which inbox holds them, and how. The owner only. */
