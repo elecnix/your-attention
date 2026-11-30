@@ -120,7 +120,7 @@ export async function main(mode: string): Promise<void> {
     let id: string;
     try { id = fs.readFileSync(pendingFile, 'utf8').trim(); } catch { return; }
     fs.rmSync(pendingFile, { force: true });
-    await inbox.close(id, kind, outcome, true).catch(() => {});
+    await inbox.close(id, kind, outcome, true, `claude:${sid}`).catch(() => {});
   };
 
   if (mode === 'ask-pre') {
@@ -152,7 +152,7 @@ export async function main(mode: string): Promise<void> {
       // A hold observed inside the wait means the dialog never opens, so the card must not stay `held`: the herdr
       // sidecar would keep its pane carded and hide a later, different block there. A hold that arrives after the wait
       // leaves the card `held` instead, because the dialog it names is already open for the person.
-      if (stopped.held) await inbox.close(id, 'resolved', 'Triage held this question, so its dialog did not open.', true).catch(() => {});
+      if (stopped.held) await inbox.close(id, 'resolved', 'Triage held this question, so its dialog did not open.', true, `claude:${sid}`).catch(() => {});
       process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: stopped.reason } })}\n`);
     }
     return;

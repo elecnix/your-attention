@@ -5,7 +5,7 @@
 // OpenCode hands plugins its own Zod, as tool.schema from @opencode-ai/plugin, and wants tool arguments in it.
 // The plugin takes that Zod as an argument, so this package needs no Zod of its own.
 import os from 'node:os';
-import { Client, describeAdvice, describeAnswer, describeOpenCards, describeReassigned, describeReturned, describeSentCard, loadConfig, NO_INBOX, waitForConfig } from '../../client.ts';
+import { Client, describeAdvice, describeAnswer, describeForwarded, describeOpenCards, describeReassigned, describeReturned, describeSentCard, loadConfig, NO_INBOX, waitForConfig } from '../../client.ts';
 import type { AgentEvent, Origin } from '../../core/types.ts';
 import { herdrPlace } from '../herdr/place.ts';
 import { runTool } from '../run-tool.ts';
@@ -133,6 +133,12 @@ export function createPlugin(z: unknown) {
           await send(session, `[your-attention ${receipt}] ${describeReassigned(ev)}`);
           return;
         }
+        if (ev.type === 'forwarded') {
+          const receipt = `notice ${ev.id}`;
+          pending.set(receipt, () => box.ackDeparture(ev));
+          await send(session, `[your-attention ${receipt}] ${describeForwarded(ev)}`);
+          return;
+        }
         if (ev.type === 'revoke') {
           // A revoke for a grant this session doesn't hold, such as one the inbox kept across a restart, changes nothing.
           if (secrets.revoke(ev.case)) await send(session, `[your-attention] The person revoked ${ev.field} on card ${ev.card.id} (case ${ev.case}). Commands no longer get $${ev.field}.`);
@@ -161,7 +167,14 @@ export function createPlugin(z: unknown) {
       const box = inbox;
       if (!box || followed.has(session) || checked.has(session)) return;
       checked.add(session);
-      const mine = (await box.list().catch(() => ({ results: [] }))).results.some(({ card, state }) => card.agent === agentOf(session) && state !== 'closed' && state !== 'read');
+      const me = agentOf(session);
+      const mine = (await box.list().catch(() => ({ results: [] }))).results.some(({ card, state }) => {
+        if (card.agent === me && state !== 'closed' && state !== 'read') return true;
+        // The person forwarded a card away from this session, which no longer holds it: the notice of the move reaches
+        // the session on a stream of its own, and this is the only stream that hears it.
+        const last = card.reassignedFrom?.at(-1);
+        return last?.by === 'person' && last.from === me && last.to !== undefined && last.leftReadAt === undefined && card.agent !== me;
+      });
       if (mine) follow(session);
     };
 

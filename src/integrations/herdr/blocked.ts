@@ -169,7 +169,7 @@ export function createSidecar(inbox: Client, herdr: Herdr = runHerdr, settleMs =
       for (const [pane, { card }] of open) {
         if (still.has(pane)) continue;
         forget(pane);
-        await inbox.close(card.id, 'resolved', 'Answered in its session.', true).catch(() => {});
+        await inbox.close(card.id, 'resolved', 'Answered in its session.', true, `herdr:${pane}`).catch(() => {});
         log('closed', card.id);
       }
     },
@@ -180,7 +180,7 @@ export function createSidecar(inbox: Client, herdr: Herdr = runHerdr, settleMs =
       const label = card.options?.find((o) => (o.id ?? o.label) === answer.values['choice'])?.label;
       const refuse = async (why: string): Promise<void> => {
         await inbox.ack(card.id).catch(() => {});
-        await inbox.close(card.id, 'resolved', why).catch(() => {});
+        await inbox.close(card.id, 'resolved', why, false, `herdr:${pane}`).catch(() => {});
         forget(pane);
         log('no key for', card.id, why);
       };
@@ -199,7 +199,7 @@ export function createSidecar(inbox: Client, herdr: Herdr = runHerdr, settleMs =
       await new Promise((r) => setTimeout(r, settleMs));
       if (sameDialog(parseDialog(await readRaw(pane)), dialog)) await herdr('agent', 'send-keys', pane, 'enter');
       await inbox.ack(card.id).catch(() => {});
-      await inbox.close(card.id, 'resolved', `Pressed "${label}" in its session.`).catch(() => {});
+      await inbox.close(card.id, 'resolved', `Pressed "${label}" in its session.`, false, `herdr:${pane}`).catch(() => {});
       forget(pane);
       log('pressed', key, 'for', card.id);
     },

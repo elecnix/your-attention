@@ -25,6 +25,8 @@ describe('the agents the section lists', () => {
       name: 'storage',
       cwd: '/home/nicolas/Source/acme/api',
       pane: null,
+      harness: null,
+      host: null,
       online: true,
       lastSeen: null,
       channelOff: false,

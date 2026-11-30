@@ -596,6 +596,22 @@
   .all-agents .agent-compose textarea, .send-dialog .agent-compose textarea { width: 100%; font: inherit; font-size: calc(14px * var(--text-scale)); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; resize: vertical; }
   .all-agents .agent-compose-actions, .send-dialog .agent-compose-actions { display: flex; gap: 6px; justify-content: flex-end; }
   .all-agents .agent-result { margin: 4px 0 0; font-size: calc(12px * var(--text-scale)); }
+  /* Forwarding a waiting card: a quiet button under the notes that say how the card changed hands, and the dialog that
+     lists the agents a card can go to, each with the harness and the machine its session reported. */
+  .forward-row { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin: 2px 0 4px; }
+  .forward-row .btn.forward-open { font-size: calc(12px * var(--text-scale)); padding: 2px 9px; }
+  .forward-row .forward-sent { margin: 0; font-size: calc(12px * var(--text-scale)); }
+  .forward-dialog .forward-search { width: 100%; font: inherit; font-size: calc(13px * var(--text-scale)); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; margin: 4px 0 0; }
+  .forward-dialog .forward-search::placeholder { color: var(--muted); }
+  .forward-dialog .forward-search:focus-visible { outline: none; border-color: var(--accent); }
+  .forward-dialog .forward-agents { list-style: none; margin: 10px 0 4px; padding: 0; display: flex; flex-direction: column; gap: 2px; max-height: 46vh; overflow: auto; }
+  .forward-dialog .forward-agent label { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; padding: 6px 8px; border: 1px solid transparent; border-radius: 8px; cursor: pointer; }
+  .forward-dialog .forward-agent label:hover, .forward-dialog .forward-agent label:focus-within { border-color: var(--line); }
+  .forward-dialog .forward-agent.offline .forward-name { color: var(--muted); }
+  .forward-dialog .forward-name { font-weight: 600 !important; }
+  .forward-dialog .forward-facts { font-size: calc(12px * var(--text-scale)); color: var(--muted); }
+  .forward-dialog .forward-state { margin-left: auto; font-size: calc(11px * var(--text-scale)); color: var(--muted); }
+  .forward-dialog .forward-state.online { color: var(--ok); }
   /* A phone: the bar scrolls away, the title, the status and the links share the first row, and every control is big enough for a thumb. */
   @media (max-width: 760px) {
     /* One page scroll on a phone: the queue grows with its cards instead of scrolling inside itself. */

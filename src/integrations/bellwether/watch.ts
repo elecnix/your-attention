@@ -24,7 +24,7 @@ const COMMAND_TIMEOUT_MS = 5_000;
 /** The owner calls the watcher makes, over HTTP or on the inbox itself. */
 export interface ReassignInbox {
   state(): Promise<{ cards: PlannedCard[]; states: Record<string, CardState>; presence: Record<string, Presence> }>;
-  reassign(id: string, input: { to: string | null; why: string }): Promise<unknown>;
+  reassign(id: string, input: { to: string | null; why: string; from: string }): Promise<unknown>;
 }
 
 /** A stale answer, which moves nothing: the command did not print one this module can read. */
@@ -91,8 +91,18 @@ export async function applyPass(inbox: ReassignInbox, ancestry: (agent: string) 
     if (answer.stale) log?.(`bellwether ancestry ${card.agent}: ${answer.staleReason ?? 'a stale answer'}, so no card moves`);
   }
   const moves = planFromAncestry({ cards: cards_, states, presence, now, ancestry: (agent) => asked.get(agent) ?? stale(agent, 'no answer') });
-  for (const m of moves) await inbox.reassign(m.card, { to: m.to ?? null, why: m.why });
-  return moves;
+  const made: Move[] = [];
+  for (const m of moves) {
+    try {
+      // The move names the agent the plan read the card from, so a card the person forwarded meanwhile stays where they
+      // put it, and the refusal is one line in the log rather than a move the person did not ask for.
+      await inbox.reassign(m.card, { to: m.to ?? null, why: m.why, from: m.from });
+      made.push(m);
+    } catch (e) {
+      log?.(`card ${m.card}: the move planned for ${m.from} did not apply, ${(e as Error).message}`);
+    }
+  }
+  return made;
 }
 
 /** Ask Bellwether every interval, and apply each pass. A pass that fails, as when the inbox does not answer, is logged

@@ -16,7 +16,8 @@ export function withPresence(presence = {}, rows = []) {
   return { ...presence, ...Object.fromEntries(missing.map((p) => [p.agent, p])) };
 }
 
-/** The agents of GET /v1/state, connected ones first, then the one seen most recently, then by the name each reports. */
+/** The agents of GET /v1/state, connected ones first, then the one seen most recently or the one that posted a card most
+ * recently, then by the name each reports. */
 export function agentList(state, now = Date.now()) {
   const cards = state.cards || [];
   const presence = state.presence || {};
@@ -35,6 +36,10 @@ export function agentList(state, now = Date.now()) {
       cwd: reported.cwd || newestCwd(cards, id),
       // A pane is where a connection reported its session, so only presence knows one.
       pane: (p && p.origin && p.origin.herdrPane) || null,
+      // What the session runs on, as its connection reported it, so a row names the harness and the machine without
+      // its id, and a card is forwarded to a session the person recognizes.
+      harness: (p && p.origin && p.origin.harness) || null,
+      host: (p && p.origin && p.origin.host) || null,
       online,
       lastSeen,
       channelOff: !!p && p.channelOff === true,
@@ -44,7 +49,26 @@ export function agentList(state, now = Date.now()) {
         : lastSeen === null ? 'Never connected' : `Last seen ${cardAge(now - lastSeen)}`,
     });
   }
-  return rows.sort((a, b) => Number(b.online) - Number(a.online) || (b.lastSeen ?? 0) - (a.lastSeen ?? 0) || a.name.localeCompare(b.name));
+  // A row the inbox pruned, or never kept, still posted a card: that card's time is where the row sorts, so a session
+  // that posted recently stands above an agent nobody has heard from since a week ago. It never claims the inbox saw it.
+  const recency = new Map(rows.map((r) => [r.id, r.lastSeen ?? newestAt(cards, r.id) ?? 0]));
+  return rows.sort((a, b) => Number(b.online) - Number(a.online) || (recency.get(b.id) ?? 0) - (recency.get(a.id) ?? 0) || a.name.localeCompare(b.name));
+}
+
+/** The harness as the person reads it, and nothing for one this page does not know. */
+const HARNESS = { claude: 'Claude Code', pi: 'pi', opencode: 'OpenCode', herdr: 'herdr' };
+export function harnessName(harness) {
+  if (!harness) return '';
+  // The name comes from a connection, so it can be any word: an own check keeps `constructor` and `toString` from
+  // reaching Object.prototype, where they would print a function in the dialog instead of the name reported.
+  return Object.hasOwn(HARNESS, harness) ? HARNESS[harness] : String(harness);
+}
+
+/** When this agent posted the newest card it carries, for an agent whose presence row the inbox pruned. */
+function newestAt(cards, id) {
+  let at = null;
+  for (const c of cards) if (c.agent === id && typeof c.createdAt === 'number' && (at === null || c.createdAt > at)) at = c.createdAt;
+  return at;
 }
 
 /** The working directory of the newest card of this agent that carried one. A presence row keeps no directory, so a

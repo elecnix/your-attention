@@ -31,8 +31,8 @@ function leftWithoutAgent(card) {
   return last && !last.to && last.from === card.agent ? last : null;
 }
 
-// Each time a card changed hands because its agent retired, oldest first, worded for the person. A change that found no
-// living agent is not here: the card's presence notice says it, once.
+// Each time a card changed hands, oldest first, worded for the person: a move the person made reads as a forward, and a
+// retirement says why. A change that found no living agent is not here: the card's presence notice says it, once.
 export function reassignments(card, cards, presence = {}) {
   const all = card.reassignedFrom || [];
   // The agent that posted the card may have no other card left to name it, and the card's origin still names it.
@@ -41,7 +41,12 @@ export function reassignments(card, cards, presence = {}) {
     const n = agentName(id, cards, presence);
     return n === id && id === poster && card.origin && card.origin.name ? card.origin.name : n;
   };
-  return all.filter((r) => r.to).map((r) => ({ at: r.at, text: `Reassigned from ${name(r.from)} to ${name(r.to)}, because ${r.why}` }));
+  return all.filter((r) => r.to).map((r) => ({
+    at: r.at,
+    text: r.by === 'person'
+      ? `Forwarded from ${name(r.from)} to ${name(r.to)} by you`
+      : `Reassigned from ${name(r.from)} to ${name(r.to)}, because ${r.why}`,
+  }));
 }
 
 // The pill says what the inbox knows, which is whether the agent has a connection: it cannot know whether the
