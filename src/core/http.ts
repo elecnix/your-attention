@@ -496,7 +496,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       owner();
       return eventStream((send, end) => {
         send('beat', { type: 'beat', at: Date.now() });
-        return inbox.subscribePage((ev) => send(ev.type, ev), url.searchParams.get('viewer') ?? undefined, gate.gated ? { unlock: gate.unlock, close: end } : undefined, url.searchParams.get('device') ?? undefined);
+        return inbox.subscribePage((ev) => send(ev.type, ev), url.searchParams.get('viewer') ?? undefined, gate.gated ? { unlock: gate.unlock, close: end } : undefined);
       }, heartbeatMs);
     }
     if (method === 'GET' && a === 'poll') {
@@ -762,18 +762,12 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     // approved otp card redeems its ticket for a code sealed to its own key.
     if (a === 'otp') {
       if (method === 'POST' && b === 'redeem' && !c) return json(await inbox.otpRedeem(me, (await readJson<{ ticket?: unknown; agent?: unknown }>(req)) ?? {}));
-      if (method === 'POST' && b === 'mint' && !c) return json(inbox.otpMintAnswer(me, (await readJson<{ request?: unknown; device?: unknown; sealed?: unknown; error?: unknown }>(req)) ?? {}));
-      if (b === 'devices' && !c && method === 'GET') return json({ devices: inbox.otpDevices(me) });
-      if (b === 'devices' && c) {
-        const device = c;
-        if (method === 'PUT') return json(inbox.otpDeviceAdd(me, device, (await readJson<{ name?: unknown; publicKey?: unknown }>(req)) ?? {}), 201);
-        if (method === 'DELETE') { await inbox.otpDeviceRemove(me, device); return json({ ok: true }); }
-      }
+      if (method === 'POST' && b === 'open' && !c) return json(inbox.otpOpenAnswer(me, (await readJson<{ request?: unknown; kek?: unknown }>(req)) ?? {}));
       if (b === 'keys' && !c && method === 'GET') return json(inbox.otpKeyList(me));
       if (b === 'keys' && c) {
         // The router decoded each segment already, so `c` is the label as typed.
         const label = c;
-        if (method === 'PUT') return json(await inbox.otpEnroll(me, label, (await readJson<{ key?: unknown; code?: unknown; allow?: unknown; device?: unknown; wrapped?: unknown; checksum?: unknown }>(req)) ?? {}), 201);
+        if (method === 'PUT') return json(await inbox.otpEnroll(me, label, (await readJson<{ key?: unknown; code?: unknown; allow?: unknown; kek?: unknown; checksum?: unknown }>(req)) ?? {}), 201);
         if (method === 'PATCH') return json(inbox.otpAllow(me, label, (await readJson<{ add?: unknown; remove?: unknown }>(req)) ?? {}));
         if (method === 'DELETE') { await inbox.otpRemove(me, label); return json({ ok: true }); }
       }
