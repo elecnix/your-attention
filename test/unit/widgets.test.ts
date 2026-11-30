@@ -98,3 +98,40 @@ describe('widget limits and records', () => {
     assert.deepEqual(inbox.getCard('p2').widgets, [{ name: 'pull-request', version: 1 }, { name: 'note', version: 1 }]);
   });
 });
+
+// A placement the inbox never fills reads as prose. The person then sees the line and no field, and the agent that
+// asked for a secret hears nothing: the card was accepted. So a placement outside the body is refused, named with
+// the field it belongs in.
+describe('a placement outside the body', () => {
+  const secret = 'key = widget secret {"name": "API_KEY", "purpose": "the deploy"}';
+  const place = (inbox: Inbox, text: string, extra: Record<string, unknown> = {}) => inbox.postCard({ token: 'ta', role: 'agent' }, { id: 'w1', agent: 's1', title: 'The deploy key?', text, ...extra });
+
+  it('is refused in text, naming the field and the widget', () => {
+    const inbox = new Inbox(new MemoryStorage());
+    assert.throws(() => place(inbox, `The deploy needs a key.\n\n${secret}`), (e: InboxError) => e.status === 400 && /the text places the widget secret/.test(e.message) && /goes in body/.test(e.message) && /no field/.test(e.message));
+    assert.throws(() => inbox.getCard('w1'), /unknown card/);
+  });
+
+  it('is refused in a question, in the recommendation and in the title', () => {
+    const inbox = new Inbox(new MemoryStorage());
+    assert.throws(() => place(inbox, 'Pick one.', { questions: [{ question: 'Which?', text: secret, options: [{ label: 'A' }, { label: 'B' }] }] }), /question 1's text places the widget secret/);
+    assert.throws(() => place(inbox, 'Pick one.', { recommendation: secret }), /the recommendation places the widget secret/);
+    assert.throws(() => place(inbox, 'Pick one.', { title: secret }), /the title places the widget secret/);
+  });
+
+  it('is refused when a patch lands it in the text, and taken in the body', () => {
+    const inbox = new Inbox(new MemoryStorage());
+    inbox.postCard({ token: 'ta', role: 'agent' }, { id: 'w2', agent: 's1', title: 'The deploy key?', text: 'The deploy needs a key.' });
+    assert.throws(() => inbox.patchCard({ token: 'ta', role: 'agent' }, 'w2', [{ old: 'The deploy needs a key.', new: `The deploy needs a key.\n\n${secret}` }], 'text'), /the text places the widget secret/);
+    // The same request in the body draws the field, so the placement is what the refusal is about.
+    const body = `root = Card([intro, key])\nintro = TextContent("The deploy needs a key.")\nkey = widget secret {"name": "API_KEY", "publicKey": "{\\"kty\\":\\"RSA\\",\\"n\\":\\"AQAB\\",\\"e\\":\\"AQAB\\"}"}`;
+    const posted = inbox.postCard({ token: 'ta', role: 'agent' }, { id: 'w3', agent: 's1', title: 'The deploy key?', body });
+    assert.match(posted.body ?? '', /SecretInput\("API_KEY", "\{/);
+  });
+
+  it('draws a placement inside a fenced block as the example it is', () => {
+    const inbox = new Inbox(new MemoryStorage());
+    const text = ['To ask for a secret, write this line in the body:', '', '```', secret, '```'].join('\n');
+    assert.doesNotThrow(() => place(inbox, text));
+  });
+});

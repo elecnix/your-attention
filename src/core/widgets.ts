@@ -102,6 +102,31 @@ export function respond(template: string, answer: Record<string, unknown>, place
 const PLACE = /^(\s*)([A-Za-z_]\w*)\s*=\s*widget\s+([\w.-]+)(?:@(\d+))?\s*(.*)$/;
 const STRING = /("(?:[^"\\]|\\.)*")/;
 
+/** The widget placements a field holds on lines of its own. The inbox fills a placement in the body only, and the page
+ * draws every other field as prose, so a placement there reads as text and the person sees no field for it. A fenced
+ * block is an example the page draws as code, so its lines are not placements. */
+export function placementsIn(source: unknown): { name: string; widget: string }[] {
+  if (source === undefined || source === null || source === '') return [];
+  const out: { name: string; widget: string }[] = [];
+  let fenced = false;
+  for (const line of String(source).split('\n')) {
+    if (/^\s*```/.test(line)) { fenced = !fenced; continue; }
+    if (fenced) continue;
+    const m = PLACE.exec(line);
+    if (m) out.push({ name: m[2]!, widget: m[3]! });
+  }
+  return out;
+}
+
+/** The refusal for a card that places a widget in a field the page draws as prose, naming the field, the widget and the
+ * field the placement belongs in. A card the inbox took with the line in place would draw no field for it. */
+export function placementMessage(field: string, placements: { name: string; widget: string }[]): string {
+  const first = placements[0]!;
+  const line = `${first.name} = widget ${first.widget} {...}`;
+  const more = placements.length > 1 ? ` The ${field} places ${placements.length} widgets this way, and none of them draws.` : '';
+  return `the ${field} places the widget ${first.widget} with a line of its own, \`${line}\`, and the page draws the ${field} as prose: that line would read as text, and the person would see no field for it. A widget placement goes in body, the field the page draws as OpenUI Lang: move \`${line}\` into body and name it in the body's root list, and card_post fills the widget's values there.${more}`;
+}
+
 /** The values each line of the body that places `widget` gives, in order. A line whose values aren't a JSON object is left out. */
 export function placementValues(body: string, widget: string): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = [];
