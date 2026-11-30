@@ -624,20 +624,22 @@ export function App() {
   const next = (id) => after(order, id);
   // Skip opens the next card.
   const skip = () => { pinnedRef.current = null; go(next(current && current.id)); };
-  // An answer shows its receipt for a moment, then opens the card after the answered one, so a card you skipped stays skipped.
+  // An answer opens the card after the answered one as soon as the inbox has it, so a card you skipped stays skipped.
+  // Nothing it draws waits for the answer's reply: the next card is on screen, and its whole copy arrives ahead of time.
   const answered = (id, taken = true) => {
-    // The answer goes first, and its notice goes with it, without waiting for the state to catch up. An answer the inbox
-    // refused leaves the card waiting, so its notice stays.
-    if (taken) sweepRef.current(stateRef.current, true, id);
+    // An answer the inbox refused leaves the card waiting, with what the person typed, so its notice stays and nothing moves.
+    if (!taken) return;
+    // The answer goes first, and its notice goes with it, without waiting for the state to catch up.
+    sweepRef.current(stateRef.current, true, id);
+    // The order of the draw the person answered in: by the time the reply arrives, their card has left the queue, and
+    // the newest queue would no longer know where it stood.
     const then = next(id);
-    setTimeout(() => {
-      if (focusRef.current !== id) return;
-      pinnedRef.current = null;
-      if (then && then !== id) return go(then);
-      setFocus(null);
-      // In focus mode the pane says nothing needs you, from the top of the screen.
-      if (focusModeRef.current) window.scrollTo(0, 0);
-    }, 700);
+    if (focusRef.current !== id) return;
+    pinnedRef.current = null;
+    if (then && then !== id) return go(then);
+    setFocus(null);
+    // In focus mode the pane says nothing needs you, from the top of the screen.
+    if (focusModeRef.current) window.scrollTo(0, 0);
   };
   const open = (id) => { go(id); setFresh((f) => ({ ...f, [id]: false })); };
   // Dismiss closes the card without telling the agent, and the inbox keeps what the person had on screen as a draft that
