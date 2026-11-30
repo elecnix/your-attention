@@ -9,7 +9,7 @@ import { describe, it } from 'node:test';
 import type { AccessGrant } from '../../src/core/secret-sources.ts';
 import { newSealKeys, sealValue } from '../../src/core/sealed.ts';
 import type { Answer, Card } from '../../src/core/types.ts';
-import { SecretRequests } from '../../src/integrations/secrets.ts';
+import { SecretRequests, type GrantDelivery } from '../../src/integrations/secrets.ts';
 import { Redactor } from '../../src/secrets/redact.ts';
 import { Grants } from '../../src/secrets/grant.ts';
 import { installSecretBash, type PiTools } from '../../src/integrations/pi/secret-bash.ts';
@@ -28,10 +28,10 @@ async function granted(secrets: SecretRequests, id: string, until: number, extra
 }
 
 /** A session at T0 that received a grant of DATABASE_URL on card `id`, and the line the model read about it. */
-async function received(id: string, until: number, extra: Partial<AccessGrant> = {}): Promise<{ secrets: SecretRequests; text: string }> {
+async function received(id: string, until: number, extra: Partial<AccessGrant> = {}, delivery?: GrantDelivery): Promise<{ secrets: SecretRequests; text: string }> {
   const secrets = new SecretRequests(() => T0);
   const { card, answer } = await granted(secrets, id, until, extra);
-  return { secrets, text: await secrets.receive(card, answer) };
+  return { secrets, text: (await secrets.receiveDetail(card, answer, delivery)).text };
 }
 
 describe('a secret_access grant in the session', () => {
@@ -42,6 +42,30 @@ describe('a secret_access grant in the session', () => {
     assert.match(text, /\$DATABASE_URL/);
     assert.doesNotMatch(text, /not-a-real-password/);
     assert.doesNotMatch(text, /\//, 'no path');
+  });
+
+  it('promises the environment for the commands from now on, when the harness says a command reads the store', async () => {
+    const { text } = await received('c20', T0 + 60 * MIN, {}, 'environment');
+    assert.match(text, /Every command you run from now gets it as \$DATABASE_URL in its environment/);
+    assert.doesNotMatch(text, /readable only in this conversation/);
+  });
+
+  it('says the value is readable only in this conversation, and names the restart, when the session has no carrier', async () => {
+    const { text } = await received('c21', T0 + 60 * MIN, {}, 'none');
+    assert.doesNotMatch(text, /Every command/, 'nothing promises a command a value it never gets');
+    assert.match(text, /No command in this session gets it/);
+    assert.match(text, /readable only in this conversation/);
+    assert.match(text, /restarting the session, which loads its extension again, is the one action that changes that/);
+    assert.match(text, /A restart drops the grant, so answer the card again after it/);
+  });
+
+  it('says a command may run without it, and that this is a defect, when the carrier is installed but nothing reads the store', async () => {
+    const { text } = await received('c22', T0 + 60 * MIN, {}, 'unknown');
+    assert.doesNotMatch(text, /Every command/);
+    assert.doesNotMatch(text, /restart/i, 'a restart is the answer for a session with no carrier, not for this one');
+    assert.match(text, /A command may run without it/);
+    assert.match(text, /a defect in the session and not a setting to change/);
+    assert.match(text, /Check with `echo \$\{DATABASE_URL:\+set\}` before relying on it, and tell the person/);
   });
 
   it('ends on the idle window when nothing uses it, and a use restarts that window', async () => {
@@ -95,7 +119,7 @@ describe('a secret_access grant in the session', () => {
   it('holds no grant for an answer that arrives after its ceiling, and says the grant ended', async () => {
     const { secrets, text } = await received('c10', T0 - MIN);
     assert.match(text, /DATABASE_URL on card c10 \(case case-c10\) ended at 2026-11-27 11:59 UTC/);
-    assert.doesNotMatch(text, /Every command you run gets it/);
+    assert.doesNotMatch(text, /Every command/, 'a grant that already ended promises nothing about a command');
     assert.deepEqual(secrets.env('pi:s1'), {});
   });
 
