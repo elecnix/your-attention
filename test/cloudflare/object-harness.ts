@@ -47,6 +47,8 @@ export function runtime(extra: Record<string, unknown> = {}, opts: { listClosing
   const socketTags = new Map<FakeSocket, string[]>();
   const blobs = new Map<string, { bytes: Uint8Array; type: string }>();
   let alarm: number | undefined;
+  /** The rows the object's SELECT statements returned, which is how much of its storage it read. */
+  let rowsRead = 0;
   const waits: Promise<unknown>[] = [];
   const ctx = {
     waitUntil: (p: Promise<unknown>) => { waits.push(p); },
@@ -56,6 +58,7 @@ export function runtime(extra: Record<string, unknown> = {}, opts: { listClosing
       sql: { exec: (q: string, ...b: unknown[]) => {
         const stmt = db.prepare(q);
         const rows = /^\s*select/i.test(q) ? stmt.all(...(b as never[])) as Record<string, unknown>[] : (stmt.run(...(b as never[])), []);
+        rowsRead += rows.length;
         return { toArray: () => rows };
       } },
       setAlarm: async (t: number) => { alarm = t; },
@@ -77,7 +80,7 @@ export function runtime(extra: Record<string, unknown> = {}, opts: { listClosing
   const make = () => new InboxObject(ctx as never, { ...env, ...extra } as never);
   // The platform clears an alarm when it fires, so `take` hands the moment over and leaves none set.
   const take = () => { const at = alarm; alarm = undefined; return at; };
-  return { make, sockets, blobs, db, alarm: () => alarm, take, waits };
+  return { make, sockets, blobs, db, alarm: () => alarm, take, waits, rowsRead: () => rowsRead };
 }
 
 export async function call(obj: Obj, method: string, path: string, token?: string, body?: unknown) {

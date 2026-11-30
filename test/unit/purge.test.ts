@@ -159,7 +159,8 @@ describe('the purge of old cards', () => {
     store.get = <T>(c: Collection, id: string): T | undefined => { if (c === 'cards') read.push(`get ${id}`); return get<T>(c, id); };
     inbox.nextDeadline();
     assert.deepEqual(await inbox.purge(), { removed: 5 });
-    assert.equal(read.filter((r) => r === 'list cards').length, 1, 'only nextDeadline lists the cards, for its triage and expiry times');
+    // #327 moved the two card deadlines into the live index, so the alarm reads no card at all.
+    assert.equal(read.includes('list cards'), false, 'nothing lists the cards: the live index holds the triage and expiry times');
     assert.equal(read.includes('list cleared'), false, `it reads the oldest ${PURGE_BATCH} cleared rows, never all of them`);
     assert.deepEqual([...new Set(read.filter((r) => r.startsWith('get ')))].sort(), ['get c0', 'get c1', 'get c2', 'get c3', 'get c4']);
   });
