@@ -3,6 +3,7 @@
 export default {
   framework: { name: '@storybook/html-vite', options: {} },
   stories: ['../web/stories/*.stories.js'],
-  staticDirs: [{ from: '../node_modules/@openuidev/browser-bundle/dist', to: '/vendor' }, { from: '../web', to: '/web' }],
+  // The diagram stories draw with the same mermaid build the inbox serves, at the address the page asks for.
+  staticDirs: [{ from: '../node_modules/@openuidev/browser-bundle/dist', to: '/vendor' }, { from: '../node_modules/mermaid/dist/mermaid.min.js', to: '/vendor/mermaid.min.js' }, { from: '../web', to: '/web' }],
   core: { disableTelemetry: true },
 };

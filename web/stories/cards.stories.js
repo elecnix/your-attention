@@ -1,4 +1,4 @@
-import { Attachments, BroadcastForm, rememberMachines, CardView, GrantRevoke, Changes, ClosedCard, HtmlCard, LinkedText, SecretHoldings, TriagePushback } from '../components.js';
+import { Attachments, BroadcastForm, rememberMachines, CardProse, CardView, GrantRevoke, Changes, ClosedCard, HtmlCard, LinkedText, SecretHoldings, TriagePushback } from '../components.js';
 import { h } from '../env.js';
 import { installPaste } from '../paste-images.js';
 import { PNG, card, dataUrl, mount } from './render.js';
@@ -258,5 +258,33 @@ export const SecretAccessRevised = {
         view(card({ id: 'access-revised', version: off ? 2 : 1, title: 'Read the staging database', ...accessCard([{ name: 'DATABASE_URL', candidates }]) })));
     }
     return mount(h(Revised));
+  },
+};
+
+// Prose and widgets in one sequence: a body draws its statements in the order it places them, so a saved widget sits
+// between two paragraphs, a table between two more, and a form before the prose that closes the card. A body's prose
+// draws the Markdown the card's text draws, with a card link, a diagram and a Copy button.
+export const ProseAndWidgets = {
+  render: () => {
+    const linked = card({ id: 'c2', title: 'Pick the database', text: 'SQLite or Postgres, one file or a server.' });
+    const byId = { [linked.id]: linked };
+    const prose = (text) => h(LinkedText, { byId, open: () => {}, lookup: () => undefined, outcomeOf: () => ({ state: 'open' }), text, headings: 0 });
+    const body = expandWidgets([
+      'root = Card([intro, middle, path, pr, pick, outro])',
+      `intro = TextContent(${JSON.stringify(`The uploader retries a failed upload three times. That fixes [[${linked.id}]] and nothing else, because a duplicate still lands twice.\n\n| Risk | Likelihood |\n| --- | --- |\n| A duplicate lands twice | low |\n| A retry is lost | medium |`)})`,
+      'middle = TextContent("The table above comes from the run of 2026-11-28. The rest of this paragraph is prose after a table, and the diagram below is the path a retry takes.")',
+      `path = TextContent(${JSON.stringify('```mermaid\nflowchart LR\n  send --> fail\n  fail --> retry\n  retry --> send\n```')})`,
+      'pr = widget pull-request {"title": "Add retries to the uploader", "subtitle": "elecnix/your-attention · #12", "state": "CI green · 1 approval", "url": "https://github.com/elecnix/your-attention"}',
+      'pick = Form("pick", none, [merge])',
+      'none = Buttons([])',
+      'merge = FormControl("Merge #12?", RadioGroup("merge12", [RadioItem("Merge it", "", "yes"), RadioItem("Wait for the dashboard", "", "no")]))',
+      'outro = TextContent("The dashboard goes next, so the retries show up before anyone turns them on.")',
+    ].join('\n'), () => ({ name: 'pull-request', version: 1, source: PULL_REQUEST })).body;
+    const c = card({ id: 'c3', title: 'Ship the retries, then the dashboard', text: 'The lede stays above the body, so the queue row and a search find the card.', body });
+    // The card as the page draws it, less the meta row: the title, the lede, then the body.
+    return mount(h('div', null,
+      h('h2', { className: 'card-title' }, c.title),
+      h(LinkedText, { byId, open: () => {}, lookup: () => undefined, outcomeOf: () => ({ state: 'open' }), text: c.text }),
+      h(CardProse.Provider, { value: prose }, view(c))));
   },
 };
