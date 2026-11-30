@@ -974,10 +974,10 @@ export function App() {
       current.from && h('div', { className: 'from' }, `From ${current.from}`),
       // A card that changed hands says so, each time, with why: one that moved silently would read as the new agent's own.
       reassignments(current, state.cards, state.presence).map((r) => h('div', { className: 'note reassigned', key: `reassigned-${r.at}` }, `${r.text} · ${time(r.at)}`)),
-      // A card that waits for the person goes to an agent they pick. A blocked or dialog card keeps its own session, whose
-      // prompt takes the answer, and a system card takes none at all.
-      !current.archivedAt && !current.closed && (s === 'open' || s === 'orphaned') && !current.dialog
-        && current.kind !== 'system' && current.kind !== 'blocked' && current.deliver !== 'none'
+      // A card on screen goes to an agent the person picks, whatever state it is in: the card reopens and its answer goes
+      // to the agent that took it. A blocked or dialog card keeps its own session, whose prompt takes the answer, a system
+      // card takes none at all, and a cleared card is no longer the person's to move.
+      !current.archivedAt && !current.dialog && current.kind !== 'system' && current.kind !== 'blocked' && current.deliver !== 'none'
         && h(ForwardCard, { key: `forward:${current.id}`, card: current, state }),
       (o.harness || o.host || o.herdrWorkspace || o.herdrTab) && h('div', { className: 'origin' },
         h('span', null, [o.name, o.harness, o.host, o.cwd].filter(Boolean).join(' · ')),

@@ -409,7 +409,7 @@ The route answers 403 to any caller but the owner. A card that the inbox does no
 
 Only the agent that has the card writes to it. A revision under the old agent id answers 409, and a close that names another session than the card's agent answers 403, as every client sends its agent in `POST /v1/cards/<id>/close {agent}`. A revision by the new holder keeps `reassignedFrom`, and with it the notice that the earlier agent still owes.
 
-The page draws **Forward to another agent** under the notes of a waiting card, in every state. The dialog lists the agents in the order that the Agents section uses, and the person picks one. A card that moved shows a note for the change of hands, "Forwarded from fix-login to release lead by you", with the time. The terminal client draws the same line and does not offer a forwarding action of its own: it has no card action menu, and the page's card is where a card is forwarded.
+The page draws **Forward to another agent** under the notes of the card, in every state. It does not offer the button on a card the person cleared. The dialog lists the agents in the order that the Agents section uses, and the person picks one. A card that moved shows a note for the change of hands, "Forwarded from fix-login to release lead by you", with the time. The terminal client draws the same line and does not offer a forwarding action of its own: it has no card action menu, and the page's card is where a card is forwarded.
 
 ## Approvals
 

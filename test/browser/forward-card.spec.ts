@@ -54,6 +54,36 @@ test('forwards a waiting card to the agent the person picks, and says on the car
   }
 });
 
+test('forwards a card the person already answered, and hands the answer to the agent that took it', async ({ page }) => {
+  await inbox.agent.post({ id: 'fwd-answered', agent: 'claude:kid', title: 'Retry the flaky job?', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
+  const saved = await fetch(`${inbox.server.url}/v1/cards/fwd-answered/answer`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${inbox.server.ownerToken}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ comment: 'Yes, once.' }),
+  });
+  expect(saved.ok).toBe(true);
+  const lead = inbox.listen('claude:lead-answered', { name: 'release lead', harness: 'claude', host: 'laptop' });
+  try {
+    await inbox.open(page);
+    // The answered card waits in the outbox, with its receipt, and it still takes the forward action.
+    await page.locator('.q', { hasText: 'Retry the flaky job?' }).first().click();
+    const focus = page.locator('.focus-card');
+    await expect(focus.locator('.receipt')).toBeVisible();
+    await focus.getByRole('button', { name: 'Forward to another agent' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Forward this card' });
+    await dialog.getByRole('radio', { name: /release lead/ }).check();
+    await dialog.getByRole('button', { name: 'Forward', exact: true }).click();
+    await expect(focus.locator('.note.reassigned')).toContainText('Forwarded from fix-login to release lead by you');
+    // The answer the person already sent waits for the agent that took the card, and its stream receives it there.
+    await expect.poll(async () => (await inbox.state()).states['fwd-answered']).toBe('delivered');
+    await expect.poll(() => lead.events.find((e) => e.type === 'answer')?.type).toBe('answer');
+    const answer = lead.events.find((e) => e.type === 'answer');
+    expect(answer && answer.type === 'answer' && answer.answer.comment).toBe('Yes, once.');
+  } finally {
+    lead.stop();
+  }
+});
+
 test('offers the agents a card reaches now, and finds an offline one by its name', async ({ page }) => {
   await inbox.agent.post({ id: 'fwd-mine', agent: 'claude:kid', title: 'Which port for the relay?', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
   // A session that left an hour ago still has a name in the inbox, and a card it posted.
