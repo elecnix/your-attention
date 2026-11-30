@@ -102,6 +102,10 @@ export function respond(template: string, answer: Record<string, unknown>, place
 const PLACE = /^(\s*)([A-Za-z_]\w*)\s*=\s*widget\s+([\w.-]+)(?:@(\d+))?\s*(.*)$/;
 const STRING = /("(?:[^"\\]|\\.)*")/;
 
+/** The lines of a body or a field, split on any line ending. A Windows client, or an agent whose JSON carries `\r\n`,
+ * ends each line with a carriage return, and a placement that ends that way is still a placement. */
+const linesOf = (text: string): string[] => text.split(/\r\n|\n|\r/);
+
 /** The widget placements a field holds on lines of its own. The inbox fills a placement in the body only, and the page
  * draws every other field as prose, so a placement there reads as text and the person sees no field for it. A fenced
  * block is an example the page draws as code, so its lines are not placements. */
@@ -109,7 +113,7 @@ export function placementsIn(source: unknown): { name: string; widget: string }[
   if (source === undefined || source === null || source === '') return [];
   const out: { name: string; widget: string }[] = [];
   let fenced = false;
-  for (const line of String(source).split('\n')) {
+  for (const line of linesOf(String(source))) {
     if (/^\s*```/.test(line)) { fenced = !fenced; continue; }
     if (fenced) continue;
     const m = PLACE.exec(line);
@@ -139,7 +143,7 @@ export function placementValues(body: string, widget: string): Record<string, un
  * integrations fill a secret widget's public key this way. */
 export function addToPlacements(body: string, widget: string, values: Record<string, unknown> | ((vars: Record<string, unknown>, index: number) => Record<string, unknown>)): { body: string; count: number } {
   let count = 0;
-  const lines = body.split('\n').map((line) => {
+  const lines = linesOf(body).map((line) => {
     const m = PLACE.exec(line);
     if (!m || m[3] !== widget) return line;
     let vars: unknown = {};
@@ -176,7 +180,7 @@ function rename(source: string, placed: string): string {
 export function expandWidgets(body: string, find: (name: string, version?: number) => WidgetSource, stack: string[] = [], budget = { left: MAX_PLACEMENTS }): { body: string; used: { name: string; version: number }[]; responses: PlacedResponse[] } {
   const used: { name: string; version: number }[] = [];
   const responses: PlacedResponse[] = [];
-  const lines = body.split('\n').map((line) => {
+  const lines = linesOf(body).map((line) => {
     const m = PLACE.exec(line);
     if (!m) return line;
     const [, indent, placed, name, version, json] = m as unknown as [string, string, string, string, string | undefined, string];

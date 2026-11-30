@@ -26,7 +26,7 @@ import { MAX_PULL_REQUESTS, MAX_TAGS } from './types.ts';
 import { UNKNOWN_BUILD, type Build, type InboxKind } from './version.ts';
 import type {
   Reassignment, AgentEvent, AnchoredComment, Answer, AnswerEvent, Approval, ApprovalPlace, ApprovalResult, AskQuestion, Broadcast, Card, CardGuidance, CardState, CardVersion, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
-  Attachment, NewAttachment, SentImage, Option, PersonPresence, Pin, PinChange, PresenceOrigin, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, Role, SentCard, Settings, Subscription, TagCount, Template, Token,
+  Attachment, NewAttachment, SentImage, Option, PersonPresence, Pin, PinChange, PresenceOrigin, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, Role, SentCard, Settings, Subscription, TagCount, Template, Token, CardKind,
   FeedbackFinding, FeedbackVerdict, LateAnswer, OpenCards, Sealed, TriageFeedback, TriagePushback, SecretInfo, SecretRecord, CardReplace,
 } from './types.ts';
 
@@ -966,7 +966,7 @@ export class Inbox {
     if (input.rating !== undefined && !(Number.isInteger(input.rating) && input.rating >= 1 && input.rating <= 5)) throw new InboxError(400, 'rating must be 1 to 5');
     if (!input.multiple && Array.isArray(input.options) && input.options.filter((o) => o?.recommended === true).length > 1) throw new InboxError(400, 'a card without multiple takes at most one recommended option');
     checkQuestions(input.questions);
-    checkPlacements(input);
+    checkPlacements(input, input.kind ?? 'ask');
     // The pull requests the card is about, as the caller gives them: one object or an array. Stored as given, so a reader
     // sees which shape it has; a repost without the field leaves the card without one, as a repost of its text does.
     const pullRequests = input.pullRequests === undefined ? undefined : checkPullRequests(input.pullRequests);
@@ -4879,8 +4879,11 @@ function checkQuestions(questions: unknown): void {
 
 /** The page draws the title, the text, the recommendation and a question's words as prose, and fills a widget only
  * where it draws OpenUI Lang, which is the body. So a card that places a widget in one of them is refused here, since
- * the line would show as text and the person would see no field for it, as a secret asked for this way gets. */
-function checkPlacements(input: NewCard): void {
+ * the line would show as text and the person would see no field for it, as a secret asked for this way gets. The rule
+ * covers what an agent posts, as the diagram check does: the inbox's own system cards quote an agent's words, such as a
+ * guidance proposal that keeps the proposed text in the card, and the person decides on that quote. */
+function checkPlacements(input: NewCard, kind: CardKind): void {
+  if (kind === 'system') return;
   const fields: [string, unknown][] = [['title', input.title], ['text', input.text], ['recommendation', input.recommendation]];
   for (const [i, q] of (Array.isArray(input.questions) ? input.questions : []).entries()) {
     if (!q || typeof q !== 'object') continue;

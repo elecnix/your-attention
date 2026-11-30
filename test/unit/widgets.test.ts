@@ -135,3 +135,47 @@ describe('a placement outside the body', () => {
     assert.doesNotThrow(() => place(inbox, text));
   });
 });
+
+// A Windows client, or an agent whose JSON carries `\r\n`, ends each line with a carriage return. A line ending that
+// way is still a placement, and a fenced example still an example.
+describe('a placement whose line ends with a carriage return', () => {
+  const secret = 'key = widget secret {"name": "API_KEY", "purpose": "the deploy"}';
+  const place = (inbox: Inbox, text: string, extra: Record<string, unknown> = {}) => inbox.postCard({ token: 'ta', role: 'agent' }, { id: 'w1', agent: 's1', title: 'The deploy key?', text, ...extra });
+
+  it('is refused in the text, the title and a question', () => {
+    const inbox = new Inbox(new MemoryStorage());
+    assert.throws(() => place(inbox, `The deploy needs a key.\r\n\r\n${secret}\r\n`), /the text places the widget secret/);
+    assert.throws(() => place(inbox, 'Pick one.\r\n', { title: `The key?\r\n${secret}\r\n` }), /the title places the widget secret/);
+    assert.throws(() => place(inbox, 'Pick one.', { questions: [{ question: 'Which?', text: `One:\r\n${secret}`, options: [{ label: 'A' }, { label: 'B' }] }] }), /question 1's text places the widget secret/);
+  });
+
+  it('is still an example inside a fenced block', () => {
+    const inbox = new Inbox(new MemoryStorage());
+    assert.doesNotThrow(() => place(inbox, ['To ask for a secret, write this line in the body:', '', '```', secret, '```'].join('\r\n')));
+  });
+
+  it('is placed in the body, so the card asks for the secret', () => {
+    const inbox = new Inbox(new MemoryStorage());
+    const put = JSON.stringify({ name: 'API_KEY', publicKey: JSON.stringify({ kty: 'RSA', n: 'AQAB', e: 'AQAB' }) });
+    const body = ['root = Card([intro, key])', 'intro = TextContent("The deploy needs a key.")', `key = widget secret ${put}`].join('\r\n');
+    const card = inbox.postCard({ token: 'ta', role: 'agent' }, { id: 'w5', agent: 's1', title: 'The deploy key?', body });
+    assert.match(card.body ?? '', /SecretInput\("API_KEY", "\{/);
+    assert.doesNotMatch(card.body ?? '', /widget secret/);
+  });
+});
+
+// The refusal is about what an agent posts, as the diagram check is. The inbox's own system cards quote an agent's
+// words, and a guidance proposal keeps the proposed text in the card's `text`, so a quoted placement line must post.
+describe('a system card that quotes a placement line', () => {
+  const secret = 'key = widget secret {"name": "API_KEY", "purpose": "the deploy"}';
+
+  it('is taken as a guidance proposal, and refused on an agent card with the same text', () => {
+    const inbox = new Inbox(new MemoryStorage());
+    const proposal = `Place a widget in the body, never in the text:\n\n${secret}`;
+    const card = inbox.proposeGuidance(proposal, 'State where a widget placement goes, so the next agent puts it in the body.');
+    assert.equal(card.kind, 'system');
+    assert.match(card.text ?? '', /widget secret/);
+    const other = new Inbox(new MemoryStorage());
+    assert.throws(() => other.postCard({ token: 'ta', role: 'agent' }, { id: 'w6', agent: 's1', title: 'The deploy key?', text: proposal }), /the text places the widget secret/);
+  });
+});
