@@ -188,10 +188,14 @@ export async function serveForTest(prefix = 'ya-cli-', setup?: (env: NodeJS.Proc
   }
   const serve: ChildProcess = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', ...CLI_ARGS, 'serve', '--port', '0', '--host', '127.0.0.1', '--no-mdns'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   // Everything the inbox prints is kept, because a start that fails has to say why. A test that searches what the inbox
-  // printed, such as for a leaked secret, collects the same lines in its own list.
+  // printed, such as for a leaked secret, collects the same lines in its own list, whole.
   const printed: string[] = [];
   const sink = opts.output ?? printed;
-  for (const s of [serve.stdout, serve.stderr]) s?.on('data', (b: Buffer) => sink.push(b.toString('utf8')));
+  for (const s of [serve.stdout, serve.stderr]) s?.on('data', (b: Buffer) => {
+    sink.push(b.toString('utf8'));
+    // Only the tail reaches an error message, so the copy kept for one holds the tail too.
+    if (sink === printed && printed.length > 400) printed.splice(0, printed.length - 400);
+  });
   // Right after the spawn: a failed spawn emits `error` on the next tick, which would otherwise kill the test process
   // before the cleanup below exists. The same event, and the exit, are what tells a slow start from one that ended.
   let ended: string | undefined;
