@@ -589,6 +589,10 @@ export interface Answer {
   /** Why this answer still waits for a connection that can carry it, when one is open but connected with another
    * credential of this inbox. The page reads it with the answer; the agent never does. */
   undelivered?: string;
+  /** Set when no session can take this answer: its agent has been gone an hour, or it retired with none above it
+   * alive. The inbox owner holds the answer for whichever session takes the card, and a claim hands it on. `why` is
+   * the sentence the page shows. */
+  held?: { at: number; why: string };
   /** The agent processes the answer went to, so a restarted process gets an answer its earlier ones never read. */
   deliveredTo?: string[];
   readAt: number | null;

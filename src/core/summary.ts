@@ -33,6 +33,10 @@ export interface AnswerSummary {
   deliveredAt: number | null;
   readAt: number | null;
   forcedAt: number | null;
+  /** Why the answer has not gone yet: a connection that cannot carry it, or the inbox owner holding it because no
+   * session will take it. The page reads it from the state's answers and from the card it opens. */
+  undelivered?: string;
+  held?: { at: number; why: string };
 }
 
 export interface CardSummary {
@@ -98,7 +102,7 @@ export function summarize(card: Card, answer: Answer | undefined): CardSummary {
     closed: card.closed ? { kind: card.closed.kind, outcome: card.closed.outcome.slice(0, PREVIEW_CHARS), at: card.closed.at } : undefined,
     triage: card.triage ? { state: card.triage.state } : undefined,
     links: links.length ? links : undefined, preview: text ? text.slice(0, PREVIEW_CHARS) : undefined,
-    answer: answer ? { version: answer.version, savedAt: answer.savedAt, deliveredAt: answer.deliveredAt, readAt: answer.readAt, forcedAt: answer.forcedAt } : undefined,
+    answer: answer ? { version: answer.version, savedAt: answer.savedAt, deliveredAt: answer.deliveredAt, readAt: answer.readAt, forcedAt: answer.forcedAt, ...(answer.undelivered ? { undelivered: answer.undelivered } : {}), ...(answer.held ? { held: answer.held } : {}) } : undefined,
     lastReassignment: card.reassignedFrom?.at(-1),
     rev: randomId(6),
   };
