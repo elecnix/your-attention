@@ -3,7 +3,6 @@ import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, api, h, store, time } fro
 import { disablePush, enablePush, isIos, pushSupport } from './push.js';
 import { enroll as enrollCodeKey, forgetKek, kek, saveKek } from './otp-device.js';
 import { cardAge } from './age.js';
-import { agentList, harnessName, visibleAgents } from './agents.js';
 import { extendLibrary } from './library-spec.js';
 import { bodyFaults, fallbackSources } from './body-faults.js';
 import { SESSION_LINK, codeBlock, renderInline, renderMarkdown } from './markdown.js';
@@ -13,7 +12,7 @@ import { naturalSize, zoomSize, zoomedSvg } from './zoom.js';
 import { CEILINGS, DEFAULT_CEILING, clock, DISMISS, GRANT_IDLE_MS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, sealedNowhere, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
 
 import { agentName, presenceOf, triageState, waitingAnswer } from './queue.js';
-import { agentList, searchAgents, visibleAgents, withPresence } from './agents.js';
+import { agentList, harnessName, searchAgents, visibleAgents, withPresence } from './agents.js';
 import { linkOutcome } from './details.js';
 import { drawStrips, onPastedChange, pastedImages } from './paste-images.js';
 

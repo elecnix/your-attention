@@ -1003,7 +1003,7 @@ switch (command) {
     const bw = await import('./integrations/bellwether/watch.ts');
     const inbox: ReassignInbox = {
       state: () => api.call('GET', '/v1/state'),
-      reassign: (id: string, input: { to: string | null; why: string }) => api.call('POST', `/v1/cards/${encodeURIComponent(id)}/reassign`, input),
+      reassign: (id: string, input: { to: string | null; why: string; from: string }) => api.call('POST', `/v1/cards/${encodeURIComponent(id)}/reassign`, input),
     };
     // A pairing as agent reaches the routes, and the inbox answers that only the owner reads the state.
     await inbox.state().catch((e: unknown) => fail(e instanceof ApiError && e.status === 403 ? notOwnerAdvice(target.url) : `The inbox at ${target.url} refused: ${(e as Error).message}`));
