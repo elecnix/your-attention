@@ -61,9 +61,10 @@ export interface CardSummary {
   statusAt?: number;
   rating?: number;
   tags?: Record<string, string>;
-  /** The session name, for the agent's name in the list, its harness, which priority rules read, and the working
-   * directory it reported, which the panel that sends an agent a card shows. */
-  origin?: { name?: string; harness?: string; cwd?: string };
+  /** The session name, for the agent's name in the list, its handle, which tells two sessions of one folder apart, its
+   * harness, which priority rules read, and the working directory it reported, which the panel that sends an agent a
+   * card shows. */
+  origin?: { name?: string; handle?: string; harness?: string; cwd?: string };
   /** On a system card an agent's request made: that agent, whose session the origin names. */
   proposedBy?: string;
   from?: string;
@@ -101,8 +102,8 @@ export function summarize(card: Card, answer: Answer | undefined): CardSummary {
   // so a row written under one limit reads correctly under the next, and a tag stored longer still reads as itself.
   const tags = cleanTags(card.tags, MAX_TAG_CHARS_LIMIT);
   const o = card.origin;
-  const origin = o && (o.name || o.harness || o.cwd)
-    ? { ...(o.name ? { name: o.name } : {}), ...(o.harness ? { harness: o.harness } : {}), ...(o.cwd ? { cwd: o.cwd } : {}) }
+  const origin = o && (o.name || o.handle || o.harness || o.cwd)
+    ? { ...(o.name ? { name: o.name } : {}), ...(o.handle ? { handle: o.handle } : {}), ...(o.harness ? { harness: o.harness } : {}), ...(o.cwd ? { cwd: o.cwd } : {}) }
     : undefined;
   return {
     id: card.id, agent: card.agent, kind: card.kind, title: card.title, priority: card.priority, asked: card.asked, status: card.status, statusAt: card.statusAt, rating: card.rating, tags, origin,

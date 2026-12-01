@@ -37,7 +37,7 @@ That message names neither the library nor the missing privilege, so it reads as
 
 On a machine that has sudo, `npx playwright install --with-deps chromium` is idempotent. The same command answers `0 newly installed` once the libraries are there, and lists each package it found: `libnspr4`, `libnss3`, `libatk1.0-0t64`, `libatk-bridge2.0-0t64`, `libxdamage1`, `libasound2t64` and `libatspi2.0-0t64`.
 
-A machine without sudo fails at that step, and the suite cannot run there. Hawthorne is such a machine: its `chromium_headless_shell-1248` misses eight libraries, and `sudo -n true` answers `sudo: interactive authentication is required`. Its loader reports the first missing one:
+A machine without sudo fails at that step. Hawthorne is such a machine: its `chromium_headless_shell-1248` misses eight libraries, and `sudo -n true` answers `sudo: interactive authentication is required`. Its loader reports the first missing one:
 
 ```text
 libnspr4.so => not found
@@ -50,7 +50,21 @@ libasound.so.2 => not found
 libatspi.so.0 => not found
 ```
 
-Run the suite on vandenberg, or another machine where `sudo -n true` succeeds, and drive that machine over SSH from hawthorne. A browser stopped in the loader is not a test failure worth reading.
+## Without root, unpack the packages yourself
+
+`apt-get download` and `dpkg-deb -x` run as your own user, so a machine without sudo can still get the libraries. Download the packages into a folder of your own, unpack them beside it, and point the loader at what they wrote:
+
+```sh
+mkdir -p ~/.cache/pw-libs/debs && cd ~/.cache/pw-libs/debs
+apt-get download libnspr4 libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libxdamage1 \
+  libasound2t64 libatspi2.0-0t64 libcups2t64 libxres1
+for d in *.deb; do dpkg-deb -x "$d" ../root; done
+export LD_LIBRARY_PATH="$HOME/.cache/pw-libs/root/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+```
+
+`libxres1` and `libcups2t64` answer what the full browser misses past the eight above. With `LD_LIBRARY_PATH` set, `npx playwright test` starts Chromium on hawthorne, and the suite runs as it does anywhere else. That export belongs to the shell that runs the tests, so a new shell needs it again.
+
+Where `sudo -n true` succeeds, `--with-deps` installs them instead. A browser stopped in the loader is not a test failure worth reading.
 
 ## In a container, when no machine has sudo
 

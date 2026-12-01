@@ -81,6 +81,17 @@ describe('the Claude Code channel', () => {
     await until(async () => (await state()).states['cc-1'] === 'read' || undefined);
   });
 
+  it('reports the handle an identity plugin gave the session, so a card does not name the checkout every session shares', async () => {
+    // The identity plugin's SessionStart hook writes the handle under the home the channel runs in, and Claude Code names
+    // the session after the last part of its working directory: every session in a `main` checkout is called `main-9c`.
+    const handles = path.join(h.home, '.claude', 'handles');
+    fs.mkdirSync(handles, { recursive: true });
+    fs.writeFileSync(path.join(handles, SESSION), 'cc-keen-serval-92\n');
+    await mcp.callTool({ name: 'card_post', arguments: { id: 'cc-handle', title: 'Which release tag?', text: 'A card.' } });
+    const card = ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.id === 'cc-handle');
+    assert.equal(card?.origin?.handle, 'cc-keen-serval-92');
+  });
+
   it('ends the stretch of inactivity when the person sends the session a card, since that turn may post one back', async () => {
     // The Stop hook keeps the stretch in a file, and the channel times its asks for a card from it.
     const asks = path.join(h.home, 'claude', `${SESSION}.card-ask`);

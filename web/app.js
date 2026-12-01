@@ -4,7 +4,7 @@ import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api,
 import { PasskeyForm, PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
 import { OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardProse, ForwardCard, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState, waitingAnswer } from './components.js';
-import { after, agentName, buildQueue, groupByFits, movePin, notifies, reassignments, samePin, SECTION_ID } from './queue.js';
+import { after, agentName, attribution, buildQueue, groupByFits, movePin, notifies, reassignments, samePin, SECTION_ID } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
 import { sweepNotices } from './push.js';
 import { TemplatesLink } from './saved-view.js';
@@ -951,6 +951,9 @@ export function App() {
     const draftKey = `draft:${current.id}:${current.version}`;
     const backlinks = visible.filter((c) => c.id !== current.id && (c.links || []).includes(current.id));
     const o = current.origin || {};
+    // Who asks: the agent's `from`, else its handle and its herdr tab, else its session name beside what else is known.
+    // The From line and the origin line take the same order, and neither repeats what the other already said.
+    const who = attribution(current, state.presence);
     const recommendationText = (text) => h(LinkedText, { ...links, text, diagrams: current.kind !== 'system', files: current.localFiles ? current.id : undefined });
     // A body's prose draws as the card's text does, and keeps the heading levels it writes, as a body always drew them.
     const proseText = (text) => h(LinkedText, { ...links, text, diagrams: current.kind !== 'system', files: current.localFiles ? current.id : undefined, headings: 0 });
@@ -983,7 +986,7 @@ export function App() {
       // A cleared card opens only from a link to it. It shows what it asked, under the line that says how it ended, and
       // takes no answer, since the outbox would never show one.
       current.archivedAt && h('div', { className: 'note' }, `Cleared on ${new Date(current.archivedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}. It takes no answer.`),
-      current.from && h('div', { className: 'from' }, `From ${current.from}`),
+      who.from && h('div', { className: 'from' }, `From ${who.from}`),
       // A card that changed hands says so, each time, with why: one that moved silently would read as the new agent's own.
       reassignments(current, state.cards, state.presence).map((r) => h('div', { className: 'note reassigned', key: `reassigned-${r.at}` }, `${r.text} · ${time(r.at)}`)),
       // A card on screen goes to an agent the person picks, whatever state it is in: the card reopens and its answer goes
@@ -991,10 +994,11 @@ export function App() {
       // card takes none at all, and a cleared card is no longer the person's to move.
       !current.archivedAt && !current.dialog && current.kind !== 'system' && current.kind !== 'blocked' && current.deliver !== 'none'
         && h(ForwardCard, { key: `forward:${current.id}`, card: current, state }),
-      (o.harness || o.host || o.herdrWorkspace || o.herdrTab) && h('div', { className: 'origin' },
-        h('span', null, [o.name, o.harness, o.host, o.cwd].filter(Boolean).join(' · ')),
-        (o.herdrWorkspace || o.herdrTab) && h('span', { className: 'herdr-place' },
-          `herdr: ${[o.herdrWorkspace && `workspace ${o.herdrWorkspace}`, o.herdrTab && `tab ${o.herdrTab}`].filter(Boolean).join(' › ')}`),
+      // The pane button lives on this line, so a card that can open its session draws it even when the From line already
+      // named everything the line would say.
+      (who.where || who.herdr || (o.herdrPane && current.kind !== 'blocked')) && h('div', { className: 'origin' },
+        who.where && h('span', null, who.where),
+        who.herdr && h('span', { className: 'herdr-place' }, `herdr: ${who.herdr}`),
         o.herdrPane && current.kind !== 'blocked' && h('button', { className: 'btn', onClick: () => api(`${BASE}v1/cards/${current.id}/open`, {}) }, 'Open session')),
       after && h('div', { className: 'chain' }, 'Followed by ', h('a', { onClick: () => open(after.id) }, after.title)),
       // Replies agents sent before linked follow-ups stay on the card. No new reply can appear: a follow-up is a card that follows this one.

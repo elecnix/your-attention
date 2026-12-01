@@ -419,7 +419,12 @@
   a.cleared-link { cursor: pointer; }
   .attachments { display: grid; gap: 12px; margin: 0 0 12px; }
   .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; }
-  .gallery img { width: 100%; height: 140px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); }
+  /* An image and the description under it read as one item. The caption wraps over as many lines as it needs,
+     so a long one grows its row instead of leaving the grid, and every image keeps the same height. */
+  .gallery figure { display: grid; gap: 4px; align-content: start; min-width: 0; margin: 0; }
+  .gallery a { display: block; }
+  .gallery figcaption { color: var(--body-text); font-size: calc(15px * var(--text-scale)); line-height: 1.4; overflow-wrap: anywhere; }
+  .gallery img { display: block; width: 100%; height: 140px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); }
   .file { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
   .file-head { display: flex; gap: 8px; align-items: baseline; padding: 6px 10px; background: var(--bg); font-size: calc(13px * var(--text-scale)); }
   .file-name { color: var(--accent); font-weight: 600; overflow-wrap: anywhere; }
