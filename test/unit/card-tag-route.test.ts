@@ -114,19 +114,24 @@ describe('tagging a card that is already posted', () => {
   });
 
   it('answers 400 with the key when one is past a card\'s tag limit', async () => {
-    const { call, post, agentA } = await setup();
+    const { call, post, owner, agentA } = await setup();
     await post(agentA, { id: 'c1', title: 'q' });
-    const longKey = 'k'.repeat(101);
+    const longKey = 'k'.repeat(65);
     const keyRes = await tag(call, agentA, 'c1', { [longKey]: 'v' });
     assert.equal(keyRes.status, 400);
     const keyError = ((await keyRes.json()) as { error: string }).error;
-    assert.match(keyError, /must be at most 100 characters/);
+    assert.match(keyError, /maxTagChars/);
+    assert.match(keyError, /\b64\b/);
     assert.match(keyError, /kkkkkkkkkk/, 'the message names the key');
-    const valueRes = await tag(call, agentA, 'c1', { topic: 'v'.repeat(101) });
+    const valueRes = await tag(call, agentA, 'c1', { topic: 'v'.repeat(65) });
     assert.equal(valueRes.status, 400);
     const valueError = ((await valueRes.json()) as { error: string }).error;
-    assert.match(valueError, /must be at most 100 characters/);
+    assert.match(valueError, /maxTagChars/);
+    assert.match(valueError, /\b64\b/);
     assert.match(valueError, /topic/, 'the message names the key');
+    // The owner's setting decides the length, so a tag the route refused is one it takes once the limit rises.
+    assert.equal((await call('PUT', '/v1/settings', { token: owner, body: { maxTagChars: 65 } })).status, 200);
+    assert.equal((await tag(call, agentA, 'c1', { topic: 'v'.repeat(65) })).status, 200);
     // A card keeps at most 10 tags, and the key that takes it past them is the one the message names.
     const eleven = Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`k${i}`, 'v']));
     const countRes = await tag(call, agentA, 'c1', eleven);

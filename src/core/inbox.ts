@@ -19,10 +19,10 @@ import { LiveIndexStorage, revokedUnannounced, type LiveCard } from './live.ts';
 import { PinLock } from './pin.ts';
 import { PasskeyLock } from './passkey.ts';
 import { MemoryBlobs, type BlobStore, type Storage } from './storage.ts';
-import { cleanTags, publicMove, SummarizedStorage, type AnswerSummary, type CardSummary, type ClearedCard } from './summary.ts';
+import { cleanTags, publicMove, SummarizedStorage, tagText, type AnswerSummary, type CardSummary, type ClearedCard } from './summary.ts';
 import { Usage } from './telemetry.ts';
 import { generateVapid, sendPush, b64urlDecode, type Vapid } from './webpush.ts';
-import { MAX_PULL_REQUESTS, MAX_TAGS } from './types.ts';
+import { DEFAULT_MAX_TAG_CHARS, MAX_PULL_REQUESTS, MAX_TAG_CHARS_LIMIT, MAX_TAGS, MIN_TAG_CHARS, tagLimit } from './types.ts';
 import { UNKNOWN_BUILD, type Build, type InboxKind } from './version.ts';
 import type {
   Reassignment, AgentEvent, AnchoredComment, Answer, AnswerEvent, Approval, ApprovalPlace, ApprovalResult, AskQuestion, Broadcast, Card, CardGuidance, CardState, CardVersion, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
@@ -435,10 +435,9 @@ const RETRY_MAX_MS = 60 * 60 * 1000;
 export const RETRY_GIVE_UP_MS = 24 * 60 * 60 * 1000;
 /** Headers the inbox sets on each webhook call itself, or that the platform sets. */
 const RESERVED_HEADER = /^(content-type|content-length|host|transfer-encoding|connection|x-your-attention-.*)$/i;
-/** The pins one inbox keeps: a tag key or value is cut to 100 characters, as in the card's summary, and an agent id
-to 80, as a card's agent is. */
+/** The pins one inbox keeps: a tag key or value follows the inbox's `maxTagChars`, as in the card's summary, and an
+ * agent id is at most 80 characters, as a card's agent is. */
 export const MAX_PINS = 20;
-export const MAX_TAG_CHARS = 100;
 export const MAX_AGENT_CHARS = 80;
 /** The longest reason a reassignment keeps, such as `fix-login retired`. */
 export const MAX_REASSIGN_WHY = 200;
@@ -613,6 +612,8 @@ export const readsSomething = (c: NewCard): boolean =>
 
 export class Inbox {
   private readonly store: Storage;
+  /** The summaries of the cards on show, written beside each card: a change to the tag limit writes them again. */
+  private readonly summaries: SummarizedStorage;
   private readonly blobs: BlobStore;
   private readonly uploadLimit: number | undefined;
   private readonly storageLimit: number | undefined;
@@ -683,7 +684,8 @@ export class Inbox {
   constructor(store: Storage, now: () => number = Date.now, blobs: BlobStore = new MemoryBlobs(), opts: InboxOptions = {}) {
     // Each write to a card or an answer also writes the card's summary, which GET /v1/state reads, and the card's row in
     // the live index, which every reader of live work reads instead of the whole history.
-    this.store = new LiveIndexStorage(new SummarizedStorage(store));
+    this.summaries = new SummarizedStorage(store);
+    this.store = new LiveIndexStorage(this.summaries);
     this.now = now;
     this.blobs = blobs;
     this.uploadLimit = opts.uploadLimitBytes;
@@ -1032,6 +1034,16 @@ export class Inbox {
     const history: CardVersion[] = before
       ? [...(before.history ?? []), { version: before.version, title: before.title, text: before.text, recommendation: before.recommendation, body: before.body, html: before.html, options: before.options, multiple: before.multiple, questions: before.questions, approvals: before.approvals, at: before.updatedAt }].slice(-HISTORY_LIMIT)
       : [];
+    // A card's own tags are the ones the post asks the inbox to keep, so they are held to the tag limit here. A revision
+    // keeps the tags the card already carries, and an agent's default tags were held when they were written. The inbox's
+    // own cards take none.
+    if (caller.token !== '' && kind !== 'system' && opts.revise !== true) {
+      const limit = this.maxTagChars();
+      for (const [k, v] of Object.entries(ownTags(input.tags) ?? {})) {
+        this.checkTagSide(k, `tag key ${k.slice(0, 20)}…`, limit);
+        this.checkTagSide(String(v ?? ''), `tag ${k}`, limit);
+      }
+    }
     // Every card an agent posts inherits its default tags, under the card's own. The inbox's own system cards keep none.
     const mergedTags = caller.token === '' || kind === 'system' || opts.revise === true
       ? { tags: input.tags }
@@ -2054,11 +2066,12 @@ export class Inbox {
     const next = new Map(Object.entries(card.tags ?? {}));
     const from = new Map(Object.entries(card.tagFrom ?? {}));
     const added: string[] = [];
+    const limit = this.maxTagChars();
     for (const [k, raw] of Object.entries(tags)) {
       if (!k) throw new InboxError(400, 'each tag needs a key');
-      if (k.length > MAX_TAG_CHARS) throw new InboxError(400, `tag key ${k.slice(0, 20)}… must be at most ${MAX_TAG_CHARS} characters`);
+      this.checkTagSide(k, `tag key ${k.slice(0, 20)}…`, limit);
       const value = String(raw ?? '');
-      if (value.length > MAX_TAG_CHARS) throw new InboxError(400, `tag ${k} must be at most ${MAX_TAG_CHARS} characters`);
+      this.checkTagSide(value, `tag ${k}`, limit);
       if (value === '') {
         next.delete(k);
         from.delete(k);
@@ -2169,8 +2182,27 @@ export class Inbox {
 
   // ---- settings, priority levels and guidance ----
 
-  settings(): Settings {
+  /** What the inbox stores, without a default filled in, so the default is never written as if the owner had chosen it. */
+  private storedSettings(): Settings {
     return this.store.get<Settings>('meta', 'settings') ?? { allowHtml: false };
+  }
+
+  /** The settings as a client reads them, every one with its value in force: `maxTagChars` reads its default when the
+   * owner never set it. */
+  settings(): Settings {
+    const stored = this.storedSettings();
+    return { ...stored, maxTagChars: tagLimit(stored) };
+  }
+
+  /** The most characters a tag key or value may have here: the setting, wherever a tag is written or shown. */
+  private maxTagChars(): number {
+    return tagLimit(this.storedSettings());
+  }
+
+  /** One tag key or value the inbox is asked to keep, refused past the limit with a sentence that names the setting and
+   * its value, so the agent that wrote it knows which number to fit and where the number comes from. */
+  private checkTagSide(side: string, what: string, limit = this.maxTagChars()): void {
+    if (side.length > limit) throw new InboxError(400, `${what} is ${side.length} characters, past this inbox's maxTagChars setting of ${limit}`);
   }
 
   /** The require-a-card rule as the inbox holds it, defaulted rather than absent. A rule stored before the schedule
@@ -2213,9 +2245,9 @@ export class Inbox {
   /** Change the rule, then tell every connected agent, which is what spares them a restart. */
   private putRequireCard(next: RequireCardInput): RequireCardSettings {
     const clean = this.checkRequireCard(next);
-    this.store.put('meta', 'settings', { ...this.settings(), requireCard: clean });
+    this.store.put('meta', 'settings', { ...this.storedSettings(), requireCard: clean });
     this.emit({ type: 'change', card: '' });
-    for (const [, subs] of this.agents) for (const send of subs) send({ type: 'settings', id: randomId(6), requireCard: clean });
+    this.emitSettings(clean);
     return clean;
   }
 
@@ -2306,17 +2338,22 @@ export class Inbox {
   }
 
   setSettings(input: Partial<Omit<Settings, 'requireCard'>> & { requireCard?: RequireCardInput } & PinChange): Settings {
-    const next: Settings = { ...this.settings(), ...(typeof input.allowHtml === 'boolean' ? { allowHtml: input.allowHtml } : {}) };
+    // The tag limit goes first: the pins and Group by that follow are held to the value this write sets, so a request
+    // that raises the limit and pins a longer value is one the owner can make.
+    const was = this.maxTagChars();
+    const next: Settings = { ...this.storedSettings(), ...(typeof input.allowHtml === 'boolean' ? { allowHtml: input.allowHtml } : {}) };
+    if (input.maxTagChars !== undefined) next.maxTagChars = this.checkMaxTagChars(input.maxTagChars);
+    const limit = tagLimit(next);
     // The rule goes through the same validation the tool uses, so a settings PUT and an agent's proposal agree.
     if (input.requireCard !== undefined) next.requireCard = this.checkRequireCard(input.requireCard);
-    if (input.groupBy !== undefined) next.groupBy = this.checkGroupBy(input.groupBy);
-    if (input.pins !== undefined) next.pins = this.checkPins(input.pins);
+    if (input.groupBy !== undefined) next.groupBy = this.checkGroupBy(input.groupBy, limit);
+    if (input.pins !== undefined) next.pins = this.checkPins(input.pins, limit);
     // A pin or an unpin travels as its own change, so two devices that pin at the same moment both keep their value.
     if (input.pinAdd !== undefined || input.pinRemove !== undefined) {
       // Two pins are the same pin when they name the same tag and value, or the same agent.
       const same = (a: Pin, b: Pin) => (Array.isArray(a) && Array.isArray(b) ? a[0] === b[0] && a[1] === b[1] : !Array.isArray(a) && !Array.isArray(b) && a.agent === b.agent);
-      const add = input.pinAdd === undefined ? [] : this.checkPins(input.pinAdd);
-      const remove = input.pinRemove === undefined ? [] : this.checkPins(input.pinRemove);
+      const add = input.pinAdd === undefined ? [] : this.checkPins(input.pinAdd, limit);
+      const remove = input.pinRemove === undefined ? [] : this.checkPins(input.pinRemove, limit);
       const current = next.pins ?? [];
       const kept = current.filter((p) => !remove.some((r) => same(r, p)));
       const merged = [...kept, ...add.filter((a) => !kept.some((k) => same(k, a)))];
@@ -2324,18 +2361,40 @@ export class Inbox {
       if (merged.length > MAX_PINS) throw new InboxError(400, `pins takes at most ${MAX_PINS}; unpin a value first`);
       next.pins = merged;
     }
+    // A pin and a Group by name a tag, so each is held to the limit: a pin stored before a lower limit keeps matching the
+    // value a reader sees, and one stored longer before this setting existed still groups the cards it names.
+    next.pins = next.pins?.map((p): Pin => (Array.isArray(p) ? [tagText(p[0], limit), tagText(p[1], limit)] : p));
+    if (next.groupBy?.startsWith('tag:')) next.groupBy = `tag:${tagText(next.groupBy.slice(4), limit)}`;
     this.store.put('meta', 'settings', next);
     this.emit({ type: 'change', card: '' });
-    // A settings write is how the person changes the rule: connected sessions hear it instead of needing a restart.
-    if (input.requireCard !== undefined) for (const [, subs] of this.agents) for (const send of subs) send({ type: 'settings', id: randomId(6), requireCard: next.requireCard! });
-    return next;
+    // A summary row written under the old limit cut a tag the card holds whole, so a rise in the limit writes them again.
+    if (limit > was) this.summaries.resummarize();
+    // A settings write is how the person changes what a session reads: connected sessions hear it instead of needing a
+    // restart. It carries the values in force, so a session that missed one still reads the rule and the tag limit.
+    this.emitSettings(next.requireCard ?? this.requireCard());
+    return { ...next, maxTagChars: limit };
   }
 
-  private checkGroupBy(groupBy: unknown): string {
+  /** Tell every open agent stream the settings a session reads, with the rule and the tag limit in force. */
+  private emitSettings(requireCard: RequireCardSettings): void {
+    const maxTagChars = this.maxTagChars();
+    for (const [, subs] of this.agents) for (const send of subs) send({ type: 'settings', id: randomId(6), requireCard, maxTagChars });
+  }
+
+  /** The tag limit a settings write asks for: a whole number from 16 to 200, refused outside those bounds with a sentence
+   * that names them and the setting, so the owner knows what the inbox takes. */
+  private checkMaxTagChars(value: unknown): number {
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < MIN_TAG_CHARS || value > MAX_TAG_CHARS_LIMIT) {
+      throw new InboxError(400, `maxTagChars must be a whole number from ${MIN_TAG_CHARS} to ${MAX_TAG_CHARS_LIMIT}`);
+    }
+    return value;
+  }
+
+  private checkGroupBy(groupBy: unknown, limit = this.maxTagChars()): string {
     const raw = typeof groupBy === 'string' && groupBy.startsWith('tag:') ? groupBy.slice(4) : '';
     const key = raw.trim();
-    if (!(groupBy === 'none' || groupBy === 'priority' || groupBy === 'agent' || groupBy === 'recency' || (key.length >= 1 && key.length <= MAX_TAG_CHARS))) {
-      throw new InboxError(400, 'groupBy must be none, priority, agent, recency or tag:<key>');
+    if (!(groupBy === 'none' || groupBy === 'priority' || groupBy === 'agent' || groupBy === 'recency' || (key.length >= 1 && key.length <= limit))) {
+      throw new InboxError(400, `groupBy must be none, priority, agent, recency or tag:<key>, with a key of at most maxTagChars, ${limit} here`);
     }
     // The key is stored the way it is matched, so `tag: topic ` groups the cards tagged `topic`.
     return key && groupBy !== 'none' ? `tag:${key}` : groupBy as string;
@@ -2343,7 +2402,7 @@ export class Inbox {
 
   /** Pins reach the queue the page draws, so a tag key and its value, or an agent id, that cannot work is refused rather
    * than stored. A tag pin keeps the [key, value] pair an older inbox stores and an older client sends. */
-  private checkPins(pins: unknown): Pin[] {
+  private checkPins(pins: unknown, limit = this.maxTagChars()): Pin[] {
     if (!Array.isArray(pins) || pins.length > MAX_PINS) throw new InboxError(400, `pins must be a list of at most ${MAX_PINS} pins`);
     return pins.map((pin: unknown, i): Pin => {
       // A pair is a tag pin, the shape every inbox that pinned a value before agent pins existed holds.
@@ -2351,7 +2410,7 @@ export class Inbox {
         if (pin.length !== 2) throw new InboxError(400, `pin ${i + 1}: give a tag key and its value, or an agent`);
         const [key, value] = pin.map((side) => (typeof side === 'string' ? side.trim() : ''));
         if (!key || !value) throw new InboxError(400, `pin ${i + 1}: the tag key and its value are both required`);
-        if (key.length > MAX_TAG_CHARS || value.length > MAX_TAG_CHARS) throw new InboxError(400, `pin ${i + 1}: the tag key and its value are at most ${MAX_TAG_CHARS} characters`);
+        if (key.length > limit || value.length > limit) throw new InboxError(400, `pin ${i + 1}: the tag key and its value are at most maxTagChars, ${limit} here`);
         return [key, value];
       }
       // An agent pin names one agent, and the queue matches it against the agent each card carries.
@@ -2449,7 +2508,8 @@ export class Inbox {
   cardGuidance(): CardGuidance {
     const g = this.guidance();
     const widgets = this.widgetCatalog();
-    return { ...g, ...(widgets ? { widgets } : {}), tags: this.tagsInUse() };
+    const tags = this.tagsInUse();
+    return { ...g, ...(widgets ? { widgets } : {}), ...(tags.length ? { tags } : {}), maxTagChars: this.maxTagChars() };
   }
 
   /** The tag keys in use with their values and counts, for GET /v1/guidance and card_guidance, so an agent reuses a
@@ -2459,11 +2519,13 @@ export class Inbox {
    * each. It reads the summaries the state already reads, and a whole card only for one cleared inside the window. */
   tagsInUse(): TagCount[] {
     const cutoff = this.now() - PURGE_AFTER_MS;
+    const limit = this.maxTagChars();
     const counts = new Map<string, Map<string, number>>();
     const count = (tags: Record<string, string> | undefined): void => {
       // A summary written before tags were cleaned still counts the way the print cleans them, so a stored line break
-      // can never forge a line in an agent's card_guidance.
-      for (const [key, value] of Object.entries(cleanTags(tags) ?? {})) {
+      // can never forge a line in an agent's card_guidance. A tag is counted at the limit in force, which is the value
+      // the page shows, so a key stored longer counts as the key a person can pin.
+      for (const [key, value] of Object.entries(cleanTags(tags, limit) ?? {})) {
         const values = counts.get(key) ?? new Map<string, number>();
         values.set(value, (values.get(value) ?? 0) + 1);
         counts.set(key, values);
@@ -4063,9 +4125,11 @@ export class Inbox {
       .map((card) => ({ card, answer: this.store.get<Answer>('answers', card.id) }))
       .filter(({ card, answer }) => this.matchesFilters(card, answer, filters));
     const limit = asked === undefined ? matched.length : Math.min(asked, MAX_SEARCH_LIMIT);
-    const results = matched.slice(offset, offset + limit).map(({ card, answer }): SearchResult => (
-      { card: publicCard(card), ...(answer ? { answer } : {}), state: this.shownState(card, this.store.get<Presence>('presence', card.agent), answer) }
-    ));
+    const tagCut = this.maxTagChars();
+    const results = matched.slice(offset, offset + limit).map(({ card, answer }): SearchResult => {
+      const shown = publicCard(card);
+      return { card: shown.tags ? { ...shown, tags: cleanTags(shown.tags, tagCut) } : shown, ...(answer ? { answer } : {}), state: this.shownState(card, this.store.get<Presence>('presence', card.agent), answer) };
+    });
     return offset + limit < matched.length ? { results, nextCursor: writeCursor(offset + limit) } : { results };
   }
 
@@ -4136,14 +4200,15 @@ export class Inbox {
     const row = this.store.get<DefaultTagRow>('meta', key);
     const agents = { ...(row?.agents ?? {}) };
     const tags: Record<string, DefaultTag> = input.clear === true ? {} : { ...(agents[agent] ?? {}) };
+    const limit = this.maxTagChars();
     if (input.tags !== undefined) {
       if (!input.tags || typeof input.tags !== 'object' || Array.isArray(input.tags)) throw new InboxError(400, 'tags must be an object of tag keys and values');
       for (const [k, v] of Object.entries(input.tags)) {
         if (!k) throw new InboxError(400, 'each tag needs a key');
-        if (k.length > MAX_TAG_CHARS) throw new InboxError(400, `tag key ${k.slice(0, 20)}… must be at most ${MAX_TAG_CHARS} characters`);
+        this.checkTagSide(k, `tag key ${k.slice(0, 20)}…`, limit);
         const value = String(v ?? '');
         if (!value) throw new InboxError(400, `tag ${k} has an empty value: leave it out, or remove it`);
-        if (value.length > MAX_TAG_CHARS) throw new InboxError(400, `tag ${k} must be at most ${MAX_TAG_CHARS} characters`);
+        this.checkTagSide(value, `tag ${k}`, limit);
         tags[k] = { value, from };
       }
     }
@@ -4797,7 +4862,9 @@ export class Inbox {
     cards: CardSummary[]; answers: Record<string, AnswerSummary>; presence: Record<string, Presence>; presenceHidden: number;
     states: Record<string, CardState>; priorities: Record<string, string>; levels: PriorityLevel[]; settings: Settings; guidance: Guidance;
   } {
-    const cards = this.store.list<CardSummary>('summaries').sort((a, b) => a.createdAt - b.createdAt);
+    const limit = this.maxTagChars();
+    const cards = this.store.list<CardSummary>('summaries').sort((a, b) => a.createdAt - b.createdAt)
+      .map((c): CardSummary => (c.tags ? { ...c, tags: cleanTags(c.tags, limit) } : c));
     const answers: Record<string, AnswerSummary> = {};
     for (const c of cards) if (c.answer) answers[c.id] = c.answer;
     const { presence, hidden } = this.shownPresence(cards);
@@ -4867,7 +4934,8 @@ export class Inbox {
     // A body stored before the inbox checked bodies may not draw whole, so the client gets what it can draw.
     const fallback = card.body !== undefined ? this.fallbackBody?.(card.body) : undefined;
     const summary = this.store.get<CardSummary>('summaries', id);
-    const shown = this.shownBroadcast(owner && card.closed ? { ...publicCard(card), closed: card.closed } : publicCard(card));
+    const publicShown = this.shownBroadcast(owner && card.closed ? { ...publicCard(card), closed: card.closed } : publicCard(card));
+    const shown = publicShown.tags ? { ...publicShown, tags: cleanTags(publicShown.tags, this.maxTagChars()) } : publicShown;
     const live = this.store.list<SecretRecord>('secrets').filter((r) => r.agent === card.agent && secretLive(r, this.now()));
     // The live record a value sent here would replace, named with the field that asks for it, so the person replaces one
     // deliberately rather than by a name that reads the same. A record this card gave is the card's own answer, not a
@@ -4926,7 +4994,9 @@ export class Inbox {
     cards: Card[]; answers: Record<string, Answer>; presence: Record<string, Presence>; presenceHidden: number;
     states: Record<string, CardState>; priorities: Record<string, string>; levels: PriorityLevel[]; settings: Settings; guidance: Guidance;
   } {
+    const limit = this.maxTagChars();
     const cards = this.store.list<Card>('cards').filter((c) => !c.archivedAt).map((c) => this.shownBroadcast(publicCard(c))).sort((a, b) => a.createdAt - b.createdAt)
+      .map((c) => (c.tags ? { ...c, tags: cleanTags(c.tags, limit) } : c))
       // A body stored before the inbox checked bodies may not draw whole, so the page gets what it can draw.
       .map((c) => { const f = c.body !== undefined ? this.fallbackBody?.(c.body) : undefined; return f ? { ...c, bodyFallback: f } : c; });
     const shown = new Set(cards.map((c) => c.id));

@@ -28,13 +28,17 @@ describe('default tags', () => {
     assert.deepEqual(inbox.defaultTags(caller, 's1').tags, {});
   });
 
-  it('follows the card tag limits: at most 10 keys, each key and value at most 100 characters', () => {
+  it('follows the card tag limits: at most 10 keys, each key and value within the inbox\'s maxTagChars', () => {
     const inbox = fresh();
     const ten = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`k${i}`, 'v']));
     inbox.setDefaultTags(caller, { agent: 's1', tags: ten });
     assert.throws(() => inbox.setDefaultTags(caller, { agent: 's1', tags: { k10: 'v' } }), /at most 10/);
-    assert.throws(() => inbox.setDefaultTags(caller, { agent: 's1', clear: true, tags: { ['k'.repeat(101)]: 'v' } }), /at most 100/);
-    assert.throws(() => inbox.setDefaultTags(caller, { agent: 's1', clear: true, tags: { a: 'v'.repeat(101) } }), /at most 100/);
+    assert.throws(() => inbox.setDefaultTags(caller, { agent: 's1', clear: true, tags: { ['k'.repeat(65)]: 'v' } }), /maxTagChars/);
+    assert.throws(() => inbox.setDefaultTags(caller, { agent: 's1', clear: true, tags: { a: 'v'.repeat(65) } }), /maxTagChars/);
+    // The setting decides, and a default of the new length goes in once the owner raises the limit.
+    inbox.setSettings({ maxTagChars: 100 });
+    assert.deepEqual(inbox.setDefaultTags(caller, { agent: 's1', clear: true, tags: { a: 'v'.repeat(100) } }).tags, { a: { value: 'v'.repeat(100), from: 'card_tags' } });
+    assert.throws(() => inbox.setDefaultTags(caller, { agent: 's1', clear: true, tags: { a: 'v'.repeat(101) } }), /maxTagChars/);
     assert.throws(() => inbox.setDefaultTags(caller, { agent: 's1', clear: true, tags: { '': 'v' } }), /key/);
     assert.throws(() => inbox.setDefaultTags(caller, { agent: 's1', clear: true, tags: { a: '' } }), /empty/);
     assert.throws(() => inbox.setDefaultTags(caller, { agent: '', tags: { a: 'b' } }), /agent is required/);
@@ -225,7 +229,8 @@ describe('parseTagsFlag', () => {
     const { parseTagsFlag } = await import('../../src/integrations/tags.ts');
     assert.throws(() => parseTagsFlag('novalue'), /k=v/);
     assert.throws(() => parseTagsFlag('=v'), /k=v/);
-    assert.throws(() => parseTagsFlag(`k=${'v'.repeat(101)}`), /100/);
+    // The inbox owns the tag limit, so the launcher passes a long value through for it to refuse.
+    assert.deepEqual({ ...parseTagsFlag(`k=${'v'.repeat(101)}`) }, { k: 'v'.repeat(101) });
     assert.throws(() => parseTagsFlag(Array.from({ length: 11 }, (_, i) => `k${i}=v`).join(',')), /10/);
     assert.throws(() => parseTagsFlag('k=a,k=b'), /twice/);
   });

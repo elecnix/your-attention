@@ -4,7 +4,7 @@ import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api,
 import { PasskeyForm, PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
 import { OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardProse, ForwardCard, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState, waitingAnswer } from './components.js';
-import { after, agentName, buildQueue, movePin, notifies, reassignments, samePin, SECTION_ID } from './queue.js';
+import { after, agentName, buildQueue, groupByFits, movePin, notifies, reassignments, samePin, SECTION_ID } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
 import { sweepNotices } from './push.js';
 import { TemplatesLink } from './saved-view.js';
@@ -294,7 +294,7 @@ export function App() {
     if (typeof s.groupBy !== 'string' && store.get('groupBy:copied') !== true) {
       store.set('groupBy:copied', true);
       const device = store.get('groupBy');
-      if (typeof device === 'string' && (['none', 'priority', 'agent'].includes(device) || (device.startsWith('tag:') && device.length > 4 && device.length <= 104))) copy.groupBy = device;
+      if (typeof device === 'string' && groupByFits(device, s.maxTagChars)) copy.groupBy = device;
     }
     if (!Array.isArray(s.pins) && store.get('tagPins:copied') !== true) {
       store.set('tagPins:copied', true);
@@ -975,7 +975,7 @@ export function App() {
       // The inbox refused the answer this card sent, and the card came back with what the person typed.
       answerErrors[current.id] && h('div', { className: 'note warn', role: 'alert' }, `Your answer did not reach the inbox: ${answerErrors[current.id]}. What you typed is still on the card.`),
       // A system card an agent asked for names that agent, as the agent's own card does, and the person still answers it.
-      h(CardTags, { tags: current.tags, isPinned, onToggle: togglePin, agent: current.proposedBy || current.agent, name: agentName(current.proposedBy || current.agent, state.cards, state.presence), agentPinned: isAgentPinned(current.proposedBy || current.agent) }),
+      h(CardTags, { tags: current.tags, isPinned, onToggle: togglePin, maxChars: (state.settings || {}).maxTagChars, agent: current.proposedBy || current.agent, name: agentName(current.proposedBy || current.agent, state.cards, state.presence), agentPinned: isAgentPinned(current.proposedBy || current.agent) }),
       current.triage && current.triage.state === 'passed' && /did not answer|failed/.test(current.triage.reason || '') && h('div', { className: 'note' }, `Triage did not check this card: ${current.triage.reason}`),
       current.triage && ['held', 'returned'].includes(current.triage.state) && h('div', { className: 'note warn' },
         `${current.triage.by || 'An extension'} ${current.triage.state === 'held' ? 'held this card' : 'sent this card back'}: ${current.triage.reason || 'no reason given'}`,
