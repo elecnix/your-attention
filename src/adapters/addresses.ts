@@ -47,6 +47,12 @@ export const guardedLookup: LookupFunction = (host, options, callback) => {
   }, (e: unknown) => callback(e instanceof Error ? e : new Error(String(e)), '', 0));
 };
 
+/** The statuses the platform takes no body for: a Response built with one throws, so the caller leaves the body
+ * unread. 205 belongs here beside 204 and 304, and leaving it out threw out of the response handler. */
+export function nullBodyStatus(status: number): boolean {
+  return status === 204 || status === 205 || status === 304;
+}
+
 /** How the probe calls an attachment address: the request the standard fetch would make, with its connection pinned to
  * an address `guardedLookup` checked. The core reads a status, a location and a content type from it, and cancels the
  * body, so this answers with the response and lets the caller decide what to keep. It never follows a redirect. */
@@ -61,15 +67,23 @@ export function guardedFetch(input: URL | RequestInfo, init?: RequestInit): Prom
       ...(init?.signal ? { signal: init.signal } : {}),
       lookup: guardedLookup,
     }, (response) => {
-      const status = response.statusCode ?? 502;
-      // A status outside what Response takes, such as a 1xx, leaves the caller with a failed call rather than a throw.
-      if (status < 200 || status > 599) {
+      // A throw in here would escape the promise and leave the probe unsettled, so every path answers the caller.
+      try {
+        const status = response.statusCode ?? 502;
+        // A status outside what Response takes, such as a 1xx, leaves the caller with a failed call rather than a throw.
+        if (status < 200 || status > 599) {
+          response.resume();
+          reject(new Error(`the answer was ${status}`));
+          return;
+        }
+        const noBody = nullBodyStatus(status);
+        if (noBody) response.resume();
+        const body = noBody ? null : Readable.toWeb(response) as ReadableStream<Uint8Array>;
+        resolve(new Response(body, { status, headers: response.headers as Record<string, string> }));
+      } catch (e) {
         response.resume();
-        reject(new Error(`the answer was ${status}`));
-        return;
+        reject(e instanceof Error ? e : new Error(String(e)));
       }
-      const body = status === 204 || status === 304 ? null : Readable.toWeb(response) as ReadableStream<Uint8Array>;
-      resolve(new Response(body, { status, headers: response.headers as Record<string, string> }));
     });
     request.on('error', reject);
     request.end();

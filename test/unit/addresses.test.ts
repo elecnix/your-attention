@@ -1,7 +1,7 @@
 // The resolver check the Node inbox passes to an attachment probe, which is what stops a public name from pointing at the LAN.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { guardedLookup, privateAddress, publicAddresses } from '../../src/adapters/addresses.ts';
+import { guardedLookup, nullBodyStatus, privateAddress, publicAddresses } from '../../src/adapters/addresses.ts';
 
 describe('a name an attachment probe must not call', () => {
   it('refuses a literal address and a local name without asking the resolver', async () => {
@@ -41,5 +41,12 @@ describe('the address a connection goes to', () => {
     assert.throws(() => publicAddresses('example.com', [{ address: '93.184.216.34', family: 4 }, { address: '127.0.0.1', family: 4 }]), /does not call/);
     assert.throws(() => publicAddresses('example.com', []), /does not resolve/);
     assert.deepEqual(publicAddresses('example.com', [{ address: '93.184.216.34', family: 4 }]), [{ address: '93.184.216.34', family: 4 }]);
+  });
+});
+
+describe('the response the probe reads', () => {
+  it('takes no body for the statuses the platform refuses one on, 205 included', () => {
+    for (const status of [204, 205, 304]) assert.equal(nullBodyStatus(status), true, String(status));
+    for (const status of [200, 206, 302, 403, 404]) assert.equal(nullBodyStatus(status), false, String(status));
   });
 });
