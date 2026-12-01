@@ -201,7 +201,8 @@ export async function runTool(ctx: ToolContext, name: string, args: Record<strin
       // The text arrives without the catalog or the tag lines, so each widget prints once, below the marker that says
       // where the guidance ends; a proposal that rewrites the whole text leaves those lines out.
       const extra = g.widgets ? `\n\nNot part of the guidance text, added to this answer: the widget catalog.\n${g.widgets}` : '';
-      return `Card guidance, version ${g.version}:\n${g.text}${extra}${tags.length ? `\n\nNot part of the guidance text either, tag values in use:\n${tags.join('\n')}` : ''}`;
+      const room = g.maxTagChars === undefined ? '' : `\n\nA tag key or value is at most ${g.maxTagChars} characters here, the inbox's maxTagChars setting.`;
+      return `Card guidance, version ${g.version}:\n${g.text}${extra}${room}${tags.length ? `\n\nNot part of the guidance text either, tag values in use:\n${tags.join('\n')}` : ''}`;
     }
     case 'card_tags': {
       // A call that sends nothing reads the defaults back, which is what an agent does after a compaction.

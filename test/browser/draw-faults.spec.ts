@@ -34,7 +34,7 @@ test('a diagram the page cannot draw shows its source, and goes back to the agen
   await inbox.open(page);
   await page.locator('.q', { hasText: 'Unchecked bad-flow' }).click();
   await expect(page.locator('.focus-card .diagram-source')).toContainText('A -. text .->|label| B');
-  await expect.poll(() => returned(heard.events)?.reason ?? '').toMatch(/The Mermaid diagram in text, the diagram on line 3 does not parse, so the page could not draw it, and the inbox sent the card back\. Mermaid 11\.17\.2 says:\n.*Parse error on line 2/s);
+  await expect.poll(() => returned(heard.events)?.reason ?? '').toMatch(/The Mermaid diagram in text, the diagram on line 3 does not parse, so the page could not draw it, and the inbox sent the card back\. Mermaid 12\.4\.0 says:\n.*Parse error on line 2/s);
   expect(returned(heard.events)?.by).toBe('The inbox page');
   await expect(page.locator('.closed-line')).toContainText('Sent back to its agent');
 });

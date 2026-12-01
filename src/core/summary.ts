@@ -4,7 +4,7 @@
 // only those of the cards it shows. A hosted request gets 10 ms of CPU time, too little to read every whole card.
 import { randomId } from './crypto.ts';
 import type { Collection, SearchHit, Storage } from './storage.ts';
-import { MAX_TAG_CHARS, MAX_TAGS, type Answer, type Card, type Reassignment } from './types.ts';
+import { MAX_TAG_CHARS_LIMIT, MAX_TAGS, type Answer, type Card, type Reassignment } from './types.ts';
 
 /** The most cards the hosted inbox's state shows, so its request fits 10 ms of CPU time. wrangler.jsonc sets it in SHOWN_CARDS_LIMIT. */
 export const HOSTED_SHOWN_CARDS = 500;
@@ -12,12 +12,13 @@ export const HOSTED_SHOWN_CARDS = 500;
 const PREVIEW_CHARS = 300;
 const MAX_LINKS = 20;
 
-/** A tag key or value as the inbox keeps it: one line, trimmed, and at most MAX_TAG_CHARS. A line break an agent wrote
- * into a value would forge a line in another agent's card_guidance, which prints the tags in use, so each run of
+/** A tag key or value as the inbox keeps it: one line, trimmed, and at most `max` characters. A reader passes the inbox's
+ * `maxTagChars` setting, and a caller that passes none gets the longest limit the setting can hold. A line break an agent
+ * wrote into a value would forge a line in another agent's card_guidance, which prints the tags in use, so each run of
  * spaces, tabs and breaks becomes one space. */
-export function tagText(text: string): string {
+export function tagText(text: string, max = MAX_TAG_CHARS_LIMIT): string {
   // `\s` covers the line breaks a renderer honours except NEL, which JSON.stringify emits raw, so it goes too.
-  return text.replace(/[\s\u0085\u2028\u2029]+/g, ' ').trim().slice(0, MAX_TAG_CHARS);
+  return text.replace(/[\s\u0085\u2028\u2029]+/g, ' ').trim().slice(0, max);
 }
 
 /** One change of hands as a client reads it: without the credential the card left under, which only the agent that lost
@@ -27,10 +28,11 @@ export function publicMove(r: Reassignment): Reassignment {
   return move;
 }
 
-/** A card's tags as the inbox stores them, at most MAX_TAGS, with an empty key dropped. */
-export function cleanTags(tags: Record<string, string> | undefined): Record<string, string> | undefined {
+/** A card's tags as a reader sees them: each side on one line, at most `max` characters, at most MAX_TAGS, with an
+ * empty key dropped. A tag stored before the limit, or before the owner raised it, comes back cut rather than dropped. */
+export function cleanTags(tags: Record<string, string> | undefined, max = MAX_TAG_CHARS_LIMIT): Record<string, string> | undefined {
   if (!tags) return undefined;
-  const entries = Object.entries(tags).map(([k, v]): [string, string] => [tagText(String(k)), tagText(String(v))]).filter(([k]) => k).slice(0, MAX_TAGS);
+  const entries = Object.entries(tags).map(([k, v]): [string, string] => [tagText(String(k), max), tagText(String(v), max)]).filter(([k]) => k).slice(0, MAX_TAGS);
   return entries.length ? Object.fromEntries(entries) : undefined;
 }
 
@@ -95,7 +97,9 @@ export interface ClearedCard {
 export function summarize(card: Card, answer: Answer | undefined): CardSummary {
   const text = card.text ?? '';
   const links = [...new Set([...text.matchAll(/\[\[([\w.:-]{1,80})\]\]/g)].map((m) => m[1] as string))].slice(0, MAX_LINKS);
-  const tags = cleanTags(card.tags);
+  // A summary keeps each tag up to the longest limit the setting can hold, and a reader cuts it to the setting in force,
+  // so a row written under one limit reads correctly under the next, and a tag stored longer still reads as itself.
+  const tags = cleanTags(card.tags, MAX_TAG_CHARS_LIMIT);
   const o = card.origin;
   const origin = o && (o.name || o.harness || o.cwd)
     ? { ...(o.name ? { name: o.name } : {}), ...(o.harness ? { harness: o.harness } : {}), ...(o.cwd ? { cwd: o.cwd } : {}) }
@@ -151,6 +155,12 @@ export class SummarizedStorage implements Storage {
   private syncAnswer(id: string): void {
     const card = this.inner.get<Card>('cards', id);
     if (card && !card.archivedAt) this.inner.put('summaries', id, summarize(card, this.inner.get<Answer>('answers', id)));
+  }
+
+  /** Write every summary again, which the inbox calls when the tag limit rises: a row written under the old limit cut a
+   * tag that the card still holds whole. */
+  resummarize(): void {
+    for (const card of this.inner.list<Card>('cards')) if (!card.archivedAt) this.syncAnswer(card.id);
   }
 
   get<T>(collection: Collection, id: string): T | undefined { return this.inner.get<T>(collection, id); }

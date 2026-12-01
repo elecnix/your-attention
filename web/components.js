@@ -46,18 +46,28 @@ function CheckWithText({ props, renderNode }) {
 }
 // Mermaid(source): a diagram, drawn with the mermaid build the inbox serves. Your own inbox checked the source with
 // this version when the card was posted, so it draws. Diagrams draw one at a time, since mermaid keeps one in progress.
-export const MERMAID_VERSION = '11.17.2';
+export const MERMAID_VERSION = '12.4.0';
 let mermaidLoad = null;
 let drawing = Promise.resolve();
 let drawn = 0;
+// The bundle is built for the syntax of 2022, and a few of its diagram parsers call Object.groupBy, which Safari 17.4,
+// Chrome 117 and Firefox 119 added. A browser short of either shows the diagram's source and reports nothing, so a drawing
+// the page cannot attempt never sends the person's card back to its agent.
+const rendererRuns = () => typeof Object.groupBy === 'function';
+/** A renderer the page cannot use: the diagram shows its source, and the page tells the inbox nothing about it. */
+function unloaded(script) {
+  script?.remove();
+  return Object.assign(new Error('the diagram renderer did not load'), { unloaded: true });
+}
 function loadMermaid() {
   mermaidLoad ??= new Promise((resolve, reject) => {
     const s = document.createElement('script');
     s.src = `${BASE}vendor/mermaid.min.js?v=${MERMAID_VERSION}`;
-    s.onload = () => resolve(window.mermaid);
-    s.onerror = () => { mermaidLoad = null; s.remove(); reject(Object.assign(new Error('the diagram renderer did not load'), { unloaded: true })); };
+    // A classic script that fails to parse still fires load, and leaves window.mermaid undefined.
+    s.onload = () => (window.mermaid ? resolve(window.mermaid) : reject(unloaded(s)));
+    s.onerror = () => reject(unloaded(s));
     document.head.append(s);
-  });
+  }).catch((e) => { mermaidLoad = null; throw e; });
   return mermaidLoad;
 }
 export const isDark = () => document.documentElement.dataset.theme === 'dark' || (document.documentElement.dataset.theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
@@ -79,7 +89,7 @@ function diagramTheme() {
 function drawDiagram(source) {
   const run = drawing.then(async () => {
     const mermaid = await loadMermaid();
-    mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true, ...diagramTheme() });
+    mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', layout: 'dagre', look: 'classic', suppressErrorRendering: true, ...diagramTheme() });
     return (await mermaid.render(`diagram-${++drawn}`, source)).svg;
   });
   drawing = run.catch(() => {});
@@ -142,8 +152,8 @@ export function Diagram({ source }) {
       if (!live) return;
       const failed = String(e?.message || e);
       setDrawn({ svg: '', failed });
-      // A renderer that did not load says nothing about the diagram.
-      if (!e?.unloaded) faults?.diagram(source, failed);
+      // A renderer that did not load says nothing about the diagram, and neither does one the browser cannot run.
+      if (!e?.unloaded && rendererRuns()) faults?.diagram(source, failed);
     });
     return () => { live = false; };
   }, [source, dark]);
@@ -1181,8 +1191,11 @@ export function AgentMessageChip({ agent, name, pinned, onTogglePin }) {
 
 /** The card's tags as chips, `topic: billing`, each with its pin, then the agent that posted it, whose name opens the
  * message dialog, with a pin of its own. */
-export function CardTags({ tags, isPinned, onToggle, agent, name, agentPinned }) {
-  const entries = Object.entries(tags || {}).map(([k, v]) => [k, String(v).trim()]).filter(([, v]) => v);
+export function CardTags({ tags, isPinned, onToggle, maxChars = 64, agent, name, agentPinned }) {
+  // A tag shows cut to the inbox's limit, the length it stores, so the tag a person reads here is the one the queue groups.
+  // `slice` counts the units the inbox's own tag text counts.
+  const cut = (text) => String(text).slice(0, maxChars);
+  const entries = Object.entries(tags || {}).map(([k, v]) => [cut(k.trim()), cut(String(v).trim())]).filter(([, v]) => v);
   if (!entries.length && !agent) return null;
   return h('div', { className: 'tags' },
     entries.map((tag) => h('span', { key: tag[0], className: 'tag' },

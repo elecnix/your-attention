@@ -1,10 +1,11 @@
 // Default tags set at launch: `your-attention pi --tags repo=acme/api,topic=billing -- <pi args>`. The launcher puts
 // the value in YOUR_ATTENTION_TAGS, and the pi extension sets the session's defaults from it at session start.
-import { MAX_TAG_CHARS, MAX_TAGS } from '../core/types.ts';
+import { MAX_TAGS } from '../core/types.ts';
 
 /**
  * The tags a `--tags` value names, as `k=v` pairs separated by commas. An empty value names none, so a session keeps
- * whatever defaults it already has. The inbox applies the same limits, and refuses more.
+ * whatever defaults it already has. The inbox holds each key and value to its `maxTagChars` setting, and refuses more,
+ * so this launcher cannot know a limit that belongs to the inbox it has not reached yet.
  */
 export function parseTagsFlag(value: string): Record<string, string> | undefined {
   const text = String(value ?? '').trim();
@@ -17,8 +18,6 @@ export function parseTagsFlag(value: string): Record<string, string> | undefined
     const key = at > 0 ? entry.slice(0, at).trim() : '';
     const value = at > 0 ? entry.slice(at + 1).trim() : '';
     if (!key || !value) throw new Error(`--tags takes k=v pairs separated by commas, such as repo=acme/api,topic=billing, and "${entry}" is not one`);
-    if (key.length > MAX_TAG_CHARS) throw new Error(`the tag key ${key.slice(0, 20)}… is longer than ${MAX_TAG_CHARS} characters`);
-    if (value.length > MAX_TAG_CHARS) throw new Error(`the tag ${key} is longer than ${MAX_TAG_CHARS} characters`);
     if (Object.hasOwn(tags, key)) throw new Error(`--tags names ${key} twice`);
     tags[key] = value;
   }

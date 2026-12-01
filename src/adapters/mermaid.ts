@@ -4,9 +4,10 @@
 import type { DiagramCheck } from '../core/diagrams.ts';
 
 /** Pinned exactly in package.json. web/components.js loads the same version. */
-export const MERMAID_VERSION = '11.17.2';
-/** The settings the page draws with. The theme changes only colors, so the check leaves it out. */
-export const MERMAID_CONFIG = { startOnLoad: false, securityLevel: 'strict' } as const;
+export const MERMAID_VERSION = '12.4.0';
+/** The settings the page draws with. The theme changes only colors, so the check leaves it out. Mermaid 12 lays out with
+ * ELK by default, so both builds name dagre to draw as 11 did. */
+export const MERMAID_CONFIG = { startOnLoad: false, securityLevel: 'strict', layout: 'dagre', look: 'classic' } as const;
 
 type Mermaid = (typeof import('mermaid'))['default'];
 let loading: Promise<Mermaid> | undefined;

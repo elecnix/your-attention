@@ -7,11 +7,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { ageSource } from '../../src/secrets/age-source.ts';
 import { envelopePath, identityPath, readIdentity, readRecovery, writeRecovery } from '../../src/secrets/identity.ts';
 import { loadSecretSources, readSourceEntries } from '../../src/secrets/registry.ts';
 import { askedIn, encryptTo, encryptWithPassphrase, has, makeAgeKey, scriptTakesStdin, standInPlugin, writeGuardedIdentity } from '../age-fixtures.ts';
 import { runCli, runCliWithInput } from './harness.ts';
 
+// The suite runs on a real age and age-keygen, and on a POSIX `script` with `mkfifo`, which give age the terminal its
+// passphrase path asks for. It needs no age-plugin-se on the machine: every test of the Secure Enclave path makes its
+// own stand-in, and hands it to the command, or to the source it looks up in this process. So the guard asks for the
+// four tools the suite runs, and not for the plugin: asking would skip a suite this machine can run, and leaving the
+// plugin to the machine is what made one test fail on a computer with age and no plugin (#379).
 const NO_AGE = process.platform === 'win32' ? 'the age source needs a POSIX terminal' : has('age') && has('age-keygen') && has('script') && has('mkfifo') ? false : 'age, age-keygen, script or mkfifo is missing';
 const EXAMPLE = path.resolve('examples/secret-source-stdio');
 const PASS = 'made up passphrase for the CLI';
@@ -217,6 +223,7 @@ describe('your-attention secret age', { skip: NO_AGE }, () => {
     homes.push(bin);
     const device = makeAgeKey(bin);
     const recovery = makeAgeKey(bin);
+    const plugin = standInPlugin(bin, device.recipient);
     writeGuardedIdentity(home, device.recipient);
     writeRecovery(home, [recovery.recipient]);
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-secret-dir-'));
@@ -245,10 +252,14 @@ describe('your-attention secret age', { skip: NO_AGE }, () => {
     assert.equal(opened.status, 0, opened.stderr);
     assert.equal(opened.stdout, PASS);
 
-    const sources = loadSecretSources({ home, instance: 'laptop' });
+    // The lookup runs in this process, which the environment of each command above does not reach. The source is given
+    // the stand-in directly, so the test asks this suite's plugin rather than whatever this computer happens to have on
+    // its PATH: an ambient age-plugin-se here would hide a suite that only passes where one is installed (#379).
+    const sources = loadSecretSources({ home, instance: 'laptop', builtins: [{ name: 'age', create: (settings, context) => ageSource({ home: context.home, settings, plugin }) }] });
     try {
-      const { candidates } = await sources.lookup({ name: 'TOKEN' });
-      assert.deepEqual(candidates.map((c) => [c.source, c.id, c.label]), [['age', path.join(dir, 'TOKEN.age'), 'TOKEN']]);
+      const { candidates, sources: shown } = await sources.lookup({ name: 'TOKEN' });
+      // The sources go into the message, so a lookup that finds nothing says why each source answered no candidate.
+      assert.deepEqual(candidates.map((c) => [c.source, c.id, c.label]), [['age', path.join(dir, 'TOKEN.age'), 'TOKEN']], JSON.stringify(shown));
     } finally {
       sources.close();
     }

@@ -15,9 +15,16 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
         with:
           persist-credentials: false
+      - name: the vendored styles are here
+        # No package is declared, so nothing fetches a rule. A missing style
+        # would otherwise report once per file instead of naming the directory.
+        run: scripts/check-vale-styles.sh
       - uses: errata-ai/vale-action@518a9136acc6e6668ce7c00d367051e0941e87ff  # v3.0.0
         with:
           version: 3.20.0
+          # The action syncs unless told otherwise. Nothing is declared to
+          # fetch, and the rules are vendored in .github/vale/styles.
+          sync: 'false'
           files: '["README.md", "AGENTS.md", "PRINCIPLES.md", "SPEC.md"]'
           fail_on_error: true
           # Warnings are advice. Reporting them all passes GitHub's limit on
@@ -52,6 +59,9 @@ jobs:
           (cd "$dir" && grep " $tarball\$" checksums.txt | sha256sum -c -)
           tar -xzf "$dir/$tarball" -C "$dir" vale
           echo "$dir" >> "$GITHUB_PATH"
-      - run: vale sync
+      - name: the vendored styles are here
+        # The rules are in .github/vale/styles and .vale.ini declares no package,
+        # so only this checkout can tell a missing copy from a clean body.
+        run: scripts/check-vale-styles.sh
       - name: the body check gives one verdict under any file name
         run: scripts/test-check-pr-body-prose.sh

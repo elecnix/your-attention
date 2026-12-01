@@ -17,10 +17,10 @@
 #   - a Windows job occasionally reports EBUSY on an inbox file right after a
 #     server stops, and a rerun passes. It does not reproduce on Linux.
 #
-# A fresh worktree has no vale packages yet, so `vale sync` runs once as its
-# own gate, and the two prose gates sit out when it fails: without the packages
-# every file reports "style 'ai-tells' does not exist", which names the wrong
-# problem.
+# The styles are vendored in .github/vale/styles and .vale.ini declares no
+# package, so nothing is downloaded. The prose gates sit out when a style is
+# missing: vale would report "style 'ai-tells' does not exist" in every file,
+# which names the wrong problem.
 
 set -uo pipefail
 
@@ -136,18 +136,18 @@ gate "browser (tests)" npm run test:browser
 # 6. the prose job. Its file list and its error floor come from prose.yml;
 # CLAUDE.md is a symlink to AGENTS.md, so the same text is read.
 if ! command -v vale >/dev/null 2>&1; then
-	record "prose (vale sync)" fail "vale is not installed"
+	record "prose (vendored styles)" fail "vale is not installed"
 	failed=$((failed + 1))
 	vale_ready=0
 	vale_reason="vale is not installed, so there is nothing to run the prose rules"
-	printf '\n\033[1m== prose (vale sync)\033[0m\n   \033[31mFAIL\033[0m: vale is not installed\n'
+	printf '\n\033[1m== prose (vendored styles)\033[0m\n   \033[31mFAIL\033[0m: vale is not installed\n'
 else
-	gate "prose (vale sync)" vale sync
+	gate "prose (vendored styles)" scripts/check-vale-styles.sh
 	if ((last_status == 0)); then
 		vale_ready=1
 	else
 		vale_ready=0
-		vale_reason="vale sync failed, so every file would report a missing style instead"
+		vale_reason="a vendored style is missing, so every file would report a missing style instead"
 	fi
 fi
 

@@ -1,7 +1,7 @@
 // Whether the Claude Code session that started this channel turned channel notifications on.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { channelEnabled, procArgs, psOptions } from '../../src/integrations/claude/channel-flag.ts';
+import { channelEnabled, harnessArgs, procArgs, psOptions } from '../../src/integrations/claude/channel-flag.ts';
 
 const claude = (words: string[]): string[] => ['/usr/local/bin/claude', ...words];
 
@@ -9,7 +9,7 @@ describe('the channels options of the parent', () => {
   it('is on when the flag names server:your-attention, joined with = or as the next word', () => {
     assert.equal(channelEnabled(claude(['--dangerously-load-development-channels=server:your-attention'])), true);
     assert.equal(channelEnabled(claude(['--dangerously-load-development-channels', 'server:your-attention'])), true);
-    assert.equal(channelEnabled(claude(['--resume', '--dangerously-load-development-channels=server:other,server:your-attention'])), true);
+    assert.equal(channelEnabled(claude(['--resume', '--dangerously-load-development-channels=server:other', '--dangerously-load-development-channels=server:your-attention'])), true);
   });
 
   it('is off without the flag, with another server, or with the flag left without a value', () => {
@@ -67,9 +67,9 @@ describe('the channels options of the parent', () => {
     assert.equal(channelEnabled(claude(['--channels=plugin:your-attention@elecnix-plugins', '--channels=plugin:gh-monitor@elecnix-plugins', '--channels=plugin:bellwether@elecnix-plugins', '--resume', '8d935d18'])), true);
     assert.equal(channelEnabled(claude(['--channels=plugin:gh-monitor@elecnix-plugins', '--channels=plugin:your-attention@elecnix-plugins'])), true);
     assert.equal(channelEnabled(claude(['--channels', 'plugin:your-attention@elecnix-plugins', '--resume', 'abc'])), true);
-    // The option takes several values: every word up to the next option is a channel.
-    assert.equal(channelEnabled(claude(['--channels', 'plugin:gh-monitor@elecnix-plugins', 'plugin:your-attention@elecnix-plugins', '--resume', 'abc'])), true);
-    assert.equal(channelEnabled(claude(['--channels', 'server:your-attention'])), true);
+    // The option takes every following word up to the next option, as Claude Code reads it.
+    assert.equal(channelEnabled(claude(['--channels', 'plugin:gh-monitor@elecnix-plugins', 'plugin:your-attention@elecnix-plugins'])), true);
+    assert.equal(channelEnabled(claude(['--channels', 'server:your-attention'])), false);
     assert.equal(channelEnabled(claude(['--dangerously-load-development-channels', 'server:other', 'plugin:your-attention@elecnix-plugins'])), true);
   });
 
@@ -87,5 +87,79 @@ describe('the channels options of the parent', () => {
     const fleet = 'claude --channels=plugin:your-attention@elecnix-plugins --channels=plugin:gh-monitor@elecnix-plugins --channels=plugin:bellwether@elecnix-plugins --resume 8d935d18-6595-4b27-b9e0-3dbaf30740ed';
     assert.equal(channelEnabled(['claude', ...psOptions(fleet)]), true);
     assert.equal(channelEnabled(procArgs(`${fleet}\0`)), true);
+  });
+});
+
+describe('the grammar Claude Code reads', () => {
+  // Every case below was observed on Claude Code 2.1.332: start a session with the option and read
+  // the debug log line `MCP server "<name>": Channel notifications registered|skipped`.
+  it('loads a bare server only under the development option, because the allowlisted option refuses one', () => {
+    assert.equal(channelEnabled(claude(['--channels=server:your-attention'])), false);
+    assert.equal(channelEnabled(claude(['--dangerously-load-development-channels=server:your-attention'])), true);
+  });
+
+  it('loads the plugin under either option', () => {
+    assert.equal(channelEnabled(claude(['--channels=plugin:your-attention@elecnix-plugins'])), true);
+    assert.equal(channelEnabled(claude(['--dangerously-load-development-channels=plugin:your-attention@elecnix-plugins'])), true);
+  });
+
+  it('does not split a comma list, because Claude Code reads one entry per option', () => {
+    // `--channels=plugin:your-attention@elecnix-plugins,plugin:gh-monitor@elecnix-plugins` registers neither:
+    // Claude Code compares the whole value with one installed plugin and reports it as not installed.
+    assert.equal(channelEnabled(claude(['--channels=plugin:your-attention@elecnix-plugins,plugin:gh-monitor@elecnix-plugins'])), false);
+    assert.equal(channelEnabled(claude(['--channels=plugin:gh-monitor@elecnix-plugins,plugin:your-attention@elecnix-plugins'])), false);
+    assert.equal(channelEnabled(claude(['--dangerously-load-development-channels=server:other,server:your-attention'])), false);
+    assert.equal(channelEnabled(claude(['--channels=server:your-attention,plugin:gh-monitor@elecnix-plugins'])), false);
+  });
+
+  it('loads every repeated option, one entry each, which is the form the launchers emit', () => {
+    assert.equal(channelEnabled(claude(['--channels=plugin:gh-monitor@elecnix-plugins', '--channels=plugin:your-attention@elecnix-plugins'])), true);
+    assert.equal(channelEnabled(claude(['--dangerously-load-development-channels=server:other', '--dangerously-load-development-channels=server:your-attention'])), true);
+  });
+});
+
+describe('finding the harness above the channel server', () => {
+  const HARNESS = ['/Users/me/bin/claude', '--dangerously-load-development-channels=server:your-attention'];
+  const RUNNER = ['node', '/Users/me/.claude/plugins/cache/x/bin/claude-plugin-runner.js', 'claude-channel'];
+  // What the option scan keeps of a runner started without node flags: the script is a word that opens no dash.
+  const RUNNER_OPTIONS = ['node'];
+  const tree = (entries: Record<number, { ppid?: number; argv: string[]; options?: string[] }>) => ({
+    args: (pid: number): string[] | undefined => entries[pid]?.options ?? entries[pid]?.argv,
+    words: (pid: number): string[] | undefined => entries[pid]?.argv,
+    ppid: (pid: number): number | undefined => entries[pid]?.ppid,
+  });
+
+  it('reads the harness command line above the plugin runner', () => {
+    const t = tree({ 100: { ppid: 1, argv: HARNESS }, 50: { ppid: 100, argv: RUNNER } });
+    assert.deepEqual(harnessArgs(50, t), HARNESS);
+  });
+
+  it('reads it above a runner the ps option scan reduced to the node word', () => {
+    // On macOS the runner reads as ['node'] in the option view, so only the raw words name the script.
+    const t = tree({ 100: { ppid: 1, argv: HARNESS }, 50: { ppid: 100, argv: RUNNER, options: RUNNER_OPTIONS } });
+    assert.deepEqual(harnessArgs(50, t), HARNESS);
+  });
+
+  it('reads it above a shell, and above a shell above a runner', () => {
+    const shell = ['/bin/sh', '-c', 'your-attention claude-channel'];
+    const one = tree({ 100: { ppid: 1, argv: HARNESS }, 60: { ppid: 100, argv: shell } });
+    assert.deepEqual(harnessArgs(60, one), HARNESS);
+    const two = tree({ 100: { ppid: 1, argv: HARNESS }, 60: { ppid: 50, argv: shell }, 50: { ppid: 100, argv: RUNNER } });
+    assert.deepEqual(harnessArgs(60, two), HARNESS);
+  });
+
+  it('returns a direct parent that is not a launcher, even when it is no harness', () => {
+    const t = tree({ 200: { ppid: 1, argv: ['node', '--test'] } });
+    assert.deepEqual(harnessArgs(200, t), ['node', '--test']);
+  });
+
+  it('stops at the depth bound instead of walking a cycle of launchers', () => {
+    const shell = (word: string): string[] => ['/bin/sh', '-c', word];
+    const t = tree({ 10: { ppid: 11, argv: shell('a') }, 11: { ppid: 12, argv: shell('b') }, 12: { ppid: 10, argv: shell('c') } });
+    assert.deepEqual(harnessArgs(10, t, 2), shell('c'));
+  });
+
+  it('says nothing when it cannot read the direct parent', () => {
+    assert.equal(harnessArgs(9, { args: () => undefined, words: () => undefined, ppid: () => undefined }), undefined);
   });
 });

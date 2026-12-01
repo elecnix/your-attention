@@ -116,7 +116,7 @@ describe('principles', () => {
     // DP15: a pin lifts what the card itself carries, so a tag pin reads that tag and an agent pin the agent that
     // posted the card. An agent's heading is the name presence and the cards give it, never a list the page kept.
     const queue = fs.readFileSync(path.join(ROOT, 'web/queue.js'), 'utf8');
-    assert.match(queue, /Array\.isArray\(pin\) \? tagOf\(c, pin\[0\]\) === pin\[1\] : c\.agent === pin\?\.agent/, 'a tag pin matches the card tag, and an agent pin the agent that posted it');
+    assert.match(queue, /Array\.isArray\(pin\) \? tagOf\(c, pin\[0\]\) === tagSide\(pin\[1\], chars\)/, 'a tag pin matches the card tag, and an agent pin the agent that posted it');
     assert.match(queue, /agentName\(pin\?\.agent/, 'an agent pin is named the way the inbox names that agent');
   });
 
