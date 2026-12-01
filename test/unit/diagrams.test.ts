@@ -11,7 +11,7 @@ import { renderMarkdown } from '../../web/markdown.js';
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const agent = { token: 'ta', role: 'agent' as const };
 const FLOW = 'flowchart TD\n  A[Agent posts a card] --> B{Diagram parses?}\n  B -- yes --> C[Person sees it]\n  B -- no --> D[400 to the agent]';
-// Mermaid 11 rejects a dotted link with text between the dots and a label in pipes.
+// Mermaid 12 rejects a dotted link with text between the dots and a label in pipes.
 const DOTTED = 'flowchart TD\n  A -. text .->|label| B';
 const inbox = () => new Inbox(new MemoryStorage(), Date.now, undefined, { checkDiagram: checkMermaid });
 const rejects = (status: number, pattern: RegExp) => (e: unknown) => e instanceof InboxError && e.status === status && pattern.test(e.message);
@@ -52,6 +52,21 @@ describe('the mermaid checker', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as { dependencies: Record<string, string> };
     assert.equal(pkg.dependencies['mermaid'], MERMAID_VERSION);
     assert.match(fs.readFileSync(path.join(ROOT, 'web/components.js'), 'utf8'), new RegExp(`MERMAID_VERSION = '${MERMAID_VERSION.replace(/\./g, '\\.')}'`));
+  });
+
+  // GHSA-238p-pmpm-9mq7: KaTeX before 0.18.2 takes an inherited `trust` as set. mermaid.min.js carries its own copy of
+  // KaTeX, which no override reaches, and the Node check imports the katex package.
+  it('draws and checks with a KaTeX of 0.18.2 or later', () => {
+    const atLeast = (version: string) => {
+      const [major, minor, patch] = version.split('.').map(Number);
+      return major! > 0 || minor! > 18 || (minor === 18 && patch! >= 2);
+    };
+    const bundle = fs.readFileSync(path.join(ROOT, 'node_modules/mermaid/dist/mermaid.min.js'), 'utf8');
+    const inlined = /renderToHTMLTree"\),\w+="(\d+\.\d+\.\d+)"/.exec(bundle)?.[1];
+    assert.ok(inlined, 'mermaid.min.js names the KaTeX version it inlines');
+    assert.ok(atLeast(inlined), `mermaid.min.js inlines KaTeX ${inlined}`);
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'node_modules/katex/package.json'), 'utf8')) as { version: string };
+    assert.ok(atLeast(pkg.version), `node_modules has KaTeX ${pkg.version}`);
   });
 });
 
@@ -96,7 +111,7 @@ describe('cards with diagrams', () => {
     const ok = await box.postCardWithFiles(agent, { id: 'd1', agent: 's1', title: 'Flow', text: `\`\`\`mermaid\n${FLOW}\n\`\`\`` });
     assert.equal(ok.version, 1);
     await assert.rejects(box.postCardWithFiles(agent, { id: 'd2', agent: 's1', title: 'Bad', text: `Why:\n\n\`\`\`mermaid\n${DOTTED}\n\`\`\`` }),
-      rejects(400, /^The Mermaid diagram in text, the diagram on line 3 does not parse, so the inbox did not take the card\. Mermaid 11\.\d+\.\d+ says:\nParse error on line 2/));
+      rejects(400, /^The Mermaid diagram in text, the diagram on line 3 does not parse, so the inbox did not take the card\. Mermaid 12\.\d+\.\d+ says:\nParse error on line 2/));
     assert.throws(() => box.getCard('d2'), /unknown card/);
   });
 

@@ -57,7 +57,7 @@
     "@openuidev/lang-core": "1.0.1",
     "bonjour-service": "1.4.4",
     "dompurify": "3.4.17",
-    "mermaid": "11.17.2",
+    "mermaid": "12.4.0",
     "qrcode-generator": "2.0.4",
     "ws": "8.22.0"
   },
@@ -83,6 +83,7 @@
     "hono": "^4.13.16",
     "@ag-ui/core": {
       "zod": "^4.6.7"
-    }
+    },
+    "katex": "^0.18.2"
   }
 }

@@ -51,7 +51,7 @@ function CheckWithText({ props, renderNode }) {
 }
 // Mermaid(source): a diagram, drawn with the mermaid build the inbox serves. Your own inbox checked the source with
 // this version when the card was posted, so it draws. Diagrams draw one at a time, since mermaid keeps one in progress.
-export const MERMAID_VERSION = '11.17.2';
+export const MERMAID_VERSION = '12.4.0';
 let mermaidLoad = null;
 let drawing = Promise.resolve();
 let drawn = 0;
@@ -84,7 +84,7 @@ function diagramTheme() {
 function drawDiagram(source) {
   const run = drawing.then(async () => {
     const mermaid = await loadMermaid();
-    mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true, ...diagramTheme() });
+    mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', layout: 'dagre', look: 'classic', suppressErrorRendering: true, ...diagramTheme() });
     return (await mermaid.render(`diagram-${++drawn}`, source)).svg;
   });
   drawing = run.catch(() => {});
