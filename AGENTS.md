@@ -220,10 +220,10 @@ npm run check:principles # every PRINCIPLES.md link reaches a heading, and the u
 npm run check:secrets    # no plaintext secret file sits in a home that no live grant names
 npm run storybook:build && npm run test:browser   # Playwright, after building the stories
 vale *.md                # prose rules, the same ones CI runs
-scripts/check-vale-styles.sh   # fails when a vendored style is missing
+scripts/check-vale-styles.sh   # fails when a vendored style, or its ai-tells notice, is missing
 ```
 
-The prose rules are vendored in `.github/vale/styles`, so a check never downloads one. `ai-tells` and `ai-tells-experimental` are `tbhb/vale-ai-tells` v1.34.0, and `noslop` is this repository's own. `scripts/check-vale-styles.sh` fails, naming the directory, when a copy is missing, because vale would otherwise report a missing style in every file. To move to another version, change it in `.vale.ini`'s comment and in `.github/vale/packages.ini` together, run `scripts/vendor-vale-styles.sh` on a machine with network, and commit `.github/vale/styles`.
+The prose rules are vendored in `.github/vale/styles`, so a check never downloads one. `ai-tells` and `ai-tells-experimental` are `tbhb/vale-ai-tells` v1.34.0, and `noslop` is this repository's own. That style is MIT, and the MIT terms require the notice beside every copy, so `.github/vale/LICENSE-ai-tells` holds the upstream notice. `scripts/check-vale-styles.sh` fails, naming what is missing, when a style directory, a rule file or the notice is absent, or when the notice names another release. A style that is absent would report a missing style in every document, and a copy with no notice would not meet the license. To move to another version, change it in `.vale.ini`'s comment and in `.github/vale/packages.ini` together, run `scripts/vendor-vale-styles.sh` on a machine with network, and commit `.github/vale/styles` with `.github/vale/LICENSE-ai-tells`, which that script rewrites.
 
 Set `YOUR_ATTENTION_SKIP_MDNS=1` to skip the mDNS test on a network that drops multicast.
 
