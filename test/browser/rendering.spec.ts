@@ -238,7 +238,10 @@ test('a card with no from names its agent by its handle and herdr tab, never by 
   await expect(page.locator('.focus-card .from')).toHaveText('From main-9c (claude-code on hawthorne)');
   await expect(page.locator('.focus-card .origin')).toHaveCount(0);
   await page.locator('.group-by select').selectOption('agent');
-  await expect(page.locator('.queue h3', { hasText: 'cc-keen-serval-92' })).toBeVisible();
+  // The queue names the group after the handle, and the two sessions of this test share it, so they share one heading.
+  const heading = page.locator('.queue h3').filter({ hasText: 'cc-keen-serval-92' });
+  await expect(heading).toHaveCount(1);
+  await expect(heading).toContainText('cc-keen-serval-92');
 });
 
 test('a card whose From line already names its tab still offers Open session', async ({ page }) => {
