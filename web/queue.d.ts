@@ -1,4 +1,4 @@
-import type { CardState, Guidance, Pin, Presence, PriorityLevel, Reassignment, Settings } from '../src/core/types.ts';
+import type { CardState, Guidance, Origin, Pin, Presence, PriorityLevel, Reassignment, Settings } from '../src/core/types.ts';
 import type { AnswerSummary, CardSummary } from '../src/core/summary.ts';
 
 type Card = CardSummary;
@@ -23,6 +23,9 @@ export const STATE_LABEL: Record<string, string>;
 /** The ids of the sections every Group by choice shows. */
 export const SECTION_ID: { system: string; outbox: string; sent: string };
 export function agentName(id: string, cards: Card[], presence?: Record<string, Presence>): string;
+/** Who asks on a card, as the page and the terminal client name it: `from` follows "From", `where` is the origin line,
+ * and `herdr` is the herdr span beside it. Empty strings for a card that says nothing about its session. */
+export function attribution(card: { agent: string; from?: string; origin?: Origin }, presence?: Record<string, Presence>): { from: string; where: string; herdr: string };
 export function presenceOf(card: Pick<Card, 'id' | 'agent' | 'deliver'> & { lastReassignment?: Reassignment; reassignedFrom?: Reassignment[] }, state: InboxState): ['off' | 'busy' | 'on', string] | null;
 /** Each change of hands that found a living agent, oldest first, as a sentence for the person. */
 export function reassignments(card: { reassignedFrom?: Reassignment[]; origin?: { name?: string } }, cards: Card[], presence?: Record<string, Presence>): { at: number; text: string }[];

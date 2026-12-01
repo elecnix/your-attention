@@ -219,6 +219,28 @@ test('a card says which agent it is from, and where it sits in herdr', async ({ 
   await expect(page.locator('.focus-card .herdr-place')).toHaveText('herdr: workspace DevEx › tab login fix');
 });
 
+test('a card with no from names its agent by its handle and herdr tab, never by the session name of its main checkout', async ({ page }) => {
+  // Claude Code names a session after the last part of its working directory plus two characters, so every session
+  // started in `main` is called something like `main-9c`, and the person cannot tell one from another.
+  const main = { harness: 'claude-code', session: '0000-main', name: 'main-9c', handle: 'cc-keen-serval-92', host: 'hawthorne', cwd: '/home/n/Source/your-attention/main', herdrPane: 'w3:p2', herdrWorkspace: 'DevEx', herdrTab: 'ya-363' };
+  await inbox.agent.post({ id: 'handled', agent: 'claude:0000-main', title: 'Which release tag?', origin: main });
+  await inbox.agent.post({ id: 'stated', agent: 'claude:0000-stated', title: 'Ship the fix?', from: 'cc-keen-serval-92, the release agent', origin: { ...main, session: '0000-stated', herdrPane: 'w3:p3' } });
+  await inbox.agent.post({ id: 'plain', agent: 'claude:0000-plain', title: 'Run the migration?', origin: { harness: 'claude-code', session: '0000-plain', name: 'main-9c', host: 'hawthorne' } });
+  await inbox.open(page);
+  await page.locator('.q', { hasText: 'Which release tag?' }).click();
+  await expect(page.locator('.focus-card .from')).toHaveText('From cc-keen-serval-92 in herdr tab ya-363');
+  await expect(page.locator('.focus-card .origin')).toContainText('main-9c · claude-code · hawthorne');
+  await expect(page.locator('.focus-card .herdr-place')).toHaveText('herdr: workspace DevEx');
+  await page.locator('.q', { hasText: 'Ship the fix?' }).click();
+  await expect(page.locator('.focus-card .from')).toHaveText('From cc-keen-serval-92, the release agent');
+  await expect(page.locator('.focus-card .herdr-place')).toHaveText('herdr: workspace DevEx › tab ya-363');
+  await page.locator('.q', { hasText: 'Run the migration?' }).click();
+  await expect(page.locator('.focus-card .from')).toHaveText('From main-9c (claude-code on hawthorne)');
+  await expect(page.locator('.focus-card .origin')).toHaveCount(0);
+  await page.locator('.group-by select').selectOption('agent');
+  await expect(page.locator('.queue h3', { hasText: 'cc-keen-serval-92' })).toBeVisible();
+});
+
 test('a line rewritten from scratch shows as removed and added, with no words marked', async ({ page }) => {
   await inbox.agent.post({ id: 'rewrite', agent: 's-rewrite', title: 'Rewrite the plan', text: 'Ship it Friday.', priority: 'now' });
   await inbox.agent.post({ id: 'rewrite', agent: 's-rewrite', title: 'Rewrite the plan', text: 'Wait until QA signs off.', priority: 'now' });

@@ -67,7 +67,7 @@ export const cardTools: CardTool[] = [
           ],
         },
         id: { type: 'string', description: 'Reuse an id to revise your own card.' },
-        from: { type: 'string', description: 'Optional. The name you give yourself, such as "the release agent", shown on the card. The card already shows your session name and where you run.' },
+        from: { type: 'string', description: 'Who asks: your agent handle and your role, such as "cc-keen-serval-92, the release agent" or "ripe-snake-11, the release agent", shown on the card as From. Your session name goes here only when you have no handle, never alone: it comes from the working directory, so every session started in main shares one. Leave it out and the card shows your handle and your herdr tab from your connection, which says who asks but not what you are doing.' },
         attachments: {
           type: 'array',
           description: 'Files to show on the card: images, PDF, Markdown, text, CSV, JSON, HTML, or any file to download. At most 10, 8 MB each.',

@@ -16,12 +16,71 @@ const groupId = (kind, ...parts) => [kind, ...parts.map(idPart)].join(': ');
 // An agent's name for people: the name its connection reports, else the session name its newest card carries, else its
 // id. A session that has posted no card still has a name, because presence keeps the one its connection sent. A system
 // card an agent asked for carries that agent's session, so it names the agent in `proposedBy`, never the system.
+//
+// An agent that reports a handle is named by it, because Claude Code names a session after the last part of its working
+// directory plus two characters, so every session in a `main` checkout carries the same `main-9c`. A pi session names
+// itself after its handle already, `ripe-snake-11: the task`, so its handle alone would say less than that name does.
+function ownName(origin) {
+  const handle = (origin && origin.handle || '').trim();
+  const name = (origin && origin.name || '').trim();
+  if (handle && name.toLowerCase().startsWith(handle.toLowerCase())) return name;
+  return handle || name;
+}
+
 export function agentName(id, cards, presence = {}) {
-  const reported = presence[id] && presence[id].origin && presence[id].origin.name;
+  const reported = ownName(presence[id] && presence[id].origin);
   if (reported) return reported;
   let best = null;
-  for (const c of cards) if ((c.proposedBy || c.agent) === id && c.origin && c.origin.name && (!best || c.createdAt > best.createdAt)) best = c;
-  return best ? best.origin.name : id;
+  for (const c of cards) if ((c.proposedBy || c.agent) === id && c.origin && ownName(c.origin) && (!best || c.createdAt > best.createdAt)) best = c;
+  return best ? ownName(best.origin) : id;
+}
+
+/**
+ * Who asks, in the words a card shows: `from` is what follows "From", `where` is the origin line under it, and `herdr`
+ * is the `herdr:` span beside that line. The three follow one order, the handle first, then the session name, then the
+ * harness and the host, so the two lines never call one session by two different names, and no name shows twice.
+ *
+ * A card with no `from` is named by its agent handle and its herdr tab, since the session name of a `main` checkout is
+ * the same for every session started there and tells the person nothing. The session name follows the handle, and
+ * stands alone only when the inbox knows no handle: then the harness, the host or the tab go beside it, so the person
+ * still has something to tell that session from another. A `from` that only repeats the session name is no `from`.
+ */
+export function attribution(card, presence = {}) {
+  const o = card.origin || {};
+  const kept = presence[card.agent] && presence[card.agent].origin;
+  const handle = String(o.handle || (kept && kept.handle) || '').trim();
+  const name = String(o.name || '').trim();
+  const harness = String(o.harness || '').trim();
+  const host = String(o.host || '').trim();
+  const tab = String(o.herdrTab || '').trim();
+  const workspace = String(o.herdrWorkspace || '').trim();
+  const stated = String(card.from || '').trim();
+  // A `from` that says no more than the session name is the name Claude Code gave the folder, not one the agent chose.
+  const own = stated && stated.toLowerCase() !== name.toLowerCase() ? stated : '';
+
+  let from = own;
+  if (!from && handle) from = tab ? `${handle} in herdr tab ${tab}` : handle;
+  if (!from) {
+    // No handle: the session name, with what else is known beside it, so it never stands alone. The tab tells two
+    // sessions of one folder apart, so it goes first; without one, the harness and the host do.
+    const runs = harness && host ? `${harness} on ${host}` : harness || host;
+    const article = /^[aeiou]/i.test(harness) ? 'an' : 'a';
+    const base = name ? [name, !tab && runs && `(${runs})`].filter(Boolean).join(' ')
+      : runs ? `${article} ${harness ? `${harness} session` : runs}${harness && host ? ` on ${host}` : ''}`
+      : '';
+    from = [base, tab && `in herdr tab ${tab}`].filter(Boolean).join(' ');
+  }
+
+  // The origin line says each part of who asks once, in the same order the From line takes, and leaves out what the From
+  // line already says. A pi name that starts with its handle keeps the part the handle left out.
+  const named = name && handle && name.toLowerCase().startsWith(handle.toLowerCase()) ? name.slice(handle.length).replace(/^[\s:·—-]+/, '').trim() : name;
+  const shown = from.toLowerCase();
+  // A part counts as said when it appears whole: `pi` is not said by `spider`, and `ya-363` is said inside a longer line.
+  const said = (part) => new RegExp(`(^|[^\\p{L}\\p{N}_])${part.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}_])`, 'u').test(shown);
+  const rest = (part) => part && !said(part) ? part : '';
+  const where = [rest(handle), rest(named), rest(harness), rest(host), rest(String(o.cwd || '').trim())].filter(Boolean).join(' · ');
+  const herdr = [workspace && `workspace ${workspace}`, tab && !said(`tab ${tab}`) && `tab ${tab}`].filter(Boolean).join(' › ');
+  return { from, where, herdr };
 }
 
 // The change of hands that left a card with no agent: its agent retired, and no agent above it was alive to take it.
@@ -39,7 +98,7 @@ export function reassignments(card, cards, presence = {}) {
   const poster = all.length ? all[0].from : null;
   const name = (id) => {
     const n = agentName(id, cards, presence);
-    return n === id && id === poster && card.origin && card.origin.name ? card.origin.name : n;
+    return n === id && id === poster && card.origin && ownName(card.origin) ? ownName(card.origin) : n;
   };
   return all.filter((r) => r.to).map((r) => ({
     at: r.at,

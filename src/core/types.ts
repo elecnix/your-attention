@@ -66,7 +66,11 @@ export interface Broadcast {
 export interface Origin {
   harness?: string;
   session?: string;
+  /** The name the session reports: for Claude Code, the title it derives from the working directory, such as `main-9c`. */
   name?: string;
+  /** The handle the agent's identity gives it, such as `cc-keen-serval-92` or `ripe-snake-11`. It tells two sessions of
+   * one folder apart, which the name cannot. */
+  handle?: string;
   host?: string;
   cwd?: string;
   herdrPane?: string;
@@ -77,7 +81,7 @@ export interface Origin {
 
 /** Where a connected session runs, as its connection reports it: the fields a presence row keeps, and the page labels
  * a row with, or opens from. A card's origin carries `cwd` and the herdr workspace and tab labels as well. */
-export type PresenceOrigin = Pick<Origin, 'harness' | 'session' | 'name' | 'host' | 'herdrPane'>;
+export type PresenceOrigin = Pick<Origin, 'harness' | 'session' | 'name' | 'handle' | 'host' | 'herdrPane'>;
 
 /** The GitHub pull request a card is about, as structured data: the repository and its number. The inbox stores only
  * this identifier, never a title, address or state, because GitHub is the source and those would go stale. */

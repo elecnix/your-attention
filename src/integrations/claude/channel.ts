@@ -18,6 +18,7 @@ import { SecretRequests } from '../secrets.ts';
 import { serveSecrets } from './secret-socket.ts';
 import { runTool } from '../run-tool.ts';
 import { SessionName } from './session-name.ts';
+import { agentHandle } from './agent-handle.ts';
 import { CardAsks } from '../card-asks.ts';
 import { envRequireCard, holdsCard, minuteMs, NO_CARD, ruleFromView } from '../require-card.ts';
 import { fileStore, stretchFile } from './card-stretch.ts';
@@ -45,6 +46,13 @@ const secrets = new SecretRequests();
  * prompts, and the person can rename it with /rename. A read costs a stat, plus the bytes the transcript gained. */
 const sessionName = new SessionName(session);
 const origin = { harness: 'claude-code', session, host: os.hostname(), cwd: process.env['CLAUDE_PROJECT_DIR'] ?? process.cwd(), herdrPane: pane };
+/** What this session reports about itself: its name, which a /rename changes while it runs, and the handle an identity
+ * plugin gave it at session start. Both are read again on each use, so a rename or a file written after this channel
+ * started still reaches the inbox, and neither is invented when the inbox knows neither. */
+const reported = () => {
+  const [name, handle] = [sessionName.read(), agentHandle(session)];
+  return { ...origin, ...(name ? { name } : {}), ...(handle ? { handle } : {}) };
+};
 // Claude Code discards every channel notification of a session started without one of its two channels options, so
 // the inbox shows that this session cannot receive an answer. An unreadable command line claims nothing.
 const channelOff = channelEnabled(parentArgs(process.ppid)) === false;
@@ -99,7 +107,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
   const args = (req.params.arguments ?? {}) as Record<string, unknown>;
   const text = (t: unknown) => ({ content: [{ type: 'text' as const, text: typeof t === 'string' ? t : JSON.stringify(t, null, 2) }] });
   try {
-    const place = async () => ({ ...origin, name: sessionName.read(), ...(await herdrPlace(pane)) });
+    const place = async () => ({ ...reported(), ...(await herdrPlace(pane)) });
     // A one-time code becomes a grant inside card_otp, and the Bash hooks read it from the socket the first grant opens.
     const deliver = async () => ((await openSecretSocket()) ? undefined : `This session could not open the socket its Bash commands read secrets from (${socketError}), so commands do not get the code. Tell the person.`);
     const answer = text(await runTool({ inbox: need(), secrets, agent, origin: place, arrival: 'as a channel event', deliverGrants: deliver, asked: () => answeringAsk }, req.params.name, args));
@@ -420,7 +428,7 @@ function listen(client: Client): void {
     } finally {
       push.pushing = false;
     }
-  }, stop.signal, 'auto', { channelOff, origin: () => ({ ...origin, name: sessionName.read() }) }).catch((e: Error) => log('stream stopped:', e.message));
+  }, stop.signal, 'auto', { channelOff, origin: reported }).catch((e: Error) => log('stream stopped:', e.message));
 }
 
 // A session that started while its inbox was stopped waits here, and connects when one starts, with no restart of the

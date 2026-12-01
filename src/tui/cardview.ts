@@ -5,7 +5,7 @@
 // every card.
 import { accessValue, answerValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, questionRecommendations, recommendedOptions, sealedNowhere } from '../../web/answers.js';
 import { cardAge } from '../../web/age.js';
-import { CLOSED_LABEL, STATE_LABEL, agentName, presenceOf, reassignments, waitingAnswer, type InboxState, type Queue } from '../../web/queue.js';
+import { CLOSED_LABEL, STATE_LABEL, agentName, attribution, presenceOf, reassignments, waitingAnswer, type InboxState, type Queue } from '../../web/queue.js';
 import type { CardSummary } from '../core/summary.ts';
 import type { Answer, Attachment, Card, CardReplace, Presence, SecretInfo } from '../core/types.ts';
 import { BodyRenderer, FormStore, parse, type Action, type BodyContext, type Widget } from './body.ts';
@@ -283,13 +283,12 @@ export class CardView {
       const spans: Span[] = [{ text: `Warning: ${sanitize(tr.by ?? 'An extension')} ${tr.state === 'held' ? 'held this card' : 'sent this card back'}: ${sanitize(tr.reason ?? 'no reason given')} `, style: st.warn }];
       if (tr.state === 'held') { spans.push(button('meta:release', 'Release', () => this.host.act(this, { kind: 'api', path: `/v1/cards/${encodeURIComponent(card.id)}/release` }))); stopLine(['meta:release'], spans); } else doc.para(spans);
     }
-    if (card.from) doc.para([{ text: `From ${sanitize(card.from)}`, style: st.dim }]);
+    const who = attribution(card, s.presence);
+    if (who.from) doc.para([{ text: `From ${sanitize(who.from)}`, style: st.dim }]);
     const o = card.origin ?? {};
-    if (o.harness || o.host || o.herdrWorkspace || o.herdrTab) {
-      const where = [o.name, o.harness, o.host, o.cwd].filter(Boolean).map((x) => sanitize(String(x))).join(' · ');
-      if (where) doc.para([{ text: where, style: st.dim }]);
-      const place = [o.herdrWorkspace && `workspace ${o.herdrWorkspace}`, o.herdrTab && `tab ${o.herdrTab}`].filter(Boolean).join(` ${g.shut} `);
-      const spans: Span[] = place ? [{ text: `herdr: ${sanitize(place)} `, style: st.dim }] : [];
+    if (who.where || who.herdr) {
+      if (who.where) doc.para([{ text: sanitize(who.where), style: st.dim }]);
+      const spans: Span[] = who.herdr ? [{ text: `herdr: ${sanitize(who.herdr)} `, style: st.dim }] : [];
       if (o.herdrPane && card.kind !== 'blocked') { spans.push(button('meta:open', 'Open session', () => this.host.act(this, { kind: 'api', path: `/v1/cards/${encodeURIComponent(card.id)}/open` }))); stopLine(['meta:open'], spans); } else if (spans.length) doc.para(spans);
     }
     const followed = card.followedBy ? q.byId[card.followedBy] : undefined;
