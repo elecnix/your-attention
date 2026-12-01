@@ -71,7 +71,7 @@ const PATHS: Path[] = [
     return {
       // Each report sends a fresh card back, so each run posts one first.
       prepare: async () => { await h.inbox.postCardWithFiles({ token: 'budget', role: 'agent' }, maxCard(`f${++n}`)); },
-      run: () => h.call('POST', `/v1/cards/f${n}/draw-fault`, h.owner, { version: 1, renderer: '11.17.2', diagrams: [{ source: 'flowchart TD\n  A --> B', error: 'Parse error' }], body: ['`x` is used but never defined.'] }),
+      run: () => h.call('POST', `/v1/cards/f${n}/draw-fault`, h.owner, { version: 1, renderer: '12.4.0', diagrams: [{ source: 'flowchart TD\n  A --> B', error: 'Parse error' }], body: ['`x` is used but never defined.'] }),
     };
   } },
   { name: 'POST /v1/unlock, a right key', setup: async () => {

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tests for check-pr-body-prose.sh. Run `vale sync` first.
+# Tests for check-pr-body-prose.sh. The rules are vendored in .github/vale/styles,
+# and .vale.ini declares no package, so this reads the copy the repository carries.
 #
 # The same body must get the same verdict under any file name. A body named
 # without .md once passed with 0 alerts because Vale applied no rules to it.
@@ -36,6 +37,11 @@ for name in body.md body body.txt; do
 	expect 0 "a body without alerts passes when named $name" "$tmp/clean-$name"
 done
 expect 2 "a missing body cannot be checked" "$tmp/missing.md"
+
+# The vendored styles must load. A noslop error is the proof: it comes from a
+# style with no package behind it, so no download can stand in for a missing copy.
+printf '%s\n' 'The validator engine the gate uses rejects the body.' >"$tmp/noslop.md"
+expect 1 "a vendored noslop rule reports, so the rules the repository carries load" "$tmp/noslop.md"
 
 printf '%d passed, %d failed\n' "$pass" "$fail"
 [[ $fail == 0 ]]

@@ -176,6 +176,24 @@ export function movePin(pins, pin, delta) {
   return next;
 }
 
+/** The most characters a tag key or value has, as the inbox reports it, or its default when an older inbox does not. */
+export const tagChars = (state) => (Number.isInteger(state && state.settings && state.settings.maxTagChars) ? state.settings.maxTagChars : 64);
+
+/** A tag key or value cut to the limit, the way the inbox cuts it: `slice` counts the same units its own `tagText` counts,
+ * so the page never keeps a length the inbox would store or show another way. */
+export const tagSide = (text, chars) => String(text ?? '').trim().slice(0, chars);
+
+/** Whether a Group by value is one the inbox takes: the choices it knows, or a tag key that fits the tag limit, counted
+ * the way the inbox counts it. The page copies a device's stored choice only through this, so a key the inbox would
+ * refuse never reaches it. */
+export function groupByFits(groupBy, maxTagChars) {
+  if (['none', 'priority', 'agent', 'recency'].includes(groupBy)) return true;
+  if (typeof groupBy !== 'string' || !groupBy.startsWith('tag:')) return false;
+  const key = groupBy.slice(4).trim();
+  const chars = tagChars({ settings: { maxTagChars } });
+  return key.length >= 1 && tagSide(key, chars).length === key.length;
+}
+
 /** The card states that wait for the person. A notice for a card in any other state has outlived its card. */
 export const WAITING_STATES = ['open', 'orphaned', 'held'];
 
@@ -206,7 +224,10 @@ export function buildQueue(state, groupBy, pins = [], collapsed = new Set(), opt
     ? (a, b) => asked(a) - asked(b) || changedAt(b) - changedAt(a) || rank(a) - rank(b) || a.id.localeCompare(b.id)
     : (a, b) => asked(a) - asked(b) || rank(a) - rank(b) || a.createdAt - b.createdAt;
   const pending = visible.filter((c) => waiting(st(c))).sort(compare);
-  const tagOf = (c, key) => String((c.tags || {})[key] || '').trim();
+  // A tag reads cut to the inbox's tag limit, which is what the inbox stores and what a card's summary carries, so the
+  // page groups and pins the same value the person sees, even on a tag stored longer before the limit.
+  const chars = tagChars(state);
+  const tagOf = (c, key) => tagSide((c.tags || {})[key], chars);
   // The inbox's own cards come first, above every pinned group and every Group by choice, so an approval never waits
   // behind a pin. A system card keeps out of the groups, even when it carries the tag a pin matches.
   const systems = pending.filter((c) => c.kind === 'system');
@@ -214,11 +235,13 @@ export function buildQueue(state, groupBy, pins = [], collapsed = new Set(), opt
   // Each pin is a group below them, and a card that matches two pins goes to the oldest one. A tag pin matches the tag
   // it names, and an agent pin the agent that posted the card. Its heading names the tag and value, or the agent as the
   // person knows it: the name its session reports, else the one on its newest card, else its id.
-  const pinMatches = (pin, c) => (Array.isArray(pin) ? tagOf(c, pin[0]) === pin[1] : c.agent === pin?.agent);
+  // Each side of a tag pin is cut to the same limit, so a pin stored before a lower limit still matches the card whose tag
+  // the person sees, and its heading reads the length the summary carries.
+  const pinMatches = (pin, c) => (Array.isArray(pin) ? tagOf(c, pin[0]) === tagSide(pin[1], chars) && tagSide(pin[0], chars).length > 0 : c.agent === pin?.agent);
   const pinOf = (c) => pins.findIndex((pin) => pinMatches(pin, c));
   const pinned = pins.map((pin, i) => ({
     pin,
-    title: Array.isArray(pin) ? `${pin[0]}: ${pin[1]}` : agentName(pin?.agent ?? '', visible, state.presence),
+    title: Array.isArray(pin) ? `${tagSide(pin[0], chars)}: ${tagSide(pin[1], chars)}` : agentName(pin?.agent ?? '', visible, state.presence),
     id: Array.isArray(pin) ? groupId('pin', pin[0], pin[1]) : groupId('agent-pin', pin?.agent ?? ''),
     items: others.filter((c) => pinOf(c) === i),
   }));

@@ -60,6 +60,12 @@ export interface Queue {
 export const WAITING_STATES: string[];
 /** The ids of the cards that wait for the person. */
 export function waitingIds(state: InboxState): Set<string>;
+/** The tag limit the inbox reports, or the default when an older inbox sends none. */
+export function tagChars(state: Pick<InboxState, 'settings'> | undefined): number;
+/** A tag key or value cut to the limit, the way the inbox cuts it. */
+export function tagSide(text: string | undefined, chars: number): string;
+/** Whether a Group by value is one the inbox takes: a choice it knows, or a tag key that fits the tag limit. */
+export function groupByFits(groupBy: string, maxTagChars?: number): boolean;
 /** The clock, time zone and first day of the week the last-modified grouping reads. They default to this runtime's,
  * so the inbox's own build of the queue (for pushes) and the page both land on the same groups. */
 export interface QueueClock {

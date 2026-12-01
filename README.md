@@ -28,7 +28,7 @@ These steps take a machine with only a coding harness on it to a full setup. A c
 - **Node 22.18 or later.** The `your-attention` command runs on it. Check with `node --version`.
 - **git**, to get the code.
 - **A coding harness**, such as Claude Code, pi, or any agent that herdr runs. Your agents post cards from it.
-- **A browser.** The inbox is a web page.
+- **A browser.** The inbox is a web page. Diagrams need a browser that parses ES2022, as Safari 16.4, Chrome 94 and Firefox 93 do, and a few kinds of diagram also call `Object.groupBy`, which Safari 17.4, Chrome 117 and Firefox 119 added, so a browser between the two shows those diagrams' source instead of the drawing.
 
 ### 2. Choose a home for the inbox
 

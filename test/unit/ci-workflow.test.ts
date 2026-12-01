@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { describe, it } from 'node:test';
-import { workflowJobs } from './workflow.ts';
+import { commands, workflowJobs } from './workflow.ts';
 
 const CI = fs.readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
 const jobs = [...workflowJobs(CI)];
@@ -49,5 +49,38 @@ describe('the jobs that run the test suites', () => {
     // check turning red. The name and the required checks change in the same commit.
     assert.equal(line(jobsRunning('test:unit')[0]![1], 'name'), 'test (unit, ${{ matrix.os }})');
     assert.equal(line(jobsRunning('test:integration')[0]![1], 'name'), 'test (integration, ${{ matrix.os }})');
+  });
+});
+
+// Issue #379: the ubuntu cell of the integration job logged `ok 57 - your-attention secret age # SKIP age, age-keygen,
+// script or mkfifo is missing`, because its image holds no age, so the suite tested nothing there. The image installs
+// age, and a check reads the run's TAP report and fails the job when that suite skips again.
+describe('the secret age suite runs on ubuntu rather than skipping', () => {
+  const integration = jobsRunning('test:integration')[0]![1];
+
+  // A step may name a file on the dash line, on the line after `run:`, or inside a `run: |` block, so the check reads
+  // every line that is not a comment.
+  it('reads a step written three ways, and skips the lines that only talk about one', () => {
+    for (const block of ["      - run: cp age-plugin-se /usr/local/bin", "        run: |\n          cp age-plugin-se /usr/local/bin", "        env:\n          PLUGIN: age-plugin-se"]) {
+      assert.match(commands(block), /age-plugin-se/, block);
+    }
+    const commented = '      # no age-plugin-se on the PATH here\n      # --test-reporter=tap requires-suites.ts\n      - run: npm ci';
+    assert.doesNotMatch(commands(commented), /age-plugin-se|--test-reporter=tap|require-suites/);
+    assert.match(commented, /age-plugin-se/);
+  });
+
+  it('installs age on the ubuntu cell, and no stand-in plugin, which the suite makes for itself', () => {
+    assert.match(commands(integration), /if: matrix\.os == 'ubuntu-latest'\n {8}run: sudo apt-get .*install -y -qq age\b/,
+      'the ubuntu cell does not install age, so the suite skips there');
+    // A plugin on the PATH would let the suite pass wherever the machine has one, which is the state #379 fixed.
+    assert.doesNotMatch(commands(integration), /age-plugin-se/,
+      'a step puts a stand-in age-plugin-se on the PATH, so the suite stops proving it brings its own');
+  });
+
+  it('writes the TAP report, and fails the job when the suite skips in it', () => {
+    assert.match(commands(integration), /--test-reporter=tap --test-reporter-destination=\S*integration\.tap/,
+      'the integration run writes no TAP report, so nothing can read whether the suite skipped');
+    assert.match(commands(integration), /scripts\/require-suites\.ts "\$\{\{ runner\.temp \}\}\/integration\.tap" "your-attention secret age"/,
+      'no step fails the job when the secret age suite skips');
   });
 });

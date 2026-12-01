@@ -91,12 +91,12 @@ describe('checks on the client', () => {
     assert.equal((await report(hosted.owner, { version: card.version + 1, diagrams: [diagram] })).status, 409, 'a report on another version changes nothing');
     assert.equal((await report(hosted.owner, { version: card.version, diagrams: [{ source: 'graph LR; X', error: 'no' }] })).status, 400, 'a diagram the card does not show is not its fault');
     assert.equal((await report(hosted.owner, null)).status, 409, 'a report without a version is for no version');
-    const ok = await report(hosted.owner, { version: card.version, renderer: '11.17.2', diagrams: [diagram], body: ['`b` is used but never defined.'] });
+    const ok = await report(hosted.owner, { version: card.version, renderer: '12.4.0', diagrams: [diagram], body: ['`b` is used but never defined.'] });
     assert.equal(ok.status, 200);
     const back = heard.find((e) => e.type === 'returned');
     assert.ok(back && back.type === 'returned');
     assert.equal(back.by, 'The inbox page');
-    assert.match(back.reason, /The Mermaid diagram in text, the diagram on line 3 does not parse, so the page could not draw it, and the inbox sent the card back\. Mermaid 11\.17\.2 says:\nParse error on line 2/);
+    assert.match(back.reason, /The Mermaid diagram in text, the diagram on line 3 does not parse, so the page could not draw it, and the inbox sent the card back\. Mermaid 12\.4\.0 says:\nParse error on line 2/);
     assert.match(back.reason, /the page cannot draw all of this body, so the inbox sent the card back:\n- `b` is used but never defined\./);
     assert.equal(hosted.inbox.getCard('d').closed?.kind, 'returned');
     // A second page reports the same card: it is back with its agent already, and nothing more happens.

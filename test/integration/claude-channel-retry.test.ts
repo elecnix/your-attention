@@ -218,19 +218,40 @@ child.on('exit', (code) => process.exit(code ?? 0));
     };
     const wrapper = parent('dev', FLAG);
     const allowlisted = parent('channels', CHANNELS);
+    // The plugin starts its server through this runner, so the harness is the server's grandparent.
+    const runner = path.join(h.home, 'claude-plugin-runner.mjs');
+    fs.writeFileSync(runner, `import { spawn } from 'node:child_process';
+// The plugin's runner ignores its own arguments and starts the channel it ships, as the real one does.
+const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', ${JSON.stringify(CLI)}, 'claude-channel'], { stdio: 'inherit', env: process.env });
+child.on('exit', (code) => process.exit(code ?? 0));
+`);
     const presenceOf = async (session: string): Promise<{ channelOff?: boolean } | undefined> =>
       ((await h.stored()) as { presence: Record<string, { channelOff?: boolean }> }).presence[`claude:${session}`];
     const without = await connectChannel('startup-session-2', process.execPath, CHANNEL_ARGS);
     const flagged = await connectChannel('startup-session-3', process.execPath, [wrapper, CLI]);
     const listed = await connectChannel('startup-session-4', process.execPath, [allowlisted, CLI]);
+    const behindRunner = await connectChannel('startup-session-5', process.execPath, [wrapper, runner]);
+    // The plugin's real command line has no node flag before the runner script, so ps's option scan drops the script.
+    const bare = path.join(h.home, 'claude-parent-bare.mjs');
+    fs.writeFileSync(bare, `import { spawn } from 'node:child_process';
+process.title = 'claude ${FLAG}';
+const [script] = process.argv.slice(2);
+const child = spawn(process.execPath, [script], { stdio: 'inherit', env: process.env });
+child.on('exit', (code) => process.exit(code ?? 0));
+`);
+    const bareRunner = await connectChannel('startup-session-6', process.execPath, [bare, runner]);
     try {
       assert.equal((await presenceOf('startup-session-2'))?.channelOff, true);
       assert.equal((await presenceOf('startup-session-3'))?.channelOff, undefined);
       assert.equal((await presenceOf('startup-session-4'))?.channelOff, undefined, 'the allowlisted --channels form names this plugin too');
+      assert.equal((await presenceOf('startup-session-5'))?.channelOff, undefined, 'the harness is found above the plugin runner');
+      assert.equal((await presenceOf('startup-session-6'))?.channelOff, undefined, 'the raw runner line is read when the option scan keeps only node');
     } finally {
       await without.close();
       await flagged.close();
       await listed.close();
+      await behindRunner.close();
+      await bareRunner.close();
     }
   });
 });

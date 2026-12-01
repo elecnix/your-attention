@@ -21,6 +21,10 @@ const SETTLE_TOUCH_MS = 350;
 /** The remarks of an answer that has none, as one value, so an omitted `sent` prop keeps the effect's dependencies still. */
 const NONE = [];
 const LABEL = 'Comment on the selected text';
+/** What the form calls itself when it changes a remark the list already holds, before the quote it names. */
+const EDIT_LABEL = 'Edit the comment on';
+/** A quote as a button names it: whole when it is short, and cut where it would make the name too long to hear. */
+const quoteName = (quote) => ` "${quote.length > 40 ? `${quote.slice(0, 40)}…` : quote}"`;
 
 export const remarksKey = (id) => `remarks:${id}`;
 
@@ -41,8 +45,9 @@ export function writeRemarks(id, list) {
 // a card whose id ends in `:draft` would take the same key. The other prefix cannot be any card's remarks key.
 const draftKey = (id) => `remark-draft:${id}`;
 
-/** The remark a person typed and has not added yet: the words it is about, and the text so far. A click elsewhere closes
- * the form without taking the text, and the next opening of the form over the same words brings it back. */
+/** The remark a person typed and has not added yet: the words it is about, and the text so far. Escape, Cancel and a click
+ * outside an empty form close it without taking the text, and the next opening of the form over the same words brings it
+ * back. A form that holds text stays open on a click outside, so the person keeps both it and the words it quotes. */
 function readDraft(id) {
   const saved = store.get(draftKey(id));
   return saved && typeof saved.quote === 'string' && typeof saved.text === 'string' ? saved : undefined;
@@ -135,8 +140,12 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
   // phone scrolls as its keyboard opens.
   const [iconShown, setIconShown] = React.useState(false);
   // The form's own copy of the anchor, taken when the icon opens it. The selection collapses as the field takes focus, and
-  // a scroll or a click elsewhere may clear the icon, but neither may take the form and its words away.
+  // a scroll or a click elsewhere may clear the icon, but neither may take the form and its words away. The form is open
+  // over those words, or over one remark of the list it is changing, and `text` says what it holds so the rule that closes
+  // it can tell a form with words from an empty one.
   const [draft, setDraft] = React.useState(null);
+  const [text, setText] = React.useState('');
+  const holds = !!text.trim();
   const [away, setAway] = React.useState([]);
   React.useEffect(() => { setList(readRemarks(card.id)); }, [card.id, resetAt]);
 
@@ -163,8 +172,32 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
     return () => { cancelAnimationFrame(frame); watch?.disconnect(); };
   }, [boxRef, list, sent, card.version]);
 
+  // The one rule that closes the form. A click elsewhere drops a selection, and the same words cannot be selected again, so
+  // a form that holds words goes only when the person closes it, or when the card does. Cancel and Escape close it and keep
+  // the text for the next opening over those words. Everything that closes the form comes through here.
+  const iconRef = React.useRef(null);
+  const close = (why) => {
+    if (!draft) return;
+    if (why === 'outside' && holds) return;
+    const opened = draft;
+    setDraft(null);
+    setText('');
+    // The person who closes it gets the icon back over the words it opened with, or over a selection they still have. The
+    // field's focus ended the selection the icon was drawn over, so the form's own copy answers for it. A remark that was
+    // just added, and a form that edits the list, have no selection to go back to.
+    if (why !== 'person' || opened.edit !== undefined) return;
+    const a = (boxRef.current ? anchorIn(boxRef.current) : undefined) ?? opened;
+    setAnchor(a);
+    setIconShown(!!a);
+    if (a) setTimeout(() => iconRef.current?.focus(), 0);
+  };
+  // The listeners are registered once, so they read the newest close and text through the ref rather than the render that
+  // registered them.
+  const shut = React.useRef(close);
+  shut.current = close;
+
   React.useEffect(() => {
-    if (!enabled) { setAnchor(null); setIconShown(false); setDraft(null); return; }
+    if (!enabled) { setAnchor(null); setIconShown(false); setDraft(null); setText(''); return; }
     const box = boxRef.current;
     if (!box) return;
     let timer = 0;
@@ -173,11 +206,13 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
     const show = (a) => { setAnchor(a); setIconShown(!!a); };
     const read = () => later(settle, () => show(anchorIn(box)));
     // A pointer that lands outside this module starts over: a click elsewhere drops the icon, and a drag builds a new one.
+    // A pointer outside the form closes it when it holds nothing, and leaves it with its words when it does. A field
+    // elsewhere on the card still takes the focus: it is the form, not the focus, that stays.
     const down = (e) => {
       if (e.target instanceof Element && e.target.closest('.anchors')) return;
       setAnchor(null);
       setIconShown(false);
-      setDraft(null);
+      shut.current?.('outside');
     };
     // A release ends a drag with a selection already made, which changes no selection again. A release inside this module,
     // such as the click on Cancel, is not a new selection: the field's focus has ended the old one, and reading it would
@@ -225,30 +260,34 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
     };
   }, [enabled, boxRef, card.id]);
 
-  const iconRef = React.useRef(null);
-  // Closing the form brings the icon back over the words it was opened with, or over a selection the person still has.
-  // The field's focus ended the selection the icon was drawn over, so the form's own copy answers for it.
-  const close = () => {
-    const opened = draft;
-    setDraft(null);
-    const a = (boxRef.current ? anchorIn(boxRef.current) : undefined) ?? opened;
-    setAnchor(a);
-    setIconShown(!!a);
-    if (a) setTimeout(() => iconRef.current?.focus(), 0);
-  };
+  // A form with words in it keeps them: an icon or an edit that opened another form would take the text it holds.
+  const mayOpen = () => !holds;
   // The form opens with what the person typed last time on these words, if anything, so a click elsewhere loses nothing.
   const openForm = (a) => {
+    if (!mayOpen()) return;
     const saved = readDraft(card.id);
-    setDraft({ ...a, text: saved && saved.quote === a.quote ? saved.text : '' });
+    const kept = saved && saved.quote === a.quote ? saved.text : '';
+    setText(kept);
+    setDraft({ ...a, text: kept });
+  };
+  // Edit opens the same form over one remark of the list, in its place, so the remark can be changed and added again.
+  const edit = (i) => {
+    if (!mayOpen() || !list[i]) return;
+    setText(list[i].text);
+    setDraft({ quote: list[i].quote, edit: i, text: list[i].text });
   };
   const add = (remark) => {
-    const text = remark.trim();
-    if (!draft || !text) return;
-    const next = [...list, { quote: draft.quote, text }];
+    if (!draft) return;
+    const words = remark.trim();
+    if (!words) return;
+    const next = draft.edit === undefined
+      ? [...list, { quote: draft.quote, text: words }]
+      : list.map((r, j) => (j === draft.edit ? { quote: r.quote, text: words } : r));
     writeRemarks(card.id, next);
-    writeDraft(card.id, undefined);
+    // An edited remark is not a typed remark waiting for its words, so it leaves any stored draft as it was.
+    if (draft.edit === undefined) writeDraft(card.id, undefined);
     setList(next);
-    setDraft(null);
+    close('added');
     // The person has said what they had to say about those words, so the selection goes with the form.
     setAnchor(null);
     setIconShown(false);
@@ -258,16 +297,36 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
     const next = list.filter((_, j) => j !== i);
     writeRemarks(card.id, next);
     setList(next);
+    // The list moved under a form that edits it: the edit goes with the remark it was changing, or follows its own one.
+    if (draft?.edit === i) close('removed');
+    else if (draft?.edit !== undefined && i < draft.edit) setDraft({ ...draft, edit: draft.edit - 1 });
   };
 
+  const editing = draft?.edit;
+  const formProps = draft ? {
+    quote: draft.quote, draft: draft.text, onAdd: add, onClose: () => close('person'),
+    // The form keeps its own text, and the card keeps what it read: a removal that moves the form to another item draws it
+    // again with what the person has typed so far. A typed remark waits for its words; an edit keeps the stored draft.
+    onType: (v) => {
+      setText(v);
+      setDraft((d) => (d ? { ...d, text: v } : d));
+      if (draft.edit === undefined) writeDraft(card.id, { quote: draft.quote, text: v });
+    },
+  } : null;
+
   return h('div', { className: 'anchors' },
-    anchor && iconShown && enabled && h(AnchorIcon, { anchor, iconRef, onClick: () => openForm(anchor) }),
-    draft && enabled && h(AnchorForm, {
-      quote: draft.quote, left: draft.formLeft, top: draft.formTop, width: draft.formWidth,
-      draft: draft.text, onType: (text) => writeDraft(card.id, { quote: draft.quote, text }),
-      onAdd: add, onClose: close,
+    anchor && iconShown && enabled && !holds && h(AnchorIcon, { anchor, iconRef, onClick: () => openForm(anchor) }),
+    enabled && draft && editing === undefined && h(AnchorForm, {
+      ...formProps, left: draft.formLeft, top: draft.formTop, width: draft.formWidth,
     }),
-    enabled && h(AnchorList, { list, away, onRemove: remove, head: list.length === 1 ? 'Your comment on the text, waiting with the answer' : `Your ${list.length} comments on the text, waiting with the answer` }),
+    enabled && h(AnchorList, {
+      list, away, onRemove: remove, onEdit: edit, hold: holds, editing,
+      form: enabled && formProps && editing !== undefined ? h(AnchorForm, {
+        ...formProps, inline: true, label: `${EDIT_LABEL}${quoteName(draft.quote)}`,
+        fieldLabel: `Change the comment on${quoteName(draft.quote)}`, action: 'Save comment',
+      }) : null,
+      head: list.length === 1 ? 'Your comment on the text, waiting with the answer' : `Your ${list.length} comments on the text, waiting with the answer`,
+    }),
     enabled && sent.length > 0 && h(AnchorList, { list: sent, away: away.slice(list.length), head: sent.length === 1 ? 'Your comment on the text, sent with the answer' : `Your ${sent.length} comments on the text, sent with the answer` }));
 }
 
@@ -282,9 +341,11 @@ export function AnchorIcon({ anchor, onClick, iconRef }) {
   }, h(Icon, null));
 }
 
-/** The form under the selection: the words it is about, a text box, and Add comment or Cancel. Escape and Cancel close it
- * without adding the remark, and the text stays with the card, so the next opening of the form brings it back. */
-export function AnchorForm({ quote, left, top, width, onAdd, onClose, draft = '', onType }) {
+/** The form under the selection, or in a remark's place in the list: the words it is about, a text box, and its button or
+ * Cancel. Escape and Cancel close it without adding the remark, and the text stays with the card, so the next opening of
+ * the form over the same words brings it back. `inline` draws it where a remark of the list sits, and `label`,
+ * `fieldLabel` and `action` say that it changes that remark rather than adding one. */
+export function AnchorForm({ quote, left, top, width, onAdd, onClose, draft = '', onType, inline = false, label = LABEL, fieldLabel = 'Your comment on the selected text', action = 'Add comment' }) {
   const [text, setText] = React.useState(draft);
   const send = () => { if (text.trim()) onAdd(text); };
   const key = (e) => {
@@ -292,31 +353,35 @@ export function AnchorForm({ quote, left, top, width, onAdd, onClose, draft = ''
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); }
   };
   return h('div', {
-    className: 'anchor-form', role: 'dialog', 'aria-label': LABEL, onKeyDown: key,
-    style: { left, top, width },
+    className: inline ? 'anchor-form inline' : 'anchor-form', role: 'dialog', 'aria-label': label, onKeyDown: key,
+    style: inline ? undefined : { left, top, width },
   },
     h('div', { className: 'anchor-quote' }, quote),
     h('textarea', {
       className: 'anchor-input', autoFocus: true, rows: 2, maxLength: MAX_REMARK, value: text,
-      placeholder: 'What about these words?', 'aria-label': 'Your comment on the selected text',
+      placeholder: 'What about these words?', 'aria-label': fieldLabel,
       onChange: (e) => { setText(e.target.value); onType?.(e.target.value); }, onKeyDown: key,
     }),
     h('div', { className: 'anchor-buttons' },
-      h('button', { type: 'button', className: 'btn primary', disabled: !text.trim(), onClick: send }, 'Add comment'),
+      h('button', { type: 'button', className: 'btn primary', disabled: !text.trim(), onClick: send }, action),
       h('button', { type: 'button', className: 'btn', onClick: onClose }, 'Cancel')));
 }
 
-/** The remarks a card waits with, each under the words it quotes. A remark whose words the agent revised away says so,
- * and keeps its quote: the agent still reads which words the comment was about. */
-export function AnchorList({ list, away = [], onRemove, head }) {
+/** The remarks a card waits with, each under the words it quotes, with Edit and Remove beside each one. A remark whose
+ * words the agent revised away says so, and keeps its quote: the agent still reads which words the comment was about. */
+export function AnchorList({ list, away = [], onRemove, onEdit, editing, form, hold = false, head }) {
   if (!list.length) return null;
   return h('div', { className: 'anchor-list' },
     h('div', { className: 'anchor-head' }, head ?? `Your ${list.length} comments on the text, waiting with the answer`),
     list.map((r, i) => h('div', { className: 'anchor-item', key: `${i}:${r.quote}` },
-      h('div', { className: 'anchor-quote' }, r.quote),
-      h('div', { className: 'anchor-text' }, r.text),
-      away[i] && h('div', { className: 'anchor-gone' }, 'These words are no longer on the card. Your comment keeps the quote, and the agent reads it with the text it was about.'),
-      onRemove && h('button', { type: 'button', className: 'btn small', 'aria-label': `Remove the comment on "${r.quote.length > 40 ? `${r.quote.slice(0, 40)}…` : r.quote}"`, onClick: () => onRemove(i) }, 'Remove'))));
+      i === editing && form
+        ? form
+        : [h('div', { className: 'anchor-quote', key: 'quote' }, r.quote),
+          h('div', { className: 'anchor-text', key: 'text' }, r.text),
+          away[i] && h('div', { className: 'anchor-gone', key: 'gone' }, 'These words are no longer on the card. Your comment keeps the quote, and the agent reads it with the text it was about.')],
+      h('div', { className: 'anchor-actions' },
+        onEdit && i !== editing && h('button', { type: 'button', className: 'btn small', disabled: hold, 'aria-label': `Edit the comment on${quoteName(r.quote)}`, onClick: () => onEdit(i) }, 'Edit'),
+        onRemove && h('button', { type: 'button', className: 'btn small', 'aria-label': `Remove the comment on${quoteName(r.quote)}`, onClick: () => onRemove(i) }, 'Remove')))));
 }
 
 /** The comment icon: a speech bubble, the way a document editor shows one. */

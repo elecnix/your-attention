@@ -95,7 +95,19 @@ const listOnCard = (text, props) => mount(h('div', null, cardHead(), h(LinkedTex
 
 // The agent revised the card, so the words the second remark quotes are gone from it, and the remark says so.
 export const OnTheCardWithARevision = {
-  render: () => listOnCard('Ship the migration in the next release. Take a backup first.', { away: [false, true], onRemove: () => {} }),
+  render: () => listOnCard('Ship the migration in the next release. Take a backup first.', { away: [false, true], onRemove: () => {}, onEdit: () => {} }),
+};
+
+// One waiting remark is being changed: the form takes its place in the list, with its quote and its text, while the other
+// remark keeps its own Edit and Remove.
+export const EditingAWaitingRemark = {
+  render: () => listOnCard(TEXT, {
+    onRemove: () => {}, onEdit: () => {}, editing: 1,
+    form: h(AnchorForm, {
+      inline: true, quote: TWO_REMARKS[1].quote, draft: 'Who rehearses it, and by when?', action: 'Save comment',
+      label: `Edit the comment on "${TWO_REMARKS[1].quote}"`, onAdd: () => {}, onClose: () => {},
+    }),
+  }),
 };
 
 // The answer went, so the card lists its remarks as sent: the same quotes under the same text, with nothing left to remove.
