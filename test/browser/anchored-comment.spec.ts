@@ -294,7 +294,7 @@ test('a quote that crosses an inline element is still on the card', async ({ pag
   await expect(page.locator('.anchors .anchor-gone')).toHaveCount(0);
 });
 
-test('a typed remark survives the form closing', async ({ page }) => {
+test('a click outside the form leaves it open while it holds text', async ({ page }) => {
   const card = await textCard();
   await inbox.open(page);
   await focus(page, card.title);
@@ -302,13 +302,142 @@ test('a typed remark survives the form closing', async ({ page }) => {
   await expect(icon(page)).toBeVisible();
   await icon(page).click();
   await form(page).getByRole('textbox').fill('Check that it restores.');
-  // A click elsewhere closes the form. What the person typed waits for the next time they open it on those words.
+  // The click drops the selection, and a person cannot select exactly the same words again, so the form stays with them.
+  await page.locator('.focus-card .card-title').click();
+  await page.waitForTimeout(400);
+  await expect(form(page)).toBeVisible();
+  await expect(form(page).getByRole('textbox')).toHaveValue('Check that it restores.');
+  // A field elsewhere on the page takes focus, and the form stays drawn with its words.
+  const search = page.locator('.search-field');
+  await search.click();
+  await expect(search).toBeFocused();
+  await page.waitForTimeout(400);
+  await expect(form(page)).toBeVisible();
+  await expect(form(page).getByRole('textbox')).toHaveValue('Check that it restores.');
+  // While the form holds text, a new selection offers no icon that would open another form over the words it holds.
+  await dragOver(page, '.focus-card .card-text', 'keep a rollback that has been rehearsed');
+  await page.waitForTimeout(400);
+  await expect(icon(page)).toHaveCount(0);
+  await form(page).getByRole('button', { name: 'Add comment' }).click();
+  await expect(form(page)).toBeHidden();
+  await expect(page.locator('.anchors .anchor-text')).toHaveText('Check that it restores.');
+});
+
+test('a click outside an empty form closes it', async ({ page }) => {
+  const card = await textCard();
+  await inbox.open(page);
+  await focus(page, card.title);
+  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await expect(form(page)).toBeVisible();
   await page.locator('.focus-card .card-title').click();
   await expect(form(page)).toBeHidden();
+});
+
+test('a form that holds text does not follow the person to the next card', async ({ page }) => {
+  const first = await textCard();
+  const second = await textCard();
+  await inbox.open(page);
+  await focus(page, first.title);
+  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await form(page).getByRole('textbox').fill('Check that it restores.');
+  // The queue moves to the other card, and the form belongs to the card it was opened on: it goes with it.
+  await page.locator('.queue .q', { hasText: second.title }).click();
+  await expect(page.locator('.focus-card .card-title')).toHaveText(second.title);
+  await expect(form(page)).toHaveCount(0);
+  await expect(page.locator('.anchors .anchor-item')).toHaveCount(0);
+  // A remark added on the second card is the second card's, and the first card keeps its typed draft.
+  await dragOver(page, '.focus-card .card-text', 'keep a rollback that has been rehearsed');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await expect(form(page).getByRole('textbox')).toHaveValue('');
+  await form(page).getByRole('textbox').fill('Who rehearses it?');
+  await form(page).getByRole('button', { name: 'Add comment' }).click();
+  const kept = await page.evaluate(({ a, b }) => [localStorage.getItem(`remarks:${a}`), localStorage.getItem(`remarks:${b}`), localStorage.getItem(`remark-draft:${a}`)], { a: first.id, b: second.id });
+  expect(kept[0]).toBeNull();
+  expect(kept[1]).toContain('Who rehearses it?');
+  expect(kept[2]).toContain('Check that it restores.');
+  // Back on the first card, opening the form over the same words shows the text the first card was waiting with.
+  await focus(page, first.title);
   await dragOver(page, '.focus-card .card-text', 'Take a backup first');
   await expect(icon(page)).toBeVisible();
   await icon(page).click();
   await expect(form(page).getByRole('textbox')).toHaveValue('Check that it restores.');
+});
+
+test('Escape keeps the typed text for the next opening over the same words', async ({ page }) => {
+  const card = await textCard();
+  await inbox.open(page);
+  await focus(page, card.title);
+  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await form(page).getByRole('textbox').fill('Check that it restores.');
+  await page.keyboard.press('Escape');
+  await expect(form(page)).toBeHidden();
+  await page.locator('.focus-card .card-title').click();
+  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await expect(form(page).getByRole('textbox')).toHaveValue('Check that it restores.');
+});
+
+test('Edit changes a waiting remark in its place, and Remove still works', async ({ page }) => {
+  const card = await textCard();
+  await inbox.open(page);
+  await focus(page, card.title);
+  const add = async (needle: string, text: string) => {
+    await dragOver(page, '.focus-card .card-text', needle);
+    await expect(icon(page)).toBeVisible();
+    await icon(page).click();
+    await form(page).getByRole('textbox').fill(text);
+    await form(page).getByRole('button', { name: 'Add comment' }).click();
+    await expect(form(page)).toBeHidden();
+  };
+  await add('Ship the migration on Friday', 'Not Friday.');
+  await add('Take a backup first', 'Check that it restores.');
+  await add('keep a rollback that has been rehearsed', 'Who rehearses it?');
+  const items = page.locator('.anchors .anchor-item');
+  await expect(items).toHaveCount(3);
+
+  // Each button names the quote it acts on, and the form says it edits that remark rather than adding one.
+  await page.getByRole('button', { name: 'Edit the comment on "Take a backup first"' }).click();
+  const editing = page.getByRole('dialog', { name: 'Edit the comment on "Take a backup first"' });
+  await expect(editing).toBeVisible();
+  await expect(editing.locator('.anchor-quote')).toHaveText('Take a backup first');
+  const field = editing.getByRole('textbox');
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue('Check that it restores.');
+  // A click outside keeps the edit open, as it keeps a new remark's form.
+  await page.locator('.focus-card .card-title').click();
+  await page.waitForTimeout(400);
+  await expect(editing).toBeVisible();
+  // Cancel leaves the remark as it was.
+  await editing.getByRole('button', { name: 'Cancel' }).click();
+  await expect(editing).toBeHidden();
+  await expect(items.nth(1).locator('.anchor-text')).toHaveText('Check that it restores.');
+
+  await page.getByRole('button', { name: 'Edit the comment on "Take a backup first"' }).click();
+  await editing.getByRole('textbox').fill('Restore it on staging first.');
+  await editing.getByRole('button', { name: 'Save comment' }).click();
+  await expect(editing).toBeHidden();
+  await expect(items).toHaveCount(3);
+  await expect(items.locator('.anchor-quote')).toHaveText(['Ship the migration on Friday', 'Take a backup first', 'keep a rollback that has been rehearsed']);
+  await expect(items.locator('.anchor-text')).toHaveText(['Not Friday.', 'Restore it on staging first.', 'Who rehearses it?']);
+  // The edit is not a typed remark waiting for the same words: a new form over them opens empty.
+  expect(await page.evaluate((id) => localStorage.getItem(`remark-draft:${id}`), card.id)).toBeNull();
+
+  await page.getByRole('button', { name: 'Remove the comment on "Ship the migration on Friday"' }).click();
+  await expect(items).toHaveCount(2);
+  await expect(items.locator('.anchor-text')).toHaveText(['Restore it on staging first.', 'Who rehearses it?']);
+  await page.getByRole('button', { name: 'Send answer' }).click();
+  await expect.poll(async () => (await inbox.detail(card.id)).answer?.comments).toEqual([
+    { quote: 'Take a backup first', text: 'Restore it on staging first.' },
+    { quote: 'keep a rollback that has been rehearsed', text: 'Who rehearses it?' },
+  ]);
 });
 
 test('the icon Cancel brings back stays after the click settles', async ({ page }) => {
@@ -360,7 +489,7 @@ test('a card whose id ends in draft keeps its own keys', async ({ page }) => {
   await expect(icon(page)).toBeVisible();
   await icon(page).click();
   await form(page).getByRole('textbox').fill('Draft of the first card.');
-  await page.locator('.focus-card .card-title').click();
+  await page.keyboard.press('Escape');
   await expect(form(page)).toBeHidden();
   // A remark on the other card writes its list, which must not be the first card's typed remark.
   await focus(page, other.title);
