@@ -55,14 +55,24 @@ export const MERMAID_VERSION = '12.4.0';
 let mermaidLoad = null;
 let drawing = Promise.resolve();
 let drawn = 0;
+// The bundle is built for the syntax of 2022, and a few of its diagram parsers call Object.groupBy, which Safari 17.4,
+// Chrome 117 and Firefox 119 added. A browser short of either shows the diagram's source and reports nothing, so a drawing
+// the page cannot attempt never sends the person's card back to its agent.
+const rendererRuns = () => typeof Object.groupBy === 'function';
+/** A renderer the page cannot use: the diagram shows its source, and the page tells the inbox nothing about it. */
+function unloaded(script) {
+  script?.remove();
+  return Object.assign(new Error('the diagram renderer did not load'), { unloaded: true });
+}
 function loadMermaid() {
   mermaidLoad ??= new Promise((resolve, reject) => {
     const s = document.createElement('script');
     s.src = `${BASE}vendor/mermaid.min.js?v=${MERMAID_VERSION}`;
-    s.onload = () => resolve(window.mermaid);
-    s.onerror = () => { mermaidLoad = null; s.remove(); reject(Object.assign(new Error('the diagram renderer did not load'), { unloaded: true })); };
+    // A classic script that fails to parse still fires load, and leaves window.mermaid undefined.
+    s.onload = () => (window.mermaid ? resolve(window.mermaid) : reject(unloaded(s)));
+    s.onerror = () => reject(unloaded(s));
     document.head.append(s);
-  });
+  }).catch((e) => { mermaidLoad = null; throw e; });
   return mermaidLoad;
 }
 export const isDark = () => document.documentElement.dataset.theme === 'dark' || (document.documentElement.dataset.theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
@@ -147,8 +157,8 @@ export function Diagram({ source }) {
       if (!live) return;
       const failed = String(e?.message || e);
       setDrawn({ svg: '', failed });
-      // A renderer that did not load says nothing about the diagram.
-      if (!e?.unloaded) faults?.diagram(source, failed);
+      // A renderer that did not load says nothing about the diagram, and neither does one the browser cannot run.
+      if (!e?.unloaded && rendererRuns()) faults?.diagram(source, failed);
     });
     return () => { live = false; };
   }, [source, dark]);
