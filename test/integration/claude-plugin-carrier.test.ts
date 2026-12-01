@@ -7,15 +7,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { Client as McpClient } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import type { Client as McpClient } from '@modelcontextprotocol/sdk/client/index.js';
+import { channelEnv, connectChannel, type ChannelNote } from './channel-harness.ts';
 import type { Card } from '../../src/core/types.ts';
 import { seal } from '../../web/sealed.js';
 import { ROOT, start, until, type Harness } from './harness.ts';
 
 let h: Harness;
-/** What one channel notification carries: the text the session reads, and the meta it routes on. */
-type Note = { content: string; meta: { card_id: string; receipt: string } };
+type Note = ChannelNote;
 /** The plugin trees this file makes, and the runtime folders their sockets live in. */
 const made: string[] = [];
 // macOS's temp folder is long enough that a socket path under a folder inside it can pass the 104 bytes macOS allows,
@@ -54,30 +53,24 @@ function install(opts: { secretHooks: boolean } = { secretHooks: true }): { root
 
 /** The environment Claude Code gives the channel of the plugin, and the hooks it runs for it. */
 function envOf(plugin: { root: string; path?: string }, session: string, extra: Record<string, string> = {}): Record<string, string> {
-  return {
-    ...process.env as Record<string, string>,
-    YOUR_ATTENTION_HOME: h.home, HOME: h.home, USERPROFILE: h.home,
-    CLAUDE_CODE_SESSION_ID: session, CLAUDE_PLUGIN_ROOT: plugin.root, CLAUDE_PROJECT_DIR: h.home,
-    HERDR_PANE_ID: '', XDG_RUNTIME_DIR: RUNTIME, PATH: plugin.path ?? process.env['PATH'] ?? '',
+  return channelEnv(h, session, {
+    CLAUDE_PLUGIN_ROOT: plugin.root, CLAUDE_PROJECT_DIR: h.home,
+    XDG_RUNTIME_DIR: RUNTIME, PATH: plugin.path ?? process.env['PATH'] ?? '',
     ...extra,
-  };
+  });
 }
 
 /** Start the channel the way Claude Code starts a plugin's MCP server: the command and args of its manifest, through the
  * runner in the plugin tree, with the plugin root in its environment. */
-async function connect(plugin: { root: string; path: string }, session: string, notes: Note[]): Promise<McpClient> {
+function connect(plugin: { root: string; path: string }, session: string, notes: Note[]): Promise<McpClient> {
   const manifest = JSON.parse(fs.readFileSync(path.join(plugin.root, '.claude-plugin', 'plugin.json'), 'utf8')) as {
     mcpServers: Record<string, { command: string; args: string[] }>;
   };
   const server = manifest.mcpServers['your-attention']!;
-  const args = server.args.map((a) => a.replaceAll('${CLAUDE_PLUGIN_ROOT}', plugin.root));
-  const client = new McpClient({ name: 'test', version: '1' });
-  client.fallbackNotificationHandler = async (n) => {
-    if (n.method === 'notifications/claude/channel') notes.push(n.params as Note);
-  };
-  await client.connect(new StdioClientTransport({ command: server.command, args, env: envOf(plugin, session), stderr: 'ignore' }));
-  await client.listTools();
-  return client;
+  return connectChannel(h, session, envOf(plugin, session), (note) => notes.push(note), {
+    command: server.command,
+    args: server.args.map((a) => a.replaceAll('${CLAUDE_PLUGIN_ROOT}', plugin.root)),
+  });
 }
 
 /** Run the hooks of one event for one tool, as Claude Code runs them: every entry whose matcher covers the tool, each
