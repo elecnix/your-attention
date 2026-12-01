@@ -5,7 +5,7 @@ import { guardedLookup, nullBodyStatus, privateAddress, publicAddresses } from '
 
 describe('a name an attachment probe must not call', () => {
   it('refuses a literal address and a local name without asking the resolver', async () => {
-    for (const host of ['127.0.0.1', '[::1]', 'localhost', 'localhost.', 'printer.local', '10.0.0.5', '169.254.169.254']) {
+    for (const host of ['127.0.0.1', '[::1]', 'localhost', 'localhost.', 'printer.local', '10.0.0.5', '169.254.169.254', '[64:ff9b::7f00:1]', '[2002:7f00:1::]']) {
       assert.equal(await privateAddress(host), true, host);
     }
   });
@@ -13,6 +13,7 @@ describe('a name an attachment probe must not call', () => {
   it('lets a public literal address through', async () => {
     assert.equal(await privateAddress('8.8.8.8'), false);
     assert.equal(await privateAddress('[2606:4700::1]'), false);
+    assert.equal(await privateAddress('[2002:808:808::]'), false);
   });
 
   it('refuses a name that does not resolve, which the call would fail on anyway', async () => {

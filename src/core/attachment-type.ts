@@ -134,17 +134,20 @@ function privateV4([a = 0, b = 0, c = 0]: number[]): boolean {
 }
 
 function privateV6(addr: string): boolean {
-  if (addr === '::' || addr === '::1') return true;
-  // An IPv4 address written inside an IPv6 one, as URL.hostname renders ::ffff:127.0.0.1.
-  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(addr);
-  if (mapped) {
-    const hi = parseInt(mapped[1] ?? '0', 16);
-    const lo = parseInt(mapped[2] ?? '0', 16);
+  const first = parseInt(addr.split(':')[0] || '0', 16);
+  // Only global unicast (2000::/3) can be a public service. Everything below it is refused wholesale, which covers
+  // loopback, unique local, link local, multicast, the IPv4-mapped form the URL parser renders as ::ffff:7f00:1, and
+  // the NAT64 prefix 64:ff9b::/96, whose last 32 bits are an IPv4 address.
+  if ((first & 0xe000) !== 0x2000) return true;
+  // 6to4 carries an IPv4 address in its next two groups, on a host that routes 2002::/16.
+  const six = /^2002:([0-9a-f]{1,4}):([0-9a-f]{1,4})(:|$)/.exec(addr);
+  if (six) {
+    const hi = parseInt(six[1] ?? '0', 16);
+    const lo = parseInt(six[2] ?? '0', 16);
     return privateV4([hi >> 8, hi & 255, lo >> 8, lo & 255]);
   }
-  const first = parseInt(addr.split(':')[0] || '0', 16);
-  if ((first & 0xfe00) === 0xfc00) return true; // fc00::/7, unique local
-  if ((first & 0xffc0) === 0xfe80) return true; // fe80::/10, link local
-  if ((first & 0xff00) === 0xff00) return true; // ff00::/8, multicast
-  return addr.startsWith('::'); // ::/96, this network and the addresses reserved inside it
+  // Teredo carries the client's IPv4 address inverted, and a documentation address serves nothing. Both are 2001::/32
+  // and 2001:db8::/32.
+  if (first === 0x2001 && (/^2001:(0:|:)/.test(addr) || /^2001:db8:/.test(addr))) return true;
+  return false;
 }

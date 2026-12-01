@@ -247,7 +247,11 @@ describe('an address the probe never calls', () => {
     for (const host of ['localhost', 'localhost.', 'a.localhost', 'inbox.local', 'x.internal', 'printer.home.arpa', 'intranet', '127.0.0.1', '127.1', '0.0.0.0', '[::1]', '[::]', '[fd00::1]', '[fe80::1]', '10.0.0.1', '172.16.0.1', '172.31.255.255', '192.168.1.1', '169.254.169.254', '100.64.0.1', '::ffff:127.0.0.1']) {
       assert.equal(isPrivateHost(host), true, host);
     }
-    for (const host of ['example.com', 'github.com', '8.8.8.8', '172.32.0.1', '172.15.0.1', '192.169.0.1', '[2606:4700::1]', 's3.amazonaws.com']) {
+    // An IPv4 address inside an IPv6 one reaches it, on a host that routes the prefix: 6to4, NAT64, Teredo.
+    for (const host of ['[2002:7f00:1::]', '[2002:a00:1::]', '[2002:c0a8:101::]', '[64:ff9b::7f00:1]', '[64:ff9b::a00:1]', '[2001::1]', '[2001:db8::1]']) {
+      assert.equal(isPrivateHost(host), true, host);
+    }
+    for (const host of ['example.com', 'github.com', '8.8.8.8', '172.32.0.1', '172.15.0.1', '192.169.0.1', '[2606:4700::1]', '[2606:2800:220:1::]', '[2002:808:808::]', '[2001:4860:4860::8888]', 's3.amazonaws.com']) {
       assert.equal(isPrivateHost(host), false, host);
     }
   });
