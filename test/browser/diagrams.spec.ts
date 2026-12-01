@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import type { AgentEvent } from '../../src/core/types.ts';
+import type { AgentEvent, Card } from '../../src/core/types.ts';
 import { startInbox, type TestInbox } from './inbox.ts';
 
 let inbox: TestInbox;
@@ -78,7 +78,7 @@ async function keptOnSource(page: Page, id: string, title: string): Promise<{ ev
   await page.waitForTimeout(600);
   expect(faults).toEqual([]);
   await expect(page.locator('.closed-line')).toHaveCount(0);
-  expect(inbox.server.inbox['store'].get('cards', id)).toMatchObject({ closed: false });
+  expect(inbox.server.inbox['store'].get<Card>('cards', id)?.closed).toBeUndefined();
   return heard;
 }
 
