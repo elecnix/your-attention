@@ -110,6 +110,21 @@ describe('card tools', () => {
     }
   });
 
+  it('puts a stated type into the data URL of a file with no usable extension', async () => {
+    const { toAttachment } = await import('../../src/integrations/run-tool.ts');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-attach-'));
+    try {
+      const shot = path.join(dir, 'shot');
+      fs.writeFileSync(shot, 'PNG');
+      fs.writeFileSync(path.join(dir, 'shot.png'), 'PNG');
+      assert.match(String(toAttachment({ path: shot, type: 'image/png' }).src), /^data:image\/png;base64,/);
+      assert.match(String(toAttachment({ path: path.join(dir, 'shot.png') }).src), /^data:image\/png;base64,/);
+      assert.throws(() => toAttachment({ path: shot, type: 'text/html' }), /an attachment type must be image\/png/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('posts the card without an origin when looking it up fails', async () => {
     const { runTool } = await import('../../src/integrations/run-tool.ts');
     let posted: Record<string, unknown> = {};
