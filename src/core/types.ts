@@ -534,7 +534,8 @@ export interface Card {
   origin?: Origin;
   /** The name the agent gives itself, such as "the release agent". The page shows it as written. */
   from?: string;
-  /** Other properties the agent attaches, for grouping. */
+  /** Other properties the agent attaches, for grouping. The inbox's own key `priority` never appears here: a card's
+   * level is its `priority`, and the tag filter reads that level. */
   tags?: Record<string, string>;
   /** Which client set each tag through the tag route, by tag key: the name of its token, as a default tag records what set it. Tags the card posted with record nothing. */
   tagFrom?: Record<string, string>;

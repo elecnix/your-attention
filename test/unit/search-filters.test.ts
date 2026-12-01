@@ -9,7 +9,7 @@ function seeded() {
   const world = setup();
   const { inbox, agent } = world;
   inbox.postCard(agent, {
-    id: 'open-one', agent: 'merge-agent', title: 'Merge the fix?', tags: { priority: 'P1', repo: 'acme/api' },
+    id: 'open-one', agent: 'merge-agent', title: 'Merge the fix?', priority: 'now', tags: { area: 'queue', repo: 'acme/api' },
     origin: { name: 'the merge session' },
     text: 'Context in [[setup-guide]] and the change at https://github.com/acme/api/pull/9',
   });
@@ -28,7 +28,7 @@ describe('search filters', () => {
     assert.deepEqual(page.results.map((r) => r.card.id).sort(), ['open-one', 'open-two']);
     const one = page.results.find((r) => r.card.id === 'open-one');
     assert.equal(one?.state, 'open');
-    assert.deepEqual(one?.card.tags, { priority: 'P1', repo: 'acme/api' });
+    assert.deepEqual(one?.card.tags, { area: 'queue', repo: 'acme/api' });
     assert.equal(one?.card.agent, 'merge-agent');
     assert.equal(typeof one?.card.createdAt, 'number');
     assert.equal(typeof one?.card.updatedAt, 'number');
@@ -51,10 +51,20 @@ describe('search filters', () => {
   it('filters by a tag key alone, or a key and value, and every tag must match', async () => {
     const { inbox, answer } = seeded();
     await answer();
-    assert.deepEqual(inbox.search('', { tags: ['priority'] }).results.map((r) => r.card.id), ['open-one']);
+    assert.deepEqual(inbox.search('', { tags: ['area'] }).results.map((r) => r.card.id), ['open-one']);
     assert.deepEqual(inbox.search('', { tags: ['repo=acme/api'] }).results.map((r) => r.card.id).sort(), ['open-one', 'open-two']);
-    assert.deepEqual(inbox.search('', { tags: ['repo=acme/api', 'priority=P1'] }).results.map((r) => r.card.id), ['open-one']);
-    assert.deepEqual(inbox.search('', { tags: ['priority=P2'] }).results, []);
+    assert.deepEqual(inbox.search('', { tags: ['repo=acme/api', 'area=queue'] }).results.map((r) => r.card.id), ['open-one']);
+    assert.deepEqual(inbox.search('', { tags: ['area=ops'] }).results, []);
+  });
+
+  it('filters by the card\'s own level when the tag is priority, which no card can carry as a tag', async () => {
+    const { inbox, answer } = seeded();
+    await answer();
+    // The level the queue shows, whether the caller set it or no rule did. A stored tag cannot say anything else.
+    assert.deepEqual(inbox.search('', { tags: ['priority=now'] }).results.map((r) => r.card.id), ['open-one']);
+    assert.deepEqual(inbox.search('', { tags: ['priority=soon'] }).results.map((r) => r.card.id).sort(), ['answered-one', 'open-two']);
+    assert.deepEqual(inbox.search('', { tags: ['priority=now', 'repo=acme/api'] }).results.map((r) => r.card.id), ['open-one']);
+    assert.throws(() => inbox.search('', { tags: ['priority=P1'] }), /priority=P1 is not a level of this inbox/);
   });
 
   it('filters by the posting agent, as an id or a piece of its session name', async () => {

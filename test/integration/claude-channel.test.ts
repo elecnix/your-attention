@@ -105,15 +105,30 @@ describe('the Claude Code channel', () => {
         text: 'The dashboard is ready.',
         body: 'root = Card([req])\nreq = widget mermaid {"source": "flowchart TD\\n  A --> B"}',
         options: Array.from({ length: 6 }, (_, i) => ({ label: `Option ${i + 1}`, description: `What ${i + 1} does.`, ...(i === 0 ? { recommended: true } : {}) })),
-        tags: { repo: 'acme/api', priority: 'P3' },
+        tags: { repo: 'acme/api', area: 'queue' },
         follows: '0123456789abcdef',
       },
     });
     assert.match(JSON.stringify(res.content), /Posted card cc-combined/);
     const card = ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.id === 'cc-combined');
     assert.equal(card?.options?.length, 6);
-    assert.deepEqual(card?.tags, { repo: 'acme/api', priority: 'P3' });
+    assert.deepEqual(card?.tags, { repo: 'acme/api', area: 'queue' });
     assert.equal(card?.follows, '0123456789abcdef');
+  });
+
+  it('refuses the inbox\'s priority key as a default tag, so no session can post a level beside the card\'s own', async () => {
+    // First's session carried a default of `priority=P4`, and every card it posted at soon or later stored P4 beside the
+    // level. The key belongs to the inbox now, and the caller hears why instead of silently losing it.
+    const set = await mcp.callTool({ name: 'card_tags', arguments: { tags: { repo: 'acme/api', priority: 'P4' } } });
+    assert.equal(set.isError, true, JSON.stringify(set.content));
+    assert.match((set.content as { text: string }[]).map((c) => c.text).join('\n'), /priority tag belongs to the inbox/);
+    const repo = await mcp.callTool({ name: 'card_tags', arguments: { tags: { repo: 'acme/api' } } });
+    assert.match((repo.content as { text: string }[]).map((c) => c.text).join('\n'), /repo: acme\/api \(from card_tags\)/);
+    const posted = await mcp.callTool({ name: 'card_post', arguments: { id: 'cc-later', title: 'Migrate the queue later?', text: 'No tags of mine.', priority: 'later' } });
+    assert.match(JSON.stringify(posted.content), /It took the default tags repo\./);
+    const card = ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.id === 'cc-later');
+    assert.equal(card?.priority, 'later');
+    assert.deepEqual(card?.tags, { repo: 'acme/api' }, 'the level is the card\'s own, and no tag repeats it');
   });
 
   it('reports the handle an identity plugin gave the session, so a card does not name the checkout every session shares', async () => {

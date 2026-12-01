@@ -67,7 +67,8 @@ export interface SearchFilters {
   answered?: boolean;
   /** Keep only cards in this state. */
   state?: CardState;
-  /** Keep only cards that carry every tag listed: a key alone, or a key and a value as `key=value`. */
+  /** Keep only cards that carry every tag listed: a key alone, or a key and a value as `key=value`. The key `priority`
+   * is the inbox's own: there it takes a level, as `priority=soon`, and keeps the cards at the level the queue shows. */
   tags?: string[];
   /** Keep only cards this agent posted, by its agent id or a part of its session name. */
   agent?: string;
@@ -383,6 +384,10 @@ export const DEFAULT_PRIORITIES: PriorityLevel[] = [
   { id: 'soon', label: 'Decide soon', definition: 'The agent needs the answer before it finishes.', color: '#c9a100' },
   { id: 'later', label: 'Can wait', definition: 'The answer refines the work later.' },
 ];
+/** The tag key the inbox owns. A card's level is stored once, in its `priority`, and the tag filter reads that, so a tag
+ * of this name could only say something the level does not: a card at `later` with `priority=P4` is how one sorted to
+ * the bottom of the queue. No caller and no default tag sets it, and the filter takes a level of this inbox as its value. */
+export const PRIORITY_TAG = 'priority';
 /** The version of `DEFAULT_GUIDANCE`. It moves whenever that text changes, so a client reads the words it has not seen. */
 export const DEFAULT_GUIDANCE_VERSION = 9;
 export const DEFAULT_GUIDANCE = [
@@ -737,6 +742,7 @@ export class Inbox {
     // A page that opened before the PIN changed must unlock again.
     this.pin.onChange(() => this.closeLockedPages());
     markDialogCards(this.store);
+    removePriorityTags(this.store);
     // On your own inbox, connections do not survive a restart, so nobody is online at start.
     if (!opts.keepPresence) {
       for (const p of store.list<Presence>('presence')) {
@@ -1057,10 +1063,12 @@ export class Inbox {
       : [];
     // A card's own tags are the ones the post asks the inbox to keep, so they are held to the tag limit here. A revision
     // keeps the tags the card already carries, and an agent's default tags were held when they were written. The inbox's
-    // own cards take none.
+    // own cards take none. The priority key is refused rather than dropped, so a caller that reads it back learns the
+    // level is the one place a card says how soon it needs an answer.
     if (caller.token !== '' && kind !== 'system' && opts.revise !== true) {
       const limit = this.maxTagChars();
       for (const [k, v] of Object.entries(ownTags(input.tags) ?? {})) {
+        if (k === PRIORITY_TAG) throw new InboxError(400, priorityTagMessage(priority));
         this.checkTagSide(k, `tag key ${k.slice(0, 20)}…`, limit);
         this.checkTagSide(String(v ?? ''), `tag ${k}`, limit);
       }
@@ -2137,6 +2145,7 @@ export class Inbox {
     const limit = this.maxTagChars();
     for (const [k, raw] of Object.entries(tags)) {
       if (!k) throw new InboxError(400, 'each tag needs a key');
+      if (k === PRIORITY_TAG) throw new InboxError(400, priorityTagMessage(this.effectivePriority(card)));
       this.checkTagSide(k, `tag key ${k.slice(0, 20)}…`, limit);
       const value = String(raw ?? '');
       this.checkTagSide(value, `tag ${k}`, limit);
@@ -2461,6 +2470,10 @@ export class Inbox {
   private checkGroupBy(groupBy: unknown, limit = this.maxTagChars()): string {
     const raw = typeof groupBy === 'string' && groupBy.startsWith('tag:') ? groupBy.slice(4) : '';
     const key = raw.trim();
+    // The priority key is the inbox's own, so no card carries it as a tag and a grouping by it would hold every card in
+    // one group with no value. The queue groups by the level itself instead.
+    if (key === PRIORITY_TAG) throw new InboxError(400, 'priority is the inbox\'s own tag key: group by priority, which groups by the level itself');
+
     if (!(groupBy === 'none' || groupBy === 'priority' || groupBy === 'agent' || groupBy === 'recency' || (key.length >= 1 && key.length <= limit))) {
       throw new InboxError(400, `groupBy must be none, priority, agent, recency or tag:<key>, with a key of at most maxTagChars, ${limit} here`);
     }
@@ -2478,6 +2491,7 @@ export class Inbox {
         if (pin.length !== 2) throw new InboxError(400, `pin ${i + 1}: give a tag key and its value, or an agent`);
         const [key, value] = pin.map((side) => (typeof side === 'string' ? side.trim() : ''));
         if (!key || !value) throw new InboxError(400, `pin ${i + 1}: the tag key and its value are both required`);
+        if (key === PRIORITY_TAG) throw new InboxError(400, `pin ${i + 1}: priority is the inbox's own tag key, so no card carries it: pin an agent, or another tag`);
         if (key.length > limit || value.length > limit) throw new InboxError(400, `pin ${i + 1}: the tag key and its value are at most maxTagChars, ${limit} here`);
         return [key, value];
       }
@@ -4207,9 +4221,13 @@ export class Inbox {
     const offset = readCursor(filters.cursor);
     const asked = filters.limit ?? defaultLimit;
     if (asked !== undefined && (!Number.isInteger(asked) || asked < 1)) throw new InboxError(400, 'limit must be a whole number of results');
+    // The levels are read once, and a priority filter is checked before any card is: a value that names no level answers
+    // with what the inbox has, rather than the empty list a card at that level would also give.
+    const levels = this.priorities();
+    for (const tag of filters.tags ?? []) priorityFilterOf(tag, levels);
     const matched = cards
       .map((card) => ({ card, answer: this.store.get<Answer>('answers', card.id) }))
-      .filter(({ card, answer }) => this.matchesFilters(card, answer, filters));
+      .filter(({ card, answer }) => this.matchesFilters(card, answer, filters, levels));
     const limit = asked === undefined ? matched.length : Math.min(asked, MAX_SEARCH_LIMIT);
     const tagCut = this.maxTagChars();
     const results = matched.slice(offset, offset + limit).map(({ card, answer }): SearchResult => {
@@ -4220,10 +4238,17 @@ export class Inbox {
   }
 
   /** Whether a card passes every filter given. A search and the cards listing filter the same way. */
-  private matchesFilters(card: Card, answer: Answer | undefined, f: SearchFilters): boolean {
+  private matchesFilters(card: Card, answer: Answer | undefined, f: SearchFilters, levels = this.priorities()): boolean {
     if (f.answered && !answer) return false;
     if (f.state !== undefined && this.shownState(card, this.store.get<Presence>('presence', card.agent), answer) !== f.state) return false;
     for (const tag of f.tags ?? []) {
+      // The priority key is the inbox's, and reads the level the queue shows rather than a tag, so a card can never carry
+      // a level of its own beside the one it was posted with.
+      const level = priorityFilterOf(tag, levels);
+      if (level !== undefined) {
+        if (this.effectivePriority(card, levels, answer) !== level) return false;
+        continue;
+      }
       const at = tag.indexOf('=');
       const key = at < 0 ? tag : tag.slice(0, at);
       if (!card.tags || !Object.hasOwn(card.tags, key)) return false;
@@ -4291,6 +4316,7 @@ export class Inbox {
       if (!input.tags || typeof input.tags !== 'object' || Array.isArray(input.tags)) throw new InboxError(400, 'tags must be an object of tag keys and values');
       for (const [k, v] of Object.entries(input.tags)) {
         if (!k) throw new InboxError(400, 'each tag needs a key');
+        if (k === PRIORITY_TAG) throw new InboxError(400, priorityTagMessage());
         this.checkTagSide(k, `tag key ${k.slice(0, 20)}…`, limit);
         const value = String(v ?? '');
         if (!value) throw new InboxError(400, `tag ${k} has an empty value: leave it out, or remove it`);
@@ -4332,7 +4358,8 @@ export class Inbox {
 
   /** The defaults this token keeps for one agent id, by value. */
   private tagValues(token: string, agent: string): Record<string, string> {
-    return Object.fromEntries(Object.entries(this.storedTags(token, agent)).map(([k, t]) => [k, t.value]));
+    // A default row an older inbox wrote may still carry the inbox's own key, so the merge never sees it.
+    return Object.fromEntries(Object.entries(this.storedTags(token, agent)).filter(([k]) => k !== PRIORITY_TAG).map(([k, t]) => [k, t.value]));
   }
 
   private storedTags(token: string, agent: string): Record<string, DefaultTag> {
@@ -5123,6 +5150,44 @@ function markDialogCards(store: Storage): void {
   store.put('meta', 'dialog-marked', true);
 }
 
+/** Take the inbox's own tag key off the cards and the default tags an older inbox stored, once. A card's level is its
+ * priority, so a stored tag of that name could only disagree with it, and a card at `later` carrying `priority=P4` is
+ * how one sorted to the bottom of the queue. The marker keeps a later open from walking the cards again. */
+function removePriorityTags(store: Storage): void {
+  if (store.get<boolean>('meta', 'priority-tag-removed')) return;
+  for (const card of store.list<Card>('cards')) {
+    if (!card.tags || !Object.hasOwn(card.tags, PRIORITY_TAG)) continue;
+    const { [PRIORITY_TAG]: _removed, ...tags } = card.tags;
+    const next: Card = { ...card, tags: Object.keys(tags).length ? tags : undefined, tagFrom: keptTagFrom(card.tagFrom, tags) };
+    store.put('cards', card.id, next);
+    const answer = store.get<Answer>('answers', card.id);
+    store.index(card.id, answer ? `${searchText(next)}\n${answerWords(answer)}` : searchText(next));
+  }
+  for (const row of store.list<DefaultTagRow>('meta')) {
+    if (typeof row?.token !== 'string' || !row.agents) continue;
+    let changed = false;
+    const agents: DefaultTagRow['agents'] = {};
+    for (const [agent, tags] of Object.entries(row.agents)) {
+      if (!Object.hasOwn(tags, PRIORITY_TAG)) { agents[agent] = tags; continue; }
+      const { [PRIORITY_TAG]: _removed, ...kept } = tags;
+      changed = true;
+      if (Object.keys(kept).length) agents[agent] = kept;
+    }
+    if (!changed) continue;
+    if (Object.keys(agents).length) store.put('meta', `tags:${row.token}`, { ...row, agents });
+    else store.delete('meta', `tags:${row.token}`);
+  }
+  // A pin or a Group by that names the key was chosen from a tag no card carries any more, so it would draw one empty
+  // group or hold every card in a group with no value.
+  const settings = store.get<Settings>('meta', 'settings');
+  if (settings) {
+    const pins = (settings.pins ?? []).filter((pin) => !(Array.isArray(pin) && pin[0] === PRIORITY_TAG));
+    const groupBy = settings.groupBy === `tag:${PRIORITY_TAG}` ? 'none' : settings.groupBy;
+    if (pins.length !== (settings.pins ?? []).length || groupBy !== settings.groupBy) store.put('meta', 'settings', { ...settings, pins, groupBy });
+  }
+  store.put('meta', 'priority-tag-removed', true);
+}
+
 /**
  * Each option with an id, as a stored card always carries one. `card_post` documents an option as `{label, description,
  * recommended}` and an agent may also post a plain label, so the inbox derives an id from the label when the post has
@@ -5258,6 +5323,27 @@ function anchoredComments(v: unknown): AnchoredComment[] | undefined {
 function answerWords(answer: Answer | undefined): string {
   if (!answer) return '';
   return [answer.comment, ...(answer.comments ?? []).flatMap((c) => [c.quote, c.text])].filter(Boolean).join('\n');
+}
+
+/** What a caller hears when it tries to write the inbox's priority tag, or to filter on a value that is not a level.
+ * A card's level is the one place a card says how soon it needs an answer, and the tag filter reads that level, so a tag
+ * of the same name could only disagree with it. `level` names the level the card is at, when the caller is writing one. */
+function priorityTagMessage(level?: string): string {
+  const reads = `the priority tag belongs to the inbox: a card's level is its priority, and the search reads that as priority=<level>`;
+  return level === undefined ? reads : `${reads}, priority=${level} here`;
+}
+
+/** The value of a `priority=<level>` tag filter, or undefined when the filter names another key. The value is a level of
+ * this inbox, which the inbox names in the refusal rather than answering with the empty list a typo also gives. */
+function priorityFilterOf(tag: string, levels: PriorityLevel[]): string | undefined {
+  const at = tag.indexOf('=');
+  const key = at < 0 ? tag : tag.slice(0, at);
+  if (key !== PRIORITY_TAG) return undefined;
+  const has = levels.map((l) => l.id).join(', ');
+  if (at < 0) throw new InboxError(400, `priority takes a level: write priority=<level>, with one of ${has}`);
+  const value = tag.slice(at + 1);
+  if (!levels.some((l) => l.id === value)) throw new InboxError(400, `priority=${value} is not a level of this inbox: it has ${has}`);
+  return value;
 }
 
 function checkFeedbackFilter(f: SearchFilters['triageFeedback']): void {

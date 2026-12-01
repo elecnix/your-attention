@@ -51,19 +51,19 @@ describe('tagging a card that is already posted', () => {
     const tagged = (await res.json()) as Card;
     assert.deepEqual(tagged.tags, { repo: 'acme/api', topic: 'billing' });
     assert.deepEqual(tagged.tagFrom, { topic: 'agent b' }, 'only the key this call set names its setter');
-    const byOwner = await tag(call, owner, 'c1', { priority: 'P1' });
+    const byOwner = await tag(call, owner, 'c1', { area: 'queue' });
     assert.equal(byOwner.status, 200);
     const card = (await byOwner.json()) as Card;
-    assert.deepEqual(card.tags, { repo: 'acme/api', topic: 'billing', priority: 'P1' });
-    assert.deepEqual(card.tagFrom, { topic: 'agent b', priority: 'page' });
+    assert.deepEqual(card.tags, { repo: 'acme/api', topic: 'billing', area: 'queue' });
+    assert.deepEqual(card.tagFrom, { topic: 'agent b', area: 'page' });
     const read = (await (await call('GET', '/v1/cards/c1', { token: agentA })).json()) as { card: Card };
-    assert.deepEqual(read.card.tagFrom, { topic: 'agent b', priority: 'page' }, 'the record stays on the card');
+    assert.deepEqual(read.card.tagFrom, { topic: 'agent b', area: 'page' }, 'the record stays on the card');
   });
 
   it('keeps patch, close and repost to the owning agent, which answers 403 to any other', async () => {
     const { call, post, agentA, agentB } = await setup();
     await post(agentA, { id: 'c1', title: 'q', text: 'Ship the queue?' });
-    assert.equal((await tag(call, agentB, 'c1', { priority: 'P1' })).status, 200, 'the tag route opens to every agent');
+    assert.equal((await tag(call, agentB, 'c1', { area: 'queue' })).status, 200, 'the tag route opens to every agent');
     const patched = await call('POST', '/v1/cards/c1/patch', { token: agentB, body: { edits: [{ old: 'Ship', new: 'Hold' }] } });
     assert.equal(patched.status, 403);
     assert.match(((await patched.json()) as { error: string }).error, /another client owns this card/);
@@ -82,15 +82,15 @@ describe('tagging a card that is already posted', () => {
   it('drops the record of a key its setter removes, and a patch keeps the rest', async () => {
     const { call, post, agentA, agentB } = await setup();
     await post(agentA, { id: 'c1', title: 'q', text: 'Ship the queue?' });
-    await tag(call, agentB, 'c1', { priority: 'P1', topic: 'billing' });
+    await tag(call, agentB, 'c1', { area: 'queue', topic: 'billing' });
     const removed = (await (await tag(call, agentB, 'c1', { topic: '' })).json()) as Card;
-    assert.deepEqual(removed.tags, { priority: 'P1' });
-    assert.deepEqual(removed.tagFrom, { priority: 'agent b' });
+    assert.deepEqual(removed.tags, { area: 'queue' });
+    assert.deepEqual(removed.tagFrom, { area: 'agent b' });
     const patched = await call('POST', '/v1/cards/c1/patch', { token: agentA, body: { edits: [{ old: 'queue', new: 'release queue' }] } });
     assert.equal(patched.status, 200);
     const card = (await patched.json()) as Card;
-    assert.deepEqual(card.tags, { priority: 'P1' }, 'a patch leaves the tags alone');
-    assert.deepEqual(card.tagFrom, { priority: 'agent b' }, 'and keeps their record');
+    assert.deepEqual(card.tags, { area: 'queue' }, 'a patch leaves the tags alone');
+    assert.deepEqual(card.tagFrom, { area: 'agent b' }, 'and keeps their record');
   });
 
   it('takes a merge that removes one key and adds another when the card is full', async () => {
@@ -145,6 +145,23 @@ describe('tagging a card that is already posted', () => {
     await tag(call, agentA, 'c1', { topic: 'billing' });
     const state = (await (await call('GET', '/v1/state', { token: owner })).json()) as { cards: CardSummary[] };
     assert.deepEqual(state.cards.find((c) => c.id === 'c1')?.tags, { topic: 'billing' });
+  });
+
+  it('refuses the priority key, which the inbox owns, and names the level the filter reads', async () => {
+    const { call, post, agentA } = await setup();
+    await post(agentA, { id: 'c1', title: 'q', priority: 'later', tags: { repo: 'acme/api' } });
+    const res = await tag(call, agentA, 'c1', { priority: 'P4' });
+    assert.equal(res.status, 400);
+    assert.match(((await res.json()) as { error: string }).error, /priority tag belongs to the inbox.*priority=later here/);
+    const card = (await (await call('GET', '/v1/cards/c1', { token: agentA })).json()) as { card: Card };
+    assert.deepEqual(card.card.tags, { repo: 'acme/api' });
+    // The same key on the defaults is refused where an agent would set it, so no card inherits it.
+    const defaults = await call('PUT', '/v1/tags', { token: agentA, body: { agent: 's1', tags: { priority: 'P4' } } });
+    assert.equal(defaults.status, 400);
+    assert.match(((await defaults.json()) as { error: string }).error, /priority tag belongs to the inbox/);
+    const posted = await call('POST', '/v1/cards', { token: agentA, body: { agent: 's1', id: 'c2', title: 'Still later?', priority: 'later', tags: { priority: 'P4' } } });
+    assert.equal(posted.status, 400);
+    assert.match(((await posted.json()) as { error: string }).error, /priority tag belongs to the inbox.*priority=later here/);
   });
 
   it('leaves the session\'s default tags alone', async () => {
