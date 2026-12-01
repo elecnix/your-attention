@@ -6,4 +6,11 @@
 # model/Otp.tla runaway_generation even at a 262144-token budget. Reviewing them
 # would block every model change on a check that never answers, so the directory
 # sits outside Cite's scope. Code is reviewed as it was.
-paths_ignore: ["model/**"]
+#
+# `.github/vale/` is a byte-for-byte copy of a pinned third-party release, which
+# this repository commits so that no prose check downloads a rule (#372). Cite
+# reviews each copied rule as if this change wrote it, and 62 findings on 153
+# copied files made a payload GitHub refused: HTTP 502 on #373, then HTTP 504 an
+# hour later, so the gate never finished posting. The copy holds no code of
+# ours, and a defect in a rule belongs to the release that published it.
+paths_ignore: ["model/**", ".github/vale/**"]

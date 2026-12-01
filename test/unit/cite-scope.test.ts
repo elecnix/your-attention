@@ -1,5 +1,6 @@
-// Cite's scope in this repository: a change under `model/` gives it nothing to review, and code beside it still gets
-// reviewed. The settings come from `.github/cite.yml`, which is the file Cite reads, not a copy of it.
+// Cite's scope in this repository: a change under `model/` or `.github/vale/` gives it nothing to review, and code
+// beside them still gets reviewed. The settings come from `.github/cite.yml`, which is the file Cite reads, not a copy
+// of it.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -11,7 +12,7 @@ import { matches, readCiteConfig, reviewable, skipPattern } from '../../scripts/
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const scope = readCiteConfig(path.join(ROOT, '.github', 'cite.yml'));
 
-describe('Cite leaves the TLA+ specifications out of its scope', () => {
+describe('Cite leaves the specifications and the vendored styles out of its scope', () => {
   it('names the model directory in the file Cite reads from the base ref', () => {
     assert.equal(scope.file, path.join(ROOT, '.github', 'cite.yml'));
     assert.ok(scope.ignore.includes('model/**'), `paths_ignore holds ${scope.ignore.join(', ')}`);
@@ -26,6 +27,29 @@ describe('Cite leaves the TLA+ specifications out of its scope', () => {
   it('still reviews code that changes beside a model file', () => {
     const files = ['model/Otp.tla', 'src/core/inbox.ts', 'test/unit/otp.test.ts', '.github/workflows/review.yml'];
     assert.deepEqual(reviewable(files, scope.ignore), ['src/core/inbox.ts', 'test/unit/otp.test.ts', '.github/workflows/review.yml']);
+  });
+
+  it('leaves the vendored Vale styles out, because they are copied rather than written here', () => {
+    assert.ok(scope.ignore.includes('.github/vale/**'), `paths_ignore holds ${scope.ignore.join(', ')}`);
+    const files = [
+      '.github/vale/styles/ai-tells/HouseStyle.yml',
+      '.github/vale/styles/config/scripts/PassiveDensity.tengo',
+      '.github/vale/packages.ini',
+    ];
+    assert.deepEqual(reviewable(files, scope.ignore), []);
+    for (const file of files) assert.equal(skipPattern(file, scope.ignore), '.github/vale/**', file);
+  });
+
+  it('keeps a code file beside the vendored styles in the review', () => {
+    const files = ['.github/vale/styles/noslop/StackedArticles.yml', '.github/cite.yml', 'scripts/vendor-vale-styles.sh', '.github/workflows/prose.yml'];
+    assert.deepEqual(reviewable(files, scope.ignore), ['.github/cite.yml', 'scripts/vendor-vale-styles.sh', '.github/workflows/prose.yml']);
+  });
+
+  it('does not skip a path that only shares the directory name', () => {
+    assert.equal(skipPattern('.github/vale-styles/HouseStyle.yml', scope.ignore), undefined, 'vale-styles/ is another directory');
+    assert.equal(skipPattern('.github/vale', scope.ignore), undefined, 'a file named vale is not the directory');
+    assert.equal(skipPattern('docs/.github/vale/HouseStyle.yml', scope.ignore), undefined, 'the pattern is anchored to the repository root');
+    assert.equal(skipPattern('vendor/.github/vale/HouseStyle.yml', scope.ignore), undefined, 'and it names the .github directory alone');
   });
 
   it('covers the model directory whole, and nothing that only shares its name', () => {
