@@ -33,7 +33,8 @@ test('an image with a description shows it as a caption, and an image with only 
   await inbox.agent.post({ id: 'captions', agent: 's-captions', title: 'Compare the layouts', text: 'Pick one layout.', priority: 'now', attachments: [
     { src: `data:image/png;base64,${png}`, name: 'a.png', alt: 'The queue grouped by agent' },
     { src: `data:image/png;base64,${png}`, name: 'b.png' },
-    { src: `data:image/png;base64,${png}`, name: 'c.png', alt: 'c.png' },
+    // A description is one word here, and a single word is still a description rather than a file name.
+    { src: `data:image/png;base64,${png}`, name: 'c.png', alt: 'Tooltip' },
     { src: `data:image/png;base64,${png}`, name: 'The outbox folded away' },
     { src: `data:image/png;base64,${png}`, name: 'Screenshot 2026-11-30 at 10.14.30.png' },
   ] });
@@ -42,13 +43,13 @@ test('an image with a description shows it as a caption, and an image with only 
   const figures = page.locator('.gallery figure');
   await expect(figures).toHaveCount(5);
   await expect(page.getByRole('figure')).toHaveCount(5);
-  // A caption under the described image, and under the one whose only text reads as prose. Bare file names get none.
-  await expect(page.locator('.gallery figcaption')).toHaveCount(2);
+  // A caption under each described image, and under the one whose only text reads as prose. Bare file names get none.
+  await expect(page.locator('.gallery figcaption')).toHaveCount(3);
   const caption = figures.nth(0).locator('figcaption');
   await expect(caption).toHaveText('The queue grouped by agent');
+  await expect(figures.nth(2).locator('figcaption')).toHaveText('Tooltip');
   await expect(figures.nth(3).locator('figcaption')).toHaveText('The outbox folded away');
   await expect(figures.nth(1).locator('figcaption')).toHaveCount(0);
-  await expect(figures.nth(2).locator('figcaption')).toHaveCount(0);
   await expect(figures.nth(4).locator('figcaption')).toHaveCount(0);
   // The image keeps its alt and the tooltip stays, so the caption is not read twice.
   await expect(figures.nth(0).locator('img')).toHaveAttribute('alt', 'The queue grouped by agent');

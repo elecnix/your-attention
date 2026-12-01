@@ -1357,11 +1357,14 @@ export function Attachments({ files }) {
     others.map((f, i) => h(FileView, { key: f.id || f.url || i, file: f })));
 }
 
-// A caption is the text the tooltip carries, unless that text is only a file name, which says nothing about the picture.
+// A caption is the description an agent wrote, which is `alt`, whatever its shape. With no description, the caption is
+// the file name alone, and only when that reads as prose, because a file name says nothing about the picture.
 // The image's alt already reads to a screen reader, so the caption is hidden from it rather than read twice.
 const captionOf = (f) => {
-  const only = String(f.alt || f.name || '').trim();
-  return only && !isFileName(only) ? only : '';
+  const alt = String(f.alt || '').trim();
+  if (alt) return alt;
+  const name = String(f.name || '').trim();
+  return name && !isFileName(name) ? name : '';
 };
 // A file name has no spaces, or it ends in an extension. Anything else is a sentence a person wrote about the picture.
 const isFileName = (text) => !/\s/.test(text) || /\.\w{1,5}$/.test(text);
