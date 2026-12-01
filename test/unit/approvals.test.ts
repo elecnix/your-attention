@@ -4,7 +4,7 @@ import { createHandler } from '../../src/core/http.ts';
 import { describeAnswer } from '../../src/client.ts';
 import { Inbox, type ApprovalSender } from '../../src/core/inbox.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
-import type { Answer } from '../../src/core/types.ts';
+import type { AgentEvent, Answer } from '../../src/core/types.ts';
 import { boxState, herdrApprovals } from '../../src/integrations/herdr/approve.ts';
 import { agent, owner, postAs } from './fixture.ts';
 
@@ -16,6 +16,24 @@ function stub(fail?: string): ApprovalSender & { sent: [string, string][] } {
     send: async (pane, text) => { if (fail) throw new Error(fail); list.push([pane, text]); },
     describe: async (pane) => (pane === 'w6P:p2' ? { agent: 'claude', title: 'release', tab: 'login fix', workspace: 'DevEx' } : {}),
   };
+}
+
+/** A sender whose sends wait for the test, to answer the card again while one is in flight. */
+function held(): ApprovalSender & { sent: [string, string][]; release: () => void } {
+  const list: [string, string][] = [];
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => { open = resolve; });
+  return { sent: list, send: async (pane, text) => { await gate; list.push([pane, text]); }, release: () => open() };
+}
+
+/** Wait until the inbox reached the state a test acts on, rather than guessing a moment it cannot see. */
+async function until<T>(read: () => T | undefined): Promise<T> {
+  for (let n = 0; n < 10_000; n++) {
+    const seen = read();
+    if (seen) return seen;
+    await new Promise((r) => setImmediate(r));
+  }
+  throw new Error('the inbox never reached the state the test waits for');
 }
 
 const approval = { pane: 'w6P:p2', text: 'Yes, push the tag v1.2.0.' };
@@ -68,8 +86,7 @@ describe('the send rule', () => {
   async function answered(sender: ApprovalSender, values: Record<string, unknown>, caller = owner): Promise<{ inbox: Inbox; answer: Answer | undefined }> {
     const inbox = inboxWith(sender);
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval, { pane: 'w7:p3', text: 'Yes, delete the branch.' }] });
-    await inbox.answer('c1', { values });
-    return { inbox, answer: await inbox.sendApprovals(caller, 'c1') };
+    return { inbox, answer: await inbox.answer('c1', { values, by: caller }) };
   }
 
   it('sends each approval the owner turned on, and records when', async () => {
@@ -80,11 +97,73 @@ describe('the send rule', () => {
     assert.equal(answer?.approvalResults?.[1], null);
   });
 
+  it('writes what the send did on the answer before the agent reads it', async () => {
+    const s = stub();
+    const inbox = inboxWith(s);
+    const events: AgentEvent[] = [];
+    inbox.connect(agent, 's1', (ev) => events.push(ev));
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval] });
+    const saved = await inbox.answer('c1', { values: { approval_0: true }, by: owner });
+    assert.ok('sentAt' in (saved.approvalResults?.[0] ?? {}));
+    const read = events.filter((e) => e.type === 'answer').at(-1);
+    assert.ok(read && read.type === 'answer');
+    assert.ok('sentAt' in (read.answer.approvalResults?.[0] ?? {}), JSON.stringify(read.answer.approvalResults));
+    assert.match(describeAnswer(read.card, read.answer), /typed it into the pane/);
+    assert.deepEqual(s.sent, [['w6P:p2', 'Yes, push the tag v1.2.0.']]);
+  });
+
+  it('writes the reason a refused send gives on the answer before the agent reads it', async () => {
+    const inbox = inboxWith(stub('the input box in w6P:p2 holds a draft'));
+    const events: AgentEvent[] = [];
+    inbox.connect(agent, 's1', (ev) => events.push(ev));
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval] });
+    await inbox.answer('c1', { values: { approval_0: true }, by: owner });
+    const read = events.filter((e) => e.type === 'answer').at(-1);
+    assert.ok(read && read.type === 'answer');
+    assert.deepEqual(read.answer.approvalResults?.[0], { error: 'the input box in w6P:p2 holds a draft' });
+    assert.match(describeAnswer(read.card, read.answer), /not sent: the input box in w6P:p2 holds a draft/);
+  });
+
+  it('keeps the claim when a second answer to the same version arrives while the send runs', async () => {
+    const s = held();
+    const inbox = inboxWith(s);
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval] });
+    const first = inbox.answer('c1', { values: { approval_0: true }, by: owner });
+    await until(() => inbox.cardDetail('c1').answer?.approvalResults?.some(Boolean));
+    const second = inbox.answer('c1', { values: { approval_0: true }, comment: 'again', by: owner });
+    // The second answer keeps the claim, so it sends nothing and the release frees only the first send.
+    s.release();
+    await Promise.all([first, second]);
+    const latest = inbox.cardDetail('c1').answer!;
+    assert.ok('sentAt' in (latest.approvalResults?.[0] ?? {}), JSON.stringify(latest.approvalResults));
+    assert.equal(s.sent.length, 1);
+  });
+
+  it('records the send once when the agent revises the card while the send runs', async () => {
+    const s = held();
+    const inbox = inboxWith(s);
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval] });
+    const first = inbox.answer('c1', { values: { approval_0: true }, by: owner });
+    await until(() => inbox.cardDetail('c1').answer?.approvalResults?.some(Boolean));
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', text: 'Now with more detail.', approvals: [approval] });
+    const second = inbox.answer('c1', { values: { approval_0: true }, by: owner });
+    // The answer to the new version carries the claim while the sentence and pane are the same, so it sends nothing.
+    await until(() => inbox.cardDetail('c1').answer?.version === 2);
+    s.release();
+    await Promise.all([first, second]);
+    const latest = inbox.cardDetail('c1').answer!;
+    assert.equal(latest.version, 2);
+    assert.ok('sentAt' in (latest.approvalResults?.[0] ?? {}), JSON.stringify(latest.approvalResults));
+    assert.equal(s.sent.length, 1);
+  });
+
   it('tells the agent a send only when one was recorded', () => {
     const card = { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval] } as never;
     const said = (a: Record<string, unknown>) => describeAnswer(card, a as never);
     assert.match(said({ values: { approval_0: true }, approvalResults: [{ sentAt: 1793760000000 }] }), /typed it into the pane/);
     assert.match(said({ values: { approval_0: true }, approvalResults: [{ error: 'the input box holds a draft' }] }), /but not sent: the input box holds a draft/);
+    assert.match(said({ values: { approval_0: true }, approvalResults: [{ sendingAt: 1793760000000 }] }), /typing it into the pane now/);
+    assert.doesNotMatch(said({ values: { approval_0: true }, approvalResults: [{ sendingAt: 1793760000000 }] }), /recorded no send/);
     assert.match(said({ values: { approval_0: true } }), /recorded no send/);
     assert.match(said({ values: { approval_0: false } }), /not approved/);
   });
@@ -113,13 +192,11 @@ describe('the send rule', () => {
   it('never sends twice for the same card version, and sends again after a revision', async () => {
     const s = stub();
     const { inbox } = await answered(s, { approval_0: true });
-    await inbox.answer('c1', { values: { approval_0: true }, comment: 'again' });
-    const again = await inbox.sendApprovals(owner, 'c1');
+    const again = await inbox.answer('c1', { values: { approval_0: true }, comment: 'again', by: owner });
     assert.equal(s.sent.length, 1);
     assert.ok(again?.approvalResults?.[0] && 'sentAt' in again.approvalResults[0]);
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval] });
-    await inbox.answer('c1', { values: { approval_0: true } });
-    await inbox.sendApprovals(owner, 'c1');
+    await inbox.answer('c1', { values: { approval_0: true }, by: owner });
     assert.equal(s.sent.length, 2);
   });
 
@@ -128,8 +205,7 @@ describe('the send rule', () => {
     const inbox = inboxWith(s);
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval] });
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [{ ...approval, text: 'Yes, push v2.' }] });
-    await inbox.answer('c1', { values: { approval_0: true }, version: 1 });
-    const answer = await inbox.sendApprovals(owner, 'c1');
+    const answer = await inbox.answer('c1', { values: { approval_0: true }, version: 1, by: owner });
     assert.deepEqual(s.sent, []);
     assert.match((answer?.approvalResults?.[0] as { error: string }).error, /changed/);
   });
@@ -153,19 +229,37 @@ describe('the send rule', () => {
 
 describe('typing an approval into a herdr pane', () => {
   const SCREEN = (box: string) => `\x1b[38;2;136;136;136m──────\x1b[0m\r\n❯ earlier message\r\n  done.\r\n\x1b[38;2;136;136;136m──────\r\n❯ ${box}\r\n──────\r\n  ⏵⏵ auto mode on`;
-  function herdr(screen: string, calls: string[][], panes = ['w6P:p2']) {
+  function herdr(screen: string | (() => string), calls: string[][], panes = ['w6P:p2'], paneAgent = 'claude') {
     return async (...args: string[]): Promise<string> => {
       calls.push(args);
       if (args[0] === 'pane' && args[1] === 'get') {
         if (!panes.includes(args[2] ?? '')) throw new Error('pane not found');
-        return JSON.stringify({ result: { pane: { pane_id: args[2], agent: 'claude', terminal_title_stripped: 'release', tab_id: 'w6P:t2', workspace_id: 'w6P' } } });
+        return JSON.stringify({ result: { pane: { pane_id: args[2], agent: paneAgent, terminal_title_stripped: 'release', tab_id: 'w6P:t2', workspace_id: 'w6P' } } });
       }
-      if (args[0] === 'pane' && args[1] === 'read') return screen;
+      if (args[0] === 'pane' && args[1] === 'read') return typeof screen === 'function' ? screen() : screen;
       if (args[0] === 'tab') return JSON.stringify({ result: { tab: { label: 'login fix' } } });
       if (args[0] === 'workspace') return JSON.stringify({ result: { workspace: { label: 'DevEx' } } });
       return '{}';
     };
   }
+
+  /** A pi pane: the composer sits between two rules, and pi draws no glyph, only the cursor block. */
+  const RULE_LINE = '─'.repeat(60);
+  const STATUS = '── ⠸ Retrying (7/100) in 1s... '.padEnd(60, '─');
+  const PI = (box: string) => `\x1b[38;2;108;118;123m${RULE_LINE}\x1b[0m\r\n\x1b[38;2;108;118;123m${STATUS}\x1b[0m\r\n${box}\r\n\x1b[38;2;108;118;123m${RULE_LINE}\x1b[0m\r\n\x1b[38;2;126;136;142m~/tmp\x1b[0m\r\n\x1b[38;2;126;136;142m0.0%/1.0M (auto)   glm-5.3-flash:cloud\x1b[0m`;
+  const CURSOR = '\x1b[0m\x1b[7m \x1b[0m';
+
+  it('reads pi\'s box, which sits between two rules and draws no glyph', () => {
+    assert.equal(boxState(PI(CURSOR.padEnd(40)), 'pi').state, 'EMPTY');
+    assert.equal(boxState(PI('wait, do not push' + CURSOR), 'pi').state, 'DRAFT');
+    assert.equal(boxState(PI('line one' + CURSOR + '\r\nline two'), 'pi').text, 'line one\nline two');
+    // The same screen with no agent named is the Claude Code reader, which finds no box there.
+    assert.equal(boxState(PI(CURSOR), undefined).state, 'NO-BOX');
+    assert.equal(boxState(PI(''), 'pi').state, 'EMPTY');
+    // A line of dashes narrower than the composer's borders is text, not a border, so the draft under it is still read.
+    assert.equal(boxState(PI(`------------${CURSOR}\r\nand the rest`), 'pi').state, 'DRAFT');
+    assert.equal(boxState(PI(`------------${CURSOR}\r\nand the rest`), 'pi').text, '------------\nand the rest');
+  });
 
   it('reads an empty box, a dim suggestion, and a draft the person typed', () => {
     assert.equal(boxState(SCREEN('')).state, 'EMPTY');
@@ -185,6 +279,15 @@ describe('typing an approval into a herdr pane', () => {
       ['pane', 'read', 'w6P:p2', '--lines', '40', '--source', 'visible', '--format', 'ansi'],
       ['agent', 'prompt', 'w6P:p2', 'Yes, push the tag.'],
     ]);
+  });
+
+  it('sends into a pi pane, and sends nothing over the draft a person typed there', async () => {
+    const calls: string[][] = [];
+    await herdrApprovals(herdr(PI(CURSOR.padEnd(40)), calls, ['w6P:p2'], 'pi')).send('w6P:p2', 'Yes, push the tag.');
+    assert.deepEqual(calls.at(-1), ['agent', 'prompt', 'w6P:p2', 'Yes, push the tag.']);
+    const draft: string[][] = [];
+    await assert.rejects(herdrApprovals(herdr(PI('wait, do not push' + CURSOR), draft, ['w6P:p2'], 'pi')).send('w6P:p2', 'Yes.'), /draft/);
+    assert.ok(!draft.some((c) => c[0] === 'agent'), 'a pi draft takes no agent prompt');
   });
 
   it('sends nothing over the person\'s draft, to a pane herdr does not know, or without an input box', async () => {
@@ -224,8 +327,7 @@ describe('typing an approval into a herdr pane', () => {
     const calls: string[][] = [];
     const inbox = inboxWith(herdrApprovals(echoingPane(calls, 3).run, noWait));
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Go?', approvals: [approval, { pane: 'w6P:p2', text: 'Then delete the branch.' }] });
-    await inbox.answer('c1', { values: { approval_0: true, approval_1: true } });
-    const answer = await inbox.sendApprovals(owner, 'c1');
+    const answer = await inbox.answer('c1', { values: { approval_0: true, approval_1: true }, by: owner });
     assert.deepEqual(answer?.approvalResults?.map((r) => (r && 'sentAt' in r ? 'sent' : r)), ['sent', 'sent']);
     assert.deepEqual(prompts(calls), ['Yes, push the tag v1.2.0.', 'Then delete the branch.']);
   });

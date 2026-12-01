@@ -87,8 +87,7 @@ describe('a late answer', () => {
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [{ pane: 'w6P:p2', text: 'Yes, push it.' }] });
     inbox.close(agent, 'c1', 'retracted', 'Pushed already.');
     listen();
-    await inbox.answer('c1', { values: { approval_0: true } });
-    const after = await inbox.sendApprovals(owner, 'c1');
+    const after = await inbox.answer('c1', { values: { approval_0: true }, by: owner });
     assert.deepEqual(sender.sent, [], 'nothing typed into the pane');
     assert.equal(after?.values['approval_0'], undefined, 'the approval is not kept as approved');
     assert.equal(after?.approvalResults, undefined);

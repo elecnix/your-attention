@@ -25,16 +25,51 @@ function faint(raw: string): boolean {
   return false;
 }
 
-/** What a Claude Code or Codex pane's input box holds. Claude Code and Codex draw a suggestion faint, so a faint text is
- * a GHOST the send may replace, and any other text is the person's DRAFT. The box is the last line with the box glyph:
- * the earlier ones are past messages. */
-export function boxState(ansi: string): { state: 'EMPTY' | 'GHOST' | 'DRAFT' | 'NO-BOX'; text: string } {
+/** What an input box holds: the person's DRAFT, which no send may overwrite, the harness's own faint GHOST, an EMPTY
+ * box, or no box at all. */
+export type BoxState = { state: 'EMPTY' | 'GHOST' | 'DRAFT' | 'NO-BOX'; text: string };
+
+const plain = (line: string): string => line.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
+
+/** A line of box drawing: a composer's border, which may carry a status, such as pi's "── ⠸ Retrying ... ──". */
+const RULE = /^─+$|^─+ .* ─+$/;
+
+/** The visible width of a rule, or 0 for a line that is no rule. A composer's two borders span the pane, so a line of
+ * dashes short of that, such as a draft the person typed, is no border. */
+const ruleWidth = (line: string): number => {
+  const text = plain(line).trim();
+  return RULE.test(text) && text.length >= 12 ? text.length : 0;
+};
+
+/** What a pi pane's composer holds. pi draws no glyph and no suggestion line: the box is the block between its last two
+ * rules, and the line the person edits keeps a reverse-video cursor block that strips to nothing. */
+export function piBoxState(ansi: string): BoxState {
+  const lines = ansi.split(/\r?\n/);
+  let bottom = -1;
+  for (let i = lines.length - 1; i >= 0; i--) if (ruleWidth(lines[i] ?? '')) { bottom = i; break; }
+  const width = bottom < 0 ? 0 : ruleWidth(lines[bottom] ?? '');
+  let top = -1;
+  for (let i = bottom - 1; i >= 0; i--) if (Math.abs(ruleWidth(lines[i] ?? '') - width) <= 2) { top = i; break; }
+  // A pane too short to show both borders, or one whose borders do not span it, has no box this can read, so nothing is
+  // sent there.
+  if (bottom < 0 || top < 0) return { state: 'NO-BOX', text: '' };
+  const body = lines.slice(top + 1, bottom);
+  const text = body.map((line) => plain(line).trim()).filter(Boolean).join('\n');
+  if (!text) return { state: 'EMPTY', text: '' };
+  return { state: body.every((line) => !plain(line).trim() || faint(line)) ? 'GHOST' : 'DRAFT', text };
+}
+
+/** What a pane's input box holds, read the way its harness draws it. Claude Code and Codex draw a `❯` or `›`, and a
+ * suggestion faint, so a faint line is a GHOST the send may replace and any other text is the person's DRAFT; the box is
+ * the last line with the glyph, since the earlier ones are past messages. pi draws its composer between two rules. */
+export function boxState(ansi: string, agent?: string): BoxState {
+  if (agent === 'pi') return piBoxState(ansi);
   let found: { state: 'EMPTY' | 'GHOST' | 'DRAFT'; text: string } | undefined;
   for (const line of ansi.split(/\r?\n/)) {
     const m = /(?:❯|›)(.*)$/.exec(line);
     if (!m) continue;
     const raw = m[1] ?? '';
-    const text = raw.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').trim();
+    const text = plain(raw).trim();
     if (HINTS.some((h) => h.test(text))) continue;
     found = { state: text === '' ? 'EMPTY' : faint(raw) ? 'GHOST' : 'DRAFT', text };
   }
@@ -56,18 +91,19 @@ export function herdrApprovals(herdr: Herdr = runHerdr, opts: { pause?: (ms: num
   // showing it a moment longer, so a second approval to the same pane waits for the box to clear instead of taking that
   // text for the person's draft.
   const sent = new Map<string, string>();
-  const readBox = async (pane: string) => boxState(await herdr('pane', 'read', pane, '--lines', '40', '--source', 'visible', '--format', 'ansi'));
+  const readBox = async (pane: string, agent: string | undefined) => boxState(await herdr('pane', 'read', pane, '--lines', '40', '--source', 'visible', '--format', 'ansi'), agent);
   const paneInfo = async (pane: string): Promise<Record<string, string | undefined>> => {
     if (!PANE_ID.test(pane)) throw new Error(`${pane} is not a herdr pane id`);
     return (JSON.parse(await herdr('pane', 'get', pane)) as { result: { pane: Record<string, string | undefined> } }).result.pane;
   };
   return {
     async send(pane, text) {
-      try { await paneInfo(pane); } catch { throw new Error(`herdr has no pane ${pane}`); }
-      let box = await readBox(pane);
+      let agent: string | undefined;
+      try { agent = (await paneInfo(pane))['agent']; } catch { throw new Error(`herdr has no pane ${pane}`); }
+      let box = await readBox(pane, agent);
       for (let n = 0; box.state === 'DRAFT' && shows(box.text, sent.get(pane)) && n < SETTLE_READS; n++) {
         await pause(SETTLE_MS);
-        box = await readBox(pane);
+        box = await readBox(pane, agent);
       }
       if (box.state === 'NO-BOX') throw new Error(`pane ${pane} shows no input box, so nothing was sent`);
       if (box.state === 'DRAFT' && shows(box.text, sent.get(pane))) throw new Error(`the input box in pane ${pane} still shows the approval sent before, so nothing was sent: once it clears, answer again`);
