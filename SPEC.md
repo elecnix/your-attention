@@ -196,7 +196,7 @@ Claude Code names a session after the last part of its working directory plus tw
 
 The session name is the last resort, and it never appears by itself. An agent without a handle shows that name beside what else the inbox knows, such as `From main-9c in herdr tab ya-363` or `From main-9c (claude-code on hawthorne)` without a herdr tab, so the person still has something to tell one session from another. When the card says nothing about its session, it doesn't show a From line. A `from` that only repeats the session name counts as none: that is the name Claude Code gave the folder, not one the agent chose.
 
-The From line shows one name once. A stated `from` stays as the agent wrote it, and the handle goes first on the line under it when that line has room for it, so `From the release agent` still shows `cc-keen-serval-92` below. The herdr tab the From line names is left out of the `herdr:` span beside it.
+The From line shows one name once. A stated `from` stays as the agent wrote it, and the handle goes first on the line under it unless the `from` already names it, so `From the release agent` still shows `cc-keen-serval-92` below, while `From cc-keen-serval-92, the release agent` names it once. The herdr tab the From line names is left out of the `herdr:` span beside it.
 
 ### Open cards in a reply
 
@@ -1180,7 +1180,7 @@ The card stays a system card, `agent: system`, that the owner answers, and it re
 
 - `allowHtml` lets a card carry its own HTML and scripts, in a sandboxed frame.
 - `groupBy` is the queue's grouping: `none`, `priority`, `agent`, `recency` for last modified, or `tag:<key>` for any tag key a card has. It starts unset, and the queue groups by nothing.
-- `pins` lists the pins, oldest first, at most 20. A tag pin is a `[key, value]` pair, the pair an inbox stored before a person could pin an agent, and an agent pin is `{"agent": "<id>"}`. A stored pair keeps its meaning, so an inbox that pinned values before agent pins shows the same groups. The heading reads the handle that agent's newest card shows, or its session name when it has none, and the agent id otherwise. A pin puts each matching card in its own group at the top of the queue. It starts unset, so the queue doesn't show a pinned group. A system card, such as a guidance or priority proposal, sits above every pinned group under the heading **Needs your approval**, and it stays out of the pinned groups even when its tags match a pin.
+- `pins` lists the pins, oldest first, at most 20. A tag pin is a `[key, value]` pair, the pair an inbox stored before a person could pin an agent, and an agent pin is `{"agent": "<id>"}`. A stored pair keeps its meaning, so an inbox that pinned values before agent pins shows the same groups. The heading reads the handle that agent's connection reported on its presence row, or the name that starts with that handle, then the same of its newest card, and only then the agent id. A pin puts each matching card in its own group at the top of the queue. It starts unset, so the queue doesn't show a pinned group. A system card, such as a guidance or priority proposal, sits above every pinned group under the heading **Needs your approval**, and it stays out of the pinned groups even when its tags match a pin.
 
 The inbox answers 400 for a value it cannot use, such as a `groupBy` of `week`, or for a pin that is neither a tag key with its value nor an agent id.
 

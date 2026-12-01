@@ -72,6 +72,16 @@ describe('the attribution of a card', () => {
     assert.equal(attribution(forwarded, presence).from, 'main-9c (claude-code)');
   });
 
+  it('reads the moves of a whole card, not only the last one a summary keeps', () => {
+    const presence: Record<string, Presence> = { 'claude:s1': { agent: 'claude:s1', online: true, lastSeen: 1, origin: { handle: 'cc-keen-serval-92' } } };
+    const moves = [{ from: 'claude:gone', to: 'claude:s1', at: 1, why: 'the agent retired' }];
+    const full = { agent: 'claude:s1', origin: { name: 'main-9c' }, reassignedFrom: moves };
+    assert.equal(attribution(full, presence).from, 'main-9c', 'the whole card the terminal client draws keeps every move');
+    const summary = { ...full, reassignedFrom: undefined, lastReassignment: moves[0] };
+    assert.equal(attribution(summary, presence).from, 'main-9c', 'a summary keeps the last move');
+    assert.equal(attribution({ ...full, reassignedFrom: [] }, presence).from, 'cc-keen-serval-92', 'a card that never moved takes the row');
+  });
+
   it('draws no From line for a card that carries nothing about its session', () => {
     assert.deepEqual(attribution(card(undefined)), { from: '', where: '', herdr: '' });
   });
