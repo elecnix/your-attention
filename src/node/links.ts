@@ -69,10 +69,13 @@ export async function bridge(opts: { upstream: string; port: number; host?: stri
     const a = auth(req);
     const up = new WebSocket(`${upstream.replace(/^http/, 'ws')}${req.url ?? '/'}`, { headers: a ? { authorization: a } : {} });
     up.on('error', () => socket.destroy());
+    // The client's socket closes on every path, including one that never reaches the upstream, so this is where the
+    // upstream gets let go. Waiting for the upstream connection's own close would leave a client that went away
+    // mid-handshake holding an open connection to the inbox behind the bridge.
+    socket.on('close', () => up.close());
     up.on('open', () => wss.handleUpgrade(req, socket, head, (ws) => {
       ws.on('message', (d) => { if (up.readyState === WebSocket.OPEN) up.send(String(d)); });
       up.on('message', (d) => { if (ws.readyState === WebSocket.OPEN) ws.send(String(d)); });
-      ws.on('close', () => up.close());
       up.on('close', () => ws.close());
     }));
   });
