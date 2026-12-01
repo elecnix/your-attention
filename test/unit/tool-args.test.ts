@@ -71,6 +71,10 @@ describe('a tool call the caller mangled', () => {
     assert.match(argProblem(post, { title: 'Pick', options: 'Yes, No' }) ?? '', /options must be a list of objects, and it arrived as a string of 7 characters\. It does not parse as JSON: it begins "Yes, No"\./);
   });
 
+  it('does not call a bracketed run that JSON refuses a JSON list', () => {
+    assert.match(argProblem(post, { title: 'Pick', options: '[{label: Yes}], "priority": "P3"' }) ?? '', /It begins with a list that does not parse as JSON, and then goes on past it\./);
+  });
+
   it('keeps the sentence for an argument the tool does not take', () => {
     assert.match(argProblem(guidance, { text: 'x' }) ?? '', /card_guidance does not take text\. It takes edits, replace_all_with, propose, message\./);
   });

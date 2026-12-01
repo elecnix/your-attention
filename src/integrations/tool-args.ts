@@ -137,6 +137,15 @@ function stringSays(value: string, property: Schema, expected: string, arguments
   }
   const rest = text.slice(end).trim();
   if (!rest) return `It is not complete JSON: it stops before the ${kind} is closed.`;
+  // A first value that brackets close but JSON refuses is not JSON, and saying it begins as JSON would be a guess.
+  let opens = false;
+  try {
+    JSON.parse(text.slice(0, end));
+    opens = true;
+  } catch {
+    // Said below: the bracket closes, and what sits inside it does not parse.
+  }
+  if (!opens) return `It begins with a ${kind} that does not parse as JSON, and then goes on past it. Send each argument as its own key.`;
   const keys = namedKeys(rest, arguments_);
   const swallowed = keys.length ? `other arguments of this tool, ${andList(keys)}` : `the rest of the call: ${head(rest)}`;
   const last = /"([A-Za-z_][\w-]*)"\s*$/.exec(rest);
