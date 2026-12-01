@@ -236,9 +236,10 @@ export async function startServe(env: NodeJS.ProcessEnv, home: string, opts: { o
 }
 
 /** Start `your-attention serve` as its own process in a temporary home, which is what tests of the CLI itself need.
- * `setup` runs in that home before the inbox starts, for state the inbox reads once at start, such as its secret sources.
- * `startMs` overrides the deadline that `startDeadline` decides, for a test that exercises one. */
-export async function serveForTest(prefix = 'ya-cli-', setup?: (env: NodeJS.ProcessEnv, yaHome: string) => Promise<void>, opts: { output?: string[]; startMs?: number } = {}): Promise<CliServer> {
+ * `setup` runs in that home before the inbox starts, for state the inbox reads once at start, such as its secret sources;
+ * it may await, and a setup that only writes a file returns nothing. `startMs` overrides the deadline that
+ * `startDeadline` decides, for a test that exercises one. */
+export async function serveForTest(prefix = 'ya-cli-', setup?: (env: NodeJS.ProcessEnv, yaHome: string) => void | Promise<void>, opts: { output?: string[]; startMs?: number } = {}): Promise<CliServer> {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   const yaHome = path.join(home, '.your-attention');
   const env = { ...process.env, HOME: home, USERPROFILE: home, YOUR_ATTENTION_HOME: yaHome };
