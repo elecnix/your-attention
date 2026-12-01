@@ -231,25 +231,22 @@ The browser suite needs system libraries that `npx playwright install --with-dep
 
 ## Releases
 
-A release is a tag whose name carries the version `package.json` declares. `release.yml` runs on a `v*` tag and refuses one that disagrees with `package.json`. With an `NPM_TOKEN` secret in the repository, it publishes the package to npm. It always creates the GitHub release, whose tarball the Homebrew formula installs.
+A release is a version on npm and a tag that names it. `release.yml` runs on a `v*` tag and refuses one that disagrees with `package.json`. It creates the GitHub release, and the Homebrew formula installs that release's tarball. The repository keeps `NPM_TOKEN` unset, so the workflow skips its npm step. A staged publish puts the package on npm, and the owner approves it in the browser.
 
-1. Set `version` in `package.json`, and the same value in `.claude-plugin/plugin.json`, where a unit test checks it. The inbox reads its version from the package at run time, so `GET /v1/info` follows on its own.
-2. Merge that bump to `main` through a pull request, so CI has passed on the same commit you will tag.
-3. Tag and push only the tag: `git tag -a v1.2.3 -m "v1.2.3" && git push origin v1.2.3`.
-4. Watch the run with `gh run watch --workflow release.yml`. A red run produces nothing to install.
+1. Set `version` in `package.json`, and the same value in `.claude-plugin/plugin.json`, where a unit test checks it. The inbox reads its version from the package at run time, so `GET /v1/info` follows on its own. A version that npm already lists has no second publish, because npm answers `You cannot publish over the previously published versions`. A release after a publish needs a new version number.
+2. Merge that bump to `main` through a pull request, so CI has passed on the commit you publish and tag.
+3. On hawthorne, in the `main` worktree fast-forwarded to that merge commit, stage the package. The command prints a staged id.
 
-Publishing to npm happens on a maintainer's own computer, not in the workflow, because this account requires two-factor authentication for a publish and its token can only deposit a version in the staging area. From a checkout of the tagged commit:
+   ```sh
+   NPM_CONFIG_USERCONFIG=$HOME/.config/npm/your-attention-npmrc npx -y npm@12 stage publish
+   ```
 
-```sh
-npm stage publish --access public --otp 123456   # answers a staged id
-npm stage approve <staged id> --otp 654321       # after the automated review
-```
-
-The approval needs a second code, because the first expires while the registry runs its review. Approving before that review ends answers `409 automated review hasn't finished`. A direct `npm publish` on a name the registry has never seen answers `E_STAGE_REQUIRED`, which names staging as the way in.
-
-The repository keeps `NPM_TOKEN` unset: npm now restricts the tokens that bypass two-factor authentication, and a token scoped to named packages cannot create a package the registry has never listed.
-
-So the workflow creates the release alone, and the formula installs the release tarball.
+   Without that config file, npm has no token: a plain `npm whoami` answers `ENEEDAUTH`, and the Mac's token answers `E401`. `npx -y npm@12` runs the npm that staged 0.2.1 whatever the shell finds first on its `PATH`, and the npm in `/usr/bin` there is 9.2, which answers `Unknown command: "stage"`.
+4. Read `npx -y npm@12 stage list your-attention --json` until the stage moves from `validating` to `staged`. The approval works only from then on.
+5. Post a card with the staged id, the shasum, the commit and <https://www.npmjs.com/settings/elecnix/staged-packages>. The owner approves it there with a passkey. The account has a passkey and no authenticator app, so no one-time code exists, and no command takes `--otp`.
+6. Tag the merge commit and push only the tag once `npm view your-attention dist-tags` names the version: `git tag -a v1.2.3 -m "v1.2.3" <merge commit> && git push origin v1.2.3`. Put the tag last, so that no GitHub release references a version npm does not serve.
+7. Watch the run with `gh run watch --workflow release.yml`. A red run produces nothing to install.
+8. Move the `your-attention` ref in the `elecnix/claude-plugins` marketplace from `claude-plugin` to the new tag once the release exists, as its Bellwether entry does at each release.
 
 Never move a tag that has published something. `livecheck` in the tap's formula follows the releases, so a new tag is where a new Homebrew version comes from.
 
