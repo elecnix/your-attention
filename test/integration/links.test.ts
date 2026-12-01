@@ -148,18 +148,24 @@ describe('a bridge', () => {
     await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r));
     const port = (upstream.address() as { port: number }).port;
     const b = await bridge({ upstream: `http://127.0.0.1:${port}`, port: 0 });
-    const socket = net.connect(Number(new URL(b.url).port), '127.0.0.1');
-    await new Promise((r) => socket.once('connect', r));
-    socket.write(`GET /v1/ws?agent=gone HTTP/1.1\r\nhost: 127.0.0.1\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\nsec-websocket-version: 13\r\n\r\n`);
-    socket.resetAndDestroy();
-    // The upstream handshake finishes on its own timer, so wait past it before asking what it holds.
-    await new Promise((r) => setTimeout(r, 600));
-    const held = [...wss.clients].map((ws) => ws.readyState).filter((s) => s !== WebSocket.CLOSED);
-    assert.deepEqual(held, [], 'the bridge left the upstream connection open after its client went away');
-    await b.close();
-    for (const ws of wss.clients) ws.terminate();
-    wss.close();
-    await new Promise<void>((r) => upstream.close(() => r()));
+    // Everything opened here closes in the finally, so the assertion that catches a leaked upstream is a red test
+    // rather than a process that waits on two listening servers until the job times out.
+    try {
+      const socket = net.connect(Number(new URL(b.url).port), '127.0.0.1');
+      await new Promise((r) => socket.once('connect', r));
+      socket.write(`GET /v1/ws?agent=gone HTTP/1.1\r\nhost: 127.0.0.1\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\nsec-websocket-version: 13\r\n\r\n`);
+      socket.resetAndDestroy();
+      // The upstream handshake finishes on its own timer, so wait past it before asking what it holds.
+      await new Promise((r) => setTimeout(r, 600));
+      const held = [...wss.clients].map((ws) => ws.readyState).filter((s) => s !== WebSocket.CLOSED);
+      assert.deepEqual(held, [], 'the bridge left the upstream connection open after its client went away');
+    } finally {
+      await b.close();
+      for (const ws of wss.clients) ws.terminate();
+      wss.close();
+      upstream.closeAllConnections();
+      await new Promise<void>((r) => upstream.close(() => r()));
+    }
   });
 });
 
