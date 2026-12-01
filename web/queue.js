@@ -48,10 +48,11 @@ export function agentName(id, cards, presence = {}) {
 export function attribution(card, presence = {}) {
   const o = card.origin || {};
   // A card with no origin is one the person wrote, and a card that changed hands carries the origin of the session that
-  // posted it, so the row of the agent holding it now says nothing about who asks. Only a card its agent posted, with no
-  // move since, takes the handle from that row. A summary keeps the last move alone, and a whole card keeps every one.
-  const moved = card.lastReassignment || (card.reassignedFrom && card.reassignedFrom.length > 0);
-  const kept = card.origin && !moved && presence[card.agent] ? presence[card.agent].origin : undefined;
+  // posted it, so the row of the agent holding it now says nothing about who asks. Only a card its agent posted, and that
+  // nobody else holds, takes the handle from that row. A move with no `to` is a retirement nobody above the agent took,
+  // which leaves the card with the agent that posted it. A summary keeps the last move alone, a whole card keeps them all.
+  const moves = [...(card.reassignedFrom || []), ...(card.lastReassignment ? [card.lastReassignment] : [])];
+  const kept = card.origin && !moves.some((m) => m && m.to) && presence[card.agent] ? presence[card.agent].origin : undefined;
   const handle = String(o.handle || (kept && kept.handle) || '').trim();
   const name = String(o.name || '').trim();
   const harness = String(o.harness || '').trim();

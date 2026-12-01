@@ -82,6 +82,15 @@ describe('the attribution of a card', () => {
     assert.equal(attribution({ ...full, reassignedFrom: [] }, presence).from, 'cc-keen-serval-92', 'a card that never moved takes the row');
   });
 
+  it('keeps taking the row when the move that ended the card was a retirement nobody took', () => {
+    // A retirement nobody above the agent took leaves the card with the agent that posted it, so its row still names it.
+    const presence: Record<string, Presence> = { 'claude:s1': { agent: 'claude:s1', online: true, lastSeen: 1, origin: { handle: 'cc-keen-serval-92' } } };
+    const retired = { agent: 'claude:s1', origin: { name: 'main-9c' }, lastReassignment: { from: 'claude:s1', at: 1, why: 'the agent retired' } };
+    assert.equal(attribution(retired, presence).from, 'cc-keen-serval-92');
+    const full = { ...retired, lastReassignment: undefined, reassignedFrom: [{ from: 'claude:s1', at: 1, why: 'the agent retired' }] };
+    assert.equal(attribution(full, presence).from, 'cc-keen-serval-92');
+  });
+
   it('draws no From line for a card that carries nothing about its session', () => {
     assert.deepEqual(attribution(card(undefined)), { from: '', where: '', herdr: '' });
   });
