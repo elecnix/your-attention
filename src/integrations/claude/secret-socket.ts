@@ -9,6 +9,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import type { SecretRequests } from '../secrets.ts';
+import type { Heard } from './carrier.ts';
 
 /** How long a token waits for the command it was made for. The command starts after the hook answers, and after the
  * person answers a permission prompt when one shows, which can take a while. */
@@ -38,11 +39,6 @@ function privateDir(dir: string): void {
 }
 
 type Request = { op: 'token' } | { op: 'env'; token: string } | { op: 'mask'; value: unknown } | { op: 'guard'; command: string };
-
-/** Which of the plugin's two hooks of this session have asked this channel anything: `pre` for `secret-pre`, and the
- * reader a command it rewrote runs, and `post` for `secret-post`. The folder is this user's, and a hook of another
- * session reads the socket of its own session, so a call proves that session's hooks run and nothing about another one. */
-export interface Heard { pre: boolean; post: boolean }
 
 /** Serve the grants of `agent` on the socket of `session`, until `close`. `owns` says whether this server's socket is
  * still the one at its path: another channel of the same session replaces it with one that holds none of these grants, and
