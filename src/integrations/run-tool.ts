@@ -11,6 +11,7 @@ import { envRequireCard, ruleFromView } from './require-card.ts';
 import { describeDelays } from '../core/require-card.ts';
 import { STEP_MS } from '../core/otp.ts';
 import { cardTools, removedTools } from './tools.ts';
+import { argProblem } from './tool-args.ts';
 
 export interface ToolContext {
   inbox: Client;
@@ -88,10 +89,11 @@ export async function runTool(ctx: ToolContext, name: string, args: Record<strin
   };
   const removed = Object.hasOwn(removedTools, name) ? removedTools[name] : undefined;
   if (removed) throw new Error(removed);
-  // An argument the tool does not take is a mistake to report, not to drop.
-  const known = cardTools.find((t) => t.name === name)?.schema['properties'] as Record<string, unknown> | undefined;
-  const unknown = known ? Object.keys(args).filter((k) => !(k in known)) : [];
-  if (unknown.length) throw new Error(`${name} does not take ${unknown.join(', ')}. It takes ${Object.keys(known ?? {}).join(', ')}.`);
+  // An argument the tool does not take is a mistake to report, not to drop, and so is one that arrived in the wrong
+  // shape: a call whose large argument the model sent as text says so here, before the inbox sees it.
+  const tool = cardTools.find((t) => t.name === name);
+  const wrong = tool ? argProblem(tool, args) : undefined;
+  if (wrong) throw new Error(wrong);
   switch (name) {
     case 'card_post': {
       const minutes = Number(args['expires_in_minutes'] ?? 0);

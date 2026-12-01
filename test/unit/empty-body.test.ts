@@ -92,12 +92,15 @@ describe('a card with nothing to read', () => {
     }
   });
 
-  it('refuses questions or options that are not a list, without throwing a type error', async () => {
-    for (const args of [{ questions: {} }, { options: 'x' }]) {
+  it('refuses questions or options that are not a list, naming the type that arrived', async () => {
+    for (const [args, said] of [
+      [{ questions: {} }, /questions must be a list of objects, and it arrived as an object/],
+      [{ options: 'x' }, /options must be a list of objects, and it arrived as a string of 1 character/],
+    ] as const) {
       const inbox = { post: async () => ({ id: 'c1' }) } as never;
       await assert.rejects(
         runTool({ inbox, secrets: new SecretRequests(), agent: 's1', origin: async () => undefined, arrival: 'as a test' }, 'card_post', { title: 'Merge layer 3', ...args }),
-        refusal,
+        said,
       );
     }
   });
