@@ -30,23 +30,25 @@ const askOnly = {
 };
 
 describe('reading the plugin that started the channel', () => {
-  it('finds the version and both hooks that carry a granted value', () => {
+  it('finds the version and both hooks that hand a granted value to a command', () => {
     const root = plugin(carrierHooks, '1.2.3');
-    assert.deepEqual(readPluginCarrier(root), { root, version: '1.2.3', registered: true });
+    assert.deepEqual(readPluginCarrier(root), { root, version: '1.2.3', pre: true, post: true });
   });
 
   it('reports a plugin whose hooks file registers neither, which is the plugin installed before #193', () => {
     const root = plugin(askOnly, '0.1.1');
-    assert.deepEqual(readPluginCarrier(root), { root, version: '0.1.1', registered: false });
+    assert.deepEqual(readPluginCarrier(root), { root, version: '0.1.1', pre: false, post: false });
   });
 
-  it('needs both hooks, so a plugin that masks every tool but never rewrites a Bash command carries nothing', () => {
-    assert.equal(readPluginCarrier(plugin(secretPost, '1.0.0'))?.registered, false);
-    assert.equal(readPluginCarrier(plugin(secretPre, '1.0.0'))?.registered, false);
-    // secret-pre on another tool than Bash never reaches a command.
-    assert.equal(readPluginCarrier(plugin({ PreToolUse: [{ matcher: 'Read', hooks: [hook('secret-pre')] }], ...secretPost }))?.registered, false);
-    // secret-post behind a matcher that leaves a tool out leaves that tool's output unmasked.
-    assert.equal(readPluginCarrier(plugin({ ...secretPre, PostToolUse: [{ matcher: 'Bash|Read', hooks: [hook('secret-post')] }] }))?.registered, false);
+  it('reads each hook on its own, so a file that registers one says so and names only the other as missing', () => {
+    assert.deepEqual({ ...readPluginCarrier(plugin(secretPost, '1.0.0')), root: undefined }, { root: undefined, version: '1.0.0', pre: false, post: true });
+    assert.deepEqual({ ...readPluginCarrier(plugin(secretPre, '1.0.0')), root: undefined }, { root: undefined, version: '1.0.0', pre: true, post: false });
+    // secret-pre on another tool than Bash never reaches a command, so the file reads as no secret-pre.
+    const elsewhere = readPluginCarrier(plugin({ PreToolUse: [{ matcher: 'Read', hooks: [hook('secret-pre')] }], ...secretPost }));
+    assert.deepEqual({ pre: elsewhere?.pre, post: elsewhere?.post }, { pre: false, post: true });
+    // secret-post behind a matcher that leaves a tool out leaves that tool's output unmasked, so it reads as no secret-post.
+    const partial = readPluginCarrier(plugin({ ...secretPre, PostToolUse: [{ matcher: 'Bash|Read', hooks: [hook('secret-post')] }] }));
+    assert.deepEqual({ pre: partial?.pre, post: partial?.post }, { pre: true, post: false });
   });
 
   it('reads a hooks file that parses but has another shape as no hook, rather than throwing at the channel start', () => {
@@ -57,7 +59,7 @@ describe('reading the plugin that started the channel', () => {
       PostToolUse: 'not a list',
     } as unknown as Record<string, unknown>;
     const root = plugin(broken, '3.0.0');
-    assert.deepEqual(readPluginCarrier(root), { root, version: '3.0.0', registered: false });
+    assert.deepEqual(readPluginCarrier(root), { root, version: '3.0.0', pre: false, post: false });
   });
 
   it('reports what it cannot read rather than guessing: no root, no hooks file, or a hooks file that is not JSON', () => {
@@ -69,7 +71,7 @@ describe('reading the plugin that started the channel', () => {
     // A plugin with no manifest still says which hooks it registers.
     const bare = plugin(carrierHooks);
     fs.rmSync(path.join(bare, '.claude-plugin', 'plugin.json'));
-    assert.deepEqual(readPluginCarrier(bare), { root: bare, registered: true });
+    assert.deepEqual(readPluginCarrier(bare), { root: bare, pre: true, post: true });
   });
 });
 
@@ -83,27 +85,30 @@ describe('the delivery the Claude Code channel states when a value is granted', 
   });
 
   it('never promises a command the value when the plugin registers no hook to hand it on', () => {
-    const root = plugin(askOnly, '0.1.1');
-    const carrier = readPluginCarrier(root);
-    const said = claudeDelivery(silent, carrier);
+    const said = claudeDelivery(silent, readPluginCarrier(plugin(askOnly, '0.1.1')));
     assert.equal(said.state, 'none');
-    // The sentence a model reads has to say that nothing carries it, and name the one action that changes that.
+    // The sentence a model reads has to say that nothing hands it on, and name the one action that changes that.
     assert.match(said.text ?? '', /version 0\.1\.1/);
-    assert.match(said.text ?? '', /registers no secret-pre hook on Bash and no secret-post hook on every tool/);
-    assert.match(said.text ?? '', /those hooks are what hand a granted value to a command/, 'the reason names what is missing');
+    assert.match(said.text ?? '', /registers neither `secret-pre` on Bash nor `secret-post` on every tool, the two hooks that hand a granted value to a command/);
     assert.match(said.text ?? '', /claude plugin update your-attention/);
     assert.match(said.text ?? '', /restart the session/);
   });
 
-  it('does not promise on a live secret-post alone when the plugin registers no secret-pre, since masking never hands a value on', () => {
-    const root = plugin(secretPost, '1.0.0');
-    assert.equal(claudeDelivery({ pre: false, post: true }, readPluginCarrier(root))?.state, 'none');
+  it('names only the hook a file leaves out, and never calls the one it registers missing', () => {
+    const onlyPost = claudeDelivery({ pre: false, post: true }, readPluginCarrier(plugin(secretPost, '1.0.0')));
+    assert.equal(onlyPost.state, 'none', 'masking alone never hands a value to a command');
+    assert.match(onlyPost.text ?? '', /registers `secret-post` on every tool but no `secret-pre` on Bash, and `secret-pre` is the hook that hands a granted value to a command/);
+    assert.doesNotMatch(onlyPost.text ?? '', /no `secret-post`/);
+    const onlyPre = claudeDelivery(silent, readPluginCarrier(plugin(secretPre, '1.0.0')));
+    assert.equal(onlyPre.state, 'none');
+    assert.match(onlyPre.text ?? '', /registers `secret-pre` on Bash but no `secret-post` on every tool/);
+    assert.doesNotMatch(onlyPre.text ?? '', /no `secret-pre`/);
   });
 
   it('says the plugin is missing when the channel knows no plugin, and that no hook called in', () => {
     const said = claudeDelivery(silent, undefined);
     assert.equal(said.state, 'none');
-    assert.match(said.text ?? '', /cli plugin install your-attention|claude plugin install your-attention/);
+    assert.match(said.text ?? '', /claude plugin install your-attention --marketplace elecnix\/claude-plugins/);
   });
 
   it('takes a call from secret-pre over a plugin whose hooks file reads false, since the hook that rewrites a command ran', () => {

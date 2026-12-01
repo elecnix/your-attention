@@ -8,11 +8,22 @@ import path from 'node:path';
 import type { GrantDelivery } from '../secrets.ts';
 
 /** The plugin that started this channel, as its files on disk say: where it is, the version its manifest declares, and
- * whether its hooks file registers both hooks that carry a granted value. */
+ * which of the two hooks that hand a granted value to a command its hooks file registers. */
 export interface PluginCarrier {
   root: string;
   version?: string;
-  registered: boolean;
+  /** `secret-pre` on Bash, which rewrites a command so that it reads the session's grants. */
+  pre: boolean;
+  /** `secret-post` on every tool, which masks a granted value in output. */
+  post: boolean;
+}
+
+/** What a plugin's hooks file lacks, in the words the answer uses, so a file that registers one hook names that one and
+ * says nothing false about the other. */
+function lacks(plugin: PluginCarrier): string {
+  if (!plugin.pre && !plugin.post) return 'registers neither `secret-pre` on Bash nor `secret-post` on every tool, the two hooks that hand a granted value to a command';
+  if (!plugin.pre) return 'registers `secret-post` on every tool but no `secret-pre` on Bash, and `secret-pre` is the hook that hands a granted value to a command';
+  return 'registers `secret-pre` on Bash but no `secret-post` on every tool, and `secret-post` is the hook that masks a granted value in a tool\'s output';
 }
 
 /** Which hooks of this session asked the channel's socket for anything since it opened: `pre` for `secret-pre`, or the
@@ -68,8 +79,12 @@ export function readPluginCarrier(root: string | undefined): PluginCarrier | und
     const v = (JSON.parse(fs.readFileSync(path.join(root, '.claude-plugin', 'plugin.json'), 'utf8')) as { version?: unknown }).version;
     if (typeof v === 'string') version = v;
   } catch { /* a plugin with no manifest still has hooks */ }
-  const registered = runs(hooks['PreToolUse'], 'Bash', 'secret-pre') && runs(hooks['PostToolUse'], 'mcp__any_other__tool', 'secret-post');
-  return { root, ...(version ? { version } : {}), registered };
+  return {
+    root,
+    ...(version ? { version } : {}),
+    pre: runs(hooks['PreToolUse'], 'Bash', 'secret-pre'),
+    post: runs(hooks['PostToolUse'], 'mcp__any_other__tool', 'secret-post'),
+  };
 }
 
 /** How a granted value reaches this session's commands, and the line the model reads beside it when it does not.
@@ -82,13 +97,14 @@ export function readPluginCarrier(root: string | undefined): PluginCarrier | und
  * stands for both unless the plugin's own file says otherwise. */
 export function claudeDelivery(heard: Heard, plugin: PluginCarrier | undefined): { state: GrantDelivery; text?: string } {
   if (heard.pre) return { state: 'environment' };
-  if (heard.post && plugin?.registered !== false) return { state: 'environment' };
+  const registered = plugin !== undefined && plugin.pre && plugin.post;
+  if (heard.post && (plugin === undefined || registered)) return { state: 'environment' };
   const which = plugin ? `The your-attention plugin this session loaded${plugin.version ? `, version ${plugin.version},` : ''} at ${plugin.root}` : undefined;
-  if (plugin?.registered) {
+  if (registered) {
     return { state: 'unknown', text: `${which} registers the hooks that hand a granted value to a command, secret-pre on Bash and secret-post on every tool, but neither has called this session's channel since the card was posted, so Claude Code may not be running them: hooks turned off in its settings stop them. Tell the person.` };
   }
   if (plugin) {
-    return { state: 'none', text: `${which} registers no secret-pre hook on Bash and no secret-post hook on every tool, and those hooks are what hand a granted value to a command. Update the plugin with \`claude plugin update your-attention\` and restart the session. Tell the person.` };
+    return { state: 'none', text: `${which} ${lacks(plugin)}. Update the plugin with \`claude plugin update your-attention\` and restart the session. Tell the person.` };
   }
   return { state: 'none', text: 'This channel runs outside a Claude Code plugin, or cannot read its plugin\'s hooks file, and no hook of this session has called it since the card was posted, so nothing hands a granted value to a command. The plugin registers those hooks: `claude plugin install your-attention --marketplace elecnix/claude-plugins`, then restart the session. Tell the person.' };
 }

@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import type { Client as McpClient } from '@modelcontextprotocol/sdk/client/index.js';
+import { shellQuote } from '../../src/integrations/claude/secret-socket.ts';
 import { channelEnv, connectChannel, type ChannelNote } from './channel-harness.ts';
 import type { Card } from '../../src/core/types.ts';
 import { seal } from '../../web/sealed.js';
@@ -28,8 +29,11 @@ const VALUE = 'demo-value-not-real';
 function install(opts: { secretHooks: boolean } = { secretHooks: true }): { root: string; path: string } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-plugin-'));
   made.push(dir);
-  const root = path.join(dir, 'your-attention');
+  // The folder carries a space, and the shim points at the copy's own `bin`, so every test here runs a CLI whose path a
+  // shell would split without quoting. `src` follows this checkout, which is what the copy's `bin` imports.
+  const root = path.join(dir, 'your attention');
   for (const part of ['.claude-plugin', 'hooks', 'bin']) fs.cpSync(path.join(ROOT, part), path.join(root, part), { recursive: true });
+  fs.symlinkSync(path.join(ROOT, 'src'), path.join(root, 'src'), 'dir');
   const hooksFile = path.join(root, 'hooks', 'hooks.json');
   const hooks = JSON.parse(fs.readFileSync(hooksFile, 'utf8')) as { hooks: Record<string, { matcher?: string; hooks: { command: string }[] }[]> };
   if (!opts.secretHooks) {
@@ -46,8 +50,11 @@ function install(opts: { secretHooks: boolean } = { secretHooks: true }): { root
   // The npm package the runner would otherwise run, put on PATH as the checkout's own command.
   const shim = path.join(dir, 'shim');
   fs.mkdirSync(shim);
-  fs.writeFileSync(path.join(shim, 'your-attention'), `#!/bin/sh\nexec ${process.execPath} ${path.join(ROOT, 'bin', 'your-attention.js')} "$@"\n`);
-  fs.chmodSync(path.join(shim, 'your-attention'), 0o755);
+  // Both paths are quoted, so a folder with a space in its name still runs: `/bin/sh` splits an unquoted expansion at
+  // each space.
+  const cli = path.join(shim, 'your-attention');
+  fs.writeFileSync(cli, `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(path.join(root, 'bin', 'your-attention.js'))} "$@"\n`);
+  fs.chmodSync(cli, 0o755);
   return { root, path: `${shim}${path.delimiter}${process.env['PATH'] ?? ''}` };
 }
 
@@ -165,7 +172,7 @@ describe('the plugin that carries a granted secret', () => {
       assert.doesNotMatch(note.content, new RegExp(VALUE), 'the value is never in the note');
       assert.match(note.content, /No command in this session gets it: this session has no carrier for a granted value, so \$SLACK_RELEASE_BOT_TOKEN is readable only in this conversation/);
       assert.match(note.content, /restarting the session, which loads its extension again, is the one action that changes that/);
-      assert.match(note.content, /this session loaded, version 0\.1\.1, at .*your-attention.* registers no secret-pre hook on Bash and no secret-post hook on every tool/);
+      assert.match(note.content, /this session loaded, version 0\.1\.1, at .*your attention.* registers neither `secret-pre` on Bash nor `secret-post` on every tool/);
       assert.match(note.content, /Update the plugin with `claude plugin update your-attention` and restart the session/);
 
       // The probe of the defect report, in the session the promise used to be made to: a Bash command sees nothing.

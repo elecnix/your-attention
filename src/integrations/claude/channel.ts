@@ -328,7 +328,7 @@ const openSecretSocket = (): Promise<boolean> => {
 async function grantDelivery(): Promise<{ state: GrantDelivery; text?: string }> {
   if (!(await openSecretSocket())) {
     return {
-      state: pluginCarrier?.registered ? 'unknown' : 'none',
+      state: pluginCarrier?.pre && pluginCarrier?.post ? 'unknown' : 'none',
       text: `This session could not open the socket its Bash commands read secrets from (${socketError}), so commands do not get these variables. Tell the person.`,
     };
   }
