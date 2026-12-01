@@ -108,8 +108,14 @@ describe('an attachment whose address has no extension', () => {
   });
 
   it('keeps posting when the answer never comes in time', async () => {
-    const { inbox, calls } = inboxWith((_url, init) => new Promise((_resolve, reject) => {
-      init?.signal?.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')));
+    // Node unrefs the timer behind AbortSignal.timeout, so a stub that only the abort can settle holds the loop open
+    // itself. Otherwise the test runner finds a pending promise and an empty loop, and cancels the suite.
+    const { inbox, calls } = inboxWith((_url, init) => new Promise<Response>((_resolve, reject) => {
+      const held = setTimeout(() => reject(new Error('the probe never aborted')), 1500);
+      init?.signal?.addEventListener('abort', () => {
+        clearTimeout(held);
+        reject(new DOMException('The operation was aborted.', 'AbortError'));
+      });
     }), { attachmentProbeMs: 150 });
     const started = Date.now();
     const card = await post(inbox, [{ src: GH }]);
