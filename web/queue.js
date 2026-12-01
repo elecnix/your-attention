@@ -62,18 +62,21 @@ export function attribution(card, presence = {}) {
   // A `from` that says no more than the session name is the name Claude Code gave the folder, not one the agent chose.
   const own = stated && stated.toLowerCase() !== name.toLowerCase() ? stated : '';
 
+  // The name a session gives itself: a pi session names itself after its handle, `ripe-snake-11: the review`, so that
+  // whole name says more than the handle, and a Claude Code session's handle says more than its folder's name.
+  const label = name && handle && name.toLowerCase().startsWith(handle.toLowerCase()) ? name : handle || name;
+  const runs = harness && host ? `${harness} on ${host}` : harness || host;
+
   let from = own;
-  if (!from && handle) from = tab ? `${handle} in herdr tab ${tab}` : handle;
+  if (!from && label) from = tab ? `${label} in herdr tab ${tab}` : name && !handle && runs ? `${label} (${runs})` : label;
   if (!from) {
-    // No handle: the session name, with what else is known beside it, so it never appears by itself. The tab tells two
-    // sessions of one folder apart, so it goes first; without one, the harness and the host do.
-    let base = name;
-    // A card with no name falls back to a noun of its own, so the article matches the word it precedes.
-    if (!base && harness) base = `${/^[aeiou]/i.test(harness) ? 'an' : 'a'} ${harness} session${host ? ` on ${host}` : ''}`;
-    if (!base && host) base = `a session on ${host}`;
-    if (!base && tab) base = 'the session';
-    if (name && !tab && (harness || host)) base += ` (${harness && host ? `${harness} on ${host}` : harness || host})`;
-    from = [base, tab && `in herdr tab ${tab}`].filter(Boolean).join(' ');
+    // Neither a handle nor a name: the session falls back to a noun of its own, so the article matches the word after it,
+    // with the tab that tells two sessions apart, or the harness and the host.
+    const noun = harness ? `${/^[aeiou]/i.test(harness) ? 'an' : 'a'} ${harness} session${host ? ` on ${host}` : ''}`
+      : host ? `a session on ${host}`
+      : tab ? 'the session'
+      : '';
+    from = [noun, tab && `in herdr tab ${tab}`].filter(Boolean).join(' ');
   }
 
   // The origin line says each part of who asks once, in the same order the From line takes, and leaves out what the From

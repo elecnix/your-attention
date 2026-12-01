@@ -54,8 +54,8 @@ describe('the attribution of a card', () => {
 
   it('says the handle once for a pi session, whose name starts with it', () => {
     const a = attribution(card({ harness: 'pi', session: 'p1', name: 'ripe-snake-11: your-attention-363', handle: 'ripe-snake-11', host: 'hawthorne', cwd: '/x/main' }, undefined, 'pi:p1'));
-    assert.equal(a.from, 'ripe-snake-11');
-    assert.equal(a.where, 'your-attention-363 · pi · hawthorne · /x/main');
+    assert.equal(a.from, 'ripe-snake-11: your-attention-363');
+    assert.equal(a.where, 'pi · hawthorne · /x/main');
   });
 
   it('reads the handle from the presence of the session that posted the card, for a card posted before its origin had one', () => {
