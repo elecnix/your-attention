@@ -1353,9 +1353,30 @@ export function Attachments({ files }) {
   const images = files.filter((f) => isImage(f.type));
   const others = files.filter((f) => !isImage(f.type));
   return h('div', { className: 'attachments' },
-    images.length > 0 && h('div', { className: 'gallery' }, images.map((f, i) => h('a', { key: i, href: fileUrl(f), target: '_blank', rel: 'noopener', title: f.alt || f.name },
-      h('img', { src: fileUrl(f), alt: f.alt || f.name, loading: 'lazy' })))),
+    images.length > 0 && h('div', { className: 'gallery' }, images.map((f, i) => h(ImageFigure, { key: i, file: f }))),
     others.map((f, i) => h(FileView, { key: f.id || f.url || i, file: f })));
+}
+
+// A caption is the description an agent wrote, which is `alt`, whatever its shape. With no description, the caption is
+// the file name alone, and only when that reads as prose, because a file name says nothing about the picture.
+// The image's alt already reads to a screen reader, so the caption is hidden from it rather than read twice.
+const captionOf = (f) => {
+  const alt = String(f.alt || '').trim();
+  if (alt) return alt;
+  const name = String(f.name || '').trim();
+  return name && !isFileName(name) ? name : '';
+};
+// A file name has no spaces, or it ends in an extension. Anything else is a sentence a person wrote about the picture.
+const isFileName = (text) => !/\s/.test(text) || /\.\w{1,5}$/.test(text);
+
+// One image of a card: its thumbnail, the tooltip and the alt that open its file, and the caption a person reads.
+function ImageFigure({ file }) {
+  const title = file.alt || file.name;
+  const caption = captionOf(file);
+  return h('figure', null,
+    h('a', { href: fileUrl(file), target: '_blank', rel: 'noopener', title },
+      h('img', { src: fileUrl(file), alt: file.alt || file.name, loading: 'lazy' })),
+    caption ? h('figcaption', { 'aria-hidden': 'true' }, caption) : null);
 }
 
 // A card that brings its own HTML runs in a frame with scripts but no access to the inbox.

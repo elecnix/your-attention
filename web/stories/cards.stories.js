@@ -45,6 +45,8 @@ export const Attached = {
   render: () => mount(h(Attachments, { files: [
     { url: PNG, name: 'a.png', type: 'image/png', alt: 'Layout A' },
     { url: PNG, name: 'b.png', type: 'image/png', alt: 'Layout B' },
+    // A picture with only a file name shows no caption, so the story covers both shapes.
+    { url: PNG, name: 'c.png', type: 'image/png' },
     { url: dataUrl('text/markdown', '# Rollout plan\n\n1. Ship the **bridge**\n2. Then the relay\n\n| Step | Owner |\n|---|---|\n| bridge | agent |'), name: 'plan.md', type: 'text/markdown', size: 96 },
     { url: dataUrl('text/csv', 'name,score\nbridge,3\nrelay,5'), name: 'scores.csv', type: 'text/csv', size: 28 },
     { url: dataUrl('application/json', '{"ok":true,"cards":3}'), name: 'data.json', type: 'application/json', size: 21 },
