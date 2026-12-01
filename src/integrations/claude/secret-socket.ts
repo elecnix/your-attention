@@ -9,6 +9,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import type { SecretRequests } from '../secrets.ts';
+import type { Heard } from './carrier.ts';
 
 /** How long a token waits for the command it was made for. The command starts after the hook answers, and after the
  * person answers a permission prompt when one shows, which can take a while. */
@@ -41,8 +42,9 @@ type Request = { op: 'token' } | { op: 'env'; token: string } | { op: 'mask'; va
 
 /** Serve the grants of `agent` on the socket of `session`, until `close`. `owns` says whether this server's socket is
  * still the one at its path: another channel of the same session replaces it with one that holds none of these grants, and
- * `rebind` takes the path back for a channel that is about to hold one. */
-export async function serveSecrets(secrets: SecretRequests, agent: string, session: string, env: NodeJS.ProcessEnv = process.env): Promise<{ path: string; close: () => void; owns: () => boolean; rebind: () => Promise<boolean> }> {
+ * `rebind` takes the path back for a channel that is about to hold one. `heard` keeps what the hooks of the session asked
+ * while this server served it, across a rebind, since a rebind serves the same session's socket. */
+export async function serveSecrets(secrets: SecretRequests, agent: string, session: string, env: NodeJS.ProcessEnv = process.env): Promise<{ path: string; close: () => void; owns: () => boolean; rebind: () => Promise<boolean>; heard: () => Heard }> {
   const file = socketPath(session, env);
   // The socket binds at a staging name and takes the path with one rename, so the identity it records is its own even
   // against a channel binding at the same instant.
@@ -56,7 +58,12 @@ export async function serveSecrets(secrets: SecretRequests, agent: string, sessi
   fs.rmSync(file, { force: true });
   // token -> when it expires, and the names the session held when the hook made it.
   const tokens = new Map<string, { until: number; names: string[] }>();
-  const answer = (req: Request): unknown => {
+  const heard: Heard = { pre: false, post: false };
+  const answer = (req: Request): unknown => {    // Every request comes from one of the plugin's hooks, and each one says which: secret-pre asks for the guard and the
+    // token, the reader a command runs spends the token on `env`, and secret-post asks for `mask`. A request that names
+    // no known op is a probe or a version this channel does not know, so it proves nothing and changes nothing.
+    if (req.op === 'guard' || req.op === 'token' || req.op === 'env') heard.pre = true;
+    else if (req.op === 'mask') heard.post = true;
     const now = Date.now();
     for (const [t, { until }] of tokens) if (until <= now) tokens.delete(t);
     if (req.op === 'token') {
@@ -160,7 +167,7 @@ export async function serveSecrets(secrets: SecretRequests, agent: string, sessi
     // The server bound the staging name, so libuv's own unlink misses the path: this removes it while the socket is ours.
     fs.rmSync(file, { force: true });
   };
-  return { path: file, close, owns, rebind };
+  return { path: file, close, owns, rebind, heard: () => ({ ...heard }) };
 }
 
 /** Ask the channel at `file` one question. Undefined when no channel answers there. */

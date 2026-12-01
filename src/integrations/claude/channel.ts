@@ -13,11 +13,14 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { Client, describeAdvice, describeAnswer, describeForwarded, describeOpenCards, describeReassigned, describeReturned, describeSentCard, loadConfig, NO_INBOX, waitForConfig } from '../../client.ts';
+import { sealedFields } from '../../core/sealed.ts';
 import { saveAnswerImages } from '../images.ts';
-import { SecretRequests } from '../secrets.ts';
+import { SecretRequests, type GrantDelivery } from '../secrets.ts';
+import { claudeDelivery, readPluginCarrier } from './carrier.ts';
 import { serveSecrets } from './secret-socket.ts';
 import { runTool } from '../run-tool.ts';
 import { SessionName } from './session-name.ts';
+import { agentHandle } from './agent-handle.ts';
 import { CardAsks } from '../card-asks.ts';
 import { envRequireCard, holdsCard, minuteMs, NO_CARD, ruleFromView } from '../require-card.ts';
 import { fileStore, stretchFile } from './card-stretch.ts';
@@ -41,10 +44,21 @@ const session = process.env['CLAUDE_CODE_SESSION_ID'] ?? `pid-${process.ppid}`;
 const agent = `claude:${session}`;
 const pane = process.env['HERDR_PANE_ID'];
 const secrets = new SecretRequests();
+/** The plugin Claude Code started this channel from, as its own files on disk read: Claude Code exports its root to an
+ * MCP server of the plugin. It is read once, because a plugin update moves the files and restarts the sessions that load
+ * them, so this session keeps what it loaded. Undefined when the channel runs outside a plugin, or the folder is gone. */
+const pluginCarrier = readPluginCarrier(process.env['CLAUDE_PLUGIN_ROOT']);
 /** The session's name, read again from the transcript on each use: Claude Code titles a session after its first
  * prompts, and the person can rename it with /rename. A read costs a stat, plus the bytes the transcript gained. */
 const sessionName = new SessionName(session);
 const origin = { harness: 'claude-code', session, host: os.hostname(), cwd: process.env['CLAUDE_PROJECT_DIR'] ?? process.cwd(), herdrPane: pane };
+/** What this session reports about itself: its name, which a /rename changes while it runs, and the handle an identity
+ * plugin gave it at session start. Both are read again on each use, so a rename or a file written after this channel
+ * started still reaches the inbox, and neither is invented when the inbox knows neither. */
+const reported = () => {
+  const [name, handle] = [sessionName.read(), agentHandle(session)];
+  return { ...origin, ...(name ? { name } : {}), ...(handle ? { handle } : {}) };
+};
 // Claude Code discards every channel notification of a session started without one of its two channels options, so
 // the inbox shows that this session cannot receive an answer. An unreadable command line claims nothing.
 const channelOff = channelEnabled(harnessArgs(process.ppid)) === false;
@@ -99,9 +113,12 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
   const args = (req.params.arguments ?? {}) as Record<string, unknown>;
   const text = (t: unknown) => ({ content: [{ type: 'text' as const, text: typeof t === 'string' ? t : JSON.stringify(t, null, 2) }] });
   try {
-    const place = async () => ({ ...origin, name: sessionName.read(), ...(await herdrPlace(pane)) });
+    const place = async () => ({ ...reported(), ...(await herdrPlace(pane)) });
     // A one-time code becomes a grant inside card_otp, and the Bash hooks read it from the socket the first grant opens.
-    const deliver = async () => ((await openSecretSocket()) ? undefined : `This session could not open the socket its Bash commands read secrets from (${socketError}), so commands do not get the code. Tell the person.`);
+    const deliver = async () => {
+      const delivery = await grantDelivery();
+      return delivery.state === 'environment' ? undefined : delivery.text;
+    };
     const answer = text(await runTool({ inbox: need(), secrets, agent, origin: place, arrival: 'as a channel event', deliverGrants: deliver, asked: () => answeringAsk }, req.params.name, args));
     // A card that asks for a secret opens the socket too, so the hook can refuse a command that reads the name before
     // the person answers. A failure is logged and does not fail the post.
@@ -304,6 +321,19 @@ const openSecretSocket = (): Promise<boolean> => {
   }).finally(() => { opening = undefined; });
   return opening;
 };
+/** How a granted value reaches this session's commands, as the answer must state it: the socket this channel serves, which
+ * a hook of the session must read, and which hooks the plugin that started this channel registers. A socket that will not
+ * open is its own answer: the carrier is there and nothing can hand a value over, so no command gets it, and a plugin that
+ * registers no hook is the same case from the other side. */
+async function grantDelivery(): Promise<{ state: GrantDelivery; text?: string }> {
+  if (!(await openSecretSocket())) {
+    return {
+      state: pluginCarrier?.pre && pluginCarrier?.post ? 'unknown' : 'none',
+      text: `This session could not open the socket its Bash commands read secrets from (${socketError}), so commands do not get these variables. Tell the person.`,
+    };
+  }
+  return claudeDelivery(secretSocket?.heard() ?? { pre: false, post: false }, pluginCarrier);
+}
 const quit = (): void => { stop.abort(); asks.stop(); secretSocket?.close(); process.exit(0); };
 // Exit with the session: a leftover server would show the agent as listening.
 process.stdin.on('end', quit);
@@ -401,10 +431,15 @@ function listen(client: Client): void {
       ? `The person answered your AskUserQuestion in the inbox. Treat this as their answer${dismissed ? ' and ignore the cancelled dialog' : ''}:`
       : `The person answered card "${card.title}":`;
     const urgency = answer.delivery === 'force' ? ' They force-sent it: act on it now.' : '';
-    const received = await secrets.receiveDetail(card, answer);
+    // Whether a command of this session gets the value is stated before the answer is written, because the line about each
+    // granted value says how it arrives, and only the session's own plugin and hooks know that. A card with no sealed
+    // field and no one-time code grants nothing, and neither does another channel of this session's card, which holds no
+    // key for it: only the channel that posted the card takes the socket its commands read.
+    const carries = secrets.canOpenCard(card.id) && (sealedFields(card).length > 0 || (card.otp?.length ?? 0) > 0);
+    const delivery = carries ? await grantDelivery() : undefined;
+    const received = await secrets.receiveDetail(card, answer, delivery?.state);
     let sealed = received.text;
-    // Without the socket, the Bash hooks have nothing to read, so the model hears that the variable won't come.
-    if (received.granted.length && !(await openSecretSocket())) sealed += `\nThis session could not open the socket its Bash commands read secrets from (${socketError}), so commands do not get these variables. Tell the person.`;
+    if (received.granted.length && delivery?.text) sealed += `\n${delivery.text}`;
     const body = `${head}${urgency}\n${describeAnswer(card, answer, await saveAnswerImages(client, agent, answer))}${sealed ? `\n${sealed}` : ''}${describeOpenCards(ev.openCards)}`;
     // A newer answer to the same card replaces the one the channel is still trying to deliver.
     for (const [older, push] of pending) if (push.card === card.id && !push.notice) pending.delete(older);
@@ -420,7 +455,7 @@ function listen(client: Client): void {
     } finally {
       push.pushing = false;
     }
-  }, stop.signal, 'auto', { channelOff, origin: () => ({ ...origin, name: sessionName.read() }) }).catch((e: Error) => log('stream stopped:', e.message));
+  }, stop.signal, 'auto', { channelOff, origin: reported }).catch((e: Error) => log('stream stopped:', e.message));
 }
 
 // A session that started while its inbox was stopped waits here, and connects when one starts, with no restart of the

@@ -81,6 +81,52 @@ describe('the Claude Code channel', () => {
     await until(async () => (await state()).states['cc-1'] === 'read' || undefined);
   });
 
+  it('refuses a call whose options arrived as text, and says what the string swallowed and which keys did arrive', async () => {
+    // The call that was refused six times with `400 title is required`: one large argument was sent as text, with the
+    // rest of the call inside it. Its name and address are masked, and its options string is the one that arrived.
+    const mangled = JSON.parse(fs.readFileSync(new URL('../fixtures/card-post-mangled.json', import.meta.url), 'utf8')) as Record<string, unknown>;
+    const before = ((await h.stored()) as { cards: Card[] }).cards.length;
+    const res = await mcp.callTool({ name: 'card_post', arguments: mangled });
+    const said = (res.content as { text: string }[]).map((c) => c.text).join('\n');
+    assert.equal(res.isError, true, said);
+    assert.match(said, /options must be a list of objects, and it arrived as a string of 1072 characters/);
+    assert.match(said, /continues into what look like other arguments of this tool, priority and tags/);
+    assert.match(said, /stops after the name tags, with no value/);
+    assert.match(said, /title is missing, and the call carried body, follows, from and options/);
+    assert.equal(((await h.stored()) as { cards: Card[] }).cards.length, before, 'the refused call posted nothing');
+  });
+
+  it('posts the combined shape: a widget body, six options, tags and a card it follows', async () => {
+    const res = await mcp.callTool({
+      name: 'card_post',
+      arguments: {
+        id: 'cc-combined',
+        title: 'Request review on the dashboard?',
+        text: 'The dashboard is ready.',
+        body: 'root = Card([req])\nreq = widget mermaid {"source": "flowchart TD\\n  A --> B"}',
+        options: Array.from({ length: 6 }, (_, i) => ({ label: `Option ${i + 1}`, description: `What ${i + 1} does.`, ...(i === 0 ? { recommended: true } : {}) })),
+        tags: { repo: 'acme/api', priority: 'P3' },
+        follows: '0123456789abcdef',
+      },
+    });
+    assert.match(JSON.stringify(res.content), /Posted card cc-combined/);
+    const card = ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.id === 'cc-combined');
+    assert.equal(card?.options?.length, 6);
+    assert.deepEqual(card?.tags, { repo: 'acme/api', priority: 'P3' });
+    assert.equal(card?.follows, '0123456789abcdef');
+  });
+
+  it('reports the handle an identity plugin gave the session, so a card does not name the checkout every session shares', async () => {
+    // The identity plugin's SessionStart hook writes the handle under the home the channel runs in, and Claude Code names
+    // the session after the last part of its working directory: every session in a `main` checkout is called `main-9c`.
+    const handles = path.join(h.home, '.claude', 'handles');
+    fs.mkdirSync(handles, { recursive: true });
+    fs.writeFileSync(path.join(handles, SESSION), 'cc-keen-serval-92\n');
+    await mcp.callTool({ name: 'card_post', arguments: { id: 'cc-handle', title: 'Which release tag?', text: 'A card.' } });
+    const card = ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.id === 'cc-handle');
+    assert.equal(card?.origin?.handle, 'cc-keen-serval-92');
+  });
+
   it('ends the stretch of inactivity when the person sends the session a card, since that turn may post one back', async () => {
     // The Stop hook keeps the stretch in a file, and the channel times its asks for a card from it.
     const asks = path.join(h.home, 'claude', `${SESSION}.card-ask`);
@@ -140,13 +186,22 @@ describe('the Claude Code channel', () => {
     const id = 'cc-key';
     const card = ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.id === id);
     assert.deepEqual(card?.secrets, ['DEMO_API_KEY']);
+    // Claude Code runs the plugin's PostToolUse hooks after the card_post, and secret-post's call is what tells the
+    // channel that this session's hooks run: the answer says commands get the value only after one has called in.
+    assert.equal((await runHook(h, 'secret-post', { session_id: SESSION, tool_name: 'mcp__your-attention__card_post', tool_input: { id }, tool_response: { content: res.content } }, { env: { XDG_RUNTIME_DIR: RUNTIME } })).out, '');
     const publicKey = JSON.parse(JSON.parse(/SecretInput\("DEMO_API_KEY", ("(?:[^"\\]|\\.)*")\)/.exec(card!.body!)![1]!)) as JsonWebKey;
     await h.owner('POST', `/v1/cards/${id}/answer`, { values: { DEMO_API_KEY: await seal(publicKey, 'demo-value-not-real') } });
     const note = await until(() => notes.find((n) => n.meta.card_id === id));
     assert.doesNotMatch(note.content, /demo-value-not-real/);
     assert.match(note.content, /DEMO_API_KEY: \(sealed\)/);
+    // Windows serves no Unix socket its commands can read, so the session has no carrier there and the answer says so,
+    // rather than promising a variable that no command gets.
+    if (process.platform === 'win32') {
+      assert.match(note.content, /No command in this session gets it: this session has no carrier for a granted value/);
+      assert.doesNotMatch(note.content, /Every command you run from now/);
+      return;
+    }
     assert.match(note.content, /DEMO_API_KEY is available to this session until .* \(case [0-9a-f]+\)\. Every command you run from now gets it as \$DEMO_API_KEY/);
-    if (process.platform === 'win32') return;
 
     const env = { XDG_RUNTIME_DIR: RUNTIME };
     const socketDir = path.join(RUNTIME, `your-attention-${process.getuid!()}`);

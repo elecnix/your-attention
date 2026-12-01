@@ -142,6 +142,20 @@ describe('the pi extension', () => {
     }
   });
 
+  it('reports the handle its identity extension gave the session, so a card does not name the checkout every session shares', async () => {
+    // The identity extension writes the handle into pi's own environment, which this extension reads on each post.
+    const saved = process.env['PI_AGENT_NAME'];
+    process.env['PI_AGENT_NAME'] = 'ripe-snake-11';
+    try {
+      await tools.get('card_post')!.execute('call-h', { id: 'pi-handled', title: 'Tag the release?', text: 'A card.' }, undefined, undefined, ctx);
+      const card = ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.id === 'pi-handled');
+      assert.equal(card?.origin?.handle, 'ripe-snake-11');
+    } finally {
+      if (saved === undefined) delete process.env['PI_AGENT_NAME']; else process.env['PI_AGENT_NAME'] = saved;
+      await tools.get('card_close')!.execute('call-hc', { card_id: 'pi-handled', kind: 'retracted', outcome: 'Asked only to test the handle.' }, undefined, undefined, ctx);
+    }
+  });
+
   it('starts a new turn with the answer when pi is idle, and marks it read from the context', async () => {
     const res = await tools.get('card_post')!.execute('call-1', { id: 'pi-1', title: 'Ship on Friday?', options: ['Yes', 'No'] }, undefined, undefined, ctx);
     assert.match(res.content[0]!.text, /Posted card pi-1/);

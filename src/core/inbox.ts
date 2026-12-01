@@ -384,9 +384,10 @@ export const DEFAULT_PRIORITIES: PriorityLevel[] = [
   { id: 'later', label: 'Can wait', definition: 'The answer refines the work later.' },
 ];
 /** The version of `DEFAULT_GUIDANCE`. It moves whenever that text changes, so a client reads the words it has not seen. */
-export const DEFAULT_GUIDANCE_VERSION = 8;
+export const DEFAULT_GUIDANCE_VERSION = 9;
 export const DEFAULT_GUIDANCE = [
   'On a card, "you" is the person who reads it. Write about yourself in the third person, as "this agent" or the name in `from`, never "I" or "we", so the person always knows who acts.',
+  'Sign each card with `from`: your agent handle and your role, such as "cc-keen-serval-92, the release agent", or the pi name such as "ripe-snake-11". Use your session name only when you have no handle, and never alone: it is drawn from the working directory, so every session started in `main` shares one. When you leave `from` out, the card shows your handle and your herdr tab instead.',
   'Write each card so the person can answer it without opening the session.',
   'State the goal, the options you weighed, the evidence, and your recommendation.',
   'Shape the answer options to the question. The person may leave any field empty.',
@@ -4229,7 +4230,7 @@ export class Inbox {
       if (at >= 0 && card.tags[key] !== tag.slice(at + 1)) return false;
     }
     // A session name is what the person sees on the card, and the agent id is what the client knows.
-    if (f.agent !== undefined && card.agent !== f.agent && !(card.origin?.name ?? '').toLowerCase().includes(f.agent.toLowerCase())) return false;
+    if (f.agent !== undefined && card.agent !== f.agent && ![card.origin?.name, card.origin?.handle].some((v) => (v ?? '').toLowerCase().includes(f.agent!.toLowerCase()))) return false;
     if (f.since !== undefined || f.before !== undefined) {
       const inside = (t: number): boolean => (f.since === undefined || t >= f.since) && (f.before === undefined || t <= f.before);
       if (!inside(card.createdAt) && !inside(card.updatedAt)) return false;
@@ -5004,7 +5005,7 @@ export class Inbox {
     if (!q) return { agents: [], more: false };
     const rows = this.store.list<Presence>('presence')
       .filter((p) => p.agent !== SYSTEM_AGENT)
-      .filter((p) => [p.agent, p.origin?.name, p.origin?.herdrPane].some((v) => typeof v === 'string' && v.toLowerCase().includes(q)))
+      .filter((p) => [p.agent, p.origin?.name, p.origin?.handle, p.origin?.herdrPane].some((v) => typeof v === 'string' && v.toLowerCase().includes(q)))
       .sort((a, b) => Number(b.online) - Number(a.online) || (b.leftAt ?? b.lastSeen) - (a.leftAt ?? a.lastSeen));
     return { agents: rows.slice(0, AGENT_SEARCH_LIMIT).map(publicPresence), more: rows.length > AGENT_SEARCH_LIMIT };
   }
@@ -5354,10 +5355,10 @@ function quote(text: string): string {
   return text ? text.split('\n').map((l) => `> ${l}`).join('\n') : '_(nothing)_';
 }
 
-const ORIGIN_FIELDS = ['harness', 'session', 'name', 'host', 'cwd', 'herdrPane', 'herdrWorkspace', 'herdrTab'] as const;
+const ORIGIN_FIELDS = ['harness', 'session', 'name', 'handle', 'host', 'cwd', 'herdrPane', 'herdrWorkspace', 'herdrTab'] as const;
 
 /** The origin fields a presence row keeps: what labels a session on a card, and what opens its pane. */
-const PRESENCE_ORIGIN_FIELDS = ['harness', 'session', 'name', 'host', 'herdrPane'] as const;
+const PRESENCE_ORIGIN_FIELDS = ['harness', 'session', 'name', 'handle', 'host', 'herdrPane'] as const;
 
 /** A post's tags as the merge reads them: an object of values, or nothing. A client that sends anything else keeps the
  * tags it sent on the card, as it always did. */

@@ -16,15 +16,16 @@ export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** How this session's commands get a granted value, as the harness that carries it knows at the moment it renders the
  * answer. `environment` means a command reads the grant store from now on; `none` means the session has no carrier for
  * a granted value at all; `unknown` means the carrier is installed and nothing confirmed that a command reads the store.
- * A harness whose build always carries every grant, such as the Claude Code channel or opencode, passes nothing. */
+ * The Claude Code channel states what its plugin's hooks file and its own session's hooks show, pi states the answer
+ * `installSecretBash` gave, and opencode, whose own build carries every grant, passes nothing. */
 export type GrantDelivery = 'environment' | 'none' | 'unknown';
 
 /** The sentence that says how a granted `name` arrives, in words a model can quote to the person rather than a flag it
- * has to interpret. Only the carrier of the session knows which one is true, so a harness that cannot say keeps the
- * promise, which is what every command of it gets. */
+ * has to interpret. Only the carrier of the session knows which one is true, so each harness states the one its own
+ * carrier reports rather than the promise. */
 export function arrival(name: string, delivery: GrantDelivery = 'environment'): string {
   if (delivery === 'none') return `No command in this session gets it: this session has no carrier for a granted value, so $${name} is readable only in this conversation, and restarting the session, which loads its extension again, is the one action that changes that. A restart drops the grant, so answer the card again after it.`;
-  if (delivery === 'unknown') return `A command may run without it: this session has the carrier for a granted value, but nothing confirmed that a command reads the grant store, which is a defect in the session and not a setting to change, so $${name} is readable only in this conversation until it is fixed. Check with \`echo \${${name}:+set}\` before relying on it, and tell the person.`;
+  if (delivery === 'unknown') return `A command may run without it: this session has the carrier for a granted value, but nothing confirmed that a command reads the grant store, so $${name} is readable only in this conversation until that is fixed. Check with \`echo \${${name}:+set}\` before relying on it, and tell the person.`;
   return `Every command you run from now gets it as $${name} in its environment: write "$${name}" in the command, and never print the value or write it to a file.`;
 }
 
@@ -152,6 +153,13 @@ export class SecretRequests {
         }
       },
     };
+  }
+
+  /** Whether this process posted the card, so an answer to it can become a grant here. Two channels of one session follow
+   * the same stream, and only the one that posted the card can open it: the other must not take the socket its commands
+   * read, since it holds none of the values in the answer. */
+  canOpenCard(id: string): boolean {
+    return (this.keys.get(id)?.length ?? 0) > 0;
   }
 
   /** Keep the private key of a card's post, newest first, so an answer sealed for an earlier version still opens. */
