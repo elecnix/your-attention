@@ -218,6 +218,15 @@ describe('an attachment whose address has no extension', () => {
     assert.ok(Date.now() - started < 1500, 'the resolver held the post past its budget');
   });
 
+  it('takes the type a revision gives the file a new name for, over the one the card kept', async () => {
+    const { inbox, calls } = inboxWith(() => { throw new Error('a name that decides makes no request'); });
+    const first = await inbox.postCardWithFiles(agent, { id: 'c1', agent: 's1', title: 'Look', attachments: [{ src: GH, name: 'shot.png' }] });
+    assert.equal(first.attachments?.[0]?.type, 'image/png');
+    const next = await inbox.postCardWithFiles(agent, { id: 'c1', agent: 's1', title: 'Look', attachments: [{ src: GH, name: 'report.pdf' }] });
+    assert.equal(next.attachments?.[0]?.type, 'application/pdf');
+    assert.deepEqual(calls, []);
+  });
+
   it('refuses a stated type on a data: URL, whose address states its own', async () => {
     const { inbox } = inboxWith(() => { throw new Error('no request'); });
     const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';

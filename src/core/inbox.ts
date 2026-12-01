@@ -1883,16 +1883,23 @@ export class Inbox {
     for (const a of before?.attachments ?? []) {
       if (a.url && statedAttachmentType(a.type)) kept.set(a.url, a.type);
     }
+    // A revision keeps the type the card states for an address only where nothing else decides it: the agent states no
+    // type, and the name gives an extension the inbox does not know. A renamed file takes the type its new name gives.
+    const may = files.map((f) => {
+      if (!f || typeof f !== 'object' || f.ref || f.type !== undefined) return false;
+      const src = String(f.src ?? '');
+      if (!/^https:\/\//i.test(src)) return false;
+      let name: string;
+      try { name = attachmentName(src); } catch { return false; }
+      return typeFromName(cleanName(f.name) || name) === 'application/octet-stream';
+    });
     // One deadline for the whole post, so the addresses are asked at the same time and the post waits for one of them.
     const deadline = Date.now() + this.attachmentProbeMs;
     const asked = new Map<string, Promise<string | undefined>>();
-    const wanted = files.map((f) => {
-      if (!f || typeof f !== 'object' || f.ref || f.type !== undefined) return undefined;
-      const src = String(f.src ?? '');
-      if (!/^https:\/\//i.test(src) || kept.has(src)) return undefined;
-      let name: string;
-      try { name = attachmentName(src); } catch { return undefined; }
-      if (typeFromName(cleanName(f.name) || name) !== 'application/octet-stream') return undefined;
+    const wanted = files.map((f, i) => {
+      if (!may[i]) return undefined;
+      const src = String(f?.src ?? '');
+      if (kept.has(src)) return undefined;
       let answer = asked.get(src);
       if (!answer) {
         answer = typeFromAddress(src, { fetch: this.probeFetch ?? this.fetcher, privateAddress: this.privateAddress, deadline });
@@ -1902,9 +1909,7 @@ export class Inbox {
     });
     const types = await Promise.all(wanted);
     return files.map((f, i) => {
-      // The type the card already states for this address stands in only where the agent stated none of its own.
-      const unstated = f && typeof f === 'object' && f.type === undefined;
-      const type = types[i] ?? (unstated ? kept.get(String(f.src ?? '')) : undefined);
+      const type = types[i] ?? (may[i] ? kept.get(String(f?.src ?? '')) : undefined);
       return type ? { ...f, type } : f;
     });
   }
