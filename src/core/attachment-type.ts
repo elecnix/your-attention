@@ -134,20 +134,30 @@ function privateV4([a = 0, b = 0, c = 0]: number[]): boolean {
 }
 
 function privateV6(addr: string): boolean {
-  const first = parseInt(addr.split(':')[0] || '0', 16);
+  const groups = hexGroups(addr);
+  const first = groups[0] ?? 0;
   // Only global unicast (2000::/3) can be a public service. Everything below it is refused wholesale, which covers
   // loopback, unique local, link local, multicast, the IPv4-mapped form the URL parser renders as ::ffff:7f00:1, and
   // the NAT64 prefix 64:ff9b::/96, whose last 32 bits are an IPv4 address.
   if ((first & 0xe000) !== 0x2000) return true;
-  // 6to4 carries an IPv4 address in its next two groups, on a host that routes 2002::/16.
-  const six = /^2002:([0-9a-f]{1,4}):([0-9a-f]{1,4})(:|$)/.exec(addr);
-  if (six) {
-    const hi = parseInt(six[1] ?? '0', 16);
-    const lo = parseInt(six[2] ?? '0', 16);
+  // 6to4 carries an IPv4 address in its next two groups, on a host that routes 2002::/16. A group the parser left out is
+  // zero, so 2002:c0a8::1 carries 192.168.0.1 even though its middle group is written as nothing.
+  if (first === 0x2002) {
+    const hi = groups[1] ?? 0;
+    const lo = groups[2] ?? 0;
     return privateV4([hi >> 8, hi & 255, lo >> 8, lo & 255]);
   }
   // Teredo carries the client's IPv4 address inverted, and a documentation address serves nothing. Both are 2001::/32
   // and 2001:db8::/32.
-  if (first === 0x2001 && (/^2001:(0:|:)/.test(addr) || /^2001:db8:/.test(addr))) return true;
+  if (first === 0x2001 && (groups[1] === 0 || groups[1] === 0xdb8)) return true;
   return false;
+}
+
+/** The eight 16-bit groups of an IPv6 address, with a group the parser left out of a `::` read as zero. */
+function hexGroups(addr: string): number[] {
+  const [head = '', tail] = addr.split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const zeros = tail === undefined ? 0 : Math.max(0, 8 - left.length - right.length);
+  return [...left, ...Array<string>(zeros).fill('0'), ...right].map((group) => parseInt(group || '0', 16));
 }
