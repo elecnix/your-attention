@@ -136,7 +136,9 @@ function stringSays(value: string, property: Schema, expected: string, arguments
       : `It does not parse as JSON: it begins "${head(text)}".`;
   }
   const rest = text.slice(end).trim();
-  if (!rest) return `It is not complete JSON: it stops before the ${kind} is closed.`;
+  // The bracket closes at `end`, so a fault with nothing after it sits inside the value: the list is closed, and sending
+  // the caller after a missing bracket it already wrote costs another call.
+  if (!rest) return `The ${kind} is closed, and it does not parse as JSON: fix what sits inside it.`;
   // A first value that brackets close but JSON refuses is not JSON, and saying it begins as JSON would be a guess.
   let opens = false;
   try {

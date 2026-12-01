@@ -71,6 +71,18 @@ describe('a tool call the caller mangled', () => {
     assert.match(argProblem(post, { title: 'Pick', options: 'Yes, No' }) ?? '', /options must be a list of objects, and it arrived as a string of 7 characters\. It does not parse as JSON: it begins "Yes, No"\./);
   });
 
+  it('calls a closed list whose content JSON refuses closed, not unclosed', () => {
+    for (const options of ['[1,2,]', '[1 2]']) {
+      const said = argProblem(post, { title: 'Pick', options }) ?? '';
+      assert.match(said, /The list is closed, and it does not parse as JSON/);
+      assert.doesNotMatch(said, /not complete JSON/);
+    }
+  });
+
+  it('still calls a list that never closes unclosed', () => {
+    assert.match(argProblem(post, { title: 'Pick', options: '[{"a": 1}' }) ?? '', /It is not complete JSON: it stops before the list is closed\./);
+  });
+
   it('does not call a bracketed run that JSON refuses a JSON list', () => {
     assert.match(argProblem(post, { title: 'Pick', options: '[{label: Yes}], "priority": "P3"' }) ?? '', /It begins with a list that does not parse as JSON, and then goes on past it\./);
   });
