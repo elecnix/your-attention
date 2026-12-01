@@ -286,7 +286,9 @@ export class CardView {
     const who = attribution(card, s.presence);
     if (who.from) doc.para([{ text: `From ${sanitize(who.from)}`, style: st.dim }]);
     const o = card.origin ?? {};
-    if (who.where || who.herdr) {
+    // The Open session button lives on this line, so a card that can open its session draws it even when the From line
+    // already named everything the line would say.
+    if (who.where || who.herdr || (o.herdrPane && card.kind !== 'blocked')) {
       if (who.where) doc.para([{ text: sanitize(who.where), style: st.dim }]);
       const spans: Span[] = who.herdr ? [{ text: `herdr: ${sanitize(who.herdr)} `, style: st.dim }] : [];
       if (o.herdrPane && card.kind !== 'blocked') { spans.push(button('meta:open', 'Open session', () => this.host.act(this, { kind: 'api', path: `/v1/cards/${encodeURIComponent(card.id)}/open` }))); stopLine(['meta:open'], spans); } else if (spans.length) doc.para(spans);

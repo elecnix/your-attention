@@ -56,6 +56,15 @@ describe('the attribution of a card', () => {
     assert.equal(attribution(card(mainCheckout), presence).from, 'cc-keen-serval-92 in herdr tab ya-363');
   });
 
+  it('takes no name from the row of an agent the card was sent to, or forwarded to', () => {
+    const presence: Record<string, Presence> = { 'claude:target': { agent: 'claude:target', online: true, lastSeen: 1, origin: { name: 'other', handle: 'cc-other-agent-01' } } };
+    // A card the person wrote carries no origin, so nothing says the agent holding it asked.
+    assert.deepEqual(attribution({ agent: 'claude:target' }, presence), { from: '', where: '', herdr: '' });
+    // A card that changed hands keeps the origin of the session that posted it, so the row of the new holder says nothing.
+    const forwarded = { agent: 'claude:target', origin: { harness: 'claude-code', name: 'main-9c' }, lastReassignment: { from: 'claude:gone', to: 'claude:target', at: 1, why: 'the agent retired' } };
+    assert.equal(attribution(forwarded, presence).from, 'main-9c (claude-code)');
+  });
+
   it('draws no From line for a card that carries nothing about its session', () => {
     assert.deepEqual(attribution(card(undefined)), { from: '', where: '', herdr: '' });
   });

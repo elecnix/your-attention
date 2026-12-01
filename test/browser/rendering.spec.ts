@@ -241,6 +241,17 @@ test('a card with no from names its agent by its handle and herdr tab, never by 
   await expect(page.locator('.queue h3', { hasText: 'cc-keen-serval-92' })).toBeVisible();
 });
 
+test('a card whose From line already names its tab still offers Open session', async ({ page }) => {
+  // The button sits on the origin line, and that line shows nothing once the From line named the name and the tab. A
+  // card must still open its session from there.
+  await inbox.agent.post({ id: 'pane-only', agent: 'claude:0000-pane', title: 'Restart the worker?', origin: { name: 'main-9c', herdrTab: 'ya-363', herdrPane: 'w3:p2' } });
+  await inbox.open(page);
+  await page.locator('.q', { hasText: 'Restart the worker?' }).click();
+  await expect(page.locator('.focus-card .from')).toHaveText('From main-9c in herdr tab ya-363');
+  await expect(page.locator('.focus-card .origin button')).toHaveText('Open session');
+  await expect(page.locator('.focus-card .origin .herdr-place')).toHaveCount(0);
+});
+
 test('a line rewritten from scratch shows as removed and added, with no words marked', async ({ page }) => {
   await inbox.agent.post({ id: 'rewrite', agent: 's-rewrite', title: 'Rewrite the plan', text: 'Ship it Friday.', priority: 'now' });
   await inbox.agent.post({ id: 'rewrite', agent: 's-rewrite', title: 'Rewrite the plan', text: 'Wait until QA signs off.', priority: 'now' });

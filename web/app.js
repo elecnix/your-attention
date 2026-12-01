@@ -994,7 +994,9 @@ export function App() {
       // card takes none at all, and a cleared card is no longer the person's to move.
       !current.archivedAt && !current.dialog && current.kind !== 'system' && current.kind !== 'blocked' && current.deliver !== 'none'
         && h(ForwardCard, { key: `forward:${current.id}`, card: current, state }),
-      (who.where || who.herdr) && h('div', { className: 'origin' },
+      // The pane button lives on this line, so a card that can open its session draws it even when the From line already
+      // named everything the line would say.
+      (who.where || who.herdr || (o.herdrPane && current.kind !== 'blocked')) && h('div', { className: 'origin' },
         who.where && h('span', null, who.where),
         who.herdr && h('span', { className: 'herdr-place' }, `herdr: ${who.herdr}`),
         o.herdrPane && current.kind !== 'blocked' && h('button', { className: 'btn', onClick: () => api(`${BASE}v1/cards/${current.id}/open`, {}) }, 'Open session')),
