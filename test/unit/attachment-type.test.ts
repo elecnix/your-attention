@@ -101,6 +101,24 @@ describe('an attachment whose address has no extension', () => {
     assert.deepEqual(calls, [{ url: GH, method: 'HEAD' }, { url: S3, method: 'HEAD' }, { url: S3, method: 'GET' }]);
   });
 
+  it('follows a redirect the ranged GET answers with, as it follows the HEAD one', async () => {
+    const { inbox, calls } = inboxWith((url, init) => {
+      if (url !== GH) return new Response(null, { headers: { 'content-type': 'image/png' } });
+      return init?.method === 'HEAD' ? new Response(null, { status: 405 }) : new Response(null, { status: 302, headers: { location: S3 } });
+    });
+    const card = await post(inbox, [{ src: GH }]);
+    assert.equal(card.attachments?.[0]?.type, 'image/png');
+    assert.deepEqual(calls, [{ url: GH, method: 'HEAD' }, { url: GH, method: 'GET' }, { url: S3, method: 'HEAD' }]);
+  });
+
+  it('stops following after the third redirect', async () => {
+    let hop = 0;
+    const { inbox, calls } = inboxWith((url) => (url.startsWith(GH) && hop++ < 9 ? new Response(null, { status: 302, headers: { location: `${GH}-${hop}` } }) : new Response(null, { headers: { 'content-type': 'image/png' } })));
+    const card = await post(inbox, [{ src: GH }]);
+    assert.equal(card.attachments?.[0]?.type, 'application/octet-stream');
+    assert.equal(calls.length, 4);
+  });
+
   it('keeps posting when the address never answers', async () => {
     const { inbox } = inboxWith(() => Promise.reject(new Error('getaddrinfo ENOTFOUND')));
     const card = await post(inbox, [{ src: GH, name: 'layout' }]);

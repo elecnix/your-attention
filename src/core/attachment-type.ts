@@ -59,11 +59,14 @@ export async function typeFromAddress(address: string, opts: ProbeOptions): Prom
       const answer = await call(target.href, 'HEAD', budget, opts.fetch);
       if (answer.redirect) { url = answer.redirect; continue; }
       if (answer.type !== undefined) return answer.type;
-      // A refused HEAD says nothing about the address itself, so one ranged GET asks the same question.
+      // A refused HEAD says nothing about the address itself, so one ranged GET asks the same question. A redirect it
+      // answers with goes the way the HEAD's does, through the next hop, since that hop may answer the HEAD itself.
       if (!answer.getInstead) return undefined;
       const ranged = deadline - Date.now();
       if (ranged <= 0) return undefined;
-      return (await call(target.href, 'GET', ranged, opts.fetch)).type;
+      const asked = await call(target.href, 'GET', ranged, opts.fetch);
+      if (asked.redirect) { url = asked.redirect; continue; }
+      return asked.type;
     }
     return undefined;
   } catch {
