@@ -147,7 +147,12 @@ describe('the vendored ai-tells rules carry their upstream MIT notice', () => {
   const pinned = (): string => /v(\d+\.\d+\.\d+)\/ai-tells\.zip/.exec(read(path.join('.github', 'vale', 'packages.ini')))![1]!;
   const notice = (): string => fs.readFileSync(NOTICE, 'utf8');
   /** The license text after the header that names the source, from its `MIT License` title to the end. */
-  const body = (text: string): string => text.slice(text.indexOf('MIT License\n'));
+  const body = (text: string): string => {
+    assert.doesNotMatch(text, /\r/, 'the notice holds a carriage return, and .gitattributes keeps every checkout at LF');
+    const at = text.indexOf('MIT License\n');
+    assert.notEqual(at, -1, 'the notice holds no `MIT License` title, so there is no upstream text to compare');
+    return text.slice(at);
+  };
 
   it('holds the license file in git, under a header that names the repository and the pinned version', () => {
     assert.ok(fs.existsSync(NOTICE), '.github/vale/LICENSE-ai-tells is missing, so the copy breaks the MIT condition');
