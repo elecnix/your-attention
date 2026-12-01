@@ -34,8 +34,8 @@ export interface ToolContext {
 const OTP_MARGIN_MS = 10_000;
 
 /** A file the agent names by path or URL, as the inbox takes it. */
-export function toAttachment(a: { path?: string; url?: string; name?: string; alt?: string }): NewAttachment {
-  if (a.url) return { src: a.url, name: a.name, alt: a.alt };
+export function toAttachment(a: { path?: string; url?: string; name?: string; alt?: string; type?: string }): NewAttachment {
+  if (a.url) return { src: a.url, name: a.name, alt: a.alt, ...(a.type ? { type: a.type } : {}) };
   if (!a.path) throw new Error('each attachment needs a path or a url');
   const type = typeFromName(a.path);
   return { src: `data:${type};base64,${fs.readFileSync(a.path).toString('base64')}`, name: a.name ?? path.basename(a.path), alt: a.alt };
@@ -103,7 +103,7 @@ export async function runTool(ctx: ToolContext, name: string, args: Record<strin
         questions: Array.isArray(args['questions']) ? (args['questions'] as Parameters<typeof questionArg>[0][]).map(questionArg) : undefined,
         body: str(args['body']),
         html: str(args['html']),
-        attachments: Array.isArray(args['attachments']) ? (args['attachments'] as { path?: string; url?: string; name?: string; alt?: string }[]).map(toAttachment) : undefined,
+        attachments: Array.isArray(args['attachments']) ? (args['attachments'] as { path?: string; url?: string; name?: string; alt?: string; type?: string }[]).map(toAttachment) : undefined,
         template: args['template'] ? { name: String(args['template']), version: args['template_version'] === undefined ? undefined : Number(args['template_version']), vars: args['vars'] as Record<string, string> | undefined } : undefined,
         priority: str(args['priority']),
         // The harness marks a card that answers the ask, and card_post never takes the field from the agent.

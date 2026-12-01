@@ -427,6 +427,10 @@ export interface SentImage extends Attachment {
 export interface NewAttachment {
   src: string;
   name?: string;
+  /** The type of an attachment given by address: image/png, image/jpeg, image/gif, image/webp or application/pdf. It
+   * wins over the name. Without it the name's extension decides, and an address with no extension is asked what it
+   * holds. A `data:` URL states its own type. */
+  type?: string;
   alt?: string;
   /** Set by the inbox once the bytes are stored. */
   ref?: Attachment;

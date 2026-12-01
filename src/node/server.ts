@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FileBlobs, localFile } from '../adapters/files.ts';
+import { privateAddress as askResolver } from '../adapters/addresses.ts';
 import { advertise, type Advertisement } from '../adapters/mdns.ts';
 import { checkMermaid } from '../adapters/mermaid.ts';
 import { bodyErrors, fallbackBody } from '../adapters/openui-body.ts';
@@ -70,6 +71,9 @@ export interface ServeOptions {
   approvals?: ApprovalSender;
   /** How the inbox calls webhooks. Tests take the calls here, since a webhook is https only. */
   fetch?: typeof fetch;
+  /** Whether a name resolves to an address the inbox must not call. Tests pass their own; the default asks this
+   * machine's resolver. */
+  privateAddress?: (host: string) => Promise<boolean>;
   /** The secret sources this inbox runs. Tests pass a stand-in. */
   secretSources?: SecretSources;
   /** Run the privileged actions the owner approves. The default runs each one on this machine, as this user, or over
@@ -133,7 +137,7 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
   const home = opts.home ?? homeDir();
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const store = new SqliteStorage(path.join(home, 'inbox.sqlite'));
-  const inbox = new Inbox(store, Date.now, new FileBlobs(path.join(home, 'files')), { build: nodeBuild(), checkDiagram: checkMermaid, checkBody: bodyErrors, fallbackBody, approvals: opts.approvals ?? herdrApprovals(), fetch: opts.fetch, secretSources: opts.secretSources, privileged: opts.privileged === false ? undefined : opts.privileged ?? defaultRunners(home, log), otpKeys: opts.otpKeys?.(store) ?? fileOtpKeys(home, instanceName()), pushRule: (state, card, collapsed, clock) => notifies(state, card, collapsed, (state.settings || {}).groupBy || 'none', (state.settings || {}).pins || [], clock), notice: (line) => log(line) });
+  const inbox = new Inbox(store, Date.now, new FileBlobs(path.join(home, 'files')), { build: nodeBuild(), checkDiagram: checkMermaid, checkBody: bodyErrors, fallbackBody, approvals: opts.approvals ?? herdrApprovals(), fetch: opts.fetch, privateAddress: opts.privateAddress ?? askResolver, secretSources: opts.secretSources, privileged: opts.privileged === false ? undefined : opts.privileged ?? defaultRunners(home, log), otpKeys: opts.otpKeys?.(store) ?? fileOtpKeys(home, instanceName()), pushRule: (state, card, collapsed, clock) => notifies(state, card, collapsed, (state.settings || {}).groupBy || 'none', (state.settings || {}).pins || [], clock), notice: (line) => log(line) });
   const secret = await localToken(inbox, home, 'owner');
   await localToken(inbox, home, 'agent');
   await localToken(inbox, home, 'extension');
