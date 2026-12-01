@@ -64,6 +64,19 @@ test('a diagram that could not draw shows its source, and draws once the rendere
   await expect(page.locator('.card-text pre')).toHaveCount(0);
 });
 
+// GHSA-238p-pmpm-9mq7 is about KaTeX, which mermaid compiles into the one bundle the page serves, so a label written as
+// $$...$$ goes through that copy. The version guard is in test/unit/diagrams.test.ts, which reads the version inlined in
+// the bundle; this test shows the page's math path still draws after the upgrade, which a bundle without KaTeX breaks.
+test('a label with math draws through the KaTeX inside the served mermaid bundle', async ({ page }) => {
+  await inbox.agent.post({ id: 'math-label', agent: 's-math', title: 'Math label', text: '```mermaid\nflowchart LR\n  A["Energy $$E = mc^2$$"] --> B[Done]\n```', priority: 'now' });
+  await inbox.open(page);
+  await page.locator('.q', { hasText: 'Math label' }).click();
+  const math = page.locator('.card-text .diagram svg .katex');
+  await expect(math).toHaveCount(1);
+  await expect(math).toContainText('E');
+  await expect(math.locator('math')).toHaveCount(1);
+});
+
 test('a Mermaid statement and the mermaid widget draw in a card body, with its string read as the inbox read it', async ({ page }) => {
   const body = [
     'root = Card([intro, seq, flow])',
