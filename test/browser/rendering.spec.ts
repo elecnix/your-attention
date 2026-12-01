@@ -571,6 +571,51 @@ test('a tall HTML card and a long attachment grow with the card, so the page is 
   expect(await md.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
 });
 
+test('the buttons in a card row line up on one height, and the dismiss button stays square with its icon centred', async ({ page }) => {
+  // A card whose body is widgets draws the row OpenUI keeps, and the page's own footer draws the same row for an HTML card.
+  await inbox.agent.post({ id: 'row-widgets', agent: 's-row', title: 'One row of widget buttons', priority: 'now', options: [{ id: 'y', label: 'Yes' }] });
+  await inbox.agent.post({ id: 'row-html', agent: 's-row', title: 'One row of HTML buttons', priority: 'now', html: '<p style="margin:0">One line</p>' });
+  await inbox.server.inbox.setSettings({ allowHtml: true });
+  await inbox.open(page);
+  const dismiss = 'Dismiss without telling the agent';
+  /** The boxes of the two text buttons and the icon button, and of the icon, read in one layout. */
+  const measure = (row: import('@playwright/test').Locator, text: string, icon: string) => row.evaluate((el, names: string[]) => {
+    const texts = [...el.querySelectorAll(names[0]!)];
+    const box = (node: Element) => {
+      const b = node.getBoundingClientRect();
+      return { top: b.top, width: b.width, height: b.height, centreX: b.x + b.width / 2, centreY: b.y + b.height / 2 };
+    };
+    const iconButton = el.querySelector(names[1]!)!;
+    return { send: box(texts[0]!), skip: box(texts[1]!), icon: box(iconButton), glyph: box(iconButton.querySelector('svg')!) };
+  }, [text, icon] as string[]);
+  /** The three visible buttons stand on one top edge and reach one height, and the icon button is a square, its glyph
+   * centred. Reading the rendered boxes means a later token change that breaks the match fails this test. */
+  const expectLined = async (row: import('@playwright/test').Locator, text: string, icon: string, at: string) => {
+    const { send, skip, icon: dismissBox, glyph } = await measure(row, text, icon);
+    expect(Math.abs(skip.height - send.height), `Skip for now against Send answer ${at}`).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(dismissBox.height - send.height), `the dismiss button against Send answer ${at}`).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(skip.top - send.top), `Skip for now's top ${at}`).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(dismissBox.top - send.top), `the dismiss button's top ${at}`).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(dismissBox.width - dismissBox.height), `the dismiss button stays square ${at}`).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(glyph.centreX - dismissBox.centreX), `the glyph's centre across ${at}`).toBeLessThanOrEqual(1);
+    expect(Math.abs(glyph.centreY - dismissBox.centreY), `the glyph's centre down ${at}`).toBeLessThanOrEqual(1);
+  };
+  const rows = [
+    ['One row of widget buttons', '.openui-buttons', '.openui-button-base', '.openui-icon-button'],
+    ['One row of HTML buttons', '.html-answer-actions', '.btn', '.icon-btn'],
+  ] as const;
+  for (const [title, row, text, icon] of rows) {
+    await page.locator('.q', { hasText: title }).click();
+    const buttons = page.locator(`.focus-card ${row}`).last();
+    await expect(buttons.getByRole('button', { name: dismiss })).toBeVisible();
+    await expectLined(buttons, text, icon, `on ${title}`);
+    // The row reads one height from the design tokens, so a larger text scale moves all three together.
+    await page.evaluate(() => document.documentElement.style.setProperty('--text-scale', '1.4'));
+    await expectLined(buttons, text, icon, `at a larger text scale on ${title}`);
+    await page.evaluate(() => document.documentElement.style.removeProperty('--text-scale'));
+  }
+});
+
 test('a short HTML card shrinks to its content and stays that height', async ({ page }) => {
   await inbox.server.inbox.setSettings({ allowHtml: true });
   await inbox.agent.post({ id: 'short-html', agent: 's-short', title: 'A short HTML card', priority: 'now', html: '<p style="margin:0;height:40px">One line</p>' });

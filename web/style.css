@@ -197,7 +197,20 @@
   .ico.dim { opacity: .35; }
   .ico path.fill { fill: currentColor; }
   .ico path.gap { stroke: var(--info-bg); stroke-width: 1.5; }
-  .ico:hover::after, .ico:focus-visible::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); white-space: nowrap; background: var(--ink); color: var(--bg); font-size: calc(12px * var(--text-scale)); font-weight: 500; padding: 4px 8px; border-radius: 6px; z-index: 20; pointer-events: none; }
+  .ico:hover::after, .ico:focus-visible::after, button[data-tip]:hover::after, button[data-tip]:focus-visible::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); white-space: nowrap; background: var(--ink); color: var(--bg); font-size: calc(12px * var(--text-scale)); font-weight: 500; padding: 4px 8px; border-radius: 6px; z-index: 20; pointer-events: none; }
+  /* Alternate text keeps the bubble out of the name a screen reader reads. A browser that cannot parse that form keeps the
+     plain content above and still draws the bubble, where the icons' names come from their aria-label and a button's name
+     would grow by the tooltip's words. */
+  @supports (content: "a" / "") {
+    .ico:hover::after, .ico:focus-visible::after, button[data-tip]:hover::after, button[data-tip]:focus-visible::after { content: attr(data-tip) / ""; }
+  }
+  /* A button's tooltip is muted rather than inverted: it rests inside a row of card buttons, where a bubble of ink reads as
+     a piece of the button. It keeps the size and the radius above, takes the panel's colour, and draws a hairline. */
+  button[data-tip]:hover::after, button[data-tip]:focus-visible::after { background: var(--panel); color: var(--muted); border: 1px solid var(--line); }
+  /* A button that names a key in its tooltip sits the bubble over itself, and the wrapper the page gives it draws no box,
+     so the button keeps the place it has without a tooltip. */
+  button[data-tip] { position: relative; }
+  .skip-tip-box { display: contents; }
   .q .ico:hover::after { left: auto; right: 0; transform: none; }
   .collapse { overflow: hidden; transition: max-height .6s ease, opacity .6s ease; }
   @media (prefers-reduced-motion: reduce) { .collapse { transition: none; } }
@@ -234,7 +247,17 @@
   .passkey-name { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); width: 12em; }
   .html-answer { display: grid; gap: 12px; margin-top: 14px; }
   .secret { display: grid; gap: 6px; }
-  .html-answer-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .html-answer-actions {
+    /* The same control height as an OpenUI row, from the label's line box, the 6px of vertical padding a .btn carries and
+       its border. The dismiss button takes that height and stays square, its icon centred, so the three buttons line up. */
+    display: flex; flex-wrap: wrap; gap: 8px;
+    font-size: calc(13px * var(--text-scale));
+    --control-h: calc(1lh + 2 * 6px + 2px);
+  }
+  .html-answer-actions .btn { min-height: var(--control-h); }
+  /* A button takes the browser's own font until a rule gives it one, and the row's line box is what the control height
+     counts, so the icon button inherits the row's font before it reads that height. */
+  .html-answer-actions .icon-btn { font: inherit; width: var(--control-h); height: var(--control-h); }
   .html-answer label { display: grid; gap: 4px; font-size: calc(14px * var(--text-scale)); font-weight: 600; }
   .html-answer textarea,
   .secret input { font: inherit; font-weight: 400; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
@@ -280,19 +303,21 @@
   .btn.primary { background: var(--accent); color: var(--bg); border-color: var(--accent); }
   .btn.danger { background: var(--bad); color: var(--bg); border-color: var(--bad); }
   .btn:disabled { opacity: .5; cursor: default; }
-  /* An icon button inside a row of card buttons, such as Dismiss: it keeps its own tooltip, so the span carries it. */
+  /* An icon button inside a row of card buttons, such as Dismiss: it keeps its own tooltip, so the span carries it. The
+     span draws the button, and the row lines up on one height: the text buttons reach that height from their font, their
+     padding and their border, and the icon button stretches to it and stays square, with its icon centred. No height in
+     pixels, so a larger --text-scale moves every button together, in both themes. */
   .ib-titled { display: inline-flex; }
-  /* The key that skips the open card, as a chip beside the Skip for now label. The button keeps the chip's room at all
-     times, so the chip fades in while the pointer rests on the button or the keyboard focuses it without moving the
-     button or the row around it. The chip stays out of the button's accessible name. */
-  .skip-key { position: relative; display: inline-flex; }
-  .btn.skip-button { position: relative; }
-  .skip-key > .openui-button-base, .btn.skip-button { padding-right: calc(50px * var(--text-scale)); }
-  .skip-key:has(.key-chip.other) > .openui-button-base, .btn.skip-button:has(.key-chip.other) { padding-right: calc(75px * var(--text-scale)); }
-  .key-chip { position: absolute; top: 50%; right: 0.5em; transform: translateY(-50%); font-family: inherit; font-size: calc(15px * var(--text-scale)); line-height: 1; color: var(--muted); opacity: 0; pointer-events: none; transition: opacity .12s ease; }
-  .skip-key:hover .key-chip, .skip-key:has(> button:focus-visible) .key-chip,
-  .btn.skip-button:hover .key-chip, .btn.skip-button:focus-visible .key-chip { opacity: 1; }
-  @media (prefers-reduced-motion: reduce) { .key-chip { transition: none; } }
+  .openui-buttons {
+    /* One control height for the row: the label's line box, the vertical padding and the border a text button reads from
+       the design tokens. The icon button takes that height rather than its own 36 pixels, and stays square. No fixed size
+       sits here, so a larger --text-scale moves every button together, in both themes. */
+    font: var(--openui-text-label-default);
+    --control-h: calc(1lh + 2 * (var(--openui-space-s) - 1px) + 2px);
+  }
+  .openui-buttons .openui-button-base { min-height: var(--control-h); }
+  .openui-buttons .ib-titled { display: flex; width: var(--control-h); height: var(--control-h); }
+  .openui-buttons .ib-titled > .openui-icon-button { width: 100%; height: 100%; }
   /* What the person had typed on a card they dismissed. Only they read it. */
   .dismiss-draft { margin: 10px 0 0; padding: 10px 12px; border: 1px dashed var(--line); border-radius: 10px; background: var(--bg); }
   .dismiss-draft-head { font-size: calc(12px * var(--text-scale)); font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; margin-bottom: 4px; }
