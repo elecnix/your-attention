@@ -41,6 +41,39 @@ test('an HTML attachment opens in a tab, even one an older agent posted as octet
   await expect(tab.locator('h1')).toHaveText('Friction report');
 });
 
+test('an attachment whose address ends in no name draws its picture, from the type its address answers', async ({ page }) => {
+  // The shape of a GitHub user attachment: an address that ends in an identifier, and an answer that states the type.
+  const url = 'https://example.com/user-attachments/assets/031bf7ec-064e-42c8-914c-7f9b7ad05c78';
+  const answering: typeof globalThis.fetch = async () => new Response(null, { headers: { 'content-type': 'image/png' } });
+  const stand = await startInbox({ fetch: answering });
+  try {
+    // The page loads the picture from the address itself, so the test answers it here, as the host would.
+    await page.route(url, (route) => route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from(png, 'base64') }));
+    await stand.agent.post({ id: 'by-url', agent: 's-url', title: 'The new layout', priority: 'now', attachments: [{ src: url, alt: 'The layout' }] });
+    await stand.open(page);
+    await page.locator('.q', { hasText: 'The new layout' }).click();
+    await expect(page.locator('.attachments .gallery img')).toHaveCount(1);
+    await expect(page.locator('.attachments .file')).toHaveCount(0);
+  } finally {
+    await stand.close();
+  }
+});
+
+test('an attachment whose address says nothing still posts, as the file it cannot be drawn as', async ({ page }) => {
+  const url = 'https://example.com/download/9f2c1a7b';
+  const silent: typeof globalThis.fetch = async () => { throw new Error('getaddrinfo ENOTFOUND'); };
+  const stand = await startInbox({ fetch: silent });
+  try {
+    await stand.agent.post({ id: 'silent', agent: 's-silent', title: 'The export', priority: 'now', attachments: [{ src: url, alt: 'The export' }] });
+    await stand.open(page);
+    await page.locator('.q', { hasText: 'The export' }).click();
+    await expect(page.locator('.attachments .file-name')).toHaveText('9f2c1a7b');
+    await expect(page.locator('.attachments .gallery img')).toHaveCount(0);
+  } finally {
+    await stand.close();
+  }
+});
+
 test('card links show the linked title, and the linked card lists its backlinks', async ({ page }) => {
   await inbox.agent.post({ id: 'base', agent: 's-links', title: 'Pick the database', priority: 'later' });
   await inbox.agent.post({ id: 'linker', agent: 's-links', title: 'Plan the migration', text: 'This depends on [[base]].', priority: 'now' });

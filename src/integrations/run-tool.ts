@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describeAnswer, describeCardFields, describeOpenCards, type Client } from '../client.ts';
 import { readsSomething, typeFromName, type SearchFilters } from '../core/inbox.ts';
+import { ATTACHMENT_TYPES, statedAttachmentType } from '../core/attachment-type.ts';
 import { sealedFields } from '../core/sealed.ts';
 import type { Approval, AskQuestion, CloseKind, FeedbackFinding, FeedbackVerdict, NewAttachment, NewCard, Option, Origin, PullRequest } from '../core/types.ts';
 import type { SecretRequests } from './secrets.ts';
@@ -33,11 +34,15 @@ export interface ToolContext {
 /** The seconds of a code's step that card_otp wants left when the code reaches the command. */
 const OTP_MARGIN_MS = 10_000;
 
-/** A file the agent names by path or URL, as the inbox takes it. */
-export function toAttachment(a: { path?: string; url?: string; name?: string; alt?: string }): NewAttachment {
-  if (a.url) return { src: a.url, name: a.name, alt: a.alt };
+/** A file the agent names by path or URL, as the inbox takes it. A stated type on a file this machine reads becomes the
+ * data URL's media type, which is where the inbox reads a stored file's type: the route refuses a stated type beside a
+ * `data:` URL, so it never travels as a field. */
+export function toAttachment(a: { path?: string; url?: string; name?: string; alt?: string; type?: string }): NewAttachment {
+  if (a.url) return { src: a.url, name: a.name, alt: a.alt, ...(a.type ? { type: a.type } : {}) };
   if (!a.path) throw new Error('each attachment needs a path or a url');
-  const type = typeFromName(a.path);
+  const stated = a.type ? statedAttachmentType(a.type) : undefined;
+  if (a.type && !stated) throw new Error(`an attachment type must be ${[...ATTACHMENT_TYPES].join(', ')}`);
+  const type = stated ?? typeFromName(a.path);
   return { src: `data:${type};base64,${fs.readFileSync(a.path).toString('base64')}`, name: a.name ?? path.basename(a.path), alt: a.alt };
 }
 
@@ -103,7 +108,7 @@ export async function runTool(ctx: ToolContext, name: string, args: Record<strin
         questions: Array.isArray(args['questions']) ? (args['questions'] as Parameters<typeof questionArg>[0][]).map(questionArg) : undefined,
         body: str(args['body']),
         html: str(args['html']),
-        attachments: Array.isArray(args['attachments']) ? (args['attachments'] as { path?: string; url?: string; name?: string; alt?: string }[]).map(toAttachment) : undefined,
+        attachments: Array.isArray(args['attachments']) ? (args['attachments'] as { path?: string; url?: string; name?: string; alt?: string; type?: string }[]).map(toAttachment) : undefined,
         template: args['template'] ? { name: String(args['template']), version: args['template_version'] === undefined ? undefined : Number(args['template_version']), vars: args['vars'] as Record<string, string> | undefined } : undefined,
         priority: str(args['priority']),
         // The harness marks a card that answers the ask, and card_post never takes the field from the agent.

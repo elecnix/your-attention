@@ -3,6 +3,7 @@
 // before the next starts. Every change is written to storage before a method
 // returns, and memory holds only the open connections.
 import { DEFAULT_CARD_DELAYS, delaysFromReminders, delaysProblem, describeDelays, MAX_REMINDERS } from './require-card.ts';
+import { ATTACHMENT_PROBE_MS, ATTACHMENT_TYPES, statedAttachmentType, typeFromAddress } from './attachment-type.ts';
 import { newSecret, pairingCode, randomId, sha256 } from './crypto.ts';
 import { readShortCode, shortCode } from './sign-in.ts';
 import { parse, test as testRule, type Value } from './expr.ts';
@@ -215,6 +216,15 @@ export interface InboxOptions {
   approvals?: ApprovalSender | undefined;
   /** How the inbox calls answer webhooks and push services. The default is the platform's fetch. */
   fetch?: typeof fetch | undefined;
+  /** Whether a name resolves to an address a post must not call, such as one of the LAN. Your own inbox passes a DNS
+   * lookup; the hosted inbox has none, so it checks a literal address alone, and its network has no LAN to reach. */
+  privateAddress?: ((host: string) => Promise<boolean>) | undefined;
+  /** How the inbox calls an attachment address, where the platform can pin the connection to the address it checked.
+   * Your own inbox passes one; without it the probe calls through `fetch`. */
+  probeFetch?: typeof fetch | undefined;
+  /** How long one post may spend asking an extensionless attachment address what it holds. The default is
+   * ATTACHMENT_PROBE_MS, and a test passes a shorter one. */
+  attachmentProbeMs?: number | undefined;
   /** The secret sources of this computer, which the serve process of your own inbox runs. Without them, as on the hosted inbox, a lookup
    * finds nothing and a grant fails with 502. */
   secretSources?: SecretSources | undefined;
@@ -660,6 +670,9 @@ export class Inbox {
   /** Webhook deliveries and pushes still running, so a platform, a test and a shutdown can wait for them. */
   readonly deliveries = new Set<Promise<unknown>>();
   private readonly fetcher: typeof fetch;
+  private readonly privateAddress: InboxOptions['privateAddress'];
+  private readonly probeFetch: InboxOptions['probeFetch'];
+  private readonly attachmentProbeMs: number;
   private readonly pushRule: InboxOptions['pushRule'];
   private readonly pushWait: InboxOptions['pushWait'];
   private readonly notice: (line: string) => void;
@@ -708,6 +721,9 @@ export class Inbox {
     this.alarmNeeded = opts.onAlarmNeeded;
     // Workers refuse a fetch called as a method of another object, so the default calls it bare.
     this.fetcher = opts.fetch ?? ((input, init) => fetch(input, init));
+    this.privateAddress = opts.privateAddress;
+    this.probeFetch = opts.probeFetch;
+    this.attachmentProbeMs = opts.attachmentProbeMs ?? ATTACHMENT_PROBE_MS;
     this.pushRule = opts.pushRule;
     this.pushWait = opts.pushWait;
     this.notice = opts.notice ?? (() => {});
@@ -1025,10 +1041,14 @@ export class Inbox {
         }
         const src = String(f.src ?? '');
         if (!/^https:\/\//.test(src)) throw new InboxError(400, `attachment ${index(i)}: src must be an https URL, or a data: URL posted through postCardWithFiles`);
+        // A stated type is what the person will see the file as, so it is one the page draws: a picture, or a PDF.
+        const stated = f.type === undefined ? undefined : statedAttachmentType(f.type);
+        if (f.type !== undefined && !stated) throw new InboxError(400, `attachment ${index(i)}: type must be ${[...ATTACHMENT_TYPES].join(', ')}, and the name or the address decides any other type`);
         let last: string;
-        try { last = decodeURIComponent(new URL(src).pathname.split('/').pop() || 'file'); } catch { throw new InboxError(400, `attachment ${index(i)}: src is not a valid URL`); }
+        try { last = attachmentName(src); } catch { throw new InboxError(400, `attachment ${index(i)}: src is not a valid URL`); }
         const name = cleanName(f.name) || last;
-        return { url: src, name, type: typeFromName(name), alt: f.alt ? String(f.alt).slice(0, 300) : undefined };
+        // A type the agent stated wins over the name, and a name with a known extension decides any other type.
+        return { url: src, name, type: stated ?? typeFromName(name), alt: f.alt ? String(f.alt).slice(0, 300) : undefined };
       });
     }
     const history: CardVersion[] = before
@@ -1854,6 +1874,46 @@ export class Inbox {
     return card;
   }
 
+  /** The type of each attachment a card gives by address. A type the agent states stands, and a name with a known
+   * extension decides as it did. An address the card being replaced already states a type for keeps it, so a revision
+   * makes no call. Only an address whose name says nothing is asked, once, and only an image or a PDF comes back from
+   * the answer. A call that fails leaves the attachment as the card already had it, so it never fails the post. */
+  private async typesFromAddresses(files: NewAttachment[], before: Card | undefined): Promise<NewAttachment[]> {
+    const kept = new Map<string, string>();
+    for (const a of before?.attachments ?? []) {
+      if (a.url && statedAttachmentType(a.type)) kept.set(a.url, a.type);
+    }
+    // A revision keeps the type the card states for an address only where nothing else decides it: the agent states no
+    // type, and the name gives an extension the inbox does not know. A renamed file takes the type its new name gives.
+    const may = files.map((f) => {
+      if (!f || typeof f !== 'object' || f.ref || f.type !== undefined) return false;
+      const src = String(f.src ?? '');
+      if (!/^https:\/\//i.test(src)) return false;
+      let name: string;
+      try { name = attachmentName(src); } catch { return false; }
+      return typeFromName(cleanName(f.name) || name) === 'application/octet-stream';
+    });
+    // One deadline for the whole post, so the addresses are asked at the same time and the post waits for one of them.
+    const deadline = Date.now() + this.attachmentProbeMs;
+    const asked = new Map<string, Promise<string | undefined>>();
+    const wanted = files.map((f, i) => {
+      if (!may[i]) return undefined;
+      const src = String(f?.src ?? '');
+      if (kept.has(src)) return undefined;
+      let answer = asked.get(src);
+      if (!answer) {
+        answer = typeFromAddress(src, { fetch: this.probeFetch ?? this.fetcher, privateAddress: this.privateAddress, deadline });
+        asked.set(src, answer);
+      }
+      return answer;
+    });
+    const types = await Promise.all(wanted);
+    return files.map((f, i) => {
+      const type = types[i] ?? (may[i] ? kept.get(String(f?.src ?? '')) : undefined);
+      return type ? { ...f, type } : f;
+    });
+  }
+
   /** Post a card whose attachments include data: URLs. The bytes go to the blob store first,
    * then the card commits in one synchronous step, and the files it replaced are deleted. */
   async postCardWithFiles(caller: Caller, input: NewCard): Promise<Card> {
@@ -1878,7 +1938,7 @@ export class Inbox {
     const places = approvals ? await this.describePanes(approvals) : undefined;
     const checked = await this.checkCard(input);
     const files = input.attachments;
-    if (!Array.isArray(files) || !files.some((f) => /^data:/.test(String(f?.src ?? '')))) return this.postCard(caller, input, undefined, checked, places);
+    if (!Array.isArray(files)) return this.postCard(caller, input, undefined, checked, places);
     if (files.length > MAX_ATTACHMENTS) throw new InboxError(400, `a card takes at most ${MAX_ATTACHMENTS} attachments`);
     const id = input.id ? String(input.id) : randomId(8);
     // Check the id before it goes into a blob key.
@@ -1886,7 +1946,14 @@ export class Inbox {
     const before = this.store.get<Card>('cards', id);
     if (before && before.token !== caller.token && caller.role !== 'owner') throw new InboxError(403, 'another client owns this card');
     if (files.some((f) => !f || typeof f !== 'object')) throw new InboxError(400, 'each attachment must be an object with src');
-    const decoded = files.map((f, i) => (/^data:/.test(String(f?.src ?? '')) ? decodeDataUrl(i, f) : undefined));
+    // An attachment given by address whose name says no type takes one from the address, or keeps the one the card
+    // already had for that address, before the card commits. A post of addresses alone stops here, with the types it
+    // learned and no bytes to store.
+    const given = await this.typesFromAddresses(files, before);
+    if (!given.some((f) => /^data:/.test(String(f?.src ?? '')))) return this.postCard(caller, { ...input, attachments: given }, undefined, checked, places);
+    const statedOnData = given.findIndex((f) => f.type !== undefined && /^data:/.test(String(f?.src ?? '')));
+    if (statedOnData >= 0) throw new InboxError(400, `attachment ${index(statedOnData)}: a data: URL states its own type: leave type out`);
+    const decoded = given.map((f, i) => (/^data:/.test(String(f?.src ?? '')) ? decodeDataUrl(i, f) : undefined));
     // Count the bytes before the first await, so two posts at once cannot both fit under the limit.
     const bytes = decoded.reduce((n, d) => n + (d ? Math.max(d.bytes.length, MIN_FILE_CHARGE) : 0), 0);
     const { used, limit } = this.uploads();
@@ -1897,7 +1964,7 @@ export class Inbox {
     const stored: Attachment[] = [];
     const refund = (): Promise<void> => this.refundUploads(stored, bytes);
     // Wait for every put, so a put that fails leaves none of the others behind. Each key is listed before its put starts.
-    const settled = await Promise.allSettled(files.map(async (f, i): Promise<NewAttachment> => {
+    const settled = await Promise.allSettled(given.map(async (f, i): Promise<NewAttachment> => {
       const d = decoded[i];
       if (!d) return f;
       const key = `${id}.${i}.${randomId(6)}`;
@@ -5357,6 +5424,12 @@ function decodeDataUrl(i: number, f: NewAttachment): { type: string; bytes: Uint
   const bytes = new Uint8Array(raw.length);
   for (let k = 0; k < raw.length; k++) bytes[k] = raw.charCodeAt(k);
   return { type: (m[1] ?? '').toLowerCase(), bytes };
+}
+
+/** The name a URL attachment takes from its address when the agent gave none: the last segment of its path, decoded,
+ * or `file`. A segment the inbox cannot decode throws, and the post is refused. */
+export function attachmentName(src: string): string {
+  return decodeURIComponent(new URL(src).pathname.split('/').pop() || 'file');
 }
 
 /** The type of a file by its extension, or application/octet-stream for an extension the inbox does not know. */
