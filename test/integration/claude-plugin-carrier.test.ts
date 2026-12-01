@@ -18,7 +18,9 @@ let h: Harness;
 type Note = { content: string; meta: { card_id: string; receipt: string } };
 /** The plugin trees this file makes, and the runtime folders their sockets live in. */
 const made: string[] = [];
-const RUNTIME = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-plugin-rt-'));
+// macOS's temp folder is long enough that a socket path under a folder inside it can pass the 104 bytes macOS allows,
+// so the sockets of the test go where the channel's own test puts them.
+const RUNTIME = fs.mkdtempSync(path.join(process.platform === 'darwin' ? '/tmp' : os.tmpdir(), 'ya-plugin-rt-'));
 const VALUE = 'demo-value-not-real';
 
 /** A plugin tree as the marketplace cache holds it, with `your-attention` on PATH, which is the CLI its runner starts
