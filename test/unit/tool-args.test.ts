@@ -71,12 +71,25 @@ describe('a tool call the caller mangled', () => {
     assert.match(argProblem(post, { title: 'Pick', options: 'Yes, No' }) ?? '', /options must be a list of objects, and it arrived as a string of 7 characters\. It does not parse as JSON: it begins "Yes, No"\./);
   });
 
+  it('takes one pull request object, and a date the handler reads, as the schemas declare them', () => {
+    const patch = cardTools.find((t) => t.name === 'card_patch')!;
+    assert.equal(argProblem(patch, { card_id: 'c1', pullRequests: { owner: 'acme', repo: 'api', number: 1 } }), undefined);
+    const search = cardTools.find((t) => t.name === 'card_search')!;
+    assert.equal(argProblem(search, { since: '2026-01-01', before: 1767225600000 }), undefined);
+  });
+
   it('calls a closed list whose content JSON refuses closed, not unclosed', () => {
     for (const options of ['[1,2,]', '[1 2]']) {
       const said = argProblem(post, { title: 'Pick', options }) ?? '';
       assert.match(said, /The list is closed, and it does not parse as JSON/);
       assert.doesNotMatch(said, /not complete JSON/);
     }
+  });
+
+  it('says the brackets do not pair when the closer is the wrong one', () => {
+    const said = argProblem(post, { title: 'Pick', options: '[1}' }) ?? '';
+    assert.match(said, /Its brackets do not pair: a \} closes the list that a \[ opened\./);
+    assert.doesNotMatch(said, /is closed/);
   });
 
   it('still calls a list that never closes unclosed', () => {

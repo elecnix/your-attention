@@ -72,12 +72,18 @@ function valuePhrase(value: unknown): string {
   return 'an object';
 }
 
-/** Where a string stops being one complete JSON value, or -1 when it never is one. A bracket inside one of its strings
- * does not count, so a description holding a `[` does not end the scan early. */
-function balancedEnd(text: string): number {
+/** What a string holds of one JSON value: nothing complete, a value that closes at `end`, or a closer that does not pair
+ * with the opener it meets. A bracket inside one of the value's strings does not count, so a description holding a `[`
+ * does not end the scan early. */
+type Scan =
+  | { kind: 'none' }
+  | { kind: 'closed'; end: number }
+  | { kind: 'unpaired'; opened: '[' | '{'; closed: ']' | '}' };
+
+function scanValue(text: string): Scan {
   const start = text.search(/\S/);
-  if (start < 0 || (text[start] !== '[' && text[start] !== '{')) return -1;
-  let depth = 0;
+  if (start < 0 || (text[start] !== '[' && text[start] !== '{')) return { kind: 'none' };
+  const open: string[] = [];
   let inString = false;
   let escape = false;
   for (let i = start; i < text.length; i++) {
@@ -89,14 +95,15 @@ function balancedEnd(text: string): number {
       continue;
     }
     if (ch === '"') inString = true;
-    else if (ch === '[' || ch === '{') depth++;
+    else if (ch === '[' || ch === '{') open.push(ch);
     else if (ch === ']' || ch === '}') {
-      depth--;
-      if (depth === 0) return i + 1;
-      if (depth < 0) return -1;
+      const opened = open.pop();
+      if (opened === undefined) return { kind: 'none' };
+      if (ch !== (opened === '[' ? ']' : '}')) return { kind: 'unpaired', opened: opened as '[' | '{', closed: ch };
+      if (!open.length) return { kind: 'closed', end: i + 1 };
     }
   }
-  return -1;
+  return { kind: 'none' };
 }
 
 /** The start of a string, on one line, for a message that says it does not parse. */
@@ -129,12 +136,17 @@ function stringSays(value: string, property: Schema, expected: string, arguments
   } catch {
     // Not one value, so it may be one value and then more of the call.
   }
-  const end = balancedEnd(text);
-  if (end < 0) {
+  const scan = scanValue(text);
+  if (scan.kind === 'unpaired') {
+    const thing = scan.opened === '{' ? 'object' : 'list';
+    return `Its brackets do not pair: a ${scan.closed} closes the ${thing} that a ${scan.opened} opened.`;
+  }
+  if (scan.kind === 'none') {
     return text.startsWith('[') || text.startsWith('{')
       ? `It is not complete JSON: it stops before the ${kind} is closed.`
       : `It does not parse as JSON: it begins "${head(text)}".`;
   }
+  const end = scan.end;
   const rest = text.slice(end).trim();
   // The bracket closes at `end`, so a fault with nothing after it sits inside the value: the list is closed, and sending
   // the caller after a missing bracket it already wrote costs another call.
