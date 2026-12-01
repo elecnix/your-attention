@@ -285,9 +285,9 @@ describe('typing an approval into a herdr pane', () => {
     const calls: string[][] = [];
     await herdrApprovals(herdr(PI(CURSOR.padEnd(40)), calls, ['w6P:p2'], 'pi')).send('w6P:p2', 'Yes, push the tag.');
     assert.deepEqual(calls.at(-1), ['agent', 'prompt', 'w6P:p2', 'Yes, push the tag.']);
-    const over = calls.length;
-    await assert.rejects(herdrApprovals(herdr(PI('wait, do not push' + CURSOR), [], ['w6P:p2'], 'pi')).send('w6P:p2', 'Yes.'), /draft/);
-    assert.equal(calls.length, over);
+    const draft: string[][] = [];
+    await assert.rejects(herdrApprovals(herdr(PI('wait, do not push' + CURSOR), draft, ['w6P:p2'], 'pi')).send('w6P:p2', 'Yes.'), /draft/);
+    assert.ok(!draft.some((c) => c[0] === 'agent'), 'a pi draft takes no agent prompt');
   });
 
   it('sends nothing over the person\'s draft, to a pane herdr does not know, or without an input box', async () => {
