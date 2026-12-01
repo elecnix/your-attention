@@ -32,7 +32,10 @@ export interface ProbeOptions {
   /** Whether a name resolves to an address the inbox must not call. A platform with a resolver supplies it, which is
    * what stops a public name that points at the LAN. Without one, only a literal address is refused. */
   privateAddress?: ((host: string) => Promise<boolean>) | undefined;
-  /** The budget for the whole probe. A test passes a shorter one; the inbox passes ATTACHMENT_PROBE_MS. */
+  /** The moment this probe must stop. A post passes one moment for all of its addresses, so ten of them cost one wait.
+   * Without it, the probe ends ATTACHMENT_PROBE_MS after it starts. */
+  deadline?: number | undefined;
+  /** The budget of a probe that names no deadline. A test passes a shorter one. */
   ms?: number | undefined;
 }
 
@@ -40,16 +43,20 @@ export interface ProbeOptions {
  * inbox must not call, and for a call that failed. It says nothing about the bytes: the page draws the type, and the
  * person's browser loads the address itself. */
 export async function typeFromAddress(address: string, opts: ProbeOptions): Promise<string | undefined> {
-  const deadline = Date.now() + (opts.ms ?? ATTACHMENT_PROBE_MS);
+  const deadline = opts.deadline ?? Date.now() + (opts.ms ?? ATTACHMENT_PROBE_MS);
   try {
     let url = new URL(address).href;
     for (let hop = 0; hop <= MAX_HOPS; hop++) {
       const target = new URL(url);
       if (target.protocol !== 'https:' || isPrivateHost(target.hostname)) return undefined;
-      if (opts.privateAddress && (await opts.privateAddress(target.hostname))) return undefined;
+      // The resolver spends the same budget as the call, so a resolver that never answers cannot hold the post open.
+      // Its answer would arrive after the call it would have stopped, so the address is left alone instead.
       const left = deadline - Date.now();
       if (left <= 0) return undefined;
-      const answer = await call(target.href, 'HEAD', left, opts.fetch);
+      if (opts.privateAddress && (await within(opts.privateAddress(target.hostname), left, true))) return undefined;
+      const budget = deadline - Date.now();
+      if (budget <= 0) return undefined;
+      const answer = await call(target.href, 'HEAD', budget, opts.fetch);
       if (answer.redirect) { url = answer.redirect; continue; }
       if (answer.type !== undefined) return answer.type;
       // A refused HEAD says nothing about the address itself, so one ranged GET asks the same question.
@@ -62,6 +69,20 @@ export async function typeFromAddress(address: string, opts: ProbeOptions): Prom
   } catch {
     // A call that failed, an address that does not parse, and a budget that ran out all leave the attachment as it was.
     return undefined;
+  }
+}
+
+/** The answer, or the fallback when the budget runs out first. The lookup that lost finishes on its own, and its answer
+ * reaches nothing: the probe has already left that address alone. */
+async function within(answer: Promise<boolean>, ms: number, fallback: boolean): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      answer,
+      new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(fallback), Math.max(1, ms)); }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 

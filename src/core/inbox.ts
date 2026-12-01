@@ -1866,6 +1866,8 @@ export class Inbox {
     for (const a of before?.attachments ?? []) {
       if (a.url && statedAttachmentType(a.type)) kept.set(a.url, a.type);
     }
+    // One deadline for the whole post, so the addresses are asked at the same time and the post waits for one of them.
+    const deadline = Date.now() + this.attachmentProbeMs;
     const asked = new Map<string, Promise<string | undefined>>();
     const wanted = files.map((f) => {
       if (!f || typeof f !== 'object' || f.ref || f.type !== undefined) return undefined;
@@ -1876,14 +1878,16 @@ export class Inbox {
       if (typeFromName(cleanName(f.name) || name) !== 'application/octet-stream') return undefined;
       let answer = asked.get(src);
       if (!answer) {
-        answer = typeFromAddress(src, { fetch: this.fetcher, privateAddress: this.privateAddress, ms: this.attachmentProbeMs });
+        answer = typeFromAddress(src, { fetch: this.fetcher, privateAddress: this.privateAddress, deadline });
         asked.set(src, answer);
       }
       return answer;
     });
     const types = await Promise.all(wanted);
     return files.map((f, i) => {
-      const type = types[i] ?? (f && typeof f === 'object' ? kept.get(String(f.src ?? '')) : undefined);
+      // The type the card already states for this address stands in only where the agent stated none of its own.
+      const unstated = f && typeof f === 'object' && f.type === undefined;
+      const type = types[i] ?? (unstated ? kept.get(String(f.src ?? '')) : undefined);
       return type ? { ...f, type } : f;
     });
   }

@@ -155,6 +155,46 @@ describe('an attachment whose address has no extension', () => {
     assert.equal(calls.length, 1);
   });
 
+  it('takes a type the agent states on a revision over the one the card already had', async () => {
+    const { inbox } = inboxWith(() => new Response(null, { headers: { 'content-type': 'image/png' } }));
+    const first = await inbox.postCardWithFiles(agent, { id: 'c1', agent: 's1', title: 'Look', attachments: [{ src: GH }] });
+    assert.equal(first.attachments?.[0]?.type, 'image/png');
+    const next = await inbox.postCardWithFiles(agent, { id: 'c1', agent: 's1', title: 'Look', attachments: [{ src: GH, type: 'application/pdf' }] });
+    assert.equal(next.attachments?.[0]?.type, 'application/pdf');
+  });
+
+  it('bids one deadline for every attachment of a post, not one deadline each', async () => {
+    // Ten addresses that never answer cost one wait of the post's budget, since the inbox asks them all at once.
+    const hanging = (_url: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      const held = setTimeout(() => reject(new Error('the probe never aborted')), 1500);
+      init?.signal?.addEventListener('abort', () => {
+        clearTimeout(held);
+        reject(new DOMException('The operation was aborted.', 'AbortError'));
+      });
+    });
+    const { inbox, calls } = inboxWith(hanging, { attachmentProbeMs: 150 });
+    const started = Date.now();
+    const card = await post(inbox, Array.from({ length: 9 }, (_v, i) => ({ src: `${GH}-${i}` })));
+    const spent = Date.now() - started;
+    assert.deepEqual(card.attachments?.map((f) => f.type), Array(9).fill('application/octet-stream'));
+    assert.equal(calls.length, 9);
+    assert.ok(spent < 600, `nine hanging addresses took ${spent} ms, which is more than one budget`);
+  });
+
+  it('leaves an address alone when its resolver never answers inside the budget', async () => {
+    let resolved = 0;
+    const { inbox, calls } = inboxWith(() => new Response(null, { headers: { 'content-type': 'image/png' } }), {
+      attachmentProbeMs: 150,
+      privateAddress: () => { resolved++; return new Promise<boolean>(() => {}); },
+    });
+    const started = Date.now();
+    const card = await post(inbox, [{ src: GH }]);
+    assert.equal(card.attachments?.[0]?.type, 'application/octet-stream');
+    assert.equal(resolved, 1);
+    assert.deepEqual(calls, []);
+    assert.ok(Date.now() - started < 1500, 'the resolver held the post past its budget');
+  });
+
   it('refuses a stated type on a data: URL, whose address states its own', async () => {
     const { inbox } = inboxWith(() => { throw new Error('no request'); });
     const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
