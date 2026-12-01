@@ -128,9 +128,19 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # The image holds no age, so the secret age suite skipped there and tested nothing (#379). The suite makes the
+      # stand-in for age-plugin-se that its own tests need, so no plugin goes on the PATH: one would let the suite pass
+      # wherever the machine has one, which is the dependence on this machine that #379 fixed.
+      - name: install age, for the secret age suite
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq age
       - name: integration tests
-        run: npm run test:integration
+        run: npm run test:integration -- ${{ matrix.os == 'ubuntu-latest' && format('--test-reporter=tap --test-reporter-destination={0}/integration.tap --test-reporter=spec --test-reporter-destination=stdout', runner.temp) || '' }}
         env:
           # GitHub's macOS runners drop multicast, so the mDNS test finds
           # nothing there. It runs on Linux and Windows, and on a real Mac.
           YOUR_ATTENTION_SKIP_MDNS: ${{ matrix.os == 'macos-latest' && '1' || '' }}
+      # A suite that skips has tested nothing, and this job stayed green when the secret age suite did (#379).
+      - name: the secret age suite ran, rather than skipped
+        if: matrix.os == 'ubuntu-latest'
+        run: node --disable-warning=ExperimentalWarning scripts/require-suites.ts "${{ runner.temp }}/integration.tap" "your-attention secret age"
