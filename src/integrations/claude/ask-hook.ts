@@ -14,6 +14,7 @@ import { randomId } from '../../core/crypto.ts';
 import type { AskQuestion, Card, CloseKind } from '../../core/types.ts';
 import { homeDir } from '../../node/home.ts';
 import { claudeSessionName } from './session-name.ts';
+import { agentHandle } from './agent-handle.ts';
 import { endStretch } from './card-stretch.ts';
 import { herdrPlace } from '../herdr/place.ts';
 
@@ -136,7 +137,7 @@ export async function main(mode: string): Promise<void> {
         questions,
         dialog: true,
         priority: 'now',
-        origin: { harness: 'claude-code', session: sid, name: claudeSessionName(sid), host: os.hostname(), cwd: process.cwd(), herdrPane: process.env['HERDR_PANE_ID'], ...(await herdrPlace(process.env['HERDR_PANE_ID'])) },
+        origin: { harness: 'claude-code', session: sid, name: claudeSessionName(sid), handle: agentHandle(sid), host: os.hostname(), cwd: process.cwd(), herdrPane: process.env['HERDR_PANE_ID'], ...(await herdrPlace(process.env['HERDR_PANE_ID'])) },
       });
       fs.mkdirSync(path.dirname(pendingFile), { recursive: true });
       fs.writeFileSync(pendingFile, id);

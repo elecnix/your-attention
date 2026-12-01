@@ -94,7 +94,13 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
   let origin: NewCard['origin'];
   /** The session's name now: /name renames a session while it runs, so each use asks pi again. */
   let sessionName: () => string | undefined = () => undefined;
-  const here = (): NewCard['origin'] => origin && { ...origin, name: sessionName() };
+  /**
+   * The handle an identity extension gave this session, such as `ripe-snake-11`. That extension writes it into pi's own
+   * environment, and this one may load before or after it, so each use reads the variable rather than the value the
+   * session started with. A session with no identity extension has none, and its name stands in.
+   */
+  const handle = (): string | undefined => process.env['PI_AGENT_NAME']?.trim() || undefined;
+  const here = (): NewCard['origin'] => origin && { ...origin, name: sessionName(), ...(handle() ? { handle: handle() } : {}) };
   /**
    * An announcement from this extension, never the person's own words. pi records it as a message of this extension's
    * type, so a session reads it as a note from a tool and the transcript says who sent it, and an idle session is not

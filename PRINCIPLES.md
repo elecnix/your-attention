@@ -279,7 +279,7 @@ You run about 100 sessions. A view per session does not work at that count.
 
 ### DP43: Each card shows where it came from, and one click takes you there
 
-A card shows the session name and id, the harness, and where the session runs. That place is a host name, cloud or local, plus the tmux, cmux or herdr pane. Clicking the origin opens that session, wherever it runs. The origin and the link are optional. An agent that cannot be linked still posts cards, and its cards show the facts it has.
+A card shows who asks in the words that tell one session from another. The agent's handle comes first, and the session name and id, the harness and the place follow it. A name that every checkout of one folder shares, such as `main-9c`, cannot answer who asks by itself. That place is a host name, cloud or local, plus the tmux, cmux or herdr pane. Clicking the origin opens that session, wherever it runs. The origin and the link are optional. An agent that cannot be linked still posts cards, and its cards show the facts it has.
 
 Sometimes you need the session itself, and some agents run where no link can go.
 
