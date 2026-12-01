@@ -159,8 +159,14 @@ describe('the Claude Code channel', () => {
     const note = await until(() => notes.find((n) => n.meta.card_id === id));
     assert.doesNotMatch(note.content, /demo-value-not-real/);
     assert.match(note.content, /DEMO_API_KEY: \(sealed\)/);
+    // Windows serves no Unix socket its commands can read, so the session has no carrier there and the answer says so,
+    // rather than promising a variable that no command gets.
+    if (process.platform === 'win32') {
+      assert.match(note.content, /No command in this session gets it: this session has no carrier for a granted value/);
+      assert.doesNotMatch(note.content, /Every command you run from now/);
+      return;
+    }
     assert.match(note.content, /DEMO_API_KEY is available to this session until .* \(case [0-9a-f]+\)\. Every command you run from now gets it as \$DEMO_API_KEY/);
-    if (process.platform === 'win32') return;
 
     const env = { XDG_RUNTIME_DIR: RUNTIME };
     const socketDir = path.join(RUNTIME, `your-attention-${process.getuid!()}`);
