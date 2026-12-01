@@ -4,6 +4,7 @@
 // missing and how to restore it, rather than once per document as a missing style.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -132,5 +133,70 @@ describe('the vendored copy has one pinned version and one way to refresh it', (
 
     assert.ok(fs.existsSync(REFRESH), 'there is no script to refresh the vendored copy');
     assert.match(fs.readFileSync(REFRESH, 'utf8'), /packages\.ini/, 'the refresh does not read the pinned version');
+  });
+});
+
+// tbhb/vale-ai-tells is MIT, and its license asks that the notice travel with every copy of the rules. The release zips
+// that `vale sync` reads carry no LICENSE, so the notice comes from the tag's source archive,
+// https://github.com/tbhb/vale-ai-tells/archive/refs/tags/v1.34.0.tar.gz, whose LICENSE hashes to UPSTREAM_SHA256.
+describe('the vendored ai-tells rules carry their upstream MIT notice', () => {
+  const NOTICE = path.join(ROOT, '.github', 'vale', 'LICENSE-ai-tells');
+  const UPSTREAM_SHA256 = 'adf519814a60378fc45fedaa358c6598cde3621154945180569784c79365d4ed';
+  const COPYRIGHT = 'Copyright (c) 2025-2026 Tony Burns';
+  const GRANT = 'Permission is hereby granted, free of charge, to any person obtaining a copy';
+  const pinned = (): string => /v(\d+\.\d+\.\d+)\/ai-tells\.zip/.exec(read(path.join('.github', 'vale', 'packages.ini')))![1]!;
+  const notice = (): string => fs.readFileSync(NOTICE, 'utf8');
+  /** The license text after the header that names the source, from its `MIT License` title to the end. */
+  const body = (text: string): string => {
+    assert.doesNotMatch(text, /\r/, 'the notice holds a carriage return, and .gitattributes keeps every checkout at LF');
+    const at = text.indexOf('MIT License\n');
+    assert.notEqual(at, -1, 'the notice holds no `MIT License` title, so there is no upstream text to compare');
+    return text.slice(at);
+  };
+
+  it('holds the license file in git, under a header that names the repository and the pinned version', () => {
+    assert.ok(fs.existsSync(NOTICE), '.github/vale/LICENSE-ai-tells is missing, so the copy breaks the MIT condition');
+    const tracked = run(['git', '-C', ROOT, 'ls-files', '--', '.github/vale/LICENSE-ai-tells']);
+    assert.match(tracked.out, /LICENSE-ai-tells/, 'the notice is not in git, so a fresh clone copies the rules without it');
+    const header = notice().slice(0, notice().indexOf('MIT License\n'));
+    assert.match(header, /tbhb\/vale-ai-tells/, 'the header does not name the repository the rules came from');
+    assert.match(header, new RegExp(`v${pinned().replaceAll('.', '\\.')}\\b`),
+      `the header does not name ${pinned()}, the version .github/vale/packages.ini pins`);
+  });
+
+  it('copies the upstream LICENSE byte for byte, with no word reformatted', () => {
+    const text = body(notice());
+    assert.ok(text.includes(`${COPYRIGHT}\n`), 'the notice lacks the upstream copyright line');
+    assert.ok(text.includes(`${GRANT}\n`), 'the notice lacks the first line of the permission grant');
+    const sha = createHash('sha256').update(text).digest('hex');
+    assert.equal(sha, UPSTREAM_SHA256, 'the license text differs from the LICENSE of the upstream v1.34.0 archive');
+  });
+
+  it('fails the style check, naming what is missing, when the notice is gone or altered', { skip: NO_BASH }, () => {
+    const out = run(['bash', CHECK]);
+    assert.equal(out.status, 0, `the check fails on the checkout it ships with: ${out.out}`);
+    assert.match(out.out, /prose: the ai-tells MIT notice names v\d+\.\d+\.\d+ in \.github\/vale\/LICENSE-ai-tells/,
+      'a passing run does not print its ok line for the notice');
+
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vale-notice-'));
+    try {
+      const copy = path.join(root, 'LICENSE-ai-tells');
+      const fails = (text: string | null, expect: RegExp, why: string): void => {
+        if (text === null) fs.rmSync(copy, { force: true });
+        else fs.writeFileSync(copy, text);
+        const r = run(['bash', CHECK, STYLES, copy]);
+        assert.equal(r.status, 1, `${why}, and the check passes`);
+        assert.match(r.out, expect, `${why}, and the failure does not say so: ${r.out}`);
+      };
+      fails(null, /LICENSE-ai-tells is missing/, 'the notice is missing');
+      fails(notice().replace(COPYRIGHT, 'Copyright'), /upstream copyright line/, 'the copyright line is gone');
+      fails(notice().replace(GRANT, 'Permission is granted'), /permission grant/, 'the grant is reworded');
+      fails(notice().replace('tbhb/vale-ai-tells', 'some styles'), /does not name tbhb\/vale-ai-tells/,
+        'the notice does not say where the rules came from');
+      fails(notice().replaceAll(`v${pinned()}`, 'v0.0.1'), new RegExp(`does not name v${pinned().replaceAll('.', '\\.')}`),
+        'the notice names another version than the pin');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });
