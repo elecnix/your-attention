@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import type { AgentEvent, Card } from '../../src/core/types.ts';
 import { startInbox, type TestInbox } from './inbox.ts';
 
 let inbox: TestInbox;
@@ -62,6 +63,39 @@ test('a diagram that could not draw shows its source, and draws once the rendere
   await page.emulateMedia({ colorScheme: 'dark' });
   await expect(page.locator('.card-text .diagram svg')).toHaveCount(1);
   await expect(page.locator('.card-text pre')).toHaveCount(0);
+});
+
+// A renderer the page cannot use is not the card's fault, so the person keeps the card and the agent hears nothing. The page
+// sends a fault 300 ms after a diagram does not draw, so waiting past that shows it sent none.
+async function keptOnSource(page: Page, id: string, title: string): Promise<{ events: AgentEvent[] }> {
+  const faults: string[] = [];
+  await page.route(/\/v1\/cards\/[^/]+\/draw-fault$/, (r) => { faults.push(r.request().postData() ?? ''); return r.fulfill({ json: {} }); });
+  const heard = inbox.listen(`s-${id}`);
+  await inbox.agent.post({ id, agent: `s-${id}`, title, text: `\`\`\`mermaid\n${FLOW}\n\`\`\``, priority: 'now' });
+  await inbox.open(page);
+  await page.locator('.q', { hasText: title }).click();
+  await expect(page.locator('.card-text pre.diagram-source')).toContainText('Caller sends DELETE');
+  await page.waitForTimeout(600);
+  expect(faults).toEqual([]);
+  await expect(page.locator('.closed-line')).toHaveCount(0);
+  expect(inbox.server.inbox['store'].get<Card>('cards', id)?.closed).toBeUndefined();
+  return heard;
+}
+
+// Safari before 16.4 cannot parse the bundle, and the script element still fires load, as the HTML standard says.
+test('a renderer that loads without defining mermaid draws the source, and the card stays open', async ({ page }) => {
+  await page.route('**/vendor/mermaid.min.js*', (r) => r.fulfill({ status: 200, contentType: 'text/javascript', body: 'const = ;' }));
+  const heard = await keptOnSource(page, 'flow-no-global', 'Renderer with no global');
+  expect(heard.events.filter((e) => e.type === 'returned')).toEqual([]);
+});
+
+// Safari 16.4 through 17.3 parses the bundle, and a few of its diagram parsers call Object.groupBy, which those browsers
+// lack. The stub throws what such a parser throws, so the page shows the source and reports nothing.
+test('a renderer that throws without Object.groupBy draws the source, and the card stays open', async ({ page }) => {
+  await page.addInitScript(() => { Reflect.deleteProperty(Object, 'groupBy'); });
+  await page.route('**/vendor/mermaid.min.js*', (r) => r.fulfill({ status: 200, contentType: 'text/javascript', body: `window.mermaid = { initialize() {}, render() { throw new TypeError('Object.groupBy is not a function'); } };` }));
+  const heard = await keptOnSource(page, 'flow-no-groupby', 'Renderer without Object.groupBy');
+  expect(heard.events.filter((e) => e.type === 'returned')).toEqual([]);
 });
 
 // GHSA-238p-pmpm-9mq7 is about KaTeX, which mermaid compiles into the one bundle the page serves, so a label written as
