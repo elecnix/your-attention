@@ -838,6 +838,7 @@ export function describeAnswer(card: Card, answer: Answer, imagePaths?: string[]
       : !answer.values[`approval_${i}`] ? 'not approved'
       : r && 'sentAt' in r ? 'approved, and the inbox typed it into the pane as the person\'s message'
       : r && 'error' in r ? `approved, but not sent: ${r.error}`
+      : r && 'sendingAt' in r ? 'approved, and the inbox is typing it into the pane now'
       : 'approved, but the inbox recorded no send';
     lines.push(`${tag(`approval_${i}`)}Approval ${i + 1} for pane ${a.pane}, "${a.text}": ${done}`);
   });

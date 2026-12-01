@@ -842,8 +842,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
             by: me,
             revokeSecrets: body['revokeSecrets'] as string[] | undefined,
           });
-          // The owner's answer types each approval it turned on into its pane, and the reply says how each went.
-          return json((await inbox.sendApprovals(me, b)) ?? saved);
+          // The owner's answer types each approval it turned on into its pane before it returns, and carries how each went.
+          return json(saved);
         }
         case 'revoke':
           owner();

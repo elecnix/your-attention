@@ -3202,8 +3202,20 @@ export class Inbox {
     // A widget response tells the agent what to do with a live answer, such as merge now, so a late answer fills none.
     const responses = late ? [] : (card.responses ?? []).map((r) => respond(r.template, values, r.values)).filter(Boolean);
     if (responses.length) answer.responses = responses;
-    // An approval sent for this version of the card stays sent, so a second answer never types it again.
-    const kept = !late && before && before.version === answer.version ? (before.approvalResults ?? []).map((r) => (r && !('error' in r) ? r : null)) : [];
+    // An approval sent for this version of the card stays sent, so a second answer never types it again. A claim on its
+    // way to a pane stays too while the card asks the same sentence of the same pane, even at a new version: the send it
+    // names is still running, and an answer that dropped it would type the sentence a second time and record nothing.
+    const beforeApprovals = before && before.version !== card.version ? card.history?.find((h) => h.version === before.version)?.approvals : card.approvals;
+    const keepsClaim = (i: number): boolean => {
+      const was = beforeApprovals?.[i];
+      const now = card.approvals?.[i];
+      return !!was && !!now && was.pane === now.pane && was.text === now.text;
+    };
+    const kept = late || !before ? [] : (before.approvalResults ?? []).map((r, i) => {
+      if (!r || 'error' in r) return null;
+      if (before.version === answer.version) return r;
+      return 'sendingAt' in r && keepsClaim(i) ? r : null;
+    });
     if (kept.some(Boolean)) answer.approvalResults = kept;
     for (const p of answer.previous) delete (p as Partial<Answer>).previous;
     this.store.put('answers', id, answer);
@@ -3211,6 +3223,9 @@ export class Inbox {
     this.store.index(id, `${searchText(card)}\n${answerWords(answer)}`);
     this.usage.record('answers');
     this.emit({ type: 'change', card: id });
+    // The sentences the person approved go into their panes before the agent reads this answer, so the answer the agent
+    // reads carries what became of each one. A late answer types nothing, as the inbox drops its approvals.
+    if (card.kind !== 'system' && input.by) await this.sendApprovals(input.by, id);
     if (card.kind === 'system' && card.id.startsWith('pair-')) await this.resolvePairing(card, answer);
     else if (card.kind === 'system' && card.requireCard) this.resolveRequireCard(card, answer);
     else if (card.kind === 'system' && card.broadcast) this.resolveBroadcast(card, answer);
@@ -3940,8 +3955,9 @@ export class Inbox {
   }
 
   /** Type each approval the owner turned on in the card's answer into its pane, once per card version, and record what
-   * happened on the answer. Only an owner's answer sends: an agent's call returns the answer unchanged. */
-  async sendApprovals(caller: Caller, id: string): Promise<Answer | undefined> {
+   * happened on the answer. `answer` runs this before it hands the answer to the agent, so the answer text carries each
+   * outcome. Only an owner's answer sends: an agent's call returns the answer unchanged. */
+  private async sendApprovals(caller: Caller, id: string): Promise<Answer | undefined> {
     const answer = this.store.get<Answer>('answers', id);
     const sender = this.approvalSender;
     const card = this.store.get<Card>('cards', id);
@@ -3971,16 +3987,18 @@ export class Inbox {
       } catch (e) {
         result = { error: e instanceof Error ? e.message : String(e) };
       }
-      this.recordApproval(id, answer.version, i, result);
+      this.recordApproval(id, i, result);
     }
     return this.store.get<Answer>('answers', id);
   }
 
-  /** Replace the claim on one approval with what the send did, on whichever answer to that card version is current. */
-  private recordApproval(id: string, version: number, i: number, result: ApprovalResult): void {
+  /** Replace the claim on one approval with what the send did, on whichever answer to that card is current. A claim at
+   * an index is the one send still running for it, since `sendApprovals` starts none over a claim: the answer that
+   * carries the claim is the one the outcome belongs on, even when the agent revised the card while it ran. */
+  private recordApproval(id: string, i: number, result: ApprovalResult): void {
     const answer = this.store.get<Answer>('answers', id);
     const claim = answer?.approvalResults?.[i];
-    if (!answer || answer.version !== version || !claim || !('sendingAt' in claim)) return;
+    if (!answer || !claim || !('sendingAt' in claim)) return;
     const results = [...(answer.approvalResults ?? [])];
     results[i] = result;
     this.store.put('answers', id, { ...answer, approvalResults: results });
