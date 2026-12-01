@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import http from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { advertise, type Advertisement } from '../adapters/mdns.ts';
+import { guardUpgrade } from './upgrade-socket.ts';
 
 const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'host', 'content-length']);
 
@@ -64,13 +65,17 @@ export async function bridge(opts: { upstream: string; port: number; host?: stri
   });
   const wss = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, socket, head) => {
+    guardUpgrade(socket);
     const a = auth(req);
     const up = new WebSocket(`${upstream.replace(/^http/, 'ws')}${req.url ?? '/'}`, { headers: a ? { authorization: a } : {} });
     up.on('error', () => socket.destroy());
+    // The client's socket closes on every path, including one that never reaches the upstream, so this is where the
+    // upstream gets let go. Waiting for the upstream connection's own close would leave a client that went away
+    // mid-handshake holding an open connection to the inbox behind the bridge.
+    socket.on('close', () => up.close());
     up.on('open', () => wss.handleUpgrade(req, socket, head, (ws) => {
       ws.on('message', (d) => { if (up.readyState === WebSocket.OPEN) up.send(String(d)); });
       up.on('message', (d) => { if (ws.readyState === WebSocket.OPEN) ws.send(String(d)); });
-      ws.on('close', () => up.close());
       up.on('close', () => ws.close());
     }));
   });
@@ -157,6 +162,7 @@ export async function relayServer(opts: { port: number; host?: string; key: stri
   });
   const wss = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, socket, head) => {
+    guardUpgrade(socket);
     const u = new URL(req.url ?? '/', 'http://relay');
     const inbox = u.searchParams.get('inbox') ?? '';
     if (u.pathname !== '/connect' || req.headers['x-relay-key'] !== opts.key || !/^[\w-]{4,64}$/.test(inbox)) {

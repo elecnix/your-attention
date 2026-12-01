@@ -1,8 +1,11 @@
 // Transports, idempotent messages, and the links that offer one inbox in several places.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { WebSocket, WebSocketServer } from 'ws';
 import { Client, type Transport } from '../../src/client.ts';
 import type { AgentEvent, PersonPresence } from '../../src/core/types.ts';
 import { bridge, relayClient, relayServer } from '../../src/node/links.ts';
@@ -132,6 +135,37 @@ describe('a bridge', () => {
     assert.equal(info.id, direct.id, 'one inbox, one identity, on every link');
     await roundTrip(new Client({ url: b.url, token: h.agentToken }), 'via-bridge-ws', 'ws', 'bridge-ws');
     await b.close();
+  });
+
+  it('lets the upstream go when its client resets before the upstream handshake completes', async () => {
+    // The upstream holds its handshake open, which is when a client that resets leaves the bridge with a socket that
+    // never completes and an upstream connection with no one left to close it.
+    const upstream = http.createServer();
+    const wss = new WebSocketServer({ noServer: true });
+    upstream.on('upgrade', (req, socket, head) => {
+      setTimeout(() => { if (!socket.destroyed) wss.handleUpgrade(req, socket, head, () => {}); }, 200);
+    });
+    await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r));
+    const port = (upstream.address() as { port: number }).port;
+    const b = await bridge({ upstream: `http://127.0.0.1:${port}`, port: 0 });
+    // Everything opened here closes in the finally, so the assertion that catches a leaked upstream is a red test
+    // rather than a process that waits on two listening servers until the job times out.
+    try {
+      const socket = net.connect(Number(new URL(b.url).port), '127.0.0.1');
+      await new Promise((r) => socket.once('connect', r));
+      socket.write(`GET /v1/ws?agent=gone HTTP/1.1\r\nhost: 127.0.0.1\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\nsec-websocket-version: 13\r\n\r\n`);
+      socket.resetAndDestroy();
+      // The upstream handshake finishes on its own timer, so wait past it before asking what it holds.
+      await new Promise((r) => setTimeout(r, 600));
+      const held = [...wss.clients].map((ws) => ws.readyState).filter((s) => s !== WebSocket.CLOSED);
+      assert.deepEqual(held, [], 'the bridge left the upstream connection open after its client went away');
+    } finally {
+      await b.close();
+      for (const ws of wss.clients) ws.terminate();
+      wss.close();
+      upstream.closeAllConnections();
+      await new Promise<void>((r) => upstream.close(() => r()));
+    }
   });
 });
 
