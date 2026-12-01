@@ -49,6 +49,17 @@ describe('reading the plugin that started the channel', () => {
     assert.equal(readPluginCarrier(plugin({ ...secretPre, PostToolUse: [{ matcher: 'Bash|Read', hooks: [hook('secret-post')] }] }))?.registered, false);
   });
 
+  it('reads a hooks file that parses but has another shape as no hook, rather than throwing at the channel start', () => {
+    // A plugin folder whose file writes a null entry, an entry that isn't an object, or a hook list as an object must
+    // give `none`, never stop the channel: readPluginCarrier runs at module scope in channel.ts.
+    const broken = {
+      PreToolUse: [null, 'text', { matcher: 'Bash', hooks: { command: 'node x claude-hook secret-pre' } }, { matcher: 'Bash', hooks: [null, { command: 42 }] }],
+      PostToolUse: 'not a list',
+    } as unknown as Record<string, unknown>;
+    const root = plugin(broken, '3.0.0');
+    assert.deepEqual(readPluginCarrier(root), { root, version: '3.0.0', registered: false });
+  });
+
   it('reports what it cannot read rather than guessing: no root, no hooks file, or a hooks file that is not JSON', () => {
     assert.equal(readPluginCarrier(undefined), undefined);
     assert.equal(readPluginCarrier(path.join(os.tmpdir(), 'ya-no-such-plugin')), undefined);

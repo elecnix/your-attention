@@ -22,7 +22,7 @@ export interface Heard {
   post: boolean;
 }
 
-interface HookEntry { matcher?: unknown; hooks?: { command?: unknown }[] }
+interface HookEntry { matcher?: unknown; hooks?: unknown }
 
 /** Whether a matcher of a hooks file covers `tool`, as Claude Code reads one: no matcher, an empty one and `*` cover
  * every tool, and any other one is a pattern the whole tool name must match. */
@@ -32,11 +32,23 @@ function covers(matcher: unknown, tool: string): boolean {
   try { return new RegExp(`^(?:${matcher})$`).test(tool); } catch { return false; }
 }
 
+/** The matcher of one entry of a hooks file. An entry that isn't an object gives none. */
+function matcherOf(entry: unknown): unknown {
+  return entry && typeof entry === 'object' ? (entry as HookEntry).matcher : undefined;
+}
+
+/** The hooks of one entry, and none when the entry or its list has another shape. A hooks file that parses but writes a
+ * hook list as an object, or an entry as null, reads as no hook rather than stopping the channel at its start. */
+function hooksOf(entry: unknown): { command?: unknown }[] {
+  const list = entry && typeof entry === 'object' ? (entry as HookEntry).hooks : undefined;
+  return Array.isArray(list) ? list as { command?: unknown }[] : [];
+}
+
 /** Whether `entries`, one event of a hooks file, run the hook `mode` for `tool`. */
 function runs(entries: unknown, tool: string, mode: string): boolean {
   if (!Array.isArray(entries)) return false;
   const word = new RegExp(`\\bclaude-hook ${mode}(\\s|$)`);
-  return (entries as HookEntry[]).some((e) => covers(e.matcher, tool) && (e.hooks ?? []).some((h) => typeof h.command === 'string' && word.test(h.command)));
+  return entries.some((e) => covers(matcherOf(e), tool) && hooksOf(e).some((h) => typeof h?.command === 'string' && word.test(h.command)));
 }
 
 /** Read the plugin at `root`: undefined when no root is known or its hooks file cannot be read, which is a channel
