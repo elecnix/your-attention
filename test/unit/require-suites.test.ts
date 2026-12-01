@@ -1,0 +1,94 @@
+// Issue #379: CI's integration job skipped the whole `your-attention secret age` suite, because the runner had no age,
+// and the job stayed green. scripts/require-suites.ts reads the TAP report of a run and fails when a suite it names
+// skipped, held a skipped test, or did not run at all.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { suiteProblems } from '../../scripts/require-suites.ts';
+
+const ROOT = path.resolve(import.meta.dirname, '..', '..');
+const script = path.join(ROOT, 'scripts', 'require-suites.ts');
+
+// The shapes `node --test --test-reporter=tap` writes, with the YAML blocks cut to the lines that matter here.
+const ran = [
+  'TAP version 13',
+  '# Subtest: your-attention secret source',
+  '    # Subtest: refuses a GitHub or https origin',
+  '    ok 1 - refuses a GitHub or https origin',
+  '    1..1',
+  'ok 1 - your-attention secret source',
+  '# Subtest: your-attention secret age',
+  '    # Subtest: makes the key through age-plugin-se',
+  '    ok 1 - makes the key through age-plugin-se',
+  '      ---',
+  "      type: 'test'",
+  '      ...',
+  '    # Subtest: keeps the passphrase from stdin',
+  '    ok 2 - keeps the passphrase from stdin',
+  '    1..2',
+  'ok 2 - your-attention secret age',
+  '  ---',
+  "  type: 'suite'",
+  '  ...',
+  '1..2',
+  '',
+].join('\n');
+const skipped = ran.replace(/# Subtest: your-attention secret age\n[\s\S]*?\nok 2 - your-attention secret age\n/,
+  '# Subtest: your-attention secret age\nok 2 - your-attention secret age # SKIP age, age-keygen, script or mkfifo is missing\n');
+const innerSkip = ran.replace('    ok 2 - keeps the passphrase from stdin', "    ok 2 - keeps the passphrase from stdin # SKIP this computer's script cannot be handed a passphrase from a pipe");
+const failed = ran.replace('    ok 2 - keeps the passphrase from stdin', '    not ok 2 - keeps the passphrase from stdin').replace('ok 2 - your-attention secret age', 'not ok 2 - your-attention secret age');
+
+describe('the check that a named suite ran', () => {
+  it('passes a suite whose tests all ran', () => {
+    assert.deepEqual(suiteProblems(ran, ['your-attention secret age']), []);
+  });
+
+  it('names a suite that skipped, with the reason the run gave', () => {
+    assert.deepEqual(suiteProblems(skipped, ['your-attention secret age']),
+      ['the suite "your-attention secret age" skipped: age, age-keygen, script or mkfifo is missing']);
+  });
+
+  it('names a test inside the suite that skipped', () => {
+    assert.deepEqual(suiteProblems(innerSkip, ['your-attention secret age']),
+      ['the test "keeps the passphrase from stdin" in the suite "your-attention secret age" skipped: this computer\'s script cannot be handed a passphrase from a pipe']);
+  });
+
+  it('names a suite the report does not hold', () => {
+    assert.deepEqual(suiteProblems(ran, ['your-attention secret vault']),
+      ['the suite "your-attention secret vault" is not in the report, so it did not run']);
+  });
+
+  it('leaves a failed test to the run that reported it, since that run already fails', () => {
+    assert.deepEqual(suiteProblems(failed, ['your-attention secret age']), []);
+  });
+
+  it('reads a report written on Windows, whose lines end in CRLF', () => {
+    assert.deepEqual(suiteProblems(skipped.replace(/\n/g, '\r\n'), ['your-attention secret age']),
+      ['the suite "your-attention secret age" skipped: age, age-keygen, script or mkfifo is missing']);
+  });
+
+  it('exits 1 and prints each problem, 0 when every suite ran, and 2 without a report and a suite', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-require-suites-'));
+    try {
+      const report = path.join(dir, 'report.tap');
+      const run = (...args: string[]) => spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', script, ...args], { encoding: 'utf8' });
+      fs.writeFileSync(report, skipped);
+      const bad = run(report, 'your-attention secret age');
+      assert.equal(bad.status, 1, bad.stderr);
+      assert.match(bad.stderr, /^require-suites: the suite "your-attention secret age" skipped: age, age-keygen/m);
+      fs.writeFileSync(report, ran);
+      const good = run(report, 'your-attention secret age');
+      assert.equal(good.status, 0, good.stderr);
+      assert.match(good.stdout, /the suite "your-attention secret age" ran 2 tests/);
+      assert.equal(run(report).status, 2);
+      const missing = run(path.join(dir, 'no-such-report.tap'), 'your-attention secret age');
+      assert.equal(missing.status, 2);
+      assert.match(missing.stderr, /cannot read/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -51,3 +51,25 @@ describe('the jobs that run the test suites', () => {
     assert.equal(line(jobsRunning('test:integration')[0]![1], 'name'), 'test (integration, ${{ matrix.os }})');
   });
 });
+
+// Issue #379: the ubuntu cell of the integration job logged `ok 57 - your-attention secret age # SKIP age, age-keygen,
+// script or mkfifo is missing`, because its image holds no age, so the suite tested nothing there. The image installs
+// age, and a check reads the run's TAP report and fails the job when that suite skips again.
+describe('the secret age suite runs on ubuntu rather than skipping', () => {
+  const integration = jobsRunning('test:integration')[0]![1];
+
+  it('installs age on the ubuntu cell, and no stand-in plugin, which the suite makes for itself', () => {
+    assert.match(integration, /if: matrix\.os == 'ubuntu-latest'\n {8}run: sudo apt-get .*install -y -qq age\b/,
+      'the ubuntu cell does not install age, so the suite skips there');
+    // A plugin on the PATH would let the suite pass wherever the machine has one, which is the state #379 fixed.
+    assert.doesNotMatch(integration, /^ {6,}run: .*age-plugin-se/m,
+      'a step puts a stand-in age-plugin-se on the PATH, so the suite stops proving it brings its own');
+  });
+
+  it('writes the TAP report, and fails the job when the suite skips in it', () => {
+    assert.match(integration, /--test-reporter=tap --test-reporter-destination=\S*integration\.tap/,
+      'the integration run writes no TAP report, so nothing can read whether the suite skipped');
+    assert.match(integration, /scripts\/require-suites\.ts "\$\{\{ runner\.temp \}\}\/integration\.tap" "your-attention secret age"/,
+      'no step fails the job when the secret age suite skips');
+  });
+});
