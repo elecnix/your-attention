@@ -152,7 +152,7 @@ describe('tagging a card that is already posted', () => {
     await post(agentA, { id: 'c1', title: 'q', priority: 'later', tags: { repo: 'acme/api' } });
     const res = await tag(call, agentA, 'c1', { priority: 'P4' });
     assert.equal(res.status, 400);
-    assert.match(((await res.json()) as { error: string }).error, /priority tag belongs to the inbox.*priority=later here/);
+    assert.match(((await res.json()) as { error: string }).error, /priority tag belongs to the inbox.*priority=later on this card/);
     const card = (await (await call('GET', '/v1/cards/c1', { token: agentA })).json()) as { card: Card };
     assert.deepEqual(card.card.tags, { repo: 'acme/api' });
     // The same key on the defaults is refused where an agent would set it, so no card inherits it.
@@ -161,7 +161,7 @@ describe('tagging a card that is already posted', () => {
     assert.match(((await defaults.json()) as { error: string }).error, /priority tag belongs to the inbox/);
     const posted = await call('POST', '/v1/cards', { token: agentA, body: { agent: 's1', id: 'c2', title: 'Still later?', priority: 'later', tags: { priority: 'P4' } } });
     assert.equal(posted.status, 400);
-    assert.match(((await posted.json()) as { error: string }).error, /priority tag belongs to the inbox.*priority=later here/);
+    assert.match(((await posted.json()) as { error: string }).error, /priority tag belongs to the inbox.*priority=later on this card/);
   });
 
   it('leaves the session\'s default tags alone', async () => {

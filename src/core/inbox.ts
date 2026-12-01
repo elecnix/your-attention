@@ -2473,7 +2473,6 @@ export class Inbox {
     // The priority key is the inbox's own, so no card carries it as a tag and a grouping by it would hold every card in
     // one group with no value. The queue groups by the level itself instead.
     if (key === PRIORITY_TAG) throw new InboxError(400, 'priority is the inbox\'s own tag key: group by priority, which groups by the level itself');
-
     if (!(groupBy === 'none' || groupBy === 'priority' || groupBy === 'agent' || groupBy === 'recency' || (key.length >= 1 && key.length <= limit))) {
       throw new InboxError(400, `groupBy must be none, priority, agent, recency or tag:<key>, with a key of at most maxTagChars, ${limit} here`);
     }
@@ -5330,7 +5329,7 @@ function answerWords(answer: Answer | undefined): string {
  * of the same name could only disagree with it. `level` names the level the card is at, when the caller is writing one. */
 function priorityTagMessage(level?: string): string {
   const reads = `the priority tag belongs to the inbox: a card's level is its priority, and the search reads that as priority=<level>`;
-  return level === undefined ? reads : `${reads}, priority=${level} here`;
+  return level === undefined ? reads : `${reads}, which is priority=${level} on this card`;
 }
 
 /** The value of a `priority=<level>` tag filter, or undefined when the filter names another key. The value is a level of
