@@ -237,9 +237,10 @@ test('a guidance card names the agent that proposed it and its session, and open
   // The card names the session once: the From line carries its name and the tab it sits in, and the line below says
   // where that session runs, in the same order.
   await expect(page.locator('.focus-card .from')).toHaveText('From Fix the guidance in herdr tab fixes');
+  // Exact strings, because the From line already named the session and its tab: a repeat on this line is the defect.
   const where = page.locator('.focus-card .origin');
-  await expect(where).toContainText('claude-code · laptop · /src/app');
-  await expect(where).toContainText('herdr: workspace app');
+  await expect(where.locator('span').first()).toHaveText('claude-code · laptop · /src/app');
+  await expect(where.locator('.herdr-place')).toHaveText('herdr: workspace app');
   await where.getByRole('button', { name: 'Open session' }).click();
   await expect.poll(focused).toEqual(['agent focus w4:p1']);
   // The edit shows as one added line, with the rest of the guidance unchanged.
