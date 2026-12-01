@@ -58,7 +58,7 @@ export const cardTools: CardTool[] = [
           'Mermaid(source) draws a diagram from Mermaid source given as a string: flow = Mermaid("flowchart TD\\n  A --> B"). The built-in widget places the same: flow = widget mermaid {"source": "flowchart TD\\n  A --> B"}. The inbox parses each diagram when you post or patch, and answers 400 with mermaid\'s error for one that does not parse.',
           'Example:\nroot = Card([intro, risks, pr12, after])\nintro = TextContent("#12 adds retries to the uploader.")\nrisks = Table([Col("Risk", ["Duplicate uploads"]), Col("Likelihood", ["low"])])\npr12 = Form("pr12", none, [merge, note12])\nnone = Buttons([])\nmerge = FormControl("Merge #12?", RadioGroup("merge12", [RadioItem("Merge it", "", "yes"), RadioItem("Wait", "", "no")]))\nnote12 = FormControl("Comment on #12", Input("note12", "Optional"))\nafter = TextContent("#13 changes the deploy script, so it goes second.")',
         ].join(' ') },
-        tags: { type: 'object', additionalProperties: { type: 'string' }, description: 'Properties for grouping, such as topic. Reuse a value that card_guidance lists when one fits, so the inbox groups your card with the ones that already set it. Each key and value is at most this inbox\'s maxTagChars setting, 64 characters unless the person changed it.' },
+        tags: { type: 'object', additionalProperties: { type: 'string' }, description: 'Properties for grouping, such as topic. Reuse a value that card_guidance lists when one fits, so the inbox groups your card with the ones that already set it. Each key and value is at most this inbox\'s maxTagChars setting, 64 characters unless the person changed it. The key priority belongs to the inbox: a card\'s level is its priority, and a post that names the key is refused, so set priority instead.' },
         pullRequests: {
           description: 'The GitHub pull request this card is about, as structured data: {owner, repo, number}, or an array of them when the card concerns several (1 to 20). Use it on a card that reviews, merges or reports on a pull request, so widgets and triage read the identifier directly. Store only the identifier, never a title, address or state, which go stale: GitHub is the source. A single pull request stays a single object. The pr tag keeps its own text beside this field; this field does not replace it yet.',
           oneOf: [
@@ -116,7 +116,7 @@ export const cardTools: CardTool[] = [
   },
   {
     name: 'card_tag',
-    description: 'Set the tags on any card in the inbox, whether this session posted it or another agent did, so a search finds it and the queue groups it. A tag only groups and finds a card, and never changes what it asks or what the person answers. The card records which client set each tag. A key with an empty value removes that key. The card keeps at most 10 tags, and each key and value fits this inbox\'s maxTagChars setting, which starts at 64 characters. This changes that card alone; card_tags sets the default tags that every card of this session inherits.',
+    description: 'Set the tags on any card in the inbox, whether this session posted it or another agent did, so a search finds it and the queue groups it. A tag only groups and finds a card, and never changes what it asks or what the person answers. The card records which client set each tag. A key with an empty value removes that key. The card keeps at most 10 tags, and each key and value fits this inbox\'s maxTagChars setting, which starts at 64 characters. This changes that card alone; card_tags sets the default tags that every card of this session inherits. The key priority is the inbox\'s own and is refused with the level the card is at, because the card\'s priority already says how soon it needs an answer, and card_search reads that.',
     schema: {
       type: 'object',
       properties: {
@@ -128,7 +128,7 @@ export const cardTools: CardTool[] = [
   },
   {
     name: 'card_tags',
-    description: 'Set the default tags that every card this session posts inherits: repo, topic, or any other grouping key. The tool returns every default it holds, with what set it, so after a compaction this call shows the setting again. The inbox merges the defaults under the card\'s own tags when the session posts: a key on the card wins, and a key the card passes with an empty string drops that default for that card alone. The defaults stay in the inbox for this agent id, so a restart keeps them.',
+    description: 'Set the default tags that every card this session posts inherits: repo, topic, or any other grouping key. The tool returns every default it holds, with what set it, so after a compaction this call shows the setting again. The inbox merges the defaults under the card\'s own tags when the session posts: a key on the card wins, and a key the card passes with an empty string drops that default for that card alone. The defaults stay in the inbox for this agent id, so a restart keeps them. The key priority is the inbox\'s own and is refused: a card\'s level is its priority, so a default of that name would put a second, disagreeing level on every card this session posts.',
     schema: {
       type: 'object',
       properties: {
@@ -231,7 +231,7 @@ export const cardTools: CardTool[] = [
       properties: {
         query: { type: 'string', description: 'Words to match in the title, text, tags and answer comments. Optional: leave it out, or send "*", to list cards by the filters alone.' },
         state: { type: 'string', enum: ['open', 'answered', 'delivered', 'read', 'closed', 'orphaned', 'in-triage', 'held'], description: 'Only cards in this state. With it, include_open changes nothing.' },
-        tags: { type: 'array', items: { type: 'string' }, description: 'Only cards that carry every tag here, as a key alone ("repo") or a key and value ("priority=P1").' },
+        tags: { type: 'array', items: { type: 'string' }, description: 'Only cards that carry every tag here, as a key alone ("repo") or a key and value ("repo=acme/api"). The key priority is the inbox\'s own: priority=soon keeps the cards at that level, which is the level the queue shows, and a value that is no level of this inbox is refused with the levels it has.' },
         agent: { type: 'string', description: 'Only cards this agent posted, by its agent id or its session name.' },
         since: { type: 'string', description: 'Only cards posted or updated at or after this time: an ISO date or date-time, or epoch milliseconds.' },
         before: { type: 'string', description: 'Only cards posted or updated at or before this time: an ISO date or date-time, or epoch milliseconds.' },

@@ -26,7 +26,7 @@ const combined = (): Record<string, unknown> => ({
     { label: 'Needs work', description: 'The comment names the change.' },
     { label: 'Waiting', description: 'The card stays open.' },
   ],
-  tags: { repo: 'acme/api', priority: 'P3' },
+  tags: { repo: 'acme/api', area: 'queue' },
   follows: '0123456789abcdef',
 });
 
