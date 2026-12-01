@@ -14,6 +14,18 @@ after(async () => { await h.stop(); });
 
 const state = async () => (await h.stored()) as { cards: Card[]; presence: Record<string, { online: boolean }>; states: Record<string, string> };
 
+/** Open an upgrade, read the line the inbox answers, reset the socket in place of closing it, and return that line.
+ * One attempt is enough to reproduce the reset, and a reset is what a tab does when it reloads mid-handshake. */
+async function resetUpgrade(head: string, port = Number(new URL(h.server.url).port)): Promise<string> {
+  const socket = net.connect(port, '127.0.0.1');
+  await new Promise((resolve) => socket.once('connect', resolve));
+  socket.write(`${head}\r\nhost: 127.0.0.1\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\nsec-websocket-version: 13\r\n\r\n`);
+  const status = await new Promise<string>((resolve) => socket.once('data', (chunk: Buffer) => resolve(String(chunk).split('\r\n')[0] ?? '')));
+  socket.resetAndDestroy();
+  await new Promise((resolve) => socket.once('close', resolve));
+  return status;
+}
+
 describe('the laptop server', () => {
   it('serves the page and the OpenUI bundle', async () => {
     const page = await fetch(`${h.server.url}/`);
@@ -32,6 +44,33 @@ describe('the laptop server', () => {
     socket.destroy();
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal((await fetch(`${h.server.url}/`)).status, 200);
+  });
+
+  // A tab that reloads or closes during its socket handshake resets the connection instead of closing it. Node removes
+  // its own `ECONNRESET` listener from a socket the moment the socket asks to upgrade, so a reset the inbox did not
+  // expect was an unhandled `error` that ended the process: in the browser suite, the worker and its inbox with it.
+  it('survives a client that resets the socket of an upgrade it refuses', async () => {
+    const stray: Error[] = [];
+    const keep = (e: Error): void => { stray.push(e); };
+    // Until the upgrade socket has its own listener, this one is what stands between a reset and the end of the process.
+    process.on('uncaughtException', keep);
+    try {
+      await h.server.inbox.pin.set('2468');
+      // No cookie: the inbox refuses the upgrade at once.
+      assert.equal(await resetUpgrade('GET /v1/ws?page=1 HTTP/1.1'), 'HTTP/1.1 401 Unauthorized');
+      // The owner's cookie, and a PIN this tab has not unlocked: refused after two awaits, one of them real work.
+      const cookie = `cookie: ya_token=${encodeURIComponent(h.server.ownerToken)}`;
+      assert.equal(await resetUpgrade(`GET /v1/ws?page=1 HTTP/1.1\r\n${cookie}`), 'HTTP/1.1 423 Locked');
+      // And one the inbox accepts, reset while it is open. The owner token this machine minted at start skips the PIN.
+      assert.equal(await resetUpgrade(`GET /v1/ws?page=1 HTTP/1.1\r\nauthorization: Bearer ${h.server.ownerToken}`), 'HTTP/1.1 101 Switching Protocols');
+      // A reset arrives on its own tick, so let a turn or two pass before saying nothing came of it.
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      assert.deepEqual(stray.map((e) => e.message), [], 'a reset socket ended the inbox process');
+      assert.equal((await fetch(`${h.server.url}/v1/info`)).status, 200);
+    } finally {
+      process.off('uncaughtException', keep);
+      await h.server.inbox.pin.clear();
+    }
   });
 
   it('keeps its token files private to the user', () => {

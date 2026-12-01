@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import http from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { advertise, type Advertisement } from '../adapters/mdns.ts';
+import { guardUpgrade } from './upgrade-socket.ts';
 
 const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'host', 'content-length']);
 
@@ -64,6 +65,7 @@ export async function bridge(opts: { upstream: string; port: number; host?: stri
   });
   const wss = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, socket, head) => {
+    guardUpgrade(socket);
     const a = auth(req);
     const up = new WebSocket(`${upstream.replace(/^http/, 'ws')}${req.url ?? '/'}`, { headers: a ? { authorization: a } : {} });
     up.on('error', () => socket.destroy());
@@ -157,6 +159,7 @@ export async function relayServer(opts: { port: number; host?: string; key: stri
   });
   const wss = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, socket, head) => {
+    guardUpgrade(socket);
     const u = new URL(req.url ?? '/', 'http://relay');
     const inbox = u.searchParams.get('inbox') ?? '';
     if (u.pathname !== '/connect' || req.headers['x-relay-key'] !== opts.key || !/^[\w-]{4,64}$/.test(inbox)) {

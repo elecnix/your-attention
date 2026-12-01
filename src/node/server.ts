@@ -22,6 +22,7 @@ import { instanceName } from '../secrets/registry.ts';
 import { loadMachines, localRunner, MACHINES_FILE, sshRunner } from './privileged.ts';
 import { fileOtpKeys } from './otp-keys.ts';
 import { agentSocket, pageSocket } from '../core/socket.ts';
+import { guardUpgrade } from './upgrade-socket.ts';
 import { WebSocketServer } from 'ws';
 import { Inbox } from '../core/inbox.ts';
 import { herdrApprovals } from '../integrations/herdr/approve.ts';
@@ -207,6 +208,7 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
   // Agents may also connect over a WebSocket at /v1/ws?agent=<id>.
   const wss = new WebSocketServer({ noServer: true });
   server.on('upgrade', async (req, socket, head) => {
+    guardUpgrade(socket);
     const u = new URL(req.url ?? '/', 'http://localhost');
     if (u.pathname === '/v1/ws' && u.searchParams.get('page') === '1') {
       // The inbox page signs in with its cookie, which the browser sends with the upgrade.
@@ -215,9 +217,11 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
       let decoded: string | undefined;
       try { decoded = secret ? decodeURIComponent(secret) : undefined; } catch { decoded = undefined; }
       const t = await inbox.authenticate(decoded);
+      if (socket.destroyed) return;
       if (t?.role !== 'owner') { socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n'); return; }
       // A browser cannot set headers on a WebSocket, so the page sends its unlock token in the address.
       const gate = await inbox.pinGate(t, !auth?.startsWith('Bearer '), u.searchParams.get('unlock'));
+      if (socket.destroyed) return;
       if (gate.locked) { socket.end('HTTP/1.1 423 Locked\r\n\r\n'); return; }
       const viewer = u.searchParams.get('viewer') ?? undefined;
       wss.handleUpgrade(req, socket, head, (ws) => {
@@ -233,6 +237,7 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
     const auth = req.headers.authorization;
     if (auth?.startsWith('Bearer ')) {
       const t = await inbox.authenticate(auth.slice(7).trim());
+      if (socket.destroyed) return;
       if (!t) { socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n'); return; }
       caller = { token: t.id, role: t.role };
     }
