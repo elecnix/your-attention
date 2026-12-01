@@ -12,7 +12,7 @@ const GH = 'https://github.com/user-attachments/assets/ecff16a5-3717-4add-9778-8
 const S3 = 'https://github-production-user-asset-6210df.s3.amazonaws.com/17873/724203667-ecff16a5.png?X-Amz-Signature=a';
 
 /** An inbox whose outbound calls answer from `route`, and which records each request it made. */
-function inboxWith(route: (url: string, init?: RequestInit) => Response | Promise<Response>, opts: { privateAddress?: (host: string) => Promise<boolean>; attachmentProbeMs?: number } = {}) {
+function inboxWith(route: (url: string, init?: RequestInit) => Response | Promise<Response>, opts: { privateAddress?: (host: string) => Promise<boolean>; attachmentProbeMs?: number; probeFetch?: typeof globalThis.fetch } = {}) {
   const calls: { url: string; method: string }[] = [];
   const fetcher: typeof globalThis.fetch = async (input, init) => {
     const url = String(input);
@@ -161,6 +161,11 @@ describe('an attachment whose address has no extension', () => {
     assert.equal(first.attachments?.[0]?.type, 'image/png');
     const next = await inbox.postCardWithFiles(agent, { id: 'c1', agent: 's1', title: 'Look', attachments: [{ src: GH, type: 'application/pdf' }] });
     assert.equal(next.attachments?.[0]?.type, 'application/pdf');
+  });
+
+  it('calls an address through the fetch the platform pins, not the plain one', async () => {
+    const { inbox } = inboxWith(() => { throw new Error('the plain fetch must not be called'); }, { probeFetch: async () => new Response(null, { headers: { 'content-type': 'image/gif' } }) });
+    assert.equal((await post(inbox, [{ src: GH }])).attachments?.[0]?.type, 'image/gif');
   });
 
   it('bids one deadline for every attachment of a post, not one deadline each', async () => {

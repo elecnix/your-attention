@@ -1,7 +1,7 @@
 // The resolver check the Node inbox passes to an attachment probe, which is what stops a public name from pointing at the LAN.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { privateAddress } from '../../src/adapters/addresses.ts';
+import { guardedLookup, privateAddress, publicAddresses } from '../../src/adapters/addresses.ts';
 
 describe('a name an attachment probe must not call', () => {
   it('refuses a literal address and a local name without asking the resolver', async () => {
@@ -17,5 +17,29 @@ describe('a name an attachment probe must not call', () => {
 
   it('refuses a name that does not resolve, which the call would fail on anyway', async () => {
     assert.equal(await privateAddress('no-such-machine.invalid'), true);
+  });
+});
+
+describe('the address a connection goes to', () => {
+  it('hands back an address it checked, so the socket does not resolve the name again', async () => {
+    const address = await new Promise<string>((resolve, reject) => {
+      guardedLookup('8.8.8.8', {}, (err, found) => (err ? reject(err) : resolve(String(found))));
+    });
+    assert.equal(address, '8.8.8.8');
+  });
+
+  it('refuses a name that resolves to a private address, before any socket opens', async () => {
+    for (const host of ['127.0.0.1', 'localhost', 'no-such-machine.invalid']) {
+      const refused = await new Promise<Error | undefined>((resolve) => {
+        guardedLookup(host, {}, (err) => resolve(err ?? undefined));
+      });
+      assert.ok(refused instanceof Error, host);
+    }
+  });
+
+  it('refuses every answer of a name when one of them is private', () => {
+    assert.throws(() => publicAddresses('example.com', [{ address: '93.184.216.34', family: 4 }, { address: '127.0.0.1', family: 4 }]), /does not call/);
+    assert.throws(() => publicAddresses('example.com', []), /does not resolve/);
+    assert.deepEqual(publicAddresses('example.com', [{ address: '93.184.216.34', family: 4 }]), [{ address: '93.184.216.34', family: 4 }]);
   });
 });

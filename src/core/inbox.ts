@@ -219,6 +219,9 @@ export interface InboxOptions {
   /** Whether a name resolves to an address a post must not call, such as one of the LAN. Your own inbox passes a DNS
    * lookup; the hosted inbox has none, so it checks a literal address alone, and its network has no LAN to reach. */
   privateAddress?: ((host: string) => Promise<boolean>) | undefined;
+  /** How the inbox calls an attachment address, where the platform can pin the connection to the address it checked.
+   * Your own inbox passes one; without it the probe calls through `fetch`. */
+  probeFetch?: typeof fetch | undefined;
   /** How long one post may spend asking an extensionless attachment address what it holds. The default is
    * ATTACHMENT_PROBE_MS, and a test passes a shorter one. */
   attachmentProbeMs?: number | undefined;
@@ -667,6 +670,7 @@ export class Inbox {
   readonly deliveries = new Set<Promise<unknown>>();
   private readonly fetcher: typeof fetch;
   private readonly privateAddress: InboxOptions['privateAddress'];
+  private readonly probeFetch: InboxOptions['probeFetch'];
   private readonly attachmentProbeMs: number;
   private readonly pushRule: InboxOptions['pushRule'];
   private readonly pushWait: InboxOptions['pushWait'];
@@ -716,6 +720,7 @@ export class Inbox {
     // Workers refuse a fetch called as a method of another object, so the default calls it bare.
     this.fetcher = opts.fetch ?? ((input, init) => fetch(input, init));
     this.privateAddress = opts.privateAddress;
+    this.probeFetch = opts.probeFetch;
     this.attachmentProbeMs = opts.attachmentProbeMs ?? ATTACHMENT_PROBE_MS;
     this.pushRule = opts.pushRule;
     this.pushWait = opts.pushWait;
@@ -1878,7 +1883,7 @@ export class Inbox {
       if (typeFromName(cleanName(f.name) || name) !== 'application/octet-stream') return undefined;
       let answer = asked.get(src);
       if (!answer) {
-        answer = typeFromAddress(src, { fetch: this.fetcher, privateAddress: this.privateAddress, deadline });
+        answer = typeFromAddress(src, { fetch: this.probeFetch ?? this.fetcher, privateAddress: this.privateAddress, deadline });
         asked.set(src, answer);
       }
       return answer;
