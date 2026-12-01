@@ -186,13 +186,22 @@ describe('the Claude Code channel', () => {
     const id = 'cc-key';
     const card = ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.id === id);
     assert.deepEqual(card?.secrets, ['DEMO_API_KEY']);
+    // Claude Code runs the plugin's PostToolUse hooks after the card_post, and secret-post's call is what tells the
+    // channel that this session's hooks run: the answer says commands get the value only after one has called in.
+    assert.equal((await runHook(h, 'secret-post', { session_id: SESSION, tool_name: 'mcp__your-attention__card_post', tool_input: { id }, tool_response: { content: res.content } }, { env: { XDG_RUNTIME_DIR: RUNTIME } })).out, '');
     const publicKey = JSON.parse(JSON.parse(/SecretInput\("DEMO_API_KEY", ("(?:[^"\\]|\\.)*")\)/.exec(card!.body!)![1]!)) as JsonWebKey;
     await h.owner('POST', `/v1/cards/${id}/answer`, { values: { DEMO_API_KEY: await seal(publicKey, 'demo-value-not-real') } });
     const note = await until(() => notes.find((n) => n.meta.card_id === id));
     assert.doesNotMatch(note.content, /demo-value-not-real/);
     assert.match(note.content, /DEMO_API_KEY: \(sealed\)/);
+    // Windows serves no Unix socket its commands can read, so the session has no carrier there and the answer says so,
+    // rather than promising a variable that no command gets.
+    if (process.platform === 'win32') {
+      assert.match(note.content, /No command in this session gets it: this session has no carrier for a granted value/);
+      assert.doesNotMatch(note.content, /Every command you run from now/);
+      return;
+    }
     assert.match(note.content, /DEMO_API_KEY is available to this session until .* \(case [0-9a-f]+\)\. Every command you run from now gets it as \$DEMO_API_KEY/);
-    if (process.platform === 'win32') return;
 
     const env = { XDG_RUNTIME_DIR: RUNTIME };
     const socketDir = path.join(RUNTIME, `your-attention-${process.getuid!()}`);

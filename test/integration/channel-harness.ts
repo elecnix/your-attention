@@ -9,23 +9,36 @@ import { ROOT, type Harness } from './harness.ts';
 /** What one channel notification carries: the text the session reads, and the meta it routes on. */
 export type ChannelNote = { content: string; meta: { card_id: string; receipt: string } };
 
+/** The environment Claude Code gives the channel of `session` in `h`, with `extra` over it. A test of a plugin's hooks
+ * builds the same environment for the hook processes, so one function describes both. */
+export function channelEnv(h: Harness, session: string, extra: Record<string, string> = {}): Record<string, string> {
+  return {
+    ...process.env as Record<string, string>,
+    YOUR_ATTENTION_HOME: h.home, HOME: h.home, USERPROFILE: h.home,
+    CLAUDE_CODE_SESSION_ID: session, HERDR_PANE_ID: '',
+    ...extra,
+  };
+}
+
 /** Connect the channel of `h.home` for `session`, with the environment Claude Code gives it plus `extra`. `notified`
- * receives each channel notification the session would get. A session makes a request once the channel connects, which
- * is also when the channel starts to push. */
+ * receives each channel notification the session would get. `server` starts another program than the CLI, which is what
+ * a test of the installed plugin does: it runs the command and args of that plugin's manifest. A session makes a request
+ * once the channel connects, which is also when the channel starts to push. */
 export async function connectChannel(
   h: Harness,
   session: string,
   extra: Record<string, string> = {},
   notified: (note: ChannelNote) => void = () => {},
+  server?: { command: string; args: string[] },
 ): Promise<McpClient> {
   const client = new McpClient({ name: 'test', version: '1' });
   client.fallbackNotificationHandler = async (n) => {
     if (n.method === 'notifications/claude/channel') notified(n.params as ChannelNote);
   };
   await client.connect(new StdioClientTransport({
-    command: process.execPath,
-    args: ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'src/cli.ts'), 'claude-channel'],
-    env: { ...process.env, YOUR_ATTENTION_HOME: h.home, HOME: h.home, USERPROFILE: h.home, CLAUDE_CODE_SESSION_ID: session, HERDR_PANE_ID: '', ...extra } as Record<string, string>,
+    command: server?.command ?? process.execPath,
+    args: server?.args ?? ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'src/cli.ts'), 'claude-channel'],
+    env: channelEnv(h, session, extra),
     stderr: 'ignore',
   }));
   await client.listTools();
