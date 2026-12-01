@@ -166,5 +166,49 @@ describe('the page and the tag limit', () => {
     assert.equal(groupByFits('tag:', 64), false);
     assert.equal(groupByFits('agent', 64), true);
     assert.equal(groupByFits('week', 64), false);
+    // The page counts a key the way the inbox does, in the units its own tag text counts, so a key of emoji is neither
+    // dropped early nor kept past the length the inbox would store.
+    assert.equal(groupByFits(`tag:${'🙂'.repeat(32)}`, 64), true);
+    assert.equal(groupByFits(`tag:${'🙂'.repeat(33)}`, 64), false);
+    assert.equal(groupByFits(`tag:${'🙂'.repeat(33)}`, 200), true);
+  });
+
+  it('keeps a pin and a Group by stored past a lowered limit matching what a reader sees', () => {
+    const store = new MemoryStorage();
+    const long = 'p'.repeat(80);
+    store.put('cards', 'a', { ...legacy('a', { topic: long }), createdAt: 1 });
+    const inbox = fresh(store);
+    // The pin and the tag were stored at 200 characters, and the owner lowered the limit to 64: the pin names the value
+    // the page now shows, cut to the same length, so its group still holds the card.
+    inbox.setSettings({ maxTagChars: 200, pins: [['topic', long]] });
+    inbox.setSettings({ maxTagChars: 64 });
+    const state = inbox.summaryState() as unknown as InboxState;
+    const queue = buildQueue(state, 'none', [['topic', long]]);
+    assert.deepEqual(queue.pinned.map((p) => [p.title, p.items.map((c) => c.id)]), [[`topic: ${long.slice(0, 64)}`, ['a']]]);
+  });
+
+  it('cuts a tag at the length the inbox cuts it, emoji included, and pins that value', () => {
+    const inbox = fresh();
+    const emoji = '🙂'.repeat(40);
+    inbox.setSettings({ maxTagChars: 200 });
+    inbox.postCard(agent, { id: 'e1', agent: 's1', title: 'q', tags: { mood: emoji } });
+    inbox.setSettings({ maxTagChars: 64 });
+    const state = inbox.summaryState() as unknown as InboxState;
+    const summary = state.cards.find((c) => c.id === 'e1')?.tags?.['mood'];
+    assert.equal(summary, emoji.slice(0, 64), 'the inbox cuts at the units its own tag text counts');
+    // The page reads the same length, so the pin it draws is the value the summary carries.
+    const queue = buildQueue(state, 'none', [['mood', emoji]]);
+    assert.deepEqual(queue.pinned.map((q) => q.title), [`mood: ${summary}`]);
+  });
+
+  it('keeps a default tag stored past a lowered limit on the cards that inherit it, shown cut', () => {
+    const inbox = fresh();
+    inbox.setSettings({ maxTagChars: 200 });
+    inbox.setDefaultTags(agent, { agent: 's1', tags: { note: 'n'.repeat(80) } });
+    inbox.setSettings({ maxTagChars: 64 });
+    // The default was held when it was written, so a card that inherits it now posts, and the value shows cut.
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q' });
+    assert.equal(inbox.getCard('c1').tags?.['note'], 'n'.repeat(80), 'the card keeps the default whole');
+    assert.equal(shown(inbox, 'c1')?.['note'], 'n'.repeat(64), 'and every read shows it cut');
   });
 });

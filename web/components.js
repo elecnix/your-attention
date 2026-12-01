@@ -1186,7 +1186,8 @@ export function AgentMessageChip({ agent, name, pinned, onTogglePin }) {
  * message dialog, with a pin of its own. */
 export function CardTags({ tags, isPinned, onToggle, maxChars = 64, agent, name, agentPinned }) {
   // A tag shows cut to the inbox's limit, the length it stores, so the tag a person reads here is the one the queue groups.
-  const cut = (text) => [...text].slice(0, maxChars).join('');
+  // `slice` counts the units the inbox's own tag text counts.
+  const cut = (text) => String(text).slice(0, maxChars);
   const entries = Object.entries(tags || {}).map(([k, v]) => [cut(k.trim()), cut(String(v).trim())]).filter(([, v]) => v);
   if (!entries.length && !agent) return null;
   return h('div', { className: 'tags' },
