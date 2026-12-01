@@ -1,12 +1,12 @@
 // On a machine that runs no inbox but paired with one, such as a cloud inbox, `open --link` and `login-url` sign a
 // browser in to the paired inbox when the pairing is an owner's, and say how to get one when it is an agent's.
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { ROOT, stopAndRemove, until } from './harness.ts';
+import { ROOT, startServe, stopAndRemove, until } from './harness.ts';
 
 const CLI = ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'src/cli.ts')];
 const envFor = (home: string) => ({ ...process.env, HOME: home, USERPROFILE: home, YOUR_ATTENTION_HOME: path.join(home, '.your-attention'), YOUR_ATTENTION_URL: '', YOUR_ATTENTION_TOKEN: '' });
@@ -14,14 +14,13 @@ const envFor = (home: string) => ({ ...process.env, HOME: home, USERPROFILE: hom
 describe('your-attention open on a paired machine', () => {
   const inboxHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-paired-inbox-'));
   const inboxEnv = envFor(inboxHome);
-  let serve: ReturnType<typeof spawn>;
+  let serve: ChildProcess;
   let url = '';
   let owner = '';
   let agent = '';
 
   before(async () => {
-    serve = spawn(process.execPath, [...CLI, 'serve', '--port', '0', '--host', '127.0.0.1', '--no-mdns'], { env: inboxEnv, stdio: 'ignore' });
-    url = (await until(() => (fs.existsSync(path.join(inboxEnv.YOUR_ATTENTION_HOME, 'server.json')) ? JSON.parse(fs.readFileSync(path.join(inboxEnv.YOUR_ATTENTION_HOME, 'server.json'), 'utf8')) as { url: string } : undefined))).url;
+    ({ child: serve, url } = await startServe(inboxEnv, inboxHome));
     owner = fs.readFileSync(path.join(inboxEnv.YOUR_ATTENTION_HOME, 'owner-token'), 'utf8').trim();
     agent = fs.readFileSync(path.join(inboxEnv.YOUR_ATTENTION_HOME, 'agent-token'), 'utf8').trim();
   });

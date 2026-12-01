@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { pinKey } from '../../src/core/pin.ts';
-import { ROOT, stopAndRemove, until } from './harness.ts';
+import { ROOT, stopAndRemove, startServe } from './harness.ts';
 
 const CLI = ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'src/cli.ts')];
 
@@ -15,10 +15,9 @@ describe('your-attention pin', () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-pin-'));
     const env = { ...process.env, HOME: home, USERPROFILE: home, YOUR_ATTENTION_HOME: path.join(home, '.your-attention') };
     // No terminal, as under launchd or systemd: the inbox starts without a question.
-    const serve = spawn(process.execPath, [...CLI, 'serve', '--port', '0', '--host', '127.0.0.1', '--no-mdns'], { env, stdio: ['pipe', 'ignore', 'ignore'] });
+    const { child: serve, url } = await startServe(env, home, { stdin: 'pipe' });
     const cli = (args: string[], input = '') => spawnSync(process.execPath, [...CLI, ...args], { env, encoding: 'utf8', input });
     try {
-      const info = await until(() => (fs.existsSync(path.join(env.YOUR_ATTENTION_HOME, 'server.json')) ? JSON.parse(fs.readFileSync(path.join(env.YOUR_ATTENTION_HOME, 'server.json'), 'utf8')) as { url: string } : undefined));
       assert.match(cli(['pin', 'status']).stdout, /has no PIN/);
       const set = cli(['pin', 'set'], '2468\n2468\n');
       assert.equal(set.status, 0, set.stderr);
@@ -31,9 +30,9 @@ describe('your-attention pin', () => {
       const owner = fs.readFileSync(path.join(env.YOUR_ATTENTION_HOME, 'owner-token'), 'utf8').trim();
       assert.equal(link.includes(owner), false, 'login-url never prints the owner token');
       const code = decodeURIComponent(/#signin=(\S+)/.exec(link)?.[1] ?? '');
-      const login = await fetch(`${info.url}/v1/login`, { method: 'POST', body: JSON.stringify({ code }) });
+      const login = await fetch(`${url}/v1/login`, { method: 'POST', body: JSON.stringify({ code }) });
       const cookie = (login.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
-      const page = (route: string, init: RequestInit = {}) => fetch(`${info.url}${route}`, { ...init, headers: { cookie, 'x-your-attention': '1', ...init.headers } });
+      const page = (route: string, init: RequestInit = {}) => fetch(`${url}${route}`, { ...init, headers: { cookie, 'x-your-attention': '1', ...init.headers } });
       assert.equal((await page('/v1/state')).status, 423);
       // The page derives each key with the salt and iterations the inbox hands out, as web/pin.js does.
       const key = async (pin: string) => { const s = (await (await page('/v1/pin')).json()) as { salt: string; iterations: number }; return pinKey(pin, s.salt, s.iterations); };

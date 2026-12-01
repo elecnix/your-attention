@@ -1,27 +1,19 @@
 // `your-attention telemetry`: the person reads, turns off and resets the usage counts of the inbox on this machine.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { ROOT, stopAndRemove, until, runCli } from './harness.ts';
+import { runCli, startServe, stopAndRemove } from './harness.ts';
 
-const CLI = ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'src/cli.ts')];
-/** The inbox address, once server.json is complete. A read in the middle of the write waits for the next poll. */
-const serverUrl = (file: string): { url: string } | undefined => {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')) as { url: string }; } catch { return undefined; }
-};
 const run = runCli;
 
 describe('usage counts from the command line', () => {
   it('starts off, offers the counts, and sends them only after the person turns them on', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-telemetry-'));
     const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, YOUR_ATTENTION_HOME: path.join(home, '.your-attention'), YOUR_ATTENTION_TELEMETRY: '', DO_NOT_TRACK: '', YOUR_ATTENTION_TELEMETRY_URL: 'http://127.0.0.1:9/v1/report', CLOUDFLARE_API_TOKEN: '', CLOUDFLARE_ACCOUNT_ID: '' };
-    const serve = spawn(process.execPath, [...CLI, 'serve', '--port', '0', '--host', '127.0.0.1', '--no-mdns'], { env, stdio: 'ignore' });
+    const { child: serve, url } = await startServe(env, home);
     try {
-      const file = path.join(String(env['YOUR_ATTENTION_HOME']), 'server.json');
-      const { url } = await until(() => serverUrl(file));
       const owner = fs.readFileSync(path.join(String(env['YOUR_ATTENTION_HOME']), 'owner-token'), 'utf8').trim();
       const agent = fs.readFileSync(path.join(String(env['YOUR_ATTENTION_HOME']), 'agent-token'), 'utf8').trim();
       const status = async () => (await (await fetch(`${url}/v1/telemetry`, { headers: { authorization: `Bearer ${owner}` } })).json()) as { enabled: boolean; notified: boolean; installId: string };
@@ -69,10 +61,8 @@ describe('usage counts from the command line', () => {
   it('says so when DO_NOT_TRACK keeps everything on this machine', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-telemetry-'));
     const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, YOUR_ATTENTION_HOME: path.join(home, '.your-attention'), DO_NOT_TRACK: '1' };
-    const serve = spawn(process.execPath, [...CLI, 'serve', '--port', '0', '--host', '127.0.0.1', '--no-mdns'], { env, stdio: 'ignore' });
+    const { child: serve } = await startServe(env, home);
     try {
-      const file = path.join(String(env['YOUR_ATTENTION_HOME']), 'server.json');
-      await until(() => serverUrl(file));
       const shown = await run(env, 'telemetry', 'status');
       assert.equal(shown.code, 0, shown.stderr);
       assert.match(shown.stdout, /DO_NOT_TRACK/);
