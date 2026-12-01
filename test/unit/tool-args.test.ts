@@ -75,6 +75,17 @@ describe('a tool call the caller mangled', () => {
     assert.match(argProblem(post, { title: 'Pick', options: '[{label: Yes}], "priority": "P3"' }) ?? '', /It begins with a list that does not parse as JSON, and then goes on past it\./);
   });
 
+  it('reports a required argument that arrived as null, which the inbox would refuse alone', () => {
+    assert.match(argProblem(post, { title: null, text: 'A card.' }) ?? '', /title must be a string, and it arrived as null/);
+    // An optional field sent as null is the caller saying it has none, as pullRequests declares for itself.
+    assert.equal(argProblem(post, { title: 'Pick', text: null, pullRequests: null }), undefined);
+  });
+
+  it('reports a name the object inherits, which is not an argument of the tool', () => {
+    assert.match(argProblem(post, { title: 'Pick', constructor: 5 }) ?? '', /card_post does not take constructor\./);
+    assert.match(argProblem(post, { title: 'Pick', toString: 5 }) ?? '', /card_post does not take toString\./);
+  });
+
   it('keeps the sentence for an argument the tool does not take', () => {
     assert.match(argProblem(guidance, { text: 'x' }) ?? '', /card_guidance does not take text\. It takes edits, replace_all_with, propose, message\./);
   });

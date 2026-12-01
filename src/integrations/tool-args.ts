@@ -158,10 +158,15 @@ export function argProblem(tool: CardTool, args: Record<string, unknown>): strin
   const schema = tool.schema as { properties?: Record<string, Schema>; required?: unknown };
   const properties = schema.properties ?? {};
   const names = Object.keys(properties);
+  const required = (Array.isArray(schema.required) ? schema.required : []).filter((k): k is string => typeof k === 'string');
+  const own = (key: string): Schema | undefined => (Object.hasOwn(properties, key) ? properties[key] : undefined);
   const problems: string[] = [];
   for (const [key, value] of Object.entries(args)) {
-    const property = properties[key];
-    if (!property || value === undefined || value === null) continue;
+    const property = own(key);
+    if (!property || value === undefined) continue;
+    // null is a caller saying it has none. That reads as absent on an optional field, and a required one that arrives
+    // null is reported as the value it is, rather than left for the inbox's own sentence about a missing field.
+    if (value === null && (!required.includes(key) || declaredTypes(property).includes('null'))) continue;
     const types = declaredTypes(property);
     if (accepts(types, value)) continue;
     const says = typeof value === 'string' && (types.includes('array') || types.includes('object'))
@@ -169,14 +174,13 @@ export function argProblem(tool: CardTool, args: Record<string, unknown>): strin
       : '';
     problems.push(`${key} must be ${typesPhrase(property)}, and it arrived as ${valuePhrase(value)}.${says}`);
   }
-  const required = (Array.isArray(schema.required) ? schema.required : []).filter((k): k is string => typeof k === 'string');
   const missing = required.filter((k) => args[k] === undefined);
   if (missing.length) {
     const carried = Object.keys(args).filter((k) => args[k] !== undefined);
     const named = missing.length === 1 ? missing[0]! : andList(missing);
     problems.push(`${named} ${missing.length === 1 ? 'is' : 'are'} missing, and the call carried ${carried.length ? andList(carried) : 'no arguments'}.`);
   }
-  const unknown = Object.keys(args).filter((k) => !(k in properties));
+  const unknown = Object.keys(args).filter((k) => !Object.hasOwn(properties, k));
   if (unknown.length) problems.push(`${tool.name} does not take ${unknown.join(', ')}. It takes ${names.join(', ')}.`);
   if (!problems.length) return undefined;
   return `${problems.join('\n')}\n${tool.name === 'card_post' ? 'Nothing was posted.' : 'Nothing was sent.'}`;
