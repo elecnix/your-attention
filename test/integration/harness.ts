@@ -169,24 +169,27 @@ export function runCliWithInput(env: NodeJS.ProcessEnv, input: string, ...args: 
   });
 }
 
-/** Start `your-attention serve` as its own process in a temporary home, which is what tests of the CLI itself need.
- * `setup` runs in that home before the inbox starts, for state the inbox reads once at start, such as its secret sources.
- * `startMs` is how long the inbox gets to write its address, 5 seconds by default. */
-export async function serveForTest(prefix = 'ya-cli-', setup?: (env: NodeJS.ProcessEnv, yaHome: string) => Promise<void>, opts: { output?: string[]; startMs?: number } = {}): Promise<CliServer> {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  const yaHome = path.join(home, '.your-attention');
-  const env = { ...process.env, HOME: home, USERPROFILE: home, YOUR_ATTENTION_HOME: yaHome };
-  // The environment wins over every file, so a developer's own variables would send these commands at their real inbox
-  // instead of the one this test started.
-  delete (env as Record<string, string | undefined>)['YOUR_ATTENTION_URL'];
-  delete (env as Record<string, string | undefined>)['YOUR_ATTENTION_TOKEN'];
-  // A test inbox takes its place from the home it is given, never from the herdr session that runs the tests: a card
-  // posted here must not ask herdr about the developer's own pane.
-  for (const k of Object.keys(env)) if (k.startsWith('HERDR_')) delete (env as Record<string, string | undefined>)[k];
-  if (setup) {
-    try { await setup(env, yaHome); } catch (e) { fs.rmSync(home, { recursive: true, force: true }); throw e; }
+/** How long a spawned inbox gets to write its address, and why. Decide it here, once, so every test that starts a
+ * server shares one rule: a CI runner is shared and slower to start an inbox, and a laptop keeps the tight wait so a
+ * real hang is reported in seconds. A test that exercises a deadline of its own passes `startMs`, which wins. */
+export function startDeadline(startMs?: number, env: NodeJS.ProcessEnv = process.env): { ms: number; why: string } {
+  if (startMs !== undefined) return { ms: startMs, why: 'the test asked for this deadline with startMs' };
+  const ci = env['CI'];
+  // The variable is set to something other than the strings a run uses to say it is not one.
+  if (ci !== undefined && ci !== '' && ci !== '0' && ci !== 'false') {
+    return { ms: 60_000, why: `CI is set to ${JSON.stringify(ci)}, and a shared runner starts an inbox more slowly than a laptop` };
   }
-  const serve: ChildProcess = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', ...CLI_ARGS, 'serve', '--port', '0', '--host', '127.0.0.1', '--no-mdns'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  return { ms: 5000, why: 'no CI is set, so this is the wait a laptop gets, and a real hang is reported in seconds' };
+}
+
+/** Start `your-attention serve` as its own process whose inbox lives in `env.YOUR_ATTENTION_HOME`, and wait for the
+ * address it writes. Both a process that ends first and a start that misses its deadline fail with a message that says
+ * what happened, and a missed deadline stops the child and removes `home` before it throws, so neither is left behind. */
+export async function startServe(env: NodeJS.ProcessEnv, home: string, opts: { output?: string[]; startMs?: number; stdin?: 'ignore' | 'pipe' } = {}): Promise<{ child: ChildProcess; url: string; ms: number }> {
+  const yaHome = String(env['YOUR_ATTENTION_HOME']);
+  const file = path.join(yaHome, 'server.json');
+  const { ms, why } = startDeadline(opts.startMs, env);
+  const serve: ChildProcess = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', ...CLI_ARGS, 'serve', '--port', '0', '--host', '127.0.0.1', '--no-mdns'], { env, stdio: [opts.stdin ?? 'ignore', 'pipe', 'pipe'] });
   // Everything the inbox prints is kept, because a start that fails has to say why. A test that searches what the inbox
   // printed, such as for a leaked secret, collects the same lines in its own list, whole.
   const printed: string[] = [];
@@ -201,8 +204,6 @@ export async function serveForTest(prefix = 'ya-cli-', setup?: (env: NodeJS.Proc
   let ended: string | undefined;
   serve.on('error', (e: Error) => { ended ??= `the process did not start: ${e.message}`; });
   serve.on('close', (code, signal) => { ended ??= signal ? `signal ${signal}` : `code ${code}`; });
-  const file = path.join(yaHome, 'server.json');
-  const waitMs = opts.startMs ?? 5000;
   let url = '';
   // The error a start throws when the process ends first, which is the one message a wait must not rewrite.
   let exited: Error | undefined;
@@ -220,7 +221,7 @@ export async function serveForTest(prefix = 'ya-cli-', setup?: (env: NodeJS.Proc
       } catch {
         return undefined;
       }
-    }, waitMs, `an inbox that writes ${file}`));
+    }, ms, `an inbox that writes ${file}`));
   } catch (e) {
     // What the home holds says which step the inbox reached: a token file is a store and a token made, a .tmp file is a
     // write that never landed. A process that ended during the last poll reports its code here, not one rewritten wait.
@@ -229,8 +230,29 @@ export async function serveForTest(prefix = 'ya-cli-', setup?: (env: NodeJS.Proc
     const state = ended ? `it ended with ${ended}` : `it is still running as pid ${serve.pid}`;
     await stopAndRemove(serve, home);
     if (e === exited) throw e;
-    throw new Error(`your-attention serve wrote no ${file} in ${waitMs} ms, and ${state}. ${homeSays}. It printed: ${tail(sink)}`, { cause: e });
+    throw new Error(`your-attention serve wrote no ${file} in ${ms} ms (${why}), and ${state}. ${homeSays}. It printed: ${tail(sink)}`, { cause: e });
   }
+  return { child: serve, url, ms };
+}
+
+/** Start `your-attention serve` as its own process in a temporary home, which is what tests of the CLI itself need.
+ * `setup` runs in that home before the inbox starts, for state the inbox reads once at start, such as its secret sources.
+ * `startMs` overrides the deadline that `startDeadline` decides, for a test that exercises one. */
+export async function serveForTest(prefix = 'ya-cli-', setup?: (env: NodeJS.ProcessEnv, yaHome: string) => Promise<void>, opts: { output?: string[]; startMs?: number } = {}): Promise<CliServer> {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const yaHome = path.join(home, '.your-attention');
+  const env = { ...process.env, HOME: home, USERPROFILE: home, YOUR_ATTENTION_HOME: yaHome };
+  // The environment wins over every file, so a developer's own variables would send these commands at their real inbox
+  // instead of the one this test started.
+  delete (env as Record<string, string | undefined>)['YOUR_ATTENTION_URL'];
+  delete (env as Record<string, string | undefined>)['YOUR_ATTENTION_TOKEN'];
+  // A test inbox takes its place from the home it is given, never from the herdr session that runs the tests: a card
+  // posted here must not ask herdr about the developer's own pane.
+  for (const k of Object.keys(env)) if (k.startsWith('HERDR_')) delete (env as Record<string, string | undefined>)[k];
+  if (setup) {
+    try { await setup(env, yaHome); } catch (e) { fs.rmSync(home, { recursive: true, force: true }); throw e; }
+  }
+  const { child: serve, url } = await startServe(env, home, opts);
   return {
     home,
     url,
