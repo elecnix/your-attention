@@ -45,6 +45,13 @@ describe('the attribution of a card', () => {
     assert.equal(attribution(card({ harness: 'opencode', host: 'mbp' })).from, 'an opencode session on mbp');
   });
 
+  it('gives a nameless card a noun of its own, so the article matches the word it precedes', () => {
+    // A host with no harness names a session, not the bird the reader would otherwise picture.
+    assert.equal(attribution(card({ host: 'eagle' })).from, 'a session on eagle');
+    assert.equal(attribution(card({ herdrTab: 'ya-363' })).from, 'the session in herdr tab ya-363');
+    assert.equal(attribution(card({ name: 'main-9c' })).from, 'main-9c');
+  });
+
   it('says the handle once for a pi session, whose name starts with it', () => {
     const a = attribution(card({ harness: 'pi', session: 'p1', name: 'ripe-snake-11: your-attention-363', handle: 'ripe-snake-11', host: 'hawthorne', cwd: '/x/main' }, undefined, 'pi:p1'));
     assert.equal(a.from, 'ripe-snake-11');

@@ -64,13 +64,14 @@ export function attribution(card, presence = {}) {
   let from = own;
   if (!from && handle) from = tab ? `${handle} in herdr tab ${tab}` : handle;
   if (!from) {
-    // No handle: the session name, with what else is known beside it, so it never stands alone. The tab tells two
+    // No handle: the session name, with what else is known beside it, so it never appears by itself. The tab tells two
     // sessions of one folder apart, so it goes first; without one, the harness and the host do.
-    const runs = harness && host ? `${harness} on ${host}` : harness || host;
-    const article = /^[aeiou]/i.test(harness) ? 'an' : 'a';
-    const base = name ? [name, !tab && runs && `(${runs})`].filter(Boolean).join(' ')
-      : runs ? `${article} ${harness ? `${harness} session` : runs}${harness && host ? ` on ${host}` : ''}`
-      : '';
+    let base = name;
+    // A card with no name falls back to a noun of its own, so the article matches the word it precedes.
+    if (!base && harness) base = `${/^[aeiou]/i.test(harness) ? 'an' : 'a'} ${harness} session${host ? ` on ${host}` : ''}`;
+    if (!base && host) base = `a session on ${host}`;
+    if (!base && tab) base = 'the session';
+    if (name && !tab && (harness || host)) base += ` (${harness && host ? `${harness} on ${host}` : harness || host})`;
     from = [base, tab && `in herdr tab ${tab}`].filter(Boolean).join(' ');
   }
 
