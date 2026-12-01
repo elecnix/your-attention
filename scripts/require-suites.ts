@@ -38,6 +38,15 @@ function inside(all: Point[], i: number): Point[] {
   return out;
 }
 
+/** The tests the suite names itself: the points at the shallowest depth inside it. A suite nested in it is one of
+ * those, and the tests of that suite belong to it. */
+function named(all: Point[], i: number): Point[] {
+  const points = inside(all, i);
+  if (points.length === 0) return [];
+  const least = Math.min(...points.map((p) => p.indent));
+  return points.filter((p) => p.indent === least);
+}
+
 /**
  * What keeps each named suite from counting, as a sentence each; empty when every one of them ran with no skipped
  * test. A test that failed is left out: the run that reported it already failed.
@@ -53,10 +62,11 @@ export function suiteProblems(tap: string, names: string[]): string[] {
     for (const i of found) {
       const suite = all[i]!;
       if (suite.directive === 'SKIP') { problems.push(`the suite "${name}" skipped: ${suite.reason}`); continue; }
-      const children = inside(all, i);
-      const kept = children.filter((c) => c.directive === 'SKIP');
+      // A skip anywhere below the suite counts, since a test of a suite inside it skipped too.
+      const kept = inside(all, i).filter((c) => c.directive === 'SKIP');
       for (const c of kept) problems.push(`the test "${c.name}" in the suite "${name}" skipped: ${c.reason}`);
-      if (kept.length === 0) ran = Math.max(ran, children.length);
+      const tests = named(all, i);
+      if (tests.every((c) => c.directive !== 'SKIP')) ran = Math.max(ran, tests.length);
     }
     // A suite whose every test skipped ran nothing, even when it carries no directive of its own.
     if (ran === 0 && problems.length === before) problems.push(`the suite "${name}" ran no test`);
@@ -69,7 +79,7 @@ export function suiteCounts(tap: string, names: string[]): string[] {
   const all = points(tap);
   return names.map((name) => {
     const i = all.findIndex((p) => p.name === name && p.directive !== 'SKIP');
-    const count = i === -1 ? 0 : inside(all, i).length;
+    const count = i === -1 ? 0 : named(all, i).length;
     return `the suite "${name}" ran ${count} ${count === 1 ? 'test' : 'tests'}`;
   });
 }

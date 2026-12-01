@@ -64,11 +64,13 @@ describe('the secret age suite runs on ubuntu rather than skipping', () => {
     for (const block of ["      - run: cp age-plugin-se /usr/local/bin", "        run: |\n          cp age-plugin-se /usr/local/bin", "        env:\n          PLUGIN: age-plugin-se"]) {
       assert.match(commands(block), /age-plugin-se/, block);
     }
-    assert.doesNotMatch(commands('      # no age-plugin-se on the PATH here\n      - run: npm ci'), /age-plugin-se/);
+    const commented = '      # no age-plugin-se on the PATH here\n      # --test-reporter=tap requires-suites.ts\n      - run: npm ci';
+    assert.doesNotMatch(commands(commented), /age-plugin-se|--test-reporter=tap|require-suites/);
+    assert.match(commented, /age-plugin-se/);
   });
 
   it('installs age on the ubuntu cell, and no stand-in plugin, which the suite makes for itself', () => {
-    assert.match(integration, /if: matrix\.os == 'ubuntu-latest'\n {8}run: sudo apt-get .*install -y -qq age\b/,
+    assert.match(commands(integration), /if: matrix\.os == 'ubuntu-latest'\n {8}run: sudo apt-get .*install -y -qq age\b/,
       'the ubuntu cell does not install age, so the suite skips there');
     // A plugin on the PATH would let the suite pass wherever the machine has one, which is the state #379 fixed.
     assert.doesNotMatch(commands(integration), /age-plugin-se/,
@@ -76,9 +78,9 @@ describe('the secret age suite runs on ubuntu rather than skipping', () => {
   });
 
   it('writes the TAP report, and fails the job when the suite skips in it', () => {
-    assert.match(integration, /--test-reporter=tap --test-reporter-destination=\S*integration\.tap/,
+    assert.match(commands(integration), /--test-reporter=tap --test-reporter-destination=\S*integration\.tap/,
       'the integration run writes no TAP report, so nothing can read whether the suite skipped');
-    assert.match(integration, /scripts\/require-suites\.ts "\$\{\{ runner\.temp \}\}\/integration\.tap" "your-attention secret age"/,
+    assert.match(commands(integration), /scripts\/require-suites\.ts "\$\{\{ runner\.temp \}\}\/integration\.tap" "your-attention secret age"/,
       'no step fails the job when the secret age suite skips');
   });
 });
