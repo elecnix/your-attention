@@ -219,8 +219,11 @@ npm run test:cloudflare  # the Durable Object, and the hosted build on wrangler 
 npm run check:principles # every PRINCIPLES.md link reaches a heading, and the unit tests run it too
 npm run check:secrets    # no plaintext secret file sits in a home that no live grant names
 npm run storybook:build && npm run test:browser   # Playwright, after building the stories
-vale sync && vale *.md   # prose rules, the same ones CI runs
+vale *.md                # prose rules, the same ones CI runs
+scripts/check-vale-styles.sh   # fails when a vendored style is missing
 ```
+
+The prose rules are vendored in `.github/vale/styles`, so a check never downloads one. `ai-tells` and `ai-tells-experimental` are `tbhb/vale-ai-tells` v1.34.0, and `noslop` is this repository's own. `scripts/check-vale-styles.sh` fails, naming the directory, when a copy is missing, because vale would otherwise report a missing style in every file. To move to another version, change it in `.vale.ini`'s comment and in `.github/vale/packages.ini` together, run `scripts/vendor-vale-styles.sh` on a machine with network, and commit `.github/vale/styles`.
 
 Set `YOUR_ATTENTION_SKIP_MDNS=1` to skip the mDNS test on a network that drops multicast.
 

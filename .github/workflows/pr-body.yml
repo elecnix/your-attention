@@ -13,10 +13,14 @@ jobs:
   pr-body:
     runs-on: ubuntu-latest
     steps:
-      # The prose check reads .vale.ini from the checkout.
+      # The prose check reads .vale.ini from the checkout, and the rules it
+      # applies come with it: no package is declared, so nothing is downloaded.
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
         with:
           persist-credentials: false
+      - name: the vendored styles are here
+        # Without this, a missing style leaves the action reporting no alert.
+        run: scripts/check-vale-styles.sh
       - uses: elecnix/gh-pr-body-action@08c74dc0736abe295e90d6363abd55cf7ea63ef3  # v1.2.1
         with:
           prose-fail: 'true'
