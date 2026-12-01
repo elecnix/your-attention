@@ -140,6 +140,9 @@ describe('the Claude Code channel', () => {
     const id = 'cc-key';
     const card = ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.id === id);
     assert.deepEqual(card?.secrets, ['DEMO_API_KEY']);
+    // Claude Code runs the plugin's PostToolUse hooks after the card_post, and secret-post's call is what tells the
+    // channel that this session's hooks run: the answer says commands get the value only after one has called in.
+    assert.equal((await runHook(h, 'secret-post', { session_id: SESSION, tool_name: 'mcp__your-attention__card_post', tool_input: { id }, tool_response: { content: res.content } }, { env: { XDG_RUNTIME_DIR: RUNTIME } })).out, '');
     const publicKey = JSON.parse(JSON.parse(/SecretInput\("DEMO_API_KEY", ("(?:[^"\\]|\\.)*")\)/.exec(card!.body!)![1]!)) as JsonWebKey;
     await h.owner('POST', `/v1/cards/${id}/answer`, { values: { DEMO_API_KEY: await seal(publicKey, 'demo-value-not-real') } });
     const note = await until(() => notes.find((n) => n.meta.card_id === id));

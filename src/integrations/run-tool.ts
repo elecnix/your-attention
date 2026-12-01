@@ -137,7 +137,9 @@ export async function runTool(ctx: ToolContext, name: string, args: Record<strin
       const open = describeOpenCards(posted.openCards);
       const ids = describeCardFields(posted);
       if (posted.warning) return `Saved card ${posted.id} as version ${posted.version}. ${tags} Warning: ${posted.warning}${ids}${open}`;
-      const asks = sealing.count ? ` Once answered, each command you run gets each secret as a variable of its name, and you never see the value.` : '';
+      // What a command gets is stated in the answer, where the harness that carries the value states it, so this line only
+      // says where to look. A session whose carrier is missing must not be promised the value here.
+      const asks = sealing.count ? ` Once answered, the answer says whether each command you run gets each secret as a variable of its name, and you never see the value.` : '';
       return `Posted card ${posted.id}. ${tags} The answer arrives ${ctx.arrival}; keep working meanwhile.${asks}${ids}${open}`;
     }
     case 'card_patch': {

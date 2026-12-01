@@ -59,12 +59,15 @@ describe('a secret_access grant in the session', () => {
     assert.match(text, /A restart drops the grant, so answer the card again after it/);
   });
 
-  it('says a command may run without it, and that this is a defect, when the carrier is installed but nothing reads the store', async () => {
+  it('says a command may run without it, and names no fix, when the carrier is installed but nothing reads the store', async () => {
     const { text } = await received('c22', T0 + 60 * MIN, {}, 'unknown');
     assert.doesNotMatch(text, /Every command/);
     assert.doesNotMatch(text, /restart/i, 'a restart is the answer for a session with no carrier, not for this one');
     assert.match(text, /A command may run without it/);
-    assert.match(text, /a defect in the session and not a setting to change/);
+    // What is wrong is the harness's to say: pi answers a build that could not place a command, and Claude Code answers a
+    // settings file that stops its hooks. So this line names neither a cause nor a fix.
+    assert.doesNotMatch(text, /defect|not a setting to change/);
+    assert.match(text, /readable only in this conversation until that is fixed/);
     assert.match(text, /Check with `echo \$\{DATABASE_URL:\+set\}` before relying on it, and tell the person/);
   });
 
