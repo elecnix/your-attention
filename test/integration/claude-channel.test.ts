@@ -81,6 +81,41 @@ describe('the Claude Code channel', () => {
     await until(async () => (await state()).states['cc-1'] === 'read' || undefined);
   });
 
+  it('refuses a call whose options arrived as text, and says what the string swallowed and which keys did arrive', async () => {
+    // The call that was refused six times with `400 title is required`: one large argument was sent as text, with the
+    // rest of the call inside it. Its name and address are masked, and its options string is the one that arrived.
+    const mangled = JSON.parse(fs.readFileSync(new URL('../fixtures/card-post-mangled.json', import.meta.url), 'utf8')) as Record<string, unknown>;
+    const before = ((await h.stored()) as { cards: Card[] }).cards.length;
+    const res = await mcp.callTool({ name: 'card_post', arguments: mangled });
+    const said = (res.content as { text: string }[]).map((c) => c.text).join('\n');
+    assert.equal(res.isError, true, said);
+    assert.match(said, /options must be a list of objects, and it arrived as a string of 1072 characters/);
+    assert.match(said, /continues into what look like other arguments of this tool, priority and tags/);
+    assert.match(said, /stops after the name tags, with no value/);
+    assert.match(said, /title is missing, and the call carried body, follows, from and options/);
+    assert.equal(((await h.stored()) as { cards: Card[] }).cards.length, before, 'the refused call posted nothing');
+  });
+
+  it('posts the combined shape: a widget body, six options, tags and a card it follows', async () => {
+    const res = await mcp.callTool({
+      name: 'card_post',
+      arguments: {
+        id: 'cc-combined',
+        title: 'Request review on the dashboard?',
+        text: 'The dashboard is ready.',
+        body: 'root = Card([req])\nreq = widget mermaid {"source": "flowchart TD\\n  A --> B"}',
+        options: Array.from({ length: 6 }, (_, i) => ({ label: `Option ${i + 1}`, description: `What ${i + 1} does.`, ...(i === 0 ? { recommended: true } : {}) })),
+        tags: { repo: 'acme/api', priority: 'P3' },
+        follows: '0123456789abcdef',
+      },
+    });
+    assert.match(JSON.stringify(res.content), /Posted card cc-combined/);
+    const card = ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.id === 'cc-combined');
+    assert.equal(card?.options?.length, 6);
+    assert.deepEqual(card?.tags, { repo: 'acme/api', priority: 'P3' });
+    assert.equal(card?.follows, '0123456789abcdef');
+  });
+
   it('reports the handle an identity plugin gave the session, so a card does not name the checkout every session shares', async () => {
     // The identity plugin's SessionStart hook writes the handle under the home the channel runs in, and Claude Code names
     // the session after the last part of its working directory: every session in a `main` checkout is called `main-9c`.

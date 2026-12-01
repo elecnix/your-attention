@@ -1,0 +1,6 @@
+{
+  "body": "root = Card([req])\nreq = widget mermaid {\"source\": \"flowchart TD\\n  A --> B\"}",
+  "follows": "0123456789abcdef",
+  "from": "ACME-500 orchestrator",
+  "options": "[{\"description\": \"This agent enables auto-merge on the pull request and posts the message above to Slack as you left it. The pull request merges by itself once one of the other three code owners approves.\", \"label\": \"Request review and enable auto-merge for me\", \"recommended\": true}, {\"description\": \"This agent takes that as done: it never posts a review request to Slack, never asks again, and keeps watching until the pull request is approved and merges.\", \"label\": \"I requested review and enabled auto-merge\"}, {\"description\": \"This agent withdraws the card and treats the pull request as merged once it is approved.\", \"label\": \"Merged\"}, {\"description\": \"This agent withdraws the card, and your comment records the reservation.\", \"label\": \"Merged with a reservation\"}, {\"description\": \"Your comment names the one change that would get it merged, and this agent sends it to the worker on the same branch.\", \"label\": \"Needs work\"}, {\"description\": \"The card stays open and this agent writes nothing until the hold ends.\", \"label\": \"Waiting\"}], \"priority\": \"P3\", \"tags\""
+}
