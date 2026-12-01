@@ -83,6 +83,13 @@ describe('the check that a named suite ran', () => {
       const good = run(report, 'your-attention secret age');
       assert.equal(good.status, 0, good.stderr);
       assert.match(good.stdout, /the suite "your-attention secret age" ran 2 tests/);
+      // A link that names the script runs it too, so a job step reaches the check whatever path it uses.
+      const link = path.join(dir, 'require-suites-link.ts');
+      fs.symlinkSync(script, link);
+      const linked = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', link, report, 'your-attention secret age'], { encoding: 'utf8' });
+      assert.equal(linked.status, 0, linked.stderr);
+      assert.match(linked.stdout, /ran 2 tests/, 'the check exits 0 without reading the report when it is reached by a link');
+
       assert.equal(run(report).status, 2);
       const missing = run(path.join(dir, 'no-such-report.tap'), 'your-attention secret age');
       assert.equal(missing.status, 2);

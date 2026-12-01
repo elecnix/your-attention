@@ -74,8 +74,16 @@ export function suiteCounts(tap: string, names: string[]): string[] {
   });
 }
 
-const isMain = process.argv[1] !== undefined && path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
-if (isMain) {
+/** Whether this file is the process's entry point. Both paths resolve their links, so a step that names the script
+ * through one reaches the check instead of skipping it and exiting 0. A module another file imports is no entry point,
+ * and runs no check. */
+function isEntry(): boolean {
+  const entry = process.argv[1];
+  if (entry === undefined) return false;
+  try { return fs.realpathSync(entry) === fs.realpathSync(import.meta.filename); } catch { return false; }
+}
+
+if (isEntry()) {
   const [report, ...names] = process.argv.slice(2);
   if (!report || names.length === 0) {
     console.error('require-suites: give the TAP report of a run, then each suite that must have run, as in: require-suites report.tap "your-attention secret age"');

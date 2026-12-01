@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { describe, it } from 'node:test';
-import { workflowJobs } from './workflow.ts';
+import { commands, workflowJobs } from './workflow.ts';
 
 const CI = fs.readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
 const jobs = [...workflowJobs(CI)];
@@ -58,11 +58,20 @@ describe('the jobs that run the test suites', () => {
 describe('the secret age suite runs on ubuntu rather than skipping', () => {
   const integration = jobsRunning('test:integration')[0]![1];
 
+  // A step may name a file on the dash line, on the line after `run:`, or inside a `run: |` block, so the check reads
+  // every line that is not a comment.
+  it('reads a step written three ways, and skips the lines that only talk about one', () => {
+    for (const block of ["      - run: cp age-plugin-se /usr/local/bin", "        run: |\n          cp age-plugin-se /usr/local/bin", "        env:\n          PLUGIN: age-plugin-se"]) {
+      assert.match(commands(block), /age-plugin-se/, block);
+    }
+    assert.doesNotMatch(commands('      # no age-plugin-se on the PATH here\n      - run: npm ci'), /age-plugin-se/);
+  });
+
   it('installs age on the ubuntu cell, and no stand-in plugin, which the suite makes for itself', () => {
     assert.match(integration, /if: matrix\.os == 'ubuntu-latest'\n {8}run: sudo apt-get .*install -y -qq age\b/,
       'the ubuntu cell does not install age, so the suite skips there');
     // A plugin on the PATH would let the suite pass wherever the machine has one, which is the state #379 fixed.
-    assert.doesNotMatch(integration, /^ {6,}run: .*age-plugin-se/m,
+    assert.doesNotMatch(commands(integration), /age-plugin-se/,
       'a step puts a stand-in age-plugin-se on the PATH, so the suite stops proving it brings its own');
   });
 
