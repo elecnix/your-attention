@@ -311,6 +311,8 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
       try {
         writeServerFile(reachable);
         if (published) published.url = reachable;
+        // The relay forwards each request to the address it was given, so it is told the new one as well.
+        relay?.move(reachable);
         log(`inbox on ${url}`);
       } catch (e) {
         // A disk that cannot take the write must not take the inbox with it: the next tick tries again, and until then

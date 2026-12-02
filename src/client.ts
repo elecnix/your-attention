@@ -594,11 +594,15 @@ export class Client {
           } else {
             // A 404 or a 503 is an inbox being upgraded, or a route the build on the other end lacks. The first clears
             // on a later attempt and the second does not, so the stream keeps trying and says when it has tried enough.
-            refusals++;
-            if (status !== undefined && refusals >= REFUSALS_BEFORE_LOST) {
-              const why = `the inbox refused this session's stream ${refusals} times (HTTP ${status})`;
-              await this.reportLost(agent, why).catch(() => {});
-              throw new StreamLost(agent, why);
+            // Only an answer the inbox gave is a refusal. A link that never answered, or a network that is down, is a
+            // different failure: a run of those must not add up to a lost channel that the person then reads.
+            if (status !== undefined) {
+              refusals++;
+              if (refusals >= REFUSALS_BEFORE_LOST) {
+                const why = `the inbox refused this session's stream ${refusals} times (HTTP ${status})`;
+                await this.reportLost(agent, why).catch(() => {});
+                throw new StreamLost(agent, why);
+              }
             }
             link++;
             failures++;

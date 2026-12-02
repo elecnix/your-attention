@@ -206,8 +206,10 @@ export async function relayServer(opts: { port: number; host?: string; key: stri
 }
 
 /** Dial out from the inbox to a relay, and serve the requests that arrive there from the local server. */
-export function relayClient(opts: { relay: string; key: string; inboxId: string; local: string; log?: (...a: unknown[]) => void }): { stop(): void } {
+export function relayClient(opts: { relay: string; key: string; inboxId: string; local: string; log?: (...a: unknown[]) => void }): { stop(): void; move(local: string): void } {
   const log = opts.log ?? ((...a: unknown[]) => console.error('[relay]', ...a));
+  // The address this client dials for each request, so a server whose address moves keeps answering through the relay.
+  let local = opts.local;
   let stopped = false;
   let ws: WebSocket | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -225,7 +227,7 @@ export function relayClient(opts: { relay: string; key: string; inboxId: string;
       open.set(f.id, ctl);
       const send = (frame: Frame): void => { if (sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify(frame)); };
       try {
-        const res = await fetch(`${opts.local}${f.path}`, { method: f.method, headers: f.headers, body: f.body ? new Uint8Array(Buffer.from(f.body, 'base64')) : undefined, signal: ctl.signal, redirect: 'manual' });
+        const res = await fetch(`${local}${f.path}`, { method: f.method, headers: f.headers, body: f.body ? new Uint8Array(Buffer.from(f.body, 'base64')) : undefined, signal: ctl.signal, redirect: 'manual' });
         const headers: Record<string, string> = {};
         res.headers.forEach((v, k) => { if (!HOP.has(k)) headers[k] = v; });
         send({ t: 'head', id: f.id, status: res.status, headers });
@@ -251,5 +253,8 @@ export function relayClient(opts: { relay: string; key: string; inboxId: string;
     });
   };
   connect();
-  return { stop() { stopped = true; clearTimeout(retry); ws?.close(); } };
+  return {
+    stop() { stopped = true; clearTimeout(retry); ws?.close(); },
+    move(address: string) { local = address; },
+  };
 }
