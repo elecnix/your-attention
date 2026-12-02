@@ -62,7 +62,7 @@ A spawner finds its inbox the way a session on the same machine does, in the ord
 Connection starts with `GET /v1/ws?spawner=<id>`, sent with the spawner's token. It generates a stable `id` once and keeps it. Its first frame is:
 
 ```json
-{"type": "spawner-hello", "protocol": 1, "hosts": ["vandenberg", "hawthorne"], "harnesses": ["claude", "pi"], "capabilities": ["resume"], "instance": "<per process>"}
+{"type": "spawner-hello", "protocol": 1, "self": "vandenberg", "hosts": ["vandenberg", "hawthorne"], "harnesses": ["claude", "pi"], "capabilities": ["resume"], "instance": "<per process>"}
 ```
 
 The inbox keeps a presence row per spawner, as it does per agent ([DP34](../PRINCIPLES.md#dp34-presence-comes-from-connections-and-it-survives-hibernation)). The row records the spawner's connection state, `leftAt`, and the hosts and harnesses of the last hello. The Cloudflare build stores the hello in the socket attachment, so a hibernated inbox still knows its spawners. A second connection with the same id and token closes the first.
@@ -71,7 +71,7 @@ The inbox keeps a presence row per spawner, as it does per agent ([DP34](../PRIN
 
 ### Which spawner serves a card
 
-The card's host comes from `origin.host`, or else from the agent's presence row. Connected spawners whose hello lists that host and the card's harness are the candidates. Spawners on that host rank first, ordered by their `self` field in the hello. Pairing order breaks any remaining tie.
+The card's host comes from `origin.host`, or else from the agent's presence row. Connected spawners whose hello lists that host and the card's harness are the candidates. Spawners on that host rank first: a hello's `self` field names the spawner's own machine, which must be one of its `hosts`. Pairing order breaks any remaining tie.
 
 Each request goes to the first candidate. A `no such agent` refusal passes the request to the next candidate in the same pass, because a spawner on the parent's machine may hold the record of a child that ran elsewhere. Any other refusal ends the pass, because the spawner that knows the session has spoken.
 
@@ -107,7 +107,7 @@ The inbox sends this frame on the spawner's socket:
 {"type": "start", "id": "s_7Kq2", "key": "c1:a3", "card": "c1", "agent": "claude:8d93…", "harness": "claude", "session": "8d93…", "host": "hawthorne", "origin": {"name": "fix-login", "handle": "cc-steady-shark-44", "herdrPane": "w1:p3", "cwd": "/home/…"}, "by": "person", "why": "answer", "at": 1764694922000}
 ```
 
-- `key` is the card id and the answer's revision, or the card id and the command's sequence number. A spawner that sees a key again returns its first outcome, so two answers to one card start one session.
+- `key` is the card id and a sequence number that the inbox keeps per card. A second answer, forward or command reuses the key of the card's open request, so two answers to one card start one session. The number moves on only after a request has ended in `start-refused`, `start-failed` or an expiry, and the person asks again. A spawner that sees a key again returns its first outcome.
 - This version sends `by` only as `person`. The field lets a spawner refuse anything else.
 - `why` is `answer`, `forward` or `command`.
 - The frame has **no answer text**. The session receives the answer through the inbox's own stream once it connects, so a spawner never reads what the person wrote.
@@ -116,7 +116,7 @@ The spawner sends one frame for each step. The inbox writes each frame on the st
 
 | Frame | Fields | Meaning |
 | --- | --- | --- |
-| `start-accepted` | `id` | the spawner took the request and checked it |
+| `start-accepted` | `id` | the spawner took the request and checked it, and starts it now; a spawner sends it again when a queued request leaves the queue |
 | `start-queued` | `id`, `position`, `reason` | the spawner will start it later, such as behind a load cap |
 | `start-started` | `id`, `host`, `place` | the harness runs; `place` is a pane, a tmux window or a process id, as text for the card |
 | `start-refused` | `id`, `reason`, `detail` | nothing started, with one of the reasons below |
@@ -214,7 +214,7 @@ Each bound is a deadline on the platform alarm ([DP32](../PRINCIPLES.md#dp32-all
 | the spawner is offline | the request waits past 24 hours | *The spawner on hawthorne has not connected since 13:40, so the start expired after 24 hours. The inbox has stored your answer.* |
 | the spawner refuses | `start-refused` | *The spawner on hawthorne did not start this session: the transcript is no longer on that machine.* One sentence per reason. |
 | the spawner does not acknowledge | no frame within 30 seconds of the send | *The spawner on hawthorne took the request at 14:02 and has not answered. It may have stopped. The request goes again when it reconnects.* |
-| the spawner stops mid-start | no `start-started` or `start-failed` within 5 minutes of `start-accepted`, and no `start-state` that still holds it | *The spawner on hawthorne began starting this session at 14:02 and has not reported since, so it may have stopped part way.* |
+| the spawner stops mid-start | no `start-started` or `start-failed` within 5 minutes of the latest `start-accepted`, and no `start-state` that still holds it; a `start-queued` stops this bound, and the 24-hour bound covers a queued request instead | *The spawner on hawthorne began starting this session at 14:02 and has not reported since, so it may have stopped part way.* |
 | the start fails | `start-failed` | *The spawner on hawthorne could not start this session: the harness exited with code 1.* |
 | the session never connects | no agent connection within 3 minutes of `start-started` | *Started on hawthorne at 14:03, but the session has not connected to this inbox. The inbox has stored your answer.* |
 | the transcript has gone | `start-refused` with `transcript gone` | *The spawner on hawthorne cannot start this session, because its transcript is no longer on that machine. Forward the card to another agent.* |
