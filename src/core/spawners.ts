@@ -76,7 +76,7 @@ export function readHello(raw: unknown, approved: string[]): SpawnerHello {
   const extra = hosts.find((h) => !approved.includes(h));
   if (extra !== undefined) throw new SpawnerRefusal(4403, `host ${extra.slice(0, 63)} was not approved for this spawner: pair again to serve it`);
   const self = m['self'];
-  if (self !== undefined && (typeof self !== 'string' || !HOST.test(self))) throw new SpawnerRefusal(4400, 'self must be a host');
+  if (typeof self !== 'string' || !hosts.includes(self)) throw new SpawnerRefusal(4400, 'self must name the spawner\'s own machine, which is one of its hosts');
   const instance = m['instance'];
   if (instance !== undefined && (typeof instance !== 'string' || !/^[\w-]{1,64}$/.test(instance))) throw new SpawnerRefusal(4400, 'instance must be at most 64 letters, digits, dashes or underscores');
   return {
@@ -85,16 +85,18 @@ export function readHello(raw: unknown, approved: string[]): SpawnerHello {
     hosts,
     harnesses: words(m['harnesses'], 'harnesses'),
     capabilities: words(m['capabilities'], 'capabilities'),
+    self,
     ...(typeof instance === 'string' ? { instance } : {}),
-    ...(typeof self === 'string' ? { self } : {}),
   };
 }
 
 /** Text from a frame, cut to a length the card can show. */
 const text = (v: unknown, max = 200): string | undefined => (typeof v === 'string' ? v.slice(0, max) : undefined);
 
-/** What a request asks, before the inbox gives it an id, a state and a spawner. */
-export type StartInput = Omit<StartFrame, 'type' | 'id'>;
+/** What a request asks, before the inbox gives it an id, a key, a state and a spawner. */
+export type StartInput = Omit<StartFrame, 'type' | 'id' | 'key'>;
+/** The states in which a request has ended, after which the person's next act on the card makes a request of its own. */
+const ENDED = new Set<StartRequest['state']>(['refused', 'failed', 'expired']);
 
 export class Spawners {
   private readonly store: Storage;
@@ -169,8 +171,8 @@ export class Spawners {
     if (opts.resumed && before) return hello;
     const row: SpawnerRow = {
       id, token: caller.token, name: token.name, connected: true, connectedAt: this.now(),
-      hosts: hello.hosts, harnesses: hello.harnesses, capabilities: hello.capabilities, protocol: hello.protocol,
-      ...(hello.self ? { self: hello.self } : {}), ...(hello.instance ? { instance: hello.instance } : {}),
+      hosts: hello.hosts, harnesses: hello.harnesses, capabilities: hello.capabilities, protocol: hello.protocol, self: hello.self,
+      ...(hello.instance ? { instance: hello.instance } : {}),
     };
     this.store.put<SpawnerRow>('spawners', id, row);
     // A request whose spawner was unpaired waits for any spawner that now ranks first for it.
@@ -206,17 +208,18 @@ export class Spawners {
     }
   }
 
-  /** Store one request and send it to the spawner that ranks first for it. A key the inbox already holds returns that
-   * request unchanged, so two answers to one card ask for one start. Answers undefined, and stores nothing, when no
-   * paired spawner serves the host. */
+  /** The person's act asks for a start. The card's open request answers a second act unchanged, so two answers start
+   * one session. Otherwise the inbox stores a request under the card id and its next number, which moves on only after
+   * a request ended, and sends it to the spawner that ranks first. Answers undefined, and stores nothing, when no paired
+   * spawner serves the host. */
   request(input: StartInput): StartRequest | undefined {
-    const kept = this.store.get<{ id: string }>('startkeys', input.key);
-    const existing = kept ? this.start(kept.id) : undefined;
-    if (existing) return existing;
+    const mine = this.starts(input.card);
+    const open = mine.find((r) => !ENDED.has(r.state));
+    if (open) return open;
     const first = this.candidates(input.host, input.harness)[0];
     if (!first) return undefined;
-    const r: StartRequest = { ...input, id: `s_${randomId(8)}`, state: 'stored', spawner: first.id, tried: [], frames: [] };
-    this.store.put('startkeys', input.key, { id: r.id });
+    const seq = Math.max(0, ...mine.map((r) => r.seq)) + 1;
+    const r: StartRequest = { ...input, id: `s_${randomId(8)}`, key: `${input.card}:${seq}`, seq, state: 'stored', spawner: first.id, tried: [], frames: [] };
     this.put(r);
     this.send(r);
     return this.start(r.id) ?? r;

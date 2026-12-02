@@ -991,8 +991,8 @@ export class Inbox {
 
   /** The person asks a spawner to resume the session of a card. Only an act of the owner causes a start: an answer, a
    * forward or the card's command. The request names the session, its host and its harness, and never the card's text.
-   * `key` defaults to the card and the command's number, so each press of the command is its own request. */
-  requestStart(caller: Caller, cardId: string, opts: { why: StartWhy; key?: string }): StartRequest {
+   * A second act while the card's request is open answers that request, so two answers start one session. */
+  requestStart(caller: Caller, cardId: string, opts: { why: StartWhy }): StartRequest {
     if (caller.role !== 'owner') throw new InboxError(403, 'only the owner starts a session');
     const card = this.getCard(cardId);
     const presence = this.store.get<Presence>('presence', card.agent);
@@ -1002,10 +1002,9 @@ export class Inbox {
     const host = card.origin?.host ?? presence?.origin?.host;
     if (!host) throw new InboxError(409, 'this card does not say which machine its session ran on, so no spawner can start it');
     if (!harness || !session) throw new InboxError(409, 'this card does not name its harness and session, so no spawner can start it');
-    const key = opts.key ?? `${card.id}:c${this.spawners.starts(card.id).length + 1}`;
     const { name, handle, herdrPane, cwd } = card.origin ?? {};
     const origin = { ...(name ? { name } : {}), ...(handle ? { handle } : {}), ...(herdrPane ? { herdrPane } : {}), ...(cwd ? { cwd } : {}) };
-    const r = this.spawners.request({ key, card: card.id, agent: card.agent, harness, session, host, origin, by: 'person', why: opts.why, at: this.now() });
+    const r = this.spawners.request({ card: card.id, agent: card.agent, harness, session, host, origin, by: 'person', why: opts.why, at: this.now() });
     if (!r) throw new InboxError(409, `No spawner on ${host} connects to this inbox, so nothing can start this session.`);
     return r;
   }

@@ -1,0 +1,76 @@
+// The reference spawner's own rules, which the inbox cannot check: it starts a session only for the person, on a host
+// it serves, from a transcript it finds, and a key it saw again returns its first outcome.
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { handleStart, type StartDeps, type Step } from '../../examples/spawner/spawner.ts';
+import type { StartFrame } from '../../src/core/types.ts';
+
+const frame = (change: Partial<StartFrame> = {}): StartFrame => ({
+  type: 'start', id: 's_1', key: 'c1:c1', card: 'c1', agent: 'claude:8d93', harness: 'claude', session: '8d93', host: 'hawthorne',
+  origin: { cwd: import.meta.dirname }, by: 'person', why: 'command', at: 1, ...change,
+});
+
+function deps(change: Partial<StartDeps> = {}) {
+  const launched: string[][] = [];
+  const records = new Map<string, { id: string; steps: Step[] }>();
+  const d: StartDeps = {
+    hosts: ['hawthorne'],
+    self: 'hawthorne',
+    harnesses: ['claude', 'pi'],
+    transcript: (harness, session) => (session === '8d93' ? { cwd: '/work' } : undefined),
+    live: () => false,
+    launch: async (name, cwd, argv) => { launched.push([name, cwd, ...argv]); return `tmux:${name}`; },
+    recall: (key) => records.get(key),
+    remember: (key, id, steps) => { records.set(key, { id, steps }); },
+    ...change,
+  };
+  return { d, launched, records };
+}
+
+const types = (steps: Record<string, unknown>[]) => steps.map((s) => s['type']);
+
+describe('the reference spawner', () => {
+  it('accepts, resumes the session in tmux, and reports where it runs', async () => {
+    const { d, launched } = deps();
+    const steps = await handleStart(frame(), d, () => {});
+    assert.deepEqual(types(steps), ['start-accepted', 'start-started']);
+    assert.equal(steps[1]?.['place'], 'tmux:ya-8d93');
+    assert.deepEqual(launched, [['ya-8d93', import.meta.dirname, 'claude', '--resume', '8d93']]);
+  });
+
+  it('resumes a pi session by its id', async () => {
+    const { d, launched } = deps();
+    await handleStart(frame({ harness: 'pi', agent: 'pi:8d93' }), d, () => {});
+    assert.deepEqual(launched[0]?.slice(2), ['pi', '--session', '8d93']);
+  });
+
+  it('returns its first outcome for a key it saw again, and starts nothing', async () => {
+    const { d, launched } = deps();
+    const first = await handleStart(frame(), d, () => {});
+    const again = await handleStart(frame(), d, () => {});
+    assert.deepEqual(again, first);
+    assert.equal(launched.length, 1);
+  });
+
+  it('refuses a request not from the person, for a host it does not serve, or for a session id it cannot use', async () => {
+    for (const f of [frame({ by: 'agent' as 'person' }), frame({ host: 'vandenberg', key: 'k2' }), frame({ session: '../etc', key: 'k3' })]) {
+      const { d, launched } = deps();
+      const steps = await handleStart(f, d, () => {});
+      assert.deepEqual(steps.map((s) => [s['type'], s['reason']]), [['start-refused', 'not allowed']]);
+      assert.equal(launched.length, 0);
+    }
+  });
+
+  it('refuses with the reason the protocol names: no transcript, no harness, or a copy already running', async () => {
+    assert.equal((await handleStart(frame({ session: 'unknown' }), deps().d, () => {}))[0]?.['reason'], 'no such agent');
+    assert.equal((await handleStart(frame({ harness: 'opencode' }), deps().d, () => {}))[0]?.['reason'], 'harness missing');
+    assert.equal((await handleStart(frame(), deps({ live: () => true }).d, () => {}))[0]?.['reason'], 'already live');
+  });
+
+  it('reports a launch that failed after it accepted', async () => {
+    const { d } = deps({ launch: async () => { throw new Error('tmux exited with code 1'); } });
+    const steps = await handleStart(frame(), d, () => {});
+    assert.deepEqual(types(steps), ['start-accepted', 'start-failed']);
+    assert.match(String(steps[1]?.['detail']), /code 1/);
+  });
+});

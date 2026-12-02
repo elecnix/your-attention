@@ -7,7 +7,7 @@ import { FakeSocket, call, init, openSocket, runtime } from './object-harness.ts
 type Rt = ReturnType<typeof runtime>;
 type Obj = ReturnType<Rt['make']>;
 
-const hello = (hosts: string[]) => JSON.stringify({ type: 'spawner-hello', protocol: 1, hosts, harnesses: ['claude'], capabilities: ['resume'], instance: 'p1' });
+const hello = (hosts: string[]) => JSON.stringify({ type: 'spawner-hello', protocol: 1, self: hosts[0], hosts, harnesses: ['claude'], capabilities: ['resume'], instance: 'p1' });
 
 /** Pair a spawner for `hosts` and return its token. */
 async function pair(obj: Obj, owner: string, hosts: string[]): Promise<string> {

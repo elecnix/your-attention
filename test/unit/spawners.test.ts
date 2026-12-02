@@ -37,7 +37,7 @@ class FakeWs {
   of(type: string) { return this.sent.filter((f) => f['type'] === type); }
 }
 
-const hello = (hosts: string[], extra: Record<string, unknown> = {}) => JSON.stringify({ type: 'spawner-hello', protocol: 1, hosts, harnesses: ['claude', 'pi'], capabilities: ['resume'], instance: 'p1', ...extra });
+const hello = (hosts: string[], extra: Record<string, unknown> = {}) => JSON.stringify({ type: 'spawner-hello', protocol: 1, self: hosts[0], hosts, harnesses: ['claude', 'pi'], capabilities: ['resume'], instance: 'p1', ...extra });
 
 /** Open a spawner socket, send its hello, and return the socket and its frames. */
 async function dial(inbox: Inbox, me: Caller, id: string, hosts: string[], extra: Record<string, unknown> = {}) {
@@ -120,6 +120,14 @@ describe('the spawner socket', () => {
     assert.equal(ws.closed?.code, 4403);
     assert.match(String(ws.of('error')[0]?.['error']), /vandenberg/);
     assert.equal(inbox.spawners.list().length, 0);
+  });
+
+  it('refuses a hello whose self is not one of its hosts', async () => {
+    const { inbox } = setup();
+    const me = await pairSpawner(inbox, 'bw', ['hawthorne', 'vandenberg']);
+    const { ws } = await dial(inbox, me, 'sp-1', ['hawthorne'], { self: 'vandenberg' });
+    assert.equal(ws.closed?.code, 4400);
+    assert.match(String(ws.closed?.reason), /self/);
   });
 
   it('refuses any frame before the hello, and a socket signed in with another role', async () => {
@@ -226,15 +234,35 @@ describe('a start request', () => {
     assert.equal(b.ws.of('start').length, 1, 'a request the spawner lists does not go again');
   });
 
-  it('keeps one request per key', async () => {
+  it('answers a second act with the card\'s open request, and moves the key on only after a request ended', async () => {
     const { inbox } = setup();
     postCard(inbox);
     const me = await pairSpawner(inbox, 'bw', ['hawthorne']);
-    const { ws } = await dial(inbox, me, 'sp-1', ['hawthorne']);
-    const one = inbox.requestStart(owner, 'c1', { why: 'answer', key: 'c1:a1' });
-    const two = inbox.requestStart(owner, 'c1', { why: 'answer', key: 'c1:a1' });
-    assert.equal(one.id, two.id);
+    const { ws, conn } = await dial(inbox, me, 'sp-1', ['hawthorne']);
+    const one = inbox.requestStart(owner, 'c1', { why: 'answer' });
+    const two = inbox.requestStart(owner, 'c1', { why: 'command' });
+    assert.equal(one.key, 'c1:1');
+    assert.equal(two.id, one.id);
     assert.equal(ws.of('start').length, 1);
+    await conn.message(JSON.stringify({ type: 'start-started', id: one.id, host: 'hawthorne', place: 'p' }));
+    assert.equal(inbox.requestStart(owner, 'c1', { why: 'answer' }).id, one.id, 'a started request still answers');
+    const c2 = postCard(inbox, 'c2');
+    const first = inbox.requestStart(owner, c2.id, { why: 'answer' });
+    await conn.message(JSON.stringify({ type: 'start-failed', id: first.id, reason: 'harness exited', detail: 'code 1' }));
+    const next = inbox.requestStart(owner, c2.id, { why: 'command' });
+    assert.notEqual(next.id, first.id);
+    assert.equal(next.key, 'c2:2');
+  });
+
+  it('takes start-accepted again when a queued request leaves the queue', async () => {
+    const { inbox } = setup();
+    postCard(inbox);
+    const me = await pairSpawner(inbox, 'bw', ['hawthorne']);
+    const { conn } = await dial(inbox, me, 'sp-1', ['hawthorne']);
+    const r = inbox.requestStart(owner, 'c1', { why: 'answer' });
+    for (const type of ['start-accepted', 'start-queued', 'start-accepted']) await conn.message(JSON.stringify({ type, id: r.id }));
+    assert.equal(inbox.spawners.start(r.id)?.state, 'accepted');
+    assert.deepEqual(inbox.spawners.start(r.id)?.frames.map((f) => f.type), ['start-accepted', 'start-queued', 'start-accepted']);
   });
 
   it('refuses a frame about a request another spawner holds, and writes nothing', async () => {

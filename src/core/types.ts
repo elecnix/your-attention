@@ -863,7 +863,8 @@ export interface SpawnerHello {
   harnesses: string[];
   capabilities: string[];
   instance?: string;
-  self?: string;
+  /** The spawner's own machine, one of its hosts. */
+  self: string;
 }
 
 /** The presence row of one spawner: who paired it, whether a socket of it is open, and what its last hello said. The
@@ -881,7 +882,7 @@ export interface SpawnerRow {
   hosts: string[];
   harnesses: string[];
   capabilities: string[];
-  self?: string;
+  self: string;
   instance?: string;
   protocol: number;
 }
@@ -897,8 +898,8 @@ export const START_REASONS = ['no such agent', 'already live', 'consulted now', 
 export interface StartFrame {
   type: 'start';
   id: string;
-  /** The card id and the answer's revision, or the card id and the command's number. A spawner that sees a key again
-   * returns its first outcome, so one key starts at most one session. */
+  /** The card id and a number the inbox keeps per card, which moves on only after a request ended and the person asks
+   * again. A spawner that sees a key again returns its first outcome, so one key starts at most one session. */
   key: string;
   card: string;
   agent: string;
@@ -927,7 +928,7 @@ export interface StartStateFrame {
 
 /** Where a start request stands. `stored` and `sent` are the outbox: no frame of the spawner that holds it is stored.
  * The other states are the last step a spawner reported. */
-export type StartState = 'stored' | 'sent' | 'accepted' | 'queued' | 'started' | 'refused' | 'failed';
+export type StartState = 'stored' | 'sent' | 'accepted' | 'queued' | 'started' | 'refused' | 'failed' | 'expired';
 
 /** One step a spawner reported, as the request keeps it. */
 export type StartStep = { type: SpawnerStep['type']; at: number; spawner: string; position?: number; reason?: string; detail?: string; host?: string; place?: string };
@@ -935,6 +936,8 @@ export type StartStep = { type: SpawnerStep['type']; at: number; spawner: string
 /** One request, from one act of the person, to resume one session for one card. */
 export interface StartRequest extends Omit<StartFrame, 'type'> {
   state: StartState;
+  /** The card's number in `key`. */
+  seq: number;
   /** The spawner that holds it now, or none while no paired spawner serves the host. */
   spawner?: string;
   /** The spawners that answered `no such agent`, which the next pass skips. */

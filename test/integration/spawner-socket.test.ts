@@ -25,7 +25,7 @@ async function dial(token: string, id: string, hosts: string[]) {
   const closed = new Promise<{ code: number; reason: string }>((r) => ws.on('close', (code, reason) => r({ code, reason: String(reason) })));
   ws.on('message', (d) => frames.push(JSON.parse(String(d)) as Record<string, unknown>));
   await new Promise<void>((r, j) => { ws.once('open', () => r()); ws.once('error', j); });
-  ws.send(JSON.stringify({ type: 'spawner-hello', protocol: 1, hosts, harnesses: ['claude'], capabilities: ['resume'], instance: 'test' }));
+  ws.send(JSON.stringify({ type: 'spawner-hello', protocol: 1, self: hosts[0], hosts, harnesses: ['claude'], capabilities: ['resume'], instance: 'test' }));
   return { ws, frames, closed };
 }
 
