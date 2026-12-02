@@ -1598,6 +1598,10 @@ A query splits on spaces. A card matches when every word is a case-insensitive s
 
 The queue lists the matching cards in the sections and groups it already has, and drops a section with no match. Above the list, a line counts the matches. Highlights mark a match in the title. A match elsewhere adds one line under the title, with the field's name and the text around the match. Clear still counts every answered or closed card, because it removes all of them. The open card stays on screen when the search hides it from the list, and Skip for now moves through the matching cards.
 
+The open card marks each match it draws with the fill of the queue's `<mark>`, in the title, the text, the body, the question and option labels and descriptions, and the answer's comment. The marks are ranges the browser paints through the CSS Custom Highlight API, not elements the page inserts, so a field the person types in keeps its text and its caret, and a card redrawn under a query keeps its marks. A card that opens under a query scrolls to its first match, and only then: a query typed or cleared while the card is open changes the marks and leaves the page where the person put it. Clearing the field removes every mark.
+
+A card that brings its own HTML keeps its marks outside the frame. The frame runs with `sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"`, without `allow-same-origin`, under `default-src 'none'`, so the page cannot read the frame's text and the search never reaches inside it. Sending the query into the frame would hand the person's words to the agent's own script, so the page does not.
+
 Command+K on a Mac and Control+K elsewhere focus the field and select its text, from anywhere on the page. The open card's fields keep their text. The other modifier does nothing here, because Control+K deletes to the end of the line in a Mac text field. Escape clears the field and gives focus back. The terminal client has no search field yet.
 
 ## Discovery

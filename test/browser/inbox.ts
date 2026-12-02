@@ -19,6 +19,19 @@ export async function openDialog(page: Page, name: string) {
   return dialog;
 }
 
+/** The colour a CSS declaration resolves to on the page, measured on a probe placed inside `within`. A custom property or a
+ * `color-mix()` reads back unresolved in the rule that declares it, so a test compares a drawn colour through a probe. */
+export async function resolvedColor(page: Page, declared: string, within = 'body'): Promise<string> {
+  return page.evaluate(({ declared, within }) => {
+    const probe = document.createElement('span');
+    probe.style.background = declared;
+    (document.querySelector(within) || document.body).append(probe);
+    const color = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return color;
+  }, { declared, within });
+}
+
 export interface TestInbox {
   server: RunningServer;
   agent: Client;
