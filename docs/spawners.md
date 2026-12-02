@@ -71,7 +71,9 @@ The inbox keeps a presence row per spawner, as it does per agent ([DP34](../PRIN
 
 ### Which spawner serves a card
 
-The card's host comes from `origin.host`, or else from the agent's presence row. Every paired spawner whose approved hosts include that host is a candidate, connected or not, unless its last hello listed harnesses without the card's harness. Connected spawners rank before offline ones. Within each group, spawners on that host rank first: a hello's `self` field names the spawner's own machine, which must be one of its `hosts`. Pairing order breaks any remaining tie.
+The card's host comes from `origin.host`, or else from the agent's presence row. Every paired spawner whose approved hosts include that host is a candidate, connected or not, unless its last hello listed harnesses without the card's harness.
+
+Connected spawners rank before offline ones. A connected spawner whose last hello left the card's host out ranks with the offline ones, because it declared that machine offline, so a request for that host waits for it rather than ending in `host offline`. Within each group, spawners on that host rank first: a hello's `self` field names the spawner's own machine, which must be one of its `hosts`. Pairing order breaks any remaining tie.
 
 Each request goes to the first connected candidate. When no candidate has a connection, the request waits for the first one that connects. A `no such agent` refusal passes the request to the next candidate in the same pass, because a spawner on the parent's machine may hold the record of a child that ran elsewhere. Any other refusal ends the pass, because the spawner that knows the session has spoken.
 
@@ -107,7 +109,7 @@ The inbox sends this frame on the spawner's socket:
 {"type": "start", "id": "s_7Kq2", "key": "c1:a3", "card": "c1", "agent": "claude:8d93…", "harness": "claude", "session": "8d93…", "host": "hawthorne", "origin": {"name": "fix-login", "handle": "cc-steady-shark-44", "herdrPane": "w1:p3", "cwd": "/home/…"}, "by": "person", "why": "answer", "at": 1764694922000}
 ```
 
-- `key` is the card id and a sequence number that the inbox keeps per card. A second answer, forward or command reuses the key of the card's open request, so two answers to one card start one session. A request ends with `start-refused`, with `start-failed`, at any bound in [Failure](#failure), or when its session has not connected 3 minutes after `start-started`. After that, the person's next act opens a request under the next number, so a retry starts a session again. A spawner that sees a key again returns its first outcome.
+- `key` is the card id and a sequence number that the inbox keeps per card. A second answer, forward or command reuses the key of the card's open request, so two answers to one card start one session. A request ends with `start-refused`, with `start-failed`, at any bound in [Failure](#failure), or when its session has not connected 3 minutes after `start-started`. It also ends when its session connects, which is the start's success. After that, the person's next act opens a request under the next number, so a retry starts a session again. A spawner that sees a key again returns its first outcome.
 - This version sends `by` only as `person`. The field lets a spawner refuse anything else.
 - `why` is `answer`, `forward` or `command`.
 - The frame has **no answer text**. The session receives the answer through the inbox's own stream once it connects, so a spawner never reads what the person wrote.
@@ -194,7 +196,10 @@ The presence pill keeps its three states. It comes from connections, as [DP18](.
 
 | Moment | The line |
 | --- | --- |
-| before the answer, a spawner serves the host | *This session has no connection to the inbox. When you answer, the spawner on hawthorne starts it again, and your answer goes to it.* |
+| before the answer, a spawner serves the host, and `resume` is `answer` | *This session has no connection to the inbox. When you answer, the spawner on hawthorne starts it again, and your answer goes to it.* |
+| before the answer, `resume` is `command` | *This session has no connection to the inbox. Press **Start this session** and the spawner on hawthorne starts it again. Otherwise your answer waits until the session reconnects.* |
+| before the answer, `resume` is `off` | *This session has no connection to the inbox, so your answer waits until it reconnects.* |
+| before the answer, a spawner serves the host but not the harness | *This session has no connection to the inbox. The spawner on hawthorne can't start pi sessions, so your answer waits until the session reconnects.* |
 | before the answer, no spawner serves the host | *This session has no connection to the inbox. No spawner on hawthorne connects to this inbox, so your answer waits until the session reconnects.* |
 | request stored, spawner not connected | *The inbox has stored your answer. The spawner on hawthorne has been offline since 13:40, so the start waits for it.* |
 | sent, not yet acknowledged | *Asked the spawner on hawthorne to start this session at 14:02.* |
@@ -236,7 +241,7 @@ The answer route keeps the order in [card-ownership-chain.md](card-ownership-cha
 
 A card whose agent retired while an ancestor ran has already moved to that ancestor. Resuming its child through its own spawner is the ancestor's choice. A card labeled **No agent left** has no ancestor, so step 3 asks to resume the retired agent itself. Bellwether's worktree recovery exists for this case.
 
-The setting `resume` takes one of three values. `answer`, the default, asks at step 3. `command` asks only when the person presses **Start this session**. `off` turns the asking off. The command appears on every card whose agent is offline and that has a candidate spawner. It takes an answer the person has already saved, or none.
+The setting `resume` takes one of three values. `answer`, the default, asks at step 3. `command` asks only when the person presses **Start this session**. `off` turns the asking off: the page hides the command, and its route answers 409. Under `answer` and `command`, the command appears on every card whose agent is offline and that has a candidate spawner. It takes an answer the person has already saved, or none.
 
 A forward to an offline agent starts a request for that agent, under the same setting.
 
