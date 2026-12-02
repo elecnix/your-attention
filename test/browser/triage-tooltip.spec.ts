@@ -1,7 +1,7 @@
 // The triage badge in a card's header says, in its tooltip, how long the run took. The span reaches the page from the
 // card's own record, so a card read later says the same number, and a run that timed out says so with the time it
 // actually took rather than the wait the inbox set.
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import type { HookEvent } from '../../src/core/hooks.ts';
 import { startInbox, type TestInbox } from './inbox.ts';
 
@@ -21,17 +21,27 @@ async function checkingExtension(name: string, timeoutMs: number) {
   return { core, calls, caller, stop };
 }
 
-test('the badge says how long a pass with advice took', async ({ page }) => {
-  const { core, calls, caller, stop } = await checkingExtension('triage-tooltip', 60_000);
-  const { id } = await inbox.agent.post({ id: 'tooltip-advice', agent: 's-tooltip-advice', title: 'Ship the cache fix?', text: 'The old cache misses on every read.' });
+/** Post one card, answer its hook call with one verdict, and read the badge's tooltip and accessible name from the page
+ * the person opens. The extension is named for the card, so a sentence can say which one decided. */
+async function badgeOf(page: Page, card: { id: string; agent: string; title: string; text: string }, verdict: 'pass' | 'return', reason: string, advice = '') {
+  const name = `triage-${card.id}`;
+  const { core, calls, caller, stop } = await checkingExtension(name, 60_000);
+  await inbox.agent.post(card);
   await expect.poll(() => calls.length).toBe(1);
-  core.hookVerdict(caller, calls.at(-1)!.id, 'pass', 'Every check that ran passed the card.', 'Name the file the change touches.');
-  await page.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}&card=${id}`);
-  const dot = page.locator('.focus-card .triage-dot');
-  await expect(dot).toHaveAttribute('title', /^Triaged by triage-tooltip in \d+ s: it passed this card with advice \(Name the file the change touches\)$/);
-  // The accessible name is the same sentence, so a screen reader reads the duration too.
-  await expect(dot).toHaveAttribute('aria-label', /^Triaged by triage-tooltip in \d+ s: it passed this card with advice/);
+  core.hookVerdict(caller, calls.at(-1)!.id, verdict, reason, advice);
+  await page.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}&card=${card.id}`);
+  const dot = page.locator('.triage-dot');
+  const title = await dot.getAttribute('title');
+  const label = await dot.getAttribute('aria-label');
   stop();
+  return { title, label };
+}
+
+test('the badge says how long a pass with advice took', async ({ page }) => {
+  const { title, label } = await badgeOf(page, { id: 'tooltip-advice', agent: 's-tooltip-advice', title: 'Ship the cache fix?', text: 'The old cache misses on every read.' }, 'pass', 'Every check that ran passed the card.', 'Name the file the change touches.');
+  expect(title).toMatch(/^Triaged by triage-tooltip-advice in \d+ s: it passed this card with advice \(Name the file the change touches\)$/);
+  // The accessible name is the same sentence, so a screen reader reads the duration too.
+  expect(label).toMatch(/^Triaged by triage-tooltip-advice in \d+ s: it passed this card with advice/);
 });
 
 test('the badge says a run timed out after the span that run took', async ({ page }) => {
@@ -48,12 +58,6 @@ test('the badge says a run timed out after the span that run took', async ({ pag
 });
 
 test('the badge says how long a return took', async ({ page }) => {
-  const { core, calls, caller, stop } = await checkingExtension('triage-tooltip-return', 60_000);
-  const { id } = await inbox.agent.post({ id: 'tooltip-return', agent: 's-tooltip-return', title: 'Swap the queue for a stack?', text: 'The queue holds a card twice.' });
-  await expect.poll(() => calls.length).toBe(1);
-  core.hookVerdict(caller, calls.at(-1)!.id, 'return', 'Say what you recommend.');
-  await page.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}&card=${id}`);
-  const dot = page.locator('.triage-dot');
-  await expect(dot).toHaveAttribute('title', /^Triaged by triage-tooltip-return in \d+ s: it sent this card back to its agent \(Say what you recommend\)$/);
-  stop();
+  const { title } = await badgeOf(page, { id: 'tooltip-return', agent: 's-tooltip-return', title: 'Swap the queue for a stack?', text: 'The queue holds a card twice.' }, 'return', 'Say what you recommend.');
+  expect(title).toMatch(/^Triaged by triage-tooltip-return in \d+ s: it sent this card back to its agent \(Say what you recommend\)$/);
 });
