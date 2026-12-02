@@ -154,6 +154,27 @@ describe('handing a card over to an agent the person picks', () => {
     assert.equal(held.reassignedFrom?.[0]?.by, 'person');
   });
 
+  it('lets the agent that lost a card the person posted acknowledge the notice, under the owner token it left with', async () => {
+    // A real inbox, with a row for each token, since a card names its credential by the token's id and the inbox reads
+    // that row's role: an owner card leaves under the owner's id, which any credential carries.
+    const { inbox } = await httpInbox();
+    const person = { token: (await inbox.createToken('page', 'owner')).token.id, role: 'owner' as const };
+    const session = { token: (await inbox.createToken('laptop', 'agent')).token.id, role: 'agent' as const };
+    const events: AgentEvent[] = [];
+    inbox.postCard(person, { id: 'c-owner', agent: 'claude:child', title: 'Which schema?' });
+    const stops = [inbox.connect(session, 'claude:child', (ev) => events.push(ev)), inbox.connect(session, 'claude:parent', () => {})];
+    try {
+      inbox.handOver(person, 'c-owner', { to: 'claude:parent' });
+      const notice = handedOverEvents(events)[0]!;
+      assert.equal(notice.from, 'claude:child');
+      // The departing session holds another token, and the card left under the owner's, which any credential carries.
+      inbox.ackDeparture(session, 'c-owner', notice.at);
+      assert.equal(typeof inbox.getCard('c-owner').reassignedFrom?.at(-1)?.leftReadAt, 'number', 'the notice clears for the session that lost the card');
+    } finally {
+      for (const stop of stops) stop();
+    }
+  });
+
   it('refuses the callers and the cards no answer can be handed to', async () => {
     const { inbox, agent, owner } = setup();
     inbox.postCard(agent, { id: 'c1', agent: 'claude:child', title: 'Which schema?' });
