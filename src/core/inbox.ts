@@ -1354,14 +1354,18 @@ export class Inbox {
     const clean = String(reason ?? '').slice(0, MAX_HOOK_TEXT);
     const waiting = (card.triage.waiting ?? []).filter((n) => n !== ext.reg.name);
     const now = this.now();
-    if (verdict === 'return') {
+    // A card the person answered while this check ran keeps its answer, as `returnCard` refuses the same case: the card
+    // stays theirs, and the extension's finding reaches the agent as advice instead of closing it.
+    const answered = this.store.get<Answer>('answers', card.id) !== undefined;
+    const handedOn = verdict === 'return' && answered;
+    if (verdict === 'return' && !handedOn) {
       const reason = clean || 'Triage sent the card back.';
       const record: TriagePushback = { id: randomId(6), kind: 'returned', by: ext.reg.name, reason, version: card.version, at: now };
       const pushback = [...(card.pushback ?? []), record].slice(-PUSHBACK_LIMIT);
       this.store.put('cards', card.id, { ...card, pushback, triage: { ...card.triage, state: 'returned', by: ext.reg.name, reason: clean, waiting: [], advice: undefined, bypass: undefined, at: now } });
       return this.sendBack(card, reason, 'Triage', ext.reg.name, record.id);
     }
-    const tip = verdict === 'pass' ? String(advice ?? '').trim().slice(0, MAX_HOOK_TEXT) : '';
+    const tip = handedOn ? (clean || 'Triage sent the card back.') : verdict === 'pass' ? String(advice ?? '').trim().slice(0, MAX_HOOK_TEXT) : '';
     // Advice waits on the card until every extension has passed it, since another one may still hold it or send it back.
     const { advice: waitingAdvice = [], ...rest } = card.triage;
     const kept = [...waitingAdvice, ...(tip ? [{ by: ext.reg.name, text: tip }] : [])];

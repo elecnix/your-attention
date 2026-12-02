@@ -31,6 +31,23 @@ describe('a card the person already had, revised', () => {
     assert.deepEqual(buildQueue(inbox.summaryState(), 'none', []).pending.map((c) => c.id), ['c1'], 'the page lists no card in in-triage, so the card must not derive one');
   });
 
+  it('keeps the person\'s answer when the hook returns the card it was checking', async () => {
+    const { inbox, agent, clock } = setup();
+    const calls = connected(inbox);
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Which one?' });
+    inbox.hookVerdict(ext, calls[0]!.id, 'pass', 'Every check that ran passed the card.');
+    clock.advance(1_000);
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Which one, exactly?' });
+    // The person answers while the hook checks the revision.
+    assert.equal((await inbox.answer('c1', { comment: 'The first one.' })).comment, 'The first one.');
+    assert.equal(inbox.summaryState().states['c1'], 'answered');
+    // The hook then returns the card it has been checking, which returnCard refuses to do once the person answered.
+    inbox.hookVerdict(ext, inbox.getCard('c1').triage!.request!, 'return', 'the options are missing');
+    assert.equal(inbox.getCard('c1').closed, undefined, 'the person answered the card, so it stays with them');
+    assert.equal(inbox.summaryState().states['c1'], 'answered');
+    assert.equal(inbox.state().answers['c1']?.comment, 'The first one.');
+  });
+
   it('stays in triage until the hook passes a card the person never had', () => {
     const { inbox, agent } = setup();
     const calls = connected(inbox);
