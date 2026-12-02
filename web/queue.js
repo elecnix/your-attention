@@ -184,8 +184,9 @@ export function triageState(card) {
   if (t.state === 'returned') return ['done', `Triaged by ${by}${span}: it sent this card back to its agent${short}`];
   if (t.state === 'held') return ['done', `Triaged by ${by}${span}: it held this card${short}`];
   // A pass may carry advice, which the card keeps beside its returns: the badge says so, since advice is the one
-  // outcome whose reason the person does not read under the card.
-  const advice = (card.pushback || []).find((p) => p && p.kind === 'advice' && (card.version === undefined || p.version === card.version));
+  // outcome whose reason the person does not read under the card. Only the deciding extension's own advice counts,
+  // because another extension may advise the same version and the badge would credit the triager with its words.
+  const advice = (card.pushback || []).find((p) => p && p.kind === 'advice' && p.by === t.by && (card.version === undefined || p.version === card.version));
   const tip = advice ? `: it passed this card with advice (${String(advice.reason || '').trim().replace(/\.$/, '')})` : '';
   return ['done', `Triaged by ${by}${span}${tip}${advice ? '' : short}`];
 }
