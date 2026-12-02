@@ -4,7 +4,7 @@ import { randomId } from './crypto.ts';
 import { fileLinkPaths, folderFilePath } from './file-links.ts';
 import { parseSessionLink } from './session-link.ts';
 import type { FailurePolicy, HookName, ScreenMode, Verdict } from './hooks.ts';
-import { Inbox, InboxError, MAX_ATTACHMENT_BYTES, attachmentType, publicCard, type Caller, type PushInput, type SearchFilters } from './inbox.ts';
+import { attachmentType, Inbox, InboxError, MAX_ATTACHMENT_BYTES, publicCard, publicPresence, type Caller, type PushInput, type SearchFilters } from './inbox.ts';
 import { UNLOCK_HEADER, UNLOCK_IDLE_MS, pinKeyError, validKey, type PinKey } from './pin.ts';
 import { PasskeyError, type Registration } from './passkey.ts';
 import type { Source } from './telemetry.ts';
@@ -345,7 +345,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     const me: Caller = { token: who.token.id, role: who.token.role };
     // A full inbox takes the writes that free space or answer cards, and the reply route, which writes nothing, and the
     // preview, which stores nothing, and refuses the rest.
-    const frees = method === 'DELETE' || pinRoute || (method === 'POST' && (a === 'reset' || a === 'archive' || a === 'logout' || a === 'person' || a === 'preview' || c === 'close' || c === 'dismiss' || c === 'return' || c === 'answer' || c === 'reply' || c === 'file-ticket' || c === 'revoke' || a === 'secrets'));
+    const frees = method === 'DELETE' || pinRoute || (method === 'POST' && (a === 'reset' || a === 'archive' || a === 'logout' || a === 'person' || a === 'preview' || c === 'close' || c === 'dismiss' || c === 'return' || c === 'answer' || c === 'reply' || c === 'file-ticket' || c === 'revoke' || a === 'secrets' || (a === 'agents' && c === 'lost')));
     if (method !== 'GET' && !frees && inbox.storageFull()) return json({ error: 'this inbox is full: remove cards, templates or widgets to make room' }, 507);
     // A message that arrives over two links, or again after a retry, is applied once: the inbox
     // keeps the first result for each x-message-id, per client.
@@ -470,6 +470,11 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
 
     if (method === 'GET' && a === 'state') { owner(); return json(inbox.summaryState()); }
     if (method === 'GET' && a === 'agents' && !b) { owner(); return json(inbox.findAgents(url.searchParams.get('q') ?? '')); }
+    // A session whose stream gave up says so, and the person reads a lost channel rather than an agent that is away.
+    if (method === 'POST' && a === 'agents' && b && c === 'lost') {
+      const body = (await readJson<{ why?: unknown } | null>(req, BODY_LIMIT.open)) ?? {};
+      return json(publicPresence(inbox.reportLost(me, b, String(body.why ?? ''))));
+    }
     if (method === 'POST' && a === 'archive' && !b) return json(inbox.archive(me));
     if (method === 'POST' && a === 'sign-in-codes' && !b) return json(inbox.createSignInCode(me), 201);
     if (method === 'GET' && a === 'addresses' && !b) { owner(); return json({ addresses: options.networkAddresses?.() ?? [] }); }

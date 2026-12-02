@@ -30,8 +30,12 @@ async function online(agent: string): Promise<boolean | undefined> {
   return presence[agent]?.online;
 }
 
+/** Why a host cannot run the address assertions: a runner, or a sandbox, whose interfaces are all internal has no
+ * address that another machine opens, and the product cannot fix that. */
+const noLan = ownAddresses().length ? false : 'this host has no address that another machine can open';
+
 describe('the address a server bound to every interface writes down', () => {
-  it('names an address of this machine that another machine opens, not the loopback', () => {
+  it('names an address of this machine that another machine opens, not the loopback', { skip: noLan }, () => {
     const { url } = written();
     const host = new URL(url).hostname.replace(/^\[|\]$/g, '');
     assert.notEqual(host, '127.0.0.1', `server.json names the loopback: ${url}`);
@@ -82,10 +86,43 @@ describe('a session that stops and comes back', () => {
     try {
       await until(async () => (await online(agent)) === true, 10_000);
       const presence = (await h.stored()).presence as Record<string, { online: boolean }>;
-      assert.equal(Object.keys(presence).filter((id) => id === agent).length, 1, 'a resumed session keeps one row');
+      // A resume that minted a new session id would leave the old row and add a second one, so the count of keys whose
+      // session part starts with this session's is what can fail.
+      const resumedIds = Object.keys(presence).filter((id) => id.startsWith('pi:') && id.slice('pi:'.length).startsWith('resumed-session'));
+      assert.deepEqual(resumedIds, ['pi:resumed-session'], `a resume that minted a new id would leave two rows: ${resumedIds.join(', ')}`);
     } finally {
       back.abort();
       await resumed;
+    }
+  });
+});
+
+describe('an inbox that starts before its network does', () => {
+  /** The interfaces this process reports, which the inbox reads as it runs. */
+  function interfaces(onlyLoopback: boolean): NodeJS.Dict<os.NetworkInterfaceInfo[]> {
+    const loop = [{ address: '127.0.0.1', netmask: '255.0.0.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: true, cidr: '127.0.0.1/8' }] as os.NetworkInterfaceInfo[];
+    if (onlyLoopback) return { lo: loop };
+    return { lo: loop, en0: [{ address: '192.0.2.44', netmask: '255.255.255.0', family: 'IPv4', mac: '00:00:00:00:00:01', internal: false, cidr: '192.0.2.44/24' }] as os.NetworkInterfaceInfo[] };
+  }
+
+  it('writes the address that appears after it started, so a reader does not keep the loopback', async () => {
+    const real = os.networkInterfaces;
+    os.networkInterfaces = () => interfaces(true);
+    const inbox = await start({ host: '0.0.0.0' });
+    try {
+      const first = JSON.parse(fs.readFileSync(path.join(inbox.home, 'server.json'), 'utf8')) as { url: string };
+      assert.match(first.url, /^http:\/\/127\.0\.0\.1:/, 'a machine with only loopback writes it');
+      os.networkInterfaces = () => interfaces(false);
+      // The alarm notices the address within a second and writes the file again.
+      const followed = await until(() => {
+        const now = JSON.parse(fs.readFileSync(path.join(inbox.home, 'server.json'), 'utf8')) as { url: string };
+        return now.url.startsWith('http://192.0.2.44:') ? now.url : undefined;
+      }, 10_000);
+      assert.match(followed, /^http:\/\/192\.0\.2\.44:/, 'the file follows the address that appeared');
+      assert.equal(inbox.server.url, 'http://192.0.2.44:' + String(inbox.server.port), 'the running inbox reports the address it wrote');
+    } finally {
+      os.networkInterfaces = real;
+      await inbox.stop();
     }
   });
 });

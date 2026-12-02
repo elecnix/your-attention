@@ -128,6 +128,9 @@ export function presenceOf(card, state) {
   const left = leftWithoutAgent(card);
   if (left) return ['off', `No agent left: ${left.why}, and no agent above it is alive. The answer waits until another session takes the card`];
   const p = state.presence[card.agent];
+  // The session still runs: it stopped listening because the inbox kept refusing its stream, so the person reads a lost
+  // channel and not an agent that is away.
+  if (p && p.lost) return ['off', `Channel lost: ${p.lost.why}. Restart the session to listen again`];
   if (!p || !p.online) {
     // An orphaned card, and one whose answer the owner already holds, has no session coming back for it, so the answer
     // is kept for whichever session takes the card. The card's state label says nothing more, so the person reads one

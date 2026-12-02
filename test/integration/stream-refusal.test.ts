@@ -5,6 +5,8 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, describe, it } from 'node:test';
 import { Client } from '../../src/client.ts';
+import type { AgentEvent } from '../../src/core/types.ts';
+import { presenceOf } from '../../web/queue.js';
 import { start, until, type Harness } from './harness.ts';
 
 let h: Harness;
@@ -68,51 +70,98 @@ async function rowOf(agent: string): Promise<{ online: boolean; lastSeen: number
 }
 
 /** Start one stream that records how it settled, so a test can say whether a refusal ended it. */
-function streamOf(client: Client, agent: string, ctl: AbortController): { settled(): string | undefined; done: Promise<void> } {
+function streamOf(client: Client, agent: string, ctl: AbortController, onEvent: (ev: AgentEvent) => void = () => {}): { settled(): string | undefined; done: Promise<void> } {
   let outcome: string | undefined;
-  const done = client.stream(agent, () => {}, ctl.signal, 'sse').then(() => { outcome = 'ended'; }, (e: Error) => { outcome = e.message; });
+  const done = client.stream(agent, onEvent, ctl.signal, 'sse').then(() => { outcome = 'ended'; }, (e: Error) => { outcome = e.message; });
   return { settled: () => outcome, done };
 }
 
 describe('a stream the inbox refuses', () => {
-  it('comes back after a 404, with no new process, and the row reads online again', async () => {
+  // One refusal is one case, whatever its status, so the two statuses that a later attempt clears share this test.
+  for (const [status, why] of [[404, 'the 404 of a route a build lacks'], [503, 'the 503 of a deploy']] as [number, string][]) {
+    it(`comes back after a ${status}, ${why}, with no new process`, async () => {
+      const proxy = await proxied(h.server.url);
+      const client = new Client({ url: proxy.url, token: h.agentToken });
+      const agent = `claude:refused-${status}`;
+      const ctl = new AbortController();
+      const stream = streamOf(client, agent, ctl);
+      try {
+        await until(async () => (await rowOf(agent))?.online === true, 10_000);
+        const seen = proxy.passed();
+        // The link drops, and the inbox answers the reconnect with the status this case is about.
+        proxy.plan.push(status);
+        proxy.cut();
+        // Only a stream request that reaches the inbox afterwards proves the stream lived on: the row is rewritten as
+        // the old connection closes, so online alone would pass without a reconnect.
+        await until(() => proxy.passed() > seen, 10_000);
+        await until(async () => (await rowOf(agent))?.online === true, 10_000);
+        assert.equal(stream.settled(), undefined, `the one ${status} did not end the stream`);
+      } finally {
+        ctl.abort();
+        await stream.done;
+        await proxy.close();
+      }
+    });
+  }
+
+  it('gives up after the refusals it allows, says why, and the row reads a lost channel', async () => {
     const proxy = await proxied(h.server.url);
     const client = new Client({ url: proxy.url, token: h.agentToken });
-    const agent = 'claude:refused-404';
+    const agent = 'claude:lost-404';
     const ctl = new AbortController();
+    process.env['YOUR_ATTENTION_STREAM_REFUSALS'] = '2';
     const stream = streamOf(client, agent, ctl);
     try {
       await until(async () => (await rowOf(agent))?.online === true, 10_000);
-      const seen = proxy.passed();
-      // The link drops, and the inbox answers the reconnect with a 404, as an inbox being upgraded does.
-      proxy.plan.push(404);
+      proxy.plan.push(404, 404);
       proxy.cut();
-      // Only a stream request that reaches the inbox afterwards proves the stream lived on: the row is rewritten as
-      // the old connection closes, so online alone would pass without a reconnect.
-      await until(() => proxy.passed() > seen, 10_000);
-      await until(async () => (await rowOf(agent))?.online === true, 10_000);
-      assert.equal(stream.settled(), undefined, 'the one 404 did not end the stream');
+      const ended = await Promise.race([stream.done.then(() => stream.settled()), new Promise<'still running'>((r) => setTimeout(() => r('still running'), 10_000))]);
+      assert.notEqual(ended, 'still running', 'the allowed refusals end the stream');
+      assert.match(String(ended), /refused this session's stream 2 times \(HTTP 404\)/);
+      const presence = (await h.stored()).presence as Record<string, { online: boolean; lost?: { why: string } }>;
+      assert.equal(presence[agent]?.lost?.why, "the inbox refused this session's stream 2 times (HTTP 404)");
+      // The pill the person reads says the channel is lost rather than the agent away, and names the way back.
+      const pill = presenceOf({ id: 'c1', agent, deliver: 'stream' } as never, { cards: [], answers: {}, states: {}, presence } as never)!;
+      const [tone, why] = pill;
+      assert.equal(tone, 'off');
+      assert.match(String(why), /^Channel lost: the inbox refused this session's stream 2 times \(HTTP 404\)\. Restart the session to listen again$/);
+      // A connection that opens is the channel back, so the row stops saying it is lost.
+      const back = new Client({ url: h.server.url, token: h.agentToken });
+      const again = new AbortController();
+      const reopened = back.stream(agent, () => {}, again.signal, 'sse');
+      try {
+        await until(async () => (await h.stored()).presence[agent]?.lost === undefined, 10_000);
+      } finally {
+        again.abort();
+        await reopened;
+      }
     } finally {
+      delete process.env['YOUR_ATTENTION_STREAM_REFUSALS'];
       ctl.abort();
       await stream.done;
       await proxy.close();
     }
   });
 
-  it('comes back after a 503, the deploy the session is meant to sit through', async () => {
+  it('hands the same notice once across a reconnect', async () => {
     const proxy = await proxied(h.server.url);
+    const agent = 'claude:notice-once';
+    await h.postAsAgent({ id: 'notice-card', agent: 'claude:previous', title: 'Moved to you?', text: 'A card the test moves.' });
+    const moved = await h.owner('POST', '/v1/cards/notice-card/reassign', { to: agent, why: 'the test moved it', from: 'claude:previous' });
+    assert.equal(moved.status, 200, `the move was refused: ${moved.status}`);
     const client = new Client({ url: proxy.url, token: h.agentToken });
-    const agent = 'claude:refused-503';
+    const seen: string[] = [];
     const ctl = new AbortController();
-    const stream = streamOf(client, agent, ctl);
+    const stream = streamOf(client, agent, ctl, (ev) => { if (ev.type === 'reassigned') seen.push(ev.id); });
     try {
-      await until(async () => (await rowOf(agent))?.online === true, 10_000);
-      const seen = proxy.passed();
-      proxy.plan.push(503);
+      await until(() => seen.length === 1, 10_000);
+      const passed = proxy.passed();
+      // The inbox sends a notice again on each stream that opens until its agent acknowledges it, so this reconnect
+      // hands the same event a second time. The client must drop the copy, or the model reads it twice.
       proxy.cut();
-      await until(() => proxy.passed() > seen, 10_000);
-      await until(async () => (await rowOf(agent))?.online === true, 10_000);
-      assert.equal(stream.settled(), undefined, 'one 503 did not end the stream');
+      await until(() => proxy.passed() > passed, 10_000);
+      await new Promise((r) => setTimeout(r, 500));
+      assert.deepEqual(seen, [seen[0]], 'the same notice reached the session twice');
     } finally {
       ctl.abort();
       await stream.done;

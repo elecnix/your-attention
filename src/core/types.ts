@@ -727,6 +727,9 @@ export interface Presence {
   /** Where the session runs, from the connection that serves it, so a page can label the session and open its pane
    * even when the session has no card in the inbox. A connection that reports none keeps what the row had. */
   origin?: PresenceOrigin;
+  /** When the session's channel stopped for good, because the inbox kept refusing its stream. The row then reads as a
+   * channel that is gone rather than an agent that is away, and a connection that opens clears it. */
+  lost?: { at: number; why: string };
   /** The id of the token the agent's last connection used, kept on the server as a card's token is. A card that changes
    * hands takes it, so it follows the agent to the credential that serves it rather than staying with the client that
    * posted it. Never sent to a client. */
