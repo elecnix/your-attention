@@ -310,3 +310,7 @@ export function after(order, id) {
   const rest = i < 0 ? order : [...order.slice(i + 1), ...order.slice(0, i)];
   return (rest[0] || {}).id || null;
 }
+
+/** How many cards a queue draws, which is what a search above it counts. A card in `in-triage` has no row and no
+ * heading, so the count leaves it out: a count that promises a card the list refuses to draw is a lie. */
+export const drawnCards = (queue) => Object.keys(queue.groupOf).length;
