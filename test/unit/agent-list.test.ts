@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { Presence } from '../../src/core/types.ts';
-import { agentList, searchAgents, visibleAgents, withPresence } from '../../web/agents.js';
+import { agentGroups, agentList, searchAgents, visibleAgents, withPresence, workspaceNotice } from '../../web/agents.js';
 
 const HOUR = 60 * 60 * 1000;
 const NOW = 1_800_000_000_000;
@@ -14,7 +14,7 @@ type Cards = Parameters<typeof agentList>[0]['cards'];
 const state = (presence: Record<string, Presence>, cards: Cards = []) => ({ cards, presence });
 
 /** A card summary, cut to the fields the section reads. */
-const card = (agent: string, origin: { name?: string; cwd?: string }, createdAt = NOW - HOUR) =>
+const card = (agent: string, origin: { name?: string; cwd?: string; host?: string; herdrWorkspace?: string }, createdAt = NOW - HOUR) =>
   ({ id: `c-${agent}`, agent, kind: 'ask', title: 'Deploy now?', priority: 'soon', deliver: 'stream', version: 1, createdAt, updatedAt: createdAt, origin, rev: 'r' }) as unknown as NonNullable<Cards>[number];
 
 describe('the agents the section lists', () => {
@@ -25,6 +25,8 @@ describe('the agents the section lists', () => {
       name: 'storage',
       cwd: '/home/nicolas/Source/acme/api',
       pane: null,
+      workspace: null,
+      workspaceLabel: 'No herdr workspace',
       harness: null,
       host: null,
       online: true,
@@ -61,14 +63,18 @@ describe('the agents the section lists', () => {
     assert.equal(rows[0]?.label, 'Connected, but its session drops channel notifications');
   });
 
-  it('puts the connected agents first, then the one seen most recently', () => {
+  it('sorts a session that connects beside the others by its name, never above them', () => {
+    // Alphabetical wins over connected-first, so a session that comes online does not move a row the person is about to
+    // click, and neither does a session that leaves.
     const rows = agentList(state({
-      'a:old': { agent: 'a:old', online: false, lastSeen: NOW - 30 * HOUR },
-      'b:recent': { agent: 'b:recent', online: false, lastSeen: NOW - HOUR },
-      'c:away': { agent: 'c:away', online: false, lastSeen: NOW - 5 * HOUR },
-      'd:here': { agent: 'd:here', online: true, lastSeen: NOW },
+      'a:old': { agent: 'a:old', online: false, lastSeen: NOW - 30 * HOUR, origin: { name: 'alpha' } },
+      'b:recent': { agent: 'b:recent', online: false, lastSeen: NOW - HOUR, origin: { name: 'bravo' } },
+      'c:away': { agent: 'c:away', online: false, lastSeen: NOW - 5 * HOUR, origin: { name: 'charlie' } },
+      'd:here': { agent: 'd:here', online: true, lastSeen: NOW, origin: { name: 'delta' } },
     }), NOW);
-    assert.deepEqual(rows.map((r) => r.id), ['d:here', 'b:recent', 'c:away', 'a:old']);
+    assert.deepEqual(rows.map((r) => r.id), ['a:old', 'b:recent', 'c:away', 'd:here']);
+    // The one that is connected still says so, and it sorts where its name puts it.
+    assert.equal(rows[3]?.label, 'Connected now');
   });
 
   it('leaves out the inbox\'s own system agent, which is no session to send a card to', () => {
@@ -126,10 +132,10 @@ describe('the agents the section shows', () => {
   });
 
   it('keeps the row whose message field is open after that agent goes offline', () => {
-    assert.deepEqual(ids(visibleAgents(rows, '', 'pi:gone')), ['pi:here', 'claude:here', 'pi:gone']);
+    assert.deepEqual(ids(visibleAgents(rows, '', 'pi:gone')), ['pi:here', 'pi:gone', 'claude:here']);
     assert.deepEqual(ids(visibleAgents(rows, '', 'pi:here')), ['pi:here', 'claude:here'], 'a connected field keeps one row, never two');
     assert.deepEqual(ids(visibleAgents(rows, 'release', 'pi:gone')), ['pi:gone'], 'a search already reads the offline row');
-    assert.deepEqual(ids(visibleAgents(rows, 'storage', 'pi:gone')), ['claude:here', 'pi:gone'], 'a search that does not name the open row keeps it anyway');
+    assert.deepEqual(ids(visibleAgents(rows, 'storage', 'pi:gone')), ['pi:gone', 'claude:here'], 'a search that does not name the open row keeps it anyway');
   });
 });
 
@@ -176,7 +182,7 @@ describe('the agents a search finds', () => {
   });
 
   it('keeps the order of the section among the agents it finds', () => {
-    assert.deepEqual(ids(searchAgents(rows, '/')), ['claude:regal-6', 'cli:nightly']);
+    assert.deepEqual(ids(searchAgents(rows, '/')), ['cli:nightly', 'claude:regal-6']);
   });
 });
 
@@ -195,5 +201,108 @@ describe('the rows a search found', () => {
     const live = { 'pi:here': { agent: 'pi:here', online: true, lastSeen: NOW } } as Record<string, Presence>;
     const stale = { agent: 'pi:here', online: false, lastSeen: NOW - HOUR } as Presence;
     assert.equal(withPresence(live, [stale]), live, 'the state is the later read, and its row wins');
+  });
+});
+
+describe('the workspaces the section groups the agents by', () => {
+  // The label a person reads for one workspace, on one machine: the group a session with no workspace joins is named
+  // too, so every row sits under a heading.
+  const at = (agent: string, name: string, workspace?: string, host = 'laptop') =>
+    ({ agent, online: true, lastSeen: NOW, origin: { name, host, ...(workspace ? { herdrWorkspace: workspace } : {}) } }) as Presence;
+
+  const rows = agentList(state({
+    'claude:alpha': at('claude:alpha', 'alpha', 'main', 'hawthorne'),
+    'pi:beta': at('pi:beta', 'beta', 'main', 'hawthorne'),
+    'pi:zulu': at('pi:zulu', 'zulu', 'main', 'studio'),
+    'claude:charlie': at('claude:charlie', 'charlie', 'api'),
+    'claude:delta': at('claude:delta', 'delta', 'api'),
+    'pi:echo': at('pi:echo', 'echo', 'release'),
+    'cli:xray': at('cli:xray', 'xray'),
+    'cli:yankee': at('cli:yankee', 'yankee'),
+  }), NOW);
+
+  it('sorts the workspaces by the label a person reads, and the agents of each one by name', () => {
+    // A session that connects does not move above one that does, so the order reads the same every time it is drawn.
+    assert.deepEqual(agentGroups(rows).map((g) => g.label), ['api', 'main on hawthorne', 'main on studio', 'No herdr workspace', 'release']);
+    assert.deepEqual(agentGroups(rows).map((g) => g.agents.map((a) => a.name)), [
+      ['charlie', 'delta'], ['alpha', 'beta'], ['zulu'], ['xray', 'yankee'], ['echo'],
+    ]);
+    assert.deepEqual(rows.map((a) => a.id), ['claude:charlie', 'claude:delta', 'claude:alpha', 'pi:beta', 'pi:zulu', 'cli:xray', 'cli:yankee', 'pi:echo']);
+  });
+
+  it('reads the workspace its presence row reports, before the one its newest card carried', () => {
+    const carried = agentList(state(
+      { 'pi:k1': { agent: 'pi:k1', online: true, lastSeen: NOW, origin: { name: 'one', host: 'laptop', herdrWorkspace: 'api' } } as Presence },
+      [card('pi:k1', { name: 'one', herdrWorkspace: 'main' })],
+    ), NOW);
+    assert.equal(carried[0]?.workspace, 'api', 'the row a connection keeps is the later report');
+    const fellBack = agentList(state(
+      { 'pi:k2': { agent: 'pi:k2', online: false, lastSeen: NOW - HOUR, origin: { name: 'two', host: 'laptop' } } as Presence },
+      [card('pi:k2', { name: 'two', herdrWorkspace: 'main' })],
+    ), NOW);
+    assert.equal(fellBack[0]?.workspace, 'main', 'a row that reports no workspace leaves the card to say where it ran');
+    const newest = agentList(state({}, [
+      card('cli:k3', { name: 'three', herdrWorkspace: 'old' }, NOW - 5 * HOUR),
+      card('cli:k3', { name: 'three', herdrWorkspace: 'new' }, NOW - HOUR),
+    ]), NOW);
+    assert.equal(newest[0]?.workspace, 'new', 'the newest card that carried a workspace decides it');
+  });
+
+  it("reads a label two machines share with its host, and one machine's label alone", () => {
+    const shared = agentList(state({
+      'pi:one': { agent: 'pi:one', online: true, lastSeen: NOW, origin: { name: 'one', host: 'studio', herdrWorkspace: 'main' } } as Presence,
+      'pi:two': { agent: 'pi:two', online: true, lastSeen: NOW, origin: { name: 'two', host: 'hawthorne', herdrWorkspace: 'main' } } as Presence,
+      'pi:three': { agent: 'pi:three', online: true, lastSeen: NOW, origin: { name: 'three', host: 'laptop', herdrWorkspace: 'api' } } as Presence,
+    }), NOW);
+    assert.deepEqual(agentGroups(shared).map((g) => g.label), ['api', 'main on hawthorne', 'main on studio']);
+  });
+
+  it('puts an agent whose session reported no workspace in the group named for that', () => {
+    const none = agentList(state({ 'pi:loose': { agent: 'pi:loose', online: true, lastSeen: NOW, origin: { name: 'loose' } } as Presence }), NOW);
+    assert.equal(none[0]?.workspace, null);
+    assert.equal(none[0]?.workspaceLabel, 'No herdr workspace');
+    assert.deepEqual(agentGroups(none), [{ key: 'No herdr workspace', workspace: null, label: 'No herdr workspace', agents: none }]);
+  });
+
+  it('finds an agent by the workspace it runs in', () => {
+    assert.deepEqual(searchAgents(rows, 'hawthorne').map((a) => a.id), ['claude:alpha', 'pi:beta']);
+    assert.deepEqual(searchAgents(rows, 'release').map((a) => a.id), ['pi:echo']);
+  });
+});
+
+describe('what a workspace selection sends and says', () => {
+  const group = { key: 'api', workspace: 'api', label: 'api', agents: [
+    { id: 'claude:charlie', name: 'charlie' },
+    { id: 'claude:delta', name: 'delta' },
+  ] as ReturnType<typeof agentList> };
+
+  it('names every agent the choice resolved to, and says the cards went', () => {
+    assert.equal(
+      workspaceNotice('api', [{ name: 'charlie', deliveredAt: NOW }, { name: 'delta', deliveredAt: NOW }]),
+      'Sent to 2 agents in api: charlie, delta. Their cards are on their streams now.',
+    );
+    assert.equal(
+      workspaceNotice('api', [{ name: 'charlie', deliveredAt: NOW }]),
+      'Sent to 1 agent in api: charlie. The card is on its stream now.',
+    );
+  });
+
+  it('says which agent the card waits for, and which one it did not reach at all', () => {
+    assert.equal(
+      workspaceNotice('api', [{ name: 'charlie', deliveredAt: NOW }, { name: 'delta' }]),
+      'Sent to 2 agents in api: charlie, delta. Waiting for delta: the card arrives when its session connects.',
+    );
+    assert.equal(
+      workspaceNotice('api', [{ name: 'charlie', deliveredAt: NOW }, { name: 'delta', error: 'the inbox answered 500' }]),
+      'Sent to 1 agent in api: charlie. The card did not go to delta: the inbox answered 500.',
+    );
+    assert.equal(
+      workspaceNotice('api', [{ name: 'charlie', error: 'the inbox answered 500' }, { name: 'delta', error: 'the inbox answered 500' }]),
+      'No card went to an agent in api. The card did not go to charlie: the inbox answered 500. The card did not go to delta: the inbox answered 500.',
+    );
+  });
+
+  it('keeps the order of the group, so the sentence reads as the list does', () => {
+    assert.equal(group.agents.map((a) => a.id).join(' '), 'claude:charlie claude:delta');
   });
 });

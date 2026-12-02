@@ -12,7 +12,7 @@ import { naturalSize, zoomSize, zoomedSvg } from './zoom.js';
 import { CEILINGS, DEFAULT_CEILING, clock, DISMISS, GRANT_IDLE_MS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, sealedNowhere, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
 
 import { agentName, presenceOf, triageState, waitingAnswer } from './queue.js';
-import { agentList, harnessName, searchAgents, visibleAgents, withPresence } from './agents.js';
+import { agentGroups, agentList, harnessName, searchAgents, visibleAgents, workspaceNotice, withPresence } from './agents.js';
 import { linkOutcome } from './details.js';
 import { drawStrips, onPastedChange, pastedImages } from './paste-images.js';
 import { skipAria, skipKeyName } from './shortcuts.js';
@@ -1191,12 +1191,14 @@ export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forwa
       onChange: (e) => setQuery(e.target.value),
     }),
     !agents.length && h('p', { className: 'muted' }, 'No other agent has connected to this inbox or posted a card here.'),
-    matches.length > 0 && h('ul', { className: 'forward-agents' }, matches.map((a) => h('li', { key: a.id, className: a.online ? 'forward-agent' : 'forward-agent offline' },
-      h('label', null,
-        h('input', { type: 'radio', name: handOver ? 'hand-over-agent' : 'forward-agent', value: a.id, checked: to === a.id, onChange: () => setTo(a.id) }),
-        h('span', { className: 'forward-name' }, a.name),
-        h('span', { className: 'forward-facts' }, [harnessName(a.harness), a.host].filter(Boolean).join(' · ')),
-        h('span', { className: `forward-state ${a.status}`, title: a.label }, a.online ? 'Connected now' : a.label))))),
+    matches.length > 0 && h('ul', { className: 'forward-agents' }, agentGroups(matches).map((group) => h('li', { key: group.key, className: 'forward-workspace' },
+      h('div', { className: 'forward-workspace-name' }, group.label),
+      h('ul', { className: 'forward-agents-group' }, group.agents.map((a) => h('li', { key: a.id, className: a.online ? 'forward-agent' : 'forward-agent offline' },
+        h('label', null,
+          h('input', { type: 'radio', name: handOver ? 'hand-over-agent' : 'forward-agent', value: a.id, checked: to === a.id, onChange: () => setTo(a.id) }),
+          h('span', { className: 'forward-name' }, a.name),
+          h('span', { className: 'forward-facts' }, [harnessName(a.harness), a.host].filter(Boolean).join(' · ')),
+          h('span', { className: `forward-state ${a.status}`, title: a.label }, a.online ? 'Connected now' : a.label)))))))),
     agents.length > 0 && !matches.length && h('p', { className: 'muted' }, query.trim()
       ? 'No agent matches this search.'
       : 'No agent is connected now. Type a name to find one that is offline.'),
@@ -2201,9 +2203,9 @@ export function AllAgents({ state, pins = [], onTogglePin = () => {}, open: star
         onChange: (e) => setQuery(e.target.value),
       }),
       someone && (matches.length
-        ? h('ul', { className: 'agents-list', 'aria-label': AGENTS_LABEL }, matches.map((a) => h(AgentRow, {
-          key: a.id, agent: a, pinned: pinnedAgent(a.id), showId: sameName(a), onTogglePin,
-          writing: writing === a.id, onWrite: () => setWriting((now) => (now === a.id ? null : a.id)), onClose: () => setWriting(null),
+        ? h('ul', { className: 'agents-list', 'aria-label': AGENTS_LABEL }, agentGroups(matches).map((group) => h(WorkspaceGroup, {
+          key: group.key, group, pinnedAgent, sameName, onTogglePin,
+          writing, onWrite: (id) => setWriting((now) => (now === id ? null : id)), onClose: () => setWriting(null),
         })))
         : h('p', { className: 'note muted' }, query.trim()
           ? 'No agent matches this search.'
@@ -2211,6 +2213,65 @@ export function AllAgents({ state, pins = [], onTogglePin = () => {}, open: star
       // The inbox answers a search with the agents it saw most recently, so a broad word says the list is cut.
       found.more && h('p', { className: 'note muted agents-more' }, 'More agents match this search. Type more of the name to narrow it.'),
       !someone && h('p', { className: 'note muted' }, 'Nobody to send to: no agent has connected to this inbox yet.')));
+}
+
+/** One workspace of the list, with the agents that run in it indented under its heading. The heading sends one message
+ * to every agent of the workspace that is online now, and its confirmation names each one, so a person who meant the
+ * whole workspace reads whom the cards went to. An agent with no workspace sits in the group named for that, which is no
+ * workspace to send a message to as a whole, and only offers its rows. */
+function WorkspaceGroup({ group, pinnedAgent, sameName, onTogglePin, writing, onWrite, onClose }) {
+  const [text, setText] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+  const [result, setResult] = React.useState(null);
+  // The agents a card reaches now: a workspace whose rows are all offline, which a search shows, sends to none.
+  const online = group.agents.filter((a) => a.online);
+  const composeKey = `workspace:${group.key}`;
+  const draft = text.trim();
+  async function sendAll(e) {
+    e.preventDefault();
+    if (!draft || busy) return;
+    const sent = draft;
+    setBusy(true);
+    setResult(null);
+    const outcomes = [];
+    // One card per agent, in the order of the list, so the line under the heading names them as the rows read.
+    for (const agent of online) {
+      try {
+        const body = await sendAgentCard(agent.id, sent);
+        outcomes.push({ name: agent.name, deliveredAt: body.deliveredAt });
+      } catch (err) {
+        outcomes.push({ name: agent.name, error: String((err && err.message) || err) });
+      }
+    }
+    setText((current) => (current.trim() === sent ? '' : current));
+    setResult({ ok: outcomes.every((o) => !o.error), message: workspaceNotice(group.label, outcomes) });
+    setBusy(false);
+  }
+  const names = online.map((a) => a.name).join(', ');
+  return h('li', { className: group.workspace === null ? 'agent-workspace unnamed' : 'agent-workspace', 'data-workspace': group.key },
+    h('div', { className: 'workspace-line' },
+      h('span', { className: 'workspace-name', title: group.workspace === null ? 'Its session reported no herdr workspace' : group.key }, group.label),
+      // A workspace is a recipient of its own, so one message reaches every agent in it that is online now.
+      online.length > 0 && h('button', {
+        type: 'button', className: 'btn workspace-send', 'aria-expanded': writing === composeKey,
+        'aria-label': `Send a card to the ${online.length === 1 ? 'agent' : `${online.length} agents`} of ${group.label} online now`,
+        onClick: () => onWrite(composeKey),
+      }, online.length === 1 ? 'Send' : `Send to all ${online.length}`)),
+    online.length > 0 && writing === composeKey && h('form', { className: 'agent-compose workspace-compose', onSubmit: sendAll },
+      h('textarea', {
+        rows: 2, 'aria-label': `Message to ${group.label}`, value: text, placeholder: `Message to ${names}`,
+        onChange: (e) => setText(e.target.value),
+        onKeyDown: (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) sendAll(e); },
+      }),
+      h('p', { className: 'workspace-recipients muted' }, `Goes to ${names}.`),
+      h('div', { className: 'agent-compose-actions' },
+        h('button', { type: 'submit', className: 'btn primary', disabled: busy || !draft }, busy ? 'Sending\u2026' : 'Send'),
+        h('button', { type: 'button', className: 'btn', onClick: () => { onClose(); setResult(null); } }, 'Cancel'))),
+    result && h('p', { className: result.ok ? 'note ok agent-result' : 'note warn agent-result', role: 'status' }, result.message),
+    h('ul', { className: 'agents-group', 'aria-label': group.label }, group.agents.map((a) => h(AgentRow, {
+      key: a.id, agent: a, pinned: pinnedAgent(a.id), showId: sameName(a), onTogglePin, writing: writing === a.id,
+      onWrite: () => onWrite(a.id), onClose,
+    }))));
 }
 
 /** One agent of the list: the name its session reports, its id, what presence says, and where its newest card said it

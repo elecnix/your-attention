@@ -645,6 +645,17 @@
   .all-agents .agent-compose textarea, .send-dialog .agent-compose textarea { width: 100%; font: inherit; font-size: calc(14px * var(--text-scale)); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; resize: vertical; }
   .all-agents .agent-compose-actions, .send-dialog .agent-compose-actions { display: flex; gap: 6px; justify-content: flex-end; }
   .all-agents .agent-result { margin: 4px 0 0; font-size: calc(12px * var(--text-scale)); }
+  /* The list is grouped by workspace: its heading reads as the quiet capital label of the queue's other headings, and the
+     agents that run in it sit indented under it, so one heading covers the rows below. */
+  .all-agents .agent-workspace { margin-top: 4px; }
+  .all-agents .workspace-line { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 2px 6px; border-bottom: 1px solid var(--line); }
+  .all-agents .workspace-name { flex: 1 1 auto; min-width: 0; font-size: calc(11px * var(--text-scale)); letter-spacing: .05em; text-transform: uppercase; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .all-agents .agent-workspace.unnamed .workspace-name { font-style: italic; }
+  .all-agents .workspace-send { flex: none; font-size: calc(12px * var(--text-scale)); padding: 1px 7px; }
+  .all-agents .agents-group { list-style: none; margin: 0; padding: 0 0 0 12px; display: flex; flex-direction: column; gap: 2px; }
+  .all-agents .workspace-compose { margin: 4px 0 4px 12px; }
+  .all-agents .workspace-recipients { margin: 0; font-size: calc(11px * var(--text-scale)); }
+  .all-agents .agent-workspace .agent-result { margin-left: 12px; }
   /* Forwarding a waiting card: a quiet button under the notes that say how the card changed hands, and the dialog that
      lists the agents a card can go to, each with the harness and the machine its session reported. */
   .forward-row { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin: 2px 0 4px; }
@@ -665,6 +676,10 @@
   .forward-dialog .forward-facts { font-size: calc(12px * var(--text-scale)); color: var(--muted); }
   .forward-dialog .forward-state { margin-left: auto; font-size: calc(11px * var(--text-scale)); color: var(--muted); }
   .forward-dialog .forward-state.online { color: var(--ok); }
+  /* The picker reads in the same groups as the Agents section, so a person picking here reads where each agent runs. */
+  .forward-dialog .forward-workspace { list-style: none; }
+  .forward-dialog .forward-workspace-name { margin: 6px 0 2px; font-size: calc(11px * var(--text-scale)); letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+  .forward-dialog .forward-agents-group { list-style: none; margin: 0; padding: 0 0 0 12px; display: flex; flex-direction: column; gap: 2px; }
   /* A phone: the bar scrolls away, the title, the status and the links share the first row, and every control is big enough for a thumb. */
   @media (max-width: 760px) {
     /* One page scroll on a phone: the queue grows with its cards instead of scrolling inside itself. */

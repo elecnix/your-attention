@@ -310,3 +310,75 @@ test('searches an inbox whose every row is gone for days, where the state sends 
   await search(page).fill('stor');
   await expect(row(page, 'storage')).toContainText('Last seen');
 });
+
+/** The headings of the section's groups, in the order they draw. */
+const workspaces = (page: Page) => section(page).locator('.agent-workspace');
+/** The headings' labels as the page writes them: the style sets them in capitals, and the label a person searches by is
+ * the one the workspace has. */
+const workspaceNames = (page: Page) => section(page).locator('.agent-workspace .workspace-name').evaluateAll((els) => els.map((el) => el.textContent || ''));
+
+test('groups the agents by the workspace they run in, alphabetically at both levels, and indents each agent under its workspace', async ({ page }) => {
+  // Three workspaces, one of them on two machines, and a session that reported none: the person reads one heading per
+  // workspace and the agents inside it by name, so the list reads the same however presence moves.
+  const sessions: [string, string, string | undefined, string][] = [
+    ['pi:alpha', 'alpha', 'main', 'hawthorne'],
+    ['pi:beta', 'beta', 'main', 'hawthorne'],
+    ['pi:zulu', 'zulu', 'main', 'studio'],
+    ['pi:charlie', 'charlie', 'api', 'laptop'],
+    ['pi:delta', 'delta', 'api', 'laptop'],
+    ['pi:echo', 'echo', 'release', 'laptop'],
+    ['cli:xray', 'xray', undefined, 'laptop'],
+  ];
+  const streams = sessions.map(([agent, name, herdrWorkspace, host]) => inbox.listen(agent, { harness: agent.slice(0, agent.indexOf(':')), name, host, ...(herdrWorkspace ? { herdrWorkspace } : {}) }));
+  await expand(page);
+
+  await expect.poll(() => workspaceNames(page)).toEqual(['api', 'main on hawthorne', 'main on studio', 'No herdr workspace', 'release']);
+  const groups = workspaces(page);
+  await expect(groups.first().locator('.agent-name')).toHaveText(['charlie', 'delta']);
+  await expect(groups.nth(1).locator('.agent-name')).toHaveText(['alpha', 'beta']);
+  await expect(groups.nth(2).locator('.agent-name')).toHaveText(['zulu']);
+  await expect(groups.nth(3).locator('.agent-name')).toHaveText(['xray']);
+  await expect(groups.nth(4).locator('.agent-name')).toHaveText(['echo']);
+  // Each agent is indented under its workspace, so the heading reads as the group its rows belong to.
+  const [heading, agent] = await Promise.all([groups.first().locator('.workspace-name').boundingBox(), groups.first().locator('.agent-name').first().boundingBox()]);
+  expect(agent!.x).toBeGreaterThan(heading!.x + 8);
+  // A person finds a workspace by its name, as they find an agent by its name.
+  await search(page).fill('hawthorne');
+  await expect.poll(() => workspaceNames(page)).toEqual(['main on hawthorne']);
+  for (const s of streams) s.stop();
+});
+
+test('sends one card to every agent of a workspace online now, and names each one it went to', async ({ page }) => {
+  const alpha = inbox.listen('pi:alpha', { harness: 'pi', name: 'alpha', host: 'laptop', herdrWorkspace: 'api' });
+  const delta = inbox.listen('pi:delta', { harness: 'pi', name: 'delta', host: 'laptop', herdrWorkspace: 'api' });
+  const echo = inbox.listen('pi:echo', { harness: 'pi', name: 'echo', host: 'laptop', herdrWorkspace: 'release' });
+  await expand(page);
+
+  const api = workspaces(page).filter({ hasText: 'api' }).first();
+  await api.getByRole('button', { name: 'Send a card to the 2 agents of api online now' }).click();
+  await expect(api.getByRole('button', { name: 'Send a card to the 2 agents of api online now' })).toHaveText('Send to all 2');
+  // The field names every agent the choice resolved to before the person sends, so the message says whom it reaches.
+  await expect(api.locator('.workspace-recipients')).toHaveText('Goes to alpha, delta.');
+  await api.getByRole('textbox', { name: 'Message to api' }).fill('Rebase on main before you deploy.');
+  await api.getByRole('button', { name: 'Send', exact: true }).click();
+  // The confirmation names each agent, and the cards went one per agent, never to the workspace next door.
+  await expect(api.locator('.agent-result')).toHaveText('Sent to 2 agents in api: alpha, delta. Their cards are on their streams now.');
+  await expect.poll(() => cardEvents(alpha.events).length).toBe(1);
+  await expect.poll(() => cardEvents(delta.events).length).toBe(1);
+  expect(cardEvents(alpha.events)[0]?.card.title).toBe('Rebase on main before you deploy.');
+  expect(cardEvents(echo.events).length).toBe(0);
+  for (const s of [alpha, delta, echo]) s.stop();
+});
+
+test('offers no workspace send for a workspace whose agents are all offline, which a search shows', async ({ page }) => {
+  await inbox.agent.post({ agent: 'pi:gone', title: 'Which region first?', origin: { harness: 'pi', name: 'gone', host: 'laptop', herdrWorkspace: 'archive' } });
+  await expand(page);
+  await search(page).fill('gone');
+  await expect.poll(() => workspaceNames(page)).toEqual(['archive']);
+  const archive = workspaces(page).first();
+  // Its row is there to read and to write to one agent, and one message to the workspace as a whole is off: nobody in it
+  // takes a card now.
+  await expect(archive.locator('.agent-row')).toHaveCount(1);
+  await expect(archive.getByRole('button', { name: /of archive online now/ })).toHaveCount(0);
+  await expect(archive.getByRole('button', { name: 'Send gone a card' })).toBeVisible();
+});

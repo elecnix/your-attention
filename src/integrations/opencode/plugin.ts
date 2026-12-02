@@ -7,7 +7,7 @@
 import os from 'node:os';
 import { Client, describeAdvice, describeAnswer, describeHandedOver, describeOpenCards, describeReassigned, describeReturned, describeSentCard, loadConfig, NO_INBOX, waitForConfig } from '../../client.ts';
 import type { AgentEvent, Origin } from '../../core/types.ts';
-import { herdrPlace } from '../herdr/place.ts';
+import { herdrPlace, workspaceWatch } from '../herdr/place.ts';
 import { runTool } from '../run-tool.ts';
 import { saveAnswerImages } from '../images.ts';
 import { SecretRequests } from '../secrets.ts';
@@ -154,7 +154,7 @@ export function createPlugin(z: unknown) {
         const sealed = await secrets.receive(ev.card, ev.answer);
         const what = `The person answered card "${ev.card.title}" (id ${ev.card.id}):\n${describeAnswer(ev.card, ev.answer, await saveAnswerImages(box, agentOf(session), ev.answer))}${sealed ? `\n${sealed}` : ''}${describeOpenCards(ev.openCards)}`;
         await send(session, `[your-attention answer ${ev.id}] ${what}`);
-      }, stop.signal, 'auto', { origin: { harness: 'opencode', session, host: os.hostname(), herdrPane: process.env['HERDR_PANE_ID'] } }).catch(() => {});
+      }, stop.signal, 'auto', { origin: () => ({ harness: 'opencode', session, host: os.hostname(), herdrPane: process.env['HERDR_PANE_ID'], ...(workspaceOf() ? { herdrWorkspace: workspaceOf() } : {}) }) }).catch(() => {});
     };
     const follow = (session: string): void => {
       if (followed.has(session)) return;
@@ -178,6 +178,9 @@ export function createPlugin(z: unknown) {
       if (mine) follow(session);
     };
 
+    // The workspace the pane sits in, read ahead: the pane is fixed for the process, and each connection reports it, so
+    // the Agents section groups this session where it runs.
+    const workspaceOf = workspaceWatch(process.env['HERDR_PANE_ID']);
     const origin = async (ctx: ToolContext): Promise<Origin> => {
       const title = await client.session.get({ path: { id: ctx.sessionID } }).then((r) => r.data?.title, () => undefined);
       const pane = process.env['HERDR_PANE_ID'];

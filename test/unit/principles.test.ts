@@ -82,7 +82,7 @@ describe('principles', () => {
     // the search reads all of them, anywhere in the field, and the pane comes from the connection presence keeps.
     const panel = fs.readFileSync(path.join(ROOT, 'web/agents.js'), 'utf8');
     const search = /export function searchAgents[\s\S]*?\n}\n/.exec(panel)?.[0] ?? '';
-    assert.match(search, /\[a\.name, a\.id, a\.cwd, a\.pane\]/, 'the search reads the name, the id, the directory and the pane');
+    assert.match(search, /\[a\.name, a\.id, a\.cwd, a\.pane, a\.workspaceLabel\]/, 'the search reads the name, the id, the directory, the pane and the workspace the section groups by');
     assert.match(search, /includes\(q\)/, 'a match reads anywhere in a field, not only at its start');
     assert.match(panel, /p\.origin\.herdrPane/, 'the pane of a row is the one its presence carries');
   });

@@ -5110,8 +5110,8 @@ export class Inbox {
     return { presence, hidden };
   }
 
-  /** GET /v1/agents?q=: the presence rows whose id, session name or pane carries a search, newest connection first, the
-   * ones a connection holds now ahead of them. The Agents section reads every agent the inbox knows, offline ones
+  /** GET /v1/agents?q=: the presence rows whose id, session name, workspace or pane carries a search, newest connection
+   * first, the ones a connection holds now ahead of them. The Agents section reads every agent the inbox knows, offline ones
    * included, and the state sends only the rows a client reads, so a session that left days ago is found here. An empty
    * search answers nothing: the section lists the online rows from the state itself. */
   findAgents(query: string): { agents: Presence[]; more: boolean } {
@@ -5119,7 +5119,7 @@ export class Inbox {
     if (!q) return { agents: [], more: false };
     const rows = this.store.list<Presence>('presence')
       .filter((p) => p.agent !== SYSTEM_AGENT)
-      .filter((p) => [p.agent, p.origin?.name, p.origin?.handle, p.origin?.herdrPane].some((v) => typeof v === 'string' && v.toLowerCase().includes(q)))
+      .filter((p) => [p.agent, p.origin?.name, p.origin?.handle, p.origin?.herdrPane, p.origin?.herdrWorkspace].some((v) => typeof v === 'string' && v.toLowerCase().includes(q)))
       .sort((a, b) => Number(b.online) - Number(a.online) || (b.leftAt ?? b.lastSeen) - (a.leftAt ?? a.lastSeen));
     return { agents: rows.slice(0, AGENT_SEARCH_LIMIT).map(publicPresence), more: rows.length > AGENT_SEARCH_LIMIT };
   }
@@ -5530,8 +5530,9 @@ function quote(text: string): string {
 
 const ORIGIN_FIELDS = ['harness', 'session', 'name', 'handle', 'host', 'cwd', 'herdrPane', 'herdrWorkspace', 'herdrTab'] as const;
 
-/** The origin fields a presence row keeps: what labels a session on a card, and what opens its pane. */
-const PRESENCE_ORIGIN_FIELDS = ['harness', 'session', 'name', 'handle', 'host', 'herdrPane'] as const;
+/** The origin fields a presence row keeps: what labels a session on a card, what opens its pane, and the workspace the
+ * Agents section groups it by. The tab label stays a card's, since the list groups by the workspace alone. */
+const PRESENCE_ORIGIN_FIELDS = ['harness', 'session', 'name', 'handle', 'host', 'herdrPane', 'herdrWorkspace'] as const;
 
 /** A post's tags as the merge reads them: an object of values, or nothing. A client that sends anything else keeps the
  * tags it sent on the card, as it always did. */

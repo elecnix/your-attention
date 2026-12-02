@@ -13,6 +13,11 @@ export interface ListedAgent {
   cwd: string | null;
   /** The herdr pane the session reported with its connection, when presence carries one. */
   pane: string | null;
+  /** The herdr workspace the session runs in: the one its connection reported, else the one its newest card carried. */
+  workspace: string | null;
+  /** The heading its group reads: the workspace label, `label on host` where two machines share a label, or the name of
+   * the group an agent with no workspace belongs to. */
+  workspaceLabel: string;
   /** The harness and the machine the session reported with its connection, when presence carries them. */
   harness: string | null;
   host: string | null;
@@ -42,3 +47,23 @@ export function visibleAgents(agents: ListedAgent[], query: string, keep?: strin
 /** The agents whose name, id, working directory or pane carries the search, in the order the list has them. A match
  * reads anywhere in a field and ignores case, and an empty search keeps every agent. */
 export function searchAgents(agents: ListedAgent[], query: string): ListedAgent[];
+
+/** The group an agent joins when its session reported no herdr workspace. */
+export const NO_WORKSPACE: string;
+
+/** One workspace of the section, with the agents in it, in the list's own order. */
+export interface AgentGroup {
+  /** The heading, which is also the key of the group. */
+  key: string;
+  /** The herdr workspace the group's agents run in, or null for the agents that reported none. */
+  workspace: string | null;
+  label: string;
+  agents: ListedAgent[];
+}
+
+/** The rows in the groups the section draws: each workspace with the agents in it, then the agents that reported none. */
+export function agentGroups(rows: ListedAgent[]): AgentGroup[];
+
+/** What the person reads after one message went to every agent of a workspace: the agents the choice resolved to by
+ * name, then which cards are on their streams, which wait for a session, and which did not go. */
+export function workspaceNotice(label: string, outcomes: { name: string; deliveredAt?: number; error?: string }[]): string;

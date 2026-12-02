@@ -64,7 +64,7 @@ export interface CardSummary {
   /** The session name, for the agent's name in the list, its handle, which tells two sessions of one folder apart, its
    * harness, which priority rules read, and the working directory it reported, which the panel that sends an agent a
    * card shows. */
-  origin?: { name?: string; handle?: string; harness?: string; cwd?: string };
+  origin?: { name?: string; handle?: string; harness?: string; cwd?: string; host?: string; herdrWorkspace?: string };
   /** On a system card an agent's request made: that agent, whose session the origin names. */
   proposedBy?: string;
   from?: string;
@@ -103,8 +103,10 @@ export function summarize(card: Card, answer: Answer | undefined): CardSummary {
   // so a row written under one limit reads correctly under the next, and a tag stored longer still reads as itself.
   const tags = cleanTags(card.tags, MAX_TAG_CHARS_LIMIT);
   const o = card.origin;
-  const origin = o && (o.name || o.handle || o.harness || o.cwd)
-    ? { ...(o.name ? { name: o.name } : {}), ...(o.handle ? { handle: o.handle } : {}), ...(o.harness ? { harness: o.harness } : {}), ...(o.cwd ? { cwd: o.cwd } : {}) }
+  // The workspace and the machine ride with it, because the Agents section groups a session by where it runs even when
+  // its presence row reported neither: a session on another machine, whose row this inbox never kept.
+  const origin = o && (o.name || o.handle || o.harness || o.cwd || o.host || o.herdrWorkspace)
+    ? { ...(o.name ? { name: o.name } : {}), ...(o.handle ? { handle: o.handle } : {}), ...(o.harness ? { harness: o.harness } : {}), ...(o.cwd ? { cwd: o.cwd } : {}), ...(o.host ? { host: o.host } : {}), ...(o.herdrWorkspace ? { herdrWorkspace: o.herdrWorkspace } : {}) }
     : undefined;
   return {
     id: card.id, agent: card.agent, kind: card.kind, title: card.title, priority: card.priority, asked: card.asked, status: card.status, statusAt: card.statusAt, rating: card.rating, tags, origin,
