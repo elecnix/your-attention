@@ -39,7 +39,7 @@ An extension dials in like an agent: `GET /v1/extensions/stream?name=<name>&hook
 
 | Hook | When | What an extension may do |
 | -- | -- | -- |
-| `card.created` | Before the person sees a new or revised agent card. The call includes the card and the presence of the person. | Answer `POST /v1/hooks/<call id> {verdict, reason, advice}` with `pass`, `hold` or `return`. |
+| `card.created` | Before the person sees a new agent card, and again when an agent revises a card the person already has. That revision shows at once, under the badge that says the extension is checking it again, and the card keeps its state while the hook decides. The call includes the card and the presence of the person. | Answer `POST /v1/hooks/<call id> {verdict, reason, advice}` with `pass`, `hold` or `return`. |
 | `answer.saved` | After the person saves an answer. | Observe only. |
 | `card.changed` | After each change to one card, including its post and its close. The call includes the card, and the state that the person sees. A change about many cards at once, such as clearing the inbox, sends none. | Observe only, and an extension whose connection registered on the hook may send that card back to its agent with `POST /v1/cards/<id>/return` while the card is `open`. |
 | `person.changed` | When a page opens, closes, hides or shows another card. | Observe only. |
