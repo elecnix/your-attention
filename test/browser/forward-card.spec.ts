@@ -148,9 +148,10 @@ test('forwards an answered card without touching its answer, which stays with th
     // The answer stays where it was.
     expect(await holder('fwd-answered')).toBe('claude:kid');
     expect(await stateOf('fwd-answered')).toBe('answered');
-    // The copy itself reaches that agent, and only after that can the check say the answer did not follow it.
+    // The copy itself reaches that agent, and the check that the answer did not follow it gives a delivery that would
+    // trail the copy time to arrive: an assertion that sampled the stream at once would pass before it could.
     expect((await eventOn(taker, 'card')).forwardOf?.id).toBe('fwd-answered');
-    await expect.poll(() => taker.events.filter((e) => e.type !== 'hello').length).toBeGreaterThan(0);
+    await page.waitForTimeout(300);
     expect(taker.events.filter((e) => e.type === 'answer')).toHaveLength(0);
   } finally {
     taker.stop();

@@ -2,6 +2,11 @@
 import type { OtpOpen } from './otp.ts';
 
 export const PROTOCOL_VERSION = 1;
+/** The version of the events an agent's stream carries, which `hello` reports. Version 2 replaced the `forwarded` notice
+ * of a change of hands with `handed-over`, since a forward no longer moves a card. A client from before that release
+ * ignores the new notice and hears nothing of the move until its session runs a client that knows it, which is why the
+ * stream reports the version. `PROTOCOL_VERSION` names the HTTP API instead, whose routes and bodies stay as they were. */
+export const STREAM_VERSION = 2;
 
 /** The card tag limit: a card and an agent's default tags share it. */
 export const MAX_TAGS = 10;
