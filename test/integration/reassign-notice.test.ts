@@ -10,12 +10,13 @@ let h: Harness;
 before(async () => { h = await start(); });
 after(async () => { await h.stop(); });
 
-type Notice = Extract<AgentEvent, { type: 'reassigned' }>;
-const notices = (events: AgentEvent[], card: string): Notice[] => events.filter((e): e is Notice => e.type === 'reassigned' && e.card.id === card);
-type Departed = Extract<AgentEvent, { type: 'handed-over' }>;
-const departures = (events: AgentEvent[], card: string): Departed[] => events.filter((e): e is Departed => e.type === 'handed-over' && e.card.id === card);
-type Sentinel = Extract<AgentEvent, { type: 'card' }>;
-const copies = (events: AgentEvent[], card: string): Sentinel[] => events.filter((e): e is Sentinel => e.type === 'card' && e.card.text?.includes(`[[${card}]]`) === true);
+/** The events of one type a stream received about one card. The caller says how an event of that type names the card: a
+ * notice names it in `card.id`, and a forwarded copy names it in the text it carries, since its own id is the copy's. */
+const received = <T extends AgentEvent['type']>(events: AgentEvent[], type: T, named: (e: Extract<AgentEvent, { type: T }>) => boolean) =>
+  events.filter((e): e is Extract<AgentEvent, { type: T }> => e.type === type && named(e as Extract<AgentEvent, { type: T }>));
+const notices = (events: AgentEvent[], card: string) => received(events, 'reassigned', (e) => e.card.id === card);
+const departures = (events: AgentEvent[], card: string) => received(events, 'handed-over', (e) => e.card.id === card);
+const copies = (events: AgentEvent[], card: string) => received(events, 'card', (e) => e.card.text?.includes(`[[${card}]]`) === true);
 
 describe('the notice of a card that changed hands', () => {
   it('reaches the handler again on the next connection when its acknowledgment failed', async () => {

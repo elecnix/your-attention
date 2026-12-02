@@ -15,12 +15,13 @@ import { NOW, agent, cardEvents, httpInbox, owner, setup } from './fixture.ts';
 const handedOverEvents = (events: AgentEvent[]) => events.filter((e): e is Extract<AgentEvent, { type: 'handed-over' }> => e.type === 'handed-over');
 const reassignedEvents = (events: AgentEvent[]) => events.filter((e): e is Extract<AgentEvent, { type: 'reassigned' }> => e.type === 'reassigned');
 
-const rejects = (fn: () => unknown, status: number, said: RegExp): void => {
-  assert.throws(fn, (e: unknown) => e instanceof InboxError && e.status === status && said.test(e.message));
-};
+/** The refusal a test expects: an inbox error of that status whose message matches. One predicate serves the call that
+ * answers at once and the one that answers a promise, so the two helpers differ only in which assertion reads it. */
+const refusal = (status: number, said: RegExp) => (e: unknown): boolean => e instanceof InboxError && e.status === status && said.test(e.message);
+const rejects = (fn: () => unknown, status: number, said: RegExp): void => { assert.throws(fn, refusal(status, said)); };
 /** The same for a call that answers a promise, which a refusal from a route or a forward reaches as a rejection. */
 const rejectsAsync = async (fn: () => Promise<unknown>, status: number, said: RegExp): Promise<void> => {
-  await assert.rejects(fn, (e: unknown) => e instanceof InboxError && e.status === status && said.test(e.message));
+  await assert.rejects(fn, refusal(status, said));
 };
 
 describe('handing a card over to an agent the person picks', () => {
