@@ -248,6 +248,11 @@ export interface Triage {
   /** When this state began. While the inbox is still waiting, it is when the inbox called the extensions, so
    * `deadline - at` is the wait the inbox set. */
   at: number;
+  /** How long the run took, from the call to the verdict that ended it, measured by the inbox's clock. A card an inbox
+   * stored before this field keeps none, and the page shows no duration for it rather than one it works out itself. */
+  tookMs?: number;
+  /** Set when the deadline passed with no verdict, so the run measured a timeout rather than a check. */
+  timedOut?: true;
   /** A card the person already had, whose revision the hook checks again. The card stays theirs while it waits. */
   again?: boolean;
 }

@@ -1369,7 +1369,7 @@ export class Inbox {
       const reason = clean || 'Triage sent the card back.';
       const record: TriagePushback = { id: randomId(6), kind: 'returned', by: ext.reg.name, reason, version: card.version, at: now };
       const pushback = [...(card.pushback ?? []), record].slice(-PUSHBACK_LIMIT);
-      this.store.put('cards', card.id, { ...card, pushback, triage: { ...card.triage, state: 'returned', by: ext.reg.name, reason: clean, waiting: [], advice: undefined, bypass: undefined, at: now } });
+      this.store.put('cards', card.id, { ...card, pushback, triage: { ...card.triage, state: 'returned', by: ext.reg.name, reason: clean, waiting: [], advice: undefined, bypass: undefined, at: now, tookMs: now - card.triage.at } });
       return this.sendBack(card, reason, 'Triage', ext.reg.name, record.id);
     }
     const tip = handedOn ? (clean || 'Triage sent the card back.') : verdict === 'pass' ? String(advice ?? '').trim().slice(0, MAX_HOOK_TEXT) : '';
@@ -1378,10 +1378,12 @@ export class Inbox {
     const kept = [...waitingAdvice, ...(tip ? [{ by: ext.reg.name, text: tip }] : [])];
     // A bypass belongs to the verdict that reported it, so a later pass over the same card clears it.
     // A pass that leaves the card in triage keeps `at` at the moment the inbox called the extensions, so the
-    // notice for a verdict that never comes names the wait the inbox set, not the time since the last answer.
+    // notice for a verdict that never comes names the wait the inbox set, not the time since the last answer. The
+    // run's own span is measured once, from that same call to the verdict that ended it: a card the owner releases
+    // later keeps it, so the time the person held it for is never counted as triage.
     const triage = verdict === 'hold'
-      ? { ...rest, state: 'held' as const, by: ext.reg.name, reason: clean, waiting: [], bypass: undefined, at: now }
-      : { ...rest, state: waiting.length ? 'pending' as const : 'passed' as const, waiting, reason: clean || card.triage.reason, ...(waiting.length && kept.length ? { advice: kept } : {}), bypass: bypass ? true : undefined, ...(waiting.length ? {} : { at: now }) };
+      ? { ...rest, state: 'held' as const, by: ext.reg.name, reason: clean, waiting: [], bypass: undefined, at: now, tookMs: now - card.triage.at }
+      : { ...rest, state: waiting.length ? 'pending' as const : 'passed' as const, waiting, reason: clean || card.triage.reason, ...(waiting.length && kept.length ? { advice: kept } : {}), bypass: bypass ? true : undefined, ...(waiting.length ? {} : { at: now, tookMs: now - card.triage.at }) };
     const shown = this.passWithAdvice({ ...card, triage }, triage.state === 'passed' ? kept : []);
     this.emit({ type: 'change', card: card.id });
     if (shown.first) this.pushNew(shown.card);
@@ -4859,11 +4861,13 @@ export class Inbox {
         const late = (t.waiting ?? []).join(', ') || 'triage';
         const { advice = [], ...rest } = t;
         // The wait is the deadline the inbox set when it called the extensions, so the notice names the same
-        // duration the person would get by asking the extension for its timeout.
+        // duration the person would get by asking the extension for its timeout. The run's own span is what the
+        // sweep measured, which is longer when the alarm that resolves the deadline ran late.
         const within = waitText(t.deadline - t.at);
+        const tookMs = now - t.at;
         const triage = t.policy === 'fail-closed'
-          ? { ...rest, state: 'held' as const, reason: `${late} did not answer within ${within}, and its policy holds the card.`, waiting: [], at: now }
-          : { ...rest, state: 'passed' as const, reason: `${late} did not answer within ${within}, so the card went through.`, waiting: [], at: now };
+          ? { ...rest, state: 'held' as const, reason: `${late} did not answer within ${within}, and its policy holds the card.`, waiting: [], at: now, tookMs, timedOut: true as const }
+          : { ...rest, state: 'passed' as const, reason: `${late} did not answer within ${within}, so the card went through.`, waiting: [], at: now, tookMs, timedOut: true as const };
         const shown = this.passWithAdvice({ ...card, triage }, triage.state === 'passed' ? advice : []);
         this.emit({ type: 'change', card: card.id });
         if (shown.first) this.pushNew(shown.card);

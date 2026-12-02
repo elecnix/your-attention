@@ -33,8 +33,15 @@ export function reassignments(card: { reassignedFrom?: Reassignment[]; origin?: 
 /** What the receipt says about an answer that has not gone yet: why the owner holds it, why no connection carries it, or
  * the plain sentence for a session with no connection. */
 export function waitingAnswer(answer: { deliveredAt?: number | null; undelivered?: string; held?: { at: number; why: string } }): string;
-/** How triage treated a card, and the sentence the header badge shows as its tooltip. */
-export function triageState(card: { triage?: { state: string; by?: string; reason?: string; bypass?: boolean; again?: boolean } }): ['none' | 'checking' | 'done' | 'bypass', string];
+/** A span of time as the inbox writes its own waits: `30 s`, `5 min 10 s`, `10 min`. */
+export function spanText(ms: number): string;
+/** How triage treated a card, and the sentence the header badge shows as its tooltip, which says how long the run took
+ * when the inbox recorded it. */
+export function triageState(card: {
+  version?: number;
+  triage?: { state: string; by?: string; reason?: string; bypass?: boolean; tookMs?: number; timedOut?: boolean; again?: boolean };
+  pushback?: { kind: string; by: string; reason: string; version: number }[];
+}): ['none' | 'checking' | 'done' | 'bypass', string];
 export interface Queue {
   byId: Record<string, Card>;
   st(c: Card): ShownState;
