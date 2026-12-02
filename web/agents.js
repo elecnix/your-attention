@@ -34,11 +34,11 @@ export function agentList(state, now = Date.now()) {
     rows.push({
       id,
       name: agentName(id, cards, presence),
-      cwd: reported.cwd || newestCwd(cards, id),
+      cwd: reported.cwd || newestOrigin(cards, id, 'cwd'),
       // A pane is where a connection reported its session, so only presence knows one.
       pane: (p && p.origin && p.origin.herdrPane) || null,
       // The herdr workspace the session runs in: the one its connection reported, else the one its newest card carried.
-      workspace: (p && p.origin && p.origin.herdrWorkspace) || newestWorkspace(cards, id),
+      workspace: (p && p.origin && p.origin.herdrWorkspace) || newestOrigin(cards, id, 'herdrWorkspace'),
       // What the heading of its group reads, filled in once every row is known, since a label two machines share names
       // the machine.
       workspaceLabel: '',
@@ -47,7 +47,7 @@ export function agentList(state, now = Date.now()) {
       harness: (p && p.origin && p.origin.harness) || null,
       // The machine the session runs on, from the connection that serves it, else from its newest card: two machines
       // can name a workspace alike, and a send to one must never reach the other.
-      host: (p && p.origin && p.origin.host) || newestHost(cards, id),
+      host: (p && p.origin && p.origin.host) || newestOrigin(cards, id, 'host'),
       online,
       lastSeen,
       channelOff: !!p && p.channelOff === true,
@@ -128,45 +128,19 @@ function newestAt(cards, id) {
   return at;
 }
 
-/** The herdr workspace of the newest card of this agent that carried one, for a session whose connection reported none,
- * such as one that connected from another machine. */
-function newestWorkspace(cards, id) {
+/** A field of the newest card of this agent that carried it, or null. The origin of a card is where a row learns what its
+ * connection did not report: the herdr workspace of a session on another machine, the machine itself, and the working
+ * directory the panel shows. */
+function newestOrigin(cards, id, field) {
   let found = null;
   let at = -Infinity;
   for (const c of cards) {
     if (c.agent !== id) continue;
-    const o = c.origin || {};
+    const value = (c.origin || {})[field];
     const when = c.createdAt || 0;
-    if (o.herdrWorkspace && when >= at) { found = o.herdrWorkspace; at = when; }
+    if (value && when >= at) { found = value; at = when; }
   }
   return found;
-}
-
-/** The machine the newest card of this agent reported, for a row whose connection named none. */
-function newestHost(cards, id) {
-  let found = null;
-  let at = -Infinity;
-  for (const c of cards) {
-    if (c.agent !== id) continue;
-    const o = c.origin || {};
-    const when = c.createdAt || 0;
-    if (o.host && when >= at) { found = o.host; at = when; }
-  }
-  return found;
-}
-
-/** The working directory of the newest card of this agent that carried one. A presence row keeps no directory, so a
- * card is where the panel learns it. */
-function newestCwd(cards, id) {
-  let cwd = null;
-  let at = -Infinity;
-  for (const c of cards) {
-    if (c.agent !== id) continue;
-    const o = c.origin || {};
-    const when = c.createdAt || 0;
-    if (o.cwd && when >= at) { cwd = o.cwd; at = when; }
-  }
-  return cwd;
 }
 
 /** The rows the section shows. While the search is empty it lists the agents presence reports online now, because the
