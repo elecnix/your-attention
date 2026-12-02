@@ -996,13 +996,17 @@ export class Inbox {
     if (caller.role !== 'owner') throw new InboxError(403, 'only the owner starts a session');
     const card = this.getCard(cardId);
     const presence = this.store.get<Presence>('presence', card.agent);
+    // A card that changed hands, forwarded or reassigned, belongs to an agent whose session may run on another machine:
+    // its origin still describes the session that posted it, so the agent's presence row says where to start.
+    const moved = (card.reassignedFrom?.length ?? 0) > 0;
+    const from: Origin = (moved ? presence?.origin : { ...presence?.origin, ...card.origin }) ?? {};
     const [prefix, ...rest] = card.agent.split(':');
-    const harness = card.origin?.harness ?? presence?.origin?.harness ?? (rest.length ? prefix : undefined);
-    const session = card.origin?.session ?? presence?.origin?.session ?? (rest.length ? rest.join(':') : undefined);
-    const host = card.origin?.host ?? presence?.origin?.host;
+    const harness = from.harness ?? (rest.length ? prefix : undefined);
+    const session = from.session ?? (rest.length ? rest.join(':') : undefined);
+    const host = from.host;
     if (!host) throw new InboxError(409, 'this card does not say which machine its session ran on, so no spawner can start it');
     if (!harness || !session) throw new InboxError(409, 'this card does not name its harness and session, so no spawner can start it');
-    const { name, handle, herdrPane, cwd } = card.origin ?? {};
+    const { name, handle, herdrPane, cwd } = from;
     const origin = { ...(name ? { name } : {}), ...(handle ? { handle } : {}), ...(herdrPane ? { herdrPane } : {}), ...(cwd ? { cwd } : {}) };
     const r = this.spawners.request({ card: card.id, agent: card.agent, harness, session, host, origin, by: 'person', why: opts.why, at: this.now() });
     if (!r) throw new InboxError(409, `No spawner on ${host} connects to this inbox, so nothing can start this session.`);

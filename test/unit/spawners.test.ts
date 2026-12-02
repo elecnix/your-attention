@@ -279,6 +279,32 @@ describe('a start request', () => {
     assert.equal(inbox.spawners.start(r.id)?.state, 'sent');
   });
 
+  it('asks the spawners of the machine a forwarded card went to, from the presence row of its new agent', async () => {
+    const { inbox } = setup();
+    postCard(inbox);
+    const here = await pairSpawner(inbox, 'hawthorne', ['hawthorne']);
+    const there = await pairSpawner(inbox, 'vandenberg', ['vandenberg']);
+    const near = await dial(inbox, here, 'sp-h', ['hawthorne']);
+    const far = await dial(inbox, there, 'sp-v', ['vandenberg']);
+    const leave = inbox.connect(agent, 'pi:5e1', () => {}, undefined, { origin: { harness: 'pi', session: '5e1', host: 'vandenberg', name: 'release' } });
+    leave();
+    inbox.forward(owner, 'c1', { to: 'pi:5e1' });
+    const r = inbox.requestStart(owner, 'c1', { why: 'forward' });
+    assert.deepEqual([r.host, r.harness, r.session, r.agent, r.spawner], ['vandenberg', 'pi', '5e1', 'pi:5e1', 'sp-v']);
+    assert.equal(r.origin.cwd, undefined, "the folder of the session that posted the card is not the new agent's");
+    assert.equal(far.ws.of('start').length, 1);
+    assert.equal(near.ws.of('start').length, 0);
+  });
+
+  it('refuses a forwarded card whose new agent never said which machine it runs on', async () => {
+    const { inbox } = setup();
+    postCard(inbox);
+    const me = await pairSpawner(inbox, 'hawthorne', ['hawthorne']);
+    await dial(inbox, me, 'sp-h', ['hawthorne']);
+    inbox.forward(owner, 'c1', { to: 'claude:aaaa' });
+    assert.throws(() => inbox.requestStart(owner, 'c1', { why: 'forward' }), /machine/);
+  });
+
   it('refuses a frame type that only the prototype of the step table has, and writes nothing', async () => {
     const { inbox } = setup();
     postCard(inbox);
