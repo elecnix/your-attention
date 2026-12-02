@@ -284,6 +284,41 @@ describe('the hosted Cloudflare build', () => {
     assert.deepEqual([pin.set, pin.neverAsk], [false, true], '"never ask" is stored in the inbox');
   });
 
+  it('sends a spawner a start the inbox stored while it was away, and keeps its steps', async () => {
+    const res = await fetch(`${inbox}/v1/pair`, { method: 'POST', body: JSON.stringify({ name: 'reference spawner', role: 'spawner', hosts: ['hawthorne'] }) });
+    assert.equal(res.status, 201);
+    const { id } = (await res.json()) as { id: string };
+    const ownerCall = (method: string, route: string, body?: unknown) => fetch(`${inbox}${route}`, { method, headers: { authorization: `Bearer ${owner}`, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    assert.equal((await ownerCall('POST', `/v1/cards/pair-${id}/answer`, { values: { choice: 'approve' } })).status, 200);
+    const token = ((await (await fetch(`${inbox}/v1/pair/${id}`)).json()) as { token: string }).token;
+    const dial = async () => {
+      const frames: Record<string, unknown>[] = [];
+      const ws = new WebSocket(`${inbox.replace('http', 'ws')}/v1/ws?spawner=ref-1`, { headers: { authorization: `Bearer ${token}` } });
+      ws.on('message', (d) => frames.push(JSON.parse(String(d)) as Record<string, unknown>));
+      await new Promise<void>((r, j) => { ws.once('open', () => r()); ws.once('error', j); });
+      ws.send(JSON.stringify({ type: 'spawner-hello', protocol: 1, self: 'hawthorne', hosts: ['hawthorne'], harnesses: ['claude'], capabilities: ['resume'], instance: 'ci' }));
+      return { ws, frames };
+    };
+    const listed = async () => ((await (await ownerCall('GET', '/v1/spawners')).json()) as { spawners: { id: string; connected: boolean }[] }).spawners.find((s) => s.id === 'ref-1');
+    const first = await dial();
+    await until(async () => ((await listed())?.connected ? true : undefined));
+    first.ws.close();
+    await until(async () => ((await listed())?.connected === false ? true : undefined));
+    assert.equal((await ownerCall('POST', '/v1/cards', { id: 'sp1', agent: 'claude:8d93', title: 'Which one?', origin: { harness: 'claude', session: '8d93', host: 'hawthorne' } })).status, 201);
+    const asked = (await (await ownerCall('POST', '/v1/cards/sp1/start', {})).json()) as { start: { id: string; state: string } };
+    assert.equal(asked.start.state, 'stored');
+    const second = await dial();
+    const frame = await until(async () => second.frames.find((f) => f['type'] === 'start'));
+    assert.equal(frame['id'], asked.start.id);
+    second.ws.send(JSON.stringify({ type: 'start-accepted', id: asked.start.id }));
+    await until(async () => second.frames.find((f) => f['type'] === 'ack'));
+    const { starts } = (await (await ownerCall('GET', '/v1/starts?card=sp1')).json()) as { starts: { state: string; frames: { type: string }[] }[] };
+    assert.equal(starts[0]?.state, 'accepted');
+    assert.deepEqual(starts[0]?.frames.map((f) => f.type), ['start-accepted']);
+    assert.equal((await fetch(`${inbox}/v1/state`, { headers: { authorization: `Bearer ${token}` } })).status, 403, 'a spawner token reads no state');
+    second.ws.close();
+  });
+
   it('limits signed-in calls per inbox, and strangers cannot use up the owner\'s budget', async () => {
     const seed = spawnSync(WRANGLER, ['kv', 'key', 'put', 'invite:second-code-0123456789', '1 2099-01-01T00:00:00Z', '--binding', 'INVITES', '--local', '--persist-to', persist], { cwd: ROOT, env, encoding: 'utf8', shell: process.platform === 'win32' });
     assert.equal(seed.status, 0, seed.stderr);

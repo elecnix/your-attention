@@ -94,7 +94,7 @@ flowchart TB
     ET["extension-token: extension"]
   end
   subgraph INBOX["inbox: your own, on a Node server, or hosted on a Durable Object at /i/inbox-id/"]
-    DB[("SHA-256 of each token, SHA-256 of the PIN key, PIN salt, sign-in codes, pairings, answer webhook headers and signing secrets, the VAPID private key, the push subscriptions of the owner's devices, each one-time code key's label, allowlist and SHA-256 checksum, the id of each device that sealed it and the wrap that device made, with its tickets, and each secret record: ciphertext sealed to the session that received it, with its agent, name, deadline and how it ended, each passkey's credential id and public key with the origin it was made on, and one one-time challenge for a passkey sign-in")]
+    DB[("SHA-256 of each token, SHA-256 of the PIN key, PIN salt, sign-in codes, pairings, answer webhook headers and signing secrets, the VAPID private key, the push subscriptions of the owner's devices, each one-time code key's label, allowlist and SHA-256 checksum, the id of each device that sealed it and the wrap that device made, with its tickets, and each secret record: ciphertext sealed to the session that received it, with its agent, name, deadline and how it ended, each passkey's credential id and public key with the origin it was made on, and one one-time challenge for a passkey sign-in, each spawner token's approved hosts, each spawner's last hello, and each start request with the steps its spawner reported")]
   end
   subgraph OTPK["one-time code keys"]
     OK["your own inbox: otp-keys.json, mode 0600, beside owner-token. Hosted: ciphertext under the opening secret a client holds, which the inbox cannot open"]
@@ -114,6 +114,7 @@ flowchart TB
   subgraph CLIENT["paired machine: ~/.your-attention"]
     CJ["client.json: agent token"]
     OJ["owner.json: owner token, PIN-exempt"]
+    SJ["a spawner's own file: spawner token, which opens only its socket"]
   end
   PERSON(("person"))
   LF[("inbox machine's files, each one a card from this machine contains as a file: address")]
@@ -139,6 +140,8 @@ flowchart TB
   INBOX -- "unlock token" --> UT
   AT -- "bearer" --> INBOX
   CJ -- "bearer" --> INBOX
+  SJ -- "bearer, GET /v1/ws?spawner=id: a hello that lists only hosts the person approved" --> INBOX
+  INBOX -- "start frames: card id, agent, session and host, never a card's text or answer" --> SJ
   ET -- "bearer" --> INBOX
   ET -- "POST /v1/cards/id/return, while its connection is on card.changed" --> INBOX
   CJ -- "system card: webhook url and headers" --> INBOX
@@ -193,6 +196,7 @@ flowchart TB
 - The inbox stores a hash of each token, never the token. Only the machine or tab named in its box holds the secret.
 - An owner token is the only key that signs in a new browser. A browser gets one from a sign-in code, or once from `POST /new`. A sign-in code has a long form for links and an 8-character short form to type. The inbox refuses every short code for 15 minutes after 10 wrong ones. The page removes `#token=` and `#signin=` from the address bar, so a bookmarked address signs nobody in.
 - Losing every owner credential closes the page. A cloud inbox's address does not sign a browser in, its sign-in link works once within five minutes, and an agent token cannot make a sign-in code, so recovery means a new inbox. The cards in the old one remain in a place nobody can open.
+- A spawner token opens its socket at `/v1/ws?spawner=<id>` and nothing else: every HTTP route answers it 403, and an agent socket refuses it. Its hello may list only hosts that the person approved on its pairing card, so a stolen spawner token can't reach another machine. A start frame identifies a session, and it never contains card text or an answer, so a spawner never reads what the person wrote. It runs as the person's user on its machine, so the token doesn't give it more power there.
 - An agent token can't make a sign-in code, approve a pairing or read the state. On a machine paired only as an agent, the owner commands, `open`, `tui` and `pin`, say to pair as owner. That pairing goes in `owner.json` and leaves `client.json` to the agents.
 - The PIN never leaves the device that types it. The tab, the CLI and the terminal client derive a key from it with PBKDF2, using the salt from `GET /v1/pin`, and send the key. The inbox stores a SHA-256 hash of that key.
 - A passkey opens the same tab as the PIN, and never replaces it. Its private key stays in the authenticator, which signs a one-time challenge for the inbox's own origin and RP ID. The inbox stores its public half. A challenge is spent before any signature check, so one assertion opens one tab. Enrolling needs an unlocked tab and the key of its PIN, so a stolen cookie plants no credential that keeps working after the cookie is gone. Removing the PIN removes every passkey with it. A passkey attempt does not spend a PIN try, and no lockout moves.

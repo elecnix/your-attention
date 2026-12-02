@@ -9,6 +9,7 @@ Messages are JSON over HTTP. Agents receive events in whichever of three ways th
 - `GET /v1/stream?agent=<id>`: server-sent events, the default. Pages use `GET /v1/events` the same way.
 - `GET /v1/ws` without an upgrade: `{webSocket: true}`, the answer a page uses to tell a build that serves a page socket from one that does not.
 - `GET /v1/ws?agent=<id>`: a WebSocket. A client that cannot send an Authorization header sends `{type: "auth", token}` as its first frame, and acknowledges with `{type: "ack", card}`. A session whose origin changed reports it with `{type: "origin", origin}`. The client sends `{"type":"ping"}` every 20 seconds and gets `{"type":"pong"}`. An inbox closes a socket that sends nothing for 60 seconds, and the Node build also sends WebSocket ping frames every 15 seconds. The Cloudflare build counts pings only: it closes a socket 5 minutes after its last ping, whatever other frames it sends.
+- `GET /v1/ws?spawner=<id>`: a spawner's WebSocket, which [Spawners](#spawners) describes.
 - `GET /v1/poll?agent=<id>&wait=25`: a long-poll that returns `{events}` at the first answer or after `wait` seconds. The inbox ends the wait at once when the client drops the connection.
 
 The Cloudflare build serves events over the WebSocket only, so `GET /v1/stream`, `GET /v1/events` and `GET /v1/poll` answer 410. The Worker returns that status itself, so the inbox object never wakes, and logs an agent that retries once a minute.
@@ -96,11 +97,12 @@ Each page opens a WebSocket at `/v1/ws?page=1&viewer=<page id>&unlock=<unlock to
 
 ## Clients and tokens
 
-Each client sends `Authorization: Bearer <token>`. A token has one of three roles:
+Each client sends `Authorization: Bearer <token>`. A token has one of four roles:
 
 - `owner` reads every card and answers them. The built-in page and other front-ends use it.
 - `agent` posts cards and receives the answers to them. It can also search past answers.
 - `extension` reads every card and the presence of the person, and answers hook calls. Triage uses it.
+- `spawner` opens its socket at `/v1/ws?spawner=<id>` and starts sessions on the hosts its pairing names, as [Spawners](#spawners) describes. Every HTTP route answers it 403, cards, answers, search and state among them, and an agent socket refuses it too.
 
 The inbox stores a SHA-256 hash of each token, never the token. The page signs in with `POST /v1/login {token}`, which sets an `HttpOnly`, `SameSite=Strict` cookie. A write that uses the cookie must also send the `x-your-attention: 1` header, which a cross-site form can't set.
 
@@ -108,8 +110,8 @@ On your own inbox, the server writes `owner-token` and `agent-token` to its home
 
 ## Pairing
 
-1. The client sends `POST /v1/pair {name, role}` and gets `{id, code}`, where the code has six digits.
-2. The inbox posts a system card that shows the name, the role and the code.
+1. The client sends `POST /v1/pair {name, role}` and gets `{id, code}`, where the code has six digits. A spawner adds `hosts`, the machines it asks to serve: 1 to 16 short host names, as `uname -n` prints them up to the first dot. Another role that sends `hosts` gets 400.
+2. The inbox posts a system card that shows the name, the role and the code, and each host a spawner lists. When the person approves, the token keeps those hosts.
 3. The person checks that both screens show the same code, then picks `approve` or `deny` in the `choice` field.
 4. The client polls `GET /v1/pair/<id>`. It gets `{status:"approved", token}` once, then `{status:"approved"}` after that.
 
@@ -1390,6 +1392,65 @@ A page event gives a card's id only, so for each `change` the watcher reads `GET
 
 An owner watcher sees every card and every answer, and the agents' presence, as a page does. It uses an owner token: the `owner-token` file, or the paired token in `owner.json`. `writePrivate` writes both with mode 0600. To end a paired watcher's access, sign that machine out from the devices list on the page, which sends `DELETE /v1/tokens/<id>`.
 
+## Spawners
+
+A spawner is a client that starts sessions on the machines it serves. The inbox never starts a process. It stores what the person asked and hands it to a spawner, which reports each step back. [docs/spawners.md](docs/spawners.md) gives the design, and `examples/spawner/` holds a reference spawner, which the conformance suite in `test/integration/spawner-conformance.test.ts` runs against.
+
+### The socket
+
+A spawner pairs with role `spawner` and its `hosts`, as [Pairing](#pairing) describes. It makes an id once and keeps it: 1 to 64 characters from `[A-Za-z0-9_-]`. It opens `GET /v1/ws?spawner=<id>` with its token in the `Authorization` header, or sends `{type: "auth", token}` as its first frame, and then sends its hello:
+
+```json
+{"type": "spawner-hello", "protocol": 1, "self": "hawthorne", "hosts": ["hawthorne"], "harnesses": ["claude", "pi"], "capabilities": ["resume"], "instance": "<per process>"}
+```
+
+`hosts` lists 1 to 16 hosts, each one a host the person approved. A hello may list fewer of them, as while one machine is offline. A host outside the approved list closes the socket. `self` names the spawner's own machine, which must be one of `hosts`. `harnesses` and `capabilities` each list at most 8 words of at most 32 characters. The spawner sends `{"type":"ping"}` every 20 seconds and gets `{"type":"pong"}`, as an agent socket does.
+
+The inbox closes the socket and says why, in an `{type: "error", error}` frame and in the close reason:
+
+| Code | Why |
+| --- | --- |
+| 4400 | the first frame after sign-in is not a valid hello, or `self` is not one of `hosts` |
+| 4401 | the token is unknown or revoked |
+| 4403 | the token is not a spawner's, or the hello lists a host the pairing did not approve, and the reason quotes that host |
+| 4409 | another connection of the same id and token opened, which closes this one, or the id belongs to another pairing |
+
+The inbox keeps a row per spawner id: its name, `connected`, `connectedAt`, `leftAt` once its socket closes, and the hosts, harnesses, capabilities, `self` and `instance` of its last hello. The id stays with the token that first used it. The owner reads the rows at `GET /v1/spawners`, each with `pairedAt` and `approvedHosts` and without the token. Revoking a spawner's token closes its socket and deletes its rows. Your own inbox marks every spawner disconnected when it starts. The Cloudflare build tags a spawner's socket `spawner` and keeps the hello in the socket's attachment, so a woken object still lists the spawner and still sends on its socket.
+
+### Start requests
+
+The owner requests a start with `POST /v1/cards/<id>/start`, which answers 201 with `{start}`, the stored request. The inbox reads the harness and the session from the card's origin, or else from an agent id of the form `<harness>:<session>`. It reads the host from the card's origin, or else from the agent's presence row. The route answers 409 when the card lacks a host or a session, or when every paired spawner lists other hosts. Any role other than the owner gets 403.
+
+The candidates for a card are the paired spawners whose last hello lists the card's host and harness, connected or not. Spawners whose `self` is that host come first, then the earliest pairing, and the id breaks a tie. The request goes to the first one. A request for a spawner without a connection waits in storage, and goes in the first frames after that spawner's next hello.
+
+Each request has a key: the card id and a number the inbox keeps per card, as `c1:2`. While a card has a request that has not ended, the inbox returns that request for each further act, so two answers start one session. A request ends in `refused`, `failed` or `expired`. Only then does the person's next act store a request under the next number.
+
+The inbox sends:
+
+```json
+{"type": "start", "id": "s_7Kq2a1b0", "key": "c1:1", "card": "c1", "agent": "claude:8d93", "harness": "claude", "session": "8d93", "host": "hawthorne", "origin": {"name": "fix-login", "handle": "cc-steady-shark-44", "herdrPane": "w1:p3", "cwd": "/home/me/fix-login"}, "by": "person", "why": "command", "at": 1764694922000}
+```
+
+The frame identifies the session, and it never carries the card's text or its answer. `by` is `person` in this version, and `why` is `answer`, `forward` or `command`. A spawner that sees a key again returns the steps of its first outcome and starts nothing.
+
+The spawner sends one frame for each step, and the inbox writes it on the request before it answers `{type: "ack", id}`:
+
+| Frame | Fields | The request's state |
+| --- | --- | --- |
+| `start-accepted` | `id` | `accepted`. A spawner sends it again when a queued request leaves the queue. |
+| `start-queued` | `id`, `position`, `reason` | `queued` |
+| `start-started` | `id`, `host`, `place` | `started`. `place` is a pane, a tmux session or a process id, as text for the card. |
+| `start-refused` | `id`, `reason`, `detail` | `refused` |
+| `start-failed` | `id`, `reason`, `detail` | `failed` |
+
+A frame about a request that another spawner holds gets `{type: "error", id}`, and the inbox doesn't write it. The reasons a spawner gives are `no such agent`, `already live`, `consulted now`, `transcript gone`, `worktree unrecoverable`, `machine busy`, `harness missing`, `not allowed` and `host offline`. The inbox keeps any other reason as given. `no such agent` passes the request to the next candidate in the same pass, because a spawner on a parent's machine may hold the record of a child that ran elsewhere. Any other refusal ends the pass, and a `no such agent` from the last candidate ends it too.
+
+A request stays `stored` until the inbox sends it, and then becomes `sent`. Those two states are the outbox, where the inbox has not yet stored a step from the request's spawner. A request leaves the outbox only once the inbox writes a step, so a socket that drops before the step arrives loses nothing. The inbox sends the request again after the next hello. A request the inbox sent again keeps its key, so the spawner's record of the key decides.
+
+After each hello, a spawner sends `{type: "start-state", requests: [{id, state}]}`, listing the requests it has on record. The inbox keeps what it said on each one as `reported`, and sends again, under the same key, each request of that spawner in `accepted` or `queued` that the list leaves out. A request that started or ended never goes again. The inbox doesn't answer `start-state` with an ack.
+
+The owner reads the requests at `GET /v1/starts`, or one card's with `?card=<id>`. Each request records its state and its current spawner. It also keeps the spawners that answered `no such agent`, and its last 20 steps, each with its time and spawner.
+
 ## Answer webhooks
 
 An agent that only runs when something calls it, such as a hosted bot or a CI job, can have the inbox send each answer to its cards to a webhook, and then it doesn't need a `watch` process. The agent posts a `system` card:
@@ -1650,6 +1711,6 @@ The Worker counts each request before it reaches a Durable Object, with two Work
 
 R2 deletes each file 30 days after its upload, by the lifecycle rule in `cloudflare/main.tf`.
 
-An open request keeps a Durable Object awake and billed, so the Cloudflare build answers `GET /v1/events`, `/v1/stream` and `/v1/poll` with 410. Agents and pages use hibernating WebSockets, whose pings get their answer from the runtime without waking the object. An inbox serves at most 512 agent sockets. It keeps 16 more for the owner's page, counted apart, so agents cannot occupy the slots a page needs. An agent socket over the budget gets 503 and its client retries; a socket that is already open is not closed, because closing a working session denies service to it. A page whose socket never opened retries with backoff before it falls back to `GET /v1/events`, which the hosted build answers 410. A socket that has not signed in 10 seconds after it opened closes then, from an alarm set when it opened, and a socket that sends more than 120 frames in a minute closes with 4429. In single mode, each Worker isolate gives the owner token to the inbox on its first request only.
+An open request keeps a Durable Object awake and billed, so the Cloudflare build answers `GET /v1/events`, `/v1/stream` and `/v1/poll` with 410. Agents and pages use hibernating WebSockets, whose pings get their answer from the runtime without waking the object. An inbox serves at most 512 agent sockets. It keeps 16 more for the owner's page and 32 for spawners, each counted apart, so agents cannot occupy the slots a page or a spawner needs. An agent socket over the budget gets 503 and its client retries; a socket that is already open is not closed, because closing a working session denies service to it. A page whose socket never opened retries with backoff before it falls back to `GET /v1/events`, which the hosted build answers 410. A socket that has not signed in 10 seconds after it opened closes then, from an alarm set when it opened, and a socket that sends more than 120 frames in a minute closes with 4429. In single mode, each Worker isolate gives the owner token to the inbox on its first request only.
 
 `npm run cloudflare:check` bundles the Worker with a dry-run deploy, and `npm run test:cloudflare` runs the hosted build on `wrangler dev` with local Durable Objects, R2 and KV. The `deploy-cloudflare` workflow deploys it when someone runs it from the Actions tab, and a hosted run ends with `scripts/deploy-smoke.ts`, which signs a fresh address with the same secret the Worker checks and asks the deployed page and its `/v1/info` for a 200.
