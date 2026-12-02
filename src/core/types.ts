@@ -572,6 +572,10 @@ export interface Reassignment {
   at: number;
   /** Why, in a few words, such as `fix-login retired`, or `the person forwarded it` when they moved it themselves. */
   why: string;
+  /** The note the person wrote when they forwarded the card, trimmed, of at most MAX_FORWARD_NOTE characters. It is
+   * their words about where the card goes, so it rides on the move it belongs to, reaches the agent that took the card
+   * with the notice of the move, and stays on the card through later revisions. A move the inbox made has none. */
+  note?: string;
   /** `person` when the person forwarded the card rather than the inbox moving it on a retirement report. Absent on a
    * move the inbox made, and on a move stored before forwarding existed. */
   by?: 'person';

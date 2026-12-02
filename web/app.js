@@ -988,7 +988,11 @@ export function App() {
       current.archivedAt && h('div', { className: 'note' }, `Cleared on ${new Date(current.archivedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}. It takes no answer.`),
       who.from && h('div', { className: 'from' }, `From ${who.from}`),
       // A card that changed hands says so, each time, with why: one that moved silently would read as the new agent's own.
-      reassignments(current, state.cards, state.presence).map((r) => h('div', { className: 'note reassigned', key: `reassigned-${r.at}` }, `${r.text} · ${time(r.at)}`)),
+      // A forward the person wrote a note with shows the note under the line, so they read what they said with it.
+      reassignments(current, state.cards, state.presence).flatMap((r) => [
+        h('div', { className: 'note reassigned', key: `reassigned-${r.at}` }, `${r.text} · ${time(r.at)}`),
+        r.note && h('div', { className: 'note forward-note-text', key: `forward-note-${r.at}` }, r.note),
+      ]),
       // A card on screen goes to an agent the person picks, whatever state it is in: the card reopens and its answer goes
       // to the agent that took it. A blocked or dialog card keeps its own session, whose prompt takes the answer, a system
       // card takes none at all, and a cleared card is no longer the person's to move.

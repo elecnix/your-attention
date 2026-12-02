@@ -457,6 +457,8 @@ export const MAX_PINS = 20;
 export const MAX_AGENT_CHARS = 80;
 /** The longest reason a reassignment keeps, such as `fix-login retired`. */
 export const MAX_REASSIGN_WHY = 200;
+/** The longest note a forward carries, which the page's dialog caps at the same length. */
+export const MAX_FORWARD_NOTE = 2000;
 /** Why a card the person forwarded changed hands, which the card keeps in place of a retirement. */
 export const FORWARDED_WHY = 'the person forwarded it';
 /** How long a sign-in code from the phone dialog works. */
@@ -2907,32 +2909,42 @@ export class Inbox {
 
   /** The person forwards a card to an agent they pick, which becomes its agent, so its answer goes there. Nothing picks
    * the agent for them: the card keeps its id and its question, and the inbox records who moved it. A card moves from any
-   * state, and the forward clears its close, so an answer the person already sent waits for the agent that took it. */
-  forward(caller: Caller, id: string, input: { to?: unknown }): Card {
+   * state, and the forward clears its close, so an answer the person already sent waits for the agent that took it. A
+   * `note` is what they want to say about the move, which the card keeps beside the reason and the agent that took it
+   * reads with the notice. */
+  forward(caller: Caller, id: string, input: { to?: unknown; note?: unknown }): Card {
     if (caller.role !== 'owner') throw new InboxError(403, 'only the person forwards a card');
     const card = this.getCard(id);
     if (typeof input.to !== 'string' || !input.to.trim()) throw new InboxError(400, 'to must name the agent the card goes to');
     const to = input.to.trim();
     if (to.length > MAX_AGENT_CHARS) throw new InboxError(400, `to must be at most ${MAX_AGENT_CHARS} characters`);
+    // An older client sends no note. A note that is nothing but whitespace is no note: the inbox stores no empty comment,
+    // and the forward it came with still moves the card.
+    if (input.note !== undefined && input.note !== null && typeof input.note !== 'string') throw new InboxError(400, 'note must be text');
+    const note = typeof input.note === 'string' ? input.note.trim() : '';
+    if (note.length > MAX_FORWARD_NOTE) throw new InboxError(400, `note must be at most ${MAX_FORWARD_NOTE} characters`);
     if (to === SYSTEM_AGENT) throw new InboxError(400, 'the inbox posts under its own agent, which takes no card');
     if (card.kind === 'system' || card.deliver !== 'stream') throw new InboxError(409, 'only a card that waits for the person changes hands');
     // A blocked card and a dialog card are answered into the session that waits at its prompt. The agent the person
     // picks has no prompt to fill, so the card would take an answer nothing reads, and its prompt would wait for ever.
     if (card.kind === 'blocked' || card.dialog) throw new InboxError(409, 'this card waits at its own prompt, so its answer goes back to the session that opened it and the card cannot be forwarded');
     if (to === card.agent) throw new InboxError(409, `the card is already with ${to}`);
-    return this.handOver(card, { to, why: FORWARDED_WHY, by: 'person' });
+    return this.handOver(card, { to, why: FORWARDED_WHY, by: 'person', ...(note ? { note } : {}) });
   }
 
   /** One change of hands, for a retirement the watcher reports and for a forward the person makes. A new holder gets the
    * hour that an agent which never connected has before its card reads orphaned, takes the credential its agent last
    * connected with, and hears the move on its stream, now or when it next connects. The agent that loses the card keeps
    * the notice of the move, so it can hear that the card went away. */
-  private handOver(card: Card, move: { to?: string; why: string; by?: 'person' }): Card {
+  private handOver(card: Card, move: { to?: string; why: string; by?: 'person'; note?: string }): Card {
     const at = this.now();
     const { to } = move;
     const entry: Reassignment = {
       from: card.agent, ...(to ? { to } : {}), at, why: move.why,
       ...(move.by ? { by: move.by } : {}),
+      // The note the person wrote with the move is theirs, and it goes into the same record as the move, so the card
+      // keeps it through a revision and the agent that took the card reads it on the notice.
+      ...(move.note ? { note: move.note } : {}),
       // The credential the card leaves under is what its former agent acknowledges the notice with.
       ...(to && card.token ? { fromToken: card.token } : {}),
     };

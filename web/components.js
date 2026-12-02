@@ -20,6 +20,8 @@ import { skipAria, skipKeyName } from './shortcuts.js';
 export { agentName, answerValues, approvalValues, cardSource, describe, formValues, parseSource, presenceOf, recommendedOptions, secretFieldsOf, triageState, waitingAnswer };
 
 const { React, Renderer, openuiChatLibrary } = window.__OpenUI;
+// The longest note a forward carries, which the inbox refuses past this and the dialog's text box caps.
+export const MAX_FORWARD_NOTE = 2000;
 // Code on every card copies with a click, on the page and in each story.
 installCopy();
 
@@ -1105,7 +1107,7 @@ export function ForwardCard({ card, state }) {
     open && h(ForwardDialog, {
       card, state,
       onClose: () => setOpen(false),
-      onForwarded: (name) => { setSent(`Forwarded to ${name}. Its answer goes there now.`); setOpen(false); },
+      onForwarded: (name, noted) => { setSent(noted ? `Forwarded to ${name}, with your note attached. Its answer goes there now.` : `Forwarded to ${name}. Its answer goes there now.`); setOpen(false); },
     }));
 }
 
@@ -1114,12 +1116,17 @@ export function ForwardCard({ card, state }) {
  * session rather than an id. The receiving agent keeps the card: this first version offers it no way to refuse. */
 export function ForwardDialog({ card, state, onClose, onForwarded }) {
   const ref = React.useRef(null);
+  const noteRef = React.useRef(null);
   const [to, setTo] = React.useState('');
   const [query, setQuery] = React.useState('');
+  const [note, setNote] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
   React.useEffect(() => {
     if (ref.current && !ref.current.open) ref.current.showModal();
+    // The dialog opens with the cursor in the note, so the person writes what they want to say without hunting for the
+    // field. Tab leaves it for the search, so the picker keeps working from the keyboard.
+    noteRef.current?.focus();
   }, []);
   // The agent that has the card is no destination, and neither is the inbox's own system agent. While the search is
   // empty the list is the agents a card reaches now, and a name typed finds one that is offline: its card waits for the
@@ -1132,11 +1139,13 @@ export function ForwardDialog({ card, state, onClose, onForwarded }) {
     if (!picked || busy) return;
     setBusy(true);
     setError('');
+    // Nothing but whitespace is no note: it goes as it always did, and the inbox stores no empty comment for it.
+    const text = note.trim();
     try {
-      const res = await api(`${BASE}v1/cards/${encodeURIComponent(card.id)}/forward`, { to: picked.id });
+      const res = await api(`${BASE}v1/cards/${encodeURIComponent(card.id)}/forward`, { to: picked.id, ...(text ? { note: text } : {}) });
       if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) || {}).error || `the inbox answered ${res.status}`);
       ref.current?.close();
-      onForwarded(picked.name);
+      onForwarded(picked.name, !!text);
     } catch (err) {
       // A refusal says why in the dialog, and nothing moves: the card stays with the agent that has it.
       setError(`The card did not move: ${String((err && err.message) || err)}`);
@@ -1145,6 +1154,14 @@ export function ForwardDialog({ card, state, onClose, onForwarded }) {
   }
   return h(BarDialog, { dialogRef: ref, className: 'dialog-frame forward-dialog', titleId: 'forward-title', title: 'Forward this card', onClose },
     h('p', { className: 'muted' }, 'The card keeps its question and its id, and its answer goes to the agent you pick. The agent that has it now hears that it moved. A card that waits for an agent that is offline goes when its session connects.'),
+    h('label', { className: 'forward-note-label' }, 'Note for the receiving agent (optional)',
+      h('textarea', {
+        ref: noteRef, className: 'forward-note-field', rows: 3, maxLength: MAX_FORWARD_NOTE, value: note,
+        placeholder: 'What do you want to say with this card?',
+        onChange: (e) => setNote(e.target.value),
+        // Command+Enter or Control+Enter forwards, as it sends elsewhere on the page.
+        onKeyDown: (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) forward(e); },
+      })),
     agents.length > 0 && h('input', {
       type: 'search', className: 'forward-search', value: query, autoComplete: 'off', spellCheck: false,
       'aria-label': 'Search the agents', placeholder: 'Name, id, directory, pane',

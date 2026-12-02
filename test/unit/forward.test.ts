@@ -3,7 +3,8 @@
 // but the person picks the one that takes it.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { FORWARDED_WHY, InboxError, type Caller } from '../../src/core/inbox.ts';
+import { describeReassigned } from '../../src/client.ts';
+import { FORWARDED_WHY, InboxError, MAX_FORWARD_NOTE, type Caller } from '../../src/core/inbox.ts';
 import type { AgentEvent } from '../../src/core/types.ts';
 import { planFromAncestry, type AncestryAnswer, type AncestryLevel } from '../../src/integrations/bellwether/ancestry.ts';
 import { reassignments } from '../../web/queue.js';
@@ -285,5 +286,109 @@ describe('forwarding a card to an agent the person picks', () => {
     inbox.claim(owner, 'c1', 'claude:other');
     assert.equal(inbox.getCard('c1').agent, 'claude:other');
     assert.equal(inbox.getCard('c1').reassignedFrom?.[0]?.by, 'person');
+  });
+});
+
+describe('the note the person writes when they forward a card', () => {
+  /** A card from claude:child that waits for the person, and the calls a test forwards it with. */
+  const forwardable = () => {
+    const ctx = setup();
+    ctx.inbox.postCard(ctx.agent, { id: 'c1', agent: 'claude:child', title: 'Which schema?' });
+    return ctx;
+  };
+
+  const NOTE = 'Take the additive migration first: the other one drops the rows the nightly job still reads.';
+
+  it('records the note on the move the person made, and hands it to the agent that took the card', () => {
+    const { inbox, owner, events, connect } = forwardable();
+    connect('claude:parent');
+    const card = inbox.forward(owner, 'c1', { to: 'claude:parent', note: `  ${NOTE}\n` });
+    assert.equal(card.reassignedFrom?.[0]?.note, NOTE, 'the note is the words the person typed, trimmed');
+    assert.equal(card.reassignedFrom?.[0]?.by, 'person');
+    assert.equal(inbox.state().states['c1'], 'open', 'a note is not an answer: the card still waits for the person');
+    // The agent that took the card reads the note on the move its stream hears, and in the one line its session receives.
+    const told = reassignedEvents(events);
+    assert.equal(told.length, 1);
+    assert.equal(told[0]?.card.reassignedFrom?.[0]?.note, NOTE);
+    assert.ok(describeReassigned(told[0]!).includes(NOTE), 'the notice line carries the note, so the agent need not ask for it');
+  });
+
+  it('waits with a card for an agent that is offline, and reaches it with the notice when it connects', () => {
+    const { inbox, owner, events, connect } = forwardable();
+    // The destination has no connection: the card waits for its session, and the note waits on the card beside it.
+    inbox.forward(owner, 'c1', { to: 'claude:away', note: NOTE });
+    assert.equal(inbox.state().states['c1'], 'open');
+    assert.equal(reassignedEvents(events).length, 0, 'an offline agent hears nothing until its session connects');
+    connect('claude:away');
+    const told = reassignedEvents(events);
+    assert.equal(told.length, 1);
+    assert.equal(told[0]?.card.reassignedFrom?.[0]?.note, NOTE);
+    assert.ok(describeReassigned(told[0]!).includes(NOTE), 'the notice that waited carries the note');
+  });
+
+  it('records no note when the person writes none, so a forward without one reads exactly as it did', () => {
+    const { inbox, owner, events, connect } = forwardable();
+    connect('claude:parent');
+    const card = inbox.forward(owner, 'c1', { to: 'claude:parent' });
+    assert.equal('note' in (card.reassignedFrom?.[0] ?? {}), false, 'the move carries no empty note');
+    const told = reassignedEvents(events);
+    assert.equal(describeReassigned(told[0]!), 'The person forwarded card c1 ("Which schema?") from claude:child to this session, so its answer comes here now. Read the card as theirs, answer it if it asks you something, and act on the answer as you would on the answer to your own card.');
+  });
+
+  it('moves the card and keeps no note when the note is nothing but whitespace', () => {
+    const { inbox, owner } = forwardable();
+    const card = inbox.forward(owner, 'c1', { to: 'claude:parent', note: '  \n\t ' });
+    assert.equal(card.agent, 'claude:parent');
+    assert.equal('note' in (card.reassignedFrom?.[0] ?? {}), false, 'the inbox stores no empty comment');
+  });
+
+  it('refuses a note past the limit, names the limit, and moves nothing', () => {
+    const { inbox, owner } = forwardable();
+    rejects(() => inbox.forward(owner, 'c1', { to: 'claude:parent', note: 'x'.repeat(MAX_FORWARD_NOTE + 1) }), 400, new RegExp(`note must be at most ${MAX_FORWARD_NOTE} characters`));
+    assert.equal(inbox.getCard('c1').agent, 'claude:child', 'a refused note moves nothing');
+    assert.equal(inbox.getCard('c1').reassignedFrom, undefined);
+    // The longest note the limit allows goes, so the refusal is the limit and not the length of a note.
+    const card = inbox.forward(owner, 'c1', { to: 'claude:parent', note: 'x'.repeat(MAX_FORWARD_NOTE) });
+    assert.equal(card.reassignedFrom?.[0]?.note?.length, MAX_FORWARD_NOTE);
+  });
+
+  it('refuses a note that is not text', () => {
+    const { inbox, owner } = forwardable();
+    rejects(() => inbox.forward(owner, 'c1', { to: 'claude:parent', note: 42 }), 400, /note must be text/);
+    assert.equal(inbox.getCard('c1').agent, 'claude:child');
+  });
+
+  it('carries the note through a later revision, as it carries the move', () => {
+    const { inbox, agent, owner } = forwardable();
+    inbox.forward(owner, 'c1', { to: 'claude:parent', note: NOTE });
+    const revised = inbox.postCard(agent, { id: 'c1', agent: 'claude:parent', title: 'Which schema, then?' });
+    assert.equal(revised.reassignedFrom?.[0]?.note, NOTE);
+  });
+
+  it('words the note beside the move for the page and the terminal, and words no note on a move that had none', () => {
+    const { inbox, agent, owner } = forwardable();
+    inbox.postCard(agent, { id: 'c2', agent: 'claude:child', title: 'Which port?' });
+    inbox.forward(owner, 'c1', { to: 'claude:parent', note: NOTE });
+    inbox.forward(owner, 'c2', { to: 'claude:parent' });
+    assert.deepEqual(reassignments(inbox.getCard('c1'), inbox.summaryState().cards, {}), [{ at: inbox.getCard('c1').reassignedFrom?.[0]?.at, text: 'Forwarded from claude:child to claude:parent by you', note: NOTE }]);
+    assert.deepEqual(reassignments(inbox.getCard('c2'), inbox.summaryState().cards, {}), [{ at: inbox.getCard('c2').reassignedFrom?.[0]?.at, text: 'Forwarded from claude:child to claude:parent by you' }], 'a move with no note adds no key, so an older card reads as it did');
+  });
+
+  it('takes the note on POST /v1/cards/<id>/forward, and answers with the card as it did before', async () => {
+    const { call, post, owner, agentA } = await httpInbox();
+    await post(agentA, { id: 'c1', agent: 'claude:child', title: 'q' });
+    await post(agentA, { id: 'c2', agent: 'claude:child', title: 'q2' });
+    await post(agentA, { id: 'c3', agent: 'claude:child', title: 'q3' });
+    const noted = await call('POST', '/v1/cards/c1/forward', { token: owner, body: { to: 'claude:parent', note: NOTE } });
+    assert.equal(noted.status, 200);
+    const card = (await noted.json()) as Record<string, unknown> & { agent: string; reassignedFrom: { note?: string; by?: string }[] };
+    assert.equal(card.agent, 'claude:parent');
+    assert.equal(card.reassignedFrom[0]?.note, NOTE);
+    const plain = (await (await call('POST', '/v1/cards/c2/forward', { token: owner, body: { to: 'claude:parent' } })).json()) as Record<string, unknown> & { reassignedFrom: Record<string, unknown>[] };
+    assert.deepEqual(Object.keys(card).sort(), Object.keys(plain).sort(), 'a note adds no field to the card the route answers with');
+    assert.equal('note' in (plain.reassignedFrom[0] ?? {}), false);
+    const blank = await call('POST', '/v1/cards/c3/forward', { token: owner, body: { to: 'claude:parent', note: '   ' } });
+    assert.equal(blank.status, 200, 'a whitespace note neither refuses the forward nor reaches the card');
+    assert.equal('note' in ((((await blank.json()) as { reassignedFrom: Record<string, unknown>[] }).reassignedFrom[0]) ?? {}), false);
   });
 });
