@@ -399,25 +399,25 @@ export class Client {
     return Array.isArray(reply?.records) ? reply.records : [];
   }
   ack(id: string): Promise<Answer> { return this.call('POST', `/v1/cards/${encodeURIComponent(id)}/ack`, {}); }
-  /** Tell the inbox the session showed the notice that the card changed hands, so the inbox stops sending it. Call it
-   * only once the notice reached the model: until then the inbox sends it again on each connection. */
-  ackNotice(ev: Extract<AgentEvent, { type: 'reassigned' }>): Promise<Card> {
+  /** Tell the inbox the session showed a notice of a change of hands, so the inbox stops sending it. Call it only once
+   * the notice reached the model: until then the inbox sends it again on each connection. `notice` is the name the
+   * notice arrived under, since an inbox of an earlier release knows only its own names. */
+  private ackHandoverNotice(ev: { card: { id: string }; at: number }, notice: string, release: () => void): Promise<Card> {
     // The move's time names which change of hands the session showed, so a late acknowledgment of an earlier move
-    // never marks a later one read.
-    const at = ev.at;
-    // An acknowledgment that fails leaves the notice unread in the inbox, which sends it again on the next connection,
-    // so this process lets that copy through.
-    return this.ackOrRelease<Card>(`/v1/cards/${encodeURIComponent(ev.card.id)}/ack`, { notice: 'reassigned', at }, () => this.releaseNotice(ev));
+    // never marks a later one read. An acknowledgment that fails leaves the notice unread in the inbox, which sends it
+    // again on the next connection, so this process lets that copy through.
+    return this.ackOrRelease<Card>(`/v1/cards/${encodeURIComponent(ev.card.id)}/ack`, { notice, at: ev.at }, release);
+  }
+  /** The card arrived to this session because its agent retired, or the person handed it over. */
+  ackNotice(ev: Extract<AgentEvent, { type: 'reassigned' }>): Promise<Card> {
+    return this.ackHandoverNotice(ev, 'reassigned', () => this.releaseNotice(ev));
   }
   /** Forget a notice this process handed on but could not get acknowledged, so the copy the inbox sends on the next
    * connection reaches the handler instead of being dropped as one already seen. */
   releaseNotice(ev: Extract<AgentEvent, { type: 'reassigned' }>): void { this.seen.delete(noticeKey(ev)); }
-  /** Tell the inbox the session showed the notice that the person handed its card over, so the inbox stops sending
-   * it. The move's time names which hand-over the session read, so a late acknowledgment never marks a later one. The
-   * notice is acknowledged under the name it arrived with, since an inbox of an earlier release knows only `forwarded`. */
+  /** The person handed this session's card over to another agent, so the answer goes elsewhere from now on. */
   ackDeparture(ev: Departure): Promise<Card> {
-    const at = ev.at;
-    return this.ackOrRelease<Card>(`/v1/cards/${encodeURIComponent(ev.card.id)}/ack`, { notice: ev.type, at }, () => this.releaseDeparture(ev));
+    return this.ackHandoverNotice(ev, ev.type, () => this.releaseDeparture(ev));
   }
   releaseDeparture(ev: Departure): void { this.seen.delete(departureKey(ev)); }
   /** The person hands a card to another agent, which takes the card and its answer. */
