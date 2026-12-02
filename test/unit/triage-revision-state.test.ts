@@ -117,6 +117,36 @@ describe('a card the person already had, revised', () => {
     assert.equal(record?.by, 'triage-example');
   });
 
+  it('waits in triage when an agent revises a card a hook held before the person had it', () => {
+    const { inbox, agent, clock } = setup();
+    const calls = connected(inbox);
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Which one?' });
+    inbox.hookVerdict(ext, calls[0]!.id, 'hold', 'the options are missing');
+    assert.equal(inbox.getCard('c1').triage?.state, 'held');
+    clock.advance(1_000);
+    // The revision opens its own check, and the card has never reached the person, so it waits in triage.
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Which one, with options?', options: [{ label: 'One' }, { label: 'Two' }] });
+    assert.equal(inbox.getCard('c1').triage?.state, 'pending');
+    assert.equal(inbox.getCard('c1').triage?.again, undefined);
+    assert.equal(inbox.summaryState().states['c1'], 'in-triage');
+  });
+
+  it('keeps a card that had an earlier version while a held revision is checked again', () => {
+    const { inbox, agent, clock } = setup();
+    const calls = connected(inbox);
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Which one?' });
+    inbox.hookVerdict(ext, calls[0]!.id, 'pass', 'Every check that ran passed the card.');
+    clock.advance(1_000);
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Which one, exactly?' });
+    inbox.hookVerdict(ext, inbox.getCard('c1').triage!.request!, 'hold', 'waiting for the owner');
+    assert.equal(inbox.summaryState().states['c1'], 'held');
+    clock.advance(1_000);
+    // Another revision starts its own check. The card is the person's, and the new verdict holds or passes that version.
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Which one, exactly, now?' });
+    assert.equal(inbox.getCard('c1').triage?.again, true);
+    assert.equal(inbox.summaryState().states['c1'], 'open');
+  });
+
   it('stays in triage until the hook passes a card the person never had', () => {
     const { inbox, agent } = setup();
     const calls = connected(inbox);
