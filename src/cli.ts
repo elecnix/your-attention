@@ -304,13 +304,13 @@ async function signInLink(): Promise<{ link: string; own: string; short?: string
 /** The addresses a phone on this network reaches the inbox at `url`, from the inbox's own list. It asks the owner token
  * only, and answers none when the address is already one a phone opens, as a cloud inbox's is. */
 async function networkFor(target: { url: string; token: string }): Promise<string[]> {
-  let hostname: string;
   try {
-    hostname = new URL(target.url).hostname;
+    // The ask goes out whatever the address names now: an inbox on this machine writes its own network address into
+    // server.json, and the code a terminal prints still has to give way to the `.local` name that survives a change.
+    new URL(target.url);
   } catch {
     return [];
   }
-  if (!selfAddress(hostname)) return [];
   const res = await fetch(`${target.url}/v1/addresses`, { headers: { authorization: `Bearer ${target.token}` }, signal: AbortSignal.timeout(2000) }).catch(() => undefined);
   if (!res?.ok) return [];
   const { addresses } = (await res.json().catch(() => ({}))) as { addresses?: unknown };

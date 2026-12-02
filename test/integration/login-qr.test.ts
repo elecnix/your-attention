@@ -65,10 +65,7 @@ describe('the sign-in link a terminal prints', () => {
       }
       const printed = await runCli(env, 'login-url');
       const link = /^(http\S+)$/m.exec(printed.stdout)?.[1] ?? assert.fail(`no link in ${JSON.stringify(printed.stdout)}`);
-      // The link names the address `server.json` carries, which is the first address of this machine's network, and
-      // the list offers that one and the `.local` name. Either host is a phone's way in; a self address is not.
-      const offered = new Set(addresses.map((a) => new URL(a).host));
-      assert.ok(offered.has(new URL(link).host), `${link} names one of the network addresses, ${addresses.join(', ')}`);
+      assert.ok(link.startsWith(`${addresses[0]}/`), `${link} names the first network address, ${addresses[0]}`);
       assert.doesNotMatch(link, /\/\/(localhost|127\.|\[::1\]|0\.0\.0\.0)[:/]/, 'a phone cannot open an address that names this computer');
       // The browser on this machine gets the inbox's own address, which resolves here even where the `.local` name does not.
       if (process.platform === 'win32') return;

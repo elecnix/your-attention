@@ -139,6 +139,8 @@ describe('the address a QR code encodes', () => {
     }
     // A hosted inbox, and a paired one, keep their own address.
     assert.equal(reachableAddress('https://inbox.example/i/abc/#signin=x', network), 'https://inbox.example/i/abc/#signin=x');
+    // An address of this machine is still this computer, so a phone gets the `.local` name that survives a change.
+    assert.equal(reachableAddress('http://192.168.1.20:4815/#signin=abc', network), 'http://my-computer.local:4815/#signin=abc');
     // An inbox that listens on this computer alone has no network address to offer.
     assert.equal(reachableAddress('http://127.0.0.1:4815/#signin=x', []), 'http://127.0.0.1:4815/#signin=x');
   });

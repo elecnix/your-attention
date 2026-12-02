@@ -52,6 +52,9 @@ export function reachableAddress(url: string, network: readonly string[]): strin
   } catch {
     return url;
   }
-  if (!selfAddress(parsed.hostname)) return url;
+  // A URL that names this computer, or one of its own addresses, gives way to the first address a phone reaches. The
+  // `.local` name comes first there because it survives an address change, which a raw address does not.
+  const own = new Set(network.map((u) => { try { return new URL(u).hostname; } catch { return ''; } }));
+  if (!selfAddress(parsed.hostname) && !own.has(parsed.hostname)) return url;
   return `${first.replace(/\/$/, '')}${parsed.pathname}${parsed.search}${parsed.hash}`;
 }

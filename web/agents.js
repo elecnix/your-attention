@@ -43,7 +43,8 @@ export function agentList(state, now = Date.now()) {
       online,
       lastSeen,
       channelOff: !!p && p.channelOff === true,
-      lost: !!(p && p.lost),
+      // Only a lost channel adds a field, so a healthy row keeps the shape every reader already expects.
+      ...(p && p.lost ? { lost: true } : {}),
       status: online ? 'online' : lastSeen === null ? 'unknown' : 'offline',
       label: online
         ? (p.channelOff ? 'Connected, but its session drops channel notifications' : 'Connected now')
