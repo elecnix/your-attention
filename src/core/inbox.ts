@@ -4615,7 +4615,8 @@ export class Inbox {
     delete next.token;
     if (token) next.token = token;
     // A live connection has no closing time, and one left from an earlier close would arm the alarm for a past moment.
-    if (online) delete next.leftAt;
+    // A connection that opened is the channel back, so the row stops saying the channel is lost.
+    if (online) { delete next.leftAt; delete next.lost; }
     this.store.put<Presence>('presence', agent, next);
     this.emit({ type: 'presence', agent, online });
   }
@@ -4638,6 +4639,20 @@ export class Inbox {
   private putPresence(agent: string, change: Partial<Presence>): void {
     const before = this.store.get<Presence>('presence', agent);
     this.store.put<Presence>('presence', agent, { ...before, agent, online: false, lastSeen: this.now(), ...change });
+  }
+
+  /** A session's channel reports that it stopped for good: the inbox refused its stream until the client gave up, so the
+   * person must read a lost channel rather than an agent that is away. Only the credential that served the row may say
+   * so, and a connection that opens clears it. */
+  reportLost(caller: Caller, agent: string, why: string): Presence {
+    const row = this.store.get<Presence>('presence', agent);
+    if (!row) throw new InboxError(404, `no presence row for ${agent}`);
+    if (row.token && row.token !== caller.token) throw new InboxError(403, `only the session that served ${agent} reports its channel lost`);
+    const said = String(why ?? '').trim().slice(0, 300) || 'the inbox refused its stream';
+    const next: Presence = { ...row, agent, online: false, lastSeen: this.now(), lost: { at: this.now(), why: said } };
+    this.store.put<Presence>('presence', agent, next);
+    this.emit({ type: 'presence', agent, online: false });
+    return next;
   }
 
   /** Whether a connection under `token` carries this card's events. A card the person posted belongs to no client, so it

@@ -43,10 +43,13 @@ export function agentList(state, now = Date.now()) {
       online,
       lastSeen,
       channelOff: !!p && p.channelOff === true,
+      // Only a lost channel adds a field, so a healthy row keeps the shape every reader already expects.
+      ...(p && p.lost ? { lost: true } : {}),
       status: online ? 'online' : lastSeen === null ? 'unknown' : 'offline',
       label: online
         ? (p.channelOff ? 'Connected, but its session drops channel notifications' : 'Connected now')
-        : lastSeen === null ? 'Never connected' : `Last seen ${cardAge(now - lastSeen)}`,
+        : p && p.lost ? `Channel lost: ${p.lost.why}. Restart the session to listen again`
+          : lastSeen === null ? 'Never connected' : `Last seen ${cardAge(now - lastSeen)}`,
     });
   }
   // A row the inbox pruned, or never kept, still posted a card: that card's time is where the row sorts, so a session

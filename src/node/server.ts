@@ -30,7 +30,7 @@ import { herdrApprovals } from '../integrations/herdr/approve.ts';
 import { focusHerdrPane, focusSessionLink } from '../integrations/herdr/focus.ts';
 import { notifies } from '../../web/queue.js';
 import { homeDir, writePrivate } from './home.ts';
-import { networkAddresses } from './addresses.ts';
+import { lanAddress, networkAddresses } from './addresses.ts';
 import { relayClient } from './links.ts';
 import { NOTICE, sendDue, telemetryEnv, type TelemetryEnv } from './telemetry.ts';
 
@@ -277,9 +277,25 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
   const address = server.address();
   const port = typeof address === 'object' && address ? address.port : opts.port;
   listening = port;
-  const url = `http://${opts.host === '0.0.0.0' || opts.host === '::' ? '127.0.0.1' : opts.host}:${port}`;
-  const serverInfo = JSON.stringify({ url, port, pid: process.pid });
-  writePrivate(path.join(home, 'server.json'), serverInfo);
+  // A server bound to every interface has no address of its own, and 127.0.0.1 on this machine is not an address a
+  // machine on the network can open. The file names the first address of this machine's network for that reason, and
+  // keeps loopback only when the machine has no other one.
+  const loopback = `http://${opts.host === '0.0.0.0' || opts.host === '::' ? '127.0.0.1' : opts.host}:${port}`;
+  // The address moves when the machine joins a network after the inbox started, so the file is written again rather
+  // than sampled once: a serve whose network came up later would otherwise name loopback for ever.
+  let url = lanAddress(opts.host, port) ?? loopback;
+  // The bytes the file holds, so `close` removes it only while it is still this inbox's own.
+  let serverFile = '';
+  /** Write the file for `address`. The inbox keeps the address it published until the write lands, so a call that
+   * throws, as a full disk makes it throw, leaves both the file and `url` as they were. */
+  const writeServerFile = (address: string): void => {
+    const bytes = JSON.stringify({ url: address, port, pid: process.pid });
+    writePrivate(path.join(home, 'server.json'), bytes);
+    serverFile = bytes;
+    url = address;
+  };
+  writeServerFile(url);
+  let published: RunningServer | undefined;
 
   // The platform alarm for this build: presence grace, hook timeouts and webhook retries need about a second. While a
   // purge still deletes files, the next tick starts no other, so purges never overlap, and close() waits for it.
@@ -288,6 +304,22 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
   const alarm = setInterval(() => {
     inbox.sweep();
     void inbox.deliverAnswers().catch(() => {});
+    // A machine that gained an address while the inbox ran gets it into server.json, so a reader that waits for one
+    // never keeps a loopback a network could have replaced.
+    const reachable = lanAddress(opts.host, port) ?? loopback;
+    if (reachable !== url) {
+      try {
+        writeServerFile(reachable);
+        if (published) published.url = reachable;
+        // The relay forwards each request to the address it was given, so it is told the new one as well.
+        relay?.move(reachable);
+        log(`inbox on ${url}`);
+      } catch (e) {
+        // A disk that cannot take the write must not take the inbox with it: the next tick tries again, and until then
+        // the file names the address the inbox already published.
+        log(`server.json not written: ${(e as Error).message}`);
+      }
+    }
     if (purging) return;
     purging = inbox.purge().catch((e: unknown) => log(`purge failed: ${(e as Error).message}`)).finally(() => { purging = undefined; });
   }, 1000);
@@ -339,8 +371,9 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
       store.close();
       // Forget the address, unless another server has written its own since.
       const info = path.join(home, 'server.json');
-      try { if (fs.readFileSync(info, 'utf8') === serverInfo) fs.rmSync(info); } catch {}
+      try { if (fs.readFileSync(info, 'utf8') === serverFile) fs.rmSync(info); } catch {}
     },
   };
+  published = running;
   return running;
 }

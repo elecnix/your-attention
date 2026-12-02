@@ -535,6 +535,12 @@ export class Client {
     // A retry after a failure waits longer each time, so an inbox that is down, or that refuses a transport,
     // is not woken once a second forever. A transport that ran to its end resets the count.
     let failures = 0;
+    // A refusal that no attempt clears, such as a route this build will never serve, must not retry for ever: after
+    // this many in a row the stream gives up, says so, and the inbox marks the session's channel lost.
+    let refusals = 0;
+    // A test can lower this, as it lowers the channel's retry window, so the bounded case does not spend a minute of
+    // backoff proving a count.
+    const REFUSALS_BEFORE_LOST = Math.max(1, Number(process.env['YOUR_ATTENTION_STREAM_REFUSALS']) || 8);
     const backoff = (): number => {
       const base = Math.min(30_000, 1000 * 2 ** Math.min(Math.max(failures, 1) - 1, 5));
       return Math.round(base * (0.8 + Math.random() * 0.4));
@@ -581,7 +587,7 @@ export class Client {
               wait = noStream.has(url) ? (failures++, backoff()) : 0;
             }
           }
-          if (ran) failures = 0;
+          if (ran) { failures = 0; refusals = 0; }
         } catch (e) {
           if (signal.aborted) return;
           const status = (e as { status?: number }).status;
@@ -592,10 +598,23 @@ export class Client {
             noStream.add(url);
             failures++;
             wait = backoff();
-          } else if (status === 401 || status === 403 || status === 404) {
-            // A token or address the inbox refuses stays refused: report it instead of retrying forever.
-            throw e;
+          } else if (status === 401 || status === 403) {
+            // A token the inbox refuses stays refused whatever this process does, so the stream ends here and the
+            // session hears why. Everything else this loop meets is one a later attempt can clear.
+            throw new TokenRefused(agent, status);
           } else {
+            // A 404 or a 503 is an inbox being upgraded, or a route the build on the other end lacks. The first clears
+            // on a later attempt and the second does not, so the stream keeps trying and says when it has tried enough.
+            // Only an answer the inbox gave is a refusal. A link that never answered, or a network that is down, is a
+            // different failure: a run of those must not add up to a lost channel that the person then reads.
+            if (status !== undefined) {
+              refusals++;
+              if (refusals >= REFUSALS_BEFORE_LOST) {
+                const why = `the inbox refused this session's stream ${refusals} times (HTTP ${status})`;
+                await this.reportLost(agent, why).catch(() => {});
+                throw new StreamLost(agent, why);
+              }
+            }
             link++;
             failures++;
             wait = backoff();
@@ -608,6 +627,17 @@ export class Client {
       // A stream that ends by a refusal returns without an abort, and the watch must end with it.
       clearInterval(watch);
     }
+  }
+
+  /** Tell the inbox that this session's channel stopped, so the person reads a lost channel and not an agent that is
+   * away. Best effort: the inbox may be the thing that cannot answer. */
+  private async reportLost(agent: string, why: string): Promise<void> {
+    await fetch(`${this.url}/v1/agents/${encodeURIComponent(agent)}/lost`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${this.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ why }),
+      signal: AbortSignal.timeout(5000),
+    });
   }
 
   private async answers(url: string): Promise<boolean> {
@@ -736,6 +766,23 @@ function filterParams(opts: SearchFilters & { q?: string }): string {
   if (opts.cursor) p.set('cursor', opts.cursor);
   const query = p.toString();
   return query ? `?${query}` : '';
+}
+
+/** A channel whose stream the inbox kept refusing, until the client gave up. No retry clears it, so the session stops
+ * listening and hears why; the inbox marks its presence row as a lost channel for the person. */
+class StreamLost extends Error {
+  constructor(agent: string, why: string) {
+    super(`${why}, so ${agent} stops listening until its session starts again`);
+  }
+}
+
+/** A credential the inbox refused, which no retry clears: the session stops listening, and the message says why. */
+class TokenRefused extends Error {
+  readonly status: number;
+  constructor(agent: string, status: number) {
+    super(`the inbox refused this token for ${agent} (HTTP ${status}), so this session stops listening; pair again with a token this inbox minted`);
+    this.status = status;
+  }
 }
 
 /** A transport the inbox answered with an HTTP status instead of a stream, so the loop can tell permanent from transient. */
