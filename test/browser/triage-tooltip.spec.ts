@@ -46,3 +46,14 @@ test('the badge says a run timed out after the span that run took', async ({ pag
   await expect(page.locator('.focus-card .note', { hasText: 'Triage did not check this card' })).toHaveText(/did not answer within \d+ s, so the card went through\.$/);
   stop();
 });
+
+test('the badge says how long a return took', async ({ page }) => {
+  const { core, calls, caller, stop } = await checkingExtension('triage-tooltip-return', 60_000);
+  const { id } = await inbox.agent.post({ id: 'tooltip-return', agent: 's-tooltip-return', title: 'Swap the queue for a stack?', text: 'The queue holds a card twice.' });
+  await expect.poll(() => calls.length).toBe(1);
+  core.hookVerdict(caller, calls.at(-1)!.id, 'return', 'Say what you recommend.');
+  await page.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}&card=${id}`);
+  const dot = page.locator('.triage-dot');
+  await expect(dot).toHaveAttribute('title', /^Triaged by triage-tooltip-return in \d+ s: it sent this card back to its agent \(Say what you recommend\)$/);
+  stop();
+});
