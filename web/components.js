@@ -1940,14 +1940,22 @@ const bodyError = (r) => r.json().then(
  * one of its children, and that is still the box the person reads, not a backdrop they missed. */
 export function BarDialog({ dialogRef, className, titleId, title, onClose, data, children }) {
   // The backdrop is what a click reaches outside the dialog's own box, so the box decides, not the element the click
-  // landed on. A press starts outside and a release inside, such as a selection dragged off a field, closes nothing.
+  // landed on. A press that starts outside and ends inside, such as a selection dragged off a field, closes nothing.
   const outside = (e) => {
+    // A click the keyboard makes, such as Enter on a button, reports no position at all: its detail is 0 and its
+    // coordinates are 0,0, and that point is no backdrop.
+    if (e.detail === 0 && e.clientX === 0 && e.clientY === 0) return false;
     const box = dialogRef.current && dialogRef.current.getBoundingClientRect();
     return !!box && (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom);
   };
   return h('dialog', { ref: dialogRef, className, onClose, 'aria-labelledby': titleId, ...data,
-    onMouseDown: (e) => { dialogRef.current && (dialogRef.current.dataset.pressOutside = outside(e) ? '1' : ''); },
-    onClick: (e) => { if (outside(e) && dialogRef.current?.dataset.pressOutside === '1') onClose(); } },
+    onMouseDown: (e) => { if (dialogRef.current) dialogRef.current.dataset.pressOutside = outside(e) ? '1' : ''; },
+    onClick: (e) => {
+      // The press that ends here is spent whatever comes of it, so no later click inherits it.
+      const pressedOutside = dialogRef.current?.dataset.pressOutside === '1';
+      if (dialogRef.current) dialogRef.current.dataset.pressOutside = '';
+      if (pressedOutside && outside(e)) onClose();
+    } },
     h('h2', { id: titleId }, title), children);
 }
 

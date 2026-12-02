@@ -56,8 +56,10 @@ test('forwards a copy with the note, and leaves the card, its answer and its age
     options: [{ id: 'add', label: 'Add the column', description: 'Keep the old rows.' }, { id: 'drop', label: 'Drop and rebuild' }],
     origin: { name: 'fix-login', harness: 'claude', host: 'laptop' },
   });
-  // A session connected now, which the picker offers before anything is typed.
+  // A session connected now, which the picker offers before anything is typed, and the session that has the card,
+  // whose own stream says whether the inbox told it anything.
   const lead = inbox.listen('claude:lead', { name: 'release lead', harness: 'claude', host: 'laptop' });
+  const kid = inbox.listen('claude:kid', { name: 'fix-login', harness: 'claude', host: 'laptop' });
   try {
     const dialog = await openAction(page, 'Which schema for the sessions table?', 'Forward to another agent', () => shot(page, 'forward-before'));
     // The dialog says what a forward does, and promises that nothing about the card changes.
@@ -91,9 +93,12 @@ test('forwards a copy with the note, and leaves the card, its answer and its age
     expect(copy.card.text).toContain('The release lead asked the same thing, and needs the reasoning.');
     expect(copy.card.text).toContain('[[fwd-card]]');
     expect(copy.forwardOf).toEqual({ id: 'fwd-card', agent: 'claude:kid', title: 'Which schema for the sessions table?' });
-    // The session that holds the card heard nothing, because the card did not move.
+    // The session that holds the card heard nothing, because the card did not move. Its own stream is the one that
+    // would carry the notice, so the check reads that one.
+    expect(kid.events.filter((e) => e.type === 'reassigned' || e.type === 'handed-over')).toHaveLength(0);
     expect(lead.events.filter((e) => e.type === 'reassigned' || e.type === 'handed-over')).toHaveLength(0);
   } finally {
+    kid.stop();
     lead.stop();
   }
 });
@@ -145,12 +150,13 @@ test('forwards an answered card without touching its answer, which stays with th
     await dialog.getByRole('radio', { name: /answer taker/ }).check();
     await dialog.getByRole('button', { name: 'Forward', exact: true }).click();
     await expect(focus.locator('.forward-sent')).toContainText('Sent a copy to answer taker');
-    // The answer stays where it was, and no answer reaches the agent that received the copy.
+    // The answer stays where it was.
     expect(await holder('fwd-answered')).toBe('claude:kid');
     expect(await stateOf('fwd-answered')).toBe('answered');
-    expect(taker.events.filter((e) => e.type === 'answer')).toHaveLength(0);
-    // The copy itself reaches that agent.
+    // The copy itself reaches that agent, and only after that can the check say the answer did not follow it.
     expect((await copyOn(taker)).forwardOf?.id).toBe('fwd-answered');
+    await expect.poll(() => taker.events.filter((e) => e.type !== 'hello').length).toBeGreaterThan(0);
+    expect(taker.events.filter((e) => e.type === 'answer')).toHaveLength(0);
   } finally {
     taker.stop();
   }
@@ -242,4 +248,33 @@ test('stays open on a click inside it, and closes only on the backdrop, Escape o
   await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(dialog).not.toBeVisible();
+});
+
+test('keeps the picker open on a key press after a press that started on the backdrop', async ({ page }) => {
+  await inbox.agent.post({ id: 'fwd-keys', agent: 'claude:kid', title: 'Which tag for the release?', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
+  const taker = inbox.listen('claude:keyboard', { name: 'keyboard taker', harness: 'claude', host: 'laptop' });
+  try {
+    const dialog = await openAction(page, 'Which tag for the release?', 'Forward to another agent');
+    // A press that starts on the backdrop and ends inside the dialog closes nothing. The click the keyboard makes next
+    // reports no position at all, and that is no backdrop either.
+    const box = await dialog.boundingBox();
+    if (!box) throw new Error('the dialog has no box');
+    await page.mouse.move(5, 5);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 30, box.y + 30);
+    await page.mouse.up();
+    await expect(dialog).toBeVisible();
+    // A radio picked with the keyboard closes nothing: a dialog that closed here would lose the note and the pick.
+    await dialog.getByRole('radio', { name: /keyboard taker/ }).focus();
+    await page.keyboard.press('Space');
+    await expect(dialog.getByRole('radio', { name: /keyboard taker/ })).toBeChecked();
+    await expect(dialog).toBeVisible();
+    // Enter on the button forwards, and the copy reaches the agent the person picked.
+    await dialog.getByRole('button', { name: 'Forward', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.focus-card').locator('.forward-sent')).toContainText('Sent a copy to keyboard taker');
+    expect((await copyOn(taker)).forwardOf?.id).toBe('fwd-keys');
+  } finally {
+    taker.stop();
+  }
 });

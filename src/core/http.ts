@@ -886,7 +886,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
         case 'forward':
           // The person forwards a copy of the card to an agent they pick, with the note they write. The card stays with
           // its own agent, which keeps its answer, and nothing tells it the card moved, because nothing moved.
-          return json(await inbox.forward(me, b, body), 201);
+          return json(await inbox.forward(me, b, body ?? {}), 201);
         case 'draw-fault':
           return json(publicCard(inbox.drawFault(me, b, body)));
         case 'return':

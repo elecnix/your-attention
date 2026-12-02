@@ -5,11 +5,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { describeReassigned, describeSentCard } from '../../src/client.ts';
-import { HANDED_OVER_WHY, InboxError, MAX_NOTE, type Caller } from '../../src/core/inbox.ts';
+import { HANDED_OVER_WHY, Inbox, InboxError, MAX_NOTE, type Caller } from '../../src/core/inbox.ts';
 import type { AgentEvent } from '../../src/core/types.ts';
 import { planFromAncestry, type AncestryAnswer, type AncestryLevel } from '../../src/integrations/bellwether/ancestry.ts';
 import { reassignments } from '../../web/queue.js';
-import { cardEvents, httpInbox, setup } from './fixture.ts';
+import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
+import { NOW, agent, cardEvents, httpInbox, owner, setup } from './fixture.ts';
 
 const handedOverEvents = (events: AgentEvent[]) => events.filter((e): e is Extract<AgentEvent, { type: 'handed-over' }> => e.type === 'handed-over');
 const reassignedEvents = (events: AgentEvent[]) => events.filter((e): e is Extract<AgentEvent, { type: 'reassigned' }> => e.type === 'reassigned');
@@ -481,10 +482,12 @@ describe('forwarding a copy of a card to another agent', () => {
   });
 
   it('refuses a forward to the agent that already has the card, and leaves nothing behind', async () => {
-    const { inbox, owner } = await withEverything();
-    const sentBefore = inbox.sent('c1');
+    // A store of this test's own, so the refusal is checked against every record the inbox keeps, not one id.
+    const store = new MemoryStorage();
+    const inbox = new Inbox(store, () => NOW, new MemoryBlobs());
+    inbox.postCard(agent, { id: 'c1', agent: 'claude:child', title: 'Which schema?' });
     await rejectsAsync(() => inbox.forward(owner, 'c1', { to: 'claude:child' }), 409, /already with claude:child/);
-    assert.equal(inbox.sent('c1'), sentBefore, 'a refused forward writes no copy');
+    assert.deepEqual(store.list('sent'), [], 'a refused forward writes no copy');
   });
 
   it('refuses a copy of a system card, which carries the inbox’s own business', async () => {
@@ -535,5 +538,9 @@ describe('forwarding a copy of a card to another agent', () => {
     assert.ok(copy.card.text.includes('Two are ready.') && copy.card.text.includes(NOTE));
     const card = (await (await call('GET', '/v1/cards/c1', { token: owner })).json()) as { card: { agent: string } };
     assert.equal(card.card.agent, 's1', 'the route leaves the card with its own agent');
+    // A body of `null` is no body at all: the route names the field it needs, as the hand-over route does.
+    const empty = await call('POST', '/v1/cards/c1/forward', { token: owner, body: null });
+    assert.equal(empty.status, 400);
+    assert.match(((await empty.json()) as { error: string }).error, /to must name the agent/);
   });
 });
