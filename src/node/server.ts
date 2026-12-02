@@ -30,7 +30,7 @@ import { herdrApprovals } from '../integrations/herdr/approve.ts';
 import { focusHerdrPane, focusSessionLink } from '../integrations/herdr/focus.ts';
 import { notifies } from '../../web/queue.js';
 import { homeDir, writePrivate } from './home.ts';
-import { networkAddresses } from './addresses.ts';
+import { lanAddress, networkAddresses } from './addresses.ts';
 import { relayClient } from './links.ts';
 import { NOTICE, sendDue, telemetryEnv, type TelemetryEnv } from './telemetry.ts';
 
@@ -277,7 +277,11 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
   const address = server.address();
   const port = typeof address === 'object' && address ? address.port : opts.port;
   listening = port;
-  const url = `http://${opts.host === '0.0.0.0' || opts.host === '::' ? '127.0.0.1' : opts.host}:${port}`;
+  // A server bound to every interface has no address of its own, and 127.0.0.1 on this machine is not an address a
+  // machine on the network can open. The file names the first address of this machine's network for that reason, and
+  // keeps loopback only when the machine has no other one.
+  const loopback = `http://${opts.host === '0.0.0.0' || opts.host === '::' ? '127.0.0.1' : opts.host}:${port}`;
+  const url = lanAddress(opts.host, port) ?? loopback;
   const serverInfo = JSON.stringify({ url, port, pid: process.pid });
   writePrivate(path.join(home, 'server.json'), serverInfo);
 

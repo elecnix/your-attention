@@ -581,10 +581,14 @@ export class Client {
             noStream.add(url);
             failures++;
             wait = backoff();
-          } else if (status === 401 || status === 403 || status === 404) {
-            // A token or address the inbox refuses stays refused: report it instead of retrying forever.
-            throw e;
+          } else if (status === 401 || status === 403) {
+            // A token the inbox refuses stays refused whatever this process does, so the stream ends here and the
+            // session hears why. Everything else this loop meets is one a later attempt can clear.
+            throw new TokenRefused(agent, status);
           } else {
+            // A 404 or a 503 is an inbox being upgraded, or a route the build on the other end lacks, and both clear
+            // on a later attempt. A stream that gave up on one of them left its session reading offline for as long
+            // as the process lived, so the stream keeps trying for that long and no longer.
             link++;
             failures++;
             wait = backoff();
@@ -720,6 +724,15 @@ function filterParams(opts: SearchFilters & { q?: string }): string {
   if (opts.cursor) p.set('cursor', opts.cursor);
   const query = p.toString();
   return query ? `?${query}` : '';
+}
+
+/** A credential the inbox refused, which no retry clears: the session stops listening, and the message says why. */
+class TokenRefused extends Error {
+  readonly status: number;
+  constructor(agent: string, status: number) {
+    super(`the inbox refused this token for ${agent} (HTTP ${status}), so this session stops listening; pair again with a token this inbox minted`);
+    this.status = status;
+  }
 }
 
 /** A transport the inbox answered with an HTTP status instead of a stream, so the loop can tell permanent from transient. */

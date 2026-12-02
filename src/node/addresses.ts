@@ -4,19 +4,35 @@ import os from 'node:os';
 
 /** The addresses a phone on this network reaches, the .local name first, in the order a person should try them. It
  * answers none unless the inbox listens on every interface, since a phone reaches nothing else. */
+/** The interfaces a machine on the same network reaches. Tunnels, VPNs and container bridges carry addresses a phone on
+ * the same Wi-Fi never reaches, and the carrier-grade range behind a VPN such as Tailscale reaches nothing else either. */
+function lanInterfaces(): os.NetworkInterfaceInfo[] {
+  return Object.entries(os.networkInterfaces())
+    .filter(([iface]) => !/^(lo|utun|tun|tap|wg|ppp|ipsec|gif|stf|awdl|llw|anpi|bridge|docker|br-|veth|virbr|vmnet|vethernet|tailscale|zt)/i.test(iface))
+    .flatMap(([, list]) => list ?? [])
+    .filter((i) => !i.internal && !/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(i.address));
+}
+
 export function networkAddresses(host: string, port: number): string[] {
   if (!port || !['0.0.0.0', '::'].includes(host)) return [];
   const name = os.hostname().replace(/\.local$/i, '');
-  // Tunnels, VPNs and container bridges carry addresses a phone on the same Wi-Fi never reaches.
-  const lan = Object.entries(os.networkInterfaces())
-    .filter(([iface]) => !/^(lo|utun|tun|tap|wg|ppp|ipsec|gif|stf|awdl|llw|anpi|bridge|docker|br-|veth|virbr|vmnet|vethernet|tailscale|zt)/i.test(iface))
-    .flatMap(([, list]) => list ?? [])
-    // 100.64.0.0/10 is the carrier-grade range VPNs such as Tailscale use.
-    .filter((i) => !i.internal && !/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(i.address));
+  const lan = lanInterfaces();
   // IPv6 first: a VPN that routes the LAN's IPv4 elsewhere often leaves IPv6 alone.
   const v6 = host === '::' ? lan.filter((i) => i.family === 'IPv6' && !/^fe80/i.test(i.address)).map((i) => `http://[${i.address}]:${port}`) : [];
   const v4 = lan.filter((i) => i.family === 'IPv4').map((i) => `http://${i.address}:${port}`);
   return [`http://${name}.local:${port}`, ...v6, ...v4];
+}
+
+/** The first address another machine on this network opens, as a socket address rather than a name. A name ending in
+ * `.local` needs mDNS on the reader's machine, which a Linux box often lacks, so a file that another machine copies
+ * names the address itself. It answers none for a server bound to one interface, which already names its own. */
+export function lanAddress(host: string, port: number): string | undefined {
+  if (!port || !['0.0.0.0', '::'].includes(host)) return undefined;
+  const lan = lanInterfaces();
+  // IPv4 first here: a LAN of this kind carries IPv4 everywhere, and a link-local IPv6 reaches only one segment.
+  const found = lan.find((i) => i.family === 'IPv4') ?? (host === '::' ? lan.find((i) => i.family === 'IPv6' && !/^fe80/i.test(i.address)) : undefined);
+  if (!found) return undefined;
+  return `http://${found.family === 'IPv6' ? `[${found.address}]` : found.address}:${port}`;
 }
 
 /** Whether this host names the computer itself, and so nothing a phone that scans a code can open. The page's phone

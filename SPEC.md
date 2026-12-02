@@ -13,6 +13,8 @@ Messages are JSON over HTTP. Agents receive events in whichever of three ways th
 
 The Cloudflare build serves events over the WebSocket only, so `GET /v1/stream`, `GET /v1/events` and `GET /v1/poll` answer 410. The Worker returns that status itself, so the inbox object never wakes, and logs an agent that retries once a minute.
 
+A client keeps its stream for as long as its process lives. A status that a later attempt clears ends that connection and not the stream. The client reconnects with its backoff, which starts at a second and caps at 30, and the 404 of a route that a build on the other end lacks costs one reconnection, as does the 503 of an inbox that a deploy is restarting. Only a token that the inbox refuses, a 401 or a 403, ends the stream, and the client says so in one line of its log, naming the status and telling the session to pair again. Presence follows the connection and not the process, so a session that stops and comes back under the same agent id writes the same row online again.
+
 Each stream sends a `beat` event every 2 seconds, so a client can tell a quiet inbox from a dead one. The inbox reports an agent offline 2 seconds after its last connection closes, so a reconnect or the next poll does not flicker its presence. The inbox keeps an agent's presence row for 30 days after the agent goes offline, and the sweep then deletes it, so `GET /v1/state` does not grow with every session that ever connected. The sweep never deletes the row of an online agent. An agent that reconnects after the prune gets a fresh row, and any answer that waited for it.
 
 `GET /v1/info` returns `{"name":"your-attention","version":"<release>","commit":"<git commit>","kind":"own","protocol":1,"id":"<inbox id>","pair":"/v1/pair","checks":{"diagrams":true,"body":true}}`. Nobody writes either value by hand. `version` names the release that the running package declares in its `package.json`, and `commit` names the source commit of that package, so two builds of one release differ.
@@ -1622,7 +1624,7 @@ A part of this project that runs for a long time writes its records to `<home>/<
 
 ## Starting and stopping your own inbox
 
-`your-attention serve` runs the inbox in the foreground. `your-attention start` runs `serve` in the background with the same options, and returns once the inbox answers. Its output goes to `serve.log`. The inbox writes its address to `server.json` and removes the file when it closes.
+`your-attention serve` runs the inbox in the foreground. `your-attention start` runs `serve` in the background with the same options, and returns once the inbox answers. Its output goes to `serve.log`. The inbox writes its address to `server.json` and removes the file when it closes. An inbox bound to every interface, which is the default, has no address of its own, so the file names an address another machine on this network opens: the first address of this machine's network, an IPv4 one where it has one, and `127.0.0.1` only when the machine holds no other address. A server bound to one interface writes that interface, which already names it.
 
 `your-attention stop` sends `POST /v1/shutdown` with the owner token, and waits until the inbox no longer answers. Other tokens get 403. When a launchd or systemd service runs the inbox, `stop` stops the service, because the service manager restarts an inbox that exits. The Cloudflare build has no shutdown route.
 
