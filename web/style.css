@@ -5,6 +5,8 @@
     --font-text: "Gill Sans", "Gill Sans MT", sans-serif;
     --font-code: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     --text-scale: 1.2;
+    /* The fill of a search match, in the queue's <mark> and in the open card alike. */
+    --mark-bg: color-mix(in srgb, var(--accent) 28%, transparent);
   }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
@@ -40,7 +42,10 @@
   .search-field:hover { border-color: color-mix(in srgb, var(--muted) 60%, transparent); }
   .search-field:focus-visible { outline: none; border-color: var(--accent); }
   .bar h1 { margin-right: 0; }
-  .queue mark { background: color-mix(in srgb, var(--accent) 28%, transparent); color: inherit; border-radius: 2px; }
+  .queue mark { background: var(--mark-bg); color: inherit; border-radius: 2px; }
+  /* The open card marks a match with the same fill, through the browser's highlight registry: the page never rewrites the
+     text the person reads, and a field they type in takes no mark. */
+  ::highlight(search-match) { background-color: var(--mark-bg); }
   .q .snippet { display: block; margin-top: 2px; color: var(--muted); font-size: calc(12px * var(--text-scale)); }
   .q .snippet-label { text-transform: uppercase; letter-spacing: .05em; font-size: calc(11px * var(--text-scale)); }
   .search-count { margin: 4px 8px 0; color: var(--muted); font-size: calc(12px * var(--text-scale)); }
