@@ -258,7 +258,7 @@ export class Spawners {
   frame(id: string, link: SpawnerLink, msg: Record<string, unknown>): void {
     if (msg['type'] === 'start-state') return this.state(id, msg['requests']);
     const type = String(msg['type'] ?? '') as SpawnerStep['type'];
-    if (!(type in STEP_STATE)) return link.send({ type: 'error', error: `unknown frame type ${type.slice(0, 40)}` });
+    if (!Object.hasOwn(STEP_STATE, type)) return link.send({ type: 'error', error: `unknown frame type ${type.slice(0, 40)}` });
     const rid = String(msg['id'] ?? '');
     const r = this.start(rid);
     if (!r || r.spawner !== id) return link.send({ type: 'error', id: rid, error: 'no start request of this spawner has this id' });

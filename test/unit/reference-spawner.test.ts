@@ -67,6 +67,27 @@ describe('the reference spawner', () => {
     assert.equal((await handleStart(frame(), deps({ live: () => true }).d, () => {}))[0]?.['reason'], 'already live');
   });
 
+  it('refuses a harness name that only the prototype of its table has, without throwing', async () => {
+    for (const harness of ['__proto__', 'constructor', 'toString']) {
+      const steps = await handleStart(frame({ harness, key: harness }), deps().d, () => {});
+      assert.deepEqual(steps.map((s) => [s['type'], s['reason']]), [['start-refused', 'harness missing']]);
+    }
+  });
+
+  it('launches once for two frames of one key that arrive before the first step, and both get its outcome', async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => { release = r; });
+    const { d, launched } = deps({ live: async () => { await gate; return false; } });
+    const first = handleStart(frame(), d, () => {});
+    const second = handleStart(frame({ id: 's_2' }), d, () => {});
+    release();
+    const [a, b] = await Promise.all([first, second]);
+    assert.equal(launched.length, 1);
+    assert.deepEqual(types(a), ['start-accepted', 'start-started']);
+    assert.deepEqual(types(b), types(a));
+    assert.deepEqual(b.map((s) => s['id']), ['s_2', 's_2']);
+  });
+
   it('reports a launch that failed after it accepted', async () => {
     const { d } = deps({ launch: async () => { throw new Error('tmux exited with code 1'); } });
     const steps = await handleStart(frame(), d, () => {});

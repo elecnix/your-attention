@@ -46,22 +46,37 @@ const RESUME: Record<string, (session: string) => string[]> = {
   pi: (s) => ['pi', '--session', s],
 };
 
-/** Handle one start request, sending each step as it happens, and answer every step it sent. A key seen before returns
- * the steps of its first outcome, under this request's id, and starts nothing. */
+/** The starts each machine runs now, by key, so a second frame of a key that arrives before the first step waits for
+ * the first outcome instead of launching again. */
+const running = new WeakMap<StartDeps, Map<string, Promise<Step[]>>>();
+
+/** Handle one start request, sending each step as it happens, and answer every step it sent. A key seen before, or
+ * running now, returns the steps of its first outcome under this request's id, and starts nothing. */
 export async function handleStart(f: StartFrame, d: StartDeps, send: (s: Step) => void): Promise<Step[]> {
+  const again = (steps: Step[]): Step[] => {
+    const out = steps.map((s) => ({ ...s, id: f.id }));
+    out.forEach(send);
+    return out;
+  };
   const kept = d.recall(f.key);
-  if (kept) {
-    const again = kept.steps.map((s) => ({ ...s, id: f.id }));
-    again.forEach(send);
-    return again;
-  }
+  if (kept) return again(kept.steps);
+  const now = running.get(d) ?? new Map<string, Promise<Step[]>>();
+  running.set(d, now);
+  const first = now.get(f.key);
+  if (first) return again(await first);
+  const run = startOnce(f, d, send);
+  now.set(f.key, run);
+  try { return await run; } finally { now.delete(f.key); }
+}
+
+async function startOnce(f: StartFrame, d: StartDeps, send: (s: Step) => void): Promise<Step[]> {
   const steps: Step[] = [];
   const step = (s: Step): void => { steps.push(s); send(s); d.remember(f.key, f.id, steps); };
   const refuse = (reason: string, detail: string): Step[] => { step({ type: 'start-refused', id: f.id, reason, detail }); return steps; };
   if (f.by !== 'person') return refuse('not allowed', 'this spawner starts a session only when the person asks');
   if (!d.hosts.includes(f.host)) return refuse('not allowed', `this spawner does not serve ${f.host}`);
   if (!SESSION.test(f.session)) return refuse('not allowed', 'the session id is not one a harness takes');
-  const argv = RESUME[f.harness]?.(f.session);
+  const argv = Object.hasOwn(RESUME, f.harness) ? RESUME[f.harness]?.(f.session) : undefined;
   if (!argv || !d.harnesses.includes(f.harness)) return refuse('harness missing', `${f.harness} is not installed on ${d.self}`);
   const transcript = d.transcript(f.harness, f.session);
   if (!transcript) return refuse('no such agent', `no ${f.harness} transcript of ${f.session} on ${d.self}`);
@@ -161,7 +176,7 @@ function serve(config: Config): void {
     ws.on('message', (data) => {
       let frame: { type?: string } & Partial<StartFrame>;
       try { frame = JSON.parse(String(data)) as typeof frame; } catch { return; }
-      if (frame.type === 'start') void handleStart(frame as StartFrame, deps, send);
+      if (frame.type === 'start') handleStart(frame as StartFrame, deps, send).catch((e: unknown) => console.error(`start ${String(frame.id)}: ${(e as Error).message}`));
       else if (frame.type === 'error') console.error(`inbox: ${String((frame as { error?: unknown }).error)}`);
     });
     ws.on('close', (code, reason) => {

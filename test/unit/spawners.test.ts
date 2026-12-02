@@ -279,6 +279,18 @@ describe('a start request', () => {
     assert.equal(inbox.spawners.start(r.id)?.state, 'sent');
   });
 
+  it('refuses a frame type that only the prototype of the step table has, and writes nothing', async () => {
+    const { inbox } = setup();
+    postCard(inbox);
+    const me = await pairSpawner(inbox, 'bw', ['hawthorne']);
+    const { ws, conn } = await dial(inbox, me, 'sp-1', ['hawthorne']);
+    const r = inbox.requestStart(owner, 'c1', { why: 'command' });
+    for (const type of ['constructor', 'toString', '__proto__']) await conn.message(JSON.stringify({ type, id: r.id }));
+    assert.equal(ws.of('ack').length, 0);
+    assert.equal(ws.of('error').length, 3);
+    assert.equal(inbox.spawners.start(r.id)?.state, 'sent');
+  });
+
   it('refuses a card whose host no spawner serves, or that names no host, and stores nothing', async () => {
     const { inbox } = setup();
     postCard(inbox, 'c1', 'vandenberg');

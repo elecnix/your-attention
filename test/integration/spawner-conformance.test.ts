@@ -48,7 +48,7 @@ function runSpawner(): void {
 }
 
 async function stopSpawner(): Promise<void> {
-  if (!proc || proc.exitCode !== null) return;
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
   const exited = new Promise((r) => proc?.once('exit', r));
   proc.kill();
   await exited;

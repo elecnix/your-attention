@@ -1339,7 +1339,7 @@ export class Inbox {
 
   /** Check and complete an extension registration without connecting it. */
   checkExtension(caller: Caller, reg: Partial<ExtensionRegistration>): ExtensionRegistration {
-    if (caller.role === 'agent') throw new InboxError(403, 'only an extension or owner token can register hooks');
+    if (caller.role !== 'extension' && caller.role !== 'owner') throw new InboxError(403, 'only an extension or owner token can register hooks');
     const name = String(reg.name ?? '').trim();
     if (!/^[\w.-]{1,40}$/.test(name)) throw new InboxError(400, 'name must be 1 to 40 letters, digits, dots, dashes or underscores');
     const hooks = (reg.hooks ?? []).map(String);
@@ -1746,6 +1746,7 @@ export class Inbox {
   /** The agent a client's system card speaks for. */
   private requestingAgent(caller: Caller, input: NewCard): string {
     if (caller.role === 'extension') throw new InboxError(403, 'an extension posts no cards');
+    if (caller.role === 'spawner') throw new InboxError(403, 'a spawner posts no cards');
     const agent = String(input?.agent ?? '').trim();
     if (!agent || agent.length > MAX_AGENT_CHARS) throw new InboxError(400, `agent is required, at most ${MAX_AGENT_CHARS} characters`);
     if (agent === SYSTEM_AGENT) throw new InboxError(403, 'the system agent is reserved');

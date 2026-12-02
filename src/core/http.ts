@@ -898,7 +898,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
           owner(); return json(publicCard(inbox.release(b)));
         case 'start':
           // The card's command: the person asks the spawner that serves the card's host to resume its session.
-          return json({ start: inbox.requestStart(me, b, { why: 'command' }) }, 201);
+          owner(); return json({ start: inbox.requestStart(me, b, { why: 'command' }) }, 201);
         case 'reopen':
           owner(); return json(publicCard(inbox.reopen(me, b)));
         case 'open': {
