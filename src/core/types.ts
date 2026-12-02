@@ -5,7 +5,10 @@ export const PROTOCOL_VERSION = 1;
 /** The version of the events an agent's stream carries, which `hello` reports. Version 2 replaced the `forwarded` notice
  * of a change of hands with `handed-over`, since a forward no longer moves a card. A client from before that release
  * ignores the new notice and hears nothing of the move until its session runs a client that knows it, which is why the
- * stream reports the version. `PROTOCOL_VERSION` names the HTTP API instead, whose routes and bodies stay as they were. */
+ * stream reports the version. `PROTOCOL_VERSION` names the HTTP API instead. It stays 1, and one reply changed under it:
+ * `POST /v1/cards/<id>/forward` answers with the sent record of the copy where it answered with the card. Nothing that
+ * reads that reply as a card is current, since the page draws the copy from the inbox's state, the client hands the
+ * record to callers that want one, and the CLI has no forward command, and `SPEC.md` says the same. */
 export const STREAM_VERSION = 2;
 
 /** The card tag limit: a card and an agent's default tags share it. */
