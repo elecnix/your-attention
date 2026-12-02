@@ -67,6 +67,56 @@ describe('a card the person already had, revised', () => {
     assert.equal(heard.some((e) => e.type === 'returned'), false, 'the agent hears nothing of a dismissed card');
   });
 
+  it('keeps the answer, and its delivery, when the hook holds the card it was checking', async () => {
+    const { inbox, agent, clock } = setup();
+    const calls = connected(inbox);
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Which one?' });
+    inbox.hookVerdict(ext, calls[0]!.id, 'pass', 'Every check that ran passed the card.');
+    clock.advance(1_000);
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Which one, exactly?' });
+    const heard: AgentEvent[] = [];
+    inbox.connect(agent, 's1', (ev) => heard.push(ev));
+    await inbox.answer('c1', { comment: 'The first one.' });
+    inbox.hookVerdict(ext, inbox.getCard('c1').triage!.request!, 'hold', 'waiting for the owner');
+    assert.equal(inbox.getCard('c1').triage?.state, 'held');
+    assert.equal(inbox.summaryState().states['c1'], 'delivered', 'a hold does not hide the answer, and the open stream took it');
+    assert.equal(heard.some((e) => e.type === 'answer'), true, 'the agent still receives the answer');
+  });
+
+  it('keeps the answer when a fail-closed deadline holds the card it was checking', async () => {
+    const { inbox, agent, clock } = setup();
+    const calls: CardCall[] = [];
+    inbox.connectExtension(ext, { name: 'strict', hooks: ['card.created'], policy: 'fail-closed', timeoutMs: 1_000 }, (e) => calls.push(e as CardCall));
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Which one?' });
+    inbox.hookVerdict(ext, calls[0]!.id, 'pass', 'Every check that ran passed the card.');
+    clock.advance(1_000);
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Which one, exactly?' });
+    await inbox.answer('c1', { comment: 'The first one.' });
+    clock.advance(1_001);
+    inbox.sweep();
+    assert.equal(inbox.getCard('c1').triage?.state, 'held');
+    assert.equal(inbox.summaryState().states['c1'], 'answered');
+  });
+
+  it('names a real advice record when a return reaches an agent as advice', async () => {
+    const { inbox, agent, clock } = setup();
+    const calls = connected(inbox);
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Which one?' });
+    inbox.hookVerdict(ext, calls[0]!.id, 'pass', 'Every check that ran passed the card.');
+    clock.advance(1_000);
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Which one, exactly?' });
+    const heard: AgentEvent[] = [];
+    inbox.connect(agent, 's1', (ev) => heard.push(ev));
+    await inbox.answer('c1', { comment: 'The first one.' });
+    inbox.hookVerdict(ext, inbox.getCard('c1').triage!.request!, 'return', 'the options are missing');
+    const advice = heard.find((e) => e.type === 'advice');
+    assert.equal(advice?.type, 'advice');
+    const id = (advice as Extract<AgentEvent, { type: 'advice' }>).pushback;
+    const record = inbox.getCard('c1').pushback?.find((p) => p.id === id);
+    assert.equal(record?.kind, 'advice', 'the advice event names an advice record the agent can answer');
+    assert.equal(record?.by, 'triage-example');
+  });
+
   it('stays in triage until the hook passes a card the person never had', () => {
     const { inbox, agent } = setup();
     const calls = connected(inbox);
