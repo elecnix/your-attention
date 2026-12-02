@@ -275,7 +275,11 @@ export class CardView {
     else meta.push({ text: `  ${age}`, style: st.dim });
     doc.para(meta);
     if (pres && state === 'orphaned') doc.para([{ text: sanitize(pres[1]), style: st.warn }]);
-    for (const r of reassignments(card, s.cards, s.presence)) doc.para([{ text: sanitize(r.text), style: st.dim }]);
+    // A move the person forwarded with a note shows the note under the line, as the page does.
+    for (const r of reassignments(card, s.cards, s.presence)) {
+      doc.para([{ text: sanitize(r.text), style: st.dim }]);
+      if (r.note) doc.para([{ text: sanitize(r.note), style: st.dim }]);
+    }
 
     const tr = card.triage;
     if (tr && tr.state === 'passed' && /did not answer|failed/.test(tr.reason ?? '')) doc.para([{ text: `Note: Triage did not check this card: ${sanitize(tr.reason ?? '')}`, style: st.dim }]);

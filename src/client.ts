@@ -765,7 +765,11 @@ export function describeSentCard(ev: Extract<AgentEvent, { type: 'card' }>, base
 /** The one line a session hears when the inbox gives it a card whose agent retired, or one the person forwarded to it. */
 export function describeReassigned(ev: Extract<AgentEvent, { type: 'reassigned' }>): string {
   if (ev.by === 'person') {
-    return `The person forwarded card ${ev.card.id} ("${ev.card.title}") from ${ev.from} to this session, so its answer comes here now. Read the card as theirs, answer it if it asks you something, and act on the answer as you would on the answer to your own card.`;
+    // The note the person wrote with the forward rides on the move it belongs to, and this line carries it so the agent
+    // reads what they wanted to say without asking for anything.
+    const note = ev.card.reassignedFrom?.find((r) => r.at === ev.at)?.note;
+    const said = note ? ` They left this note with it:\n${note}\n` : '';
+    return `The person forwarded card ${ev.card.id} ("${ev.card.title}") from ${ev.from} to this session, so its answer comes here now.${said} Read the card as theirs, answer it if it asks you something, and act on the answer as you would on the answer to your own card.`;
   }
   return `Card ${ev.card.id} ("${ev.card.title}") was reassigned to you because ${ev.why}: it was ${ev.from}'s, and you are its nearest living ancestor. The answer comes to this session now.`;
 }

@@ -100,7 +100,8 @@ function leftWithoutAgent(card) {
 }
 
 // Each time a card changed hands, oldest first, worded for the person: a move the person made reads as a forward, and a
-// retirement says why. A change that found no living agent is not here: the card's presence notice says it, once.
+// retirement says why. A change that found no living agent is not here: the card's presence notice says it, once. A
+// forward the person wrote a note with keeps the note on the entry, so the card shows what they said with it.
 export function reassignments(card, cards, presence = {}) {
   const all = card.reassignedFrom || [];
   // The agent that posted the card may have no other card left to name it, and the card's origin still names it.
@@ -114,6 +115,8 @@ export function reassignments(card, cards, presence = {}) {
     text: r.by === 'person'
       ? `Forwarded from ${name(r.from)} to ${name(r.to)} by you`
       : `Reassigned from ${name(r.from)} to ${name(r.to)}, because ${r.why}`,
+    // Only a move that carries a note has the key, so every card forwarded before notes reads exactly as it did.
+    ...(r.note ? { note: r.note } : {}),
   }));
 }
 

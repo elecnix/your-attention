@@ -648,6 +648,10 @@
   .forward-dialog .forward-search { width: 100%; font: inherit; font-size: calc(13px * var(--text-scale)); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; margin: 4px 0 0; }
   .forward-dialog .forward-search::placeholder { color: var(--muted); }
   .forward-dialog .forward-search:focus-visible { outline: none; border-color: var(--accent); }
+  .forward-dialog .forward-note-label { display: block; font-size: calc(12px * var(--text-scale)); color: var(--muted); margin: 8px 0 0; }
+  .forward-dialog .forward-note-field { display: block; width: 100%; box-sizing: border-box; resize: vertical; font: inherit; font-size: calc(13px * var(--text-scale)); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; margin: 4px 0 0; }
+  .forward-dialog .forward-note-field::placeholder { color: var(--muted); }
+  .forward-dialog .forward-note-field:focus-visible { outline: none; border-color: var(--accent); }
   .forward-dialog .forward-agents { list-style: none; margin: 10px 0 4px; padding: 0; display: flex; flex-direction: column; gap: 2px; max-height: 46vh; overflow: auto; }
   .forward-dialog .forward-agent label { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; padding: 6px 8px; border: 1px solid transparent; border-radius: 8px; cursor: pointer; }
   .forward-dialog .forward-agent label:hover, .forward-dialog .forward-agent label:focus-within { border-color: var(--line); }
@@ -754,6 +758,12 @@
 .send-dialog .pasted-thumb img { max-width: 180px; max-height: 128px; }
 .send-dialog .agent-compose-actions { padding-top: 6px; }
 .send-dialog .agent-compose-actions .btn { padding: 7px 18px; }
+
+/* On a phone the forward dialog's fields keep 16 pixel type, so iOS never zooms into the card while the person types a
+   note or a name. A field at 13 pixels wins over the bare `input, textarea, select` rule above, so it needs its own. */
+@media (max-width: 480px) {
+  .forward-dialog .forward-search, .forward-dialog .forward-note-field { font-size: 16px; }
+}
 
 /* On a phone the composer takes nearly the whole screen, the field keeps 16 pixel type so iOS never zooms into it, and
    the actions stick to the dialog's bottom edge so Cancel never leaves reach. */
