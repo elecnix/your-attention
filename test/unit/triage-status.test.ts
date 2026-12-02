@@ -1,8 +1,10 @@
 // The triage status the card header shows: not triaged, being checked, triaged, or triaged without checks because the
-// agent used a bypass code. Each one carries the sentence the page puts in the badge's tooltip.
+// agent used a bypass code. Each one carries the sentence the page puts in the badge's tooltip, which says how long
+// the run took when the inbox recorded it.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { triageState } from '../../web/queue.js';
+import { waitText } from '../../src/core/hooks.ts';
+import { spanText, triageState } from '../../web/queue.js';
 
 const card = (triage?: unknown) => ({ id: 'c1', agent: 's1', kind: 'ask', title: 'q', priority: 'soon', deliver: 'stream', version: 1, createdAt: 1, updatedAt: 1, replies: [], ...(triage === undefined ? {} : { triage }) });
 
@@ -50,5 +52,65 @@ describe('the triage status of a card', () => {
     const [tone, why] = triageState(card({ state: 'passed', by: 'triage-example', reason: 'Passed without checks: the agent used a triage bypass code for an urgent card.', bypass: true, at: 1 }) as never);
     assert.equal(tone, 'bypass');
     assert.match(why, /bypass/i);
+  });
+
+  it('says how long a passed card took, in the span a duration reads as', () => {
+    const [tone, why] = triageState(card({ state: 'passed', by: 'triage-example', reason: 'Every check that ran passed the card.', tookMs: 4_000, at: 1 }) as never);
+    assert.equal(tone, 'done');
+    assert.equal(why, 'Triaged by triage-example in 4 s (Every check that ran passed the card)');
+  });
+
+  it('says how long a return took, and keeps the reason beside it', () => {
+    const [tone, why] = triageState(card({ state: 'returned', by: 'triage-example', reason: 'Say what you recommend.', tookMs: 65_000, at: 1 }) as never);
+    assert.equal(tone, 'done');
+    assert.equal(why, 'Triaged by triage-example in 1 min 5 s: it sent this card back to its agent (Say what you recommend)');
+  });
+
+  it('says how long a hold took', () => {
+    const [tone, why] = triageState(card({ state: 'held', by: 'triage', reason: 'Waiting for the owner.', tookMs: 12_000, at: 1 }) as never);
+    assert.equal(tone, 'done');
+    assert.equal(why, 'Triaged by triage in 12 s: it held this card (Waiting for the owner)');
+  });
+
+  it('says a pass carried advice, and how long the run took', () => {
+    const advice = { id: 'p1', kind: 'advice', by: 'triage-example', reason: 'Name the file the change touches.', version: 1, at: 2 };
+    const [tone, why] = triageState({ ...card({ state: 'passed', by: 'triage-example', reason: 'Every check that ran passed the card.', tookMs: 4_000, at: 1 }), version: 1, pushback: [advice] } as never);
+    assert.equal(tone, 'done');
+    assert.equal(why, 'Triaged by triage-example in 4 s: it passed this card with advice (Name the file the change touches)');
+  });
+
+  it('says a run timed out after the time it actually took, not the wait the inbox set', () => {
+    const [tone, why] = triageState(card({ state: 'passed', by: 'triage-example', reason: 'triage-example did not answer within 5 min 10 s, so the card went through.', timedOut: true, tookMs: 312_000, at: 1 }) as never);
+    assert.equal(tone, 'done');
+    assert.equal(why, 'Triage did not check this card: triage-example timed out after 5 min 12 s, so the card went through');
+  });
+
+  it('says a timed out run held the card under a failing closed policy', () => {
+    const [, why] = triageState(card({ state: 'held', by: 'triage-example', reason: 'triage-example did not answer within 5 min 10 s, and its policy holds the card.', timedOut: true, tookMs: 310_000, at: 1 }) as never);
+    assert.equal(why, 'Triage did not check this card: triage-example timed out after 5 min 10 s, and its policy holds the card');
+  });
+
+  it('names no duration for a card whose inbox never recorded one, and for a card no extension saw', () => {
+    const [, passed] = triageState(card({ state: 'passed', by: 'triage-example', reason: 'Every check that ran passed the card.', at: 1 }) as never);
+    assert.equal(passed, 'Triaged by triage-example (Every check that ran passed the card)');
+    const [, skipped] = triageState(card({ state: 'skipped', reason: 'No triage extension was connected.', at: 1 }) as never);
+    assert.equal(skipped, 'Not triaged: No triage extension was connected.');
+    assert.doesNotMatch(skipped, / in \d/);
+    // A card an inbox stored before it kept the run's span has none, and the badge says so rather than inventing one.
+    const [, old] = triageState(card({ state: 'passed', by: 'triage-example', reason: 'triage-example did not answer within 30 s, so the card went through.', at: 1 }) as never);
+    assert.equal(old, 'Triaged by triage-example (triage-example did not answer within 30 s, so the card went through)');
+  });
+
+  it('says how long a bypassed run took to answer', () => {
+    const [, why] = triageState(card({ state: 'passed', by: 'triage-example', reason: 'Passed without checks.', bypass: true, tookMs: 2_000, at: 1 }) as never);
+    assert.equal(why, 'Bypassed: triage-example ran no checks in 2 s, because the agent used a bypass code');
+  });
+});
+
+describe('a span of time', () => {
+  it('reads as the inbox writes its own waits, in seconds and minutes', () => {
+    for (const ms of [0, 999, 1_000, 30_000, 59_499, 59_500, 60_000, 65_000, 310_000, 600_000, 3_599_000]) {
+      assert.equal(spanText(ms), waitText(ms), `${ms} ms`);
+    }
   });
 });

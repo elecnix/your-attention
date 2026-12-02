@@ -248,6 +248,11 @@ export interface Triage {
   /** When this state began. While the inbox is still waiting, it is when the inbox called the extensions, so
    * `deadline - at` is the wait the inbox set. */
   at: number;
+  /** How long the run took, from the call to the verdict that ended it, measured by the inbox's clock. A card an inbox
+   * stored before this field keeps none, and the page shows no duration for it rather than one it works out itself. */
+  tookMs?: number;
+  /** Set when the deadline passed with no verdict, so the run measured a timeout rather than a check. */
+  timedOut?: true;
 }
 
 /** What the agent that posted a card thinks of a triage pushback: right, wrong, or right in part. */

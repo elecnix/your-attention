@@ -140,6 +140,54 @@ describe('the card.created hook', () => {
     assert.match(inbox.getCard('c1').triage?.reason ?? '', /^triage-example did not answer within 30 s, so the card went through\.$/);
   });
 
+  it('records how long the run took, from the call to the verdict that ended it', () => {
+    const { inbox, agent, ext, calls, clock } = setup();
+    inbox.connectExtension(ext, { name: 'triage', hooks: ['card.created'] }, (e) => calls.push(e as CardCall));
+    for (const id of ['pass', 'hold', 'return']) inbox.postCard(agent, { id, agent: 's1', title: id });
+    clock.advance(4_000);
+    inbox.hookVerdict(ext, calls[0]!.id, 'pass', 'Every check that ran passed the card.');
+    clock.advance(2_000);
+    inbox.hookVerdict(ext, calls[1]!.id, 'hold', 'Waiting for the owner.');
+    clock.advance(1_000);
+    inbox.hookVerdict(ext, calls[2]!.id, 'return', 'Say what you recommend.');
+    assert.equal(inbox.getCard('pass').triage?.tookMs, 4_000);
+    assert.equal(inbox.getCard('pass').triage?.timedOut, undefined);
+    assert.equal(inbox.getCard('hold').triage?.tookMs, 6_000);
+    assert.equal(inbox.getCard('return').triage?.tookMs, 7_000);
+  });
+
+  it("keeps the run's own span when the owner releases a held card", () => {
+    const { inbox, agent, ext, calls, clock } = setup();
+    inbox.connectExtension(ext, { name: 'triage', hooks: ['card.created'] }, (e) => calls.push(e as CardCall));
+    inbox.postCard(agent, { id: 'held', agent: 's1', title: 'q' });
+    clock.advance(3_000);
+    inbox.hookVerdict(ext, calls[0]!.id, 'hold', 'Waiting for the owner.');
+    clock.advance(60_000);
+    assert.equal(inbox.release('held').triage?.tookMs, 3_000);
+    // The minute the person held it for is not part of the run.
+    assert.equal(inbox.getCard('held').triage?.at, 1_063_000);
+  });
+
+  it('records no span on a card that no extension saw', () => {
+    const { inbox, agent } = setup();
+    inbox.postCard(agent, { id: 'plain', agent: 's1', title: 'q' });
+    assert.equal(inbox.getCard('plain').triage?.state, 'skipped');
+    assert.equal(inbox.getCard('plain').triage?.tookMs, undefined);
+  });
+
+  it('records a timeout as the span the sweep measured, and marks it as no check', () => {
+    const { inbox, agent, ext, clock } = setup();
+    inbox.connectExtension(ext, { name: 'triage-example', hooks: ['card.created'], timeoutMs: 310_000 }, () => {});
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q' });
+    // The alarm that resolves the deadline runs two seconds after it.
+    clock.advance(312_000);
+    inbox.sweep();
+    const triage = inbox.getCard('c1').triage;
+    assert.equal(triage?.timedOut, true);
+    assert.equal(triage?.tookMs, 312_000);
+    assert.match(triage?.reason ?? '', /did not answer within 5 min 10 s/);
+  });
+
   it('sends a missed call again when the extension reconnects', () => {
     const { inbox, agent, ext, calls } = setup();
     const close = inbox.connectExtension(ext, { name: 'triage', hooks: ['card.created'] }, () => {});
