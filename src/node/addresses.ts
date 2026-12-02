@@ -10,7 +10,9 @@ function lanInterfaces(): os.NetworkInterfaceInfo[] {
   return Object.entries(os.networkInterfaces())
     .filter(([iface]) => !/^(lo|utun|tun|tap|wg|ppp|ipsec|gif|stf|awdl|llw|anpi|bridge|docker|br-|veth|virbr|vmnet|vethernet|tailscale|zt)/i.test(iface))
     .flatMap(([, list]) => list ?? [])
-    .filter((i) => !i.internal && !/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(i.address));
+    // 100.64.0.0/10 is the carrier-grade range VPNs such as Tailscale use, and 169.254.0.0/16 is the address an
+    // interface gives itself when no DHCP server answered: neither reaches another machine on the LAN.
+    .filter((i) => !i.internal && !/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(i.address) && !/^169\.254\./.test(i.address) && !/^fe80/i.test(i.address));
 }
 
 export function networkAddresses(host: string, port: number): string[] {

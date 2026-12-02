@@ -113,12 +113,23 @@ describe('an inbox that starts before its network does', () => {
       const first = JSON.parse(fs.readFileSync(path.join(inbox.home, 'server.json'), 'utf8')) as { url: string };
       assert.match(first.url, /^http:\/\/127\.0\.0\.1:/, 'a machine with only loopback writes it');
       os.networkInterfaces = () => interfaces(false);
+      // A home that refuses the write, as a full disk does, must not end the inbox: the alarm keeps running and tries
+      // again, and the file keeps the address it already published until a write lands.
+      fs.chmodSync(inbox.home, 0o500);
+      try {
+        await new Promise((r) => setTimeout(r, 1_500));
+        const info = await fetch(`${inbox.server.url}/v1/info`);
+        assert.equal(info.status, 200, 'a write that threw did not end the inbox');
+        assert.match((JSON.parse(fs.readFileSync(path.join(inbox.home, 'server.json'), 'utf8')) as { url: string }).url, /^http:\/\/127\.0\.0\.1:/, 'the file keeps the address it published');
+      } finally {
+        fs.chmodSync(inbox.home, 0o700);
+      }
       // The alarm notices the address within a second and writes the file again.
       const followed = await until(() => {
         const now = JSON.parse(fs.readFileSync(path.join(inbox.home, 'server.json'), 'utf8')) as { url: string };
         return now.url.startsWith('http://192.0.2.44:') ? now.url : undefined;
       }, 10_000);
-      assert.match(followed, /^http:\/\/192\.0\.2\.44:/, 'the file follows the address that appeared');
+      assert.match(followed, /^http:\/\/192\.0\.2\.44:/, 'the file follows the address once the home takes the write');
       assert.equal(inbox.server.url, 'http://192.0.2.44:' + String(inbox.server.port), 'the running inbox reports the address it wrote');
     } finally {
       os.networkInterfaces = real;

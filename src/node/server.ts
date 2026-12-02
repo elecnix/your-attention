@@ -286,11 +286,15 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
   let url = lanAddress(opts.host, port) ?? loopback;
   // The bytes the file holds, so `close` removes it only while it is still this inbox's own.
   let serverFile = '';
-  const writeServerFile = (): void => {
-    serverFile = JSON.stringify({ url, port, pid: process.pid });
-    writePrivate(path.join(home, 'server.json'), serverFile);
+  /** Write the file for `address`. The inbox keeps the address it published until the write lands, so a call that
+   * throws, as a full disk makes it throw, leaves both the file and `url` as they were. */
+  const writeServerFile = (address: string): void => {
+    const bytes = JSON.stringify({ url: address, port, pid: process.pid });
+    writePrivate(path.join(home, 'server.json'), bytes);
+    serverFile = bytes;
+    url = address;
   };
-  writeServerFile();
+  writeServerFile(url);
   let published: RunningServer | undefined;
 
   // The platform alarm for this build: presence grace, hook timeouts and webhook retries need about a second. While a
@@ -304,10 +308,15 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
     // never keeps a loopback a network could have replaced.
     const reachable = lanAddress(opts.host, port) ?? loopback;
     if (reachable !== url) {
-      url = reachable;
-      writeServerFile();
-      if (published) published.url = reachable;
-      log(`inbox on ${url}`);
+      try {
+        writeServerFile(reachable);
+        if (published) published.url = reachable;
+        log(`inbox on ${url}`);
+      } catch (e) {
+        // A disk that cannot take the write must not take the inbox with it: the next tick tries again, and until then
+        // the file names the address the inbox already published.
+        log(`server.json not written: ${(e as Error).message}`);
+      }
     }
     if (purging) return;
     purging = inbox.purge().catch((e: unknown) => log(`purge failed: ${(e as Error).message}`)).finally(() => { purging = undefined; });

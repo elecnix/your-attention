@@ -5,7 +5,7 @@ import os from 'node:os';
 import { describe, it } from 'node:test';
 import jsQR from 'jsqr';
 import { expiryLine, qrLines, qrMatrix, qrPrint, parseQrStyle, type QrStyle } from '../../src/qr.ts';
-import { networkAddresses, reachableAddress } from '../../src/node/addresses.ts';
+import { lanAddress, networkAddresses, reachableAddress } from '../../src/node/addresses.ts';
 
 // jsQR is a CommonJS package; its function is the default export, once or twice wrapped depending on the loader.
 type Decode = (data: Uint8ClampedArray, width: number, height: number, options?: { inversionAttempts?: string }) => { data: string } | null;
@@ -160,6 +160,22 @@ describe('the address a QR code encodes', () => {
       const scanned = scan(qrLines(url, style), style) ?? '';
       assert.equal(scanned, 'http://my-computer.local:4815/#signin=abc', style);
       assert.doesNotMatch(scanned, /^(localhost|127\.|\[::1\]|0\.0\.0\.0)/, style);
+    }
+  });
+});
+
+describe('the address another machine opens', () => {
+  /** An interface, as the operating system reports one. */
+  const iface = (address: string, internal = false): os.NetworkInterfaceInfo => ({ address, netmask: '255.255.0.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal, cidr: `${address}/16` }) as os.NetworkInterfaceInfo;
+
+  it('passes over the address an interface gives itself when no DHCP server answered', () => {
+    const real = os.networkInterfaces;
+    // The link-local interface comes first, so a filter that keeps it would win the race.
+    os.networkInterfaces = () => ({ lo: [iface('127.0.0.1', true)], eth0: [iface('169.254.7.9')], eth1: [iface('192.168.1.20')] });
+    try {
+      assert.equal(lanAddress('0.0.0.0', 4815), 'http://192.168.1.20:4815');
+    } finally {
+      os.networkInterfaces = real;
     }
   });
 });
