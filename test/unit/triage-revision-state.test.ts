@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { HookEvent } from '../../src/core/hooks.ts';
 import type { Caller } from '../../src/core/inbox.ts';
+import type { AgentEvent } from '../../src/core/types.ts';
 import { buildQueue } from '../../web/queue.js';
 import { setup } from './fixture.ts';
 
@@ -46,6 +47,24 @@ describe('a card the person already had, revised', () => {
     assert.equal(inbox.getCard('c1').closed, undefined, 'the person answered the card, so it stays with them');
     assert.equal(inbox.summaryState().states['c1'], 'answered');
     assert.equal(inbox.state().answers['c1']?.comment, 'The first one.');
+  });
+
+  it('keeps a dismissal when the hook returns the card it was checking', () => {
+    const { inbox, agent, owner, clock } = setup();
+    const calls = connected(inbox);
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Which one?' });
+    inbox.hookVerdict(ext, calls[0]!.id, 'pass', 'Every check that ran passed the card.');
+    clock.advance(1_000);
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Which one, exactly?' });
+    const heard: AgentEvent[] = [];
+    inbox.connect(agent, 's1', (ev) => heard.push(ev));
+    // The person dismisses the card while the hook checks the revision, and a dismissal tells the agent nothing.
+    const dismissed = inbox.dismiss(owner, 'c1', {});
+    // The hook then returns the card it has been checking, which the close already decided.
+    const answered = inbox.hookVerdict(ext, inbox.getCard('c1').triage!.request!, 'return', 'the options are missing');
+    assert.equal(answered.id, 'c1', 'an extension that answers late gets the card, not an error');
+    assert.deepEqual(inbox.getCard('c1').closed, dismissed.closed, 'the dismissal stays');
+    assert.equal(heard.some((e) => e.type === 'returned'), false, 'the agent hears nothing of a dismissed card');
   });
 
   it('stays in triage until the hook passes a card the person never had', () => {

@@ -1347,6 +1347,13 @@ export class Inbox {
   hookVerdict(caller: Caller, request: string, verdict: Verdict, reason: string, advice = '', bypass = false): Card {
     const card = this.store.list<Card>('cards').find((c) => c.triage?.request === request);
     if (!card?.triage) throw new InboxError(404, 'unknown hook call');
+    // A card that closed while this check ran keeps its close, as `returnCard` refuses the same case: the close already
+    // decided, a dismissal tells its agent nothing, and a verdict that arrives late changes nothing. An extension on the
+    // hook gets the card back, so a late verdict is no error for the extension that answers it.
+    if (card.closed) {
+      if (![...this.extensions.values()].some((e) => e.token === caller.token && e.reg.hooks.includes('card.created'))) throw new InboxError(403, 'this hook call does not wait for this extension');
+      return card;
+    }
     const ext = [...this.extensions.values()].find((e) => e.token === caller.token && card.triage?.waiting?.includes(e.reg.name));
     if (!ext) throw new InboxError(403, 'this hook call does not wait for this extension');
     if (!(HOOKS['card.created'].verdicts as readonly string[]).includes(verdict)) throw new InboxError(400, 'verdict must be pass, hold or return');
