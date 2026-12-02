@@ -26,6 +26,12 @@ describe('the triage status of a card', () => {
     assert.equal(why, 'Not triaged yet: triage-example is checking this card');
   });
 
+  it('says the extension checks again, on a revision of a card the person already had', () => {
+    const [tone, why] = triageState(card({ state: 'pending', by: 'triage-example', again: true, at: 1 }) as never);
+    assert.equal(tone, 'checking');
+    assert.equal(why, 'triage-example is checking this card again, after you already had it');
+  });
+
   it('says triaged when an extension passed the card, and names the extension', () => {
     const [tone, why] = triageState(card({ state: 'passed', by: 'triage-example', reason: 'Every check that ran passed the card.', at: 1 }) as never);
     assert.equal(tone, 'done');
