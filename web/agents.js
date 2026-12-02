@@ -37,7 +37,7 @@ export function agentList(state, now = Date.now()) {
       // A pane is where a connection reported its session, so only presence knows one.
       pane: (p && p.origin && p.origin.herdrPane) || null,
       // What the session runs on, as its connection reported it, so a row names the harness and the machine without
-      // its id, and a card is forwarded to a session the person recognizes.
+      // its id, and a copy of a card is sent to a session the person recognizes.
       harness: (p && p.origin && p.origin.harness) || null,
       host: (p && p.origin && p.origin.host) || null,
       online,

@@ -215,7 +215,7 @@ export class Client {
       ? `${ev.card.id}:${ev.answer.savedAt}:${ev.answer.forcedAt ?? 0}`
       : ev.type === 'card' ? sentKey(ev)
         : ev.type === 'reassigned' ? noticeKey(ev)
-          : ev.type === 'forwarded' ? departureKey(ev)
+          : ev.type === 'handed-over' || ev.type === 'forwarded' ? departureKey(ev)
             : ev.type === 'returned' || ev.type === 'advice' ? pushbackNoticeKey(ev)
             : undefined;
     if (key === undefined) return true;
@@ -399,29 +399,40 @@ export class Client {
     return Array.isArray(reply?.records) ? reply.records : [];
   }
   ack(id: string): Promise<Answer> { return this.call('POST', `/v1/cards/${encodeURIComponent(id)}/ack`, {}); }
-  /** Tell the inbox the session showed the notice that the card changed hands, so the inbox stops sending it. Call it
-   * only once the notice reached the model: until then the inbox sends it again on each connection. */
-  ackNotice(ev: Extract<AgentEvent, { type: 'reassigned' }>): Promise<Card> {
+  /** Tell the inbox the session showed a notice of a change of hands, so the inbox stops sending it. Call it only once
+   * the notice reached the model: until then the inbox sends it again on each connection. `notice` is the name the
+   * notice arrived under, since an inbox of an earlier release knows only its own names. */
+  private ackHandoverNotice(ev: { card: { id: string }; at: number }, notice: string, release: () => void): Promise<Card> {
     // The move's time names which change of hands the session showed, so a late acknowledgment of an earlier move
-    // never marks a later one read.
-    const at = ev.at;
-    // An acknowledgment that fails leaves the notice unread in the inbox, which sends it again on the next connection,
-    // so this process lets that copy through.
-    return this.ackOrRelease<Card>(`/v1/cards/${encodeURIComponent(ev.card.id)}/ack`, { notice: 'reassigned', at }, () => this.releaseNotice(ev));
+    // never marks a later one read. An acknowledgment that fails leaves the notice unread in the inbox, which sends it
+    // again on the next connection, so this process lets that copy through.
+    return this.ackOrRelease<Card>(`/v1/cards/${encodeURIComponent(ev.card.id)}/ack`, { notice, at: ev.at }, release);
+  }
+  /** The card arrived to this session because its agent retired, or the person handed it over. */
+  ackNotice(ev: Extract<AgentEvent, { type: 'reassigned' }>): Promise<Card> {
+    return this.ackHandoverNotice(ev, 'reassigned', () => this.releaseNotice(ev));
   }
   /** Forget a notice this process handed on but could not get acknowledged, so the copy the inbox sends on the next
    * connection reaches the handler instead of being dropped as one already seen. */
   releaseNotice(ev: Extract<AgentEvent, { type: 'reassigned' }>): void { this.seen.delete(noticeKey(ev)); }
-  /** Tell the inbox the session showed the notice that the person forwarded its card away, so the inbox stops sending
-   * it. The move's time names which forward the session read, so a late acknowledgment never marks a later one. */
-  ackDeparture(ev: Extract<AgentEvent, { type: 'forwarded' }>): Promise<Card> {
-    const at = ev.at;
-    return this.ackOrRelease<Card>(`/v1/cards/${encodeURIComponent(ev.card.id)}/ack`, { notice: 'forwarded', at }, () => this.releaseDeparture(ev));
+  /** The person handed this session's card over to another agent, so the answer goes elsewhere from now on. */
+  ackDeparture(ev: Departure): Promise<Card> {
+    return this.ackHandoverNotice(ev, ev.type, () => this.releaseDeparture(ev));
   }
-  releaseDeparture(ev: Extract<AgentEvent, { type: 'forwarded' }>): void { this.seen.delete(departureKey(ev)); }
-  /** The person forwards a card to another agent, which takes it and its answer. */
-  forward(id: string, agent: string): Promise<Card> {
-    return this.call('POST', `/v1/cards/${encodeURIComponent(id)}/forward`, { to: agent });
+  releaseDeparture(ev: Departure): void { this.seen.delete(departureKey(ev)); }
+  /** The person hands a card to another agent, which takes the card and its answer. */
+  handOver(id: string, agent: string, note?: string): Promise<Card> {
+    return this.handTo('hand-over', id, agent, note);
+  }
+  /** The person forwards a copy of a card to another agent, with the note they write. The card stays where it is, so
+   * this session keeps its answer: the copy is a card of the person's, and it arrives as one. */
+  forward(id: string, agent: string, note?: string): Promise<SentCard> {
+    return this.handTo('forward', id, agent, note);
+  }
+  /** The two actions a person has on someone else's card, which post one body to a route of their own. A hand-over
+   * answers the card it moved, and a forward the record of the copy it sent. */
+  private handTo<T>(action: 'forward' | 'hand-over', id: string, agent: string, note?: string): Promise<T> {
+    return this.call('POST', `/v1/cards/${encodeURIComponent(id)}/${action}`, { to: agent, ...(note ? { note } : {}) });
   }
   /** Tell the inbox the session has the card the person sent it, so the inbox stops sending it. Call it only once the
    * card reached the model: until then the inbox sends it again on each connection. */
@@ -689,9 +700,14 @@ function noticeKey(ev: Extract<AgentEvent, { type: 'reassigned' }>): string {
   return `reassigned:${ev.card.id}:${ev.at}`;
 }
 
-/** The key that tells one forward away from this session from another: the card and the time the person moved it. */
-function departureKey(ev: Extract<AgentEvent, { type: 'forwarded' }>): string {
-  return `forwarded:${ev.card.id}:${ev.at}`;
+/** The notice that says this session's card changed hands: the name this release gives it, and the one an inbox of an
+ * earlier release still sends. */
+export type Departure = Extract<AgentEvent, { type: 'handed-over' | 'forwarded' }>;
+
+/** The key that tells one hand-over away from this session from another: the card and the time the person moved it. The
+ * name the notice arrived under is no part of it, so a copy replayed under the other name is still one notice. */
+function departureKey(ev: Departure): string {
+  return `handed-over:${ev.card.id}:${ev.at}`;
 }
 
 /** The key that tells one triage pushback from another: the card and the record the inbox wrote, never the card's
@@ -759,25 +775,32 @@ export function describeSentCard(ev: Extract<AgentEvent, { type: 'card' }>, base
     return `- ${image.name ?? 'an image'}${url ? `: ${url}` : ''}${until ? ` (expires ${until})` : ''}`;
   });
   const appendix = images.length ? `\n\nThe address of each image answers until it expires:\n${images.join('\n')}` : '';
-  return `The person sent this session a card, ${ev.card.id}: "${ev.card.title}"${text}${appendix} Reply with a card of your own if there is something to say, and carry on with what you were doing.`;
+  // A copy the person forwarded names the card it carries and the address that opens it, so the session reads whose
+  // question this is, without asking the person which card they meant. The card's own text already says what it is and
+  // who keeps it, so this line adds the address and nothing it repeats.
+  const original = ev.forwardOf
+    ? `\n\nIt is a copy of card ${ev.forwardOf.id}.${base ? ` That card opens at ${new URL(`#card=${encodeURIComponent(ev.forwardOf.id)}`, `${base.replace(/\/$/, '')}/`).toString()}` : ''}`
+    : '';
+  return `The person ${ev.forwardOf ? 'forwarded this session' : 'sent this session'} a card, ${ev.card.id}: "${ev.card.title}"${text}${appendix}${original} Reply with a card of your own if there is something to say, and carry on with what you were doing.`;
 }
 
-/** The one line a session hears when the inbox gives it a card whose agent retired, or one the person forwarded to it. */
+/** The one line a session hears when the inbox gives it a card whose agent retired, or one the person handed over. */
 export function describeReassigned(ev: Extract<AgentEvent, { type: 'reassigned' }>): string {
   if (ev.by === 'person') {
-    // The note the person wrote with the forward rides on the move it belongs to, and this line carries it so the agent
-    // reads what they wanted to say without asking for anything.
+    // The note the person wrote with the hand-over rides on the move it belongs to, and this line carries it so the
+    // agent reads what they wanted to say without asking for anything.
     const note = ev.card.reassignedFrom?.find((r) => r.at === ev.at)?.note;
     const said = note ? ` They left this note with it:\n${note}\n` : '';
-    return `The person forwarded card ${ev.card.id} ("${ev.card.title}") from ${ev.from} to this session, so its answer comes here now.${said} Read the card as theirs, answer it if it asks you something, and act on the answer as you would on the answer to your own card.`;
+    return `The person handed card ${ev.card.id} ("${ev.card.title}") from ${ev.from} over to this session, so its answer comes here now.${said} Read the card as theirs, answer it if it asks you something, and act on the answer as you would on the answer to your own card.`;
   }
   return `Card ${ev.card.id} ("${ev.card.title}") was reassigned to you because ${ev.why}: it was ${ev.from}'s, and you are its nearest living ancestor. The answer comes to this session now.`;
 }
 
-/** The one line a session hears when the person forwards its card to another agent, so it stops waiting for an answer
- * that goes elsewhere. */
-export function describeForwarded(ev: Extract<AgentEvent, { type: 'forwarded' }>): string {
-  return `The person forwarded card ${ev.card.id} ("${ev.card.title}") from this session to ${ev.to}, so the answer goes there now. Stop waiting for it: do not patch or close the card, and post a new card, with follows: "${ev.card.id}", if its question needs you again.`;
+/** The one line a session hears when the person hands its card over to another agent, so it stops waiting for an answer
+ * that goes elsewhere. A forward tells it nothing: the card it holds never moves, so a copy of it belongs to the person
+ * and the session keeps its answer. */
+export function describeHandedOver(ev: Departure): string {
+  return `The person handed card ${ev.card.id} ("${ev.card.title}") from this session over to ${ev.to}, so the answer goes there now. Stop waiting for it: do not patch or close the card, and post a new card, with follows: "${ev.card.id}", if its question needs you again.`;
 }
 
 /** How each close kind reads in a late answer's first line, said to the agent that closed the card. */
