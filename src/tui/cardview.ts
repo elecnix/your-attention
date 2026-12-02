@@ -275,7 +275,7 @@ export class CardView {
     else meta.push({ text: `  ${age}`, style: st.dim });
     doc.para(meta);
     if (pres && state === 'orphaned') doc.para([{ text: sanitize(pres[1]), style: st.warn }]);
-    // A move the person forwarded with a note shows the note under the line, as the page does.
+    // A move the person handed over, with a note, shows the note under the line, as the page does.
     for (const r of reassignments(card, s.cards, s.presence)) {
       doc.para([{ text: sanitize(r.text), style: st.dim }]);
       if (r.note) doc.para([{ text: sanitize(r.note), style: st.dim }]);

@@ -10,10 +10,13 @@ let h: Harness;
 before(async () => { h = await start(); });
 after(async () => { await h.stop(); });
 
-type Notice = Extract<AgentEvent, { type: 'reassigned' }>;
-const notices = (events: AgentEvent[], card: string): Notice[] => events.filter((e): e is Notice => e.type === 'reassigned' && e.card.id === card);
-type Departed = Extract<AgentEvent, { type: 'forwarded' }>;
-const departures = (events: AgentEvent[], card: string): Departed[] => events.filter((e): e is Departed => e.type === 'forwarded' && e.card.id === card);
+/** The events of one type a stream received about one card. The caller says how an event of that type names the card: a
+ * notice names it in `card.id`, and a forwarded copy names it in the text it carries, since its own id is the copy's. */
+const received = <T extends AgentEvent['type']>(events: AgentEvent[], type: T, named: (e: Extract<AgentEvent, { type: T }>) => boolean) =>
+  events.filter((e): e is Extract<AgentEvent, { type: T }> => e.type === type && named(e as Extract<AgentEvent, { type: T }>));
+const notices = (events: AgentEvent[], card: string) => received(events, 'reassigned', (e) => e.card.id === card);
+const departures = (events: AgentEvent[], card: string) => received(events, 'handed-over', (e) => e.card.id === card);
+const copies = (events: AgentEvent[], card: string) => received(events, 'card', (e) => e.card.text?.includes(`[[${card}]]`) === true);
 
 describe('the notice of a card that changed hands', () => {
   it('reaches the handler again on the next connection when its acknowledgment failed', async () => {
@@ -63,43 +66,71 @@ describe('the notice of a card that changed hands', () => {
     } finally { listener.stop(); }
   });
 
-  it('tells both agents when the person forwards a card: the one that took it, and the one that lost it', async () => {
+  it('tells both agents when the person hands a card over: the one that took it, and the one that lost it', async () => {
     const child = new Client({ url: h.server.url, token: h.agentToken });
     const parent = new Client({ url: h.server.url, token: h.agentToken });
-    assert.equal((await h.postAsAgent({ id: 'rn-forward', agent: 'claude:child', title: 'Which schema?' })).status, 201);
+    assert.equal((await h.postAsAgent({ id: 'rn-hand-over', agent: 'claude:child', title: 'Which schema?' })).status, 201);
     const lost = h.listen(child, 'claude:child');
     const took = h.listen(parent, 'claude:parent');
     try {
       await until(async () => (await h.stored()).presence['claude:parent']?.online);
-      const forward = await h.owner('POST', '/v1/cards/rn-forward/forward', { to: 'claude:parent' });
-      assert.equal(forward.status, 200);
-      const arrival = await until(() => notices(took.events, 'rn-forward')[0]);
+      const moved = await h.owner('POST', '/v1/cards/rn-hand-over/hand-over', { to: 'claude:parent' });
+      assert.equal(moved.status, 200);
+      const arrival = await until(() => notices(took.events, 'rn-hand-over')[0]);
       assert.equal(arrival.by, 'person', 'the agent that took the card reads the move as the person\'s');
       assert.equal(arrival.from, 'claude:child');
-      const departure = await until(() => departures(lost.events, 'rn-forward')[0]);
+      const departure = await until(() => departures(lost.events, 'rn-hand-over')[0]);
       assert.equal(departure.from, 'claude:child');
       assert.equal(departure.to, 'claude:parent');
       // Each agent acknowledges its own notice, and the card's state stays waiting on the person.
       await parent.ackNotice(arrival);
       await child.ackDeparture(departure);
-      assert.equal((await h.card('rn-forward'))?.agent, 'claude:parent');
+      assert.equal((await h.card('rn-hand-over'))?.agent, 'claude:parent');
       // The answer goes to the agent that took the card, and the agent that lost it hears no answer.
-      assert.equal((await h.owner('POST', '/v1/cards/rn-forward/answer', { comment: 'The second one.' })).status, 200);
-      const answer = await until(() => took.events.find((e) => e.type === 'answer' && e.card.id === 'rn-forward'));
+      assert.equal((await h.owner('POST', '/v1/cards/rn-hand-over/answer', { comment: 'The second one.' })).status, 200);
+      const answer = await until(() => took.events.find((e) => e.type === 'answer' && e.card.id === 'rn-hand-over'));
       assert.ok(answer.type === 'answer');
       await new Promise((r) => setTimeout(r, 200));
-      assert.equal(lost.events.filter((e) => e.type === 'answer' && e.card.id === 'rn-forward').length, 0);
+      assert.equal(lost.events.filter((e) => e.type === 'answer' && e.card.id === 'rn-hand-over').length, 0);
       // An acknowledged departure notice does not come again on the next connection.
       lost.stop();
       await lost.ended;
       const again = h.listen(child, 'claude:child');
       await until(() => again.events.find((e) => e.type === 'hello'));
       await new Promise((r) => setTimeout(r, 200));
-      assert.equal(departures(again.events, 'rn-forward').length, 0);
+      assert.equal(departures(again.events, 'rn-hand-over').length, 0);
       again.stop();
     } finally {
       lost.stop();
       took.stop();
+    }
+  });
+
+  it('sends a forwarded copy to the agent the person picks, and leaves the card and its agent alone', async () => {
+    const child = new Client({ url: h.server.url, token: h.agentToken });
+    const other = new Client({ url: h.server.url, token: h.agentToken });
+    assert.equal((await h.postAsAgent({ id: 'rn-copy', agent: 'claude:child', title: 'Which schema?', text: 'Two migrations are ready.' })).status, 201);
+    const holder = h.listen(child, 'claude:child');
+    const recipient = h.listen(other, 'claude:copy-taker');
+    try {
+      await until(async () => (await h.stored()).presence['claude:copy-taker']?.online);
+      const forward = await h.owner('POST', '/v1/cards/rn-copy/forward', { to: 'claude:copy-taker', note: 'For your review.' });
+      assert.equal(forward.status, 201);
+      const copy = await until(() => copies(recipient.events, 'rn-copy')[0]);
+      assert.equal(copy.card.title, 'Forwarded: Which schema?');
+      assert.ok(copy.card.text?.includes('Two migrations are ready.'));
+      assert.ok(copy.card.text?.includes('For your review.'));
+      assert.deepEqual(copy.forwardOf, { id: 'rn-copy', agent: 'claude:child', title: 'Which schema?' });
+      // The card stayed with its agent, and nothing reached the session that holds it: no arrival, no departure.
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal((await h.card('rn-copy'))?.agent, 'claude:child');
+      assert.equal(holder.events.filter((e) => e.type === 'reassigned' || e.type === 'handed-over').length, 0);
+      // The recipient acknowledges the copy as it acknowledges a card the person sent, and hears it no more.
+      await other.ackSent(copy);
+      assert.equal((await h.owner('GET', '/v1/cards/rn-copy')).status, 200);
+    } finally {
+      holder.stop();
+      recipient.stop();
     }
   });
 

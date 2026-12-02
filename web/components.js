@@ -1092,29 +1092,48 @@ export function AgentMessageDialog({ agent, name, onClose, onSent }) {
         h('button', { type: 'button', className: 'btn', onClick: () => ref.current?.close() }, 'Cancel'))));
 }
 
-/** The way a card goes to an agent the person picks, from any state. The card keeps its id and its question, its answer
- * goes to the agent they chose, and the agent that had it hears that it moved. */
-export function ForwardCard({ card, state }) {
-  const [open, setOpen] = React.useState(false);
+/** The ways a card goes to an agent the person picks. **Forward** sends a copy with the note they write, and the card
+ * stays with its own agent, which keeps the answer. **Hand over** moves the card itself, so its answer goes to the agent
+ * they picked, and the agent that had it hears that it moved. */
+export function ForwardCard({ card, state, movable = false }) {
+  const [open, setOpen] = React.useState('');
   const [sent, setSent] = React.useState('');
+  const holder = agentName(card.agent, state.cards, state.presence);
   return h(React.Fragment, null,
     h('div', { className: 'forward-row' },
       h('button', {
         type: 'button', className: 'btn forward-open', 'aria-haspopup': 'dialog',
-        title: 'Hand this card to another agent, which takes its answer', onClick: () => setOpen(true),
+        title: `Send a copy of this card to another agent, with a note from you. It stays with ${holder}.`,
+        onClick: () => { setSent(''); setOpen('forward'); },
       }, 'Forward to another agent'),
+      movable && h('button', {
+        type: 'button', className: 'btn forward-open hand-over-open', 'aria-haspopup': 'dialog',
+        title: `Move this card to another agent, which takes its answer. ${holder} hears that it moved.`,
+        onClick: () => { setSent(''); setOpen('hand-over'); },
+      }, 'Hand over to another agent'),
       sent && h('span', { className: 'note ok forward-sent', role: 'status' }, sent)),
-    open && h(ForwardDialog, {
+    open === 'forward' && h(ForwardDialog, {
       card, state,
-      onClose: () => setOpen(false),
-      onForwarded: (name, noted) => { setSent(noted ? `Forwarded to ${name}, with your note attached. Its answer goes there now.` : `Forwarded to ${name}. Its answer goes there now.`); setOpen(false); },
+      onClose: () => setOpen(''),
+      onForwarded: (name, noted) => {
+        setSent(noted ? `Sent a copy to ${name}, with your note. The card stays with ${holder}, which still gets its answer.` : `Sent a copy to ${name}. The card stays with ${holder}, which still gets its answer.`);
+        setOpen('');
+      },
+    }),
+    open === 'hand-over' && h(ForwardDialog, {
+      card, state, mode: 'hand-over',
+      onClose: () => setOpen(''),
+      onForwarded: (name, noted) => {
+        setSent(noted ? `Handed over to ${name}, with your note attached. Its answer goes there now.` : `Handed over to ${name}. Its answer goes there now.`);
+        setOpen('');
+      },
     }));
 }
 
-/** The agents a card can go to, as the Agents section lists them: a connection now first, then the ones seen, or heard
- * from on a card, most recently. Each row names the harness and the machine the session reported, so the person picks a
- * session rather than an id. The receiving agent keeps the card: this first version offers it no way to refuse. */
-export function ForwardDialog({ card, state, onClose, onForwarded }) {
+/** The agents either action can name, as the Agents section lists them: a connection now first, then the ones seen, or
+ * heard from on a card, most recently. Each row names the harness and the machine the session reported, so the person
+ * picks a session rather than an id. */
+export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forward' }) {
   const ref = React.useRef(null);
   const noteRef = React.useRef(null);
   const [to, setTo] = React.useState('');
@@ -1122,6 +1141,8 @@ export function ForwardDialog({ card, state, onClose, onForwarded }) {
   const [note, setNote] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
+  const handOver = mode === 'hand-over';
+  const holder = agentName(card.agent, state.cards, state.presence);
   React.useEffect(() => {
     if (ref.current && !ref.current.open) ref.current.showModal();
     // The dialog opens with the cursor in the note, so the person writes what they want to say without hunting for the
@@ -1129,12 +1150,12 @@ export function ForwardDialog({ card, state, onClose, onForwarded }) {
     noteRef.current?.focus();
   }, []);
   // The agent that has the card is no destination, and neither is the inbox's own system agent. While the search is
-  // empty the list is the agents a card reaches now, and a name typed finds one that is offline: its card waits for the
-  // session, as a card the person sent an offline agent does.
+  // empty the list is the agents a card reaches now, and a name typed finds one that is offline: a card sent there waits
+  // for the session, as a card the person sent an offline agent does.
   const agents = agentList(state).filter((a) => a.id !== card.agent);
   const matches = visibleAgents(agents, query, to || null);
   const picked = agents.find((a) => a.id === to);
-  async function forward(e) {
+  async function send(e) {
     e.preventDefault();
     if (!picked || busy) return;
     setBusy(true);
@@ -1142,25 +1163,27 @@ export function ForwardDialog({ card, state, onClose, onForwarded }) {
     // Nothing but whitespace is no note: it goes as it always did, and the inbox stores no empty comment for it.
     const text = note.trim();
     try {
-      const res = await api(`${BASE}v1/cards/${encodeURIComponent(card.id)}/forward`, { to: picked.id, ...(text ? { note: text } : {}) });
+      const res = await api(`${BASE}v1/cards/${encodeURIComponent(card.id)}/${handOver ? 'hand-over' : 'forward'}`, { to: picked.id, ...(text ? { note: text } : {}) });
       if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) || {}).error || `the inbox answered ${res.status}`);
       ref.current?.close();
       onForwarded(picked.name, !!text);
     } catch (err) {
-      // A refusal says why in the dialog, and nothing moves: the card stays with the agent that has it.
-      setError(`The card did not move: ${String((err && err.message) || err)}`);
+      // A refusal says why in the dialog, and nothing changes: the card stays where it is.
+      setError(`The card did not ${handOver ? 'move' : 'go'}: ${String((err && err.message) || err)}`);
       setBusy(false);
     }
   }
-  return h(BarDialog, { dialogRef: ref, className: 'dialog-frame forward-dialog', titleId: 'forward-title', title: 'Forward this card', onClose },
-    h('p', { className: 'muted' }, 'The card keeps its question and its id, and its answer goes to the agent you pick. The agent that has it now hears that it moved. A card that waits for an agent that is offline goes when its session connects.'),
+  return h(BarDialog, { dialogRef: ref, className: 'dialog-frame forward-dialog', titleId: 'forward-title', title: handOver ? 'Hand over this card' : 'Forward this card', onClose },
+    h('p', { className: 'muted' }, handOver
+      ? `The card moves to the agent you pick, and its answer goes there now. ${holder} hears that it moved, and stops waiting for the answer.`
+      : `A copy goes to the agent you pick, with your note. The card stays with ${holder}, which still receives its answer, and nothing tells it that the card moved.`),
     h('label', { className: 'forward-note-label' }, 'Note for the receiving agent (optional)',
       h('textarea', {
         ref: noteRef, className: 'forward-note-field', rows: 3, maxLength: MAX_FORWARD_NOTE, value: note,
-        placeholder: 'What do you want to say with this card?',
+        placeholder: handOver ? 'What do you want to say with this card?' : 'What do you want to say with the copy?',
         onChange: (e) => setNote(e.target.value),
-        // Command+Enter or Control+Enter forwards, as it sends elsewhere on the page.
-        onKeyDown: (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) forward(e); },
+        // Command+Enter or Control+Enter sends, as it sends elsewhere on the page.
+        onKeyDown: (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(e); },
       })),
     agents.length > 0 && h('input', {
       type: 'search', className: 'forward-search', value: query, autoComplete: 'off', spellCheck: false,
@@ -1170,7 +1193,7 @@ export function ForwardDialog({ card, state, onClose, onForwarded }) {
     !agents.length && h('p', { className: 'muted' }, 'No other agent has connected to this inbox or posted a card here.'),
     matches.length > 0 && h('ul', { className: 'forward-agents' }, matches.map((a) => h('li', { key: a.id, className: a.online ? 'forward-agent' : 'forward-agent offline' },
       h('label', null,
-        h('input', { type: 'radio', name: 'forward-agent', value: a.id, checked: to === a.id, onChange: () => setTo(a.id) }),
+        h('input', { type: 'radio', name: handOver ? 'hand-over-agent' : 'forward-agent', value: a.id, checked: to === a.id, onChange: () => setTo(a.id) }),
         h('span', { className: 'forward-name' }, a.name),
         h('span', { className: 'forward-facts' }, [harnessName(a.harness), a.host].filter(Boolean).join(' · ')),
         h('span', { className: `forward-state ${a.status}`, title: a.label }, a.online ? 'Connected now' : a.label))))),
@@ -1179,7 +1202,7 @@ export function ForwardDialog({ card, state, onClose, onForwarded }) {
       : 'No agent is connected now. Type a name to find one that is offline.'),
     error && h('p', { className: 'note warn', role: 'alert' }, error),
     h('div', { className: 'qr-actions' },
-      h('button', { type: 'button', className: 'btn primary', disabled: !picked || busy, onClick: forward }, busy ? 'Forwarding…' : 'Forward'),
+      h('button', { type: 'button', className: 'btn primary', disabled: !picked || busy, onClick: send }, busy ? (handOver ? 'Handing over…' : 'Forwarding…') : (handOver ? 'Hand over' : 'Forward')),
       h('button', { type: 'button', className: 'btn', onClick: () => ref.current?.close() }, 'Cancel')));
 }
 
@@ -1912,8 +1935,27 @@ const bodyError = (r) => r.json().then(
   () => Promise.reject(new Error(`The inbox answered ${r.status}.`)));
 
 /** The frame the page's dialogs share: the backdrop click, the escape key and the heading. */
+/** The ways out of a dialog: Escape, its Cancel button, and a click on the backdrop outside it. A click inside it never
+ * closes it, whichever part of the box it lands on: a click between its words hits the dialog element itself rather than
+ * one of its children, and that is still the box the person reads, not a backdrop they missed. */
 export function BarDialog({ dialogRef, className, titleId, title, onClose, data, children }) {
-  return h('dialog', { ref: dialogRef, className, onClose, onClick: (e) => { if (e.target === dialogRef.current) onClose(); }, 'aria-labelledby': titleId, ...data },
+  // The backdrop is what a click reaches outside the dialog's own box, so the box decides, not the element the click
+  // landed on. A press that starts outside and ends inside, such as a selection dragged off a field, closes nothing.
+  const outside = (e) => {
+    // A click the keyboard makes, such as Enter on a button, reports no position at all: its detail is 0 and its
+    // coordinates are 0,0, and that point is no backdrop.
+    if (e.detail === 0 && e.clientX === 0 && e.clientY === 0) return false;
+    const box = dialogRef.current && dialogRef.current.getBoundingClientRect();
+    return !!box && (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom);
+  };
+  return h('dialog', { ref: dialogRef, className, onClose, 'aria-labelledby': titleId, ...data,
+    onMouseDown: (e) => { if (dialogRef.current) dialogRef.current.dataset.pressOutside = outside(e) ? '1' : ''; },
+    onClick: (e) => {
+      // The press that ends here is spent whatever comes of it, so no later click inherits it.
+      const pressedOutside = dialogRef.current?.dataset.pressOutside === '1';
+      if (dialogRef.current) dialogRef.current.dataset.pressOutside = '';
+      if (pressedOutside && outside(e)) onClose();
+    } },
     h('h2', { id: titleId }, title), children);
 }
 

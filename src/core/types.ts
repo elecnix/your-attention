@@ -2,6 +2,14 @@
 import type { OtpOpen } from './otp.ts';
 
 export const PROTOCOL_VERSION = 1;
+/** The version of the events an agent's stream carries, which `hello` reports. Version 2 replaced the `forwarded` notice
+ * of a change of hands with `handed-over`, since a forward no longer moves a card. A client from before that release
+ * ignores the new notice and hears nothing of the move until its session runs a client that knows it, which is why the
+ * stream reports the version. `PROTOCOL_VERSION` names the HTTP API instead. It stays 1, and one reply changed under it:
+ * `POST /v1/cards/<id>/forward` answers with the sent record of the copy where it answered with the card. Nothing that
+ * reads that reply as a card is current, since the page draws the copy from the inbox's state, the client hands the
+ * record to callers that want one, and the CLI has no forward command, and `SPEC.md` says the same. */
+export const STREAM_VERSION = 2;
 
 /** The card tag limit: a card and an agent's default tags share it. */
 export const MAX_TAGS = 10;
@@ -568,7 +576,7 @@ export interface Card {
   reassignedFrom?: Reassignment[];
 }
 
-/** One change of hands: the card left `from` because an agent retired, or because the person forwarded it. `to` is the
+/** One change of hands: the card left `from` because an agent retired, or because the person handed it over. `to` is the
  * agent that took it, and a retirement with no living ancestor leaves `to` out, so the card waits on the person,
  * orphaned. */
 export interface Reassignment {
@@ -577,14 +585,14 @@ export interface Reassignment {
   /** The agent that holds it now. None when no ancestor is alive. */
   to?: string;
   at: number;
-  /** Why, in a few words, such as `fix-login retired`, or `the person forwarded it` when they moved it themselves. */
+  /** Why, in a few words, such as `fix-login retired`, or `the person handed it over` when they moved it themselves. */
   why: string;
-  /** The note the person wrote when they forwarded the card, trimmed, of at most MAX_FORWARD_NOTE characters. It is
+  /** The note the person wrote when they handed the card over, trimmed, of at most MAX_NOTE characters. It is
    * their words about where the card goes, so it rides on the move it belongs to, reaches the agent that took the card
    * with the notice of the move, and stays on the card through later revisions. A move the inbox made has none. */
   note?: string;
-  /** `person` when the person forwarded the card rather than the inbox moving it on a retirement report. Absent on a
-   * move the inbox made, and on a move stored before forwarding existed. */
+  /** `person` when the person handed the card over rather than the inbox moving it on a retirement report. Absent on a
+   * move the inbox made, and on a move stored before a hand-over existed. */
   by?: 'person';
   /** When the inbox first sent the notice to a stream of `to`. Until then the notice waits, as an undelivered answer does.
    * A send hands the event to a socket and proves nothing about the session, so the notice goes again to each new
@@ -595,7 +603,7 @@ export interface Reassignment {
   /** The credential the card left, which the agent that lost it uses to acknowledge the notice of the move. It is
    * stored and never sent to a client, as the card's own token is. */
   fromToken?: string;
-  /** When the inbox first sent the agent that lost the card the notice that the person forwarded it away, and when that
+  /** When the inbox first sent the agent that lost the card the notice that the person handed it over, and when that
    * agent acknowledged it. Until then the inbox sends the notice again on each connection of that agent. */
   leftSentAt?: number;
   leftReadAt?: number;
@@ -780,6 +788,9 @@ export interface SentCard {
   readAt?: number | null;
   /** The images the person attached, with the ticket their URL carries and when it stops answering. */
   images?: SentImage[];
+  /** On a copy the person forwarded: the card it carries, which stays with its own agent. The copy names it in its text
+   * too, so a session that reads nothing else still finds the card the person meant. */
+  forwardOf?: { id: string; agent: string; title: string };
 }
 
 export type AgentEvent =
@@ -795,8 +806,9 @@ export type AgentEvent =
   /** A triage extension passed this agent's card to the person, with advice for the agent. `by` names the extension, and
    * `pushback` is the id of the record the card keeps, which a client uses to deliver one judgement once. */
   | { type: 'advice'; id: string; card: Card; advice: string; by: string; pushback?: string }
-  /** A card the person sent to this agent, as the panel in the page sends it. */
-  | { type: 'card'; id: string; card: Card; sentAt: number }
+  /** A card the person sent to this agent, as the panel in the page sends it. `forwardOf` is on a copy the person
+   * forwarded: the card it carries, which stays with its own agent. */
+  | { type: 'card'; id: string; card: Card; sentAt: number; forwardOf?: { id: string; agent: string; title: string } }
   /** The person revoked the grant of a secret_access field. `case` is the grant's case id. An inbox keeps a revoke for
    * an agent with no open stream, and sends it first when one opens. */
   | { type: 'revoke'; id: string; card: Card; field: string; case: string }
@@ -805,9 +817,12 @@ export type AgentEvent =
    * first when one opens. */
   | { type: 'secret'; id: string; secret: SecretInfo; reason: 'revoked' | 'forgotten' | 'expired' }
   /** The inbox gave this agent a card whose agent retired, because this agent is its nearest living ancestor, or the
-   * person forwarded it. `by` is `person` when the person chose this agent. */
+   * person handed it over. `by` is `person` when the person chose this agent. */
   | { type: 'reassigned'; id: string; card: Card; from: string; why: string; at: number; by?: 'person' }
-  /** The person forwarded this agent's card to `to`, so the card and its answer are no longer this session's. */
+  /** The person handed this agent's card over to `to`, so the card and its answer are no longer this session's. */
+  | { type: 'handed-over'; id: string; card: Card; from: string; to: string; at: number }
+  /** The same notice from an inbox of an earlier release, which called the move a forward. A client treats the two as
+   * one notice, and acknowledges this one under this name, so a session paired to an older inbox still hears the move. */
   | { type: 'forwarded'; id: string; card: Card; from: string; to: string; at: number };
 
 /** What pages receive. They refetch state on "change". A page that holds a device's key also receives that device's

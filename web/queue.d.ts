@@ -28,7 +28,7 @@ export function agentName(id: string, cards: Card[], presence?: Record<string, P
 export function attribution(card: { agent: string; from?: string; origin?: Origin; lastReassignment?: Reassignment; reassignedFrom?: Reassignment[] }, presence?: Record<string, Presence>): { from: string; where: string; herdr: string };
 export function presenceOf(card: Pick<Card, 'id' | 'agent' | 'deliver'> & { lastReassignment?: Reassignment; reassignedFrom?: Reassignment[] }, state: InboxState): ['off' | 'busy' | 'on', string] | null;
 /** Each change of hands that found a living agent, oldest first, as a sentence for the person, with the note the person
- * wrote when they forwarded it. */
+ * wrote when they handed it over. */
 export function reassignments(card: { reassignedFrom?: Reassignment[]; origin?: { name?: string } }, cards: Card[], presence?: Record<string, Presence>): { at: number; text: string; note?: string }[];
 /** What the receipt says about an answer that has not gone yet: why the owner holds it, why no connection carries it, or
  * the plain sentence for a session with no connection. */
