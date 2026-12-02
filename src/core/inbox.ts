@@ -4647,7 +4647,10 @@ export class Inbox {
   reportLost(caller: Caller, agent: string, why: string): Presence {
     const row = this.store.get<Presence>('presence', agent);
     if (!row) throw new InboxError(404, `no presence row for ${agent}`);
-    if (row.token && row.token !== caller.token) throw new InboxError(403, `only the session that served ${agent} reports its channel lost`);
+    // Only the session that served this row may report it lost: a live connection as that agent, or the token the row's
+    // last connection used, which is still that session after its stream ended. Any other token gets 403, so no client
+    // can make the person read a lost channel for an agent that is fine.
+    if (!this.connectedAs(caller, agent) && row.token !== caller.token) throw new InboxError(403, `only the session that served ${agent} reports its channel lost`);
     const said = String(why ?? '').trim().slice(0, 300) || 'the inbox refused its stream';
     const next: Presence = { ...row, agent, online: false, lastSeen: this.now(), lost: { at: this.now(), why: said } };
     this.store.put<Presence>('presence', agent, next);

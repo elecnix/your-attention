@@ -291,7 +291,7 @@ async function signInLink(): Promise<{ link: string; own: string; short?: string
   // A phone cannot open an address that names this computer itself, so the link a command prints, and the code a terminal
   // draws of it, name the first network address the inbox offers. A hosted inbox, and a paired one, keep their own
   // address. `own` stays the address this machine reaches, which is what `open` hands the browser here.
-  const link = reachableAddress(own, await networkFor(target));
+  const link = reachableAddress(own, await networkFor(target, local !== undefined));
   return {
     link,
     own,
@@ -303,10 +303,11 @@ async function signInLink(): Promise<{ link: string; own: string; short?: string
 
 /** The addresses a phone on this network reaches the inbox at `url`, from the inbox's own list. It asks the owner token
  * only, and answers none when the address is already one a phone opens, as a cloud inbox's is. */
-async function networkFor(target: { url: string; token: string }): Promise<string[]> {
+async function networkFor(target: { url: string; token: string }, local: boolean): Promise<string[]> {
+  // Only the inbox this machine runs offers addresses a phone here can open. A paired or relayed inbox may answer a
+  // list of its own, and one of those addresses belongs to a network the phone is not on.
+  if (!local) return [];
   try {
-    // The ask goes out whatever the address names now: an inbox on this machine writes its own network address into
-    // server.json, and the code a terminal prints still has to give way to the `.local` name that survives a change.
     new URL(target.url);
   } catch {
     return [];

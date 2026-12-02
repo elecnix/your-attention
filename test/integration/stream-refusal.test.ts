@@ -59,7 +59,12 @@ async function proxied(target: string): Promise<Proxy> {
     });
     if (isStream) open = { up, res };
     up.on('error', () => res.destroy());
-    res.on('close', () => { if (isStream && open?.up === up) open = undefined; });
+    res.on('close', () => {
+      if (!isStream || open?.up !== up) return;
+      open = undefined;
+      // A client that goes away leaves the request upstream open unless it is destroyed here.
+      up.destroy();
+    });
     req.pipe(up);
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
