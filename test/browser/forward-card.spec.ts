@@ -217,13 +217,10 @@ test('keeps the note field at 16 pixels on a phone, so iOS never zooms into the 
   expect(size).toBe('16px');
 });
 
-/** A point inside the dialog that is on no element of its content: the padding above its title, in the middle of its
- * width. A click there lands on the dialog element itself. */
-async function dialogPadding(page: import('@playwright/test').Page) {
-  const box = await page.getByRole('dialog').boundingBox();
-  if (!box) throw new Error('the dialog has no box');
-  return { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + 3) };
-}
+/** The padding of the dialog itself, just inside its top edge: the click lands on the dialog element rather than on
+ * one of its children, and it is a point inside the box the person reads. The position is measured when the click
+ * happens, so a dialog that moved while the test ran still gets a click inside it. */
+const dialogPadding = { x: 20, y: 4 };
 
 test('stays open on a click inside it, and closes only on the backdrop, Escape or Cancel', async ({ page }) => {
   await inbox.agent.post({ id: 'fwd-keep', agent: 'claude:kid', title: 'Which branch for the revert?', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
@@ -233,8 +230,7 @@ test('stays open on a click inside it, and closes only on the backdrop, Escape o
   await expect(dialog).toBeVisible();
   // A click on the dialog's own padding is a click inside the dialog too: the person missed a button by a few pixels,
   // which is no reason to dismiss the note they were typing.
-  const at = await dialogPadding(page);
-  await page.mouse.click(at.x, at.y);
+  await dialog.click({ position: dialogPadding });
   await expect(dialog).toBeVisible();
   // The backdrop outside it is one way out, and Cancel is another. Escape is the third, and the page's own shortcut
   // for leaving the card takes that key, so this test leaves it to the keyboard test of the page.
