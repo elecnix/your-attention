@@ -1,0 +1,314 @@
+// The spawner role: a client that pairs for named hosts, dials the inbox, and takes the start requests the inbox stores.
+// docs/spawners.md is the design, and SPEC.md, "Spawners", is the protocol.
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { createHandler } from '../../src/core/http.ts';
+import { Inbox, type Caller } from '../../src/core/inbox.ts';
+import { spawnerSocket } from '../../src/core/spawners.ts';
+import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
+import type { StartRequest } from '../../src/core/types.ts';
+
+const owner: Caller = { token: 'to', role: 'owner' };
+const agent: Caller = { token: 'ta', role: 'agent' };
+
+function setup() {
+  let now = 1_800_000_000_000;
+  const clock = { now: () => now, advance: (ms: number) => { now += ms; } };
+  const store = new MemoryStorage();
+  const inbox = new Inbox(store, clock.now, new MemoryBlobs());
+  return { inbox, store, clock };
+}
+
+/** Pair a spawner for `hosts`, approve it as the person, and return its caller. */
+async function pairSpawner(inbox: Inbox, name: string, hosts: string[]): Promise<Caller & { secret: string }> {
+  const p = inbox.requestPairing(name, 'spawner', hosts);
+  await inbox.answer(`pair-${p.id}`, { values: { choice: 'approve' }, by: owner });
+  const secret = inbox.collectPairing(p.id).token ?? '';
+  const token = await inbox.authenticate(secret);
+  assert.ok(token);
+  return { token: token.id, role: token.role, secret };
+}
+
+class FakeWs {
+  sent: Record<string, unknown>[] = [];
+  closed: { code?: number; reason?: string } | undefined;
+  send(text: string) { this.sent.push(JSON.parse(text) as Record<string, unknown>); }
+  close(code?: number, reason?: string) { this.closed = { code, reason }; }
+  of(type: string) { return this.sent.filter((f) => f['type'] === type); }
+}
+
+const hello = (hosts: string[], extra: Record<string, unknown> = {}) => JSON.stringify({ type: 'spawner-hello', protocol: 1, hosts, harnesses: ['claude', 'pi'], capabilities: ['resume'], instance: 'p1', ...extra });
+
+/** Open a spawner socket, send its hello, and return the socket and its frames. */
+async function dial(inbox: Inbox, me: Caller, id: string, hosts: string[], extra: Record<string, unknown> = {}) {
+  const ws = new FakeWs();
+  const conn = spawnerSocket(inbox, id, ws, me);
+  await conn.message(hello(hosts, extra));
+  return { ws, conn };
+}
+
+/** A card from a Claude Code session on `host`. */
+function postCard(inbox: Inbox, id = 'c1', host = 'hawthorne') {
+  return inbox.postCard(agent, { id, agent: 'claude:8d93', title: 'Which one?', origin: { harness: 'claude', session: '8d93', host, name: 'fix-login', handle: 'cc-steady-shark-44', herdrPane: 'w1:p3', cwd: '/home/me/fix-login' } });
+}
+
+describe('the spawner role', () => {
+  it('pairs for the hosts it names, which the card shows and the token keeps', async () => {
+    const { inbox } = setup();
+    const p = inbox.requestPairing('bellwether on hawthorne', 'spawner', ['hawthorne', 'vandenberg']);
+    const card = inbox.getCard(`pair-${p.id}`);
+    assert.match(card.title, /spawner/i);
+    assert.match(card.text ?? '', /hawthorne/);
+    assert.match(card.text ?? '', /vandenberg/);
+    await inbox.answer(card.id, { values: { choice: 'approve' }, by: owner });
+    const secret = inbox.collectPairing(p.id).token;
+    const token = await inbox.authenticate(secret);
+    assert.equal(token?.role, 'spawner');
+    assert.deepEqual(token?.hosts, ['hawthorne', 'vandenberg']);
+  });
+
+  it('refuses a spawner pairing without hosts, with more than 16, or with a name that is not a host', () => {
+    const { inbox } = setup();
+    assert.throws(() => inbox.requestPairing('s', 'spawner', []), /hosts/);
+    assert.throws(() => inbox.requestPairing('s', 'spawner', Array.from({ length: 17 }, (_, i) => `h${i}`)), /16/);
+    assert.throws(() => inbox.requestPairing('s', 'spawner', ['hawthorne.local']), /host/);
+    assert.throws(() => inbox.requestPairing('s', 'agent', ['hawthorne']), /only a spawner/);
+  });
+
+  it('gets 403 on every card, answer, search and state route', async () => {
+    const { inbox } = setup();
+    postCard(inbox);
+    const handle = createHandler(inbox, { heartbeatMs: 50 });
+    const spawner = await pairSpawner(inbox, 's', ['hawthorne']);
+    const call = (method: string, path: string, body?: unknown) => handle(new Request(`http://inbox${path}`, { method, headers: { authorization: `Bearer ${spawner.secret}` }, body: body === undefined ? undefined : JSON.stringify(body) }));
+    for (const [method, path, body] of [
+      ['GET', '/v1/state'], ['GET', '/v1/cards'], ['GET', '/v1/cards/c1'], ['POST', '/v1/cards', { agent: 'x', title: 't' }],
+      ['POST', '/v1/cards/c1/answer', { values: {} }], ['POST', '/v1/cards/c1/ack', {}], ['GET', '/v1/search?q=Which'],
+      ['GET', '/v1/dead-letters'], ['GET', '/v1/unread'], ['GET', '/v1/stream?agent=x'], ['GET', '/v1/poll?agent=x&wait=0'],
+      ['GET', '/v1/person'], ['GET', '/v1/settings'], ['GET', '/v1/templates'], ['GET', '/v1/spawners'], ['GET', '/v1/starts'],
+    ] as [string, string, unknown?][]) {
+      const res = await call(method, path, body);
+      assert.equal(res.status, 403, `${method} ${path}`);
+    }
+    assert.throws(() => inbox.connect(spawner, 'claude:8d93', () => {}), /spawner/);
+  });
+});
+
+describe('the spawner socket', () => {
+  it('records a presence row from the hello, and a close leaves it with leftAt', async () => {
+    const { inbox, clock } = setup();
+    const me = await pairSpawner(inbox, 'bw', ['hawthorne', 'vandenberg']);
+    const { conn } = await dial(inbox, me, 'sp-1', ['hawthorne'], { self: 'hawthorne' });
+    const row = inbox.spawners.list().find((r) => r.id === 'sp-1');
+    assert.equal(row?.connected, true);
+    assert.deepEqual(row?.hosts, ['hawthorne']);
+    assert.deepEqual(row?.harnesses, ['claude', 'pi']);
+    assert.equal(row?.name, 'bw');
+    clock.advance(1000);
+    conn.close();
+    const after = inbox.spawners.list().find((r) => r.id === 'sp-1');
+    assert.equal(after?.connected, false);
+    assert.equal(after?.leftAt, 1_800_000_001_000);
+    assert.deepEqual(after?.hosts, ['hawthorne'], 'the row keeps the hosts of the last hello');
+  });
+
+  it('refuses a hello that declares a host the pairing did not approve, and names the host', async () => {
+    const { inbox } = setup();
+    const me = await pairSpawner(inbox, 'bw', ['hawthorne']);
+    const { ws } = await dial(inbox, me, 'sp-1', ['hawthorne', 'vandenberg']);
+    assert.match(String(ws.closed?.reason), /vandenberg/);
+    assert.equal(ws.closed?.code, 4403);
+    assert.match(String(ws.of('error')[0]?.['error']), /vandenberg/);
+    assert.equal(inbox.spawners.list().length, 0);
+  });
+
+  it('refuses any frame before the hello, and a socket signed in with another role', async () => {
+    const { inbox } = setup();
+    const me = await pairSpawner(inbox, 'bw', ['hawthorne']);
+    const ws = new FakeWs();
+    const conn = spawnerSocket(inbox, 'sp-1', ws, me);
+    await conn.message(JSON.stringify({ type: 'start-accepted', id: 'x' }));
+    assert.equal(ws.closed?.code, 4400);
+    const ws2 = new FakeWs();
+    await spawnerSocket(inbox, 'sp-2', ws2, agent).message(hello(['hawthorne']));
+    assert.equal(ws2.closed?.code, 4403);
+  });
+
+  it('closes the first connection when a second one opens with the same id and token', async () => {
+    const { inbox } = setup();
+    const me = await pairSpawner(inbox, 'bw', ['hawthorne']);
+    const first = await dial(inbox, me, 'sp-1', ['hawthorne']);
+    const second = await dial(inbox, me, 'sp-1', ['hawthorne']);
+    assert.equal(first.ws.closed?.code, 4409);
+    first.conn.close();
+    assert.equal(inbox.spawners.list().find((r) => r.id === 'sp-1')?.connected, true, 'the old socket closing leaves the new one listed');
+    assert.equal(second.ws.closed, undefined);
+    const other = await pairSpawner(inbox, 'other', ['hawthorne']);
+    const third = await dial(inbox, other, 'sp-1', ['hawthorne']);
+    assert.equal(third.ws.closed?.code, 4409, 'another pairing cannot take this id');
+    assert.equal(second.ws.closed, undefined);
+  });
+});
+
+describe('a start request', () => {
+  it('goes to the connected spawner, and each frame is written before the ack', async () => {
+    const { inbox } = setup();
+    postCard(inbox);
+    const me = await pairSpawner(inbox, 'bw', ['hawthorne']);
+    const { ws, conn } = await dial(inbox, me, 'sp-1', ['hawthorne']);
+    const r = inbox.requestStart(owner, 'c1', { why: 'command' });
+    const start = ws.of('start')[0];
+    assert.ok(start);
+    assert.deepEqual(
+      { ...start, at: 0 },
+      { type: 'start', id: r.id, key: r.key, card: 'c1', agent: 'claude:8d93', harness: 'claude', session: '8d93', host: 'hawthorne', origin: { name: 'fix-login', handle: 'cc-steady-shark-44', herdrPane: 'w1:p3', cwd: '/home/me/fix-login' }, by: 'person', why: 'command', at: 0 },
+    );
+    assert.doesNotMatch(JSON.stringify(start), /Which one/, 'the frame carries no card text');
+    assert.equal(inbox.spawners.start(r.id)?.state, 'sent');
+    let seen: StartRequest | undefined;
+    const sendAck = ws.send.bind(ws);
+    ws.send = (text: string) => { if (text.includes('"ack"')) seen = inbox.spawners.start(r.id); sendAck(text); };
+    await conn.message(JSON.stringify({ type: 'start-accepted', id: r.id }));
+    assert.equal(seen?.state, 'accepted', 'the frame was stored before the ack');
+    assert.deepEqual(ws.of('ack').at(-1), { type: 'ack', id: r.id });
+    await conn.message(JSON.stringify({ type: 'start-queued', id: r.id, position: 2, reason: 'machine busy' }));
+    await conn.message(JSON.stringify({ type: 'start-started', id: r.id, host: 'hawthorne', place: 'tmux:ya-8d93' }));
+    const done = inbox.spawners.start(r.id);
+    assert.equal(done?.state, 'started');
+    assert.deepEqual(done?.frames.map((f) => f.type), ['start-accepted', 'start-queued', 'start-started']);
+    assert.equal(done?.last?.place, 'tmux:ya-8d93');
+  });
+
+  it('waits in storage for a spawner without a connection, and goes in the first frames after its next hello', async () => {
+    const { inbox } = setup();
+    postCard(inbox);
+    const me = await pairSpawner(inbox, 'bw', ['hawthorne']);
+    const first = await dial(inbox, me, 'sp-1', ['hawthorne']);
+    first.conn.close();
+    const r = inbox.requestStart(owner, 'c1', { why: 'command' });
+    assert.equal(inbox.spawners.start(r.id)?.state, 'stored');
+    const { ws } = await dial(inbox, me, 'sp-1', ['hawthorne']);
+    assert.equal(ws.sent[0]?.['type'], 'start');
+    assert.equal(ws.sent[0]?.['id'], r.id);
+    assert.equal(inbox.spawners.start(r.id)?.state, 'sent');
+  });
+
+  it('goes again after a reconnect while no frame of the spawner is stored, and never once one is', async () => {
+    const { inbox } = setup();
+    postCard(inbox);
+    postCard(inbox, 'c2');
+    const me = await pairSpawner(inbox, 'bw', ['hawthorne']);
+    const a = await dial(inbox, me, 'sp-1', ['hawthorne']);
+    const sent = inbox.requestStart(owner, 'c1', { why: 'command' });
+    const started = inbox.requestStart(owner, 'c2', { why: 'command' });
+    await a.conn.message(JSON.stringify({ type: 'start-started', id: started.id, host: 'hawthorne', place: 'p' }));
+    a.conn.close();
+    const b = await dial(inbox, me, 'sp-1', ['hawthorne']);
+    assert.deepEqual(b.ws.of('start').map((f) => f['id']), [sent.id]);
+  });
+
+  it('sends again a request the spawner no longer lists in start-state, unless it started', async () => {
+    const { inbox } = setup();
+    postCard(inbox);
+    postCard(inbox, 'c2');
+    const me = await pairSpawner(inbox, 'bw', ['hawthorne']);
+    const a = await dial(inbox, me, 'sp-1', ['hawthorne']);
+    const accepted = inbox.requestStart(owner, 'c1', { why: 'command' });
+    const started = inbox.requestStart(owner, 'c2', { why: 'command' });
+    await a.conn.message(JSON.stringify({ type: 'start-accepted', id: accepted.id }));
+    await a.conn.message(JSON.stringify({ type: 'start-started', id: started.id, host: 'hawthorne', place: 'p' }));
+    a.conn.close();
+    const b = await dial(inbox, me, 'sp-1', ['hawthorne']);
+    await b.conn.message(JSON.stringify({ type: 'start-state', requests: [] }));
+    assert.deepEqual(b.ws.of('start').map((f) => [f['id'], f['key']]), [[accepted.id, accepted.key]], 'the same key goes again');
+    await b.conn.message(JSON.stringify({ type: 'start-state', requests: [{ id: accepted.id, state: 'queued' }] }));
+    assert.equal(inbox.spawners.start(accepted.id)?.reported?.state, 'queued');
+    assert.equal(b.ws.of('start').length, 1, 'a request the spawner lists does not go again');
+  });
+
+  it('keeps one request per key', async () => {
+    const { inbox } = setup();
+    postCard(inbox);
+    const me = await pairSpawner(inbox, 'bw', ['hawthorne']);
+    const { ws } = await dial(inbox, me, 'sp-1', ['hawthorne']);
+    const one = inbox.requestStart(owner, 'c1', { why: 'answer', key: 'c1:a1' });
+    const two = inbox.requestStart(owner, 'c1', { why: 'answer', key: 'c1:a1' });
+    assert.equal(one.id, two.id);
+    assert.equal(ws.of('start').length, 1);
+  });
+
+  it('refuses a frame about a request another spawner holds, and writes nothing', async () => {
+    const { inbox } = setup();
+    postCard(inbox);
+    const me = await pairSpawner(inbox, 'bw', ['hawthorne']);
+    await dial(inbox, me, 'sp-1', ['hawthorne']);
+    const r = inbox.requestStart(owner, 'c1', { why: 'command' });
+    const other = await pairSpawner(inbox, 'other', ['vandenberg']);
+    const { ws, conn } = await dial(inbox, other, 'sp-2', ['vandenberg']);
+    await conn.message(JSON.stringify({ type: 'start-started', id: r.id, host: 'vandenberg', place: 'p' }));
+    assert.equal(ws.of('ack').length, 0);
+    assert.equal(ws.of('error').length, 1);
+    assert.equal(inbox.spawners.start(r.id)?.state, 'sent');
+  });
+
+  it('refuses a card whose host no spawner serves, or that names no host, and stores nothing', async () => {
+    const { inbox } = setup();
+    postCard(inbox, 'c1', 'vandenberg');
+    inbox.postCard(agent, { id: 'c2', agent: 'claude:77', title: 'No host' });
+    const me = await pairSpawner(inbox, 'bw', ['hawthorne']);
+    await dial(inbox, me, 'sp-1', ['hawthorne']);
+    assert.throws(() => inbox.requestStart(owner, 'c1', { why: 'command' }), /No spawner on vandenberg/);
+    assert.throws(() => inbox.requestStart(owner, 'c2', { why: 'command' }), /machine/);
+    assert.throws(() => inbox.requestStart(agent, 'c1', { why: 'command' }), /owner/);
+    assert.equal(inbox.spawners.starts().length, 0);
+  });
+});
+
+describe('the choice of spawner', () => {
+  it('ranks spawners on the card\'s host first, then by pairing time, and skips those without the harness', async () => {
+    const { inbox, clock } = setup();
+    postCard(inbox);
+    const early = await pairSpawner(inbox, 'early', ['hawthorne', 'vandenberg']);
+    clock.advance(1000);
+    const local = await pairSpawner(inbox, 'local', ['hawthorne']);
+    clock.advance(1000);
+    const piOnly = await pairSpawner(inbox, 'pi only', ['hawthorne']);
+    await dial(inbox, early, 'sp-early', ['hawthorne', 'vandenberg'], { self: 'vandenberg' });
+    await dial(inbox, local, 'sp-local', ['hawthorne'], { self: 'hawthorne' });
+    await dial(inbox, piOnly, 'sp-pi', ['hawthorne'], { self: 'hawthorne', harnesses: ['pi'] });
+    assert.deepEqual(inbox.spawners.candidates('hawthorne', 'claude').map((r) => r.id), ['sp-local', 'sp-early']);
+  });
+
+  it('passes a no such agent refusal to the next candidate in the same pass, and ends on any other refusal', async () => {
+    const { inbox, clock } = setup();
+    postCard(inbox);
+    postCard(inbox, 'c2');
+    const a = await pairSpawner(inbox, 'a', ['hawthorne']);
+    clock.advance(1000);
+    const b = await pairSpawner(inbox, 'b', ['hawthorne']);
+    const sa = await dial(inbox, a, 'sp-a', ['hawthorne']);
+    const sb = await dial(inbox, b, 'sp-b', ['hawthorne']);
+    const r = inbox.requestStart(owner, 'c1', { why: 'command' });
+    assert.equal(sa.ws.of('start').length, 1);
+    await sa.conn.message(JSON.stringify({ type: 'start-refused', id: r.id, reason: 'no such agent', detail: '' }));
+    assert.equal(sb.ws.of('start')[0]?.['id'], r.id, 'the next candidate gets the same request');
+    assert.equal(inbox.spawners.start(r.id)?.spawner, 'sp-b');
+    await sb.conn.message(JSON.stringify({ type: 'start-refused', id: r.id, reason: 'no such agent', detail: '' }));
+    assert.equal(inbox.spawners.start(r.id)?.state, 'refused', 'no candidate is left');
+    const r2 = inbox.requestStart(owner, 'c2', { why: 'command' });
+    await sa.conn.message(JSON.stringify({ type: 'start-refused', id: r2.id, reason: 'transcript gone', detail: '' }));
+    assert.equal(inbox.spawners.start(r2.id)?.state, 'refused');
+    assert.equal(sb.ws.of('start').filter((f) => f['id'] === r2.id).length, 0, 'the spawner that knows the session has spoken');
+  });
+});
+
+describe('a spawner token that the owner revokes', () => {
+  it('closes its socket and removes its rows', async () => {
+    const { inbox } = setup();
+    const me = await pairSpawner(inbox, 'bw', ['hawthorne']);
+    const { ws } = await dial(inbox, me, 'sp-1', ['hawthorne']);
+    inbox.revokeToken(me.token);
+    assert.ok(ws.closed);
+    assert.equal(inbox.spawners.list().length, 0);
+  });
+});

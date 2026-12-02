@@ -11,7 +11,7 @@ import { connectionOrigin, type Caller, type Inbox } from './inbox.ts';
 export const FRAMES_PER_MINUTE = 120;
 
 /** Counts a socket's frames in the current minute. */
-function frameBudget(now: () => number = Date.now): () => boolean {
+export function frameBudget(now: () => number = Date.now): () => boolean {
   let start = now();
   let count = 0;
   return () => {
@@ -64,6 +64,7 @@ export function agentSocket(inbox: Inbox, agent: string, ws: SocketLike, caller?
       if (!me) {
         const token = msg.type === 'auth' ? await inbox.authenticate(msg.token) : undefined;
         if (!token) return ws.close(4401, 'send {type: "auth", token} first');
+        if (token.role === 'spawner') return ws.close(4403, 'a spawner token opens only its socket at /v1/ws?spawner=<id>');
         return start({ token: token.id, role: token.role }, false);
       }
       if (msg.type === 'ping') return ws.send('{"type":"pong"}');

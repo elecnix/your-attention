@@ -5,9 +5,10 @@ import { COOKIE, createHandler, originParam } from '../core/http.ts';
 import { workerBuild } from './build.ts';
 import { Inbox, connectionOrigin } from '../core/inbox.ts';
 import { pinKeyError, type PinKey } from '../core/pin.ts';
-import { agentSocket, pageSocket, type AgentSocket } from '../core/socket.ts';
+import { agentSocket, frameBudget, pageSocket, type AgentSocket } from '../core/socket.ts';
+import { spawnerSocket, type SpawnerSocket } from '../core/spawners.ts';
 import { dataPoint } from '../core/telemetry.ts';
-import type { PresenceOrigin, Role } from '../core/types.ts';
+import type { PresenceOrigin, Role, SpawnerHello } from '../core/types.ts';
 import { notifies } from '../../web/queue.js';
 import { DurableSqlStorage, R2Blobs } from './storage.ts';
 import { sealedOtpKeys } from './otp-keys.ts';
@@ -17,6 +18,9 @@ import type { Env } from './worker.ts';
 interface SocketAttachment {
   /** Set for the inbox page's socket, which carries page events. */
   page?: boolean;
+  /** Set for a spawner's socket: its id, and the hello it joined with, so a woken object still lists and reaches it. */
+  spawner?: string;
+  hello?: SpawnerHello;
   viewer?: string | undefined;
   /** The device whose key the page holds, which the inbox asks for a one-time code. */
   device?: string | undefined;
@@ -49,7 +53,7 @@ export function uploadLimit(value: string | undefined): number | undefined {
 /** A socket closes when it has not answered a heartbeat for this long. Each check wakes the object,
  * so the limit trades how soon a silent agent shows offline against wakes: about 300 a day with a socket open. */
 const HEARTBEAT_LIMIT_MS = 5 * 60_000;
-type Conn = AgentSocket | ReturnType<typeof pageSocket>;
+type Conn = AgentSocket | ReturnType<typeof pageSocket> | SpawnerSocket;
 
 /** A socket that has not signed in this long after it opened closes. */
 const AUTH_LIMIT_MS = 10_000;
@@ -71,6 +75,8 @@ const MAX_AGENT_SOCKETS = 512;
 /** The most page sockets. They are counted apart from the agents' budget, so no fleet of agents can take the slot the
  * owner's page needs. */
 const MAX_PAGE_SOCKETS = 16;
+/** The most spawner sockets, also counted apart: a machine runs one spawner, and an inbox serves a person's machines. */
+const MAX_SPAWNER_SOCKETS = 32;
 /** A stamp of the object's own ping clock re-writes the socket's attachment at most this often. A page
  * pings every 2 seconds and the deadline is minutes away, so a finer stamp buys nothing. */
 const PING_STAMP_MS = 10_000;
@@ -168,6 +174,11 @@ export class InboxObject {
       return conn;
     }
     const caller = a.token && a.role ? { token: a.token, role: a.role } : undefined;
+    if (a.spawner !== undefined) {
+      const conn = spawnerSocket(this.inbox, a.spawner, { send: (t) => ws.send(t), close: (c, r) => ws.close(c, r) }, caller, { allow: frameBudget(), ...(resumed && a.hello ? { resumed: a.hello } : {}) });
+      this.sockets.set(ws, conn);
+      return conn;
+    }
     const conn = agentSocket(this.inbox, a.agent, { send: (t) => ws.send(t), close: (c, r) => ws.close(c, r) }, caller, a.instance, { resumed, channelOff: a.channel === 'off', origin: a.origin });
     this.sockets.set(ws, conn);
     return conn;
@@ -264,8 +275,9 @@ export class InboxObject {
 
   /** The open sockets of one kind. A page socket carries its tag from the day it was accepted; one accepted before the
    * tags existed is an agent's, which is what it was. */
-  private socketsOf(kind: 'page' | 'agent'): WebSocket[] {
-    return this.ctx.getWebSockets().filter((ws) => (this.ctx.getTags(ws).includes('page') ? 'page' : 'agent') === kind);
+  private socketsOf(kind: 'page' | 'agent' | 'spawner'): WebSocket[] {
+    const kindOf = (tags: string[]): string => (tags.includes('page') ? 'page' : tags.includes('spawner') ? 'spawner' : 'agent');
+    return this.ctx.getWebSockets().filter((ws) => kindOf(this.ctx.getTags(ws)) === kind);
   }
 
   async fetch(req: Request): Promise<Response> {
@@ -318,11 +330,28 @@ export class InboxObject {
         await this.schedule();
         return new Response(null, { status: 101, webSocket: pair[0] });
       }
+      const spawner = url.searchParams.get('spawner');
+      if (spawner !== null) {
+        if (!/^[\w-]{1,64}$/.test(spawner)) return new Response('spawner must be 1 to 64 letters, digits, dashes or underscores', { status: 400 });
+        const auth = req.headers.get('authorization');
+        const token = auth?.startsWith('Bearer ') ? await this.inbox.authenticate(auth.slice(7).trim()) : undefined;
+        if (auth && !token) return new Response('unknown token', { status: 401 });
+        if (token && token.role !== 'spawner') return new Response('only a spawner token opens a spawner socket', { status: 403 });
+        if (this.socketsOf('spawner').length >= MAX_SPAWNER_SOCKETS) return new Response('too many open spawner sockets', { status: 503 });
+        const pair = new WebSocketPair();
+        const server = pair[1];
+        this.ctx.acceptWebSocket(server, ['spawner']);
+        server.serializeAttachment({ spawner, agent: '', token: token?.id, role: token?.role, connectedAt: Date.now() } satisfies SocketAttachment);
+        this.attach(server);
+        await this.schedule();
+        return new Response(null, { status: 101, webSocket: pair[0] });
+      }
       const agent = url.searchParams.get('agent');
       if (!agent || agent.length > 80) return new Response('agent is required, at most 80 characters', { status: 400 });
       const auth = req.headers.get('authorization');
       const token = auth?.startsWith('Bearer ') ? await this.inbox.authenticate(auth.slice(7).trim()) : undefined;
       if (auth && !token) return new Response('unknown token', { status: 401 });
+      if (token?.role === 'spawner') return new Response('a spawner token opens only its socket at /v1/ws?spawner=<id>', { status: 403 });
       // Over budget, the newcomer is refused and its client retries; no working session is disconnected to admit it.
       // Closing an active socket is a denial of service on the agent that holds it, and what it would lose is only
       // a link: the answers it missed are in storage.
@@ -353,7 +382,8 @@ export class InboxObject {
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const conn = this.sockets.get(ws) ?? this.attach(ws, true);
-    const agent = 'caller' in conn ? conn : undefined;
+    const spawner = 'hello' in conn ? conn : undefined;
+    const agent = 'origin' in conn ? conn : undefined;
     const before = agent?.authenticated ?? true;
     const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
     // An awake object answers the ping itself, and the platform may not move its auto-response clock then,
@@ -368,6 +398,11 @@ export class InboxObject {
     if (!before && agent?.caller) {
       const a = ws.deserializeAttachment() as SocketAttachment;
       ws.serializeAttachment({ ...a, token: agent.caller.token, role: agent.caller.role } satisfies SocketAttachment);
+    }
+    // A spawner's hello and its token, from an auth frame, stay with the socket, so a woken object rebuilds its link.
+    if (spawner?.caller) {
+      const a = ws.deserializeAttachment() as SocketAttachment;
+      if (!a.token || (spawner.hello && !a.hello)) ws.serializeAttachment({ ...a, token: spawner.caller.token, role: spawner.caller.role, ...(spawner.hello ? { hello: spawner.hello } : {}) } satisfies SocketAttachment);
     }
     // A session renamed since it connected reports its new origin, and the object rebuilds the connection with it after
     // a wake, so the presence row keeps the new name instead of the one in the socket's address.
