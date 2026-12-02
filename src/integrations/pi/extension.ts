@@ -230,17 +230,17 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
           announce(note, ev.type === 'guidance' ? { guidance: String(ev.guidance.version) } : { card_id: ev.card.id });
           return;
         }
-        if (ev.type === 'card' || ev.type === 'reassigned' || ev.type === 'handed-over') {
+        if (ev.type === 'card' || ev.type === 'reassigned' || ev.type === 'handed-over' || ev.type === 'forwarded') {
           // A card the person sent this session from the inbox page, a copy they forwarded to it, one the inbox gave it
           // because its agent retired, and the notice that a card was handed away from this session: a message to act
           // on, not a question to answer. The inbox sends either again on each connection until the session
           // acknowledges it, so each carries a receipt, and the acknowledgment waits until the model's context holds it,
           // as an answer's does: a follow-up queued in a turn may never run.
           if (ev.type === 'reassigned') pending.set(ev.id, () => client.ackNotice(ev).catch((e: Error) => log('notice not acknowledged:', e.message)));
-          if (ev.type === 'handed-over') pending.set(ev.id, () => client.ackDeparture(ev).catch((e: Error) => log('notice not acknowledged:', e.message)));
+          if (ev.type === 'handed-over' || ev.type === 'forwarded') pending.set(ev.id, () => client.ackDeparture(ev).catch((e: Error) => log('notice not acknowledged:', e.message)));
           if (ev.type === 'card') pending.set(`card ${ev.id}`, () => client.ackSent(ev).catch((e: Error) => log('sent card not acknowledged:', e.message)));
           const note = ev.type === 'card' ? `[your-attention card ${ev.id}] ${describeSentCard(ev, client.url)}`
-            : ev.type === 'handed-over' ? `[your-attention notice ${ev.id}] ${describeHandedOver(ev)}`
+            : ev.type === 'handed-over' || ev.type === 'forwarded' ? `[your-attention notice ${ev.id}] ${describeHandedOver(ev)}`
               : `[your-attention notice ${ev.id}] ${describeReassigned(ev)}`;
           const what = ev.type === 'card' ? `the sent card ${ev.id}` : `the notice ${ev.id}`;
           const receipt = ev.type === 'card' ? `card ${ev.id}` : ev.id;

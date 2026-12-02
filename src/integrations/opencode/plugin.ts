@@ -133,7 +133,7 @@ export function createPlugin(z: unknown) {
           await send(session, `[your-attention ${receipt}] ${describeReassigned(ev)}`);
           return;
         }
-        if (ev.type === 'handed-over') {
+        if (ev.type === 'handed-over' || ev.type === 'forwarded') {
           const receipt = `notice ${ev.id}`;
           pending.set(receipt, () => box.ackDeparture(ev));
           await send(session, `[your-attention ${receipt}] ${describeHandedOver(ev)}`);

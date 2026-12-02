@@ -810,7 +810,10 @@ export type AgentEvent =
    * person handed it over. `by` is `person` when the person chose this agent. */
   | { type: 'reassigned'; id: string; card: Card; from: string; why: string; at: number; by?: 'person' }
   /** The person handed this agent's card over to `to`, so the card and its answer are no longer this session's. */
-  | { type: 'handed-over'; id: string; card: Card; from: string; to: string; at: number };
+  | { type: 'handed-over'; id: string; card: Card; from: string; to: string; at: number }
+  /** The same notice from an inbox of an earlier release, which called the move a forward. A client treats the two as
+   * one notice, and acknowledges this one under this name, so a session paired to an older inbox still hears the move. */
+  | { type: 'forwarded'; id: string; card: Card; from: string; to: string; at: number };
 
 /** What pages receive. They refetch state on "change". A page that holds a device's key also receives that device's
  * code requests. */

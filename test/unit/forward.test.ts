@@ -4,7 +4,7 @@
 // leaves the card, its answer and its agent as they were.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { describeReassigned, describeSentCard } from '../../src/client.ts';
+import { Client, describeHandedOver, describeReassigned, describeSentCard } from '../../src/client.ts';
 import { HANDED_OVER_WHY, Inbox, InboxError, MAX_NOTE, forwardedTitle, type Caller } from '../../src/core/inbox.ts';
 import type { AgentEvent } from '../../src/core/types.ts';
 import { planFromAncestry, type AncestryAnswer, type AncestryLevel } from '../../src/integrations/bellwether/ancestry.ts';
@@ -565,6 +565,20 @@ describe('forwarding a copy of a card to another agent', () => {
     await sent;
     const plain = describeSentCard(cardEvents(events).at(-1)!, 'http://inbox.test:7373/');
     assert.ok(plain.startsWith('The person sent this session a card, '));
+  });
+
+  it('takes the older name of the departure notice, so a session on an earlier inbox still hears the move', async () => {
+    // An inbox of an earlier release sends `forwarded`, and it knows only that name when the session acknowledges.
+    const calls: { route: string; body: unknown }[] = [];
+    const client = new Client({ url: 'http://inbox.test', token: 't' });
+    (client as unknown as { call: (method: string, route: string, body: unknown) => Promise<unknown> }).call = (method, route, body) => {
+      calls.push({ route, body });
+      return Promise.resolve({});
+    };
+    const ev = { type: 'forwarded' as const, id: 'n1', card: { id: 'c1' } as never, from: 'claude:child', to: 'claude:parent', at: 7 };
+    await client.ackDeparture(ev);
+    assert.deepEqual(calls, [{ route: '/v1/cards/c1/ack', body: { notice: 'forwarded', at: 7 } }], 'the older inbox knows only its own name');
+    assert.ok(describeHandedOver(ev).startsWith('The person handed card c1'), 'the notice reads as the move it reports');
   });
 
   it('answers POST /v1/cards/<id>/forward with the copy, and leaves the card where it was', async () => {

@@ -215,7 +215,7 @@ export class Client {
       ? `${ev.card.id}:${ev.answer.savedAt}:${ev.answer.forcedAt ?? 0}`
       : ev.type === 'card' ? sentKey(ev)
         : ev.type === 'reassigned' ? noticeKey(ev)
-          : ev.type === 'handed-over' ? departureKey(ev)
+          : ev.type === 'handed-over' || ev.type === 'forwarded' ? departureKey(ev)
             : ev.type === 'returned' || ev.type === 'advice' ? pushbackNoticeKey(ev)
             : undefined;
     if (key === undefined) return true;
@@ -413,12 +413,13 @@ export class Client {
    * connection reaches the handler instead of being dropped as one already seen. */
   releaseNotice(ev: Extract<AgentEvent, { type: 'reassigned' }>): void { this.seen.delete(noticeKey(ev)); }
   /** Tell the inbox the session showed the notice that the person handed its card over, so the inbox stops sending
-   * it. The move's time names which hand-over the session read, so a late acknowledgment never marks a later one. */
-  ackDeparture(ev: Extract<AgentEvent, { type: 'handed-over' }>): Promise<Card> {
+   * it. The move's time names which hand-over the session read, so a late acknowledgment never marks a later one. The
+   * notice is acknowledged under the name it arrived with, since an inbox of an earlier release knows only `forwarded`. */
+  ackDeparture(ev: Departure): Promise<Card> {
     const at = ev.at;
-    return this.ackOrRelease<Card>(`/v1/cards/${encodeURIComponent(ev.card.id)}/ack`, { notice: 'handed-over', at }, () => this.releaseDeparture(ev));
+    return this.ackOrRelease<Card>(`/v1/cards/${encodeURIComponent(ev.card.id)}/ack`, { notice: ev.type, at }, () => this.releaseDeparture(ev));
   }
-  releaseDeparture(ev: Extract<AgentEvent, { type: 'handed-over' }>): void { this.seen.delete(departureKey(ev)); }
+  releaseDeparture(ev: Departure): void { this.seen.delete(departureKey(ev)); }
   /** The person hands a card to another agent, which takes the card and its answer. */
   handOver(id: string, agent: string, note?: string): Promise<Card> {
     return this.handTo('hand-over', id, agent, note);
@@ -699,8 +700,13 @@ function noticeKey(ev: Extract<AgentEvent, { type: 'reassigned' }>): string {
   return `reassigned:${ev.card.id}:${ev.at}`;
 }
 
-/** The key that tells one hand-over away from this session from another: the card and the time the person moved it. */
-function departureKey(ev: Extract<AgentEvent, { type: 'handed-over' }>): string {
+/** The notice that says this session's card changed hands: the name this release gives it, and the one an inbox of an
+ * earlier release still sends. */
+export type Departure = Extract<AgentEvent, { type: 'handed-over' | 'forwarded' }>;
+
+/** The key that tells one hand-over away from this session from another: the card and the time the person moved it. The
+ * name the notice arrived under is no part of it, so a copy replayed under the other name is still one notice. */
+function departureKey(ev: Departure): string {
   return `handed-over:${ev.card.id}:${ev.at}`;
 }
 
@@ -793,7 +799,7 @@ export function describeReassigned(ev: Extract<AgentEvent, { type: 'reassigned' 
 /** The one line a session hears when the person hands its card over to another agent, so it stops waiting for an answer
  * that goes elsewhere. A forward tells it nothing: the card it holds never moves, so a copy of it belongs to the person
  * and the session keeps its answer. */
-export function describeHandedOver(ev: Extract<AgentEvent, { type: 'handed-over' }>): string {
+export function describeHandedOver(ev: Departure): string {
   return `The person handed card ${ev.card.id} ("${ev.card.title}") from this session over to ${ev.to}, so the answer goes there now. Stop waiting for it: do not patch or close the card, and post a new card, with follows: "${ev.card.id}", if its question needs you again.`;
 }
 
