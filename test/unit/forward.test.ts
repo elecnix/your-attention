@@ -471,7 +471,10 @@ describe('forwarding a copy of a card to another agent', () => {
 
   it('leaves the card, its agent, its answer and its state exactly as they were, and tells its agent nothing', async () => {
     const { inbox, agent, owner, events, connect } = await withEverything();
+    // The card is closed before the copy goes, so a forward that cleared a close would show it here.
+    inbox.dismiss(owner, 'c1', {});
     const before = inbox.getCard('c1');
+    assert.ok(before.closed, 'the test starts from a card the person closed');
     const answerBefore = inbox.state().answers['c1'];
     const stateBefore = inbox.state().states['c1'];
     const revisionBefore = before.version;
@@ -480,7 +483,7 @@ describe('forwarding a copy of a card to another agent', () => {
     const after = inbox.getCard('c1');
     assert.equal(after.agent, 'claude:child', 'the card stays with its own agent');
     assert.equal(after.reassignedFrom, undefined, 'a copy records no change of hands on the card');
-    assert.equal(after.closed, undefined, 'a copy reopens nothing');
+    assert.deepEqual(after.closed, before.closed, 'a copy reopens nothing, and keeps the close the card had');
     assert.equal(after.version, revisionBefore, 'a copy is no revision of the card');
     assert.deepEqual(inbox.state().answers['c1'], answerBefore, 'the answer the person sent stays where it was, with its delivery');
     assert.equal(inbox.state().states['c1'], stateBefore, 'the card reads as it did');
@@ -509,6 +512,8 @@ describe('forwarding a copy of a card to another agent', () => {
     const { inbox, owner, events, connect } = await withEverything();
     const copy = await inbox.forward(owner, 'c1', { to: 'claude:away', note: NOTE });
     assert.equal(cardEvents(events).length, 0, 'no stream of the recipient is open, so nothing is sent yet');
+    // The record exists first, since a missing record would read as no delivery too.
+    assert.equal(inbox.sent(copy.id)?.agent, 'claude:away');
     assert.equal(inbox.sent(copy.id)?.deliveredAt, undefined, 'the inbox records no delivery until a stream carries it');
     connect('claude:away');
     const told = cardEvents(events);
