@@ -34,7 +34,7 @@ export function reassignments(card: { reassignedFrom?: Reassignment[]; origin?: 
  * the plain sentence for a session with no connection. */
 export function waitingAnswer(answer: { deliveredAt?: number | null; undelivered?: string; held?: { at: number; why: string } }): string;
 /** How triage treated a card, and the sentence the header badge shows as its tooltip. */
-export function triageState(card: { triage?: { state: string; by?: string; reason?: string; bypass?: boolean } }): ['none' | 'checking' | 'done' | 'bypass', string];
+export function triageState(card: { triage?: { state: string; by?: string; reason?: string; bypass?: boolean; again?: boolean } }): ['none' | 'checking' | 'done' | 'bypass', string];
 export interface Queue {
   byId: Record<string, Card>;
   st(c: Card): ShownState;

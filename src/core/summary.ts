@@ -76,7 +76,8 @@ export interface CardSummary {
   updatedAt: number;
   expiresAt?: number;
   closed?: Card['closed'];
-  triage?: { state: NonNullable<Card['triage']>['state'] };
+  /** The hook's state, and whether this check follows a revision of a card the person already had. */
+  triage?: { state: NonNullable<Card['triage']>['state']; again?: boolean };
   /** The cards its text links to with [[card-id]], for the cards that link to the one on screen. */
   links?: string[];
   /** The start of its text, for a link's hover preview. */
@@ -112,7 +113,7 @@ export function summarize(card: Card, answer: Answer | undefined): CardSummary {
     // The whole outcome comes with the card. Triage or the page can write a long one. A dismissal's draft stays in the card:
     // only the owner reads it, and a summary is a small row.
     closed: card.closed ? { kind: card.closed.kind, outcome: card.closed.outcome.slice(0, PREVIEW_CHARS), at: card.closed.at } : undefined,
-    triage: card.triage ? { state: card.triage.state } : undefined,
+    triage: card.triage ? { state: card.triage.state, ...(card.triage.again ? { again: true } : {}) } : undefined,
     links: links.length ? links : undefined, preview: text ? text.slice(0, PREVIEW_CHARS) : undefined,
     answer: answer ? { version: answer.version, savedAt: answer.savedAt, deliveredAt: answer.deliveredAt, readAt: answer.readAt, forcedAt: answer.forcedAt, ...(answer.undelivered ? { undelivered: answer.undelivered } : {}), ...(answer.held ? { held: answer.held } : {}) } : undefined,
     lastReassignment: card.reassignedFrom?.at(-1) && publicMove(card.reassignedFrom.at(-1)!),

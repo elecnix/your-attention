@@ -1333,7 +1333,9 @@ export class Inbox {
     const request = randomId(8);
     const deadline = now + Math.max(...targets.map((t) => t.reg.timeoutMs));
     const policy = targets.some((t) => t.reg.policy === 'fail-closed') ? 'fail-closed' as const : 'fail-open' as const;
-    const next: Card = { ...card, triage: { state: 'pending', by: targets.map((t) => t.reg.name).join(', '), request, waiting: targets.map((t) => t.reg.name), deadline, policy, at: now } };
+    // A card the person already had keeps their state while this second check runs, so the badge says it is a re-check.
+    const again = card.pushed === true;
+    const next: Card = { ...card, triage: { state: 'pending', by: targets.map((t) => t.reg.name).join(', '), request, waiting: targets.map((t) => t.reg.name), deadline, policy, at: now, ...(again ? { again: true } : {}) } };
     this.store.put('cards', card.id, next);
     this.emit({ type: 'change', card: card.id });
     const person = this.person();

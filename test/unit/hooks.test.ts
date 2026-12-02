@@ -28,7 +28,10 @@ describe('the card.created hook', () => {
     assert.equal(inbox.getCard('c1').triage?.state, 'skipped');
     inbox.connectExtension(ext, { name: 'triage', hooks: ['card.created'] }, (e) => calls.push(e as CardCall));
     assert.equal(calls.length, 1);
-    assert.equal(inbox.state().states['c1'], 'in-triage');
+    // The card reached the person while the extension was away, so it stays theirs while the hook screens it again.
+    assert.equal(inbox.getCard('c1').triage?.state, 'pending');
+    assert.equal(inbox.getCard('c1').triage?.again, true);
+    assert.equal(inbox.state().states['c1'], 'open');
   });
 
   it('reopens a card triage returned when the person asks, and drops the return it added', () => {

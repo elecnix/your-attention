@@ -248,6 +248,8 @@ export interface Triage {
   /** When this state began. While the inbox is still waiting, it is when the inbox called the extensions, so
    * `deadline - at` is the wait the inbox set. */
   at: number;
+  /** A card the person already had, whose revision the hook checks again. The card stays theirs while it waits. */
+  again?: boolean;
 }
 
 /** What the agent that posted a card thinks of a triage pushback: right, wrong, or right in part. */

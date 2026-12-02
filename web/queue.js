@@ -158,7 +158,7 @@ export function triageState(card) {
   const by = t && t.by ? t.by : 'an extension';
   if (t && t.bypass) return ['bypass', `Bypassed: ${by} ran no checks, because the agent used a bypass code`];
   if (!t || t.state === 'skipped') return ['none', `Not triaged: ${(t && t.reason) || 'no triage extension checked this card'}`];
-  if (t.state === 'pending') return ['checking', `Not triaged yet: ${by} is checking this card`];
+  if (t.state === 'pending') return ['checking', t.again ? `${by} is checking this card again, after you already had it` : `Not triaged yet: ${by} is checking this card`];
   const why = String(t.reason || '').trim();
   const short = why && why.length <= 140 ? ` (${why.replace(/\.$/, '')})` : '';
   if (t.state === 'returned') return ['done', `Triaged by ${by}: it sent this card back to its agent${short}`];
