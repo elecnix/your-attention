@@ -261,6 +261,8 @@ export interface Triage {
   tookMs?: number;
   /** Set when the deadline passed with no verdict, so the run measured a timeout rather than a check. */
   timedOut?: true;
+  /** A card the person already had, whose revision the hook checks again. The card stays theirs while it waits. */
+  again?: boolean;
 }
 
 /** What the agent that posted a card thinks of a triage pushback: right, wrong, or right in part. */

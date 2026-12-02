@@ -39,7 +39,7 @@ export function spanText(ms: number): string;
  * when the inbox recorded it. */
 export function triageState(card: {
   version?: number;
-  triage?: { state: string; by?: string; reason?: string; bypass?: boolean; tookMs?: number; timedOut?: boolean };
+  triage?: { state: string; by?: string; reason?: string; bypass?: boolean; tookMs?: number; timedOut?: boolean; again?: boolean };
   pushback?: { kind: string; by: string; reason: string; version: number }[];
 }): ['none' | 'checking' | 'done' | 'bypass', string];
 export interface Queue {
@@ -87,5 +87,7 @@ export function samePin(a: Pin, b: Pin): boolean;
 /** The pins with one pin swapped with the neighbour it moves toward, or the same list when it cannot move that way. */
 export function movePin(pins: Pin[], pin: Pin, delta: number): Pin[];
 export function after(order: Card[], id: string | null): string | null;
+/** How many cards the queue draws, which is what a search above it counts: a card in `in-triage` has no row. */
+export function drawnCards(queue: Queue): number;
 /** Whether a card that just arrived raises a notification: not when its group is collapsed, unless it is at the highest level. */
 export function notifies(state: InboxState, card: Card, collapsed?: ReadonlySet<string>, groupBy?: string, pins?: Pin[], clock?: QueueClock): boolean;

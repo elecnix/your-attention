@@ -55,7 +55,8 @@ describe('the triage status of a card', () => {
   });
 
   // Each outcome is one sentence from the same code with a different record behind it, so the rows below are the whole
-  // behaviour of a run the inbox timed: what the record holds, the tone the badge takes, and the sentence it shows.
+  // behaviour of a run the inbox timed, and of a revision the hook checks again: what the record holds, the tone the
+  // badge takes, and the sentence it shows.
   const timed: [string, unknown, string, string][] = [
     ['a pass', card({ state: 'passed', by: 'triage-example', reason: 'Every check that ran passed the card.', tookMs: 4_000, at: 1 }), 'done', 'Triaged by triage-example in 4 s (Every check that ran passed the card)'],
     ['a return', card({ state: 'returned', by: 'triage-example', reason: 'Say what you recommend.', tookMs: 65_000, at: 1 }), 'done', 'Triaged by triage-example in 1 min 5 s: it sent this card back to its agent (Say what you recommend)'],
@@ -65,9 +66,10 @@ describe('the triage status of a card', () => {
     ['a run that timed out', card({ state: 'passed', by: 'triage-example', reason: 'triage-example did not answer within 5 min 10 s, so the card went through.', timedOut: true, tookMs: 312_000, at: 1 }), 'done', 'Triage did not check this card: triage-example timed out after 5 min 12 s, so the card went through'],
     ['a run that timed out under a failing closed policy', card({ state: 'held', by: 'triage-example', reason: 'triage-example did not answer within 5 min 10 s, and its policy holds the card.', timedOut: true, tookMs: 310_000, at: 1 }), 'done', 'Triage did not check this card: triage-example timed out after 5 min 10 s, and its policy holds the card'],
     ['a run that reported a bypass', card({ state: 'passed', by: 'triage-example', reason: 'Passed without checks.', bypass: true, tookMs: 2_000, at: 1 }), 'bypass', 'Bypassed: triage-example ran no checks in 2 s, because the agent used a bypass code'],
+    ['a revision checked again', card({ state: 'pending', by: 'triage-example', again: true, at: 1 }), 'checking', 'triage-example is checking this card again, after you already had it'],
   ];
   for (const [what, held, tone, why] of timed) {
-    it(`shows the span for ${what}`, () => {
+    it(`shows the badge for ${what}`, () => {
       const [seen, text] = triageState(held as never);
       assert.equal(seen, tone);
       assert.equal(text, why);

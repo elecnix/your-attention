@@ -179,7 +179,7 @@ export function triageState(card) {
   }
   if (t && t.bypass) return ['bypass', `Bypassed: ${by} ran no checks${span}, because the agent used a bypass code`];
   if (!t || t.state === 'skipped') return ['none', `Not triaged: ${(t && t.reason) || 'no triage extension checked this card'}`];
-  if (t.state === 'pending') return ['checking', `Not triaged yet: ${by} is checking this card`];
+  if (t.state === 'pending') return ['checking', t.again ? `${by} is checking this card again, after you already had it` : `Not triaged yet: ${by} is checking this card`];
   const short = why && why.length <= 140 ? ` (${why.replace(/\.$/, '')})` : '';
   if (t.state === 'returned') return ['done', `Triaged by ${by}${span}: it sent this card back to its agent${short}`];
   if (t.state === 'held') return ['done', `Triaged by ${by}${span}: it held this card${short}`];
@@ -335,3 +335,7 @@ export function after(order, id) {
   const rest = i < 0 ? order : [...order.slice(i + 1), ...order.slice(0, i)];
   return (rest[0] || {}).id || null;
 }
+
+/** How many cards a queue draws, which is what a search above it counts. A card in `in-triage` has no row and no
+ * heading, so the count leaves it out: a count that promises a card the list refuses to draw is a lie. */
+export const drawnCards = (queue) => Object.keys(queue.groupOf).length;

@@ -42,6 +42,7 @@ The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 G
 | `Otp.tla` | the one-time code, from enrollment to a code in an agent's hand, in both deployments | `NoCodeWithoutApproval`, `OneCodePerApproval`, `NoCodeToUnauthorizedAgent`, `NoCodeAfterEnd`, `ApprovalBindsTheKey`, `HostedHoldsNoPlaintext` |
 | `Approve.tla` | a privileged action, its password and its pane | `ApprovalFromPerson`, `OneCommandOnOneMachine`, `PasswordStaysWithTheBroker`, `NoAgentReachesThePane` |
 | `HandOver.tla` | a card that changes hands, by a retirement the watcher plans or by the person handing it over in any state | `AnswerGoesWhereItWasSent`, `HolderIsWhatTheMovesSay`, `MoveReadOnlyByItsHolder`, `NoSilentLoss`, `ChainFromHolder`, `NoAnswerLeftBehind` |
+| `Triage.tla` | the `card.created` hook checking a revision of a card the person already had, and what the person does to it meanwhile: answer it, or dismiss it | `AnsweredStaysWithThePerson`, `AnswerHearsTheFinding`, `DismissalStaysSilent` |
 
 `Answer.tla` covers one inbox, with the token that wrote each card and the connections a session keeps, and it models the lookup `flush` performs. `Sealed.tla` is the only spec where both systems appear at once, with the source, the answer, the parent's session, the ledger, the child's adapter and its file. Constants choose the placement and the failure to explore.
 
@@ -50,6 +51,8 @@ The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 G
 `SecretGrant.tla` follows the record the inbox keeps beside the card: who may read the value, what a revoke or a deadline does, and what a source may seal again for a live session. It is the record #154 adds, and it follows this branch rather than `21f2b76`.
 
 `HandOver.tla` follows a card through both ways it changes hands: the move a retirement report plans, and the hand-over the person makes, which works in every state. It states when the notice of a move is read, when an agent that lost the card may stop waiting for an answer, and that a plan made before a hand-over does not land on the card the person moved since. Issue #338 adds the hand-over, and the spec was written with it. A copy the person forwards (#408) writes one sent card and touches neither the card nor its answer, so it adds no transition to interleave and changes no count here.
+
+`Triage.tla` follows the hook's decision on a revision of a card the person already had. The card stays with them while the hook checks it, the person can answer or dismiss it meanwhile, and a return then has to leave the card as the person left it: answered with the finding as advice, or dismissed and silent. Issue #414 holds the defect, and the spec came with the fix.
 
 `SameName.tla` follows the other half of the same secret: the store a session keeps in its own process, which holds one value per variable name. Two cards ask for one name, each for a different secret, and the store writes the card that gave the value beside it, so a command that reads the name does not get an answer another card brought. It follows `ebfa9b6`, where the session also remembers the newest card whose answer decided a name.
 
@@ -85,6 +88,9 @@ The reading column uses three answers. **Holds in the code** means the shipped c
 | `CollectedOrRefused` | Report | **Holds**, 15 states | **The code breaches it** on a machine with no other link. With a link, #314 collects the report. |
 | `NeverSilent` | Report | **Holds**, 15 states | **Holds in the code.** `bellwether doctor` names each parent whose reports wait. |
 | `NoReportTwice` | Report | **Holds**, 15 states | **Holds in the code.** The receiving daemon keeps the receipt, so it drops a second copy. |
+| `AnsweredStaysWithThePerson` | Triage | **Holds**, 6 states | **Holds in the code** since #415: `hookVerdict` turns a return into advice when the person answered during the re-check, as `returnCard` refuses the same case. `TriageUnguarded-AnsweredStaysWithThePerson` breaks in 5 states when the return closes the card. |
+| `AnswerHearsTheFinding` | Triage | **Holds**, 6 states | **Holds in the code** since #415: the agent hears the finding as advice while the answer stands. `TriageUnguarded-AnswerHearsTheFinding` breaks in 5 states, because a returned card carries no advice. |
+| `DismissalStaysSilent` | Triage | **Holds**, 6 states | **Holds in the code** since #415: a verdict that arrives after the card closed returns the card and writes nothing, as `returnCard` refuses the same case, so a dismissal keeps its close and tells its agent nothing. `TriageNoCloseGuard-DismissalStaysSilent` breaks in 6 states when the return lands on the dismissed card. |
 
 | `NoRoleEscalation` |Token| **Holds**, 1,536 states | **Holds in the code.** Every route an actor reached named its role: the handler tests the page's routes, and the `Inbox` method tests the rest, so a second caller of the method cannot slip past a guard only the handler had. |
 | `AgentNeverActsAsOwner` |Token| **Holds**, 1,536 states | **Holds in the code.** No owner-only route was reachable by an agent token. `TokenMintUnguarded-AgentNeverActsAsOwner` breaks in 10 states with the role test removed from `createSignInCode`. |

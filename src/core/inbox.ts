@@ -1335,7 +1335,9 @@ export class Inbox {
     const request = randomId(8);
     const deadline = now + Math.max(...targets.map((t) => t.reg.timeoutMs));
     const policy = targets.some((t) => t.reg.policy === 'fail-closed') ? 'fail-closed' as const : 'fail-open' as const;
-    const next: Card = { ...card, triage: { state: 'pending', by: targets.map((t) => t.reg.name).join(', '), request, waiting: targets.map((t) => t.reg.name), deadline, policy, at: now } };
+    // A card the person already had keeps their state while this second check runs, so the badge says it is a re-check.
+    const again = card.pushed === true;
+    const next: Card = { ...card, triage: { state: 'pending', by: targets.map((t) => t.reg.name).join(', '), request, waiting: targets.map((t) => t.reg.name), deadline, policy, at: now, ...(again ? { again: true } : {}) } };
     this.store.put('cards', card.id, next);
     this.emit({ type: 'change', card: card.id });
     const person = this.person();
@@ -1347,6 +1349,13 @@ export class Inbox {
   hookVerdict(caller: Caller, request: string, verdict: Verdict, reason: string, advice = '', bypass = false): Card {
     const card = this.store.list<Card>('cards').find((c) => c.triage?.request === request);
     if (!card?.triage) throw new InboxError(404, 'unknown hook call');
+    // A card that closed while this check ran keeps its close, as `returnCard` refuses the same case: the close already
+    // decided, a dismissal tells its agent nothing, and a verdict that arrives late changes nothing. An extension on the
+    // hook gets the card back, so a late verdict is no error for the extension that answers it.
+    if (card.closed) {
+      if (![...this.extensions.values()].some((e) => e.token === caller.token && e.reg.hooks.includes('card.created'))) throw new InboxError(403, 'this hook call does not wait for this extension');
+      return card;
+    }
     const ext = [...this.extensions.values()].find((e) => e.token === caller.token && card.triage?.waiting?.includes(e.reg.name));
     if (!ext) throw new InboxError(403, 'this hook call does not wait for this extension');
     if (!(HOOKS['card.created'].verdicts as readonly string[]).includes(verdict)) throw new InboxError(400, 'verdict must be pass, hold or return');
@@ -1354,14 +1363,18 @@ export class Inbox {
     const clean = String(reason ?? '').slice(0, MAX_HOOK_TEXT);
     const waiting = (card.triage.waiting ?? []).filter((n) => n !== ext.reg.name);
     const now = this.now();
-    if (verdict === 'return') {
+    // A card the person answered while this check ran keeps its answer, as `returnCard` refuses the same case: the card
+    // stays theirs, and the extension's finding reaches the agent as advice instead of closing it.
+    const answered = this.store.get<Answer>('answers', card.id) !== undefined;
+    const handedOn = verdict === 'return' && answered;
+    if (verdict === 'return' && !handedOn) {
       const reason = clean || 'Triage sent the card back.';
       const record: TriagePushback = { id: randomId(6), kind: 'returned', by: ext.reg.name, reason, version: card.version, at: now };
       const pushback = [...(card.pushback ?? []), record].slice(-PUSHBACK_LIMIT);
       this.store.put('cards', card.id, { ...card, pushback, triage: { ...card.triage, state: 'returned', by: ext.reg.name, reason: clean, waiting: [], advice: undefined, bypass: undefined, at: now, tookMs: now - card.triage.at } });
       return this.sendBack(card, reason, 'Triage', ext.reg.name, record.id);
     }
-    const tip = verdict === 'pass' ? String(advice ?? '').trim().slice(0, MAX_HOOK_TEXT) : '';
+    const tip = handedOn ? (clean || 'Triage sent the card back.') : verdict === 'pass' ? String(advice ?? '').trim().slice(0, MAX_HOOK_TEXT) : '';
     // Advice waits on the card until every extension has passed it, since another one may still hold it or send it back.
     const { advice: waitingAdvice = [], ...rest } = card.triage;
     const kept = [...waitingAdvice, ...(tip ? [{ by: ext.reg.name, text: tip }] : [])];

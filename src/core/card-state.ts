@@ -6,11 +6,14 @@ import type { Answer, Card, CardState } from './types.ts';
 /** The states of a card its agent still waits on: the person has not answered it, or the agent has not read the answer. */
 export const WAITING_STATES = new Set<CardState>(['in-triage', 'held', 'open', 'orphaned', 'answered', 'delivered']);
 
-/** A card's state follows from its closure and its answer. */
+/** A card's state follows from its closure, its answer, and whether it has reached the person. */
 export function cardState(card: Pick<Card, 'closed' | 'triage'> | CardSummary, answer: Pick<Answer, 'savedAt' | 'readAt' | 'deliveredAt'> | undefined): CardState {
   // An answer saved after the agent closed the card still goes to the agent.
   if (card.closed && !(answer && answer.savedAt > card.closed.at)) return 'closed';
-  if (!answer && card.triage?.state === 'pending') return 'in-triage';
+  // `in-triage` says a card has not reached the person yet. A revision of a card that has goes through the hook again,
+  // and the card stays theirs while it does: the queue draws no card in `in-triage`, so a card the person already had
+  // must never derive it, or a revision takes the card off the page until the hook answers.
+  if (!answer && card.triage?.state === 'pending' && !card.triage.again) return 'in-triage';
   if (!answer && card.triage?.state === 'held') return 'held';
   if (!answer) return 'open';
   if (answer.readAt) return 'read';

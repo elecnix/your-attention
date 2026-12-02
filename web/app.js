@@ -4,7 +4,7 @@ import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api,
 import { PasskeyForm, PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
 import { OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardProse, ForwardCard, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState, waitingAnswer } from './components.js';
-import { after, agentName, attribution, buildQueue, groupByFits, movePin, notifies, reassignments, samePin, SECTION_ID } from './queue.js';
+import { after, agentName, attribution, buildQueue, drawnCards, groupByFits, movePin, notifies, reassignments, samePin, SECTION_ID } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
 import { sweepNotices } from './push.js';
 import { TemplatesLink } from './saved-view.js';
@@ -643,9 +643,11 @@ export function App() {
   // belong to the whole inbox, such as how many cards Clear removes, still come from the unfiltered queue.
   const matches = new Map();
   if (terms.length) for (const c of state.cards) { const m = matchCard(terms, c, details.get(c)); if (m) matches.set(c.id, m); }
-  const { systems, pinned: pinnedGroups, outbox, sent, groups, order } = terms.length
-    ? buildQueue({ ...awaitingAnswer(state, sending), cards: state.cards.filter((c) => matches.has(c.id)) }, groupBy, pins, collapsedGroups)
-    : all;
+  const found = terms.length ? buildQueue({ ...awaitingAnswer(state, sending), cards: state.cards.filter((c) => matches.has(c.id)) }, groupBy, pins, collapsedGroups) : all;
+  const { systems, pinned: pinnedGroups, outbox, sent, groups, order } = found;
+  // The count above the search reads the queue it filtered, so it never promises a card the list refuses to draw: a card
+  // triage is still checking has no row, and a card the person never had counts for nothing.
+  const hits = terms.length ? drawnCards(found) : 0;
   const visible = state.cards;
   const levels = state.levels || [];
   // The tab icon gets a red dot while a card waits for you.
@@ -940,7 +942,7 @@ export function App() {
     },
   });
   const queue = h('nav', { className: 'queue' },
-    terms.length > 0 && h('div', { className: 'search-count', role: 'status' }, matches.size ? `${matches.size} card${matches.size === 1 ? '' : 's'} match${matches.size === 1 ? 'es' : ''}` : 'No card matches'),
+    terms.length > 0 && h('div', { className: 'search-count', role: 'status' }, hits ? `${hits} card${hits === 1 ? '' : 's'} match${hits === 1 ? 'es' : ''}` : 'No card matches'),
     h('div', { className: 'queue-head' },
       h('label', { className: 'group-by' }, 'Group by ',
       h('select', { value: groupBy, onChange: (e) => { setGroupBy(e.target.value); saveSettings({ groupBy: e.target.value }); } },
