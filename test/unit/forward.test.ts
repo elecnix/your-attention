@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { describeReassigned, describeSentCard } from '../../src/client.ts';
-import { HANDED_OVER_WHY, Inbox, InboxError, MAX_NOTE, type Caller } from '../../src/core/inbox.ts';
+import { HANDED_OVER_WHY, Inbox, InboxError, MAX_NOTE, forwardedTitle, type Caller } from '../../src/core/inbox.ts';
 import type { AgentEvent } from '../../src/core/types.ts';
 import { planFromAncestry, type AncestryAnswer, type AncestryLevel } from '../../src/integrations/bellwether/ancestry.ts';
 import { reassignments } from '../../web/queue.js';
@@ -104,6 +104,7 @@ describe('handing a card over to an agent the person picks', () => {
     inbox.handOver(owner, 'c1', { to: 'claude:grandparent' });
     inbox.ackDeparture(agent, 'c1', first);
     const moves = inbox.getCard('c1').reassignedFrom ?? [];
+    assert.equal(moves.length, 2, 'the card moved twice, so the test reads two moves rather than one');
     assert.equal(typeof moves[0]?.leftReadAt, 'number', 'the acknowledgment names the hand-over it read');
     assert.equal(moves[1]?.leftReadAt, undefined, 'and the later one still waits');
   });
@@ -467,6 +468,19 @@ describe('forwarding a copy of a card to another agent', () => {
     // A revision of the card from its own agent still lands, so the copy took nothing from it.
     const revised = inbox.postCard(agent, { id: 'c1', agent: 'claude:child', title: 'Which schema, then?' });
     assert.equal(revised.title, 'Which schema, then?');
+  });
+
+  it('keeps the whole of a copy’s title, its prefix included, within the 300 characters a card has', async () => {
+    const { inbox, agent, owner } = setup();
+    // A card whose own title fills the limit, which is the longest title the inbox takes.
+    const title = 'W'.repeat(300);
+    inbox.postCard(agent, { id: 'c-long', agent: 'claude:child', title });
+    const copy = await inbox.forward(owner, 'c-long', { to: 'claude:lead' });
+    assert.equal(copy.card.title.length, 300, 'the prefix counts against the same limit as the title');
+    assert.ok(copy.card.title.startsWith('Forwarded: W'), 'the copy still says it is a copy');
+    assert.equal(copy.card.title, `Forwarded: ${title}`.slice(0, 300));
+    // The helper that builds it holds the limit itself, so a caller that stores the title elsewhere keeps it too.
+    assert.equal(forwardedTitle({ title } as never).length, 300);
   });
 
   it('waits with a card for an agent that is offline, and reaches that agent when its session connects', async () => {

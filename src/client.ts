@@ -421,12 +421,17 @@ export class Client {
   releaseDeparture(ev: Extract<AgentEvent, { type: 'handed-over' }>): void { this.seen.delete(departureKey(ev)); }
   /** The person hands a card to another agent, which takes the card and its answer. */
   handOver(id: string, agent: string, note?: string): Promise<Card> {
-    return this.call('POST', `/v1/cards/${encodeURIComponent(id)}/hand-over`, { to: agent, ...(note ? { note } : {}) });
+    return this.handTo('hand-over', id, agent, note);
   }
   /** The person forwards a copy of a card to another agent, with the note they write. The card stays where it is, so
    * this session keeps its answer: the copy is a card of the person's, and it arrives as one. */
   forward(id: string, agent: string, note?: string): Promise<SentCard> {
-    return this.call('POST', `/v1/cards/${encodeURIComponent(id)}/forward`, { to: agent, ...(note ? { note } : {}) });
+    return this.handTo('forward', id, agent, note);
+  }
+  /** The two actions a person has on someone else's card, which post one body to a route of their own. A hand-over
+   * answers the card it moved, and a forward the record of the copy it sent. */
+  private handTo<T>(action: 'forward' | 'hand-over', id: string, agent: string, note?: string): Promise<T> {
+    return this.call('POST', `/v1/cards/${encodeURIComponent(id)}/${action}`, { to: agent, ...(note ? { note } : {}) });
   }
   /** Tell the inbox the session has the card the person sent it, so the inbox stops sending it. Call it only once the
    * card reached the model: until then the inbox sends it again on each connection. */

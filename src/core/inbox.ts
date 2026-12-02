@@ -457,6 +457,8 @@ export const MAX_PINS = 20;
 export const MAX_AGENT_CHARS = 80;
 /** The longest reason a reassignment keeps, such as `fix-login retired`. */
 export const MAX_REASSIGN_WHY = 200;
+/** The longest title a card carries, and a copy of one: a copy's title holds its prefix and the card's title together. */
+export const MAX_TITLE_CHARS = 300;
 /** The longest note a forward or a hand-over carries, which the page's dialogs cap at the same length. */
 export const MAX_NOTE = 2000;
 /** Why a card the person handed over changed hands, which the card keeps in place of a retirement. */
@@ -986,7 +988,7 @@ export class Inbox {
     const agent = String(input.agent ?? '').trim();
     if (!agent) throw new InboxError(400, 'agent is required');
     if (agent.length > MAX_AGENT_CHARS) throw new InboxError(400, `agent must be at most ${MAX_AGENT_CHARS} characters`);
-    if (title.length > 300) throw new InboxError(400, 'title must be at most 300 characters');
+    if (title.length > MAX_TITLE_CHARS) throw new InboxError(400, `title must be at most ${MAX_TITLE_CHARS} characters`);
     if (agent === SYSTEM_AGENT && caller.token !== '') throw new InboxError(403, 'the system agent is reserved');
     this.makeRoom(input.id);
     const levels = this.priorities();
@@ -4446,7 +4448,7 @@ export class Inbox {
       id,
       agent,
       kind: 'ask',
-      title: (title.trim() || `Image: ${images[0]?.name ?? 'pasted'}`).slice(0, 300),
+      title: (title.trim() || `Image: ${images[0]?.name ?? 'pasted'}`).slice(0, MAX_TITLE_CHARS),
       text: body?.trim() || undefined,
       priority: levels.some((l) => l.id === 'soon') ? 'soon' : levels[0]?.id ?? 'soon',
       replies: [],
@@ -5647,9 +5649,10 @@ export function leftWithoutAgent(c: { agent: string; reassignedFrom?: Reassignme
  * first and names the card the rest lives on. */
 const FORWARD_FIELD_CHARS = 20_000;
 
-/** The title of the copy the person forwarded, which keeps the card's own title where an agent finds it again. */
+/** The title of the copy the person forwarded, which keeps the card's own title where an agent finds it again. The whole
+ * of it, prefix included, fits the 300 characters a card's title has, so the copy takes the same limit as the card. */
 export function forwardedTitle(card: Card): string {
-  return `Forwarded: ${card.title}`;
+  return `Forwarded: ${card.title}`.slice(0, MAX_TITLE_CHARS);
 }
 
 /** What a forwarded copy says: whose card it is and where it stays, the person's note, and everything the person reads

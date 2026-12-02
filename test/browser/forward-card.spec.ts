@@ -36,16 +36,11 @@ const holder = async (id: string) => (await inbox.state()).cards.find((c) => c.i
 /** A card's state, as the inbox derives it. */
 const stateOf = async (id: string) => (await inbox.state()).states[id];
 
-/** The change of hands the agent that took the card reads on its own stream, once that stream receives it. */
-async function arrivalOn(stream: { events: AgentEvent[] }) {
-  await expect.poll(() => stream.events.find((e) => e.type === 'reassigned')?.type).toBe('reassigned');
-  return stream.events.find((e): e is Extract<AgentEvent, { type: 'reassigned' }> => e.type === 'reassigned')!;
-}
-
-/** The copy the agent the person forwarded to reads on its own stream, once that stream receives it. */
-async function copyOn(stream: { events: AgentEvent[] }) {
-  await expect.poll(() => stream.events.find((e) => e.type === 'card')?.type).toBe('card');
-  return stream.events.find((e): e is Extract<AgentEvent, { type: 'card' }> => e.type === 'card')!;
+/** The first event of one type a stream receives, once it receives one: the notice of a change of hands, or the copy
+ * the person forwarded. Each test reads the stream of the agent it is about, so the one helper serves both. */
+async function eventOn<T extends AgentEvent['type']>(stream: { events: AgentEvent[] }, type: T) {
+  await expect.poll(() => stream.events.find((e) => e.type === type)?.type).toBe(type);
+  return stream.events.find((e): e is Extract<AgentEvent, { type: T }> => e.type === type)!;
 }
 
 test('forwards a copy with the note, and leaves the card, its answer and its agent where they were', async ({ page }) => {
@@ -86,7 +81,7 @@ test('forwards a copy with the note, and leaves the card, its answer and its age
     expect((await inbox.detail('fwd-card')).card.reassignedFrom).toBeUndefined();
     await expect(focus.locator('.note.reassigned')).toHaveCount(0);
     // The agent the person picked reads the copy: the card's title, its question, the note, and the card it carries.
-    const copy = await copyOn(lead);
+    const copy = await eventOn(lead, 'card');
     expect(copy.card.title).toBe('Forwarded: Which schema for the sessions table?');
     expect(copy.card.text).toContain('Two migrations are ready, and one drops the table the other fills.');
     expect(copy.card.text).toContain('Take the additive one first.');
@@ -124,7 +119,7 @@ test('hands the card itself over, and the agent that had it hears that it moved'
     await shot(page, 'hand-over-after');
     await expect.poll(() => holder('ho-card')).toBe('claude:lead');
     // The agent that took the card hears where it came from, and the note with it.
-    expect((await arrivalOn(lead)).card.reassignedFrom?.at(-1)?.note).toBe('Take this one, it is yours now.');
+    expect((await eventOn(lead, 'reassigned')).card.reassignedFrom?.at(-1)?.note).toBe('Take this one, it is yours now.');
     // The agent that lost it hears that it moved, under the name of the notice the protocol carries.
     await expect.poll(() => kid.events.find((e) => e.type === 'handed-over')?.type).toBe('handed-over');
   } finally {
@@ -154,7 +149,7 @@ test('forwards an answered card without touching its answer, which stays with th
     expect(await holder('fwd-answered')).toBe('claude:kid');
     expect(await stateOf('fwd-answered')).toBe('answered');
     // The copy itself reaches that agent, and only after that can the check say the answer did not follow it.
-    expect((await copyOn(taker)).forwardOf?.id).toBe('fwd-answered');
+    expect((await eventOn(taker, 'card')).forwardOf?.id).toBe('fwd-answered');
     await expect.poll(() => taker.events.filter((e) => e.type !== 'hello').length).toBeGreaterThan(0);
     expect(taker.events.filter((e) => e.type === 'answer')).toHaveLength(0);
   } finally {
@@ -207,7 +202,7 @@ test('keeps the picker on the keyboard, and opens with the cursor in the note', 
     await page.keyboard.press('Enter');
     await expect(dialog).not.toBeVisible();
     // The agent the person forwarded to reads the note in the copy it receives, without asking for it.
-    expect((await copyOn(notes)).card.text).toContain('Take the lockfile from the nightly branch, not the one on main.');
+    expect((await eventOn(notes, 'card')).card.text).toContain('Take the lockfile from the nightly branch, not the one on main.');
   } finally {
     notes.stop();
   }
@@ -273,7 +268,7 @@ test('keeps the picker open on a key press after a press that started on the bac
     await dialog.getByRole('button', { name: 'Forward', exact: true }).focus();
     await page.keyboard.press('Enter');
     await expect(page.locator('.focus-card').locator('.forward-sent')).toContainText('Sent a copy to keyboard taker');
-    expect((await copyOn(taker)).forwardOf?.id).toBe('fwd-keys');
+    expect((await eventOn(taker, 'card')).forwardOf?.id).toBe('fwd-keys');
   } finally {
     taker.stop();
   }
