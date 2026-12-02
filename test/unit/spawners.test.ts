@@ -304,7 +304,49 @@ describe('the choice of spawner', () => {
     await dial(inbox, early, 'sp-early', ['hawthorne', 'vandenberg'], { self: 'vandenberg' });
     await dial(inbox, local, 'sp-local', ['hawthorne'], { self: 'hawthorne' });
     await dial(inbox, piOnly, 'sp-pi', ['hawthorne'], { self: 'hawthorne', harnesses: ['pi'] });
-    assert.deepEqual(inbox.spawners.candidates('hawthorne', 'claude').map((r) => r.id), ['sp-local', 'sp-early']);
+    assert.deepEqual(inbox.spawners.candidates('hawthorne', 'claude').map((c) => c.row?.id), ['sp-local', 'sp-early']);
+  });
+
+  it('counts a paired spawner that sleeps or never connected, and the first one to connect takes the request', async () => {
+    const { inbox } = setup();
+    postCard(inbox);
+    const never = await pairSpawner(inbox, 'never yet', ['hawthorne']);
+    assert.deepEqual(inbox.spawners.candidates('hawthorne', 'claude').map((c) => [c.token.name, c.connected]), [['never yet', false]]);
+    const r = inbox.requestStart(owner, 'c1', { why: 'answer' });
+    assert.equal(r.state, 'stored');
+    assert.equal(r.spawner, undefined, 'it waits for whichever candidate connects first');
+    const { ws } = await dial(inbox, never, 'sp-new', ['hawthorne']);
+    assert.equal(ws.of('start')[0]?.['id'], r.id);
+    assert.equal(inbox.spawners.start(r.id)?.spawner, 'sp-new');
+  });
+
+  it('ranks connected spawners before sleeping ones, whatever their pairing order or self', async () => {
+    const { inbox, clock } = setup();
+    postCard(inbox);
+    const early = await pairSpawner(inbox, 'early', ['hawthorne']);
+    clock.advance(1000);
+    const late = await pairSpawner(inbox, 'late', ['hawthorne', 'vandenberg']);
+    const asleep = await dial(inbox, early, 'sp-early', ['hawthorne']);
+    asleep.conn.close();
+    const awake = await dial(inbox, late, 'sp-late', ['hawthorne', 'vandenberg'], { self: 'vandenberg' });
+    assert.deepEqual(inbox.spawners.candidates('hawthorne', 'claude').map((c) => c.row?.id), ['sp-late', 'sp-early']);
+    const r = inbox.requestStart(owner, 'c1', { why: 'answer' });
+    assert.equal(awake.ws.of('start')[0]?.['id'], r.id);
+    await awake.conn.message(JSON.stringify({ type: 'start-refused', id: r.id, reason: 'no such agent', detail: '' }));
+    const after = inbox.spawners.start(r.id);
+    assert.equal(after?.state, 'stored', 'a sleeping candidate is left, so the request waits for it');
+    assert.equal(after?.spawner, undefined);
+    const back = await dial(inbox, early, 'sp-early', ['hawthorne']);
+    assert.equal(back.ws.of('start')[0]?.['id'], r.id);
+  });
+
+  it('leaves out a spawner whose last hello left out the harness', async () => {
+    const { inbox } = setup();
+    postCard(inbox);
+    const me = await pairSpawner(inbox, 'pi only', ['hawthorne']);
+    const { conn } = await dial(inbox, me, 'sp-pi', ['hawthorne'], { harnesses: ['pi'] });
+    conn.close();
+    assert.throws(() => inbox.requestStart(owner, 'c1', { why: 'answer' }), /No spawner on hawthorne/);
   });
 
   it('passes a no such agent refusal to the next candidate in the same pass, and ends on any other refusal', async () => {

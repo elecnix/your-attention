@@ -93,10 +93,17 @@ export function readHello(raw: unknown, approved: string[]): SpawnerHello {
 /** Text from a frame, cut to a length the card can show. */
 const text = (v: unknown, max = 200): string | undefined => (typeof v === 'string' ? v.slice(0, max) : undefined);
 
+/** A spawner that may serve a card: a pairing, and the row of one of its ids once it has connected. */
+export interface Candidate {
+  token: Token;
+  row?: SpawnerRow;
+  connected: boolean;
+}
+
 /** What a request asks, before the inbox gives it an id, a key, a state and a spawner. */
 export type StartInput = Omit<StartFrame, 'type' | 'id' | 'key'>;
 /** The states in which a request has ended, after which the person's next act on the card makes a request of its own. */
-const ENDED = new Set<StartRequest['state']>(['refused', 'failed', 'expired']);
+const ENDED = new Set<StartRequest['state']>(['refused', 'failed', 'expired', 'unconnected']);
 
 export class Spawners {
   private readonly store: Storage;
@@ -140,15 +147,36 @@ export class Spawners {
     for (const row of this.list()) if (row.connected) this.store.put<SpawnerRow>('spawners', row.id, { ...row, connected: false, leftAt: this.now() });
   }
 
-  /** The spawners that may serve a card on `host` in `harness`: their last hello names both, and their token is still
-   * paired. Spawners that run on the host come first, then the earliest pairing, and the id breaks a tie. */
-  candidates(host: string, harness: string, skip: string[] = []): SpawnerRow[] {
-    const paired = (row: SpawnerRow): Token | undefined => this.store.get<Token>('tokens', row.token);
-    return this.list()
-      .filter((r) => !skip.includes(r.id) && r.hosts.includes(host) && r.harnesses.includes(harness) && paired(r))
-      .map((r) => ({ r, local: r.self === host ? 0 : 1, at: paired(r)?.createdAt ?? 0 }))
-      .sort((a, b) => a.local - b.local || a.at - b.at || (a.r.id < b.r.id ? -1 : a.r.id > b.r.id ? 1 : 0))
-      .map(({ r }) => r);
+  /** The spawners that may serve a card on `host` in `harness`, connected or not: every paired spawner whose approved
+   * hosts include the host, unless its last hello left out the host or the harness. A pairing that never connected
+   * counts as one offline candidate without an id. Connected spawners come first. Within each group, a spawner whose
+   * `self` is the host comes first, then the earliest pairing, and the id breaks a tie. `skip` names the spawner ids
+   * that already answered `no such agent`. */
+  candidates(host: string, harness: string, skip: string[] = []): Candidate[] {
+    const out: Candidate[] = [];
+    const rows = this.list();
+    for (const token of this.store.list<Token>('tokens')) {
+      if (token.role !== 'spawner' || !token.hosts?.includes(host)) continue;
+      const mine = rows.filter((r) => r.token === token.id);
+      if (!mine.length) out.push({ token, connected: false });
+      for (const row of mine) {
+        if (skip.includes(row.id) || !row.hosts.includes(host) || !row.harnesses.includes(harness)) continue;
+        out.push({ token, row, connected: row.connected && this.links.has(row.id) });
+      }
+    }
+    const rank = (c: Candidate): [number, number, number, string] => [c.connected ? 0 : 1, c.row?.self === host ? 0 : 1, c.token.createdAt, c.row?.id ?? ''];
+    return out.sort((a, b) => {
+      const x = rank(a);
+      const y = rank(b);
+      return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || (x[3] < y[3] ? -1 : x[3] > y[3] ? 1 : 0);
+    });
+  }
+
+  /** The spawner id a request goes to now: the first connected candidate, or none while every candidate sleeps. */
+  private target(host: string, harness: string, skip: string[] = []): { any: boolean; id?: string } {
+    const all = this.candidates(host, harness, skip);
+    const live = all.find((c) => c.connected)?.row?.id;
+    return live ? { any: true, id: live } : { any: all.length > 0 };
   }
 
   /** A spawner socket sent its hello. The inbox checks the role, the hosts and the id, writes the row, closes an older
@@ -175,9 +203,9 @@ export class Spawners {
       ...(hello.instance ? { instance: hello.instance } : {}),
     };
     this.store.put<SpawnerRow>('spawners', id, row);
-    // A request whose spawner was unpaired waits for any spawner that now ranks first for it.
+    // A request that waits for any candidate to connect goes to the first one that does.
     for (const r of this.starts()) {
-      if (r.spawner === undefined && r.state === 'stored' && this.candidates(r.host, r.harness, r.tried)[0]?.id === id) this.hold(r, id);
+      if (r.spawner === undefined && r.state === 'stored' && this.candidates(r.host, r.harness, r.tried).some((c) => c.row?.id === id)) this.hold(r, id);
     }
     for (const r of this.starts()) if (r.spawner === id && (r.state === 'stored' || r.state === 'sent')) this.send(r);
     return hello;
@@ -201,8 +229,8 @@ export class Spawners {
       this.store.delete('spawners', row.id);
       for (const r of this.starts()) {
         if (r.spawner !== row.id || (r.state !== 'stored' && r.state !== 'sent')) continue;
-        const next = this.candidates(r.host, r.harness, r.tried)[0];
-        if (next) this.send(this.hold(r, next.id));
+        const next = this.target(r.host, r.harness, r.tried).id;
+        if (next) this.send(this.hold(r, next));
         else this.put({ ...withoutSpawner(r), state: 'stored' });
       }
     }
@@ -210,16 +238,16 @@ export class Spawners {
 
   /** The person's act asks for a start. The card's open request answers a second act unchanged, so two answers start
    * one session. Otherwise the inbox stores a request under the card id and its next number, which moves on only after
-   * a request ended, and sends it to the spawner that ranks first. Answers undefined, and stores nothing, when no paired
-   * spawner serves the host. */
+   * a request ended, and sends it to the first connected candidate. While every candidate sleeps, it waits for the first
+   * one that connects. Answers undefined, and stores nothing, when no paired spawner lists the host. */
   request(input: StartInput): StartRequest | undefined {
     const mine = this.starts(input.card);
     const open = mine.find((r) => !ENDED.has(r.state));
     if (open) return open;
-    const first = this.candidates(input.host, input.harness)[0];
-    if (!first) return undefined;
+    const to = this.target(input.host, input.harness);
+    if (!to.any) return undefined;
     const seq = Math.max(0, ...mine.map((r) => r.seq)) + 1;
-    const r: StartRequest = { ...input, id: `s_${randomId(8)}`, key: `${input.card}:${seq}`, seq, state: 'stored', spawner: first.id, tried: [], frames: [] };
+    const r: StartRequest = { ...input, id: `s_${randomId(8)}`, key: `${input.card}:${seq}`, seq, state: 'stored', ...(to.id ? { spawner: to.id } : {}), tried: [], frames: [] };
     this.put(r);
     this.send(r);
     return this.start(r.id) ?? r;
@@ -246,11 +274,12 @@ export class Spawners {
     const frames = [...r.frames, step].slice(-MAX_STEPS);
     let next: StartRequest = { ...r, state: STEP_STATE[type], frames, last: step };
     // A spawner on the parent's machine may hold the record of a child that ran elsewhere, so `no such agent` passes the
-    // request to the next candidate in the same pass. Any other refusal ends the pass.
+    // request to the next candidate in the same pass, or leaves it waiting for one that sleeps. Any other refusal ends
+    // the pass, and so does a `no such agent` from the last candidate.
     if (type === 'start-refused' && reason === 'no such agent') {
       const tried = [...r.tried, id];
-      const after = this.candidates(r.host, r.harness, tried)[0];
-      next = after ? { ...next, tried, state: 'stored', spawner: after.id } : { ...next, tried };
+      const after = this.target(r.host, r.harness, tried);
+      next = after.id ? { ...next, tried, state: 'stored', spawner: after.id } : after.any ? { ...withoutSpawner(next), tried, state: 'stored' } : { ...next, tried };
     }
     this.put(next);
     link.send({ type: 'ack', id: rid });
