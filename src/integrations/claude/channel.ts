@@ -12,7 +12,7 @@ import path from 'node:path';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { Client, describeAdvice, describeAnswer, describeForwarded, describeOpenCards, describeReassigned, describeReturned, describeSentCard, loadConfig, NO_INBOX, waitForConfig } from '../../client.ts';
+import { Client, describeAdvice, describeAnswer, describeHandedOver, describeOpenCards, describeReassigned, describeReturned, describeSentCard, loadConfig, NO_INBOX, waitForConfig } from '../../client.ts';
 import { sealedFields } from '../../core/sealed.ts';
 import { saveAnswerImages } from '../images.ts';
 import { SecretRequests, type GrantDelivery } from '../secrets.ts';
@@ -371,7 +371,7 @@ function listen(client: Client): void {
   asks.resync();
   void client.stream(agent, async (ev) => {
     // Each event the channel pushes starts a turn the session did not ask for: activity, which ends the stretch.
-    if (ev.type === 'guidance' || ev.type === 'returned' || ev.type === 'advice' || ev.type === 'card' || ev.type === 'reassigned' || ev.type === 'forwarded' || ev.type === 'answer') asks.activity();
+    if (ev.type === 'guidance' || ev.type === 'returned' || ev.type === 'advice' || ev.type === 'card' || ev.type === 'reassigned' || ev.type === 'handed-over' || ev.type === 'answer') asks.activity();
     // A new rule may move the next ask, or turn the asks on or off.
     if (ev.type === 'settings') return asks.resync();
     if (ev.type === 'guidance') {
@@ -401,11 +401,11 @@ function listen(client: Client): void {
       await pushUntilSeen('notice', ev.card.id, ev.id, describeReassigned(ev), () => client.ackNotice(ev), () => client.releaseNotice(ev));
       return;
     }
-    if (ev.type === 'forwarded') {
+    if (ev.type === 'handed-over') {
       // The person moved this session's card elsewhere. The same path as the notice of a card arriving: the acknowledgment
       // waits until Claude Code holds it, and a notice that never showed goes again on the next connection.
-      log('forwarded', ev.card.id, 'to', ev.to);
-      await pushUntilSeen('notice', ev.card.id, ev.id, describeForwarded(ev), () => client.ackDeparture(ev), () => client.releaseDeparture(ev));
+      log('handed-over', ev.card.id, 'to', ev.to);
+      await pushUntilSeen('notice', ev.card.id, ev.id, describeHandedOver(ev), () => client.ackDeparture(ev), () => client.releaseDeparture(ev));
       return;
     }
     if (ev.type === 'revoke') {

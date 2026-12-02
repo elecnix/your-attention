@@ -1,38 +1,38 @@
----- MODULE Forward ----
+---- MODULE HandOver ----
 \* A card changes hands two ways (issue #338). Bellwether reports that the agent holding it
 \* retired, and the watcher moves it to the nearest living ancestor of that agent
-\* (`Inbox.reassign`). Or the person forwards a card to an agent they pick, in any state
-\* (`Inbox.forward`). Both writes go through `Inbox.handOver`, which sets the card's agent,
+\* (`Inbox.reassign`). Or the person hands a card over to an agent they pick, in any state
+\* (`Inbox.handOver`). Both writes go through `Inbox.moveCard`, which sets the card's agent,
 \* appends the move to `reassignedFrom`, and hands the new holder a notice that it repeats on
-\* each connection until the holder acknowledges that move. A forward also hands the agent that
+\* each connection until the holder acknowledges that move. A hand-over also hands the agent that
 \* lost the card a notice of its own, since that agent may still run and still wait for an
-\* answer. A forward of an answer already sent clears the answer's delivery, its read receipt
+\* answer. A hand-over of an answer already sent clears the answer's delivery, its read receipt
 \* and any hold, so the new holder takes the answer as its own.
 \*
 \* Four agents: `a` posts the card, `b` is another child, and `pa` and `pb` are their parents,
-\* which never retire. A forward goes to any agent that has not retired.
+\* which never retire. A hand-over goes to any agent that has not retired.
 \*
 \* The constants name what the code does, and each mutation names what it would do without a
 \* guard:
-\*   ForwardResets TRUE: a forward makes the answer wait for the new holder. FALSE leaves the
+\*   HandOverResets TRUE: a hand-over makes the answer wait for the new holder. FALSE leaves the
 \*     delivery the earlier holder earned, so the new holder never hears the answer.
 \*   PlanGuarded TRUE: `reassign` moves a card only if it still holds the agent the plan named,
 \*     which the `from` field carries. FALSE is the plan landing on a card the person just
-\*     forwarded, and it takes the card to an ancestor of the agent that no longer holds it.
+\*     handed over, and it takes the card to an ancestor of the agent that no longer holds it.
 \*   RepostKeepsHolder TRUE: `postCard` refuses a repost from an agent that no longer holds a
 \*     card that changed hands. FALSE lets the repost write its own agent back, which is what a
 \*     repost did before #338.
 \*   AckChecksMove TRUE: `ackNotice` marks the notice read only for the move it names, the last
 \*     one. FALSE lets a late acknowledgment of an earlier move mark the newer one read.
-\*   DepartEvery TRUE: each forward keeps its own departure notice until that agent
+\*   DepartEvery TRUE: each hand-over keeps its own departure notice until that agent
 \*     acknowledges it. FALSE keeps only the newest one.
 \*
-\* A card's close needs no transition of its own: the write that forwards a card clears `closed`
+\* A card's close needs no transition of its own: the write that hands a card over clears `closed`
 \* in the same record, so a closed card becomes the state its answer implies with no second
 \* write to interleave, and one inbox has one writer.
 EXTENDS Naturals
 
-CONSTANTS ForwardResets, PlanGuarded, RepostKeepsHolder, AckChecksMove, DepartEvery, MaxMoves
+CONSTANTS HandOverResets, PlanGuarded, RepostKeepsHolder, AckChecksMove, DepartEvery, MaxMoves
 
 Agents == {"a", "b", "pa", "pb"}
 Children == {"a", "b"}
@@ -50,12 +50,12 @@ VARIABLES
                \* ancestor a retirement moved the card to
   got,         \* the agents the answer reached
   deliveredAt, \* the clock when the answer last reached an agent
-  personAt,    \* the clock of the newest forward, or 0 before any
+  personAt,    \* the clock of the newest hand-over, or 0 before any
   clock,       \* the number of moves so far, which is also the time of the newest one
   arrivalRead, \* the inbox marked the newest move's notice read
   heard,       \* <<agent, at>>: the notice of the move at `at` reached that agent's session
   acks,        \* <<agent, at>>: that session acknowledged the notice of the move at `at`
-  lostBy,      \* <<agent, at>>: the agent lost the card by a forward at `at`
+  lostBy,      \* <<agent, at>>: the agent lost the card by a hand-over at `at`
   departs,     \* <<agent, at>>: a departure notice the inbox keeps sending
   departRead,  \* <<agent, at>>: a departure notice the agent acknowledged
   retired,     \* the agents Bellwether reported retired
@@ -99,9 +99,9 @@ Deliver == /\ answered
            /\ deliveredAt' = clock
            /\ UNCHANGED <<holder, lastTo, answered, heirs, personAt, clock, arrivalRead, heard, acks, lostBy, departs, departRead, retired, planFrom, chainBad>>
 
-\* The person forwards the card to `to`, whatever its state. The agent that loses it gets a departure
+\* The person hands the card over to `to`, whatever its state. The agent that loses it gets a departure
 \* notice, and an answer already sent waits for the agent that took the card.
-Forward(to) ==
+HandOver(to) ==
   /\ clock < MaxMoves
   /\ to /= holder
   /\ to \notin retired
@@ -110,7 +110,7 @@ Forward(to) ==
   /\ clock' = clock + 1
   /\ personAt' = clock + 1
   /\ arrivalRead' = FALSE
-  /\ waiting' = IF answered /\ ForwardResets THEN TRUE ELSE waiting
+  /\ waiting' = IF answered /\ HandOverResets THEN TRUE ELSE waiting
   /\ heirs' = IF answered THEN heirs \cup {to} ELSE heirs
   /\ lostBy' = lostBy \cup {<<holder, clock + 1>>}
   /\ departs' = IF DepartEvery THEN departs \cup {<<holder, clock + 1>>} ELSE {<<holder, clock + 1>>}
@@ -179,14 +179,14 @@ AckDepart(x, t) ==
   /\ UNCHANGED <<holder, lastTo, answered, waiting, heirs, got, deliveredAt, personAt, clock, arrivalRead, heard, acks, lostBy, retired, planFrom, chainBad>>
 
 Next == \/ Answer \/ Deliver \/ Plan \/ Reassign \/ Hear
-        \/ \E x \in Agents : Forward(x) \/ Repost(x)
+        \/ \E x \in Agents : HandOver(x) \/ Repost(x)
         \/ \E x \in Children : Retire(x)
         \/ \E x \in Agents, t \in 1..MaxMoves : AckArrival(x, t) \/ AckDepart(x, t)
 Spec == Init /\ [][Next]_vars
 
 \* ---- Invariants ----
 
-\* The answer goes to the agent the person answered, to an agent they forwarded the card to after
+\* The answer goes to the agent the person answered, to an agent they handed the card over to after
 \* that, or to an ancestor that took the card when its holder retired.
 AnswerGoesWhereItWasSent == got \subseteq heirs
 
@@ -196,20 +196,20 @@ HolderIsWhatTheMovesSay == holder = lastTo
 \* The newest move's notice reads as read only once the agent it names acknowledged that move.
 MoveReadOnlyByItsHolder == (clock > 0 /\ arrivalRead) => <<lastTo, clock>> \in acks
 
-\* Each agent that lost the card by a forward, and does not hold it again, has a departure notice
+\* Each agent that lost the card by a hand-over, and does not hold it again, has a departure notice
 \* for its newest loss, waiting or acknowledged.
 LastLoss(x) == CHOOSE t \in {l[2] : l \in {m \in lostBy : m[1] = x}} : \A u \in {l[2] : l \in {m \in lostBy : m[1] = x}} : u <= t
 NoSilentLoss ==
   \A x \in {l[1] : l \in lostBy} : x = holder \/ <<x, LastLoss(x)>> \in departs \cup departRead
 
-\* A retirement moves the card to an ancestor of the agent that holds it, forwarded or not.
+\* A retirement moves the card to an ancestor of the agent that holds it, handed over or not.
 ChainFromHolder == ~chainBad
 
-\* A forward hands an answer already sent to the agent that took the card, rather than leaving it
+\* A hand-over hands an answer already sent to the agent that took the card, rather than leaving it
 \* with the receipt of the agent that lost it.
 NoAnswerLeftBehind ==
   answered /\ ~waiting /\ personAt > deliveredAt => holder \in got
 
 \* The whole claim, on the shipped guards.
-ForwardKeepsOneHolder == AnswerGoesWhereItWasSent /\ HolderIsWhatTheMovesSay /\ MoveReadOnlyByItsHolder /\ NoSilentLoss /\ ChainFromHolder /\ NoAnswerLeftBehind
+HandOverKeepsOneHolder == AnswerGoesWhereItWasSent /\ HolderIsWhatTheMovesSay /\ MoveReadOnlyByItsHolder /\ NoSilentLoss /\ ChainFromHolder /\ NoAnswerLeftBehind
 ====

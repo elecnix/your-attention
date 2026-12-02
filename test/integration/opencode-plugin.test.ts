@@ -102,12 +102,12 @@ describe('the OpenCode plugin', () => {
     await h.owner('POST', '/v1/cards/oc-moved/close', { kind: 'retracted', outcome: 'test over' });
   });
 
-  it('follows a session that lost its card to a forward, so the departure notice reaches it', async () => {
+  it('follows a session that lost its card to a hand-over, so the departure notice reaches it', async () => {
     await new Client({ url: h.server.url, token: h.agentToken }).post({ id: 'oc-fwd', agent: 'opencode:ses_fwd', title: 'Mine until the person moved it' });
-    assert.equal((await h.owner('POST', '/v1/cards/oc-fwd/forward', { to: 'opencode:ses_other' })).status, 200);
+    assert.equal((await h.owner('POST', '/v1/cards/oc-fwd/hand-over', { to: 'opencode:ses_other' })).status, 200);
     await hooks.event!({ event: { type: 'session.status', properties: { sessionID: 'ses_fwd', status: { type: 'idle' } } } as never });
     const msg = await until(() => prompts.find((p) => p.id === 'ses_fwd' && p.text.includes('oc-fwd')));
-    assert.match(msg.text, /forwarded card oc-fwd .* from this session to opencode:ses_other/);
+    assert.match(msg.text, /handed card oc-fwd .* over to opencode:ses_other/);
     await h.owner('POST', '/v1/cards/oc-fwd/close', { kind: 'retracted', outcome: 'test over' });
   });
 

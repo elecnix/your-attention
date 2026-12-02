@@ -457,10 +457,10 @@ export const MAX_PINS = 20;
 export const MAX_AGENT_CHARS = 80;
 /** The longest reason a reassignment keeps, such as `fix-login retired`. */
 export const MAX_REASSIGN_WHY = 200;
-/** The longest note a forward carries, which the page's dialog caps at the same length. */
-export const MAX_FORWARD_NOTE = 2000;
-/** Why a card the person forwarded changed hands, which the card keeps in place of a retirement. */
-export const FORWARDED_WHY = 'the person forwarded it';
+/** The longest note a forward or a hand-over carries, which the page's dialogs cap at the same length. */
+export const MAX_NOTE = 2000;
+/** Why a card the person handed over changed hands, which the card keeps in place of a retirement. */
+export const HANDED_OVER_WHY = 'the person handed it over';
 /** How long a sign-in code from the phone dialog works. */
 export const SIGN_IN_CODE_TTL_MS = 5 * 60 * 1000;
 const MAX_SIGN_IN_CODES = 5;
@@ -2889,7 +2889,7 @@ export class Inbox {
     if (caller.role !== 'owner') throw new InboxError(403, 'only the owner reassigns a card');
     const card = this.getCard(id);
     const why = typeof input.why === 'string' ? input.why.trim() : '';
-    // The watcher plans a move for the agent it read the card from. A card the person forwarded in between no longer
+    // The watcher plans a move for the agent it read the card from. A card the person handed over in between no longer
     // holds that agent, and the plan says nothing about the one it holds now, so the plan does not apply.
     if (input.from !== undefined && (typeof input.from !== 'string' || input.from !== card.agent)) {
       throw new InboxError(409, `the card is with ${card.agent} now, so a move planned for ${String(input.from)} does not apply`);
@@ -2904,39 +2904,68 @@ export class Inbox {
     if (to === card.agent) throw new InboxError(409, `the card is already with ${to}`);
     // A second notice of the same retirement finds the card already waiting on the person, and changes nothing.
     if (!to && leftWithoutAgent(card)) return card;
-    return this.handOver(card, { ...(to ? { to } : {}), why });
+    return this.moveCard(card, { ...(to ? { to } : {}), why });
   }
 
-  /** The person forwards a card to an agent they pick, which becomes its agent, so its answer goes there. Nothing picks
+  /** The person hands a card to an agent they pick, which becomes its agent, so its answer goes there. Nothing picks
    * the agent for them: the card keeps its id and its question, and the inbox records who moved it. A card moves from any
-   * state, and the forward clears its close, so an answer the person already sent waits for the agent that took it. A
+   * state, and the hand-over clears its close, so an answer the person already sent waits for the agent that took it. A
    * `note` is what they want to say about the move, which the card keeps beside the reason and the agent that took it
-   * reads with the notice. */
-  forward(caller: Caller, id: string, input: { to?: unknown; note?: unknown }): Card {
-    if (caller.role !== 'owner') throw new InboxError(403, 'only the person forwards a card');
+   * reads with the notice. A hand-over moves the one card, so a forward is its own operation: it leaves a copy with
+   * another agent and this card with its own. */
+  handOver(caller: Caller, id: string, input: { to?: unknown; note?: unknown }): Card {
+    if (caller.role !== 'owner') throw new InboxError(403, 'only the person hands a card over');
     const card = this.getCard(id);
-    if (typeof input.to !== 'string' || !input.to.trim()) throw new InboxError(400, 'to must name the agent the card goes to');
-    const to = input.to.trim();
-    if (to.length > MAX_AGENT_CHARS) throw new InboxError(400, `to must be at most ${MAX_AGENT_CHARS} characters`);
-    // An older client sends no note. A note that is nothing but whitespace is no note: the inbox stores no empty comment,
-    // and the forward it came with still moves the card.
-    if (input.note !== undefined && input.note !== null && typeof input.note !== 'string') throw new InboxError(400, 'note must be text');
-    const note = typeof input.note === 'string' ? input.note.trim() : '';
-    if (note.length > MAX_FORWARD_NOTE) throw new InboxError(400, `note must be at most ${MAX_FORWARD_NOTE} characters`);
+    const { to, note } = this.handOverInput(input);
     if (to === SYSTEM_AGENT) throw new InboxError(400, 'the inbox posts under its own agent, which takes no card');
     if (card.kind === 'system' || card.deliver !== 'stream') throw new InboxError(409, 'only a card that waits for the person changes hands');
     // A blocked card and a dialog card are answered into the session that waits at its prompt. The agent the person
     // picks has no prompt to fill, so the card would take an answer nothing reads, and its prompt would wait for ever.
-    if (card.kind === 'blocked' || card.dialog) throw new InboxError(409, 'this card waits at its own prompt, so its answer goes back to the session that opened it and the card cannot be forwarded');
+    if (card.kind === 'blocked' || card.dialog) throw new InboxError(409, 'this card waits at its own prompt, so its answer goes back to the session that opened it and the card cannot be handed over');
     if (to === card.agent) throw new InboxError(409, `the card is already with ${to}`);
-    return this.handOver(card, { to, why: FORWARDED_WHY, by: 'person', ...(note ? { note } : {}) });
+    return this.moveCard(card, { to, why: HANDED_OVER_WHY, by: 'person', ...(note ? { note } : {}) });
   }
 
-  /** One change of hands, for a retirement the watcher reports and for a forward the person makes. A new holder gets the
+  /** The person forwards a card to another agent, which receives a copy of it with the note they write. The card stays
+   * where it is: its agent keeps it, its answer still goes there, and nothing tells that agent it moved, because nothing
+   * moved. The copy is a card of the person's, as the one they send from the queue is, and it carries the card's title,
+   * its question, everything the person reads on it, a reference that opens it, and the note. A forwarded card is the
+   * answer to a question someone else asked, so the agent that receives one reads who holds it and what that agent reads
+   * as an answer. The card's state is untouched, so a person forwards an answered card without reopening it, and a card
+   * in the outbox stays in the outbox. */
+  async forward(caller: Caller, id: string, input: { to?: unknown; note?: unknown } | null | undefined): Promise<SentCard> {
+    if (caller.role !== 'owner') throw new InboxError(403, 'only the person forwards a card');
+    const card = this.getCard(id);
+    const { to, note } = this.handOverInput(input ?? {});
+    if (to === SYSTEM_AGENT) throw new InboxError(400, 'the inbox posts under its own agent, which takes no copy of a card');
+    // A system card carries a pairing code, a webhook secret or an approval: the inbox's own business, and no copy of it
+    // belongs on another agent's stream.
+    if (card.kind === 'system') throw new InboxError(409, 'a system card belongs to the inbox, so no copy of it goes to an agent');
+    if (to === card.agent) throw new InboxError(409, `the card is already with ${to}`);
+    const title = forwardedTitle(card);
+    const text = forwardedText(card, note);
+    // The copy is the person's card, so its credential and its delivery are the ones every card the person sends has.
+    return this.writeSentCard(to, title, text, { id: card.id, agent: card.agent, title: card.title }, undefined);
+  }
+
+  /** The agent and the note a forward or a hand-over names, refused the same way by both. */
+  private handOverInput(input: { to?: unknown; note?: unknown }): { to: string; note: string } {
+    if (typeof input.to !== 'string' || !input.to.trim()) throw new InboxError(400, 'to must name the agent the card goes to');
+    const to = input.to.trim();
+    if (to.length > MAX_AGENT_CHARS) throw new InboxError(400, `to must be at most ${MAX_AGENT_CHARS} characters`);
+    // A note that is nothing but whitespace is no note: the inbox stores no empty comment, and the operation it came with
+    // goes ahead, as it did before notes existed.
+    if (input.note !== undefined && input.note !== null && typeof input.note !== 'string') throw new InboxError(400, 'note must be text');
+    const note = typeof input.note === 'string' ? input.note.trim() : '';
+    if (note.length > MAX_NOTE) throw new InboxError(400, `note must be at most ${MAX_NOTE} characters`);
+    return { to, note };
+  }
+
+  /** One change of hands, for a retirement the watcher reports and for a hand-over the person makes. A new holder gets the
    * hour that an agent which never connected has before its card reads orphaned, takes the credential its agent last
    * connected with, and hears the move on its stream, now or when it next connects. The agent that loses the card keeps
    * the notice of the move, so it can hear that the card went away. */
-  private handOver(card: Card, move: { to?: string; why: string; by?: 'person'; note?: string }): Card {
+  private moveCard(card: Card, move: { to?: string; why: string; by?: 'person'; note?: string }): Card {
     const at = this.now();
     const { to } = move;
     const entry: Reassignment = {
@@ -2950,7 +2979,7 @@ export class Inbox {
     };
     const person = move.by === 'person';
     // A new holder gets the hour that an agent which never connected has before its card reads orphaned. A card the
-    // person forwards is open again whatever its close said: its answer goes where they sent it, and the state then
+    // person hands over is open again whatever its close said: its answer goes where they sent it, and the state then
     // follows the answer, so an answered card reads answered until the new holder takes it.
     const next: Card = {
       ...card,
@@ -2973,7 +3002,7 @@ export class Inbox {
     return this.store.get<Card>('cards', card.id) ?? next;
   }
 
-  /** A card the person forwards takes its answer with it, and the new holder has read none of it: the answer waits for that
+  /** A card the person hands over takes its answer with it, and the new holder has read none of it: the answer waits for that
    * holder, and its delivery, its read receipt and any hold or late mark the earlier agent earned go. What the person
    * sent stays, the values, the comment and the images. */
   private redirectAnswer(id: string): void {
@@ -3011,8 +3040,8 @@ export class Inbox {
     }
   }
 
-  /** Tell each agent the person forwarded a card away from, so a session that still waits for that card knows its answer
-   * goes elsewhere. A forward can move a card twice, and each loss is its own notice: one that a later notice replaced
+  /** Tell each agent the person handed a card away from, so a session that still waits for that card knows its answer
+   * goes elsewhere. A hand-over can move a card twice, and each loss is its own notice: one that a later notice replaced
    * would leave the first agent waiting for an answer that never comes. `to` limits the send to the stream that just
    * connected, and `card` to the card that just moved, as a reassignment notice does. A notice goes to the agent the card
    * left, under the credential it left with, which a card the person posted lets any connection of that agent take. */
@@ -3022,7 +3051,7 @@ export class Inbox {
       : this.store.list<LiveCard>('live').filter((l) => l.left?.length)
         .map((l) => this.store.get<Card>('cards', l.id)).filter((c): c is Card => !!c);
     for (const card of cards) {
-      // A forward tells the agent it left. A connection hears every notice that still waits, and a move that just happened
+      // A hand-over tells the agent it left. A connection hears every notice that still waits, and a move that just happened
       // tells that one alone, so a card that moves twice does not repeat the notice the first agent already holds.
       const pending = (card.reassignedFrom ?? []).filter((r) => r.by === 'person' && r.to !== undefined && r.leftReadAt === undefined && r.from !== card.agent && (only.at === undefined || r.at === only.at));
       const at = this.now();
@@ -3041,20 +3070,20 @@ export class Inbox {
       this.store.put('cards', card.id, sent);
       for (const { entry, subs } of sends) {
         const moved = kept.get(entry)!;
-        const ev: AgentEvent = { type: 'forwarded', id: randomId(6), card: publicCard(sent), from: moved.from, to: moved.to!, at: moved.at };
+        const ev: AgentEvent = { type: 'handed-over', id: randomId(6), card: publicCard(sent), from: moved.from, to: moved.to!, at: moved.at };
         for (const send of subs) send(ev);
       }
     }
   }
 
-  /** The agent the person forwarded a card away from acknowledges the notice, so the inbox stops sending it. Only a
-   * credential that held the card under the token it left with may acknowledge it, and `at` names the forward, so an
+  /** The agent the person handed a card away from acknowledges the notice, so the inbox stops sending it. Only a
+   * credential that held the card under the token it left with may acknowledge it, and `at` names the hand-over, so an
    * acknowledgment of an earlier move that arrives late never marks a later one read. */
   ackDeparture(caller: Caller, id: string, at: unknown): Card {
-    if (typeof at !== 'number') throw new InboxError(400, 'at must be the time of the forward the notice told of');
+    if (typeof at !== 'number') throw new InboxError(400, 'at must be the time of the hand-over the notice told of');
     const card = this.getCard(id);
     const entry = card.reassignedFrom?.find((r) => r.at === at && r.by === 'person' && r.to !== undefined);
-    if (!entry) throw new InboxError(404, 'no notice of a forward at that time for this card');
+    if (!entry) throw new InboxError(404, 'no notice of a hand-over at that time for this card');
     if (caller.role !== 'owner' && !this.tokenCarriesAs(entry.fromToken ?? '', caller.token)) throw new InboxError(403, 'another client held this card');
     if (entry.leftReadAt !== undefined) return publicCard(card);
     const next: Card = { ...card, reassignedFrom: card.reassignedFrom!.map((r) => (r === entry ? { ...r, leftReadAt: this.now() } : r)) };
@@ -4398,6 +4427,16 @@ export class Inbox {
     // The first line of the message titles the card, and the lines under it are its text, so a one-line message reads once.
     const lines = text.split('\n');
     const at = lines.findIndex((l) => l.trim());
+    const title = at >= 0 ? (lines[at] ?? '').trim() : '';
+    const body = at >= 0 ? lines.slice(at + 1).join('\n').trim() || undefined : undefined;
+    // The record keeps the title the message gives, and the placeholder for a message that is an image alone.
+    return this.writeSentCard(agent, title, body, undefined, raw);
+  }
+
+  /** The record of a card the person sends, which the queue's composer and a forward both use: one card, one delivery,
+   * one acknowledgment, so a forwarded copy reaches an agent the way a message the person writes does. `title` is the
+   * card's own, empty to take the first line of `text`, and `forwardOf` names the card a copy carries. */
+  private async writeSentCard(agent: string, title: string, body: string | undefined, forwardOf: { id: string; agent: string; title: string } | undefined, raw: (NewAttachment & { field?: string })[] | undefined): Promise<SentCard> {
     const now = this.now();
     // The card never sits in the person's queue, so its priority is only what an agent reads. It follows the levels as a post does.
     const levels = this.priorities();
@@ -4407,8 +4446,8 @@ export class Inbox {
       id,
       agent,
       kind: 'ask',
-      title: ((at >= 0 ? lines[at] ?? '' : '').trim() || `Image: ${images[0]?.name ?? 'pasted'}`).slice(0, 300),
-      text: at >= 0 ? lines.slice(at + 1).join('\n').trim() || undefined : undefined,
+      title: (title.trim() || `Image: ${images[0]?.name ?? 'pasted'}`).slice(0, 300),
+      text: body?.trim() || undefined,
       priority: levels.some((l) => l.id === 'soon') ? 'soon' : levels[0]?.id ?? 'soon',
       replies: [],
       deliver: 'stream',
@@ -4421,7 +4460,7 @@ export class Inbox {
       await refund();
       throw new InboxError(413, `the card is ${size} bytes, over the limit of ${MAX_CARD_BYTES}`);
     }
-    const sent: SentCard = { id: card.id, agent, card, sentAt: now, readAt: null, ...(images.length ? { images } : {}) };
+    const sent: SentCard = { id: card.id, agent, card, sentAt: now, readAt: null, ...(images.length ? { images } : {}), ...(forwardOf ? { forwardOf } : {}) };
     this.store.put<SentCard>('sent', card.id, sent);
     this.deliverSent(agent, { card: card.id });
     return this.store.get<SentCard>('sent', card.id) ?? sent;
@@ -4487,7 +4526,7 @@ export class Inbox {
           url: `${SENT_IMAGE_PATH}/${encodeURIComponent(record.id)}/${encodeURIComponent(id ?? '')}?ticket=${encodeURIComponent(ticket ?? '')}`,
         }));
       }
-      const event: AgentEvent = { type: 'card', id: record.id, card, sentAt: record.sentAt };
+      const event: AgentEvent = { type: 'card', id: record.id, card, sentAt: record.sentAt, ...(record.forwardOf ? { forwardOf: record.forwardOf } : {}) };
       for (const send of sends) send(event);
     }
   }
@@ -4526,7 +4565,7 @@ export class Inbox {
     this.flushSecretEnds(agent);
     // A card the inbox gave this agent while it was away, because the agent that asked retired.
     this.sendReassignments(agent, { to: send, token: caller.token });
-    // A card the person forwarded away from this agent while it was away, which its session still waits for.
+    // A card the person handed away from this agent while it was away, which its session still waits for.
     this.sendDepartures({ to: send, token: caller.token, agent });
     this.flush(agent);
     // A card the person sent while this agent was away goes out as soon as it connects, as a waiting answer does, and
@@ -5601,6 +5640,52 @@ function webhookHeaders(headers: unknown): Record<string, string> {
 export function leftWithoutAgent(c: { agent: string; reassignedFrom?: Reassignment[]; lastReassignment?: Reassignment }): Reassignment | undefined {
   const last = c.lastReassignment ?? c.reassignedFrom?.at(-1);
   return last && !last.to && last.from === c.agent ? last : undefined;
+}
+
+/** The most of one field of a card a copy carries before it says where the rest is. A forward is a message about a
+ * card, not a second copy of a card that could be a hundred kilobytes of diff, so each part keeps what a person reads
+ * first and names the card the rest lives on. */
+const FORWARD_FIELD_CHARS = 20_000;
+
+/** The title of the copy the person forwarded, which keeps the card's own title where an agent finds it again. */
+export function forwardedTitle(card: Card): string {
+  return `Forwarded: ${card.title}`;
+}
+
+/** What a forwarded copy says: whose card it is and where it stays, the person's note, and everything the person reads
+ * on the card, so a session that reads only this message reads the question and not a pointer to it. The reference
+ * `[[<id>]]` opens the original on the page, and a client that knows the inbox's address turns it into a link. */
+export function forwardedText(card: Card, note: string): string {
+  // Each part keeps its own field, in the order the page draws them, so the copy reads as the card reads.
+  const kept = (text: string | undefined): string => {
+    const said = (text ?? '').trim();
+    if (!said) return '';
+    return said.length > FORWARD_FIELD_CHARS
+      ? `${said.slice(0, FORWARD_FIELD_CHARS)}\n\n[${said.length - FORWARD_FIELD_CHARS} more characters are on card ${card.id}]`
+      : said;
+  };
+  const block = (label: string, said: string): string => (said ? `${label}\n\n${said}` : '');
+  const options = (card.options ?? []).map((o) => `- **${o.label}**${o.recommended ? ' (recommended)' : ''}${o.description ? `: ${o.description}` : ''}`).join('\n');
+  const questions = (card.questions ?? []).map((q, i) => {
+    const choices = (q.options ?? []).map((o) => `  - ${o.label}${o.description ? `: ${o.description}` : ''}`).join('\n');
+    return [`${i + 1}. **${q.header ? `${q.header}: ` : ''}${q.question}**`, kept(q.text), choices].filter(Boolean).join('\n');
+  }).join('\n');
+  const files = (card.attachments ?? []).map((a) => `- ${a.name}${a.alt ? `: ${a.alt}` : ''}`).join('\n');
+  // A body is the card's own source, and the page draws it: the copy carries the source so the agent reads what the
+  // person saw, and the original card draws it again.
+  const parts = [
+    `The person forwarded you a copy of card ${card.id}, "${card.title}", which stays with ${card.agent}. Its answer goes to that agent, and nothing about the card changed.`,
+    note ? `The person wrote this with it:\n\n${note}` : '',
+    kept(card.text),
+    block('The card recommends:', kept(card.recommendation)),
+    options ? `The card offers these answers:\n\n${options}` : '',
+    questions ? `The card asks:\n\n${questions}` : '',
+    files ? `The card has these files, which its own page opens:\n\n${files}` : '',
+    card.html ? 'The card is an HTML page, which it opens at its own address.' : '',
+    card.body ? `The card's source, which its page draws:\n\n\`\`\`\n${kept(card.body)}\n\`\`\`` : '',
+    `The card itself is [[${card.id}]], which the page opens. Reply with a card of your own if there is something to say about it; your answer to this message goes to the person, not to ${card.agent}.`,
+  ];
+  return parts.filter(Boolean).join('\n\n');
 }
 
 export function publicCard(card: Card): Card {

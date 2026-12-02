@@ -861,8 +861,9 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
         case 'ack':
           // `{notice: "reassigned", at}` acknowledges the notice of the change of hands at `at`, and leaves the answer alone.
           if (body?.['notice'] === 'reassigned') return json(inbox.ackNotice(me, b, body['at']));
-          // The agent the person forwarded a card away from hears it on its own stream, and acknowledges that notice here.
-          if (body?.['notice'] === 'forwarded') return json(inbox.ackDeparture(me, b, body['at']));
+          // The agent the person handed a card away from hears it on its own stream, and acknowledges that notice here.
+          // An inbox before this wrote `forwarded` for the same notice, so a session that read that one still answers.
+          if (body?.['notice'] === 'handed-over' || body?.['notice'] === 'forwarded') return json(inbox.ackDeparture(me, b, body['at']));
           return json(inbox.ack(me, b));
         case 'patch':
           // pullRequests is its own parameter, beside the text edits: null or an empty array clears it, and leaving it out
@@ -879,9 +880,13 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
           return json(publicCard(inbox.claim(me, b, String(body['agent'] ?? ''))));
         case 'reassign':
           return json(publicCard(inbox.reassign(me, b, body ?? {})));
+        case 'hand-over':
+          // The person hands the card itself to an agent they pick, which takes it and its answer.
+          return json(publicCard(inbox.handOver(me, b, body ?? {})));
         case 'forward':
-          // The person hands a waiting card to an agent they pick, which takes it and its answer.
-          return json(publicCard(inbox.forward(me, b, body ?? {})));
+          // The person forwards a copy of the card to an agent they pick, with the note they write. The card stays with
+          // its own agent, which keeps its answer, and nothing tells it the card moved, because nothing moved.
+          return json(await inbox.forward(me, b, body), 201);
         case 'draw-fault':
           return json(publicCard(inbox.drawFault(me, b, body)));
         case 'return':

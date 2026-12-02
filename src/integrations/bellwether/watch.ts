@@ -94,7 +94,7 @@ export async function applyPass(inbox: ReassignInbox, ancestry: (agent: string) 
   const made: Move[] = [];
   for (const m of moves) {
     try {
-      // The move names the agent the plan read the card from, so a card the person forwarded meanwhile stays where they
+      // The move names the agent the plan read the card from, so a card the person handed over meanwhile stays where they
       // put it, and the refusal is one line in the log rather than a move the person did not ask for.
       await inbox.reassign(m.card, { to: m.to ?? null, why: m.why, from: m.from });
       made.push(m);
