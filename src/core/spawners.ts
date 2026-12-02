@@ -229,7 +229,15 @@ export class Spawners {
       this.links.delete(row.id);
       this.store.delete('spawners', row.id);
       for (const r of this.starts()) {
-        if (r.spawner !== row.id || (r.state !== 'stored' && r.state !== 'sent')) continue;
+        if (r.spawner !== row.id) continue;
+        // A spawner that accepted or queued a request can report nothing more once its token is gone, and it may have
+        // begun the start, so the inbox ends the request instead of passing it on: the person's next act opens a new key.
+        if (r.state === 'accepted' || r.state === 'queued') {
+          const step: StartStep = { type: 'start-failed', at: this.now(), spawner: row.id, reason: 'spawner removed', detail: 'the owner removed the spawner that held this request' };
+          this.put({ ...r, state: 'failed', frames: [...r.frames, step].slice(-MAX_STEPS), last: step });
+          continue;
+        }
+        if (r.state !== 'stored' && r.state !== 'sent') continue;
         const next = this.target(r.host, r.harness, r.tried).id;
         if (next) this.send(this.hold(r, next));
         else this.put({ ...withoutSpawner(r), state: 'stored' });

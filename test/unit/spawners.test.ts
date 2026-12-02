@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createHandler } from '../../src/core/http.ts';
 import { Inbox, type Caller } from '../../src/core/inbox.ts';
+import { agentSocket } from '../../src/core/socket.ts';
 import { spawnerSocket } from '../../src/core/spawners.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import type { StartRequest } from '../../src/core/types.ts';
@@ -431,5 +432,34 @@ describe('a spawner token that the owner revokes', () => {
     inbox.revokeToken(me.token);
     assert.ok(ws.closed);
     assert.equal(inbox.spawners.list().length, 0);
+  });
+
+  it('ends a request the spawner had accepted or queued, so the next act opens a new key', async () => {
+    for (const step of ['start-accepted', 'start-queued']) {
+      const { inbox } = setup();
+      postCard(inbox);
+      const me = await pairSpawner(inbox, 'bw', ['hawthorne']);
+      const { conn } = await dial(inbox, me, 'sp-1', ['hawthorne']);
+      const r = inbox.requestStart(owner, 'c1', { why: 'answer' });
+      await conn.message(JSON.stringify({ type: step, id: r.id, position: 1, reason: 'machine busy' }));
+      inbox.revokeToken(me.token);
+      const ended = inbox.spawners.start(r.id);
+      assert.equal(ended?.state, 'failed', step);
+      assert.equal(ended?.last?.reason, 'spawner removed');
+      const other = await pairSpawner(inbox, 'next', ['hawthorne']);
+      await dial(inbox, other, 'sp-2', ['hawthorne']);
+      const again = inbox.requestStart(owner, 'c1', { why: 'answer' });
+      assert.equal(again.key, 'c1:2');
+    }
+  });
+});
+
+describe('a spawner token on an agent socket', () => {
+  it('closes with 4403 when the caller came from the upgrade header', async () => {
+    const { inbox } = setup();
+    const me = await pairSpawner(inbox, 'bw', ['hawthorne']);
+    const ws = new FakeWs();
+    agentSocket(inbox, 'claude:8d93', ws, me);
+    assert.equal(ws.closed?.code, 4403);
   });
 });
