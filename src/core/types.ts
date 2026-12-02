@@ -928,8 +928,9 @@ export interface StartStateFrame {
 
 /** Where a start request stands. `stored` and `sent` are the outbox: no frame of the spawner that holds it is stored.
  * The next five are the last step a spawner reported. The inbox ends a request with `expired` when a bound passes, and
- * with `unconnected` when its session has not connected 3 minutes after `start-started`. */
-export type StartState = 'stored' | 'sent' | 'accepted' | 'queued' | 'started' | 'refused' | 'failed' | 'expired' | 'unconnected';
+ * with `unconnected` when its session has not connected 3 minutes after `start-started`, and with `connected` when its
+ * session connected, which is the start's success. */
+export type StartState = 'stored' | 'sent' | 'accepted' | 'queued' | 'started' | 'refused' | 'failed' | 'expired' | 'unconnected' | 'connected';
 
 /** One step a spawner reported, as the request keeps it. */
 export type StartStep = { type: SpawnerStep['type']; at: number; spawner: string; position?: number; reason?: string; detail?: string; host?: string; place?: string };

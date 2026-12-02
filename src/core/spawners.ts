@@ -103,7 +103,7 @@ export interface Candidate {
 /** What a request asks, before the inbox gives it an id, a key, a state and a spawner. */
 export type StartInput = Omit<StartFrame, 'type' | 'id' | 'key'>;
 /** The states in which a request has ended, after which the person's next act on the card makes a request of its own. */
-const ENDED = new Set<StartRequest['state']>(['refused', 'failed', 'expired', 'unconnected']);
+const ENDED = new Set<StartRequest['state']>(['refused', 'failed', 'expired', 'unconnected', 'connected']);
 
 export class Spawners {
   private readonly store: Storage;
@@ -148,8 +148,9 @@ export class Spawners {
   }
 
   /** The spawners that may serve a card on `host` in `harness`, connected or not: every paired spawner whose approved
-   * hosts include the host, unless its last hello left out the host or the harness. A pairing that never connected
-   * counts as one offline candidate without an id. Connected spawners come first. Within each group, a spawner whose
+   * hosts include the host, unless its last hello left out the harness. A pairing that never connected counts as one
+   * offline candidate without an id. A connected spawner whose last hello left out the host ranks with the offline
+   * ones, so a request waits for it rather than being refused. Connected spawners that serve the host come first. Within each group, a spawner whose
    * `self` is the host comes first, then the earliest pairing, and the id breaks a tie. `skip` names the spawner ids
    * that already answered `no such agent`. */
   candidates(host: string, harness: string, skip: string[] = []): Candidate[] {
@@ -160,8 +161,8 @@ export class Spawners {
       const mine = rows.filter((r) => r.token === token.id);
       if (!mine.length) out.push({ token, connected: false });
       for (const row of mine) {
-        if (skip.includes(row.id) || !row.hosts.includes(host) || !row.harnesses.includes(harness)) continue;
-        out.push({ token, row, connected: row.connected && this.links.has(row.id) });
+        if (skip.includes(row.id) || !row.harnesses.includes(harness)) continue;
+        out.push({ token, row, connected: row.connected && this.links.has(row.id) && row.hosts.includes(host) });
       }
     }
     const rank = (c: Candidate): [number, number, number, string] => [c.connected ? 0 : 1, c.row?.self === host ? 0 : 1, c.token.createdAt, c.row?.id ?? ''];
@@ -205,7 +206,7 @@ export class Spawners {
     this.store.put<SpawnerRow>('spawners', id, row);
     // A request that waits for any candidate to connect goes to the first one that does.
     for (const r of this.starts()) {
-      if (r.spawner === undefined && r.state === 'stored' && this.candidates(r.host, r.harness, r.tried).some((c) => c.row?.id === id)) this.hold(r, id);
+      if (r.spawner === undefined && r.state === 'stored' && this.candidates(r.host, r.harness, r.tried).some((c) => c.connected && c.row?.id === id)) this.hold(r, id);
     }
     for (const r of this.starts()) if (r.spawner === id && (r.state === 'stored' || r.state === 'sent')) this.send(r);
     return hello;

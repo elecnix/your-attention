@@ -340,6 +340,19 @@ describe('the choice of spawner', () => {
     assert.equal(back.ws.of('start')[0]?.['id'], r.id);
   });
 
+  it('keeps a connected spawner whose hello left out the host as a candidate that waits, and the request goes once it lists the host', async () => {
+    const { inbox } = setup();
+    postCard(inbox);
+    const me = await pairSpawner(inbox, 'two hosts', ['hawthorne', 'vandenberg']);
+    const first = await dial(inbox, me, 'sp-1', ['vandenberg']);
+    assert.deepEqual(inbox.spawners.candidates('hawthorne', 'claude').map((c) => [c.row?.id, c.connected]), [['sp-1', false]]);
+    const r = inbox.requestStart(owner, 'c1', { why: 'answer' });
+    assert.equal(r.state, 'stored');
+    assert.equal(first.ws.of('start').length, 0, 'it is not sent to a spawner that left the host out');
+    const again = await dial(inbox, me, 'sp-1', ['vandenberg', 'hawthorne'], { self: 'vandenberg' });
+    assert.equal(again.ws.of('start')[0]?.['id'], r.id);
+  });
+
   it('leaves out a spawner whose last hello left out the harness', async () => {
     const { inbox } = setup();
     postCard(inbox);
