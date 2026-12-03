@@ -4,7 +4,7 @@ import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api,
 import { PasskeyForm, PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
 import { OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardProse, ForwardCard, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState, waitingAnswer } from './components.js';
-import { after, agentName, attribution, buildQueue, drawnCards, groupByFits, handedOver, movePin, notifies, reassignments, samePin, SECTION_ID } from './queue.js';
+import { after, agentName, attribution, buildQueue, drawnCards, groupByFits, handedOver, movePin, notifies, reassignments, samePin, SECTION_ID, withMoves } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
 import { sweepNotices } from './push.js';
 import { TemplatesLink } from './saved-view.js';
@@ -90,6 +90,8 @@ export function App() {
   // The cards whose answer the page sent and has not heard about: the queue reads them as answered at the click, so the
   // card leaves at once and the card after it opens. The inbox's own state replaces that guess as it arrives.
   const [sending, setSending] = React.useState({});
+  /** The hand-overs this page made, by card, until the inbox's own state carries each move: see `withMoves`. */
+  const movesRef = React.useRef({});
   // The reason the inbox gave for refusing an answer, by card, until the person sends it again.
   const [answerErrors, setAnswerErrors] = React.useState({});
   const pinnedRef = React.useRef(null);
@@ -224,6 +226,10 @@ export function App() {
       }
     }
     knownRef.current = ids;
+    // A state carrying the move makes the page's own copy redundant; one without it came from before the move, and the copy stays.
+    for (const id of Object.keys(movesRef.current)) {
+      if (s.cards.some((c) => c.id === id && c.lastPersonMove)) delete movesRef.current[id];
+    }
     // A cleared card opened from a link keeps its copy, though the state leaves it out, from its fetch on.
     details.keep(outsideRef.current ? new Set([...ids, outsideRef.current]) : ids);
     // Each state carries the inbox's Group by and pins, so a change on another page reaches this one without a reload.
@@ -637,13 +643,16 @@ export function App() {
   if (auth === 'locked') return h(PinUnlock, { onUnlocked: unlocked });
   if (!state) return h('div', { className: 'done' }, 'Loading…');
 
-  const all = buildQueue(awaitingAnswer(state, sending), groupBy, pins, collapsedGroups);
+  // The person's own hand-overs whose move the inbox's state has not carried back yet, so a read from before the move cannot
+  // put the card back among the waiting ones.
+  const read = withMoves(state, movesRef.current);
+  const all = buildQueue(awaitingAnswer(read, sending), groupBy, pins, collapsedGroups);
   const { byId, st, levelOf, label, waiting, pending, tagKeys, dealt } = all;
   // A search shows the cards that match, from the summaries and from every whole card the page has fetched. The counts that
   // belong to the whole inbox, such as how many cards Clear removes, still come from the unfiltered queue.
   const matches = new Map();
   if (terms.length) for (const c of state.cards) { const m = matchCard(terms, c, details.get(c)); if (m) matches.set(c.id, m); }
-  const found = terms.length ? buildQueue({ ...awaitingAnswer(state, sending), cards: state.cards.filter((c) => matches.has(c.id)) }, groupBy, pins, collapsedGroups) : all;
+  const found = terms.length ? buildQueue({ ...awaitingAnswer(read, sending), cards: read.cards.filter((c) => matches.has(c.id)) }, groupBy, pins, collapsedGroups) : all;
   const { systems, pinned: pinnedGroups, outbox, sent, groups, order } = found;
   // The count above the search reads the queue it filtered, so it never promises a card the list refuses to draw: a card
   // triage is still checking has no row, and a card the person never had counts for nothing.
@@ -765,15 +774,18 @@ export function App() {
     sweepRef.current(stateRef.current, true, id);
     moveOn(id);
   };
-  // A hand-over moves the card to another agent, which receives the answer, so the person is done with it: the page takes the
-  // card as the reply says the inbox stored it, which leaves the queue of the next draw, and moves on to the next card as it
-  // does after an answer. Folding the move in first is what keeps the card from coming back in the moment before the inbox's
-  // own state arrives.
+  // A hand-over moves the card to another agent, which receives the answer, so the person is done with it: the page opens the
+  // next card as it does after an answer, and draws the moved card from its own record of the move until the inbox's state
+  // carries that move.
   const handedOverTo = (card) => {
     if (!card || !card.id) return;
     const move = card.reassignedFrom && card.reassignedFrom[card.reassignedFrom.length - 1];
-    setState((s) => s && { ...s, cards: s.cards.map((c) => (c.id === card.id ? { ...c, agent: card.agent, ...(move ? { lastReassignment: move, lastPersonMove: move } : {}) } : c)) });
+    if (!move) return;
+    // A read that started before this move answers without it, and would put the card back among the waiting ones. A
+    // `lastPersonMove` never goes away, so the page keeps its own copy until a state arrives carrying it.
+    movesRef.current[card.id] = { agent: card.agent, move };
     moveOn(card.id);
+    refreshSoonRef.current();
   };
   // A card whose answer is on its way opens the next card now, before the answer leaves the page. What the next card shows
   // came from the inbox already, so the reply only decides whether this card comes back.

@@ -178,6 +178,44 @@ test('moves on to the next card after a hand-over, and never comes back to the c
   }
 });
 
+test('keeps the card out of the waiting list when a state read answers from before the hand-over', async ({ page }) => {
+  await inbox.agent.post({ id: 'race-first', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
+  const lead = inbox.listen('claude:lead', { name: 'release lead', harness: 'claude', host: 'laptop' });
+  try {
+    // One read of the state is held, and it answers with the cards as they stand now, before the hand-over. Every read
+    // after it waits too, so nothing corrects the stale reply before the test looks.
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let releaseLater: () => void = () => {};
+    const later = new Promise<void>((resolve) => { releaseLater = resolve; });
+    let reads = 0;
+    await page.route('**/v1/state', async (route) => {
+      const nth = ++reads;
+      if (nth > 2) { await later; await route.fallback(); return; }
+      if (nth < 2) { await route.fallback(); return; }
+      const before = await route.fetch();
+      await held;
+      await route.fulfill({ response: before });
+    });
+    await inbox.open(page);
+    await page.locator('.q', { hasText: 'Which lockfile wins?' }).click();
+    // A card that arrives starts the read the handler holds above.
+    await inbox.agent.post({ id: 'race-other', agent: 'claude:kid', title: 'A card that arrives meanwhile' });
+    await expect.poll(() => reads).toBeGreaterThanOrEqual(2);
+    await page.getByRole('button', { name: 'Hand over to another agent' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Hand over this card' });
+    await dialog.getByRole('radio', { name: /release lead/ }).check();
+    await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
+    await expect(dialog).not.toBeVisible();
+    // The held reply lands after the move, and the card the person gave away must stay where it went.
+    release();
+    await expect(page.locator('.q.dim .t-title')).toHaveText('Which lockfile wins?');
+    releaseLater();
+  } finally {
+    lead.stop();
+  }
+});
+
 test('stays where the person left it when the card it handed over is closed by its new owner', async ({ page }) => {
   await inbox.agent.post({ id: 'nc-first', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
   await inbox.agent.post({ id: 'nc-next', agent: 'claude:kid', title: 'Which port for the relay?', options: [{ label: 'The default one' }] });

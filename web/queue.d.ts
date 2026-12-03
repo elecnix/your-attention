@@ -71,6 +71,9 @@ export const WAITING_STATES: string[];
 /** Whether the person gave the card away and an agent holds it now: they made a change of hands at some point and the card
  * still reads open. A later retirement to a running ancestor keeps the card out of the waiting cards. */
 export function handedOver(card: Pick<Card, 'id' | 'lastPersonMove'>, state: Pick<InboxState, 'states'>): boolean;
+/** The state as the page draws it, with the hand-overs the page made whose cards the inbox's state has not carried back yet:
+ * a read that started before a move answers without it. */
+export function withMoves(state: InboxState, moves: Record<string, { agent: string; move: Reassignment }>): InboxState;
 /** The ids of the cards that wait for the person. */
 export function waitingIds(state: InboxState): Set<string>;
 /** The tag limit the inbox reports, or the default when an older inbox sends none. */

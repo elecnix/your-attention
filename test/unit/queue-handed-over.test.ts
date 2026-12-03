@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { summarize } from '../../src/core/summary.ts';
 import type { Card, CardState, Reassignment } from '../../src/core/types.ts';
-import { buildQueue, drawnCards, handedOver, waitingIds, type InboxState } from '../../web/queue.js';
+import { buildQueue, drawnCards, handedOver, waitingIds, withMoves, type InboxState } from '../../web/queue.js';
 
 const card = (id: string, ...moves: Reassignment[]): Card => ({ id, agent: 'a', kind: 'ask', title: `Card ${id}`, text: 'Pick one.', priority: 'now', deliver: 'stream', version: 1, createdAt: id.charCodeAt(0), updatedAt: 1, replies: [], ...(moves.length ? { reassignedFrom: moves } : {}) });
 const byPerson: Reassignment = { from: 'a', to: 'b', at: 5, why: 'the person handed it over', by: 'person' };
@@ -62,6 +62,18 @@ describe('a card the person handed to another agent', () => {
     assert.deepEqual(q.order.map((c) => c.id), ['a', 'b']);
     assert.deepEqual(q.sent, []);
     assert.equal(handedOver(live.cards[0]!, live), false);
+  });
+
+  it('keeps its move when a state read answers from before the hand-over', () => {
+    // A read that started before the move answers without `lastPersonMove`, and the page's own copy holds the card out until
+    // a state carries the move: the field never goes away once written, so a card without it came from before the move.
+    const before = state([card('a'), card('b')], { a: 'open', b: 'open' });
+    const read = withMoves(before, { a: { agent: 'claude:lead', move: byPerson } });
+    assert.deepEqual(buildQueue(read, 'none', []).sent.map((c) => c.id), ['a']);
+    assert.equal(read.cards[0]!.agent, 'claude:lead');
+    // A state carrying the move needs no copy, and the page keeps the inbox's own words for the card.
+    const after = state([card('a', byPerson), card('b')], { a: 'open', b: 'open' });
+    assert.deepEqual(withMoves(after, { a: { agent: 'someone else', move: byPerson } }).cards[0], after.cards[0]);
   });
 
   it('takes the place its move gives it among the cards the person is done with, newest first', () => {
