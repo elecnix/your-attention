@@ -25,21 +25,20 @@ async function setup(store = new MemoryStorage(), shownCardLimit?: number) {
   return { inbox, store, call, owner, agent, state };
 }
 
-describe('an inbox whose summaries predate a field', () => {
-  it('writes them again when it starts, so a card the person gave away does not come back as waiting', async () => {
+describe('a summary an inbox stored before the origin kept where the session runs', () => {
+  it('is written again once from the store a version 3 lane left, and keeps the person\'s move beside the two new fields', async () => {
     const store = new MemoryStorage();
-    // The move is a moment ago, so the card reads `open`: an agent that has been away for an hour leaves it `orphaned`,
-    // and that card waits on the person again.
     const now = Date.now();
     const move = { from: 'claude:kid', to: 'claude:lead', at: now, why: 'the person handed it over', by: 'person' as const };
-    const card = { id: 'moved', agent: 'claude:lead', kind: 'ask' as const, title: 'Moved', priority: 'now', deliver: 'stream' as const, version: 1, createdAt: now, updatedAt: now, replies: [], reassignedFrom: [move] };
-    store.put('cards', 'moved', { ...card } satisfies Card);
-    // The row an inbox of the release before this one wrote: the newest change of hands, and no record of the person's own.
-    store.put('summaries', 'moved', { ...card, lastReassignment: move, rev: 'old' });
-    store.put('meta', 'summaries', { key: 'summaries', version: 2 });
+    const card = { id: 'moved', agent: 'claude:lead', kind: 'ask' as const, title: 'Moved', priority: 'now', deliver: 'stream' as const, version: 1, createdAt: now, updatedAt: now, replies: [], reassignedFrom: [move], origin: { name: 'release', host: 'builder', herdrWorkspace: 'api' } };
+    store.put('cards', 'moved', card satisfies Card);
+    // The row version 3 wrote: the person's move, and neither field of this change.
+    store.put('summaries', 'moved', { ...card, lastPersonMove: move, lastReassignment: move, origin: { name: 'release' }, rev: 'old' });
+    store.put('meta', 'summaries', { key: 'summaries', version: 3 });
     const { state } = await setup(store);
-    const row = store.get<CardSummary>('summaries', 'moved')!;
-    assert.deepEqual(row.lastPersonMove, move);
+    const written = store.get<CardSummary>('summaries', 'moved')!;
+    assert.deepEqual(written.origin, { name: 'release', host: 'builder', herdrWorkspace: 'api' });
+    assert.deepEqual(written.lastPersonMove, move, 'the rewrite keeps the field version 3 added');
     // The queue draws it with the cards the person is done with, so nothing of theirs waits on it.
     assert.deepEqual(buildQueue((await state()) as never, 'none', []).pending, []);
   });

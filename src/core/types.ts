@@ -99,8 +99,8 @@ export interface Origin {
 }
 
 /** Where a connected session runs, as its connection reports it: the fields a presence row keeps, and the page labels
- * a row with, or opens from. A card's origin carries `cwd` and the herdr workspace and tab labels as well. */
-export type PresenceOrigin = Pick<Origin, 'harness' | 'session' | 'name' | 'handle' | 'host' | 'herdrPane'>;
+ * a row with, opens from, or groups by. A card's origin carries `cwd` and the herdr tab label as well. */
+export type PresenceOrigin = Pick<Origin, 'harness' | 'session' | 'name' | 'handle' | 'host' | 'herdrPane' | 'herdrWorkspace'>;
 
 /** The GitHub pull request a card is about, as structured data: the repository and its number. The inbox stores only
  * this identifier, never a title, address or state, because GitHub is the source and those would go stale. */
