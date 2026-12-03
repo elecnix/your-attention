@@ -66,15 +66,16 @@ describe('the agents the section lists', () => {
   it('sorts a session that connects beside the others by its name, never above them', () => {
     // Alphabetical wins over connected-first, so a session that comes online does not move a row the person is about to
     // click, and neither does a session that leaves.
+    // The names run out of the order the rows are stored in, so only the name comparator answers this.
     const rows = agentList(state({
-      'a:old': { agent: 'a:old', online: false, lastSeen: NOW - 30 * HOUR, origin: { name: 'alpha' } },
-      'b:recent': { agent: 'b:recent', online: false, lastSeen: NOW - HOUR, origin: { name: 'bravo' } },
+      'a:old': { agent: 'a:old', online: false, lastSeen: NOW - 30 * HOUR, origin: { name: 'zulu' } },
+      'b:recent': { agent: 'b:recent', online: false, lastSeen: NOW - HOUR, origin: { name: 'alpha' } },
       'c:away': { agent: 'c:away', online: false, lastSeen: NOW - 5 * HOUR, origin: { name: 'charlie' } },
       'd:here': { agent: 'd:here', online: true, lastSeen: NOW, origin: { name: 'delta' } },
     }), NOW);
-    assert.deepEqual(rows.map((r) => r.id), ['a:old', 'b:recent', 'c:away', 'd:here']);
+    assert.deepEqual(rows.map((r) => r.id), ['b:recent', 'c:away', 'd:here', 'a:old']);
     // The one that is connected still says so, and it sorts where its name puts it.
-    assert.equal(rows[3]?.label, 'Connected now');
+    assert.equal(rows[2]?.label, 'Connected now');
   });
 
   it('leaves out the inbox\'s own system agent, which is no session to send a card to', () => {
