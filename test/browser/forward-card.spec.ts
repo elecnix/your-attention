@@ -55,6 +55,45 @@ async function closeCard(id: string, outcome = 'Handled by its new owner.'): Pro
   expect(res.ok).toBe(true);
 }
 
+/** The session that has a card in these tests, and the one the person hands it to, as each stream is told. */
+const KID = { name: 'fix-login', harness: 'claude', host: 'laptop' };
+const LEAD = { name: 'release lead', harness: 'claude', host: 'laptop' };
+
+type Page = import('@playwright/test').Page;
+type Dialog = ReturnType<Page['getByRole']>;
+
+/** The hand-over dialog, opened from the card on screen, its note asserted to show `note` before anything goes, and sent
+ * to the release lead. `fill` writes a note the dialog does not start with, for a card with no typed comment, and asserts
+ * that it is the note the person then sees. `before` runs with the dialog open, for a test that changes the note or keeps
+ * a picture. */
+async function sendHandOver(page: Page, note: string, opts: { fill?: string; before?: (dialog: Dialog) => Promise<void> | void } = {}): Promise<void> {
+  await page.getByRole('button', { name: 'Hand over to another agent' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Hand over this card' });
+  if (opts.fill !== undefined) await dialog.getByLabel('Note for the receiving agent').fill(opts.fill);
+  await expect(dialog.getByLabel('Note for the receiving agent')).toHaveValue(note);
+  await opts.before?.(dialog);
+  await dialog.getByRole('radio', { name: /release lead/ }).check();
+  await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+}
+
+/** One card, posted for its agent, opened by the person, and handed over to the release lead. `comment` is typed in the
+ * answer box first, so it is the note the dialog must show; without one the dialog's note is filled with `note`. `extra`
+ * posts a second card that waits, so the view has somewhere to move on to. */
+async function handOverCard(page: Page, opts: { id: string; title?: string; comment?: string; note: string; extra?: { id: string; title: string; options?: { label: string }[] }; before?: (dialog: Dialog) => Promise<void> | void }): Promise<{ kid: { events: AgentEvent[]; stop: () => void }; lead: { events: AgentEvent[]; stop: () => void } }> {
+  const { id, title = 'Which lockfile wins?', comment, note, extra, before } = opts;
+  const origin = { name: 'fix-login', harness: 'claude', host: 'laptop' };
+  await inbox.agent.post({ id, agent: 'claude:kid', title, priority: 'now', origin });
+  if (extra) await inbox.agent.post({ id: extra.id, agent: 'claude:kid', title: extra.title, ...(extra.options ? { options: extra.options } : {}) });
+  const kid = inbox.listen('claude:kid', KID);
+  const lead = inbox.listen('claude:lead', LEAD);
+  await inbox.open(page);
+  await page.locator('.q', { hasText: title }).click();
+  if (comment !== undefined) await page.locator('.focus-card textarea').first().fill(comment);
+  await sendHandOver(page, note, { ...(comment === undefined ? { fill: note } : {}), before });
+  return { kid, lead };
+}
+
 /** The first event of one type a stream receives, once it receives one: the notice of a change of hands, or the copy
  * the person forwarded. Each test reads the stream of the agent it is about, so the one helper serves both. */
 async function eventOn<T extends AgentEvent['type']>(stream: { events: AgentEvent[] }, type: T) {
@@ -118,18 +157,14 @@ test('forwards a copy with the note, and leaves the card, its answer and its age
 });
 
 test('hands the card itself over, and the agent that had it hears that it moved', async ({ page }) => {
-  await inbox.agent.post({ id: 'ho-card', agent: 'claude:kid', title: 'Which lockfile wins?', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
-  // The session that holds the card now, which hears that it lost it.
-  const kid = inbox.listen('claude:kid', { name: 'fix-login', harness: 'claude', host: 'laptop' });
-  const lead = inbox.listen('claude:lead', { name: 'release lead', harness: 'claude', host: 'laptop' });
+  const { kid, lead } = await handOverCard(page, {
+    id: 'ho-card', note: 'Take this one, it is yours now.',
+    before: async (dialog) => {
+      await expect(dialog.locator('p.muted').first()).toContainText('The card moves to the agent you pick, and its answer goes there now.');
+      await dialogShot(page, 'hand-over-dialog');
+    },
+  });
   try {
-    const dialog = await openAction(page, 'Which lockfile wins?', 'Hand over to another agent');
-    await expect(dialog.locator('p.muted').first()).toContainText('The card moves to the agent you pick, and its answer goes there now.');
-    await dialog.getByLabel('Note for the receiving agent').fill('Take this one, it is yours now.');
-    await dialog.getByRole('radio', { name: /release lead/ }).check();
-    await dialogShot(page, 'hand-over-dialog');
-    await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
-    await expect(dialog).not.toBeVisible();
     // The card left, and the page keeps it with the cards the person is done with rather than with the ones that wait.
     await expect(page.locator('.focus-card.done')).toContainText('Nothing needs you');
     await expect(onScreen(page)).toHaveCount(0);
@@ -152,23 +187,8 @@ test('hands the card itself over, and the agent that had it hears that it moved'
 });
 
 test('carries a comment typed in the answer box with the hand-over, and clears it', async ({ page }) => {
-  await inbox.agent.post({ id: 'comment-card', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
-  await inbox.agent.post({ id: 'comment-next', agent: 'claude:kid', title: 'A card that waits' });
-  const lead = inbox.listen('claude:lead', { name: 'release lead', harness: 'claude', host: 'laptop' });
+  const { lead } = await handOverCard(page, { id: 'comment-card', comment: 'Keep the lockfile from the nightly branch.', note: 'Keep the lockfile from the nightly branch.', extra: { id: 'comment-next', title: 'A card that waits' }, before: () => { void dialogShot(page, 'hand-over-with-typed-comment'); } });
   try {
-    await inbox.open(page);
-    await page.locator('.q', { hasText: 'Which lockfile wins?' }).click();
-    // The person types a comment in the answer box, then hands the card over instead of answering it.
-    const box = page.locator('.focus-card textarea').first();
-    await box.fill('Keep the lockfile from the nightly branch.');
-    await page.getByRole('button', { name: 'Hand over to another agent' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Hand over this card' });
-    // Before sending, the dialog shows what will travel: the comment the person typed.
-    await expect(dialog.getByLabel('Note for the receiving agent')).toHaveValue('Keep the lockfile from the nightly branch.');
-    await dialog.getByRole('radio', { name: /release lead/ }).check();
-    await dialogShot(page, 'hand-over-with-typed-comment');
-    await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
-    await expect(dialog).not.toBeVisible();
     // The move carries the comment on the inbox's own record, and the receiving agent's event carries it too.
     await expect.poll(async () => (await inbox.detail('comment-card')).card.reassignedFrom?.at(-1)?.note).toBe('Keep the lockfile from the nightly branch.');
     expect((await eventOn(lead, 'reassigned')).card.reassignedFrom?.at(-1)?.note).toBe('Keep the lockfile from the nightly branch.');
@@ -195,13 +215,8 @@ test('carries the draft on screen when a revision left an older draft behind', a
     const drafts = await page.evaluate(() => Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('draft:old-card:'))));
     expect(drafts['draft:old-card:1']).toContain('An older note about the first version.');
     expect(drafts['draft:old-card:2']).toContain('Keep the lockfile from the nightly branch.');
-    await page.getByRole('button', { name: 'Hand over to another agent' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Hand over this card' });
     // The note holds the draft the person is looking at, and not the older one the revision left behind.
-    await expect(dialog.getByLabel('Note for the receiving agent')).toHaveValue('Keep the lockfile from the nightly branch.');
-    await dialog.getByRole('radio', { name: /release lead/ }).check();
-    await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
-    await expect(dialog).not.toBeVisible();
+    await sendHandOver(page, 'Keep the lockfile from the nightly branch.');
     await expect.poll(async () => (await inbox.detail('old-card')).card.reassignedFrom?.at(-1)?.note).toBe('Keep the lockfile from the nightly branch.');
     expect((await eventOn(lead, 'reassigned')).card.reassignedFrom?.at(-1)?.note).toBe('Keep the lockfile from the nightly branch.');
   } finally {
@@ -210,19 +225,12 @@ test('carries the draft on screen when a revision left an older draft behind', a
 });
 
 test('leaves the typed comment where it is when the person empties the note', async ({ page }) => {
-  await inbox.agent.post({ id: 'keep-card', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
-  await inbox.agent.post({ id: 'keep-next', agent: 'claude:kid', title: 'A card that waits' });
-  const lead = inbox.listen('claude:lead', { name: 'release lead', harness: 'claude', host: 'laptop' });
+  const { lead } = await handOverCard(page, {
+    id: 'keep-card', comment: 'Keep the lockfile from the nightly branch.', note: 'Keep the lockfile from the nightly branch.',
+    extra: { id: 'keep-next', title: 'A card that waits' },
+    before: (dialog) => dialog.getByLabel('Note for the receiving agent').fill('').then(() => undefined),
+  });
   try {
-    await inbox.open(page);
-    await page.locator('.q', { hasText: 'Which lockfile wins?' }).click();
-    await page.locator('.focus-card textarea').first().fill('Keep the lockfile from the nightly branch.');
-    await page.getByRole('button', { name: 'Hand over to another agent' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Hand over this card' });
-    await dialog.getByLabel('Note for the receiving agent').fill('');
-    await dialog.getByRole('radio', { name: /release lead/ }).check();
-    await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
-    await expect(dialog).not.toBeVisible();
     await expect.poll(async () => (await inbox.detail('keep-card')).card.reassignedFrom?.at(-1)?.note).toBeUndefined();
     // The comment never travelled, so it stays in the box: the person chose to say nothing with the move.
     await page.locator('.q.dim', { hasText: 'Which lockfile wins?' }).click();
