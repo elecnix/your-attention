@@ -24,7 +24,8 @@ function state() {
       'cli:nightly': { agent: 'cli:nightly', online: true, lastSeen: NOW, origin: { name: 'nightly', host: 'builder', herdrPane: 'w2:p1', herdrWorkspace: 'release' } },
       // A session that runs outside herdr, or reports no workspace, joins the group named for that.
       'opencode:loose': { agent: 'opencode:loose', online: true, lastSeen: NOW, origin: { name: 'chores', host: 'laptop' } },
-      // A session that reported no workspace sits in the group named for that, which sorts with the rest.
+      // A session whose connection named no workspace takes the one on its newest card, so a search shows this row under
+      // release; the group named for a session with neither is `opencode:loose` above, which sorts with the rest.
       'pi:5f2a': { agent: 'pi:5f2a', online: false, lastSeen: NOW - 3 * HOUR },
     },
   };
