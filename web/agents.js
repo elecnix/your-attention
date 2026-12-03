@@ -47,7 +47,7 @@ export function agentList(state, now = Date.now()) {
       harness: (p && p.origin && p.origin.harness) || null,
       // The machine the session runs on, from the connection that serves it, else from its newest card: two machines
       // can name a workspace alike, and a send to one must never reach the other.
-      host: (p && p.origin && p.origin.host) || newestOrigin(cards, id, 'host'),
+      host: textOf((p && p.origin && p.origin.host) || newestOrigin(cards, id, 'host')),
       online,
       lastSeen,
       channelOff: !!p && p.channelOff === true,
@@ -117,7 +117,9 @@ function tellApart(groups) {
     // The workspace as herdr names it, then the machine: `main on hawthorne · hawthorne` and `main · hawthorne`.
     for (const g of shared) {
       const host = g.agents[0] && g.agents[0].host;
-      g.label = host ? `${g.workspace} · ${host}` : g.label;
+      // The group of agents with no workspace keeps its own name: a workspace can carry that name too, and `null` is no
+      // heading for the group that has none.
+      g.label = host && g.workspace ? `${g.workspace} · ${host}` : g.label;
     }
   }
   const seen = new Map();

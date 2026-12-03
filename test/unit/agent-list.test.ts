@@ -296,6 +296,23 @@ describe('the workspaces the section groups the agents by', () => {
     assert.deepEqual(agentGroups(none), [{ key: 'No herdr workspace', workspace: null, label: 'No herdr workspace', agents: none }]);
   });
 
+  it('sorts a machine a client sent as a number instead of throwing the whole list', () => {
+    const odd = agentList(state({ 'pi:odd': { agent: 'pi:odd', online: true, lastSeen: NOW, origin: { name: 'odd', host: 7, herdrWorkspace: 'api' } } as unknown as Presence }), NOW);
+    assert.equal(odd[0]?.host, '7');
+    assert.equal(odd[0]?.workspaceLabel, 'api');
+  });
+
+  it('keeps the named group as it reads when a workspace is called No herdr workspace', () => {
+    // A workspace can carry that name too, and the group of agents with none must not turn into `null · laptop`.
+    const named = agentList(state({
+      'pi:none': { agent: 'pi:none', online: true, lastSeen: NOW, origin: { name: 'none', host: 'laptop' } } as Presence,
+      'pi:twin': { agent: 'pi:twin', online: true, lastSeen: NOW, origin: { name: 'twin', host: 'laptop', herdrWorkspace: 'No herdr workspace' } } as Presence,
+    }), NOW);
+    const groups = agentGroups(named);
+    assert.equal(groups.length, 2);
+    assert.deepEqual(groups.map((g) => g.label).sort(), ['No herdr workspace', 'No herdr workspace · laptop']);
+  });
+
   it('groups a label a client sent as a number instead of throwing the whole list', () => {
     // The inbox cleans an origin to text, and a build or a client that did not still groups its row: the section draws for
     // every other agent rather than going blank over one label.
