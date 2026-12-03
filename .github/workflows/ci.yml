@@ -65,16 +65,17 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      # Chromium and the system libraries it needs, kept between runs. The key ends in the run id, so every run saves
-      # its own set and `restore-keys` takes the newest one; a restore is the hit that installs nothing over the network.
-      # Run 47172452541 spent 13m20s of its 15 minute limit in `--with-deps` on a slow Ubuntu mirror.
+      # Chromium and the system libraries it needs, kept between runs, keyed on the lock file so a key repeats until the
+      # dependencies change: one upload per change rather than one per run, which would fill the repository's cache and
+      # evict the npm caches. `restore-keys` still finds an older set when the lock file moves. Run 47172452541 spent
+      # 13m20s of its 15 minute limit in `--with-deps` on a slow Ubuntu mirror.
       - name: keep the browser and the packages it needs
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
         with:
           path: |
             ~/.cache/ms-playwright
             ~/.cache/playwright-debs
-          key: playwright-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
           restore-keys: |
             playwright-${{ runner.os }}-
       - name: install the browser and the packages it needs

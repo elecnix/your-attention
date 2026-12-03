@@ -30,32 +30,37 @@ install_debs() {
 }
 
 started=$(date +%s)
-if compgen -G "$DEBS/*.deb" >/dev/null; then
+# A set counts only when the run that fetched it installed it: the stamp is what keeps a download that failed halfway
+# from being restored as if it were whole.
+if [ -f "$DEBS/.complete" ] && compgen -G "$DEBS/*.deb" >/dev/null; then
   install_debs
   phase "system libraries from the cache" "$started"
 else
+  rm -f "$DEBS"/*.deb "$DEBS/.complete"
   deps=$(deps_of)
   if [ -n "$deps" ]; then
     # shellcheck disable=SC2086 # the list is what apt takes, split on the spaces awk wrote
     fetch=$(date +%s)
-    if ! sudo apt-get install -y --no-install-recommends "${APT[@]}" --download-only $deps >/dev/null 2>&1; then
+    # apt writes the resolved set straight into the cache directory, so a partial fetch leaves only what it got, and the
+    # stamp below is what decides whether that set is one to restore.
+    if ! sudo apt-get install -y --no-install-recommends "${APT[@]}" -o "Dir::Cache::archives=$DEBS/" --download-only $deps >/dev/null 2>&1; then
       phase "package index from the image (refused, refreshing)" "$fetch"
       fetch=$(date +%s)
       sudo apt-get update "${APT[@]}" >/dev/null
       phase "apt-get update" "$fetch"
       fetch=$(date +%s)
       # shellcheck disable=SC2086
-      sudo apt-get install -y --no-install-recommends "${APT[@]}" --download-only $deps >/dev/null
+      sudo apt-get install -y --no-install-recommends "${APT[@]}" -o "Dir::Cache::archives=$DEBS/" --download-only $deps >/dev/null
     fi
     phase "package download" "$fetch"
-    cp /var/cache/apt/archives/*.deb "$DEBS"/ 2>/dev/null || true
     install=$(date +%s)
-    install_debs
+    install_debs && touch "$DEBS/.complete"
     phase "system libraries installed" "$install"
   else
     # A dry run that lists nothing to install, or a Playwright that cannot list: let it decide, and keep what it fetched.
     npx playwright install-deps chromium
     cp /var/cache/apt/archives/*.deb "$DEBS"/ 2>/dev/null || true
+    touch "$DEBS/.complete"
     phase "system libraries installed by Playwright" "$started"
   fi
 fi
