@@ -65,8 +65,13 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      # Chromium and the system libraries it needs, kept between runs, keyed on the lock file alone: one upload per
-      # dependency change rather than one per run, which would fill the repository's cache and evict the npm caches.
+      - name: name the runner image
+        # `runner.os` reads `Linux` for every Ubuntu release GitHub ships, so the image's own name goes into the cache
+        # key: an image roll is a miss, not a restore of the previous release's .deb set, whose dependencies have moved.
+        id: image
+        run: echo "id=$ImageOS" >> "$GITHUB_OUTPUT"
+      # Chromium and the system libraries it needs, kept between runs, keyed on the image and the lock file: one upload
+      # per dependency change rather than one per run, which would fill the repository's cache and evict the npm caches.
       # There is no `restore-keys`, because the lock file pins Playwright's version: an exact key is the only proof that
       # the set holds every library that version asks for, and a set from another version would miss one. Run
       # 47172452541 spent 13m20s of its 15 minute limit in `--with-deps` on a slow Ubuntu mirror.
@@ -76,7 +81,7 @@ jobs:
           path: |
             ~/.cache/ms-playwright
             ~/.cache/playwright-debs
-          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: playwright-${{ runner.os }}-${{ steps.image.outputs.id }}-${{ hashFiles('package-lock.json') }}
       - name: install the browser and the packages it needs
         # The phases this prints, with how long each took, are how a slow mirror is told from a slow test suite. The
         # script never reaches apt through Playwright, so `--with-deps` is not used anywhere here.
