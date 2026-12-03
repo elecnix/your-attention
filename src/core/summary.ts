@@ -140,11 +140,12 @@ export class SummarizedStorage implements Storage {
   constructor(inner: Storage) {
     this.inner = inner;
     if (inner.bytes) this.bytes = () => inner.bytes?.() ?? 0;
-    // An inbox from before summaries, or before the cleared rows, writes them once.
-    if ((inner.get<{ version?: number }>('meta', 'summaries')?.version ?? 0) < 2) {
+    // An inbox from before summaries, or before the cleared rows, writes them once. Version 3 adds `lastPersonMove`, so a row
+    // written by version 2 lacks it and would read a card the person gave away as one still waiting on them.
+    if ((inner.get<{ version?: number }>('meta', 'summaries')?.version ?? 0) < 3) {
       // Oldest cleared first, so the cleared rows come in the order the cards were cleared.
       for (const c of inner.list<Card>('cards').sort((a, b) => (a.archivedAt ?? 0) - (b.archivedAt ?? 0))) this.sync(c.id, c);
-      inner.put('meta', 'summaries', { key: 'summaries', version: 2 });
+      inner.put('meta', 'summaries', { key: 'summaries', version: 3 });
     }
   }
 
