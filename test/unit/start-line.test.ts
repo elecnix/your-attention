@@ -147,31 +147,26 @@ describe('the line under the presence pill', () => {
       assert.equal(canStart({ presence: undefined, candidate: spawner, resume: 'answer', request: r }), true);
     });
 
-    it('the start stays in the queue for a day', () => {
-      const r = request({ state: 'expired', last: step('start-queued', '14:02', { position: 1 }), miss: { reason: 'expired', at: at('14:02') } });
-      assert.equal(line({ answered: true, request: r, spawner }), 'The spawner on hawthorne queued the start at 14:02 and has not started it in 24 hours, so the request expired. The inbox has stored your answer.');
-    });
-
-    it('the spawner does not acknowledge', () => {
-      const r = request({ state: 'sent', sentAt: at('14:02'), miss: { reason: 'unacknowledged', at: at('14:03') } });
-      assert.equal(line({ answered: true, request: r, spawner }), 'The spawner on hawthorne took the request at 14:02 and has not answered. It may have stopped. The request goes again when it reconnects.');
-    });
-
-    it('the spawner stops mid-start', () => {
-      const r = request({ state: 'expired', last: step('start-accepted', '14:02'), miss: { reason: 'stalled', at: at('14:07') } });
-      assert.equal(line({ answered: true, request: r, spawner }), 'The spawner on hawthorne began starting this session at 14:02 and has not reported since, so it may have stopped part way.');
-    });
+    // Each bound the alarm enforces, the request it leaves, and the sentence the card reads.
+    const misses: [string, Record<string, unknown>, string][] = [
+      ['the start stays in the queue for a day', { state: 'expired', last: step('start-queued', '14:02', { position: 1 }), miss: { reason: 'expired', at: at('14:02') } },
+        'The spawner on hawthorne queued the start at 14:02 and has not started it in 24 hours, so the request expired. The inbox has stored your answer.'],
+      ['the spawner does not acknowledge', { state: 'sent', sentAt: at('14:02'), miss: { reason: 'unacknowledged', at: at('14:03') } },
+        'The spawner on hawthorne took the request at 14:02 and has not answered. It may have stopped. The request goes again when it reconnects.'],
+      ['the spawner stops mid-start', { state: 'expired', last: step('start-accepted', '14:02'), miss: { reason: 'stalled', at: at('14:07') } },
+        'The spawner on hawthorne began starting this session at 14:02 and has not reported since, so it may have stopped part way.'],
+      ['the session never connects', { state: 'unconnected', last: step('start-started', '14:03'), miss: { reason: 'unconnected', at: at('14:06') } },
+        'Started on hawthorne at 14:03, but the session has not connected to this inbox. The inbox has stored your answer.'],
+    ];
+    for (const [name, over, text] of misses) {
+      it(name, () => assert.equal(line({ answered: true, request: request(over), spawner }), text));
+    }
 
     it('the start fails', () => {
       const r = request({ state: 'failed', last: step('start-failed', '14:03', { reason: 'harness exited', detail: 'the harness exited with code 1' }) });
       assert.equal(line({ answered: true, request: r, spawner }), 'The spawner on hawthorne could not start this session: the harness exited with code 1.');
       const bare = request({ state: 'failed', last: step('start-failed', '14:03', { reason: 'harness exited' }) });
       assert.equal(line({ answered: true, request: bare, spawner }), 'The spawner on hawthorne could not start this session: harness exited.');
-    });
-
-    it('the session never connects', () => {
-      const r = request({ state: 'expired', last: step('start-started', '14:03'), miss: { reason: 'unconnected', at: at('14:06') } });
-      assert.equal(line({ answered: true, request: r, spawner }), 'Started on hawthorne at 14:03, but the session has not connected to this inbox. The inbox has stored your answer.');
     });
 
     it('marks every failure as one', () => {

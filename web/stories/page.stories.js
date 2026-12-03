@@ -65,9 +65,11 @@ export const AgentOffline = {
 };
 
 // A session that started without a channels option that names this plugin: the card says so in place of listening.
-export const ChannelOff = {
-  render: () => page([card({ id: 'channel-off', title: 'Deploy now?', options: [{ id: 'y', label: 'Yes' }] })], { presence: { 'claude:demo': { agent: 'claude:demo', online: true, lastSeen: Date.now(), channelOff: true } } }),
-};
+/** A card whose agent's presence row carries `row`, for a pill. */
+function presenceStory(id, row) {
+  return { render: () => page([card({ id, title: 'Deploy now?', options: [{ id: 'y', label: 'Yes' }] })], { presence: { 'claude:demo': { agent: 'claude:demo', lastSeen: Date.now(), ...row } } }) };
+}
+export const ChannelOff = presenceStory('channel-off', { online: true, channelOff: true });
 
 export const NothingWaiting = { render: () => page([]) };
 
@@ -101,16 +103,16 @@ export const StartStarted = { render: () => startStory({ request: request({ stat
 export const StartConnected = { render: () => startStory({ request: request({ state: 'connected', last: step('start-started', '14:03', { place: 'w1:p3' }), connectedAt: at('14:04') }), spawner: spawnerOn }, { online: true, presence: { 'claude:demo': { agent: 'claude:demo', online: true, lastSeen: Date.now() } } }) };
 export const StartRefused = { render: () => startStory({ request: request({ state: 'refused', last: step('start-refused', '14:02', { reason: 'transcript gone' }) }), spawner: spawnerOn }) };
 export const StartFailed = { render: () => startStory({ request: request({ state: 'failed', last: step('start-failed', '14:03', { reason: 'harness exited', detail: 'the harness exited with code 1' }) }), spawner: spawnerOn }) };
-export const StartUnacknowledged = { render: () => startStory({ request: request({ miss: { reason: 'unacknowledged', at: at('14:03') } }), spawner: spawnerOn }) };
-export const StartStalled = { render: () => startStory({ request: request({ state: 'expired', last: step('start-accepted', '14:02'), miss: { reason: 'stalled', at: at('14:07') } }), spawner: spawnerOn }) };
-export const StartUnconnected = { render: () => startStory({ request: request({ state: 'unconnected', last: step('start-started', '14:03'), miss: { reason: 'unconnected', at: at('14:06') } }), spawner: spawnerOn }) };
-export const StartQueuedExpired = { render: () => startStory({ request: request({ state: 'expired', last: step('start-queued', '14:02', { position: 1 }), miss: { reason: 'expired', at: at('14:02') } }), spawner: spawnerOn }) };
+/** A request the alarm ended in `state` after `last`, with the miss it wrote at `hhmm`. */
+const missed = (state, last, reason, hhmm) => ({ render: () => startStory({ request: request({ state, ...(last ? { last } : {}), miss: { reason, at: at(hhmm) } }), spawner: spawnerOn }) });
+export const StartUnacknowledged = missed('sent', undefined, 'unacknowledged', '14:03');
+export const StartStalled = missed('expired', step('start-accepted', '14:02'), 'stalled', '14:07');
+export const StartUnconnected = missed('unconnected', step('start-started', '14:03'), 'unconnected', '14:06');
+export const StartQueuedExpired = missed('expired', step('start-queued', '14:02', { position: 1 }), 'expired', '14:02');
 export const StartExpired = { render: () => startStory({ request: request({ state: 'expired', sentAt: undefined, miss: { reason: 'expired', at: at('13:40') } }), spawner: spawnerOff, candidate: spawnerOff }) };
 
 // A consultation of the session is open: it connects as the same agent and never takes the answer.
-export const Consultation = {
-  render: () => page([card({ id: 'consulted', title: 'Deploy now?', options: [{ id: 'y', label: 'Yes' }] })], { presence: { 'claude:demo': { agent: 'claude:demo', online: false, lastSeen: Date.now(), consulting: true } } }),
-};
+export const Consultation = presenceStory('consulted', { online: false, consulting: true });
 
 // A card that asks for two secrets, on the whole page: Send answer posts each field's value to the stand-in inbox.
 export const SecretAccessCard = {
