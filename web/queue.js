@@ -248,9 +248,9 @@ export function waitingIds(state) {
   return new Set((state.cards || []).filter((c) => WAITING_STATES.includes(states[c.id]) && !handedOver(c, state)).map((c) => c.id));
 }
 
-/** The state as the page draws it, with the hand-overs it made whose cards the inbox's own state has not carried back yet. A
- * `lastPersonMove` never goes away once written, so a card without one came from a read that started before the move, and
- * the page keeps its own copy until a state arrives that has it. `moves` holds `{ [cardId]: { agent, move } }`. */
+/** The state as the page draws it, with the hand-overs the page made that this state has not caught up with: a read from
+ * before a move carries an older move or none, and its `at`, the moment the inbox stamps, says which. `moves` holds
+ * `{ [cardId]: { agent, move } }`. */
 export function withMoves(state, moves) {
   const ids = Object.keys(moves || {});
   if (!ids.length) return state;
@@ -258,7 +258,9 @@ export function withMoves(state, moves) {
     ...state,
     cards: state.cards.map((c) => {
       const made = moves[c.id];
-      return made && !c.lastPersonMove ? { ...c, agent: made.agent, lastPersonMove: made.move, lastReassignment: made.move } : c;
+      // The page's own move wins while the state's own change of hands is older, or missing.
+      const behind = made && (!c.lastPersonMove || made.move.at > c.lastPersonMove.at);
+      return behind ? { ...c, agent: made.agent, lastPersonMove: made.move, lastReassignment: made.move } : c;
     }),
   };
 }

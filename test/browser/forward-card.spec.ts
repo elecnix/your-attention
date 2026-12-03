@@ -195,6 +195,55 @@ test('finds a card the person handed over when they search for its title', async
   }
 });
 
+test('names the agent of the newer hand-over when a state read from between two of them lands after both', async ({ page }) => {
+  await inbox.agent.post({ id: 'twice-card', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
+  const one = inbox.listen('claude:one', { name: 'release lead one', harness: 'claude', host: 'laptop' });
+  const two = inbox.listen('claude:two', { name: 'release lead two', harness: 'claude', host: 'laptop' });
+  try {
+    await inbox.open(page);
+    await page.locator('.q', { hasText: 'Which lockfile wins?' }).click();
+    await page.getByRole('button', { name: 'Hand over to another agent' }).click();
+    let dialog = page.getByRole('dialog', { name: 'Hand over this card' });
+    await dialog.getByRole('radio', { name: /release lead one/ }).check();
+    await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
+    await expect(dialog).not.toBeVisible();
+    // The next read of the state is held, and it answers with the card after this first hand-over only. Every read after
+    // it waits too, so the reply from between the two moves is the last one the page hears.
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let releaseLater: () => void = () => {};
+    const later = new Promise<void>((resolve) => { releaseLater = resolve; });
+    let reads = 0;
+    await page.route('**/v1/state', async (route) => {
+      if (++reads > 1) { await later; await route.fallback(); return; }
+      const between = await route.fetch();
+      await held;
+      await route.fulfill({ response: between });
+    });
+    // A card that arrives starts that read.
+    await inbox.agent.post({ id: 'twice-other', agent: 'claude:kid', title: 'A card that arrives meanwhile' });
+    await expect.poll(() => reads).toBeGreaterThanOrEqual(1);
+    // The second hand-over, from the row the card left in Sent.
+    await page.locator('.q.dim', { hasText: 'Which lockfile wins?' }).click();
+    await page.getByRole('button', { name: 'Hand over to another agent' }).click();
+    dialog = page.getByRole('dialog', { name: 'Hand over this card' });
+    await dialog.getByRole('radio', { name: /release lead two/ }).check();
+    await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
+    await expect(dialog).not.toBeVisible();
+    // The read from between the two lands now, and the row must still name the agent the person chose last.
+    release();
+    await expect(page.locator('.q.dim .ico')).toHaveAttribute('aria-label', 'Handed over to release lead two');
+    await expect(page.locator('.q.dim .t-title')).toHaveText('Which lockfile wins?');
+    await expect(page.locator('.q:not(.dim)', { hasText: 'Which lockfile wins?' })).toHaveCount(0);
+    // The reads that carry the second move do not change that either.
+    releaseLater();
+    await expect(page.locator('.q.dim .ico')).toHaveAttribute('aria-label', 'Handed over to release lead two');
+  } finally {
+    one.stop();
+    two.stop();
+  }
+});
+
 test('keeps the card out of the waiting list when a state read answers from before the hand-over', async ({ page }) => {
   await inbox.agent.post({ id: 'race-first', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
   const lead = inbox.listen('claude:lead', { name: 'release lead', harness: 'claude', host: 'laptop' });

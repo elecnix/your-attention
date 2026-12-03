@@ -226,9 +226,16 @@ export function App() {
       }
     }
     knownRef.current = ids;
-    // A state carrying the move makes the page's own copy redundant; one without it came from before the move, and the copy stays.
-    for (const id of Object.keys(movesRef.current)) {
-      if (s.cards.some((c) => c.id === id && c.lastPersonMove)) delete movesRef.current[id];
+    // The record goes when the state has caught up with it, not when the state mentions the card: a read from between two
+    // hand-overs carries the earlier move, and only its `at` says whether the state has that move or is behind it.
+    for (const [id, made] of Object.entries(movesRef.current)) {
+      const shown = s.cards.find((c) => c.id === id && c.lastPersonMove)?.lastPersonMove;
+      if (!shown) continue;
+      if (shown.at === made.move.at) delete movesRef.current[id];
+      else if (shown.at > made.move.at) {
+        const card = s.cards.find((c) => c.id === id);
+        if (card) movesRef.current[id] = { agent: card.agent, move: shown };
+      }
     }
     // A cleared card opened from a link keeps its copy, though the state leaves it out, from its fetch on.
     details.keep(outsideRef.current ? new Set([...ids, outsideRef.current]) : ids);

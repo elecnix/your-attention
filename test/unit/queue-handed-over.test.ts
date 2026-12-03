@@ -71,9 +71,15 @@ describe('a card the person handed to another agent', () => {
     const read = withMoves(before, { a: { agent: 'claude:lead', move: byPerson } });
     assert.deepEqual(buildQueue(read, 'none', []).sent.map((c) => c.id), ['a']);
     assert.equal(read.cards[0]!.agent, 'claude:lead');
-    // A state carrying the move needs no copy, and the page keeps the inbox's own words for the card.
+    // A state carrying that same move needs no copy, and the page keeps the inbox's own words for the card.
     const after = state([card('a', byPerson), card('b')], { a: 'open', b: 'open' });
     assert.deepEqual(withMoves(after, { a: { agent: 'someone else', move: byPerson } }).cards[0], after.cards[0]);
+    // A state carrying an older move is behind, which a read from between two hand-overs does: the page's newer move wins.
+    const between = state([card('a', { ...byPerson, at: 2, to: 'first' })], { a: 'open' });
+    const newer = { from: 'first', to: 'second', at: 9, why: 'the person handed it over', by: 'person' as const };
+    const drawn = withMoves(between, { a: { agent: 'second', move: newer } }).cards[0]!;
+    assert.equal(drawn.agent, 'second');
+    assert.equal(drawn.lastPersonMove?.at, 9);
   });
 
   it('takes the place its move gives it among the cards the person is done with, newest first', () => {
