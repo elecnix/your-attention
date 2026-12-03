@@ -5,9 +5,10 @@
 // every card.
 import { accessValue, answerValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, questionRecommendations, recommendedOptions, sealedNowhere } from '../../web/answers.js';
 import { cardAge } from '../../web/age.js';
+import { startLine } from '../../web/start-line.js';
 import { CLOSED_LABEL, STATE_LABEL, agentName, attribution, presenceOf, reassignments, waitingAnswer, type InboxState, type Queue } from '../../web/queue.js';
 import type { CardSummary } from '../core/summary.ts';
-import type { Answer, Attachment, Card, CardReplace, Presence, SecretInfo } from '../core/types.ts';
+import type { Answer, Attachment, Card, CardReplace, Presence, SecretInfo, StartView } from '../core/types.ts';
 import { BodyRenderer, FormStore, parse, type Action, type BodyContext, type Widget } from './body.ts';
 import { Doc, type Span } from './doc.ts';
 import type { KeyEvent } from './input.ts';
@@ -87,6 +88,8 @@ export class CardView {
   /** The live records a value sent on this card would replace, as GET /v1/cards/<id> lists them: the agent already
    * holds the same name from another card, so the person replaces one deliberately. */
   replaces: CardReplace[] = [];
+  /** What the line under the presence pill reads: the card's start request and the spawner that serves its host. */
+  start: StartView | undefined;
   focus: string | undefined;
   /** Where the focus goes at the first draw, when the card was entered before it had stops. */
   private pendingFocus: 'first' | 'last' | undefined;
@@ -275,6 +278,9 @@ export class CardView {
     else meta.push({ text: `  ${age}`, style: st.dim });
     doc.para(meta);
     if (pres && state === 'orphaned') doc.para([{ text: sanitize(pres[1]), style: st.warn }]);
+    // Under the pill, what happens to the answer of a session with no connection, as the page says it.
+    const line = this.start && !card.archivedAt ? startLine({ ...this.start, presence: s.presence[card.agent], answered: !!(a && !a.deliveredAt), delivered: !!a?.deliveredAt, time: (t) => new Date(t).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) }) : undefined;
+    if (line) doc.para([{ text: sanitize(line.text), style: line.tone === 'fail' ? st.warn : line.tone === 'note' ? st.ok : st.dim }]);
     // A move the person handed over, with a note, shows the note under the line, as the page does.
     for (const r of reassignments(card, s.cards, s.presence)) {
       doc.para([{ text: sanitize(r.text), style: st.dim }]);

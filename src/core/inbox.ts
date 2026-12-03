@@ -24,11 +24,11 @@ import { MemoryBlobs, type BlobStore, type Storage } from './storage.ts';
 import { cleanTags, publicMove, SummarizedStorage, tagText, type AnswerSummary, type CardSummary, type ClearedCard } from './summary.ts';
 import { Usage } from './telemetry.ts';
 import { generateVapid, sendPush, b64urlDecode, type Vapid } from './webpush.ts';
-import { DEFAULT_MAX_TAG_CHARS, MAX_PULL_REQUESTS, MAX_TAG_CHARS_LIMIT, MAX_TAGS, MIN_TAG_CHARS, STREAM_VERSION, tagLimit } from './types.ts';
+import { DEFAULT_MAX_TAG_CHARS, MAX_PULL_REQUESTS, MAX_TAG_CHARS_LIMIT, MAX_TAGS, MIN_TAG_CHARS, RESUME_MODES, STREAM_VERSION, tagLimit } from './types.ts';
 import { UNKNOWN_BUILD, type Build, type InboxKind } from './version.ts';
 import type {
   Reassignment, AgentEvent, AnchoredComment, Answer, AnswerEvent, Approval, ApprovalPlace, ApprovalResult, AskQuestion, Broadcast, Card, CardGuidance, CardState, CardVersion, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
-  Attachment, NewAttachment, SentImage, Option, PersonPresence, Pin, PinChange, PresenceOrigin, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, Role, SentCard, Settings, Subscription, TagCount, Template, Token, CardKind, StartRequest, StartWhy,
+  Attachment, NewAttachment, SentImage, Option, PersonPresence, Pin, PinChange, PresenceOrigin, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, ResumeMode, Role, SentCard, Settings, Subscription, TagCount, Template, Token, CardKind, SpawnerRow, SpawnerSeen, StartRequest, StartView, StartWhy,
   FeedbackFinding, FeedbackVerdict, LateAnswer, OpenCards, Sealed, TriageFeedback, TriagePushback, SecretInfo, SecretRecord, CardReplace,
 } from './types.ts';
 
@@ -489,7 +489,7 @@ export const PURGE_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
 const PURGE_CONTINUE = 'purge-continue';
 /** Why an alarm is armed: the sweep or purge work that waits for it, and `socket`, which the Durable Object adds for a
  * connection that stops answering heartbeats. */
-export type DeadlineKind = 'presence' | 'pairing' | 'triage' | 'expiry' | 'purge' | 'room' | 'closes' | 'outbox' | 'sent' | 'open' | 'secret' | 'socket';
+export type DeadlineKind = 'start' | 'presence' | 'pairing' | 'triage' | 'expiry' | 'purge' | 'room' | 'closes' | 'outbox' | 'sent' | 'open' | 'secret' | 'socket';
 export interface Deadline { kind: DeadlineKind; at: number }
 /** Where the purge keeps the files a delete could not remove, so your own inbox retries them on its next pass. */
 const PENDING_FILE_DELETES = 'pending-file-deletes';
@@ -667,6 +667,8 @@ export class Inbox {
    * that holds the opening secret supplies it to the request it picks up. */
   private readonly opens = new Map<string, PendingOpen>();
   private readonly agents = new Map<string, Set<AgentSend>>();
+  /** The consultations open per agent id: connections with deliver=off, which no route that hands the agent work reads. */
+  private readonly consults = new Map<string, Set<AgentSend>>();
   private readonly instances = new WeakMap<AgentSend, string>();
   /** Each candidate a lookup of the last hour returned, keyed by every metadata field it carries, with when that ends.
    * A card offers only these, so an agent can't change what the page shows about a secret. Memory is enough: a restart forgets them,
@@ -746,7 +748,8 @@ export class Inbox {
     this.pin = new PinLock(store, now, opts.pinIterations);
     this.passkeys = new PasskeyLock(store, this.pin, now);
     this.pin.passkeyCount = () => this.passkeys.count();
-    this.spawners = new Spawners(store, now, (card) => this.emit({ type: 'change', card }));
+    // Through the summaries, so a step of a start request gives its card a new rev, and a page fetches the card again.
+    this.spawners = new Spawners(this.store, now, (card) => this.emit({ type: 'change', card }));
     // A page that opened before the PIN changed must unlock again.
     this.pin.onChange(() => this.closeLockedPages());
     markDialogCards(this.store);
@@ -754,7 +757,11 @@ export class Inbox {
     // On your own inbox, connections do not survive a restart, so nobody is online at start.
     if (!opts.keepPresence) {
       for (const p of store.list<Presence>('presence')) {
-        if (p.online) store.put('presence', p.agent, { ...p, online: false });
+        if (p.online || p.consulting) {
+          const next: Presence = { ...p, online: false };
+          delete next.consulting;
+          store.put('presence', p.agent, next);
+        }
       }
       this.spawners.disconnectAll();
     }
@@ -793,6 +800,7 @@ export class Inbox {
     for (const d of this.store.list<OutboxItem>('outbox')) times.push({ kind: 'outbox', at: d.nextAt });
     for (const s of this.store.list<SentCard>('sent')) times.push({ kind: 'sent', at: s.sentAt + SENT_KEEP_MS });
     for (const o of this.opens.values()) times.push({ kind: 'open', at: o.deadline });
+    for (const at of this.spawners.deadlines()) times.push({ kind: 'start', at });
     for (const r of this.store.list<SecretRecord>('secrets')) {
       if (r.state === 'live') times.push({ kind: 'secret', at: r.expiresAt });
       else if (r.endedAt !== undefined) times.push({ kind: 'secret', at: r.endedAt + TOMBSTONE_MS });
@@ -991,28 +999,60 @@ export class Inbox {
 
   // ---- spawners ----
 
-  /** The person asks a spawner to resume the session of a card. Only an act of the owner causes a start: an answer, a
-   * forward or the card's command. The request names the session, its host and its harness, and never the card's text.
-   * A second act while the card's request is open answers that request, so two answers start one session. */
+  /** The person asks a spawner to resume the session of a card: the card's **Start this session** command. Only an act
+   * of the owner causes a start: an answer, a forward or this command (DP46). The request names the session, its host
+   * and its harness, and never the card's text. The card's open request answers a second press unchanged. The `resume`
+   * setting `off` turns every start off, the command's included. */
   requestStart(caller: Caller, cardId: string, opts: { why: StartWhy }): StartRequest {
     if (caller.role !== 'owner') throw new InboxError(403, 'only the owner starts a session');
     const card = this.getCard(cardId);
+    if (this.resumeMode() === 'off') throw new InboxError(409, 'the resume setting is off, so the inbox asks no spawner to start a session. Turn it to answer or command in the settings');
+    if (card.kind === 'system' || card.deliver !== 'stream') throw new InboxError(409, 'this card sends its answer to no session, so there is no session to start');
+    const target = this.startTarget(card);
+    if (!target.host) throw new InboxError(409, 'this card does not say which machine its session ran on, so no spawner can start it');
+    if (!target.harness || !target.session) throw new InboxError(409, 'this card does not name its harness and session, so no spawner can start it');
+    const r = this.spawners.request({ card: card.id, agent: card.agent, harness: target.harness, session: target.session, host: target.host, origin: target.origin, by: 'person', why: opts.why, at: this.now() });
+    if (!r) throw new InboxError(409, `No spawner on ${target.host} connects to this inbox, so nothing can start this session.`);
+    return r;
+  }
+
+  /** The session a start request names for a card: the card's agent, on the machine and harness its origin gives, or
+   * those its presence row gives once the card changed hands, since the origin still describes the session that posted
+   * it. The agent id `<harness>:<session>` fills in what neither says. */
+  private startTarget(card: Card): { harness?: string; session?: string; host?: string; origin: StartRequest['origin'] } {
     const presence = this.store.get<Presence>('presence', card.agent);
     // A card that changed hands, handed over or reassigned, belongs to an agent whose session may run on another machine:
-    // its origin still describes the session that posted it, so the agent's presence row says where to start.
-    const moved = (card.reassignedFrom?.length ?? 0) > 0;
-    const from: Origin = (moved ? presence?.origin : { ...presence?.origin, ...card.origin }) ?? {};
+    // its origin still describes the session that posted it, unless it names the card's agent, so the agent's presence
+    // row says where to start.
     const [prefix, ...rest] = card.agent.split(':');
-    const harness = from.harness ?? (rest.length ? prefix : undefined);
-    const session = from.session ?? (rest.length ? rest.join(':') : undefined);
-    const host = from.host;
-    if (!host) throw new InboxError(409, 'this card does not say which machine its session ran on, so no spawner can start it');
-    if (!harness || !session) throw new InboxError(409, 'this card does not name its harness and session, so no spawner can start it');
-    const { name, handle, herdrPane, cwd } = from;
+    const own = card.origin?.harness && card.origin.session && `${card.origin.harness}:${card.origin.session}` === card.agent ? card.origin : undefined;
+    const posted = own ?? (card.reassignedFrom?.length ? undefined : card.origin);
+    const harness = posted?.harness ?? presence?.origin?.harness ?? (rest.length ? prefix : undefined);
+    const session = posted?.session ?? presence?.origin?.session ?? (rest.length ? rest.join(':') : undefined);
+    const host = posted?.host ?? presence?.origin?.host;
+    const { name, handle, herdrPane } = posted ?? presence?.origin ?? {};
+    const cwd = posted?.cwd;
     const origin = { ...(name ? { name } : {}), ...(handle ? { handle } : {}), ...(herdrPane ? { herdrPane } : {}), ...(cwd ? { cwd } : {}) };
-    const r = this.spawners.request({ card: card.id, agent: card.agent, harness, session, host, origin, by: 'person', why: opts.why, at: this.now() });
-    if (!r) throw new InboxError(409, `No spawner on ${host} connects to this inbox, so nothing can start this session.`);
-    return r;
+    return { ...(harness ? { harness } : {}), ...(session ? { session } : {}), ...(host ? { host } : {}), origin };
+  }
+
+  /** Step 3 of the answer route (docs/spawners.md): when no stream of the card's agent took the answer, and the setting
+   * asks at the answer, the inbox asks the spawner that serves the session's host to start it. A forward to an agent
+   * with no connection asks the same way. A card with no agent left asks for its retired agent, which is the card's
+   * agent still. Nothing is asked when no spawner serves the host: the card's line says so, and the answer waits. */
+  private askSpawner(cardId: string, why: StartWhy): void {
+    if (this.resumeMode() !== 'answer') return;
+    const card = this.store.get<Card>('cards', cardId);
+    if (!card || card.kind === 'system' || card.deliver !== 'stream') return;
+    // A session with any connection runs: one under another credential is a credential problem, which the answer
+    // records, and a spawner would only answer `already live`.
+    if ([...this.agents.keys()].some((k) => k.slice(k.indexOf('\n') + 1) === card.agent)) return;
+    const answer = this.store.get<Answer>('answers', cardId);
+    if (why === 'answer' && (!answer || answer.deliveredAt)) return;
+    const target = this.startTarget(card);
+    if (!target.host || !target.harness || !target.session) return;
+    if (!this.spawners.candidates(target.host, target.harness).length) return;
+    this.spawners.request({ card: card.id, agent: card.agent, harness: target.harness, session: target.session, host: target.host, origin: target.origin, by: 'person', why, at: this.now() });
   }
 
   // ---- cards ----
@@ -2326,7 +2366,12 @@ export class Inbox {
    * owner never set it. */
   settings(): Settings {
     const stored = this.storedSettings();
-    return { ...stored, maxTagChars: tagLimit(stored) };
+    return { ...stored, maxTagChars: tagLimit(stored), resume: this.resumeMode() };
+  }
+
+  /** When this inbox asks a spawner to start a session: the owner's `resume` setting, `answer` until they choose. */
+  resumeMode(): ResumeMode {
+    return this.storedSettings().resume ?? 'answer';
   }
 
   /** The most characters a tag key or value may have here: the setting, wherever a tag is written or shown. */
@@ -2478,6 +2523,10 @@ export class Inbox {
     const was = this.maxTagChars();
     const next: Settings = { ...this.storedSettings(), ...(typeof input.allowHtml === 'boolean' ? { allowHtml: input.allowHtml } : {}) };
     if (input.maxTagChars !== undefined) next.maxTagChars = this.checkMaxTagChars(input.maxTagChars);
+    if (input.resume !== undefined) {
+      if (!RESUME_MODES.includes(input.resume)) throw new InboxError(400, 'resume must be answer, command or off');
+      next.resume = input.resume;
+    }
     const limit = tagLimit(next);
     // The rule goes through the same validation the tool uses, so a settings PUT and an agent's proposal agree.
     if (input.requireCard !== undefined) next.requireCard = this.checkRequireCard(input.requireCard);
@@ -2507,7 +2556,7 @@ export class Inbox {
     // A settings write is how the person changes what a session reads: connected sessions hear it instead of needing a
     // restart. It carries the values in force, so a session that missed one still reads the rule and the tag limit.
     this.emitSettings(next.requireCard ?? this.requireCard());
-    return { ...next, maxTagChars: limit };
+    return { ...next, maxTagChars: limit, resume: next.resume ?? 'answer' };
   }
 
   /** Tell every open agent stream the settings a session reads, with the rule and the tag limit in force. */
@@ -3054,6 +3103,8 @@ export class Inbox {
       this.flush(to);
       // The agent that lost the card may still run and still wait for an answer, so it hears where the card went.
       if (person) this.sendDepartures({ card: card.id, at });
+      // A forward to an agent with no connection asks its spawner to start it, as an answer does.
+      if (person) this.askSpawner(card.id, 'forward');
     }
     return this.store.get<Card>('cards', card.id) ?? next;
   }
@@ -3342,7 +3393,10 @@ export class Inbox {
     else if (card.kind === 'system' && card.broadcast) this.resolveBroadcast(card, answer);
     else if (card.kind === 'system' && card.id.startsWith('priorities-')) this.resolvePriorityProposal(card, answer);
     else if (card.kind === 'system' && card.subscription) this.resolveSubscription(card, answer);
-    else this.flush(card.agent);
+    else {
+      this.flush(card.agent);
+      this.askSpawner(id, 'answer');
+    }
     if (card.kind !== 'system') {
       const saved = this.store.get<Answer>('answers', id) ?? answer;
       this.observeAnswer(card, saved);
@@ -4603,9 +4657,10 @@ export class Inbox {
    * channel notifications, and a connection that leaves it out keeps what the last one said. `origin` says where the
    * session runs, so a page can label the session before it posts any card, and a connection that leaves it out keeps
    * the origin the row already carries. */
-  connect(caller: Caller, agent: string, send: AgentSend, instance?: string, opts: { resumed?: boolean; channelOff?: boolean; origin?: unknown } = {}): () => void {
+  connect(caller: Caller, agent: string, send: AgentSend, instance?: string, opts: { resumed?: boolean; channelOff?: boolean; origin?: unknown; deliverOff?: boolean } = {}): () => void {
     if (caller.role === 'spawner') throw new InboxError(403, 'a spawner token opens only its socket at /v1/ws?spawner=<id>');
     if (String(agent).length > MAX_AGENT_CHARS) throw new InboxError(400, `agent must be at most ${MAX_AGENT_CHARS} characters`);
+    if (opts.deliverOff) return this.consult(agent, send, opts.resumed ?? false);
     const k = this.key(caller.token, agent);
     let set = this.agents.get(k);
     if (!set) this.agents.set(k, (set = new Set()));
@@ -4615,6 +4670,8 @@ export class Inbox {
     if (instance) this.usage.saw('instances', instance);
     if (caller.token) this.usage.saw('tokens', caller.token);
     this.setPresence(agent, true, opts.channelOff, opts.origin, caller.token);
+    // A session that connects ends every start request still open for it: it came back.
+    this.spawners.connected(agent);
     if (!opts.resumed) send({ type: 'hello', agent, version: STREAM_VERSION, guidance: this.guidance().version });
     // A revoke the agent missed goes before anything else, so its session ends the grant before its next command.
     this.sendRevokes(agent);
@@ -4636,6 +4693,33 @@ export class Inbox {
       // The agent id follows the first newline of the key, so an id carrying one cannot stand for another agent.
       const stillOpen = [...this.agents.keys()].some((x) => x.slice(x.indexOf('\n') + 1) === agent);
       if (!stillOpen) this.putPresence(agent, { online: true, lastSeen: this.now(), leftAt: this.now() });
+    };
+  }
+
+  /** A consultation connects: a harness started on an existing session to ask it questions, with deliver=off. It gets
+   * its hello and nothing else, so it never takes an answer, a sent card or a card that moves to the agent, and the
+   * session that does the work receives them when it connects. The presence row says `consulting` while one is open,
+   * and leaves `online` to the connections that take work, so the card shows **Open as a consultation** (DP18). */
+  private consult(agent: string, send: AgentSend, resumed: boolean): () => void {
+    let set = this.consults.get(agent);
+    if (!set) this.consults.set(agent, (set = new Set()));
+    set.add(send);
+    this.usage.saw('agents', agent);
+    const before = this.store.get<Presence>('presence', agent);
+    this.putPresence(agent, { consulting: true, online: before?.online ?? false, lastSeen: before?.lastSeen ?? this.now() });
+    this.emit({ type: 'presence', agent, online: this.isOnline(agent) });
+    if (!resumed) send({ type: 'hello', agent, version: 1, guidance: this.guidance().version });
+    return () => {
+      const s = this.consults.get(agent);
+      if (!s?.delete(send)) return;
+      if (s.size) return;
+      this.consults.delete(agent);
+      const row = this.store.get<Presence>('presence', agent);
+      if (!row) return;
+      const next: Presence = { ...row };
+      delete next.consulting;
+      this.store.put<Presence>('presence', agent, next);
+      this.emit({ type: 'presence', agent, online: next.online });
     };
   }
 
@@ -4665,7 +4749,11 @@ export class Inbox {
    * connection of this token for this agent may, so one client cannot relabel another's session. The row and the pages
    * change only when the kept fields differ, so a client that repeats itself costs a read. Answers whether it changed. */
   reportOrigin(caller: Caller, agent: string, reported: unknown): boolean {
-    if (!this.agents.get(this.key(caller.token, agent))?.size) throw new InboxError(409, `no connection of yours for ${agent}`);
+    if (!this.agents.get(this.key(caller.token, agent))?.size) {
+      // A consultation reports nothing about the session it consults, which the work's own connection labels.
+      if (this.consults.has(agent)) return false;
+      throw new InboxError(409, `no connection of yours for ${agent}`);
+    }
     const origin = connectionOrigin(reported);
     if (!origin) return false;
     const before = this.store.get<Presence>('presence', agent);
@@ -4901,6 +4989,8 @@ export class Inbox {
    * resolves late hook calls, and expires pairing requests and cards. */
   sweep(): void {
     const now = this.now();
+    // Each start request whose bound passed says so on its card.
+    this.spawners.sweep((agent) => this.isOnline(agent));
     // A request for the opening secret whose deadline passed ends with nothing: the redemption that waits says so.
     for (const [id, open] of [...this.opens]) {
       if (open.deadline <= now) { this.opens.delete(id); open.settle({ error: '' }); }
@@ -5166,7 +5256,7 @@ export class Inbox {
 
   /** GET /v1/cards/<id>: the whole card, its answer, its state, and the rev of its summary. `owner` keeps what only the
    * person reads, such as the draft they left on a card they dismissed. */
-  cardDetail(id: string, owner = false): { card: Card; answer?: Answer; state: CardState; rev?: string; secrets: SecretInfo[]; replaces?: CardReplace[] } {
+  cardDetail(id: string, owner = false): { card: Card; answer?: Answer; state: CardState; rev?: string; secrets: SecretInfo[]; replaces?: CardReplace[]; start?: StartView } {
     const card = this.getCard(id);
     // A record whose deadline passed ends before this reply reads the answer, so its ciphertext never rides out once more.
     this.settleSecrets(card.agent);
@@ -5196,7 +5286,33 @@ export class Inbox {
       // What this agent holds now, so the person sees it on a card they are already reading and can uncheck one.
       secrets: live.map(secretInfo),
       ...(replaces.length ? { replaces } : {}),
+      ...this.startView(card),
     };
+  }
+
+  /** What the line under a card's presence pill reads: the session's host, the spawner that would serve it, and the
+   * card's latest start request, none of which names a token or the spawner's records. A card that sends its answer to
+   * no session has none. */
+  private startView(card: Card): { start?: StartView } {
+    if (card.kind === 'system' || card.deliver !== 'stream') return {};
+    const target = this.startTarget(card);
+    const seen = (row: SpawnerRow | undefined): SpawnerSeen | undefined => row && { connected: row.connected, connectedAt: row.connectedAt, ...(row.leftAt !== undefined ? { leftAt: row.leftAt } : {}) };
+    const first = target.host && target.harness ? this.spawners.candidates(target.host, target.harness)[0] : undefined;
+    const candidate: SpawnerSeen | undefined = first && (seen(first.row) ?? { connected: false });
+    const latest = this.spawners.starts(card.id).at(-1);
+    const harnessMissing = !first && !!target.host && this.spawners.listsHost(target.host);
+    const view: StartView = {
+      online: this.isOnline(card.agent), resume: this.resumeMode(), ...(target.host ? { host: target.host } : {}), ...(target.harness ? { harness: target.harness } : {}),
+      ...(candidate ? { candidate } : {}), ...(harnessMissing ? { harnessMissing: true as const } : {}),
+    };
+    if (latest) {
+      const { spawner, tried: _tried, origin: _origin, reported: _reported, ...request } = latest;
+      view.request = request;
+      // A request that waits for a sleeping spawner has none yet, and the first candidate is the one it waits for.
+      const holder = spawner === undefined ? candidate : seen(this.store.get<SpawnerRow>('spawners', spawner));
+      if (holder) view.spawner = holder;
+    }
+    return { start: view };
   }
 
   /** Whether no session will take a card's answer any more: its agent retired with no living ancestor, or its session

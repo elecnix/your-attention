@@ -34,6 +34,8 @@ interface SocketAttachment {
   role?: Role;
   /** The session discards channel notifications, so presence keeps saying so across a wake. */
   channel?: 'off' | undefined;
+  /** A consultation, which connected with deliver=off. */
+  deliver?: 'off' | undefined;
   /** Where the session runs, so presence keeps the name and the pane across a wake. */
   origin?: PresenceOrigin;
   /** When the socket opened, the start of its heartbeat clock until its first ping. */
@@ -179,7 +181,7 @@ export class InboxObject {
       this.sockets.set(ws, conn);
       return conn;
     }
-    const conn = agentSocket(this.inbox, a.agent, { send: (t) => ws.send(t), close: (c, r) => ws.close(c, r) }, caller, a.instance, { resumed, channelOff: a.channel === 'off', origin: a.origin });
+    const conn = agentSocket(this.inbox, a.agent, { send: (t) => ws.send(t), close: (c, r) => ws.close(c, r) }, caller, a.instance, { resumed, channelOff: a.channel === 'off', origin: a.origin, deliverOff: a.deliver === 'off' });
     this.sockets.set(ws, conn);
     return conn;
   }
@@ -360,7 +362,7 @@ export class InboxObject {
       const server = pair[1];
       this.ctx.acceptWebSocket(server, ['agent']);
       const origin = connectionOrigin(originParam(url));
-      server.serializeAttachment({ agent, instance: url.searchParams.get('instance') ?? undefined, channel: url.searchParams.get('channel') === 'off' ? 'off' : undefined, ...(origin ? { origin } : {}), token: token?.id, role: token?.role, connectedAt: Date.now() } satisfies SocketAttachment);
+      server.serializeAttachment({ agent, instance: url.searchParams.get('instance') ?? undefined, channel: url.searchParams.get('channel') === 'off' ? 'off' : undefined, deliver: url.searchParams.get('deliver') === 'off' ? 'off' : undefined, ...(origin ? { origin } : {}), token: token?.id, role: token?.role, connectedAt: Date.now() } satisfies SocketAttachment);
       this.attach(server);
       await this.schedule();
       return new Response(null, { status: 101, webSocket: pair[0] });

@@ -20,6 +20,13 @@ describe('the agent pill of a card', () => {
     assert.match(pill?.[1] ?? '', /channels option naming this plugin/);
   });
 
+  it('says Open as a consultation while only a consultation of the session is connected, which never takes the answer', () => {
+    const pill = presenceOf(card, state({ 'claude:s1': { agent: 'claude:s1', online: false, lastSeen: 1, consulting: true } }));
+    assert.deepEqual(pill, ['consult', 'Open as a consultation, which never takes the answer: it waits until this session reconnects']);
+    // The work's own connection decides when it is open beside a consultation.
+    assert.deepEqual(presenceOf(card, state({ 'claude:s1': { agent: 'claude:s1', online: true, lastSeen: 1, consulting: true } })), ['on', 'Agent listening']);
+  });
+
   it('says the agent is listening when its channel is on', () => {
     assert.deepEqual(presenceOf(card, state({ 'claude:s1': { agent: 'claude:s1', online: true, lastSeen: 1 } })), ['on', 'Agent listening']);
   });

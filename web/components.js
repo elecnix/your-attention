@@ -12,6 +12,7 @@ import { naturalSize, zoomSize, zoomedSvg } from './zoom.js';
 import { CEILINGS, DEFAULT_CEILING, clock, DISMISS, GRANT_IDLE_MS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, sealedNowhere, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
 
 import { agentName, presenceOf, triageState, waitingAnswer } from './queue.js';
+import { canStart, startLine } from './start-line.js';
 import { agentGroups, agentList, harnessName, searchAgents, visibleAgents, workspaceNotice, withPresence } from './agents.js';
 import { linkOutcome } from './details.js';
 import { drawStrips, onPastedChange, pastedImages } from './paste-images.js';
@@ -1872,6 +1873,43 @@ export function UsageNotice({ telemetry: t, onChange }) {
 }
 
 // The setting, after the person has seen the notice. A hosted inbox shows that the counts are always on.
+/** A clock time for the line under a card's presence pill, such as 14:02. */
+const clockTime = (ms) => new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+
+// The line under a card's presence pill: what happens to the answer of a session with no connection, from the card's
+// start request (docs/spawners.md). The card offers Start this session when a spawner serves the session's machine.
+export function StartLine({ card, start, presence, answer }) {
+  const [error, setError] = React.useState('');
+  const [asking, setAsking] = React.useState(false);
+  if (!start) return null;
+  const answered = !!(answer && !answer.deliveredAt);
+  const input = { ...start, presence, answered, delivered: !!(answer && answer.deliveredAt), time: clockTime };
+  const line = startLine(input);
+  const offer = canStart(input);
+  if (!line && !offer) return null;
+  const ask = async () => {
+    setAsking(true);
+    setError('');
+    const r = await api(`${BASE}v1/cards/${encodeURIComponent(card.id)}/start`, {});
+    setAsking(false);
+    if (!r.ok) setError(((await r.json().catch(() => ({}))).error) || 'The inbox did not take the request.');
+  };
+  return h('div', { className: `start-line ${line ? line.tone : 'wait'}`, role: line && line.tone === 'fail' ? 'alert' : undefined },
+    line && h('span', null, line.text),
+    offer && h('button', { type: 'button', className: 'btn', disabled: asking, onClick: ask }, asking ? 'Asking the spawner…' : 'Start this session'),
+    error && h('span', { className: 'start-error' }, error));
+}
+
+// When the inbox asks a spawner to start a session that has no connection: the `resume` setting.
+export function ResumeSetting({ value, onChange }) {
+  return h('label', { className: 'notify resume-setting', title: 'A spawner is a program on a machine that starts sessions there. It never reads a card or its answer.' },
+    'Start a session with no connection: ',
+    h('select', { value: value || 'answer', onChange: (e) => onChange(e.target.value) },
+      h('option', { value: 'answer' }, 'when you answer'),
+      h('option', { value: 'command' }, 'only from Start this session'),
+      h('option', { value: 'off' }, 'never')));
+}
+
 export function UsageToggle({ telemetry: t, onChange }) {
   if (!t || t.notice) return null;
   if (t.alwaysOn) return h('p', { className: 'notify usage-toggle', title: `Once a day, this hosted inbox sends the operator of this service ${WHAT_COUNTS}. Never card text or answers.` }, 'Usage counts: always on');

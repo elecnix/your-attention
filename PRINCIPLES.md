@@ -116,13 +116,13 @@ You need to know whether the model has your answer yet, and a way to push it thr
 
 ### DP18: Each card shows if its agent is listening, busy or not connected
 
-The card shows one of three states, updated in near real time: listening, busy (connected but working, with unread answers), or not connected. You see the state before you start to write. The inbox knows whether the agent has a connection, and it cannot know whether the session itself still runs, so the card says **Not connected**, then what happens to your answer: it goes when the session reconnects, or it waits in the dead-letter queue. An orphaned card adds, in the same notice, that another session can take it. The one exception is a retirement that the tool which started the agent reports. The inbox takes that report as the end of the session, and it doesn't infer a retirement from a closed connection or a long absence. When such a report retires the agent of a card and no ancestor of it runs, the card says **No agent left**, with the reason. Whether an ancestor runs comes from that tool's own answer, except where the tool cannot say, and there the inbox has only its own connection data and reads it as it reads any orphaned card. A tool's answer that is stale moves no card, so a file that might have said otherwise cannot move one. A session that cannot receive channel notifications shows **Channel off** with the reason, in place of listening or busy, because an answer pushed there never reaches the model.
+The card shows one of three states, updated in near real time: listening, busy (connected but working, with unread answers), or not connected. You see the state before you start to write. The inbox knows whether the agent has a connection, and it cannot know whether the session itself still runs, so the card says **Not connected**, then what happens to your answer: it goes when the session reconnects, or it waits in the dead-letter queue. An orphaned card adds, in the same notice, that another session can take it. The one exception is a retirement that the tool which started the agent reports. The inbox takes that report as the end of the session, and it doesn't infer a retirement from a closed connection or a long absence. When such a report retires the agent of a card and no ancestor of it runs, the card says **No agent left**, with the reason. Whether an ancestor runs comes from that tool's own answer, except where the tool cannot say, and there the inbox has only its own connection data and reads it as it reads any orphaned card. A tool's answer that is stale moves no card, so a file that might have said otherwise cannot move one. A session that cannot receive channel notifications shows **Channel off** with the reason, in place of listening or busy, because an answer pushed there never reaches the model. A consultation of the session shows **Open as a consultation**, which is neither listening nor busy, because it connects as the same agent and never takes the answer. A line under the state says what happens to the answer when a spawner may start the session ([DP46](#dp46-a-spawner-starts-a-session-and-the-inbox-starts-none)). It describes the start, and never says that the session ended.
 
 A fixed number of seconds cannot be guaranteed.
 
 ### DP19: An answer to an offline agent is kept, and agents can find it
 
-If the agent goes offline, the inbox stores your answer. It delivers the answer when the session resumes, or to a successor agent you pick. When the agent retires, its card goes to its nearest living ancestor with the reason. The card shows the agent that had it before. An unclaimed answer goes to a dead-letter queue, which agents can query and claim.
+If the agent goes offline, the inbox stores your answer. It delivers the answer when the session resumes, or to a successor agent you pick. Where a spawner serves the session's machine, it receives a start request, and the answer goes when the session connects. When the agent retires, its card goes to its nearest living ancestor with the reason. The card shows the agent that had it before. An unclaimed answer goes to a dead-letter queue, which agents can query and claim.
 
 Agents crash and sessions end. Your effort should outlast them, and a new session should be able to pick up what an old one missed.
 
@@ -162,7 +162,7 @@ Short cards stay quick to answer. The inbox is flexible, but it does not replace
 
 ### DP25: The core is small, and features are extensions
 
-The core handles cards, answers, presence, delivery and templates. Triage, notifications, search, priority scoring and harness integrations are extensions, and the core works when you install none of them. The inbox comes with a built-in web interface, and any other front-end can replace it, such as a native mobile app or a desktop app. A device with a screen and buttons can be a front-end too.
+The core handles cards, answers, presence, delivery and templates. Triage, notifications, search, priority scoring, harness integrations and spawners are extensions, and the core works when you install none of them. The inbox comes with a built-in web interface, and any other front-end can replace it, such as a native mobile app or a desktop app. A device with a screen and buttons can be a front-end too.
 
 A small core runs anywhere, and the front-end is one client of the protocol among others.
 
@@ -302,3 +302,11 @@ Every secret an agent has is a record the person can see, with the variable's na
 A value given once and never listed is a value nobody can take back. After twenty sessions, the person who typed a database password cannot remember which agent has it, and the agent that has it has no reason to say.
 
 The inbox cannot take back what a command already read, printed or wrote. A revoke ends the grant; it does not rotate the key, and the card says so in one line, so the person does not think it did.
+
+## Starting a session
+
+### DP46: A spawner starts a session, and the inbox starts none
+
+A spawner starts a session that the inbox requests, and the inbox starts none itself. An answer to a session that has no connection can start it again, through a spawner that the person paired for that machine. Only an act of the person asks for a start. An answer or a forward does, and so does **Start this session** on the card. The inbox stores each request and shows its steps on the card. A spawner manages the processes, and it never reads a card or its answer.
+
+The inbox runs where it can't start a process, and the machine that can start one must not need the inbox to know how.

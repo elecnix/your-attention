@@ -7,7 +7,7 @@
 // is written before the `ack` that answers it goes out, and a request leaves the outbox only once a step is stored.
 import { randomId } from './crypto.ts';
 import type { Storage } from './storage.ts';
-import type { Role, SpawnerHello, SpawnerRow, SpawnerStep, StartFrame, StartRequest, StartStep, Token } from './types.ts';
+import type { Role, SpawnerHello, SpawnerRow, SpawnerStep, StartFrame, StartMiss, StartRequest, StartStep, Token } from './types.ts';
 
 /** The most hosts a spawner pairs for. */
 export const MAX_SPAWNER_HOSTS = 16;
@@ -104,6 +104,17 @@ export interface Candidate {
 export type StartInput = Omit<StartFrame, 'type' | 'id' | 'key'>;
 /** The states in which a request has ended, after which the person's next act on the card makes a request of its own. */
 const ENDED = new Set<StartRequest['state']>(['refused', 'failed', 'expired', 'unconnected', 'connected']);
+/** Whether a request has ended: a spawner refused it or failed it, a bound expired it, or its session connected. */
+export const startEnded = (r: StartRequest): boolean => ENDED.has(r.state) || r.connectedAt !== undefined;
+
+/** The bounds the platform alarm puts on a start request (docs/spawners.md, "Failure"). The first frame must come within
+ * START_ACK_MS of the send, a start must report within START_ACCEPT_MS of the latest `start-accepted`, the session must
+ * connect within START_CONNECT_MS of `start-started`, and a request that waits for an offline spawner or in its queue
+ * expires after START_WAIT_MS. */
+export const START_ACK_MS = 30_000;
+export const START_ACCEPT_MS = 5 * 60_000;
+export const START_CONNECT_MS = 3 * 60_000;
+export const START_WAIT_MS = 24 * 60 * 60_000;
 
 export class Spawners {
   private readonly store: Storage;
@@ -173,6 +184,11 @@ export class Spawners {
     });
   }
 
+  /** Whether a paired spawner's approved hosts include `host`, whatever harnesses it starts. */
+  listsHost(host: string): boolean {
+    return this.store.list<Token>('tokens').some((t) => t.role === 'spawner' && !!t.hosts?.includes(host));
+  }
+
   /** The spawner id a request goes to now: the first connected candidate, or none while every candidate sleeps. */
   private target(host: string, harness: string, skip: string[] = []): { any: boolean; id?: string } {
     const all = this.candidates(host, harness, skip);
@@ -219,6 +235,8 @@ export class Spawners {
     this.links.delete(id);
     const row = this.store.get<SpawnerRow>('spawners', id);
     if (row) this.store.put<SpawnerRow>('spawners', id, { ...row, connected: false, leftAt: this.now() });
+    // Each card whose open request this spawner holds now says that the start waits for it.
+    for (const r of this.starts()) if (r.spawner === id && !startEnded(r)) this.put(r);
   }
 
   /** The owner revoked a token: its sockets close, and its rows go. A request one of them held but never received
@@ -252,7 +270,7 @@ export class Spawners {
    * one that connects. Answers undefined, and stores nothing, when no paired spawner lists the host. */
   request(input: StartInput): StartRequest | undefined {
     const mine = this.starts(input.card);
-    const open = mine.find((r) => !ENDED.has(r.state));
+    const open = mine.find((r) => !startEnded(r));
     if (open) return open;
     const to = this.target(input.host, input.harness);
     if (!to.any) return undefined;
@@ -283,6 +301,8 @@ export class Spawners {
     if (place !== undefined) step.place = place;
     const frames = [...r.frames, step].slice(-MAX_STEPS);
     let next: StartRequest = { ...r, state: STEP_STATE[type], frames, last: step };
+    // A spawner that answers after the alarm marked it silent has spoken after all.
+    if (next.miss?.reason === 'unacknowledged') delete next.miss;
     // A spawner on the parent's machine may hold the record of a child that ran elsewhere, so `no such agent` passes the
     // request to the next candidate in the same pass, or leaves it waiting for one that sleeps. Any other refusal ends
     // the pass, and so does a `no such agent` from the last candidate.
@@ -317,10 +337,72 @@ export class Spawners {
     return next;
   }
 
-  /** Send a request on its spawner's socket when one is open. A request still in the outbox moves to `sent`. */
+  /** When the platform alarm must next look at each open request, for the bound that runs on it now. */
+  deadlines(): number[] {
+    const out: number[] = [];
+    for (const r of this.starts()) {
+      const at = this.bound(r)?.at;
+      if (at !== undefined) out.push(at);
+    }
+    return out;
+  }
+
+  /** The bound that runs on a request now, and the moment it is missed, or none for a request that ended. */
+  private bound(r: StartRequest): { reason: StartMiss; at: number } | undefined {
+    if (startEnded(r)) return undefined;
+    const wait = { reason: 'expired' as const, at: r.at + START_WAIT_MS };
+    const last = r.last?.at ?? r.at;
+    switch (r.state) {
+      case 'sent':
+        // Once the alarm marked the spawner silent, the request waits for it under the day's bound.
+        return r.miss ? wait : { reason: 'unacknowledged', at: Math.min((r.sentAt ?? r.at) + START_ACK_MS, wait.at) };
+      case 'accepted': {
+        // A start-state that still holds the request, sent after the step, says the spawner still works on it.
+        const since = r.reported && r.reported.at > last ? r.reported.at : last;
+        return { reason: 'stalled', at: since + START_ACCEPT_MS };
+      }
+      case 'started':
+        return { reason: 'unconnected', at: last + START_CONNECT_MS };
+      case 'queued':
+        // A spawner that queued the start and sent nothing after it for a day.
+        return { reason: 'expired', at: last + START_WAIT_MS };
+      default:
+        // Stored for an offline spawner, or queued by a busy one.
+        return wait;
+    }
+  }
+
+  /** The platform alarm: mark each request whose bound passed. A miss of the first frame keeps the request to send again
+   * when the spawner reconnects. Every other miss expires it, so the person's next act asks for a new start. `online`
+   * says whether the session has a connection, for a start whose connection the inbox did not see open. */
+  sweep(online: (agent: string) => boolean): void {
+    const now = this.now();
+    for (const r of this.starts()) {
+      const due = this.bound(r);
+      if (!due || due.at > now) continue;
+      if (due.reason === 'unconnected' && online(r.agent)) { this.put({ ...r, state: 'connected', connectedAt: now }); continue; }
+      if (due.reason === 'unacknowledged') this.put({ ...r, miss: { reason: due.reason, at: now } });
+      else this.put({ ...r, state: due.reason === 'unconnected' ? 'unconnected' : 'expired', miss: { reason: due.reason, at: now } });
+    }
+  }
+
+  /** A connection of `agent` opened: each request still open for it ends as `connected`, because its session came back,
+   * whether the spawner started it or it came back another way. A request that waited for a sleeping spawner is then
+   * never sent. */
+  connected(agent: string): void {
+    for (const r of this.starts()) if (r.agent === agent && !startEnded(r)) this.put({ ...r, state: 'connected', connectedAt: this.now() });
+  }
+
+  /** Send a request on its spawner's socket when one is open. A request still in the outbox moves to `sent`, and one the
+   * alarm marked silent starts its 30 seconds again. */
   private send(r: StartRequest): void {
     const open = r.spawner === undefined ? undefined : this.links.get(r.spawner);
     if (!open) return;
+    if (r.miss?.reason === 'unacknowledged') {
+      const { miss: _miss, ...rest } = r;
+      r = { ...rest, sentAt: this.now() };
+      this.put(r);
+    }
     const { id, key, card, agent, harness, session, host, origin, by, why, at } = r;
     const frame: StartFrame = { type: 'start', id, key, card, agent, harness, session, host, origin, by, why, at };
     if (r.state === 'stored') this.put({ ...r, state: 'sent', sentAt: this.now() });

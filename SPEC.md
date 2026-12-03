@@ -1212,10 +1212,11 @@ The card stays a system card, `agent: system`, that the owner answers, and it re
 
 ## Settings
 
-`GET /v1/settings` returns `{allowHtml, maxTagChars, groupBy, pins, requireCard}`. Only the owner changes them, with `PUT /v1/settings`, which takes any of those fields and leaves the others as they are. A change to `pins` may send the whole list, or one pin in `pinAdd` or `pinRemove`, so two devices that pin at the same moment both keep their value. A `requireCard` written there is the one way to name a list of agents, with `mode: agents` and the agents in `agents`. Under `mode: all` no session changes the rule for itself, and `scope: self` with `on: false` answers 400, because a rule that names every agent belongs to the person. `scope: self` refuses `delays` and `reminders` too, because the schedule applies to every agent.
+`GET /v1/settings` returns `{allowHtml, maxTagChars, groupBy, pins, requireCard, resume}`. Only the owner changes them, with `PUT /v1/settings`, which takes any of those fields and leaves the others as they are. A change to `pins` may send the whole list, or one pin in `pinAdd` or `pinRemove`, so two devices that pin at the same moment both keep their value. A `requireCard` written there is the one way to name a list of agents, with `mode: agents` and the agents in `agents`. Under `mode: all` no session changes the rule for itself, and `scope: self` with `on: false` answers 400, because a rule that names every agent belongs to the person. `scope: self` refuses `delays` and `reminders` too, because the schedule applies to every agent.
 
 - `allowHtml` lets a card carry its own HTML and scripts, in a sandboxed frame.
 - `maxTagChars` is the most characters a tag key or value has: 64 unless the owner sets it, and a whole number from 16 to 200. A value outside those bounds gets 400, with a sentence that names them. One value sets the length for a post, for `POST /v1/cards/<id>/tags`, for a default tag, for a tag pin, for the key of a `groupBy`, for a summary, and for the page. A post or a tag write past the limit is refused rather than cut, and its message gives the setting and the number. A tag stored longer, from before the limit existed or before the owner lowered it, stays on its card, and every read shows it cut to the setting. The card keeps the text it stored, and the inbox cuts no tag when it stores one. A pin and a grouping that name a longer tag keep working: the next settings write cuts each to the limit, and the page cuts the same length, so a pin still matches what a summary shows.
+- `resume` says when the inbox asks a spawner to start a session that has no connection ([DP46](PRINCIPLES.md#dp46-a-spawner-starts-a-session-and-the-inbox-starts-none)). `answer`, the default, asks when the person answers or forwards the card. `command` asks only when the person presses **Start this session**. `off` never asks. Another value gets 400, with a sentence that lists the three. A read gives `answer` until the owner chooses, and the inbox doesn't store that default.
 - `groupBy` is the queue's grouping: `none`, `priority`, `agent`, `recency` for last modified, or `tag:<key>` for any tag key a card has. The key `priority` stays reserved, so `tag:priority` gets 400 and `priority` groups by the level. It starts unset, and the queue groups by nothing.
 - `pins` lists the pins, oldest first, at most 20. A tag pin is a `[key, value]` pair, the pair an inbox stored before a person could pin an agent, and an agent pin is `{"agent": "<id>"}`. A stored pair keeps its meaning, so an inbox that pinned values before agent pins shows the same groups. The heading reads the handle that agent's connection reported on its presence row, or the name that starts with that handle, or its session name when the connection reports none, then the same of its newest card, and only then the agent id. A pin puts each matching card in its own group at the top of the queue. It starts unset, so the queue doesn't show a pinned group. A system card, such as a guidance or priority proposal, sits above every pinned group under the heading **Needs your approval**, and it stays out of the pinned groups even when its tags match a pin.
 
@@ -1308,12 +1309,65 @@ A hosted inbox writes its own reports to the `TELEMETRY` binding at its next req
 
 `your-attention telemetry report [--days 30] [--invites FILE]` reads the dataset with the Analytics Engine SQL API, with `CLOUDFLARE_ACCOUNT_ID` and a `CLOUDFLARE_API_TOKEN` that has Account Analytics Read. It prints one line per invite id with the inboxes, active days, sums and the peak distinct counts in one inbox and day. It flags an invite with more than 30 agent processes, 10 tokens or 20 pairing requests in one inbox and day, which suggests a shared or leaked invite code or token. Each line of the invites file is a code, then an optional label. The command hashes each code the same way, and prints the label in place of the id.
 
+## Starting a session for its answer
+
+A spawner is a program on a machine that starts sessions there ([DP46](PRINCIPLES.md#dp46-a-spawner-starts-a-session-and-the-inbox-starts-none)). [Spawners](#spawners) gives its wire. The inbox doesn't start a process. It stores a start request for the card's agent, and the spawner that serves the session's host takes it. A request for a spawner that sleeps waits without one, and the first candidate to say hello takes it.
+
+The answer route takes one more step after the ones [Delivery](#delivery) describes. When the person answers and no connection of the card's agent takes the answer, the inbox stores a start request, with `why: "answer"`, under three conditions. The `resume` setting must be `answer`. The card must name the session's harness and host, from its origin or from the agent's presence row. A paired spawner must list that host and that harness, connected or not. A card whose agent retired with **No agent left** asks for that agent itself. Under `resume: answer` too, when the person hands the card over to an agent that has no connection, the inbox requests a start for that agent, on the host its presence row gives, with `why: "forward"`, the wire's name for a hand-over. A forward sends the other agent a copy and leaves the card where it was, so it starts nothing. A session whose only connection is a consultation still counts as having no connection, and its spawner refuses the start with `consulted now`. A session with a connection under another credential doesn't get a request, because its answer waits for a credential problem that a start can't fix.
+
+A card has at most one open request. A second answer, hand-over or command returns that request, so the spawner sees one key. A request ends when the spawner refuses or fails it, when a bound passes, or when a connection of the session opens. The inbox then records `connectedAt` on it, and the request ends as `connected`, whether the spawner started the session or it came back another way, so a spawner that sleeps never gets it. The next act of the person makes a request under the next number.
+
+`POST /v1/cards/<id>/start` is the card's **Start this session** command, with `why: "command"`. Only the owner may press it, and an agent, extension or spawner token gets 403. Under `resume: off` it answers 409, with a sentence about the setting. It also answers 409 for a card that sends its answer to no session, for a card without a host, harness or session, and for a host that no paired spawner lists. The page offers the command on a card whose session has no connection, when a spawner serves its host, the setting isn't `off`, and no request of the card is under way.
+
+The platform alarm puts four bounds on a request, and writes each miss on it as `miss: {reason, at}`:
+
+- `unacknowledged`: no frame of the spawner arrives within 30 seconds of the send. The request stays `sent`, and it goes again, with 30 more seconds, at the spawner's next hello.
+- `stalled`: no `start-started` or `start-failed` arrives within 5 minutes of the latest `start-accepted`, or of a later `start-state` that still lists the request. The request becomes `expired`.
+- `unconnected`: the session opens no connection within 3 minutes of `start-started`. The request becomes `unconnected`, unless the session has a connection when the alarm runs, which ends the request as connected.
+- `expired`: the request is still stored for an offline spawner 24 hours after the act that made it, it stays `sent` after an `unacknowledged` miss for 24 hours, as when a spawner keeps its socket open and never answers, or the spawner sent `start-queued` and nothing after it for 24 hours. The request becomes `expired`.
+
+A `start-queued` stops the 5-minute bound, and the 24-hour bound covers the queued request. A frame that arrives after an `unacknowledged` miss clears it.
+
+`GET /v1/cards/<id>` carries `start` on a card that waits for a session: `{online, resume, host?, harness?, harnessMissing?, candidate?, request?, spawner?}`. `online` says whether the card's agent has a connection that takes work, and `host` and `harness` are the session's machine and harness. `harnessMissing` is `true` when no spawner is a candidate while a paired spawner lists the host, because its last hello left out the harness. `candidate` is the spawner that would take a request now, and `spawner` is the one that holds `request`, or the first candidate while the request waits for a spawner that sleeps, each as `{connected, connectedAt?, leftAt?}`. `request` is the card's latest start request without the spawner's records: no spawner id, no list of spawners tried, no origin and no `start-state` report. A step of a request rewrites the card's summary, so its `rev` changes and a page fetches the card again.
+
+The page, the terminal client and `card_read` draw one line under the presence pill from `start` and the agent's presence, with `web/start-line.js`. The line speaks of the start and never says that a session ended, stopped or is gone:
+
+| Moment | The line |
+| --- | --- |
+| before the answer, a spawner serves the host, under `resume: answer` | This session has no connection to the inbox. When you answer, the spawner on hawthorne starts it again, and your answer goes to it. |
+| before the answer, under `resume: command` | This session has no connection to the inbox. Press Start this session and the spawner on hawthorne starts it again. Otherwise your answer waits until the session reconnects. |
+| under `resume: off` | This session has no connection to the inbox, so your answer waits until it reconnects. |
+| a paired spawner lists the host, and its last hello left out the harness | This session has no connection to the inbox. The spawner on hawthorne can't start pi sessions, so your answer waits until the session reconnects. |
+| before the answer, no paired spawner lists the host | This session has no connection to the inbox. No spawner on hawthorne connects to this inbox, so your answer waits until the session reconnects. |
+| stored, spawner offline | The inbox has stored your answer. The spawner on hawthorne has been offline since 13:40, so the start waits for it. |
+| sent | Asked the spawner on hawthorne to start this session at 14:02. |
+| accepted | The spawner on hawthorne accepted the start at 14:02, and is starting this session. |
+| queued | The spawner on hawthorne queued the start: 2nd in line, because the machine is busy. |
+| started | Started again on hawthorne at 14:03, in w1:p3. Waiting for it to connect. |
+| connected, after an answer | Started again on hawthorne at 14:03, after your answer. |
+| connected, after a hand-over | Started again on hawthorne at 14:03, after you handed this card over. |
+| connected, after Start this session | Started again on hawthorne at 14:03, after you pressed Start this session. |
+
+Each failure has its own sentence. A refusal gives one sentence per reason, and a reason outside the list shows as given, with its detail:
+
+| Failure | The line |
+| --- | --- |
+| no spawner serves the host, after the answer | No spawner on hawthorne connects to this inbox, so nothing can start this session. Your answer waits for it to reconnect. |
+| `expired`, the spawner offline | The spawner on hawthorne has not connected since 13:40, so the start expired after 24 hours. The inbox has stored your answer. |
+| `expired`, the start queued | The spawner on hawthorne queued the start at 14:02 and has not started it in 24 hours, so the request expired. The inbox has stored your answer. |
+| `unacknowledged` | The spawner on hawthorne took the request at 14:02 and has not answered. It may have stopped. The request goes again when it reconnects. |
+| `stalled` | The spawner on hawthorne began starting this session at 14:02 and has not reported since, so it may have stopped part way. |
+| `start-failed` | The spawner on hawthorne could not start this session: the harness exited with code 1. |
+| `unconnected` | Started on hawthorne at 14:03, but the session has not connected to this inbox. The inbox has stored your answer. |
+| `start-refused`, `transcript gone` | The spawner on hawthorne cannot start this session, because its transcript is no longer on that machine. Forward the card to another agent. |
+| `start-refused`, another reason | The spawner on hawthorne did not start this session: it has no record of it. |
+
 ## Card states
 
 | State | Meaning |
 | -- | -- |
 | `open` | Waits for the person. A card the person handed to another agent is still `open`, and the queue draws it with the cards they are done with, because that agent receives the answer ([A card the person hands over](#a-card-the-person-hands-over)). |
-| `answered` | The inbox stored the answer. Its agent is offline or has not received it yet. |
+| `answered` | The inbox stored the answer. Its agent is offline or has not received it yet. Where a spawner serves the session's machine, the inbox asks it to start the session, as [Starting a session for its answer](#starting-a-session-for-its-answer) describes. |
 | `delivered` | The harness received the answer. |
 | `read` | The model has the answer in its context: the agent called `POST /v1/cards/<id>/ack`. |
 | `closed` | The agent retracted the card or answered it itself, with `POST /v1/cards/<id>/close {kind, outcome}`, the person dismissed it with `POST /v1/cards/<id>/dismiss`, or the card expired. The inbox also closes its own system cards, a pairing request, a priority proposal or a guidance proposal, once it applies the person's answer. |
@@ -1385,6 +1439,8 @@ The inbox also sends a `settings` event to every open agent stream when the requ
 The event carries the whole rule and the tag limit rather than the field that moved, so a session that missed an earlier one still reads what is in force.
 
 The agent addresses take an optional `&channel=off`, which says that the session drops every channel notification, so an answer pushed to it never arrives. The inbox records it on the agent's presence as `channelOff: true`, `GET /v1/state` sends it with the rest of the presence, and the card shows **Channel off** until a connection reports otherwise. The Claude Code channel sends `&channel=off` when the harness command line lacks an entry for this plugin. It reads those options off the harness command line, which is the process above the plugin runner or the shell that starts the server. Each option takes one value, joined with `=` or as the next word. Claude Code treats a comma-separated list as one entry, so `--channels=a,b` registers nothing.
+
+The agent addresses also take an optional `&deliver=off`, which opens a consultation: a harness started on an existing session to ask it questions, which connects as the same agent id and never takes its work. The inbox sends a consultation its `hello` and nothing else. It never sends it an answer, a card the person sent, or a card that moved to the agent, and an answer that waits is not marked `undelivered` because of it. The presence row says `consulting: true` while one is open, and leaves `online` to the connections that take work, so a card whose session has only a consultation open shows **Open as a consultation**. A consultation does not report an origin, so it never relabels the session it consults. A client started with `YOUR_ATTENTION_DELIVER=off` in its environment adds `&deliver=off` to every stream address it opens: the Claude Code channel, the pi extension, OpenCode and `your-attention watch` all stream through the same client. The herdr sidecar ignores the variable, because it answers dialogs for the agent and never consults one.
 
 `--channels` loads the installed plugin that the machine's policy allowlists, written as `plugin:your-attention@<marketplace>`. A bare `server:` entry there registers nothing, while `--dangerously-load-development-channels` loads either form.
 
