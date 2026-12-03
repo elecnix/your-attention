@@ -41,6 +41,9 @@ describe('an extension that connects', () => {
     connect(inbox, second);
     assert.equal(second.length, 1);
     assert.ok(hook(second, inbox.getCard('away').triage!.request!));
+    // The card reached the person while the extension was away, so its re-check records that and it stays on the page.
+    assert.equal(inbox.getCard('away').triage?.again, true);
+    assert.equal(inbox.summaryState().states['away'], 'open');
     assert.equal(inbox.getCard('old').triage?.state, 'skipped');
   });
 

@@ -55,6 +55,9 @@ export function matchCard(terms, summary, detail) {
   return i < 0 ? {} : { snippet: around(fields[i][0], fields[i][1], terms[0]) };
 }
 
+/** The registry name under which the open card registers its matches, which its stylesheet paints. */
+export const SEARCH_HIGHLIGHT = 'search-match';
+
 /** A text split into parts, each flagged when it matches a term. The parts join back into the text. */
 export function highlightParts(text, terms) {
   const t = String(text);

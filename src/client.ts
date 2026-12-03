@@ -215,7 +215,7 @@ export class Client {
       ? `${ev.card.id}:${ev.answer.savedAt}:${ev.answer.forcedAt ?? 0}`
       : ev.type === 'card' ? sentKey(ev)
         : ev.type === 'reassigned' ? noticeKey(ev)
-          : ev.type === 'forwarded' ? departureKey(ev)
+          : ev.type === 'handed-over' || ev.type === 'forwarded' ? departureKey(ev)
             : ev.type === 'returned' || ev.type === 'advice' ? pushbackNoticeKey(ev)
             : undefined;
     if (key === undefined) return true;
@@ -399,29 +399,40 @@ export class Client {
     return Array.isArray(reply?.records) ? reply.records : [];
   }
   ack(id: string): Promise<Answer> { return this.call('POST', `/v1/cards/${encodeURIComponent(id)}/ack`, {}); }
-  /** Tell the inbox the session showed the notice that the card changed hands, so the inbox stops sending it. Call it
-   * only once the notice reached the model: until then the inbox sends it again on each connection. */
-  ackNotice(ev: Extract<AgentEvent, { type: 'reassigned' }>): Promise<Card> {
+  /** Tell the inbox the session showed a notice of a change of hands, so the inbox stops sending it. Call it only once
+   * the notice reached the model: until then the inbox sends it again on each connection. `notice` is the name the
+   * notice arrived under, since an inbox of an earlier release knows only its own names. */
+  private ackHandoverNotice(ev: { card: { id: string }; at: number }, notice: string, release: () => void): Promise<Card> {
     // The move's time names which change of hands the session showed, so a late acknowledgment of an earlier move
-    // never marks a later one read.
-    const at = ev.at;
-    // An acknowledgment that fails leaves the notice unread in the inbox, which sends it again on the next connection,
-    // so this process lets that copy through.
-    return this.ackOrRelease<Card>(`/v1/cards/${encodeURIComponent(ev.card.id)}/ack`, { notice: 'reassigned', at }, () => this.releaseNotice(ev));
+    // never marks a later one read. An acknowledgment that fails leaves the notice unread in the inbox, which sends it
+    // again on the next connection, so this process lets that copy through.
+    return this.ackOrRelease<Card>(`/v1/cards/${encodeURIComponent(ev.card.id)}/ack`, { notice, at: ev.at }, release);
+  }
+  /** The card arrived to this session because its agent retired, or the person handed it over. */
+  ackNotice(ev: Extract<AgentEvent, { type: 'reassigned' }>): Promise<Card> {
+    return this.ackHandoverNotice(ev, 'reassigned', () => this.releaseNotice(ev));
   }
   /** Forget a notice this process handed on but could not get acknowledged, so the copy the inbox sends on the next
    * connection reaches the handler instead of being dropped as one already seen. */
   releaseNotice(ev: Extract<AgentEvent, { type: 'reassigned' }>): void { this.seen.delete(noticeKey(ev)); }
-  /** Tell the inbox the session showed the notice that the person forwarded its card away, so the inbox stops sending
-   * it. The move's time names which forward the session read, so a late acknowledgment never marks a later one. */
-  ackDeparture(ev: Extract<AgentEvent, { type: 'forwarded' }>): Promise<Card> {
-    const at = ev.at;
-    return this.ackOrRelease<Card>(`/v1/cards/${encodeURIComponent(ev.card.id)}/ack`, { notice: 'forwarded', at }, () => this.releaseDeparture(ev));
+  /** The person handed this session's card over to another agent, so the answer goes elsewhere from now on. */
+  ackDeparture(ev: Departure): Promise<Card> {
+    return this.ackHandoverNotice(ev, ev.type, () => this.releaseDeparture(ev));
   }
-  releaseDeparture(ev: Extract<AgentEvent, { type: 'forwarded' }>): void { this.seen.delete(departureKey(ev)); }
-  /** The person forwards a card to another agent, which takes it and its answer. */
-  forward(id: string, agent: string): Promise<Card> {
-    return this.call('POST', `/v1/cards/${encodeURIComponent(id)}/forward`, { to: agent });
+  releaseDeparture(ev: Departure): void { this.seen.delete(departureKey(ev)); }
+  /** The person hands a card to another agent, which takes the card and its answer. */
+  handOver(id: string, agent: string, note?: string): Promise<Card> {
+    return this.handTo('hand-over', id, agent, note);
+  }
+  /** The person forwards a copy of a card to another agent, with the note they write. The card stays where it is, so
+   * this session keeps its answer: the copy is a card of the person's, and it arrives as one. */
+  forward(id: string, agent: string, note?: string): Promise<SentCard> {
+    return this.handTo('forward', id, agent, note);
+  }
+  /** The two actions a person has on someone else's card, which post one body to a route of their own. A hand-over
+   * answers the card it moved, and a forward the record of the copy it sent. */
+  private handTo<T>(action: 'forward' | 'hand-over', id: string, agent: string, note?: string): Promise<T> {
+    return this.call('POST', `/v1/cards/${encodeURIComponent(id)}/${action}`, { to: agent, ...(note ? { note } : {}) });
   }
   /** Tell the inbox the session has the card the person sent it, so the inbox stops sending it. Call it only once the
    * card reached the model: until then the inbox sends it again on each connection. */
@@ -524,6 +535,12 @@ export class Client {
     // A retry after a failure waits longer each time, so an inbox that is down, or that refuses a transport,
     // is not woken once a second forever. A transport that ran to its end resets the count.
     let failures = 0;
+    // A refusal that no attempt clears, such as a route this build will never serve, must not retry for ever: after
+    // this many in a row the stream gives up, says so, and the inbox marks the session's channel lost.
+    let refusals = 0;
+    // A test can lower this, as it lowers the channel's retry window, so the bounded case does not spend a minute of
+    // backoff proving a count.
+    const REFUSALS_BEFORE_LOST = Math.max(1, Number(process.env['YOUR_ATTENTION_STREAM_REFUSALS']) || 8);
     const backoff = (): number => {
       const base = Math.min(30_000, 1000 * 2 ** Math.min(Math.max(failures, 1) - 1, 5));
       return Math.round(base * (0.8 + Math.random() * 0.4));
@@ -570,7 +587,7 @@ export class Client {
               wait = noStream.has(url) ? (failures++, backoff()) : 0;
             }
           }
-          if (ran) failures = 0;
+          if (ran) { failures = 0; refusals = 0; }
         } catch (e) {
           if (signal.aborted) return;
           const status = (e as { status?: number }).status;
@@ -581,10 +598,23 @@ export class Client {
             noStream.add(url);
             failures++;
             wait = backoff();
-          } else if (status === 401 || status === 403 || status === 404) {
-            // A token or address the inbox refuses stays refused: report it instead of retrying forever.
-            throw e;
+          } else if (status === 401 || status === 403) {
+            // A token the inbox refuses stays refused whatever this process does, so the stream ends here and the
+            // session hears why. Everything else this loop meets is one a later attempt can clear.
+            throw new TokenRefused(agent, status);
           } else {
+            // A 404 or a 503 is an inbox being upgraded, or a route the build on the other end lacks. The first clears
+            // on a later attempt and the second does not, so the stream keeps trying and says when it has tried enough.
+            // Only an answer the inbox gave is a refusal. A link that never answered, or a network that is down, is a
+            // different failure: a run of those must not add up to a lost channel that the person then reads.
+            if (status !== undefined) {
+              refusals++;
+              if (refusals >= REFUSALS_BEFORE_LOST) {
+                const why = `the inbox refused this session's stream ${refusals} times (HTTP ${status})`;
+                await this.reportLost(agent, why).catch(() => {});
+                throw new StreamLost(agent, why);
+              }
+            }
             link++;
             failures++;
             wait = backoff();
@@ -597,6 +627,17 @@ export class Client {
       // A stream that ends by a refusal returns without an abort, and the watch must end with it.
       clearInterval(watch);
     }
+  }
+
+  /** Tell the inbox that this session's channel stopped, so the person reads a lost channel and not an agent that is
+   * away. Best effort: the inbox may be the thing that cannot answer. */
+  private async reportLost(agent: string, why: string): Promise<void> {
+    await fetch(`${this.url}/v1/agents/${encodeURIComponent(agent)}/lost`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${this.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ why }),
+      signal: AbortSignal.timeout(5000),
+    });
   }
 
   private async answers(url: string): Promise<boolean> {
@@ -689,9 +730,14 @@ function noticeKey(ev: Extract<AgentEvent, { type: 'reassigned' }>): string {
   return `reassigned:${ev.card.id}:${ev.at}`;
 }
 
-/** The key that tells one forward away from this session from another: the card and the time the person moved it. */
-function departureKey(ev: Extract<AgentEvent, { type: 'forwarded' }>): string {
-  return `forwarded:${ev.card.id}:${ev.at}`;
+/** The notice that says this session's card changed hands: the name this release gives it, and the one an inbox of an
+ * earlier release still sends. */
+export type Departure = Extract<AgentEvent, { type: 'handed-over' | 'forwarded' }>;
+
+/** The key that tells one hand-over away from this session from another: the card and the time the person moved it. The
+ * name the notice arrived under is no part of it, so a copy replayed under the other name is still one notice. */
+function departureKey(ev: Departure): string {
+  return `handed-over:${ev.card.id}:${ev.at}`;
 }
 
 /** The key that tells one triage pushback from another: the card and the record the inbox wrote, never the card's
@@ -720,6 +766,23 @@ function filterParams(opts: SearchFilters & { q?: string }): string {
   if (opts.cursor) p.set('cursor', opts.cursor);
   const query = p.toString();
   return query ? `?${query}` : '';
+}
+
+/** A channel whose stream the inbox kept refusing, until the client gave up. No retry clears it, so the session stops
+ * listening and hears why; the inbox marks its presence row as a lost channel for the person. */
+class StreamLost extends Error {
+  constructor(agent: string, why: string) {
+    super(`${why}, so ${agent} stops listening until its session starts again`);
+  }
+}
+
+/** A credential the inbox refused, which no retry clears: the session stops listening, and the message says why. */
+class TokenRefused extends Error {
+  readonly status: number;
+  constructor(agent: string, status: number) {
+    super(`the inbox refused this token for ${agent} (HTTP ${status}), so this session stops listening; pair again with a token this inbox minted`);
+    this.status = status;
+  }
 }
 
 /** A transport the inbox answered with an HTTP status instead of a stream, so the loop can tell permanent from transient. */
@@ -759,25 +822,32 @@ export function describeSentCard(ev: Extract<AgentEvent, { type: 'card' }>, base
     return `- ${image.name ?? 'an image'}${url ? `: ${url}` : ''}${until ? ` (expires ${until})` : ''}`;
   });
   const appendix = images.length ? `\n\nThe address of each image answers until it expires:\n${images.join('\n')}` : '';
-  return `The person sent this session a card, ${ev.card.id}: "${ev.card.title}"${text}${appendix} Reply with a card of your own if there is something to say, and carry on with what you were doing.`;
+  // A copy the person forwarded names the card it carries and the address that opens it, so the session reads whose
+  // question this is, without asking the person which card they meant. The card's own text already says what it is and
+  // who keeps it, so this line adds the address and nothing it repeats.
+  const original = ev.forwardOf
+    ? `\n\nIt is a copy of card ${ev.forwardOf.id}.${base ? ` That card opens at ${new URL(`#card=${encodeURIComponent(ev.forwardOf.id)}`, `${base.replace(/\/$/, '')}/`).toString()}` : ''}`
+    : '';
+  return `The person ${ev.forwardOf ? 'forwarded this session' : 'sent this session'} a card, ${ev.card.id}: "${ev.card.title}"${text}${appendix}${original} Reply with a card of your own if there is something to say, and carry on with what you were doing.`;
 }
 
-/** The one line a session hears when the inbox gives it a card whose agent retired, or one the person forwarded to it. */
+/** The one line a session hears when the inbox gives it a card whose agent retired, or one the person handed over. */
 export function describeReassigned(ev: Extract<AgentEvent, { type: 'reassigned' }>): string {
   if (ev.by === 'person') {
-    // The note the person wrote with the forward rides on the move it belongs to, and this line carries it so the agent
-    // reads what they wanted to say without asking for anything.
+    // The note the person wrote with the hand-over rides on the move it belongs to, and this line carries it so the
+    // agent reads what they wanted to say without asking for anything.
     const note = ev.card.reassignedFrom?.find((r) => r.at === ev.at)?.note;
     const said = note ? ` They left this note with it:\n${note}\n` : '';
-    return `The person forwarded card ${ev.card.id} ("${ev.card.title}") from ${ev.from} to this session, so its answer comes here now.${said} Read the card as theirs, answer it if it asks you something, and act on the answer as you would on the answer to your own card.`;
+    return `The person handed card ${ev.card.id} ("${ev.card.title}") from ${ev.from} over to this session, so its answer comes here now.${said} Read the card as theirs, answer it if it asks you something, and act on the answer as you would on the answer to your own card.`;
   }
   return `Card ${ev.card.id} ("${ev.card.title}") was reassigned to you because ${ev.why}: it was ${ev.from}'s, and you are its nearest living ancestor. The answer comes to this session now.`;
 }
 
-/** The one line a session hears when the person forwards its card to another agent, so it stops waiting for an answer
- * that goes elsewhere. */
-export function describeForwarded(ev: Extract<AgentEvent, { type: 'forwarded' }>): string {
-  return `The person forwarded card ${ev.card.id} ("${ev.card.title}") from this session to ${ev.to}, so the answer goes there now. Stop waiting for it: do not patch or close the card, and post a new card, with follows: "${ev.card.id}", if its question needs you again.`;
+/** The one line a session hears when the person hands its card over to another agent, so it stops waiting for an answer
+ * that goes elsewhere. A forward tells it nothing: the card it holds never moves, so a copy of it belongs to the person
+ * and the session keeps its answer. */
+export function describeHandedOver(ev: Departure): string {
+  return `The person handed card ${ev.card.id} ("${ev.card.title}") from this session over to ${ev.to}, so the answer goes there now. Stop waiting for it: do not patch or close the card, and post a new card, with follows: "${ev.card.id}", if its question needs you again.`;
 }
 
 /** How each close kind reads in a late answer's first line, said to the agent that closed the card. */

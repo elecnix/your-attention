@@ -4,7 +4,7 @@ import { randomId } from './crypto.ts';
 import { fileLinkPaths, folderFilePath } from './file-links.ts';
 import { parseSessionLink } from './session-link.ts';
 import type { FailurePolicy, HookName, ScreenMode, Verdict } from './hooks.ts';
-import { Inbox, InboxError, MAX_ATTACHMENT_BYTES, attachmentType, publicCard, type Caller, type PushInput, type SearchFilters } from './inbox.ts';
+import { attachmentType, Inbox, InboxError, MAX_ATTACHMENT_BYTES, publicCard, publicPresence, type Caller, type PushInput, type SearchFilters } from './inbox.ts';
 import { UNLOCK_HEADER, UNLOCK_IDLE_MS, pinKeyError, validKey, type PinKey } from './pin.ts';
 import { PasskeyError, type Registration } from './passkey.ts';
 import type { Source } from './telemetry.ts';
@@ -347,7 +347,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     if (me.role === 'spawner') return json({ error: 'a spawner token opens only its socket at /v1/ws?spawner=<id>' }, 403);
     // A full inbox takes the writes that free space or answer cards, and the reply route, which writes nothing, and the
     // preview, which stores nothing, and refuses the rest.
-    const frees = method === 'DELETE' || pinRoute || (method === 'POST' && (a === 'reset' || a === 'archive' || a === 'logout' || a === 'person' || a === 'preview' || c === 'close' || c === 'dismiss' || c === 'return' || c === 'answer' || c === 'reply' || c === 'file-ticket' || c === 'revoke' || a === 'secrets'));
+    const frees = method === 'DELETE' || pinRoute || (method === 'POST' && (a === 'reset' || a === 'archive' || a === 'logout' || a === 'person' || a === 'preview' || c === 'close' || c === 'dismiss' || c === 'return' || c === 'answer' || c === 'reply' || c === 'file-ticket' || c === 'revoke' || a === 'secrets' || (a === 'agents' && c === 'lost')));
     if (method !== 'GET' && !frees && inbox.storageFull()) return json({ error: 'this inbox is full: remove cards, templates or widgets to make room' }, 507);
     // A message that arrives over two links, or again after a retry, is applied once: the inbox
     // keeps the first result for each x-message-id, per client.
@@ -472,6 +472,11 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
 
     if (method === 'GET' && a === 'state') { owner(); return json(inbox.summaryState()); }
     if (method === 'GET' && a === 'agents' && !b) { owner(); return json(inbox.findAgents(url.searchParams.get('q') ?? '')); }
+    // A session whose stream gave up says so, and the person reads a lost channel rather than an agent that is away.
+    if (method === 'POST' && a === 'agents' && b && c === 'lost') {
+      const body = (await readJson<{ why?: unknown } | null>(req, BODY_LIMIT.open)) ?? {};
+      return json(publicPresence(inbox.reportLost(me, b, String(body.why ?? ''))));
+    }
     if (method === 'POST' && a === 'archive' && !b) return json(inbox.archive(me));
     if (method === 'POST' && a === 'sign-in-codes' && !b) return json(inbox.createSignInCode(me), 201);
     if (method === 'GET' && a === 'addresses' && !b) { owner(); return json({ addresses: options.networkAddresses?.() ?? [] }); }
@@ -866,8 +871,9 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
         case 'ack':
           // `{notice: "reassigned", at}` acknowledges the notice of the change of hands at `at`, and leaves the answer alone.
           if (body?.['notice'] === 'reassigned') return json(inbox.ackNotice(me, b, body['at']));
-          // The agent the person forwarded a card away from hears it on its own stream, and acknowledges that notice here.
-          if (body?.['notice'] === 'forwarded') return json(inbox.ackDeparture(me, b, body['at']));
+          // The agent the person handed a card away from hears it on its own stream, and acknowledges that notice here.
+          // An inbox before this wrote `forwarded` for the same notice, so a session that read that one still answers.
+          if (body?.['notice'] === 'handed-over' || body?.['notice'] === 'forwarded') return json(inbox.ackDeparture(me, b, body['at']));
           return json(inbox.ack(me, b));
         case 'patch':
           // pullRequests is its own parameter, beside the text edits: null or an empty array clears it, and leaving it out
@@ -884,9 +890,13 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
           return json(publicCard(inbox.claim(me, b, String(body['agent'] ?? ''))));
         case 'reassign':
           return json(publicCard(inbox.reassign(me, b, body ?? {})));
+        case 'hand-over':
+          // The person hands the card itself to an agent they pick, which takes it and its answer.
+          return json(publicCard(inbox.handOver(me, b, body ?? {})));
         case 'forward':
-          // The person hands a waiting card to an agent they pick, which takes it and its answer.
-          return json(publicCard(inbox.forward(me, b, body ?? {})));
+          // The person forwards a copy of the card to an agent they pick, with the note they write. The card stays with
+          // its own agent, which keeps its answer, and nothing tells it the card moved, because nothing moved.
+          return json(await inbox.forward(me, b, body ?? {}), 201);
         case 'draw-fault':
           return json(publicCard(inbox.drawFault(me, b, body)));
         case 'return':

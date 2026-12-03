@@ -4,12 +4,13 @@ import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api,
 import { PasskeyForm, PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
 import { OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardProse, ForwardCard, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState, waitingAnswer } from './components.js';
-import { after, agentName, attribution, buildQueue, groupByFits, movePin, notifies, reassignments, samePin, SECTION_ID } from './queue.js';
+import { after, agentName, attribution, buildQueue, drawnCards, groupByFits, movePin, notifies, reassignments, samePin, SECTION_ID } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
 import { sweepNotices } from './push.js';
 import { TemplatesLink } from './saved-view.js';
 import { cardDetails, linkIds, linkLookup, ownLinkIds, summaryOutcome } from './details.js';
 import { highlightParts, matchCard, searchTerms } from './search.js';
+import { clearCardHighlight, highlightCard } from './card-highlight.js';
 import { arrivals, notifiable, readFocusMode, releaseNotice } from './focus.js';
 import { IS_MAC, bindSkipKey, inField } from './shortcuts.js';
 import { Anchors, clearRemarks, readRemarks } from './remarks.js';
@@ -68,6 +69,8 @@ export function App() {
   // The search field filters the queue in the browser, so it never asks the inbox for anything. Command+K (Control+K off a Mac) focuses it.
   const [query, setQuery] = React.useState('');
   const searchRef = React.useRef(null);
+  // The words the queue filters by, and the card on screen marks, as a value that a layout effect can follow.
+  const terms = React.useMemo(() => searchTerms(query), [query]);
   // Where focus was before the shortcut moved it, so Escape can give it back.
   const beforeSearchRef = React.useRef(null);
   const [up, setUp] = React.useState(false);
@@ -537,6 +540,59 @@ export function App() {
     if (y != null) { store.del('scroll:y'); requestAnimationFrame(() => window.scrollTo(0, y)); }
   }, [!!state]);
 
+  // The card on screen marks every word the search matched, in the fill the queue's own <mark> takes (web/card-highlight.js).
+  // The marks are ranges in the browser's highlight registry, never elements, so a field the person types in keeps its
+  // text and its caret, and a query typed after a card opened never moves the page under them: only the card that opens
+  // under a query scrolls to its first match, and only when that match is out of sight. The card is drawn again as its
+  // whole copy arrives, so one observer marks the new text without waiting for the next draw of the page.
+  const markedCardRef = React.useRef(null);
+  const scrollMarkRef = React.useRef(null);
+  const markKeyRef = React.useRef('');
+  React.useLayoutEffect(() => {
+    const box = document.querySelector('.focus-card');
+    const id = box && box.getAttribute('data-card');
+    const key = terms.join(' ');
+    markKeyRef.current = key;
+    if (id !== markedCardRef.current) {
+      markedCardRef.current = id;
+      scrollMarkRef.current = id && terms.length ? id : null;
+    }
+    if (!box || !id || !terms.length) { clearCardHighlight(); return; }
+    let frame = 0;
+    let scrollFrame = 0;
+    const run = () => {
+      frame = 0;
+      const ranges = highlightCard(box, terms);
+      if (scrollMarkRef.current !== id) return;
+      // The card's first pass with an id has its whole copy drawn, so it decides whether to scroll: a card that matches
+      // only text it does not draw marks nothing now, and a query typed later must not move the page then (DP5).
+      scrollMarkRef.current = null;
+      if (!ranges.length) return;
+      // The card scrolls its own top into view in this same frame, ahead of this callback, so the match is measured
+      // here, after that scroll: a relative scroll measured before would add to it and push the match off the screen.
+      // The ranges are registered again first, since a draw between the mark and this frame leaves them in text that
+      // has left the page. The match itself is measured, not the paragraph that holds it: a long paragraph centred in
+      // the window can still leave its last line off the screen. A query typed in this frame draws its own marks, and
+      // the frame that belonged to the old one has nothing left to place, so the draw stops it and the cleanup cancels it.
+      scrollFrame = requestAnimationFrame(() => {
+        scrollFrame = 0;
+        if (markKeyRef.current !== key) return;
+        const fresh = highlightCard(box, terms);
+        const one = fresh[0] && fresh[0].getBoundingClientRect();
+        if (!one || (one.top >= 0 && one.bottom <= window.innerHeight)) return;
+        window.scrollBy(0, one.top - (window.innerHeight - one.height) / 2);
+      });
+    };
+    run();
+    const watch = new MutationObserver(() => { if (!frame) frame = requestAnimationFrame(run); });
+    watch.observe(box, { childList: true, subtree: true, characterData: true });
+    return () => {
+      watch.disconnect();
+      if (frame) cancelAnimationFrame(frame);
+      if (scrollFrame) cancelAnimationFrame(scrollFrame);
+    };
+  });
+
   // Focus mode hides everything but the card, through a class on the body. Entering it keeps the part of the card the
   // person read at the top of the screen, and leaving it scrolls the page and the queue back to where they were.
   React.useLayoutEffect(() => {
@@ -585,12 +641,13 @@ export function App() {
   const { byId, st, levelOf, label, waiting, pending, tagKeys, dealt } = all;
   // A search shows the cards that match, from the summaries and from every whole card the page has fetched. The counts that
   // belong to the whole inbox, such as how many cards Clear removes, still come from the unfiltered queue.
-  const terms = searchTerms(query);
   const matches = new Map();
   if (terms.length) for (const c of state.cards) { const m = matchCard(terms, c, details.get(c)); if (m) matches.set(c.id, m); }
-  const { systems, pinned: pinnedGroups, outbox, sent, groups, order } = terms.length
-    ? buildQueue({ ...awaitingAnswer(state, sending), cards: state.cards.filter((c) => matches.has(c.id)) }, groupBy, pins, collapsedGroups)
-    : all;
+  const found = terms.length ? buildQueue({ ...awaitingAnswer(state, sending), cards: state.cards.filter((c) => matches.has(c.id)) }, groupBy, pins, collapsedGroups) : all;
+  const { systems, pinned: pinnedGroups, outbox, sent, groups, order } = found;
+  // The count above the search reads the queue it filtered, so it never promises a card the list refuses to draw: a card
+  // triage is still checking has no row, and a card the person never had counts for nothing.
+  const hits = terms.length ? drawnCards(found) : 0;
   const visible = state.cards;
   const levels = state.levels || [];
   // The tab icon gets a red dot while a card waits for you.
@@ -885,7 +942,7 @@ export function App() {
     },
   });
   const queue = h('nav', { className: 'queue' },
-    terms.length > 0 && h('div', { className: 'search-count', role: 'status' }, matches.size ? `${matches.size} card${matches.size === 1 ? '' : 's'} match${matches.size === 1 ? 'es' : ''}` : 'No card matches'),
+    terms.length > 0 && h('div', { className: 'search-count', role: 'status' }, hits ? `${hits} card${hits === 1 ? '' : 's'} match${hits === 1 ? 'es' : ''}` : 'No card matches'),
     h('div', { className: 'queue-head' },
       h('label', { className: 'group-by' }, 'Group by ',
       h('select', { value: groupBy, onChange: (e) => { setGroupBy(e.target.value); saveSettings({ groupBy: e.target.value }); } },
@@ -957,7 +1014,7 @@ export function App() {
     const recommendationText = (text) => h(LinkedText, { ...links, text, diagrams: current.kind !== 'system', files: current.localFiles ? current.id : undefined });
     // A body's prose draws as the card's text does, and keeps the heading levels it writes, as a body always drew them.
     const proseText = (text) => h(LinkedText, { ...links, text, diagrams: current.kind !== 'system', files: current.localFiles ? current.id : undefined, headings: 0 });
-    const card = h('div', { className: 'focus-card', ref: (el) => {
+    const card = h('div', { className: 'focus-card', 'data-card': current.id, ref: (el) => {
       cardBoxRef.current = el;
       if (!el || scrollToRef.current !== current.id) return;
       scrollToRef.current = null;
@@ -988,16 +1045,17 @@ export function App() {
       current.archivedAt && h('div', { className: 'note' }, `Cleared on ${new Date(current.archivedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}. It takes no answer.`),
       who.from && h('div', { className: 'from' }, `From ${who.from}`),
       // A card that changed hands says so, each time, with why: one that moved silently would read as the new agent's own.
-      // A forward the person wrote a note with shows the note under the line, so they read what they said with it.
+      // A hand-over the person wrote a note with shows the note under the line, so they read what they said with it.
       reassignments(current, state.cards, state.presence).flatMap((r) => [
         h('div', { className: 'note reassigned', key: `reassigned-${r.at}` }, `${r.text} · ${time(r.at)}`),
-        r.note && h('div', { className: 'note forward-note-text', key: `forward-note-${r.at}` }, r.note),
+        r.note && h('div', { className: 'note hand-over-note-text', key: `hand-over-note-${r.at}` }, r.note),
       ]),
-      // A card on screen goes to an agent the person picks, whatever state it is in: the card reopens and its answer goes
-      // to the agent that took it. A blocked or dialog card keeps its own session, whose prompt takes the answer, a system
-      // card takes none at all, and a cleared card is no longer the person's to move.
-      !current.archivedAt && !current.dialog && current.kind !== 'system' && current.kind !== 'blocked' && current.deliver !== 'none'
-        && h(ForwardCard, { key: `forward:${current.id}`, card: current, state }),
+      // A card on screen goes to an agent the person picks, whatever state it is in. A forward sends a copy, so it
+      // changes nothing about the card and every card that shows it offers one. A hand-over moves the card itself: a
+      // blocked or dialog card keeps its own session, whose prompt takes the answer, a system card takes none at all, and
+      // a cleared card is no longer the person's to move.
+      !current.archivedAt && current.kind !== 'system'
+        && h(ForwardCard, { key: `forward:${current.id}`, card: current, state, movable: !current.dialog && current.kind !== 'blocked' && current.deliver !== 'none' }),
       // The pane button lives on this line, so a card that can open its session draws it even when the From line already
       // named everything the line would say.
       (who.where || who.herdr || (o.herdrPane && current.kind !== 'blocked')) && h('div', { className: 'origin' },

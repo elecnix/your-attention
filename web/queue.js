@@ -99,9 +99,9 @@ function leftWithoutAgent(card) {
   return last && !last.to && last.from === card.agent ? last : null;
 }
 
-// Each time a card changed hands, oldest first, worded for the person: a move the person made reads as a forward, and a
+// Each time a card changed hands, oldest first, worded for the person: a move the person made reads as theirs, and a
 // retirement says why. A change that found no living agent is not here: the card's presence notice says it, once. A
-// forward the person wrote a note with keeps the note on the entry, so the card shows what they said with it.
+// hand-over the person wrote a note with keeps the note on the entry, so the card shows what they said with it.
 export function reassignments(card, cards, presence = {}) {
   const all = card.reassignedFrom || [];
   // The agent that posted the card may have no other card left to name it, and the card's origin still names it.
@@ -113,9 +113,9 @@ export function reassignments(card, cards, presence = {}) {
   return all.filter((r) => r.to).map((r) => ({
     at: r.at,
     text: r.by === 'person'
-      ? `Forwarded from ${name(r.from)} to ${name(r.to)} by you`
+      ? `Handed over from ${name(r.from)} to ${name(r.to)} by you`
       : `Reassigned from ${name(r.from)} to ${name(r.to)}, because ${r.why}`,
-    // Only a move that carries a note has the key, so every card forwarded before notes reads exactly as it did.
+    // Only a move that carries a note has the key, so every card moved before notes reads exactly as it did.
     ...(r.note ? { note: r.note } : {}),
   }));
 }
@@ -128,6 +128,9 @@ export function presenceOf(card, state) {
   const left = leftWithoutAgent(card);
   if (left) return ['off', `No agent left: ${left.why}, and no agent above it is alive. The answer waits until another session takes the card`];
   const p = state.presence[card.agent];
+  // The session still runs: it stopped listening because the inbox kept refusing its stream, so the person reads a lost
+  // channel and not an agent that is away.
+  if (p && p.lost) return ['off', `Channel lost: ${p.lost.why}. Restart the session to listen again`];
   if (!p || !p.online) {
     // An orphaned card, and one whose answer the owner already holds, has no session coming back for it, so the answer
     // is kept for whichever session takes the card. The card's state label says nothing more, so the person reads one
@@ -150,20 +153,45 @@ export function waitingAnswer(answer) {
   return answer.undelivered || 'Not delivered yet: its session is not connected';
 }
 
+/** A span of time in the units the inbox writes its own waits in: `30 s`, `5 min 10 s`, `10 min`. It reads the same
+ * milliseconds the inbox's `waitText` in src/core/hooks.ts reads, and `test/unit/triage-status.test.ts` holds the two
+ * together, since the page cannot import that module. */
+export function spanText(ms) {
+  const s = Math.max(0, Math.round(Number(ms) / 1000));
+  if (s < 60) return `${s} s`;
+  const min = Math.floor(s / 60);
+  const rest = s % 60;
+  return rest ? `${min} min ${rest} s` : `${min} min`;
+}
+
 /** How triage treated a card, for the badge in its header: `none` when no extension checked it, `checking` while one is
  * deciding, `done` when one did, and `bypass` when a pass reported that a bypass code skipped the checks. The second
- * value is the sentence the badge shows as its tooltip. */
+ * value is the sentence the badge shows as its tooltip, which says how long the run took when the inbox recorded that. */
 export function triageState(card) {
   const t = card.triage;
   const by = t && t.by ? t.by : 'an extension';
-  if (t && t.bypass) return ['bypass', `Bypassed: ${by} ran no checks, because the agent used a bypass code`];
+  const span = t && typeof t.tookMs === 'number' ? ` in ${spanText(t.tookMs)}` : '';
+  const why = String((t && t.reason) || '').trim();
+  if (t && t.timedOut) {
+    // The badge says what the run did not do, with the time the sweep measured: the wait the inbox set is in the
+    // card's own note, and the duration here is the one that run actually took. A card from an inbox that stored no
+    // span shows none rather than one worked out from a timestamp.
+    const after = typeof t.tookMs === 'number' ? ` after ${spanText(t.tookMs)}` : '';
+    const held = t.state === 'held';
+    return ['done', `Triage did not check this card: ${by} timed out${after}${held ? ', and its policy holds the card' : ', so the card went through'}`];
+  }
+  if (t && t.bypass) return ['bypass', `Bypassed: ${by} ran no checks${span}, because the agent used a bypass code`];
   if (!t || t.state === 'skipped') return ['none', `Not triaged: ${(t && t.reason) || 'no triage extension checked this card'}`];
-  if (t.state === 'pending') return ['checking', `Not triaged yet: ${by} is checking this card`];
-  const why = String(t.reason || '').trim();
+  if (t.state === 'pending') return ['checking', t.again ? `${by} is checking this card again, after you already had it` : `Not triaged yet: ${by} is checking this card`];
   const short = why && why.length <= 140 ? ` (${why.replace(/\.$/, '')})` : '';
-  if (t.state === 'returned') return ['done', `Triaged by ${by}: it sent this card back to its agent${short}`];
-  if (t.state === 'held') return ['done', `Triaged by ${by}: it held this card${short}`];
-  return ['done', `Triaged by ${by}${short}`];
+  if (t.state === 'returned') return ['done', `Triaged by ${by}${span}: it sent this card back to its agent${short}`];
+  if (t.state === 'held') return ['done', `Triaged by ${by}${span}: it held this card${short}`];
+  // A pass may carry advice, which the card keeps beside its returns: the badge says so, since advice is the one
+  // outcome whose reason the person does not read under the card. Only the deciding extension's own advice counts,
+  // because another extension may advise the same version and the badge would credit the triager with its words.
+  const advice = (card.pushback || []).find((p) => p && p.kind === 'advice' && p.by === t.by && (card.version === undefined || p.version === card.version));
+  const tip = advice ? `: it passed this card with advice (${String(advice.reason || '').trim().replace(/\.$/, '')})` : '';
+  return ['done', `Triaged by ${by}${span}${tip}${advice ? '' : short}`];
 }
 
 /** The queue for GET /v1/state, grouped by nothing, priority, agent or tag:<key>./** The queue for GET /v1/state, grouped by nothing, priority, agent or tag:<key>. `pins` lists the pins, oldest first: a tag pin as [key, value], an agent pin as {agent}. `collapsed` holds the ids of the groups the person muted, each the group's kind and value. */
@@ -310,3 +338,7 @@ export function after(order, id) {
   const rest = i < 0 ? order : [...order.slice(i + 1), ...order.slice(0, i)];
   return (rest[0] || {}).id || null;
 }
+
+/** How many cards a queue draws, which is what a search above it counts. A card in `in-triage` has no row and no
+ * heading, so the count leaves it out: a count that promises a card the list refuses to draw is a lie. */
+export const drawnCards = (queue) => Object.keys(queue.groupOf).length;
