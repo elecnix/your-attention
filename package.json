@@ -52,6 +52,7 @@
     "prepack": "node scripts/pack-sources.js"
   },
   "dependencies": {
+    "@jitl/quickjs-wasmfile-release-sync": "^0.32.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@openuidev/browser-bundle": "0.2.1",
     "@openuidev/lang-core": "1.0.1",
@@ -59,6 +60,7 @@
     "dompurify": "3.4.17",
     "mermaid": "12.4.0",
     "qrcode-generator": "2.0.4",
+    "quickjs-emscripten-core": "^0.32.0",
     "ws": "8.22.0"
   },
   "devDependencies": {

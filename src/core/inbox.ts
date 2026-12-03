@@ -15,6 +15,7 @@ import { GRANT_MAX_MS, type AccessGrant, type SecretQuery, type SecretSources, t
 import { endReason, endSecret, initialCeiling, isGrantValue, MAX_RETENTION_MS, newSecretId, noteOpened, sameSealed, secretInfo, secretLive, TOMBSTONE_MS } from './secret-records.ts';
 import { MAX_DIAGRAMS, bodyProblemsMessage, checkDiagrams, diagramMessage, findDiagrams, requireChecked, type CheckedDiagrams, type DiagramCheck } from './diagrams.ts';
 import { BUILTIN_WIDGETS, distinctWidgets, expandWidgets, fill, placementMessage, placementsIn, respond, type WidgetSource } from './widgets.ts';
+import { EXTENSION_ANSWER_BUDGET_MS, EXTENSION_MEMORY_BYTES, EXTENSION_MEMORY_MAX_BYTES, EXTENSION_MEMORY_MIN_BYTES, EXTENSION_TIMEOUT_MAX_MS, EXTENSION_TIMEOUT_MIN_MS, EXTENSION_TIMEOUT_MS, clampNumber, extensionValues, runExtension } from './extensions.ts';
 import { WAITING_STATES, cardState, recipient } from './card-state.ts';
 import { LiveIndexStorage, revokedUnannounced, type LiveCard } from './live.ts';
 import { PinLock } from './pin.ts';
@@ -28,7 +29,7 @@ import { UNKNOWN_BUILD, type Build, type InboxKind } from './version.ts';
 import type {
   Reassignment, AgentEvent, AnchoredComment, Answer, AnswerEvent, Approval, ApprovalPlace, ApprovalResult, AskQuestion, Broadcast, Card, CardGuidance, CardState, CardVersion, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
   Attachment, NewAttachment, SentImage, Option, PersonPresence, Pin, PinChange, PresenceOrigin, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, Role, SentCard, Settings, Subscription, TagCount, Template, Token, CardKind,
-  FeedbackFinding, FeedbackVerdict, LateAnswer, OpenCards, Sealed, TriageFeedback, TriagePushback, SecretInfo, SecretRecord, CardReplace,
+  FeedbackFinding, FeedbackVerdict, LateAnswer, OpenCards, Sealed, TriageFeedback, TriagePushback, SecretInfo, SecretRecord, CardReplace, TemplateVersion, WidgetExtension,
 } from './types.ts';
 
 /** A sign-in code as the inbox keeps it in `meta`. A code made before short codes has no `short`. */
@@ -45,8 +46,8 @@ export class InboxError extends Error {
   }
 }
 
-/** What a save stamps on its version: the agent that saved it, and for a widget when to place it and the text the
- * answer gives back. */
+/** What a save stamps on its version: the agent that saved it, and for a widget when to place it, the text the
+ * answer gives back, and the code the version carries. */
 export interface SaveVersionExtra {
   /** The agent that saved it, as a card names the session that posted it. */
   agent?: string;
@@ -54,6 +55,8 @@ export interface SaveVersionExtra {
   when?: string;
   /** For a widget: text for the agent, filled from the person's answer. */
   response?: string;
+  /** For a widget: the code this version carries. Only an owner may save one; the route checks that. */
+  extension?: WidgetExtension;
 }
 
 export interface Caller {
@@ -2221,12 +2224,29 @@ export class Inbox {
     for (const [k, v] of Object.entries(extra)) if (v !== undefined && k !== 'agent' && String(v).length > MAX_SOURCE_BYTES) throw new InboxError(413, `${k} must be at most ${MAX_SOURCE_BYTES} characters`);
     const when = String(extra.when ?? '').trim() || undefined;
     const response = String(extra.response ?? '').trim() ? String(extra.response) : undefined;
+    const extension = this.checkedExtension(extra.extension);
     // The agent is the one that saved it, as a card names the session that posted it: the page shows it, so a bad version has a reader to ask.
     const agent = String(extra.agent ?? '').trim() || undefined;
     if (agent && agent.length > MAX_AGENT_CHARS) throw new InboxError(400, `agent must be at most ${MAX_AGENT_CHARS} characters`);
-    const next: Template = { name, versions: [...versions, { version: versions.length + 1, source: String(source), feedback: feedback ? String(feedback) : undefined, ...(agent ? { agent } : {}), ...(when ? { when } : {}), ...(response ? { response } : {}), at: this.now() }] };
+    const next: Template = { name, versions: [...versions, { version: versions.length + 1, source: String(source), feedback: feedback ? String(feedback) : undefined, ...(agent ? { agent } : {}), ...(when ? { when } : {}), ...(response ? { response } : {}), ...(extension ? { extension } : {}), at: this.now() }] };
     this.store.put(kind, name, next);
     return next;
+  }
+
+  /** Check the code a version carries: one non-empty script, with the limits clamped to what the inbox runs. */
+  private checkedExtension(value: unknown): WidgetExtension | undefined {
+    if (value === undefined) return undefined;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new InboxError(400, 'extension must be an object {source, timeoutMs?, memoryBytes?}');
+    const given = value as { source?: unknown; hash?: unknown; timeoutMs?: unknown; memoryBytes?: unknown };
+    const source = typeof given.source === 'string' ? given.source : '';
+    if (!source.trim()) throw new InboxError(400, 'extension.source is required');
+    if (source.length > MAX_SOURCE_BYTES) throw new InboxError(413, `extension.source must be at most ${MAX_SOURCE_BYTES} characters`);
+    return {
+      source,
+      ...(typeof given.hash === 'string' && given.hash.trim() ? { hash: given.hash.trim() } : {}),
+      timeoutMs: clampNumber(given.timeoutMs, EXTENSION_TIMEOUT_MS, EXTENSION_TIMEOUT_MIN_MS, EXTENSION_TIMEOUT_MAX_MS),
+      memoryBytes: clampNumber(given.memoryBytes, EXTENSION_MEMORY_BYTES, EXTENSION_MEMORY_MIN_BYTES, EXTENSION_MEMORY_MAX_BYTES),
+    };
   }
 
   // ---- widgets ----
@@ -3126,6 +3146,55 @@ export class Inbox {
 
   // ---- answers ----
 
+  /**
+   * The response text of each widget the card placed, in order. A version with a renderer runs it, and the answer stores
+   * exactly what it returned, or a line that names why nothing rendered. A version without one fills its template as
+   * before. The renderer never sees a field the inbox seals or hands out of band.
+   */
+  private async widgetResponses(card: Card, values: Record<string, unknown>): Promise<string[]> {
+    const hidden = new Set([...(card.secrets ?? []), ...(card.privileged ?? []), ...(card.otp ?? [])]);
+    const visible = (source: Record<string, unknown>): Record<string, unknown> => extensionValues(hidden, source);
+    const out: string[] = [];
+    let budget = EXTENSION_ANSWER_BUDGET_MS;
+    for (const r of card.responses ?? []) {
+      const version = this.widgetVersions(r.widget).find((v) => v.version === r.version);
+      if (!version?.extension) {
+        const text = respond(r.template, values, r.values);
+        if (text) out.push(text);
+        continue;
+      }
+      if (budget <= 0) {
+        out.push(this.extensionFailure(r.widget, 'the answer spent its total rendering time'));
+        continue;
+      }
+      const started = performance.now();
+      const result = await runExtension(version.extension, 'render', {
+        widget: { name: r.widget, version: r.version },
+        answer: visible(values),
+        placed: visible(r.values),
+        ...(r.template ? { response: r.template } : {}),
+        ...(version.when ? { when: version.when } : {}),
+      }, { timeoutMs: Math.min(version.extension.timeoutMs ?? EXTENSION_TIMEOUT_MS, budget) });
+      budget -= performance.now() - started;
+      out.push(result.ok ? result.value : this.extensionFailure(r.widget, result.reason));
+    }
+    return out;
+  }
+
+  /** The versions of a widget a card can resolve, without failing when the widget no longer exists. */
+  private widgetVersions(name: string): TemplateVersion[] {
+    try {
+      return this.getWidget(name).versions;
+    } catch {
+      return [];
+    }
+  }
+
+  /** What an answer stores in place of a response whose renderer failed: a line the agent can act on, and nothing else. */
+  private extensionFailure(widget: string, reason: string): string {
+    return `The widget ${widget} could not render its response: ${reason}. The person's answer is in the fields.`;
+  }
+
   async answer(id: string, input: { values?: Record<string, unknown>; comment?: string; comments?: AnchoredComment[]; delivery?: Delivery; version?: number; images?: (NewAttachment & { field?: string })[]; by?: Caller; revokeSecrets?: string[] }): Promise<Answer> {
     const posted = this.getCard(id);
     // The version the person read decides the IDs the agent gets back with each value, so it must be one the card had.
@@ -3272,7 +3341,7 @@ export class Inbox {
       answer = { ...this.stripRecord(answer, record), previous: answer.previous.map((p) => this.stripRecord({ ...p, previous: [] } as Answer, record)) };
     }
     // A widget response tells the agent what to do with a live answer, such as merge now, so a late answer fills none.
-    const responses = late ? [] : (card.responses ?? []).map((r) => respond(r.template, values, r.values)).filter(Boolean);
+    const responses = late ? [] : await this.widgetResponses(card, values);
     if (responses.length) answer.responses = responses;
     // An approval sent for this version of the card stays sent, so a second answer never types it again. A claim on its
     // way to a pane stays too while the card asks the same sentence of the same pane, even at a new version: the send it

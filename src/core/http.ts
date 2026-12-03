@@ -1,6 +1,6 @@
 // The HTTP protocol, with fetch Request and Response only, so the same handler
 // runs on Node, Bun, Deno and Workers. SPEC.md lists each route.
-import { randomId } from './crypto.ts';
+import { randomId, sha256 } from './crypto.ts';
 import { fileLinkPaths, folderFilePath } from './file-links.ts';
 import { parseSessionLink } from './session-link.ts';
 import type { FailurePolicy, HookName, ScreenMode, Verdict } from './hooks.ts';
@@ -8,7 +8,7 @@ import { attachmentType, Inbox, InboxError, MAX_ATTACHMENT_BYTES, publicCard, pu
 import { UNLOCK_HEADER, UNLOCK_IDLE_MS, pinKeyError, validKey, type PinKey } from './pin.ts';
 import { PasskeyError, type Registration } from './passkey.ts';
 import type { Source } from './telemetry.ts';
-import type { AgentEvent, AnchoredComment, Card, CloseKind, Delivery, GuidanceEdit, NewCard, PriorityLevel, PullRequest, Role, Settings, Token } from './types.ts';
+import type { AgentEvent, AnchoredComment, Card, CloseKind, Delivery, GuidanceEdit, NewCard, PriorityLevel, PullRequest, Role, Settings, Token, WidgetExtension } from './types.ts';
 import { PROTOCOL_VERSION } from './types.ts';
 
 export const COOKIE = 'ya_token';
@@ -559,8 +559,15 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       if (method === 'GET' && b) return json(inbox.getWidget(b));
       if (method === 'POST' && !b) {
         if (me.role === 'extension') throw new InboxError(403, 'extensions cannot change widgets');
-        const w = await readJson<{ name?: string; source?: string; feedback?: string; when?: string; response?: string; agent?: unknown }>(req);
-        return json(inbox.saveWidget(String(w.name ?? ''), String(w.source ?? ''), w.feedback, { when: w.when, response: w.response, agent: w.agent == null ? undefined : String(w.agent) }), 201);
+        const w = await readJson<{ name?: string; source?: string; feedback?: string; when?: string; response?: string; agent?: unknown; extension?: unknown }>(req);
+        // An extension is code the inbox runs, so only the owner installs one; agents keep saving plain widgets.
+        if (w.extension !== undefined && me.role !== 'owner') throw new InboxError(403, 'only the owner may save a widget extension: the inbox runs that code');
+        let extension: unknown = w.extension;
+        if (extension && typeof extension === 'object' && !Array.isArray(extension)) {
+          const source = (extension as { source?: unknown }).source;
+          if (typeof source === 'string' && source.trim()) extension = { ...(extension as object), hash: await sha256(source) };
+        }
+        return json(inbox.saveWidget(String(w.name ?? ''), String(w.source ?? ''), w.feedback, { when: w.when, response: w.response, agent: w.agent == null ? undefined : String(w.agent), extension: extension as WidgetExtension | undefined }), 201);
       }
     }
     if (a === 'priorities') {

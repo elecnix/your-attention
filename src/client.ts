@@ -368,7 +368,8 @@ export class Client {
   /** Merge tags into a card already posted, and drop a key whose value is empty. */
   tag(id: string, tags: Record<string, string>): Promise<Card> { return this.call('POST', `/v1/cards/${encodeURIComponent(id)}/tags`, { tags }); }
   saveTemplate(name: string, source: string, feedback?: string, extra: { agent?: string } = {}): Promise<Template> { return this.call('POST', '/v1/templates', { name, source, feedback, ...extra }); }
-  saveWidget(name: string, source: string, feedback?: string, extra: { when?: string; response?: string; agent?: string } = {}): Promise<Template> { return this.call('POST', '/v1/widgets', { name, source, feedback, ...extra }); }
+  /** Save a widget version. `extension` is the version's own code; only an owner token may send one. */
+  saveWidget(name: string, source: string, feedback?: string, extra: { when?: string; response?: string; agent?: string; extension?: { source: string; timeoutMs?: number; memoryBytes?: number } } = {}): Promise<Template> { return this.call('POST', '/v1/widgets', { name, source, feedback, ...extra }); }
   /** The card guidance: the editable text, the catalog of widgets an agent can place, and the tags in use. */
   guidance(): Promise<CardGuidance> { return this.call('GET', '/v1/guidance'); }
   /** Propose new guidance as `agent`, which receives the person's answer and comment on the card. A list of edits

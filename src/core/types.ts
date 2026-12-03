@@ -325,7 +325,24 @@ export interface TemplateVersion {
   when?: string;
   /** For a widget: text for the agent, filled from the person's answer. See src/core/widgets.ts respond. */
   response?: string;
+  /** For a widget: the code this version carries, run by the inbox for the answer and by the page for the preview. */
+  extension?: WidgetExtension;
   at: number;
+}
+
+/**
+ * A widget version's own code, in one script that may declare `render(context)` and `preview(context)`.
+ * The inbox runs `render` in QuickJS for the answer text; the page runs `preview` in a sandboxed iframe.
+ * See src/core/extensions.ts.
+ */
+export interface WidgetExtension {
+  source: string;
+  /** SHA-256 of source, when the saver computed it; the page checks it before running the code. */
+  hash?: string;
+  /** Milliseconds before a call is interrupted. Clamped to 10-1000; default 100. */
+  timeoutMs?: number;
+  /** Bytes the engine may allocate. Clamped to 1-64 MiB; default 16 MiB. */
+  memoryBytes?: number;
 }
 
 export interface Template {

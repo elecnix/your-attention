@@ -306,6 +306,7 @@ const library = extendLibrary(openuiChatLibrary, {
   TextContent: ProseTextContent,
   IconButton: TitledIconButton,
   Button: ButtonWithSkipKey,
+  WidgetPreview,
 });
 /** The page's component list, as the inbox reads it from src/adapters/openui-library.ts. */
 export const librarySchema = () => library.toJSONSchema();
@@ -347,8 +348,8 @@ export function CardView({ draftKey, card, onAction, recommendationText }) {
   if (values.length) rec.choice = { values, note: text && recommendationText ? recommendationText(text) : null };
   // A one-time code field shows who asks and which inbox holds the key, which the inbox sets and the agent cannot.
   const otp = { holder: card.otpHolder || '', asker: agentName(card.agent, [card]), host: card.origin?.host || '', version: card.version };
-  return h(React.Fragment, null, checker, h(SecretScope.Provider, { value: card.id }, h(SealedNowhere.Provider, { value: sealedNowhere(card) }, h(OtpScope.Provider, { value: otp }, h(Recommended.Provider, { value: rec },
-    h(CardBody, { draftKey, response: cardSource(fallback !== undefined ? { ...card, body: fallback } : card), broken: fallback !== undefined, onAction }))))));
+  return h(React.Fragment, null, checker, h(CardWidgets.Provider, { value: { id: card.id, widgets: card.widgets ?? [] } }, h(SecretScope.Provider, { value: card.id }, h(SealedNowhere.Provider, { value: sealedNowhere(card) }, h(OtpScope.Provider, { value: otp }, h(Recommended.Provider, { value: rec },
+    h(CardBody, { draftKey, response: cardSource(fallback !== undefined ? { ...card, body: fallback } : card), broken: fallback !== undefined, onAction })))))));
 }
 
 function CardBody({ draftKey, response, broken, onAction }) {
@@ -489,6 +490,133 @@ export function DismissButton({ onClick }) {
 // memory, out of the form state and so out of every saved draft, until Send answer seals it with the agent's public key.
 // The inbox then stores only ciphertext.
 const SecretScope = React.createContext('');
+
+// A saved widget's preview. The card placed a widget version that may carry preview(context); the page runs it in a
+// sandboxed iframe with an opaque origin and a CSP that forbids every request, and the previewer draws its own HTML
+// there. The page never injects that HTML, and the inbox's render at answer time is what posts. A previewer that fails
+// or runs past 150 ms leaves one muted line.
+export const CardWidgets = React.createContext(null);
+const PREVIEW_SHELL = `<!doctype html><meta charset="utf-8"><meta http-equiv="content-security-policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'"><style>body{margin:0;background:transparent;color:inherit;font:inherit}</style><script>
+var call;
+addEventListener('message', function (e) {
+  var d = e.data || {};
+  try {
+    if (typeof d.source === 'string') { (0, eval)(d.source); call = typeof preview === 'function' ? preview : null; }
+    if (!call) throw new Error('no preview function');
+    var out = call(d.context);
+    var html = out && typeof out === 'object' ? String(out.html == null ? '' : out.html) : String(out == null ? '' : out);
+    document.body.innerHTML = html;
+    parent.postMessage({ kind: 'preview', height: document.body.scrollHeight }, '*');
+  } catch (err) {
+    parent.postMessage({ kind: 'preview-error', message: String((err && err.message) || err) }, '*');
+  }
+});
+</script>`;
+const widgetDefinitions = new Map();
+function widgetDefinition(name) {
+  let fetched = widgetDefinitions.get(name);
+  if (!fetched) {
+    fetched = api(`${BASE}v1/widgets/${encodeURIComponent(name)}`).then((res) => (res.ok ? res.json() : null)).catch(() => null);
+    fetched.then((w) => { if (!w) widgetDefinitions.delete(name); });
+    widgetDefinitions.set(name, fetched);
+  }
+  return fetched;
+}
+const sha256Hex = (text) => crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+  .then((digest) => [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join(''));
+
+function WidgetPreview({ props }) {
+  const card = React.useContext(CardWidgets);
+  const widget = String(props.widget ?? '');
+  const field = String(props.field ?? '');
+  const placed = card && (card.widgets ?? []).find((w) => w.name === widget);
+  const hidden = new Set(card ? secretFieldsOf(card) : []);
+  const host = React.useRef(null);
+  const [failure, setFailure] = React.useState(null);
+  const cardId = card ? card.id : '';
+  const version = placed ? placed.version : 0;
+  React.useEffect(() => {
+    const mount = host.current;
+    if (!mount || !cardId || !placed) return undefined;
+    let disposed = false;
+    let frame = null;
+    let timer = 0;
+    let source = null;
+    let record = null;
+    const body = mount.closest('.card-body') || document.body;
+    const fail = () => { if (disposed) return; frame?.remove(); frame = null; setFailure('The preview could not draw.'); };
+    const values = () => {
+      const answer = {};
+      body.querySelectorAll('input[name], textarea[name], select[name]').forEach((el) => {
+        const name = el.getAttribute('name');
+        if (!name || hidden.has(name) || el.getAttribute('type') === 'password') return;
+        answer[name] = String(el.value ?? '');
+      });
+      return answer;
+    };
+    const send = () => {
+      if (!frame || !source) return;
+      clearTimeout(timer);
+      timer = setTimeout(fail, 150);
+      // The extension receives the JSON text of the context, as the inbox passes it when it renders the answer.
+      frame.contentWindow?.postMessage({
+        source,
+        context: JSON.stringify({
+          widget: { name: placed.name, version: placed.version },
+          answer: values(),
+          placed: {},
+          ...(record?.response ? { response: record.response } : {}),
+          ...(record?.when ? { when: record.when } : {}),
+        }),
+      }, '*');
+    };
+    const onMessage = (e) => {
+      if (!frame || e.source !== frame.contentWindow) return;
+      clearTimeout(timer);
+      if (e.data && e.data.kind === 'preview') {
+        setFailure(null);
+        frame.style.height = `${Math.max(24, Number(e.data.height) || 24)}px`;
+      } else if (e.data && e.data.kind === 'preview-error') fail();
+    };
+    const onInput = () => send();
+    window.addEventListener('message', onMessage);
+    widgetDefinition(widget).then(async (definition) => {
+      if (disposed || !definition) return fail();
+      record = (definition.versions ?? []).find((v) => v.version === placed.version);
+      const extension = record && record.extension;
+      if (!extension || !extension.source) return undefined; // no preview code: draw nothing at all
+      if (extension.hash) {
+        const hash = await sha256Hex(extension.source);
+        if (disposed) return undefined;
+        if (hash !== extension.hash) return fail();
+      }
+      source = extension.source;
+      frame = document.createElement('iframe');
+      frame.setAttribute('sandbox', 'allow-scripts');
+      frame.setAttribute('title', `${widget} preview`);
+      frame.className = 'widget-preview-frame';
+      frame.srcdoc = PREVIEW_SHELL;
+      frame.addEventListener('load', send);
+      mount.append(frame);
+      body.addEventListener('input', onInput);
+      body.addEventListener('change', onInput);
+      return undefined;
+    }).catch(fail);
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      window.removeEventListener('message', onMessage);
+      body.removeEventListener('input', onInput);
+      body.removeEventListener('change', onInput);
+      frame?.remove();
+    };
+  }, [cardId, widget, field, version]);
+  if (!card) return null;
+  return h('div', { className: 'widget-preview' },
+    failure && h('div', { className: 'note widget-preview-failure' }, failure),
+    h('div', { ref: host, className: 'widget-preview-host', hidden: Boolean(failure) }));
+}
+
 // Why a value sealed on the card on screen would open in no session, as `sealedNowhere` says, or null when the session
 // that asked still receives the answer. Its secret fields say why in place of their input, and the inbox refuses one a
 // stale tab sends anyway.

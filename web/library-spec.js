@@ -13,6 +13,8 @@ export function extendLibrary(base, draw = {}) {
   const oneTimeCodeProps = Input.props.pick({ name: true }).extend({ key: Input.props.shape.name, purpose: Input.props.shape.name, publicKey: Input.props.shape.name });
   const otpEnrollProps = Input.props.pick({ name: true }).extend({ key: Input.props.shape.name, allow: Input.props.shape.name, purpose: Input.props.shape.name });
   const checkWithTextProps =FormControl.props.pick({ label: true }).extend({ check: FormControl.props.shape.input, content: AccordionItem.props.shape.content });
+  // A saved widget's own preview runs for the field it names, in a sandboxed iframe the page draws beneath it.
+  const widgetPreviewProps = FormControl.props.pick({}).extend({ widget: Input.props.shape.name, field: Input.props.shape.name });
   return base.extend({ components: {
     add: [{
       component: { name: 'CheckWithText', props: checkWithTextProps, ref: checkWithTextProps, description: 'A check box with a label that shows editable content when clicked.', component: draw.CheckWithText ?? nothing },
@@ -36,6 +38,9 @@ export function extendLibrary(base, draw = {}) {
     }, {
       component: { name: 'OtpEnroll', props: otpEnrollProps, ref: otpEnrollProps, description: 'Enrols a one-time code key: the person pastes the key and the code their authenticator shows now, and the page checks that code, seals the key to this browser and sends the inbox a wrap it cannot open. The answer names the key, never the key.', component: draw.OtpEnroll ?? nothing },
       slots: ['FormControl.input'],
+    }, {
+      component: { name: 'WidgetPreview', props: widgetPreviewProps, ref: widgetPreviewProps, description: 'Draws the preview of the saved widget named widget under the field named field. The widget version the card placed carries the preview code, which runs in a sandboxed iframe.', component: draw.WidgetPreview ?? nothing },
+      slots: ['FormControl.input', 'Card.children'],
     }],
     override: [
       { ...FormControl, component: draw.FormControl ?? FormControl.component },
