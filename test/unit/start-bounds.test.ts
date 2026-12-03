@@ -51,6 +51,16 @@ async function requested(opts: { connect?: boolean } = {}) {
   return { inbox, clock, me, link, r, sweep };
 }
 
+/** A request whose spawner reported `frames` in order, each about that request. */
+async function stepped(...frames: Record<string, unknown>[]) {
+  const got = await requested();
+  for (const f of frames) await got.link.step({ ...f, id: got.r.id });
+  return got;
+}
+
+/** The state a request ended in, and the reason the alarm wrote. */
+const ending = (r: { state: string; miss?: { reason: string } }) => [r.state, r.miss?.reason];
+
 describe('the bounds on a start request', () => {
   it('marks a request the spawner did not acknowledge within 30 seconds, and keeps it to send again', async () => {
     const { inbox, r, sweep } = await requested();
@@ -105,13 +115,9 @@ describe('the bounds on a start request', () => {
   });
 
   it('stops the 5 minute bound on start-queued, and covers a queued request with the day', async () => {
-    const { link, r, sweep } = await requested();
-    await link.step({ type: 'start-accepted', id: r.id });
-    await link.step({ type: 'start-queued', id: r.id, position: 2, reason: 'machine busy' });
+    const { sweep } = await stepped({ type: 'start-accepted' }, { type: 'start-queued', position: 2, reason: 'machine busy' });
     assert.equal(sweep(START_ACCEPT_MS * 2).state, 'queued');
-    const after = sweep(START_WAIT_MS);
-    assert.equal(after.state, 'expired');
-    assert.equal(after.miss?.reason, 'expired');
+    assert.deepEqual(ending(sweep(START_WAIT_MS)), ['expired', 'expired']);
   });
 
   it('runs the 5 minute bound again from a start-accepted that follows the queue', async () => {
@@ -124,13 +130,9 @@ describe('the bounds on a start request', () => {
   });
 
   it('expires a start whose session does not connect within 3 minutes', async () => {
-    const { link, r, sweep } = await requested();
-    await link.step({ type: 'start-accepted', id: r.id });
-    await link.step({ type: 'start-started', id: r.id, host: 'hawthorne', place: 'w1:p3' });
+    const { sweep } = await stepped({ type: 'start-accepted' }, { type: 'start-started', host: 'hawthorne', place: 'w1:p3' });
     assert.equal(sweep(START_CONNECT_MS - 1).state, 'started');
-    const after = sweep(1);
-    assert.equal(after.state, 'unconnected');
-    assert.equal(after.miss?.reason, 'unconnected');
+    assert.deepEqual(ending(sweep(1)), ['unconnected', 'unconnected']);
   });
 
   it('ends a start once its session connects, so the next answer asks again', async () => {
@@ -200,19 +202,20 @@ describe('the sentence each miss puts on the card', () => {
     assert.match(await said(inbox), /^The spawner on hawthorne has not connected since \d\d:\d\d, so the start expired after 24 hours\./);
   });
 
-  it('says the spawner may have stopped part way', async () => {
-    const { inbox, link, r, sweep } = await requested();
-    await link.step({ type: 'start-accepted', id: r.id });
-    sweep(START_ACCEPT_MS);
-    assert.match(await said(inbox), /^The spawner on hawthorne began starting this session at \d\d:\d\d and has not reported since, so it may have stopped part way\.$/);
-  });
-
-  it('says the session has not connected', async () => {
-    const { inbox, link, r, sweep } = await requested();
-    await link.step({ type: 'start-started', id: r.id, place: 'w1:p3' });
-    sweep(START_CONNECT_MS);
-    assert.match(await said(inbox), /^Started on hawthorne at \d\d:\d\d, but the session has not connected to this inbox\./);
-  });
+  // A step, the bound that passes after it, and the sentence the card then reads.
+  const after: [string, Record<string, unknown>, number, RegExp][] = [
+    ['says the spawner may have stopped part way', { type: 'start-accepted' }, START_ACCEPT_MS,
+      /^The spawner on hawthorne began starting this session at \d\d:\d\d and has not reported since, so it may have stopped part way\.$/],
+    ['says the session has not connected', { type: 'start-started', place: 'w1:p3' }, START_CONNECT_MS,
+      /^Started on hawthorne at \d\d:\d\d, but the session has not connected to this inbox\./],
+  ];
+  for (const [name, frame, bound, sentence] of after) {
+    it(name, async () => {
+      const { inbox, sweep } = await stepped(frame);
+      sweep(bound);
+      assert.match(await said(inbox), sentence);
+    });
+  }
 
   it('says what the spawner refused, and what failed', async () => {
     const refused = await requested();

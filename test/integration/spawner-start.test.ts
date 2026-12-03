@@ -54,7 +54,7 @@ esac
     env: { ...process.env, HOME: home, PATH: `${bin}${path.delimiter}${process.env['PATH'] ?? ''}`, YOUR_ATTENTION_SPAWNER_HOME: spawnerHome, YOUR_ATTENTION_SPAWNER_TMUX: path.join(bin, 'tmux'), YOUR_ATTENTION_URL: h.server.url, YOUR_ATTENTION_TOKEN: h.agentToken },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
-  await until(async () => ((await (await h.owner('GET', '/v1/spawners')).json()) as { spawners: { connected: boolean }[] }).spawners.find((s) => s.connected), 10_000, 'the reference spawner connects');
+  await until(async () => h.server.inbox.spawners.list().find((s) => s.connected), 10_000, 'the reference spawner connects');
 });
 
 after(async () => {

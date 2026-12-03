@@ -55,22 +55,20 @@ describe('the line under the presence pill', () => {
     assert.equal(line({ answered: true, request: request({ state: 'sent', sentAt: at('14:02') }), spawner }), 'Asked the spawner on hawthorne to start this session at 14:02.');
   });
 
-  it('says the spawner accepted the start', () => {
-    const r = request({ state: 'accepted', last: step('start-accepted', '14:02') });
-    assert.equal(line({ answered: true, request: r, spawner }), 'The spawner on hawthorne accepted the start at 14:02, and is starting this session.');
-  });
-
-  it('says where the start waits in the spawner\'s queue, and why', () => {
-    const r = request({ state: 'queued', last: step('start-queued', '14:02', { position: 2, reason: 'machine busy' }) });
-    assert.equal(line({ answered: true, request: r, spawner }), 'The spawner on hawthorne queued the start: 2nd in line, because the machine is busy.');
-    const plain = request({ state: 'queued', last: step('start-queued', '14:02') });
-    assert.equal(line({ answered: true, request: plain, spawner }), 'The spawner on hawthorne queued the start.');
-  });
-
-  it('says where it started and that it waits for the connection', () => {
-    const r = request({ state: 'started', last: step('start-started', '14:03', { place: 'w1:p3' }) });
-    assert.equal(line({ answered: true, request: r, spawner }), 'Started again on hawthorne at 14:03, in w1:p3. Waiting for it to connect.');
-  });
+  // Each step a spawner reports on a request for an answered card, and the sentence the card reads.
+  const steps: [string, Record<string, unknown>, string][] = [
+    ['says the spawner accepted the start', { state: 'accepted', last: step('start-accepted', '14:02') },
+      'The spawner on hawthorne accepted the start at 14:02, and is starting this session.'],
+    ['says where the start waits in the spawner\'s queue, and why', { state: 'queued', last: step('start-queued', '14:02', { position: 2, reason: 'machine busy' }) },
+      'The spawner on hawthorne queued the start: 2nd in line, because the machine is busy.'],
+    ['says the start is queued when the spawner gives no place or reason', { state: 'queued', last: step('start-queued', '14:02') },
+      'The spawner on hawthorne queued the start.'],
+    ['says where it started and that it waits for the connection', { state: 'started', last: step('start-started', '14:03', { place: 'w1:p3' }) },
+      'Started again on hawthorne at 14:03, in w1:p3. Waiting for it to connect.'],
+  ];
+  for (const [name, over, text] of steps) {
+    it(name, () => assert.equal(line({ answered: true, request: request(over), spawner }), text));
+  }
 
   it('says nothing about a start once the session received the answer', () => {
     assert.equal(line({ delivered: true }), undefined);
@@ -155,6 +153,10 @@ describe('the line under the presence pill', () => {
         'The spawner on hawthorne took the request at 14:02 and has not answered. It may have stopped. The request goes again when it reconnects.'],
       ['the spawner stops mid-start', { state: 'expired', last: step('start-accepted', '14:02'), miss: { reason: 'stalled', at: at('14:07') } },
         'The spawner on hawthorne began starting this session at 14:02 and has not reported since, so it may have stopped part way.'],
+      ['the start fails, with its detail', { state: 'failed', last: step('start-failed', '14:03', { reason: 'harness exited', detail: 'the harness exited with code 1' }) },
+        'The spawner on hawthorne could not start this session: the harness exited with code 1.'],
+      ['the start fails, with only a reason', { state: 'failed', last: step('start-failed', '14:03', { reason: 'harness exited' }) },
+        'The spawner on hawthorne could not start this session: harness exited.'],
       ['the session never connects', { state: 'unconnected', last: step('start-started', '14:03'), miss: { reason: 'unconnected', at: at('14:06') } },
         'Started on hawthorne at 14:03, but the session has not connected to this inbox. The inbox has stored your answer.'],
     ];
@@ -162,12 +164,6 @@ describe('the line under the presence pill', () => {
       it(name, () => assert.equal(line({ answered: true, request: request(over), spawner }), text));
     }
 
-    it('the start fails', () => {
-      const r = request({ state: 'failed', last: step('start-failed', '14:03', { reason: 'harness exited', detail: 'the harness exited with code 1' }) });
-      assert.equal(line({ answered: true, request: r, spawner }), 'The spawner on hawthorne could not start this session: the harness exited with code 1.');
-      const bare = request({ state: 'failed', last: step('start-failed', '14:03', { reason: 'harness exited' }) });
-      assert.equal(line({ answered: true, request: bare, spawner }), 'The spawner on hawthorne could not start this session: harness exited.');
-    });
 
     it('marks every failure as one', () => {
       const r = request({ state: 'failed', last: step('start-failed', '14:03', { reason: 'x' }) });
