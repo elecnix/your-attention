@@ -166,6 +166,7 @@ test('carries a comment typed in the answer box with the hand-over, and clears i
     // Before sending, the dialog shows what will travel: the comment the person typed.
     await expect(dialog.getByLabel('Note for the receiving agent')).toHaveValue('Keep the lockfile from the nightly branch.');
     await dialog.getByRole('radio', { name: /release lead/ }).check();
+    await dialogShot(page, 'hand-over-with-typed-comment');
     await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
     await expect(dialog).not.toBeVisible();
     // The move carries the comment on the inbox's own record, and the receiving agent's event carries it too.
