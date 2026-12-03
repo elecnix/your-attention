@@ -289,6 +289,9 @@ export class Spawners {
     const rid = String(msg['id'] ?? '');
     const r = this.start(rid);
     if (!r || r.spawner !== id) return link.send({ type: 'error', id: rid, error: 'no start request of this spawner has this id' });
+    // A request that ended stays ended: a step that arrives after its bound, its refusal or its connection changes
+    // nothing, so the card keeps at most one open request and the person's next act asks under the next number.
+    if (startEnded(r)) return link.send({ type: 'ack', id: rid });
     const step: StartStep = { type, at: this.now(), spawner: id };
     const reason = text(msg['reason']);
     const detail = text(msg['detail'], 500);

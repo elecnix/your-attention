@@ -307,6 +307,6 @@ The inbox cannot take back what a command already read, printed or wrote. A revo
 
 ### DP46: A spawner starts a session, and the inbox starts none
 
-A spawner starts a session that the inbox requests, and the inbox starts none itself. An answer to a session that has no connection can start it again, through a spawner that the person paired for that machine. Only an act of the person asks for a start. An answer or a forward does, and so does **Start this session** on the card. The inbox stores each request and shows its steps on the card. A spawner manages the processes, and it never reads a card or its answer.
+A spawner starts a session that the inbox requests, and the inbox starts none itself. An answer to a session that has no connection can start it again, through a spawner that the person paired for that machine. Only an act of the person asks for a start. An answer or a hand-over does, and so does **Start this session** on the card. A forward sends a copy, so it asks for nothing. The inbox stores each request and shows its steps on the card. A spawner manages the processes, and it never reads a card or its answer.
 
 The inbox runs where it can't start a process, and the machine that can start one must not need the inbox to know how.

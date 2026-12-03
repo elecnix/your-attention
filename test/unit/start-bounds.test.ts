@@ -150,6 +150,15 @@ describe('the bounds on a start request', () => {
     assert.equal(next.key, 'c1:2');
   });
 
+  it('keeps a request ended when its spawner reports after the bound, so the card keeps one open request', async () => {
+    const { inbox, link, r, sweep } = await stepped({ type: 'start-accepted' });
+    assert.deepEqual(ending(sweep(START_ACCEPT_MS)), ['expired', 'stalled']);
+    await link.step({ type: 'start-queued', id: r.id, position: 1 });
+    assert.deepEqual(ending(inbox.spawners.start(r.id)!), ['expired', 'stalled']);
+    const next = inbox.requestStart(owner, 'c1', { why: 'command' });
+    assert.equal(next.key, 'c1:2');
+  });
+
   it('drops the silent-spawner miss when the session connects, so the card reads the connection and not a failure', async () => {
     const { inbox, r, sweep } = await requested();
     assert.equal(sweep(START_ACK_MS).miss?.reason, 'unacknowledged');
