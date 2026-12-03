@@ -75,6 +75,9 @@ export const ICONS = {
   broom: ['m16 22-1-4', 'M19 13.99a1 1 0 0 0 1-1V12a2 2 0 0 0-2-2h-3a1 1 0 0 1-1-1V4a2 2 0 0 0-4 0v5a1 1 0 0 1-1 1H6a2 2 0 0 0-2 2v.99a1 1 0 0 0 1 1', 'M5 14h14l1.973 6.767A1 1 0 0 1 20 22H4a1 1 0 0 1-.973-1.233z', 'm8 22 1-4'],
   // Lucide's hand: a card that waits for you raises its hand.
   open: ['M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2', 'M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2', 'M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8', 'M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15'],
+  // Lucide's arrow-right: the card the person handed to another agent, which has it now. It raises no hand, since it no
+  // longer waits on the person.
+  moved: ['M5 12h14', 'm12 5 7 7-7 7'],
   // The raised hand, filled, for the card on screen. Lines in the row's color mark the fingers.
   'open-filled': [{ d: 'M6 14V6a2 2 0 0 1 4 0V4a2 2 0 0 1 4 0v2a2 2 0 0 1 4 0v2a2 2 0 0 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15Z', cls: 'fill' },
     { d: 'M10 6.5V10.5', cls: 'gap' }, { d: 'M14 6V10', cls: 'gap' }, { d: 'M18 8V11', cls: 'gap' }],

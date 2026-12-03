@@ -232,10 +232,19 @@ export function groupByFits(groupBy, maxTagChars) {
 /** The card states that wait for the person. A notice for a card in any other state has outlived its card. */
 export const WAITING_STATES = ['open', 'orphaned', 'held'];
 
+/** Whether the person handed this card to another agent, which has it now: its newest change of hands is the person's own,
+ * and it still reads open, so the answer it waits for is that agent's to receive. The person is done with it, so it is drawn
+ * with the cards they are done with rather than with the ones that wait, and the page never moves to it on its own. An
+ * answer, a close, or a retirement that leaves it to the person ends this, because the state changes. */
+export const handedOver = (card, state) => {
+  const reads = (state.states || {})[card.id];
+  return reads === 'open' && card.lastReassignment?.by === 'person';
+};
+
 /** The ids of the cards that wait for the person: what a notice sweep compares the notices it finds against. */
 export function waitingIds(state) {
   const states = state.states || {};
-  return new Set((state.cards || []).filter((c) => WAITING_STATES.includes(states[c.id])).map((c) => c.id));
+  return new Set((state.cards || []).filter((c) => WAITING_STATES.includes(states[c.id]) && !handedOver(c, state)).map((c) => c.id));
 }
 
 export function buildQueue(state, groupBy, pins = [], collapsed = new Set(), opts = {}) {
@@ -258,7 +267,7 @@ export function buildQueue(state, groupBy, pins = [], collapsed = new Set(), opt
   const compare = recency
     ? (a, b) => asked(a) - asked(b) || changedAt(b) - changedAt(a) || rank(a) - rank(b) || a.id.localeCompare(b.id)
     : (a, b) => asked(a) - asked(b) || rank(a) - rank(b) || a.createdAt - b.createdAt;
-  const pending = visible.filter((c) => waiting(st(c))).sort(compare);
+  const pending = visible.filter((c) => waiting(st(c)) && !handedOver(c, state)).sort(compare);
   // A tag reads cut to the inbox's tag limit, which is what the inbox stores and what a card's summary carries, so the
   // page groups and pins the same value the person sees, even on a tag stored longer before the limit.
   const chars = tagChars(state);
@@ -281,9 +290,11 @@ export function buildQueue(state, groupBy, pins = [], collapsed = new Set(), opt
     items: others.filter((c) => pinOf(c) === i),
   }));
   const unpinned = others.filter((c) => pinOf(c) < 0);
-  const sentAt = (c) => (c.closed ? c.closed.at : answers[c.id] ? answers[c.id].savedAt : 0);
+  const sentAt = (c) => (c.closed ? c.closed.at : answers[c.id] ? answers[c.id].savedAt : (c.lastReassignment?.at ?? 0));
   const outbox = visible.filter((c) => ['answered', 'delivered'].includes(st(c))).sort((a, b) => sentAt(b) - sentAt(a));
-  const sent = visible.filter((c) => ['read', 'closed'].includes(st(c))).sort((a, b) => sentAt(b) - sentAt(a));
+  // A closed card, and one the person handed to another agent, are the cards the person is done with. A handed-over card
+  // keeps its open state, since the agent that took it receives the person's answer, but it no longer waits on them.
+  const sent = visible.filter((c) => ['read', 'closed'].includes(st(c)) || handedOver(c, state)).sort((a, b) => sentAt(b) - sentAt(a));
   // No grouping by default. The choices follow the properties the cards carry.
   const tagKeys = [...new Set(visible.flatMap((c) => Object.keys(c.tags || {})))].sort();
   const tagKey = groupBy.startsWith('tag:') ? groupBy.slice(4) : null;

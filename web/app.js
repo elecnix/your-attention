@@ -4,7 +4,7 @@ import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api,
 import { PasskeyForm, PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
 import { OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardProse, ForwardCard, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState, waitingAnswer } from './components.js';
-import { after, agentName, attribution, buildQueue, drawnCards, groupByFits, movePin, notifies, reassignments, samePin, SECTION_ID } from './queue.js';
+import { after, agentName, attribution, buildQueue, drawnCards, groupByFits, handedOver, movePin, notifies, reassignments, samePin, SECTION_ID } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
 import { sweepNotices } from './push.js';
 import { TemplatesLink } from './saved-view.js';
@@ -765,6 +765,16 @@ export function App() {
     sweepRef.current(stateRef.current, true, id);
     moveOn(id);
   };
+  // A hand-over moves the card to another agent, which receives the answer, so the person is done with it: the page takes the
+  // card as the reply says the inbox stored it, which leaves the queue of the next draw, and moves on to the next card as it
+  // does after an answer. Folding the move in first is what keeps the card from coming back in the moment before the inbox's
+  // own state arrives.
+  const handedOverTo = (card) => {
+    if (!card || !card.id) return;
+    const move = card.reassignedFrom && card.reassignedFrom[card.reassignedFrom.length - 1];
+    setState((s) => s && { ...s, cards: s.cards.map((c) => (c.id === card.id ? { ...c, agent: card.agent, ...(move ? { lastReassignment: move } : {}) } : c)) });
+    moveOn(card.id);
+  };
   // A card whose answer is on its way opens the next card now, before the answer leaves the page. What the next card shows
   // came from the inbox already, so the reply only decides whether this card comes back.
   const sendCard = (c) => {
@@ -886,16 +896,21 @@ export function App() {
   const askedChip = () => h('span', { className: 'asked', title: 'The inbox asked this session for a card, and this one answers. A card the session chose to send carries no mark.' }, 'Asked for');
   const item = (c, dim) => {
     const s = st(c);
+    // A card the person handed to another agent moved to that agent, so it raises no hand and shows no level: the person is
+    // done with it, and the row says where it went instead.
+    const handed = handedOver(c, state);
     const prio = h('span', { className: `prio small ${levelOf(c)}` }, label(levelOf(c)));
     // Every card that waits for you raises its hand.
     const hand = current && current.id === c.id ? 'open-filled' : 'open';
-    const icon = s === 'closed' ? c.closed.kind : waiting(s) ? hand : s;
-    const tip = s === 'closed' ? CLOSED_LABEL[c.closed.kind] : STATE_LABEL[s];
+    const icon = s === 'closed' ? c.closed.kind : handed ? 'moved' : waiting(s) ? hand : s;
+    const tip = s === 'closed' ? CLOSED_LABEL[c.closed.kind]
+      : handed ? `Handed over to ${agentName(c.lastReassignment?.to ?? '', state.cards, state.presence)}`
+        : STATE_LABEL[s];
     // A raised hand takes the color of the card's priority level.
     const color = icon === hand ? (levels.find((l) => l.id === levelOf(c)) || {}).color : undefined;
     const snippet = (matches.get(c.id) || {}).snippet;
     return h('button', { key: c.id, className: `q${current && current.id === c.id ? ' focus' : ''}${dim ? ' dim' : ''}`, onClick: () => open(c.id) },
-      h('span', { className: 't' }, h('span', { className: 't-title' }, marked(c.title)), fresh[c.id] && h('span', { className: 'new' }, 'new'), waiting(s) && groupBy !== 'priority' && prio, c.asked && askedChip(),
+      h('span', { className: 't' }, h('span', { className: 't-title' }, marked(c.title)), fresh[c.id] && h('span', { className: 'new' }, 'new'), waiting(s) && !handed && groupBy !== 'priority' && prio, c.asked && askedChip(),
         snippet && h('span', { className: 'snippet' }, h('span', { className: 'snippet-label' }, `${snippet.label}: `), snippet.before, h('mark', null, snippet.hit), snippet.after)),
       h(Icon, { name: icon, tip, cls: `s ${s}`, color }));
   };
@@ -1055,7 +1070,7 @@ export function App() {
       // blocked or dialog card keeps its own session, whose prompt takes the answer, a system card takes none at all, and
       // a cleared card is no longer the person's to move.
       !current.archivedAt && current.kind !== 'system'
-        && h(ForwardCard, { key: `forward:${current.id}`, card: current, state, movable: !current.dialog && current.kind !== 'blocked' && current.deliver !== 'none' }),
+        && h(ForwardCard, { key: `forward:${current.id}`, card: current, state, movable: !current.dialog && current.kind !== 'blocked' && current.deliver !== 'none', onMoved: handedOverTo }),
       // The pane button lives on this line, so a card that can open its session draws it even when the From line already
       // named everything the line would say.
       (who.where || who.herdr || (o.herdrPane && current.kind !== 'blocked')) && h('div', { className: 'origin' },

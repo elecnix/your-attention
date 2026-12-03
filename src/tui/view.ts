@@ -1,7 +1,7 @@
 // One frame of the terminal client: the bar at the top, the card list on the left, the open card on the right, and
 // the keys at the bottom. A pane under 60 columns shows the list or the card, one at a time.
 import type { InboxState, Queue } from '../../web/queue.js';
-import { SECTION_ID } from '../../web/queue.js';
+import { SECTION_ID, handedOver } from '../../web/queue.js';
 // The list and the model hold the card summaries of GET /v1/state. The card on screen is whole, in its CardView.
 import type { CardSummary as Card } from '../core/summary.ts';
 import type { CardView } from './cardview.ts';
@@ -125,9 +125,12 @@ function cardRow(m: Model, c: Card, width: number, sent: boolean): Row {
   const { s: st, g } = m.theme;
   const state = q.st(c);
   const selected = m.current?.id === c.id;
-  const waiting = q.waiting(state);
+  // A card the person handed to another agent waits on that agent, so it draws the arrow of the move rather than a waiting
+  // mark, and no level: the person is done with it.
+  const handed = handedOver(c, m.state!);
+  const waiting = q.waiting(state) && !handed;
   // Each state has a symbol of its own shape, so the list reads without color.
-  const symbol = waiting ? (selected ? g.onScreen : g.waiting) : state === 'in-triage' ? g.triage
+  const symbol = handed ? g.moved : waiting ? (selected ? g.onScreen : g.waiting) : state === 'in-triage' ? g.triage
     : state === 'answered' ? g.stored : state === 'delivered' ? g.delivered : state === 'read' ? g.read : state === 'closed' ? g.closed : g.waiting;
   const level = (m.state!.levels ?? []).find((l) => l.id === q.levelOf(c));
   const spans: Row['spans'] = [
@@ -135,7 +138,7 @@ function cardRow(m: Model, c: Card, width: number, sent: boolean): Row {
     { text: `${symbol} `, style: waiting ? m.theme.level(level?.color) : st.dim },
   ];
   // A waiting card shows its level in words, at most five letters, in the level's color.
-  if (q.waiting(state) && m.groupBy !== 'priority') spans.push({ text: pad(sanitize(q.levelOf(c)).slice(0, 5), 5) + ' ', style: m.theme.level(level?.color) });
+  if (waiting && m.groupBy !== 'priority') spans.push({ text: pad(sanitize(q.levelOf(c)).slice(0, 5), 5) + ' ', style: m.theme.level(level?.color) });
   const fresh = m.fresh.has(c.id) ? ' new' : '';
   const used = spans.reduce((w, x) => w + textWidth(x.text), 0);
   const room = Math.max(4, width - used - textWidth(fresh));
