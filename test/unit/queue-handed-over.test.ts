@@ -7,7 +7,7 @@ import { summarize } from '../../src/core/summary.ts';
 import type { Card, CardState, Reassignment } from '../../src/core/types.ts';
 import { buildQueue, drawnCards, handedOver, waitingIds, type InboxState } from '../../web/queue.js';
 
-const card = (id: string, move?: Reassignment): Card => ({ id, agent: 'a', kind: 'ask', title: `Card ${id}`, text: 'Pick one.', priority: 'now', deliver: 'stream', version: 1, createdAt: id.charCodeAt(0), updatedAt: 1, replies: [], ...(move ? { reassignedFrom: [move] } : {}) });
+const card = (id: string, ...moves: Reassignment[]): Card => ({ id, agent: 'a', kind: 'ask', title: `Card ${id}`, text: 'Pick one.', priority: 'now', deliver: 'stream', version: 1, createdAt: id.charCodeAt(0), updatedAt: 1, replies: [], ...(moves.length ? { reassignedFrom: moves } : {}) });
 const byPerson: Reassignment = { from: 'a', to: 'b', at: 5, why: 'the person handed it over', by: 'person' };
 const byRetirement: Reassignment = { from: 'a', to: 'b', at: 5, why: 'a retired', noticeSentAt: 6 };
 
@@ -36,6 +36,24 @@ describe('a card the person handed to another agent', () => {
     assert.deepEqual(q.sent.map((c) => c.id), ['c']);
     assert.deepEqual(q.outbox.map((c) => c.id), ['d']);
     assert.equal(handedOver(live.cards.find((c) => c.id === 'a')!, live), false);
+  });
+
+  it('stays out of the waiting cards when a retirement hands it to a running ancestor', () => {
+    // The retirement appends a move of its own with no `by`, and the card still reads open, so only the person's earlier move
+    // says the card is theirs no longer. An agent holds it either way, and that agent answers the person.
+    const live = state([card('a', byPerson, byRetirement), card('b')], { a: 'open', b: 'open' });
+    const q = buildQueue(live, 'none', []);
+    assert.deepEqual(q.order.map((c) => c.id), ['b']);
+    assert.deepEqual(q.pending.map((c) => c.id), ['b']);
+    assert.deepEqual(q.sent.map((c) => c.id), ['a']);
+    assert.deepEqual([...waitingIds(live)], ['b']);
+  });
+
+  it('waits for the person again once a retirement leaves no agent alive to answer', () => {
+    // Nothing above the agent that took the card runs, so the card is `orphaned` and its answer waits in the dead-letter queue.
+    const live = state([card('a', byPerson, byRetirement), card('b')], { a: 'orphaned', b: 'open' });
+    assert.deepEqual(buildQueue(live, 'none', []).order.map((c) => c.id), ['a', 'b']);
+    assert.equal(handedOver(live.cards[0]!, live), false);
   });
 
   it('keeps the card a retirement moved in the queue, because it still waits for the person', () => {

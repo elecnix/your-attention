@@ -232,13 +232,14 @@ export function groupByFits(groupBy, maxTagChars) {
 /** The card states that wait for the person. A notice for a card in any other state has outlived its card. */
 export const WAITING_STATES = ['open', 'orphaned', 'held'];
 
-/** Whether the person handed this card to another agent, which has it now: its newest change of hands is the person's own,
- * and it still reads open, so the answer it waits for is that agent's to receive. The person is done with it, so it is drawn
- * with the cards they are done with rather than with the ones that wait, and the page never moves to it on its own. An
- * answer, a close, or a retirement that leaves it to the person ends this, because the state changes. */
+/** Whether the person gave this card away and an agent holds it now: the person made a change of hands at some point, and the
+ * card still reads open. The person is done with it, so the queue draws it with the cards they are done with rather than with
+ * the ones that wait, and the page never moves to it on its own. A later retirement does not undo that: it hands the card to an
+ * ancestor of the agent the person chose, which still answers the person. An answer, a close, or a retirement with no ancestor
+ * alive leaves the card to the person, and its state says so. */
 export const handedOver = (card, state) => {
   const reads = (state.states || {})[card.id];
-  return reads === 'open' && card.lastReassignment?.by === 'person';
+  return reads === 'open' && !!card.lastPersonMove;
 };
 
 /** The ids of the cards that wait for the person: what a notice sweep compares the notices it finds against. */
@@ -290,7 +291,7 @@ export function buildQueue(state, groupBy, pins = [], collapsed = new Set(), opt
     items: others.filter((c) => pinOf(c) === i),
   }));
   const unpinned = others.filter((c) => pinOf(c) < 0);
-  const sentAt = (c) => (c.closed ? c.closed.at : answers[c.id] ? answers[c.id].savedAt : (c.lastReassignment?.at ?? 0));
+  const sentAt = (c) => (c.closed ? c.closed.at : answers[c.id] ? answers[c.id].savedAt : (c.lastPersonMove?.at ?? c.lastReassignment?.at ?? 0));
   const outbox = visible.filter((c) => ['answered', 'delivered'].includes(st(c))).sort((a, b) => sentAt(b) - sentAt(a));
   // A closed card, and one the person handed to another agent, are the cards the person is done with. A handed-over card
   // keeps its open state, since the agent that took it receives the person's answer, but it no longer waits on them.

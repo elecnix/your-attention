@@ -85,6 +85,9 @@ export interface CardSummary {
   answer?: AnswerSummary;
   /** The card's last change of hands, which says whether it waits on the person because no ancestor of its agent is alive. */
   lastReassignment?: NonNullable<Card['reassignedFrom']>[number];
+  /** The newest change of hands the person made, which says the card is theirs no longer: a later retirement hands it to an
+   * ancestor of the agent they chose, so the newest move of all says nothing about who gave the card away. */
+  lastPersonMove?: NonNullable<Card['reassignedFrom']>[number];
   /** Changes with every change to the card or its answer, so a client knows its copy of the whole card is current. */
   rev: string;
 }
@@ -102,6 +105,9 @@ export function summarize(card: Card, answer: Answer | undefined): CardSummary {
   // A summary keeps each tag up to the longest limit the setting can hold, and a reader cuts it to the setting in force,
   // so a row written under one limit reads correctly under the next, and a tag stored longer still reads as itself.
   const tags = cleanTags(card.tags, MAX_TAG_CHARS_LIMIT);
+  // The person's own newest hand-over, so a client knows the card left their hands even after its agent retired to an ancestor,
+  // which appends a move of its own with no `by`. A card has a handful of moves, so reading back from the end costs nothing.
+  const given = [...(card.reassignedFrom ?? [])].reverse().find((m) => m.by === 'person');
   const o = card.origin;
   const origin = o && (o.name || o.handle || o.harness || o.cwd)
     ? { ...(o.name ? { name: o.name } : {}), ...(o.handle ? { handle: o.handle } : {}), ...(o.harness ? { harness: o.harness } : {}), ...(o.cwd ? { cwd: o.cwd } : {}) }
@@ -117,6 +123,7 @@ export function summarize(card: Card, answer: Answer | undefined): CardSummary {
     links: links.length ? links : undefined, preview: text ? text.slice(0, PREVIEW_CHARS) : undefined,
     answer: answer ? { version: answer.version, savedAt: answer.savedAt, deliveredAt: answer.deliveredAt, readAt: answer.readAt, forcedAt: answer.forcedAt, ...(answer.undelivered ? { undelivered: answer.undelivered } : {}), ...(answer.held ? { held: answer.held } : {}) } : undefined,
     lastReassignment: card.reassignedFrom?.at(-1) && publicMove(card.reassignedFrom.at(-1)!),
+    lastPersonMove: given && publicMove(given),
     rev: randomId(6),
   };
 }

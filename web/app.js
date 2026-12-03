@@ -772,7 +772,7 @@ export function App() {
   const handedOverTo = (card) => {
     if (!card || !card.id) return;
     const move = card.reassignedFrom && card.reassignedFrom[card.reassignedFrom.length - 1];
-    setState((s) => s && { ...s, cards: s.cards.map((c) => (c.id === card.id ? { ...c, agent: card.agent, ...(move ? { lastReassignment: move } : {}) } : c)) });
+    setState((s) => s && { ...s, cards: s.cards.map((c) => (c.id === card.id ? { ...c, agent: card.agent, ...(move ? { lastReassignment: move, lastPersonMove: move } : {}) } : c)) });
     moveOn(card.id);
   };
   // A card whose answer is on its way opens the next card now, before the answer leaves the page. What the next card shows

@@ -68,9 +68,9 @@ export interface Queue {
   order: Card[];
 }
 export const WAITING_STATES: string[];
-/** Whether the person handed the card to another agent, which has it now: its newest change of hands is theirs and it still
- * reads open. The card is drawn with the cards the person is done with, and the page never moves to it on its own. */
-export function handedOver(card: Pick<Card, 'id' | 'lastReassignment'>, state: Pick<InboxState, 'states'>): boolean;
+/** Whether the person gave the card away and an agent holds it now: they made a change of hands at some point and the card
+ * still reads open. A later retirement to a running ancestor keeps the card out of the waiting cards. */
+export function handedOver(card: Pick<Card, 'id' | 'lastPersonMove'>, state: Pick<InboxState, 'states'>): boolean;
 /** The ids of the cards that wait for the person. */
 export function waitingIds(state: InboxState): Set<string>;
 /** The tag limit the inbox reports, or the default when an older inbox sends none. */
