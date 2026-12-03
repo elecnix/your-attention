@@ -180,6 +180,35 @@ test('carries a comment typed in the answer box with the hand-over, and clears i
   }
 });
 
+test('carries the draft on screen when a revision left an older draft behind', async ({ page }) => {
+  await inbox.agent.post({ id: 'old-card', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
+  const lead = inbox.listen('claude:lead', { name: 'release lead', harness: 'claude', host: 'laptop' });
+  try {
+    await inbox.open(page);
+    await page.locator('.q', { hasText: 'Which lockfile wins?' }).click();
+    // A comment typed on version 1, and then a revision the person reads with its own comment typed on version 2.
+    await page.locator('.focus-card textarea').first().fill('An older note about the first version.');
+    await inbox.agent.post({ id: 'old-card', agent: 'claude:kid', title: 'Which lockfile wins?', text: 'Now with the two candidates spelled out.' });
+    await expect(page.locator('.focus-card')).toContainText('Now with the two candidates spelled out.');
+    await page.locator('.focus-card textarea').first().fill('Keep the lockfile from the nightly branch.');
+    // Both drafts are on this device, so the hand-over has a choice to make, and the one on screen is the newer.
+    const drafts = await page.evaluate(() => Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('draft:old-card:'))));
+    expect(drafts['draft:old-card:1']).toContain('An older note about the first version.');
+    expect(drafts['draft:old-card:2']).toContain('Keep the lockfile from the nightly branch.');
+    await page.getByRole('button', { name: 'Hand over to another agent' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Hand over this card' });
+    // The note holds the draft the person is looking at, and not the older one the revision left behind.
+    await expect(dialog.getByLabel('Note for the receiving agent')).toHaveValue('Keep the lockfile from the nightly branch.');
+    await dialog.getByRole('radio', { name: /release lead/ }).check();
+    await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
+    await expect(dialog).not.toBeVisible();
+    await expect.poll(async () => (await inbox.detail('old-card')).card.reassignedFrom?.at(-1)?.note).toBe('Keep the lockfile from the nightly branch.');
+    expect((await eventOn(lead, 'reassigned')).card.reassignedFrom?.at(-1)?.note).toBe('Keep the lockfile from the nightly branch.');
+  } finally {
+    lead.stop();
+  }
+});
+
 test('leaves the typed comment where it is when the person empties the note', async ({ page }) => {
   await inbox.agent.post({ id: 'keep-card', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
   await inbox.agent.post({ id: 'keep-next', agent: 'claude:kid', title: 'A card that waits' });
