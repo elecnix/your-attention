@@ -224,6 +224,30 @@ test('carries the draft on screen when a revision left an older draft behind', a
   }
 });
 
+test('clamps a comment longer than a note, says so in the dialog, and still moves the card', async ({ page }) => {
+  // The answer box takes more than a hand-over note does, so a long comment is cut to what the dialog can send.
+  const long = 'K'.repeat(2500);
+  const { lead } = await handOverCard(page, {
+    id: 'long-card', comment: long, note: long.slice(0, 2000), extra: { id: 'long-next', title: 'A card that waits' },
+    before: async (dialog) => {
+      // The person reads that their comment is shortened, before they send it.
+      await expect(dialog.locator('.forward-shortened')).toHaveText('Your comment is longer than a note: only the first 2000 characters go with the card.');
+      await expect(dialog.getByLabel('Note for the receiving agent')).toHaveValue('K'.repeat(2000));
+    },
+  });
+  try {
+    // The move went through with those 2000 characters, and the receiving session's event carries them.
+    await expect.poll(() => holder('long-card')).toBe('claude:lead');
+    expect((await inbox.detail('long-card')).card.reassignedFrom?.at(-1)?.note).toHaveLength(2000);
+    expect((await eventOn(lead, 'reassigned')).card.reassignedFrom?.at(-1)?.note).toHaveLength(2000);
+    // What the dialog showed travelled, so the box is empty as after any carried comment.
+    await page.locator('.q.dim', { hasText: 'Which lockfile wins?' }).click();
+    await expect(page.locator('.focus-card textarea').first()).toHaveValue('');
+  } finally {
+    lead.stop();
+  }
+});
+
 test('leaves the typed comment where it is when the person empties the note', async ({ page }) => {
   const { lead } = await handOverCard(page, {
     id: 'keep-card', comment: 'Keep the lockfile from the nightly branch.', note: 'Keep the lockfile from the nightly branch.',

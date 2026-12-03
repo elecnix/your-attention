@@ -1133,7 +1133,10 @@ export function ForwardCard({ card, state, movable = false, onMoved }) {
     open === 'hand-over' && h(ForwardDialog, {
       card, state, mode: 'hand-over',
       // The comment the person typed in the answer box travels with the move, which is what they see in the dialog's note.
-      note: unsentComment(card),
+      // The answer box takes more than a hand-over note does, so the note starts from what the dialog can send, and the
+      // dialog says when it cut the comment: the person reads what will be shortened before they send it.
+      note: unsentComment(card).slice(0, MAX_FORWARD_NOTE),
+      longer: unsentComment(card).length > MAX_FORWARD_NOTE,
       onClose: () => setOpen(''),
       // The card moved, so there is no line to leave under it: the page moves on, and the card carries the move for the next
       // time the person opens it. A comment the move carried leaves the answer box, since it has been sent.
@@ -1144,7 +1147,7 @@ export function ForwardCard({ card, state, movable = false, onMoved }) {
 /** The agents either action can name, as the Agents section lists them: a connection now first, then the ones seen, or
  * heard from on a card, most recently. Each row names the harness and the machine the session reported, so the person
  * picks a session rather than an id. */
-export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forward', note: typed = '' }) {
+export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forward', note: typed = '', longer = false }) {
   const ref = React.useRef(null);
   const noteRef = React.useRef(null);
   const [to, setTo] = React.useState('');
@@ -1201,6 +1204,8 @@ export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forwa
         // Command+Enter or Control+Enter sends, as it sends elsewhere on the page.
         onKeyDown: (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(e); },
       })),
+    // The answer box took longer text than a note does, so the person reads which part of their comment goes with the card.
+    longer && h('p', { className: 'note forward-shortened', role: 'status' }, `Your comment is longer than a note: only the first ${MAX_FORWARD_NOTE} characters go with the card.`),
     agents.length > 0 && h('input', {
       type: 'search', className: 'forward-search', value: query, autoComplete: 'off', spellCheck: false,
       'aria-label': 'Search the agents', placeholder: 'Name, id, directory, pane',
