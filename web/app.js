@@ -251,8 +251,9 @@ export function App() {
       const known = Object.entries(guess).filter(([id]) => !['answered', 'delivered', 'read', 'closed'].includes(s.states[id]));
       return known.length === Object.keys(guess).length ? guess : Object.fromEntries(known);
     });
-    // A card answered in the terminal, closed by its agent, expired or dismissed leaves its notice behind until now.
-    sweepRef.current(s);
+    // A card answered in the terminal, closed by its agent, expired or dismissed leaves its notice behind until now. The
+    // page's own hand-overs count too: the notice of a card it gave away closes, since nothing waits on the person for it.
+    sweepRef.current(withMoves(s, movesRef.current));
   }); }, [state, closing, groupBy, pins, collapsedGroups]);
   const refreshRef = React.useRef(refresh);
   refreshRef.current = refresh;
@@ -383,7 +384,7 @@ export function App() {
   // A page that comes back to the screen is exactly when the person answers cards, so its notices are swept then, even
   // when the state has not changed since the last sweep.
   React.useEffect(() => {
-    const onShow = () => { if (document.visibilityState === 'visible' && stateRef.current) sweepRef.current(stateRef.current, true); };
+    const onShow = () => { if (document.visibilityState === 'visible' && stateRef.current) sweepRef.current(withMoves(stateRef.current, movesRef.current), true); };
     document.addEventListener('visibilitychange', onShow);
     return () => document.removeEventListener('visibilitychange', onShow);
   }, []);
@@ -658,7 +659,7 @@ export function App() {
   // A search shows the cards that match, from the summaries and from every whole card the page has fetched. The counts that
   // belong to the whole inbox, such as how many cards Clear removes, still come from the unfiltered queue.
   const matches = new Map();
-  if (terms.length) for (const c of state.cards) { const m = matchCard(terms, c, details.get(c)); if (m) matches.set(c.id, m); }
+  if (terms.length) for (const c of read.cards) { const m = matchCard(terms, c, details.get(c)); if (m) matches.set(c.id, m); }
   const found = terms.length ? buildQueue({ ...awaitingAnswer(read, sending), cards: read.cards.filter((c) => matches.has(c.id)) }, groupBy, pins, collapsedGroups) : all;
   const { systems, pinned: pinnedGroups, outbox, sent, groups, order } = found;
   // The count above the search reads the queue it filtered, so it never promises a card the list refuses to draw: a card

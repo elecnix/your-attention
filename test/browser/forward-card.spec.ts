@@ -190,6 +190,9 @@ test('finds a card the person handed over when they search for its title', async
     await page.getByLabel('Search cards').fill('Which lockfile wins?');
     await expect(page.locator('.search-count')).toHaveText('1 card matches');
     await expect(page.locator('.q.dim .t-title')).toHaveText('Which lockfile wins?');
+    // The agent the card has now is part of what a search reads, so its name finds the card too.
+    await page.getByLabel('Search cards').fill('claude:lead');
+    await expect(page.locator('.search-count')).toHaveText('1 card matches');
   } finally {
     lead.stop();
   }
