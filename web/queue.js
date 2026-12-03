@@ -254,13 +254,18 @@ export function waitingIds(state) {
 export function withMoves(state, moves) {
   const ids = Object.keys(moves || {});
   if (!ids.length) return state;
+  const states = { ...state.states };
   return {
     ...state,
+    states,
     cards: state.cards.map((c) => {
       const made = moves[c.id];
       // The page's own move wins while the state's own change of hands is older, or missing.
-      const behind = made && (!c.lastPersonMove || made.move.at > c.lastPersonMove.at);
-      return behind ? { ...c, agent: made.agent, lastPersonMove: made.move, lastReassignment: made.move } : c;
+      if (!made || (c.lastPersonMove && made.move.at <= c.lastPersonMove.at)) return c;
+      // A hand-over leaves the card open for the person to answer, so the fold carries that state with the move: a card that
+      // read orphaned or closed without an answer reopens, and the card in triage or held by an extension stays as it is.
+      if (states[c.id] === 'orphaned' || (states[c.id] === 'closed' && !c.answer)) states[c.id] = 'open';
+      return { ...c, agent: made.agent, lastPersonMove: made.move, lastReassignment: made.move };
     }),
   };
 }

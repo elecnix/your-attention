@@ -244,6 +244,33 @@ test('names the agent of the newer hand-over when a state read from between two 
   }
 });
 
+test('draws a hand-over of an orphaned card in Sent, with no raised hand and no level', async ({ page }) => {
+  // The card's agent left more than an hour ago, so the state says `orphaned` and the card waits on the person.
+  inbox.putPresence({ agent: 'claude:kid', online: false, lastSeen: Date.now() - 61 * 60 * 1000, origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
+  await inbox.agent.post({ id: 'orphan-card', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
+  const lead = inbox.listen('claude:lead', { name: 'release lead', harness: 'claude', host: 'laptop' });
+  try {
+    await inbox.open(page);
+    await expect(page.locator('.q .ico')).toHaveAttribute('aria-label', 'not connected');
+    // Every read of the state after the hand-over waits, so only the page's own fold can put the card right.
+    let release: () => void = () => {};
+    const later = new Promise<void>((resolve) => { release = resolve; });
+    await page.route('**/v1/state', async (route) => { await later; await route.fallback(); });
+    await page.locator('.q', { hasText: 'Which lockfile wins?' }).click();
+    await page.getByRole('button', { name: 'Hand over to another agent' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Hand over this card' });
+    await dialog.getByRole('radio', { name: /release lead/ }).check();
+    await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
+    await expect(dialog).not.toBeVisible();
+    await expect(page.locator('.q.dim .ico')).toHaveAttribute('aria-label', 'Handed over to release lead');
+    await expect(page.locator('.q.dim .t-title')).toHaveText('Which lockfile wins?');
+    await expect(page.locator('.q.dim .prio')).toHaveCount(0);
+    release();
+  } finally {
+    lead.stop();
+  }
+});
+
 test('keeps the card out of the waiting list when a state read answers from before the hand-over', async ({ page }) => {
   await inbox.agent.post({ id: 'race-first', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
   const lead = inbox.listen('claude:lead', { name: 'release lead', harness: 'claude', host: 'laptop' });

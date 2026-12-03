@@ -82,6 +82,20 @@ describe('a card the person handed to another agent', () => {
     assert.equal(drawn.lastPersonMove?.at, 9);
   });
 
+  it('reopens a card the inbox had orphaned when the page folds a hand-over in', () => {
+    // The read that reaches the page can say `orphaned`, which waits for the person. A hand-over puts an agent back on the
+    // card, so the fold carries the state the move implies and the card takes its place in Sent.
+    const stale = state([card('a'), card('b')], { a: 'orphaned', b: 'open' });
+    const read = withMoves(stale, { a: { agent: 'claude:lead', move: byPerson } });
+    assert.deepEqual(buildQueue(read, 'none', []).sent.map((c) => c.id), ['a']);
+    assert.deepEqual(buildQueue(read, 'none', []).order.map((c) => c.id), ['b']);
+    // A card an extension checks, or holds, stays in that check: the hand-over does not decide those.
+    for (const reads of ['in-triage', 'held'] as const) {
+      const checking = withMoves(state([card('a')], { a: reads }), { a: { agent: 'claude:lead', move: byPerson } });
+      assert.equal(checking.states['a'], reads);
+    }
+  });
+
   it('takes the place its move gives it among the cards the person is done with, newest first', () => {
     const older: Reassignment = { ...byPerson, at: 2 };
     const newer: Reassignment = { ...byPerson, at: 9 };

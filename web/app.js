@@ -917,7 +917,7 @@ export function App() {
     const s = st(c);
     // A card the person handed to another agent moved to that agent, so it raises no hand and shows no level: the person is
     // done with it, and the row says where it went instead.
-    const handed = handedOver(c, state);
+    const handed = handedOver(c, read);
     const prio = h('span', { className: `prio small ${levelOf(c)}` }, label(levelOf(c)));
     // Every card that waits for you raises its hand.
     const hand = current && current.id === c.id ? 'open-filled' : 'open';
