@@ -248,6 +248,36 @@ test('clamps a comment longer than a note, says so in the dialog, and still move
   }
 });
 
+test('forgets only the comment once it travelled, and keeps the option the person picked', async ({ page }) => {
+  await inbox.agent.post({ id: 'pick-card', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', options: [{ label: 'The nightly one' }, { label: 'The one on main' }], origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
+  await inbox.agent.post({ id: 'pick-next', agent: 'claude:kid', title: 'A card that waits' });
+  const lead = inbox.listen('claude:lead', LEAD);
+  try {
+    await inbox.open(page);
+    await page.locator('.q', { hasText: 'Which lockfile wins?' }).click();
+    // The person picks an option, then types the comment the hand-over carries.
+    await page.getByText('The nightly one', { exact: true }).click();
+    await page.locator('.focus-card textarea').first().fill('Keep the lockfile from the nightly branch.');
+    const before = await page.evaluate(() => localStorage.getItem('draft:pick-card:1'));
+    expect(before).toContain('The nightly one');
+    await sendHandOver(page, 'Keep the lockfile from the nightly branch.');
+    // Only the comment went: its own key is gone, and the version draft still holds the pick.
+    const after = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('draft:pick-card:')));
+    expect(after).not.toContain('draft:pick-card:comment');
+    const kept = await page.evaluate(() => localStorage.getItem('draft:pick-card:1'));
+    expect(kept).toContain('The nightly one');
+    expect(kept).not.toContain('Keep the lockfile from the nightly branch.');
+    // The card that reopens shows the pick and an empty box, so an answer now carries the pick as it always did.
+    await page.locator('.q.dim', { hasText: 'Which lockfile wins?' }).click();
+    await expect(page.locator('.focus-card textarea').first()).toHaveValue('');
+    // The pick the draft kept is the one the card draws as chosen.
+    await expect(page.locator('.focus-card')).toContainText('Your answer');
+    await expect(page.getByText('The nightly one', { exact: true })).toHaveCount(1);
+  } finally {
+    lead.stop();
+  }
+});
+
 test('leaves the typed comment where it is when the person empties the note', async ({ page }) => {
   const { lead } = await handOverCard(page, {
     id: 'keep-card', comment: 'Keep the lockfile from the nightly branch.', note: 'Keep the lockfile from the nightly branch.',

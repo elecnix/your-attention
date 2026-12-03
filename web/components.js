@@ -457,6 +457,29 @@ export function forgetDrafts(id) {
   draftsChanged();
 }
 
+/** Forget only the comment a card's answer box held, once it has gone with a hand-over. The version draft keeps the fields
+ * the person picked: only the comment travelled, and an answer they send later still carries those picks. */
+export function forgetComment(card) {
+  const versions = draftKeys(card.id).map((k) => Number(k.slice(`draft:${card.id}:`.length))).filter((v) => Number.isInteger(v) && v <= card.version);
+  if (versions.length) {
+    const key = `draft:${card.id}:${Math.max(...versions)}`;
+    const form = store.get(key);
+    if (form && typeof form === 'object') store.set(key, blankComments(form));
+  }
+  store.del(`draft:${card.id}:comment`);
+  draftsChanged();
+}
+
+/** A form state with every comment field emptied, and everything the person picked left as it was. */
+function blankComments(node) {
+  if (!node || typeof node !== 'object') return node;
+  if (Array.isArray(node)) return node.map(blankComments);
+  return Object.fromEntries(Object.entries(node).map(([k, v]) => {
+    if (k === 'comment' && v && typeof v === 'object' && 'value' in v) return [k, { ...v, value: '' }];
+    return [k, blankComments(v)];
+  }));
+}
+
 const LATE_HEAD = {
   expired: 'This card expired before you sent it.',
   returned: 'Triage sent this card back before you sent it.',
@@ -1143,7 +1166,7 @@ export function ForwardCard({ card, state, movable = false, onMoved }) {
       onClose: () => setOpen(''),
       // The card moved, so there is no line to leave under it: the page moves on, and the card carries the move for the next
       // time the person opens it. A comment the move carried leaves the answer box, since it has been sent.
-      onForwarded: (_name, _noted, moved, carried) => { if (carried === true) forgetDrafts(card.id); setOpen(''); onMoved?.(moved); },
+      onForwarded: (_name, _noted, moved, carried) => { if (carried === true) forgetComment(card); setOpen(''); onMoved?.(moved); },
     }));
 }
 
