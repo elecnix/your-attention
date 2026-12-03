@@ -4,7 +4,7 @@ import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api,
 import { PasskeyForm, PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
 import { OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardProse, ForwardCard, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState, waitingAnswer } from './components.js';
-import { after, agentName, attribution, buildQueue, drawnCards, groupByFits, movePin, notifies, reassignments, samePin, SECTION_ID } from './queue.js';
+import { after, agentName, attribution, buildQueue, drawnCards, groupByFits, handedOver, movePin, notifies, reassignments, samePin, SECTION_ID, withMoves } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
 import { sweepNotices } from './push.js';
 import { TemplatesLink } from './saved-view.js';
@@ -90,6 +90,8 @@ export function App() {
   // The cards whose answer the page sent and has not heard about: the queue reads them as answered at the click, so the
   // card leaves at once and the card after it opens. The inbox's own state replaces that guess as it arrives.
   const [sending, setSending] = React.useState({});
+  /** The hand-overs this page made, by card, until the inbox's own state carries each move: see `withMoves`. */
+  const movesRef = React.useRef({});
   // The reason the inbox gave for refusing an answer, by card, until the person sends it again.
   const [answerErrors, setAnswerErrors] = React.useState({});
   const pinnedRef = React.useRef(null);
@@ -224,6 +226,17 @@ export function App() {
       }
     }
     knownRef.current = ids;
+    // The record goes when the state has caught up with it, not when the state mentions the card: a read from between two
+    // hand-overs carries the earlier move, and only its `at` says whether the state has that move or is behind it.
+    for (const [id, made] of Object.entries(movesRef.current)) {
+      const shown = s.cards.find((c) => c.id === id && c.lastPersonMove)?.lastPersonMove;
+      if (!shown) continue;
+      if (shown.at === made.move.at) delete movesRef.current[id];
+      else if (shown.at > made.move.at) {
+        const card = s.cards.find((c) => c.id === id);
+        if (card) movesRef.current[id] = { agent: card.agent, move: shown };
+      }
+    }
     // A cleared card opened from a link keeps its copy, though the state leaves it out, from its fetch on.
     details.keep(outsideRef.current ? new Set([...ids, outsideRef.current]) : ids);
     // Each state carries the inbox's Group by and pins, so a change on another page reaches this one without a reload.
@@ -238,8 +251,9 @@ export function App() {
       const known = Object.entries(guess).filter(([id]) => !['answered', 'delivered', 'read', 'closed'].includes(s.states[id]));
       return known.length === Object.keys(guess).length ? guess : Object.fromEntries(known);
     });
-    // A card answered in the terminal, closed by its agent, expired or dismissed leaves its notice behind until now.
-    sweepRef.current(s);
+    // A card answered in the terminal, closed by its agent, expired or dismissed leaves its notice behind until now. The
+    // page's own hand-overs count too: the notice of a card it gave away closes, since nothing waits on the person for it.
+    sweepRef.current(withMoves(s, movesRef.current));
   }); }, [state, closing, groupBy, pins, collapsedGroups]);
   const refreshRef = React.useRef(refresh);
   refreshRef.current = refresh;
@@ -370,7 +384,7 @@ export function App() {
   // A page that comes back to the screen is exactly when the person answers cards, so its notices are swept then, even
   // when the state has not changed since the last sweep.
   React.useEffect(() => {
-    const onShow = () => { if (document.visibilityState === 'visible' && stateRef.current) sweepRef.current(stateRef.current, true); };
+    const onShow = () => { if (document.visibilityState === 'visible' && stateRef.current) sweepRef.current(withMoves(stateRef.current, movesRef.current), true); };
     document.addEventListener('visibilitychange', onShow);
     return () => document.removeEventListener('visibilitychange', onShow);
   }, []);
@@ -637,13 +651,16 @@ export function App() {
   if (auth === 'locked') return h(PinUnlock, { onUnlocked: unlocked });
   if (!state) return h('div', { className: 'done' }, 'Loading…');
 
-  const all = buildQueue(awaitingAnswer(state, sending), groupBy, pins, collapsedGroups);
+  // The person's own hand-overs whose move the inbox's state has not carried back yet, so a read from before the move cannot
+  // put the card back among the waiting ones.
+  const read = withMoves(state, movesRef.current);
+  const all = buildQueue(awaitingAnswer(read, sending), groupBy, pins, collapsedGroups);
   const { byId, st, levelOf, label, waiting, pending, tagKeys, dealt } = all;
   // A search shows the cards that match, from the summaries and from every whole card the page has fetched. The counts that
   // belong to the whole inbox, such as how many cards Clear removes, still come from the unfiltered queue.
   const matches = new Map();
-  if (terms.length) for (const c of state.cards) { const m = matchCard(terms, c, details.get(c)); if (m) matches.set(c.id, m); }
-  const found = terms.length ? buildQueue({ ...awaitingAnswer(state, sending), cards: state.cards.filter((c) => matches.has(c.id)) }, groupBy, pins, collapsedGroups) : all;
+  if (terms.length) for (const c of read.cards) { const m = matchCard(terms, c, details.get(c)); if (m) matches.set(c.id, m); }
+  const found = terms.length ? buildQueue({ ...awaitingAnswer(read, sending), cards: read.cards.filter((c) => matches.has(c.id)) }, groupBy, pins, collapsedGroups) : all;
   const { systems, pinned: pinnedGroups, outbox, sent, groups, order } = found;
   // The count above the search reads the queue it filtered, so it never promises a card the list refuses to draw: a card
   // triage is still checking has no row, and a card the person never had counts for nothing.
@@ -764,6 +781,19 @@ export function App() {
     // The answer goes first, and its notice goes with it, without waiting for the state to catch up.
     sweepRef.current(stateRef.current, true, id);
     moveOn(id);
+  };
+  // A hand-over moves the card to another agent, which receives the answer, so the person is done with it: the page opens the
+  // next card as it does after an answer, and draws the moved card from its own record of the move until the inbox's state
+  // carries that move.
+  const handedOverTo = (card) => {
+    if (!card || !card.id) return;
+    const move = card.reassignedFrom && card.reassignedFrom[card.reassignedFrom.length - 1];
+    if (!move) return;
+    // A read that started before this move answers without it, and would put the card back among the waiting ones. A
+    // `lastPersonMove` never goes away, so the page keeps its own copy until a state arrives carrying it.
+    movesRef.current[card.id] = { agent: card.agent, move };
+    moveOn(card.id);
+    refreshSoonRef.current();
   };
   // A card whose answer is on its way opens the next card now, before the answer leaves the page. What the next card shows
   // came from the inbox already, so the reply only decides whether this card comes back.
@@ -886,16 +916,21 @@ export function App() {
   const askedChip = () => h('span', { className: 'asked', title: 'The inbox asked this session for a card, and this one answers. A card the session chose to send carries no mark.' }, 'Asked for');
   const item = (c, dim) => {
     const s = st(c);
+    // A card the person handed to another agent moved to that agent, so it raises no hand and shows no level: the person is
+    // done with it, and the row says where it went instead.
+    const handed = handedOver(c, read);
     const prio = h('span', { className: `prio small ${levelOf(c)}` }, label(levelOf(c)));
     // Every card that waits for you raises its hand.
     const hand = current && current.id === c.id ? 'open-filled' : 'open';
-    const icon = s === 'closed' ? c.closed.kind : waiting(s) ? hand : s;
-    const tip = s === 'closed' ? CLOSED_LABEL[c.closed.kind] : STATE_LABEL[s];
+    const icon = s === 'closed' ? c.closed.kind : handed ? 'moved' : waiting(s) ? hand : s;
+    const tip = s === 'closed' ? CLOSED_LABEL[c.closed.kind]
+      : handed ? `Handed over to ${agentName(c.lastReassignment?.to ?? '', state.cards, state.presence)}`
+        : STATE_LABEL[s];
     // A raised hand takes the color of the card's priority level.
     const color = icon === hand ? (levels.find((l) => l.id === levelOf(c)) || {}).color : undefined;
     const snippet = (matches.get(c.id) || {}).snippet;
     return h('button', { key: c.id, className: `q${current && current.id === c.id ? ' focus' : ''}${dim ? ' dim' : ''}`, onClick: () => open(c.id) },
-      h('span', { className: 't' }, h('span', { className: 't-title' }, marked(c.title)), fresh[c.id] && h('span', { className: 'new' }, 'new'), waiting(s) && groupBy !== 'priority' && prio, c.asked && askedChip(),
+      h('span', { className: 't' }, h('span', { className: 't-title' }, marked(c.title)), fresh[c.id] && h('span', { className: 'new' }, 'new'), waiting(s) && !handed && groupBy !== 'priority' && prio, c.asked && askedChip(),
         snippet && h('span', { className: 'snippet' }, h('span', { className: 'snippet-label' }, `${snippet.label}: `), snippet.before, h('mark', null, snippet.hit), snippet.after)),
       h(Icon, { name: icon, tip, cls: `s ${s}`, color }));
   };
@@ -1055,7 +1090,7 @@ export function App() {
       // blocked or dialog card keeps its own session, whose prompt takes the answer, a system card takes none at all, and
       // a cleared card is no longer the person's to move.
       !current.archivedAt && current.kind !== 'system'
-        && h(ForwardCard, { key: `forward:${current.id}`, card: current, state, movable: !current.dialog && current.kind !== 'blocked' && current.deliver !== 'none' }),
+        && h(ForwardCard, { key: `forward:${current.id}`, card: current, state, movable: !current.dialog && current.kind !== 'blocked' && current.deliver !== 'none', onMoved: handedOverTo }),
       // The pane button lives on this line, so a card that can open its session draws it even when the From line already
       // named everything the line would say.
       (who.where || who.herdr || (o.herdrPane && current.kind !== 'blocked')) && h('div', { className: 'origin' },

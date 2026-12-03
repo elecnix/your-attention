@@ -54,6 +54,8 @@ export interface Queue {
   /** One group per pin, in pin order: the pin, the heading it reads, its collapse id, and the waiting cards it holds. */
   pinned: { pin: Pin; title: string; id: string; items: Card[] }[];
   outbox: Card[];
+  /** The cards the person is done with, newest first: the ones whose answer the agent has read, the closed ones, and the ones
+   * they handed to another agent, which keep their own open state. */
   sent: Card[];
   tagKeys: string[];
   dealt: Card[];
@@ -66,6 +68,12 @@ export interface Queue {
   order: Card[];
 }
 export const WAITING_STATES: string[];
+/** Whether the person gave the card away and an agent holds it now: they made a change of hands at some point and the card
+ * still reads open. A later retirement to a running ancestor keeps the card out of the waiting cards. */
+export function handedOver(card: Pick<Card, 'id' | 'lastPersonMove'>, state: Pick<InboxState, 'states'>): boolean;
+/** The state as the page draws it, with the hand-overs the page made whose cards the inbox's state has not carried back yet:
+ * a read that started before a move answers without it. */
+export function withMoves(state: InboxState, moves: Record<string, { agent: string; move: Reassignment }>): InboxState;
 /** The ids of the cards that wait for the person. */
 export function waitingIds(state: InboxState): Set<string>;
 /** The tag limit the inbox reports, or the default when an older inbox sends none. */

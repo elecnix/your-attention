@@ -6,6 +6,7 @@ import { createHandler } from '../../src/core/http.ts';
 import { Inbox } from '../../src/core/inbox.ts';
 import { MemoryStorage } from '../../src/core/storage.ts';
 import type { CardSummary } from '../../src/core/summary.ts';
+import { buildQueue } from '../../web/queue.js';
 
 const LIMIT = 50;
 import type { Answer, Card } from '../../src/core/types.ts';
@@ -25,17 +26,21 @@ async function setup(store = new MemoryStorage(), shownCardLimit?: number) {
 }
 
 describe('a summary an inbox stored before the origin kept where the session runs', () => {
-  it('is written again once from the store a version 3 lane left, so an upgraded inbox groups the card by its workspace and its machine', () => {
+  it('is written again once from the store a version 3 lane left, and keeps the person\'s move beside the two new fields', async () => {
     const store = new MemoryStorage();
-    const card = { id: 'c1', agent: 'pi:s1', kind: 'ask', title: 'Which region?', priority: 'soon', deliver: 'stream', version: 1, createdAt: 1, updatedAt: 1, replies: [], origin: { name: 'release', host: 'builder', herdrWorkspace: 'api' } };
-    store.put('cards', 'c1', card as unknown as Card);
-    // The row this inbox wrote before the summary kept a machine or a workspace.
-    store.put('summaries', 'c1', { id: 'c1', agent: 'pi:s1', title: 'Which region?', priority: 'soon', origin: { name: 'release' } });
-    // Version 3 is the lane that wrote the person's last move, and it carries neither field of this change.
+    const now = Date.now();
+    const move = { from: 'claude:kid', to: 'claude:lead', at: now, why: 'the person handed it over', by: 'person' as const };
+    const card = { id: 'moved', agent: 'claude:lead', kind: 'ask' as const, title: 'Moved', priority: 'now', deliver: 'stream' as const, version: 1, createdAt: now, updatedAt: now, replies: [], reassignedFrom: [move], origin: { name: 'release', host: 'builder', herdrWorkspace: 'api' } };
+    store.put('cards', 'moved', card satisfies Card);
+    // The row version 3 wrote: the person's move, and neither field of this change.
+    store.put('summaries', 'moved', { ...card, lastPersonMove: move, lastReassignment: move, origin: { name: 'release' }, rev: 'old' });
     store.put('meta', 'summaries', { key: 'summaries', version: 3 });
-    new Inbox(store, () => 1);
-    const written = store.get<CardSummary>('summaries', 'c1');
-    assert.deepEqual(written?.origin, { name: 'release', host: 'builder', herdrWorkspace: 'api' });
+    const { state } = await setup(store);
+    const written = store.get<CardSummary>('summaries', 'moved')!;
+    assert.deepEqual(written.origin, { name: 'release', host: 'builder', herdrWorkspace: 'api' });
+    assert.deepEqual(written.lastPersonMove, move, 'the rewrite keeps the field version 3 added');
+    // The queue draws it with the cards the person is done with, so nothing of theirs waits on it.
+    assert.deepEqual(buildQueue((await state()) as never, 'none', []).pending, []);
   });
 });
 

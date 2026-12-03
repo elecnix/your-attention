@@ -34,7 +34,7 @@ Cards stay short-lived, and the links let you trace a decision without a chat th
 
 ### DP5: A new card never replaces the one you are reading
 
-The card you have open remains on screen until you move on from it, by answering, skipping, picking another card, or closing the page. A new card joins the queue in its priority slot, above your card if it ranks higher, with a mark that it is new. In focus mode, the open card fills the screen and the queue hides until you leave focus. Focus mode stays on as you move from card to card, so answering one card opens the next card full screen.
+The card you have open remains on screen until you move on from it, by answering, skipping, picking another card, or closing the page. Handing it to another agent moves on from it as well. A new card joins the queue in its priority slot, above your card if it ranks higher, with a mark that it is new. In focus mode, the open card fills the screen and the queue hides until you leave focus. Focus mode stays on as you move from card to card, so answering one card opens the next card full screen.
 
 A card that changes under you loses your place and your train of thought.
 
@@ -150,7 +150,7 @@ A card that changes without a trace confuses you, and the presentation should be
 
 When you answer a card, it leaves the queue and goes to the outbox. It moves to the sent list, newest first, once the model has read your answer. You can open a card in either list to read or change your answer.
 
-The top of the queue is for what needs you next, and the outbox shows what has not gone through yet.
+The top of the queue is for what needs you next, and the outbox shows what has not gone through yet. A card you hand to another agent joins the sent list at once, because that agent receives your answer and the card waits on it rather than on you. The card keeps its own state. You open it there to read the move, and to answer it late or hand it back. Its agent closing it leaves the view where it is.
 
 ### DP24: Most cards are short-lived requests, and the conversation stays in the session
 

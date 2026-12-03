@@ -28,7 +28,7 @@ export function detectCaps(env: Env, opts: { mono?: boolean; ascii?: boolean; pl
 }
 
 export interface Glyphs {
-  marker: string; waiting: string; onScreen: string; triage: string; held: string;
+  marker: string; waiting: string; onScreen: string; triage: string; held: string; moved: string;
   stored: string; delivered: string; read: string; closed: string;
   radioOn: string; radioOff: string; checkOn: string; checkOff: string;
   /** The bullet of a list nested at each depth, the deepest one repeating below. */
@@ -41,7 +41,7 @@ export interface Glyphs {
 }
 
 const UNICODE: Glyphs = {
-  marker: '▶', waiting: '●', onScreen: '◉', triage: '◌', held: '‖',
+  marker: '▶', waiting: '●', onScreen: '◉', triage: '◌', held: '‖', moved: '→',
   stored: '○', delivered: '◑', read: '✓', closed: '×',
   radioOn: '(•)', radioOff: '( )', checkOn: '[x]', checkOff: '[ ]',
   bullets: ['•', '◦', '▪'],
@@ -53,7 +53,7 @@ const UNICODE: Glyphs = {
 };
 
 const ASCII: Glyphs = {
-  marker: '>', waiting: '*', onScreen: '@', triage: '~', held: '=',
+  marker: '>', waiting: '*', onScreen: '@', triage: '~', held: '=', moved: 'm',
   stored: 'o', delivered: 'd', read: 'v', closed: 'x',
   radioOn: '(*)', radioOff: '( )', checkOn: '[x]', checkOff: '[ ]',
   bullets: ['*', '-', '+'],
