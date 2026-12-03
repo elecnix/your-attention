@@ -151,6 +151,57 @@ test('hands the card itself over, and the agent that had it hears that it moved'
   }
 });
 
+test('carries a comment typed in the answer box with the hand-over, and clears it', async ({ page }) => {
+  await inbox.agent.post({ id: 'comment-card', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
+  await inbox.agent.post({ id: 'comment-next', agent: 'claude:kid', title: 'A card that waits' });
+  const lead = inbox.listen('claude:lead', { name: 'release lead', harness: 'claude', host: 'laptop' });
+  try {
+    await inbox.open(page);
+    await page.locator('.q', { hasText: 'Which lockfile wins?' }).click();
+    // The person types a comment in the answer box, then hands the card over instead of answering it.
+    const box = page.locator('.focus-card textarea').first();
+    await box.fill('Keep the lockfile from the nightly branch.');
+    await page.getByRole('button', { name: 'Hand over to another agent' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Hand over this card' });
+    // Before sending, the dialog shows what will travel: the comment the person typed.
+    await expect(dialog.getByLabel('Note for the receiving agent')).toHaveValue('Keep the lockfile from the nightly branch.');
+    await dialog.getByRole('radio', { name: /release lead/ }).check();
+    await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
+    await expect(dialog).not.toBeVisible();
+    // The move carries the comment on the inbox's own record, and the receiving agent's event carries it too.
+    await expect.poll(async () => (await inbox.detail('comment-card')).card.reassignedFrom?.at(-1)?.note).toBe('Keep the lockfile from the nightly branch.');
+    expect((await eventOn(lead, 'reassigned')).card.reassignedFrom?.at(-1)?.note).toBe('Keep the lockfile from the nightly branch.');
+    // The box is empty afterwards, so nothing looks unsent.
+    await page.locator('.q.dim', { hasText: 'Which lockfile wins?' }).click();
+    await expect(page.locator('.focus-card textarea').first()).toHaveValue('');
+  } finally {
+    lead.stop();
+  }
+});
+
+test('leaves the typed comment where it is when the person empties the note', async ({ page }) => {
+  await inbox.agent.post({ id: 'keep-card', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
+  await inbox.agent.post({ id: 'keep-next', agent: 'claude:kid', title: 'A card that waits' });
+  const lead = inbox.listen('claude:lead', { name: 'release lead', harness: 'claude', host: 'laptop' });
+  try {
+    await inbox.open(page);
+    await page.locator('.q', { hasText: 'Which lockfile wins?' }).click();
+    await page.locator('.focus-card textarea').first().fill('Keep the lockfile from the nightly branch.');
+    await page.getByRole('button', { name: 'Hand over to another agent' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Hand over this card' });
+    await dialog.getByLabel('Note for the receiving agent').fill('');
+    await dialog.getByRole('radio', { name: /release lead/ }).check();
+    await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
+    await expect(dialog).not.toBeVisible();
+    await expect.poll(async () => (await inbox.detail('keep-card')).card.reassignedFrom?.at(-1)?.note).toBeUndefined();
+    // The comment never travelled, so it stays in the box: the person chose to say nothing with the move.
+    await page.locator('.q.dim', { hasText: 'Which lockfile wins?' }).click();
+    await expect(page.locator('.focus-card textarea').first()).toHaveValue('Keep the lockfile from the nightly branch.');
+  } finally {
+    lead.stop();
+  }
+});
+
 test('moves on to the next card after a hand-over, and never comes back to the card it left', async ({ page }) => {
   await inbox.agent.post({ id: 'mo-first', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
   await inbox.agent.post({ id: 'mo-next', agent: 'claude:kid', title: 'Which port for the relay?', options: [{ label: 'The default one' }] });
