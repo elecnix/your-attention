@@ -267,10 +267,26 @@ describe('the workspaces the section groups the agents by', () => {
     }), NOW);
     const groups = agentGroups(lookalike);
     assert.equal(groups.length, 3, 'three workspaces draw three headings');
-    assert.deepEqual(groups.map((g) => g.agents.map((a) => a.name)), [['one'], ['two'], ['three']]);
+    assert.deepEqual(groups.map((g) => g.agents.map((a) => a.name)), [['two'], ['one'], ['three']]);
     assert.equal(new Set(groups.map((g) => g.label)).size, 3, 'each heading reads a label of its own');
-    // Each heading names the machine beside the workspace it draws.
-    assert.deepEqual(groups.map((g) => g.label), ['main on hawthorne · hawthorne', 'main · hawthorne', 'main on studio']);
+    // Each heading of the pair names the machine beside the workspace it draws.
+    assert.deepEqual(groups.map((g) => g.label).sort(), ['main · hawthorne', 'main on hawthorne · hawthorne', 'main on studio'].sort());
+  });
+
+  it('keeps every agent of one workspace in that workspace\'s group when two workspaces read alike', () => {
+    // Two workspaces with one label, and names that interleave: a group joins the rows beside each other, so the list
+    // sorts by the workspace and the machine before the name, and one workspace never draws two headings.
+    const twin = agentList(state({
+      'pi:alpha': { agent: 'pi:alpha', online: true, lastSeen: NOW, origin: { name: 'alpha', host: 'hawthorne', herdrWorkspace: 'main' } } as Presence,
+      'pi:beta': { agent: 'pi:beta', online: true, lastSeen: NOW, origin: { name: 'beta', host: 'hawthorne', herdrWorkspace: 'main on hawthorne' } } as Presence,
+      'pi:zulu': { agent: 'pi:zulu', online: true, lastSeen: NOW, origin: { name: 'zulu', host: 'hawthorne', herdrWorkspace: 'main' } } as Presence,
+      'pi:yankee': { agent: 'pi:yankee', online: true, lastSeen: NOW, origin: { name: 'yankee', host: 'hawthorne', herdrWorkspace: 'main on hawthorne' } } as Presence,
+      // `main` runs on a second machine, which is what makes its hawthorne heading read `main on hawthorne`.
+      'pi:three': { agent: 'pi:three', online: true, lastSeen: NOW, origin: { name: 'three', host: 'studio', herdrWorkspace: 'main' } } as Presence,
+    }), NOW);
+    const groups = agentGroups(twin);
+    assert.deepEqual(groups.map((g) => g.agents.map((a) => a.name)), [['alpha', 'zulu'], ['beta', 'yankee'], ['three']]);
+    for (const g of groups) assert.equal(new Set(g.agents.map((a) => a.workspace)).size, 1, 'one group holds one workspace');
   });
 
   it('puts an agent whose session reported no workspace in the group named for that', () => {

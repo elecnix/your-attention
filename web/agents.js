@@ -74,7 +74,12 @@ export function agentList(state, now = Date.now()) {
   }
   // The list is alphabetical at both levels and never moves an agent above another one that connects: the person reads
   // the same order every time it is drawn, whatever presence does (DP5).
-  return rows.sort((a, b) => a.workspaceLabel.localeCompare(b.workspaceLabel) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  // The label orders the headings, and the workspace and the machine order the rows inside a label: a group joins the rows
+  // beside each other, so two workspaces that read alike must not interleave, or one of them draws twice.
+  return rows.sort((a, b) => a.workspaceLabel.localeCompare(b.workspaceLabel)
+    || (a.workspace ?? '').localeCompare(b.workspace ?? '')
+    || (a.host ?? '').localeCompare(b.host ?? '')
+    || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
 
 /** A field of an origin as text, or null. A value is a string when the inbox cleaned it, and a build or a client that sent
