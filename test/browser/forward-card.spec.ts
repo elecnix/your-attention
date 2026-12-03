@@ -194,7 +194,7 @@ test('hands the card itself over, and the agent that had it hears that it moved'
 });
 
 test('carries a comment typed in the answer box with the hand-over, and clears it', async ({ page }) => {
-  const { kid, lead } = await handOverCard(page, { id: 'comment-card', comment: 'Keep the lockfile from the nightly branch.', note: 'Keep the lockfile from the nightly branch.', extra: { id: 'comment-next', title: 'A card that waits' }, before: () => { void dialogShot(page, 'hand-over-with-typed-comment'); } });
+  const { kid, lead } = await handOverCard(page, { id: 'comment-card', comment: 'Keep the lockfile from the nightly branch.', note: 'Keep the lockfile from the nightly branch.', extra: { id: 'comment-next', title: 'A card that waits' }, before: async () => { await dialogShot(page, 'hand-over-with-typed-comment'); } });
   try {
     // The move carries the comment on the inbox's own record, and the receiving agent's event carries it too.
     await expect.poll(async () => (await inbox.detail('comment-card')).card.reassignedFrom?.at(-1)?.note).toBe('Keep the lockfile from the nightly branch.');
