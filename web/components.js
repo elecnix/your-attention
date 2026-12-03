@@ -2227,6 +2227,8 @@ function WorkspaceGroup({ group, pinnedAgent, sameName, onTogglePin, writing, on
   const [result, setResult] = React.useState(null);
   // The agents a card reaches now: a workspace whose rows are all offline, which a search shows, sends to none.
   const online = group.agents.filter((a) => a.online);
+  // A group of agents that reported no workspace is no place to write to as a whole, so only a workspace offers that.
+  const whole = group.workspace !== null && online.length > 0;
   const composeKey = `workspace:${group.key}`;
   const draft = text.trim();
   async function sendAll(e) {
@@ -2254,12 +2256,12 @@ function WorkspaceGroup({ group, pinnedAgent, sameName, onTogglePin, writing, on
     h('div', { className: 'workspace-line' },
       h('span', { className: 'workspace-name', title: group.workspace === null ? 'Its session reported no herdr workspace' : group.key }, group.label),
       // A workspace is a recipient of its own, so one message reaches every agent in it that is online now.
-      online.length > 0 && h('button', {
+      whole && h('button', {
         type: 'button', className: 'btn workspace-send', 'aria-expanded': writing === composeKey,
         'aria-label': `Send a card to the ${online.length === 1 ? 'agent' : `${online.length} agents`} of ${group.label} online now`,
         onClick: () => onWrite(composeKey),
       }, online.length === 1 ? 'Send' : `Send to all ${online.length}`)),
-    online.length > 0 && writing === composeKey && h('form', { className: 'agent-compose workspace-compose', onSubmit: sendAll },
+    whole && writing === composeKey && h('form', { className: 'agent-compose workspace-compose', onSubmit: sendAll },
       h('textarea', {
         rows: 2, 'aria-label': `Message to ${group.label}`, value: text, placeholder: `Message to ${names}`,
         onChange: (e) => setText(e.target.value),

@@ -370,6 +370,19 @@ test('sends one card to every agent of a workspace online now, and names each on
   for (const s of [alpha, delta, echo]) s.stop();
 });
 
+test('offers no workspace send to the group of agents that reported no workspace', async ({ page }) => {
+  // That group is no place: its rows share only the lack of a workspace, so a message to all of them reads as a mistake,
+  // and each agent's own Send is the way to reach it.
+  const streams = [inbox.listen('pi:loose', { harness: 'pi', name: 'loose', host: 'laptop' }), inbox.listen('pi:also', { harness: 'pi', name: 'also', host: 'laptop' })];
+  await expand(page);
+  await expect.poll(() => workspaceNames(page)).toEqual(['No herdr workspace']);
+  const unnamed = workspaces(page).first();
+  await expect(unnamed.locator('.agent-name')).toHaveText(['also', 'loose']);
+  await expect(unnamed.getByRole('button', { name: /online now/ })).toHaveCount(0);
+  await expect(unnamed.getByRole('button', { name: 'Send loose a card' })).toBeVisible();
+  for (const s of streams) s.stop();
+});
+
 test('offers no workspace send for a workspace whose agents are all offline, which a search shows', async ({ page }) => {
   await inbox.agent.post({ agent: 'pi:gone', title: 'Which region first?', origin: { harness: 'pi', name: 'gone', host: 'laptop', herdrWorkspace: 'archive' } });
   await expand(page);

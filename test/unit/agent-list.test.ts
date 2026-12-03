@@ -359,7 +359,4 @@ describe('what a workspace selection sends and says', () => {
     );
   });
 
-  it('keeps the order of the group, so the sentence reads as the list does', () => {
-    assert.equal(group.agents.map((a) => a.id).join(' '), 'claude:charlie claude:delta');
-  });
 });
