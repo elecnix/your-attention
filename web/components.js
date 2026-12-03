@@ -442,10 +442,48 @@ export function unsentDraft(card) {
   return text && text !== 'Empty answer' ? { ...answer, text } : null;
 }
 
+/// The comment the person typed in a card's answer box and has not sent: what a hand-over sends with the card, so what
+// goes is what they see. The box on screen decides which draft to read. A card that brings its own HTML draws that page's
+// comment box, whose draft survives every revision, and the version draft from an earlier drawn body is a box nobody sees.
+export function unsentComment(card) {
+  if (card.html !== undefined) return String(store.get(`draft:${card.id}:comment`) || '').trim();
+  const versions = draftKeys(card.id).map((k) => Number(k.slice(`draft:${card.id}:`.length))).filter((v) => Number.isInteger(v) && v <= card.version);
+  const form = versions.length ? store.get(`draft:${card.id}:${Math.max(...versions)}`) : null;
+  const { comment } = form ? formValues(form) : { comment: '' };
+  return String(comment || '').trim();
+}
+
 /** Forget every draft this device keeps for a card, once it is sent or discarded. */
 export function forgetDrafts(id) {
   for (const k of draftKeys(id)) store.del(k);
   draftsChanged();
+}
+
+/** Forget only the comment a hand-over carried, in the box it came from, which is the one `unsentComment` read. A card
+ * revised between a drawn body and its own HTML keeps drafts for both boxes, and the one not on screen keeps its words. The
+ * version draft also keeps the fields the person picked: only the comment went with the card. */
+export function forgetComment(card) {
+  if (card.html !== undefined) {
+    store.del(`draft:${card.id}:comment`);
+  } else {
+    const versions = draftKeys(card.id).map((k) => Number(k.slice(`draft:${card.id}:`.length))).filter((v) => Number.isInteger(v) && v <= card.version);
+    if (versions.length) {
+      const key = `draft:${card.id}:${Math.max(...versions)}`;
+      const form = store.get(key);
+      if (form && typeof form === 'object') store.set(key, blankComments(form));
+    }
+  }
+  draftsChanged();
+}
+
+/** A form state with every comment field emptied, and everything the person picked left as it was. */
+function blankComments(node) {
+  if (!node || typeof node !== 'object') return node;
+  if (Array.isArray(node)) return node.map(blankComments);
+  return Object.fromEntries(Object.entries(node).map(([k, v]) => {
+    if (k === 'comment' && v && typeof v === 'object' && 'value' in v) return [k, { ...v, value: '' }];
+    return [k, blankComments(v)];
+  }));
 }
 
 const LATE_HEAD = {
@@ -1123,22 +1161,35 @@ export function ForwardCard({ card, state, movable = false, onMoved }) {
     }),
     open === 'hand-over' && h(ForwardDialog, {
       card, state, mode: 'hand-over',
+      // The comment the person typed in the answer box travels with the move, which is what they see in the dialog's note.
+      // The answer box takes more than a hand-over note does, so the note starts from what the dialog can send, and the
+      // dialog says when it cut the comment: the person reads what will be shortened before they send it.
+      note: unsentComment(card).slice(0, MAX_FORWARD_NOTE),
+      // The cut is the answer box's own text, and the person keeps all of it: the page claims the comment travelled only
+      // when the whole of it fitted the note, which is what tells the dialog it left nothing behind.
+      longer: unsentComment(card).length > MAX_FORWARD_NOTE,
+      whole: unsentComment(card).length <= MAX_FORWARD_NOTE,
       onClose: () => setOpen(''),
       // The card moved, so there is no line to leave under it: the page moves on, and the card carries the move for the next
-      // time the person opens it.
-      onForwarded: (_name, _noted, moved) => { setOpen(''); onMoved?.(moved); },
+      // time the person opens it. A comment the move carried leaves the answer box, since it has been sent.
+      onForwarded: (_name, _noted, moved, carried) => { if (carried === true) forgetComment(card); setOpen(''); onMoved?.(moved); },
     }));
 }
 
 /** The agents either action can name, as the Agents section lists them: a connection now first, then the ones seen, or
  * heard from on a card, most recently. Each row names the harness and the machine the session reported, so the person
  * picks a session rather than an id. */
-export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forward' }) {
+export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forward', note: typed = '', longer = false, whole = true }) {
   const ref = React.useRef(null);
   const noteRef = React.useRef(null);
   const [to, setTo] = React.useState('');
   const [query, setQuery] = React.useState('');
-  const [note, setNote] = React.useState('');
+  // A hand-over starts from the comment the person typed in the answer box, so the note they send is what they wrote, and
+  // one they empty sends nothing and leaves their comment in the box.
+  const [note, setNote] = React.useState(typed);
+  // The note starts from the first MAX_FORWARD_NOTE characters of a longer comment, so the line under the field speaks for
+  // that text alone: any other note the person writes is their own words, whole.
+  const shortened = longer && note === typed;
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
   const handOver = mode === 'hand-over';
@@ -1168,7 +1219,10 @@ export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forwa
       // A hand-over answers with the card as the inbox stored it, which the page reads to take the card out of the queue.
       const reply = handOver ? await res.json().catch(() => null) : null;
       ref.current?.close();
-      onForwarded(picked.name, !!text, reply);
+      // A hand-over says whether its note carried the typed comment, which is the only case that clears the answer box.
+      // A hand-over says whether it sent the typed comment whole, which is the only case that clears the answer box: a
+      // comment cut to fit the note keeps every word in the box, so nothing the person wrote disappears.
+      onForwarded(picked.name, !!text, reply, !!text && whole && text === typed);
     } catch (err) {
       // A refusal says why in the dialog, and nothing changes: the card stays where it is.
       setError(`The card did not ${handOver ? 'move' : 'go'}: ${String((err && err.message) || err)}`);
@@ -1187,6 +1241,9 @@ export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forwa
         // Command+Enter or Control+Enter sends, as it sends elsewhere on the page.
         onKeyDown: (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(e); },
       })),
+    // The line is true exactly while the note on screen is the shortened text the dialog started with: it goes when the
+    // person empties or edits the note, and comes back if they type the whole comment again.
+    shortened && h('p', { className: 'note forward-shortened', role: 'status' }, `Only the first ${MAX_FORWARD_NOTE} characters go with the card. The rest stays in your answer box.`),
     agents.length > 0 && h('input', {
       type: 'search', className: 'forward-search', value: query, autoComplete: 'off', spellCheck: false,
       'aria-label': 'Search the agents', placeholder: 'Name, id, directory, pane',
