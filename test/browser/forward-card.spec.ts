@@ -230,8 +230,8 @@ test('clamps a comment longer than a note, says so in the dialog, and still move
   const { lead } = await handOverCard(page, {
     id: 'long-card', comment: long, note: long.slice(0, 2000), extra: { id: 'long-next', title: 'A card that waits' },
     before: async (dialog) => {
-      // The person reads that their comment is shortened, before they send it.
-      await expect(dialog.locator('.forward-shortened')).toHaveText('Your comment is longer than a note: only the first 2000 characters go with the card.');
+      // The person reads what goes and what stays, before they send it.
+      await expect(dialog.locator('.forward-shortened')).toHaveText('Only the first 2000 characters go with the card. The rest stays in your answer box.');
       await expect(dialog.getByLabel('Note for the receiving agent')).toHaveValue('K'.repeat(2000));
     },
   });
@@ -240,9 +240,9 @@ test('clamps a comment longer than a note, says so in the dialog, and still move
     await expect.poll(() => holder('long-card')).toBe('claude:lead');
     expect((await inbox.detail('long-card')).card.reassignedFrom?.at(-1)?.note).toHaveLength(2000);
     expect((await eventOn(lead, 'reassigned')).card.reassignedFrom?.at(-1)?.note).toHaveLength(2000);
-    // What the dialog showed travelled, so the box is empty as after any carried comment.
+    // The rest of the comment never went anywhere, so every word of it stays in the box, whole rather than as a tail.
     await page.locator('.q.dim', { hasText: 'Which lockfile wins?' }).click();
-    await expect(page.locator('.focus-card textarea').first()).toHaveValue('');
+    expect(await page.locator('.focus-card textarea').first().inputValue()).toBe(long);
   } finally {
     lead.stop();
   }

@@ -1136,18 +1136,21 @@ export function ForwardCard({ card, state, movable = false, onMoved }) {
       // The answer box takes more than a hand-over note does, so the note starts from what the dialog can send, and the
       // dialog says when it cut the comment: the person reads what will be shortened before they send it.
       note: unsentComment(card).slice(0, MAX_FORWARD_NOTE),
+      // The cut is the answer box's own text, and the person keeps all of it: the page claims the comment travelled only
+      // when the whole of it fitted the note, which is what tells the dialog it left nothing behind.
       longer: unsentComment(card).length > MAX_FORWARD_NOTE,
+      whole: unsentComment(card).length <= MAX_FORWARD_NOTE,
       onClose: () => setOpen(''),
       // The card moved, so there is no line to leave under it: the page moves on, and the card carries the move for the next
       // time the person opens it. A comment the move carried leaves the answer box, since it has been sent.
-      onForwarded: (_name, _noted, moved, carried) => { if (carried) forgetDrafts(card.id); setOpen(''); onMoved?.(moved); },
+      onForwarded: (_name, _noted, moved, carried) => { if (carried === true) forgetDrafts(card.id); setOpen(''); onMoved?.(moved); },
     }));
 }
 
 /** The agents either action can name, as the Agents section lists them: a connection now first, then the ones seen, or
  * heard from on a card, most recently. Each row names the harness and the machine the session reported, so the person
  * picks a session rather than an id. */
-export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forward', note: typed = '', longer = false }) {
+export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forward', note: typed = '', longer = false, whole = true }) {
   const ref = React.useRef(null);
   const noteRef = React.useRef(null);
   const [to, setTo] = React.useState('');
@@ -1185,7 +1188,9 @@ export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forwa
       const reply = handOver ? await res.json().catch(() => null) : null;
       ref.current?.close();
       // A hand-over says whether its note carried the typed comment, which is the only case that clears the answer box.
-      onForwarded(picked.name, !!text, reply, !!text && text === typed);
+      // A hand-over says whether it sent the typed comment whole, which is the only case that clears the answer box: a
+      // comment cut to fit the note keeps every word in the box, so nothing the person wrote disappears.
+      onForwarded(picked.name, !!text, reply, !!text && whole && text === typed);
     } catch (err) {
       // A refusal says why in the dialog, and nothing changes: the card stays where it is.
       setError(`The card did not ${handOver ? 'move' : 'go'}: ${String((err && err.message) || err)}`);
@@ -1205,7 +1210,7 @@ export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forwa
         onKeyDown: (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(e); },
       })),
     // The answer box took longer text than a note does, so the person reads which part of their comment goes with the card.
-    longer && h('p', { className: 'note forward-shortened', role: 'status' }, `Your comment is longer than a note: only the first ${MAX_FORWARD_NOTE} characters go with the card.`),
+    longer && h('p', { className: 'note forward-shortened', role: 'status' }, `Only the first ${MAX_FORWARD_NOTE} characters go with the card. The rest stays in your answer box.`),
     agents.length > 0 && h('input', {
       type: 'search', className: 'forward-search', value: query, autoComplete: 'off', spellCheck: false,
       'aria-label': 'Search the agents', placeholder: 'Name, id, directory, pane',
