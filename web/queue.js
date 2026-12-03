@@ -232,10 +232,42 @@ export function groupByFits(groupBy, maxTagChars) {
 /** The card states that wait for the person. A notice for a card in any other state has outlived its card. */
 export const WAITING_STATES = ['open', 'orphaned', 'held'];
 
+/** Whether the person gave this card away and an agent holds it now: the person made a change of hands at some point, and the
+ * card still reads open. The person is done with it, so the queue draws it with the cards they are done with rather than with
+ * the ones that wait, and the page never moves to it on its own. A later retirement does not undo that: it hands the card to an
+ * ancestor of the agent the person chose, which still answers the person. An answer, a close, or a retirement with no ancestor
+ * alive leaves the card to the person, and its state says so. */
+export const handedOver = (card, state) => {
+  const reads = (state.states || {})[card.id];
+  return reads === 'open' && !!card.lastPersonMove;
+};
+
 /** The ids of the cards that wait for the person: what a notice sweep compares the notices it finds against. */
 export function waitingIds(state) {
   const states = state.states || {};
-  return new Set((state.cards || []).filter((c) => WAITING_STATES.includes(states[c.id])).map((c) => c.id));
+  return new Set((state.cards || []).filter((c) => WAITING_STATES.includes(states[c.id]) && !handedOver(c, state)).map((c) => c.id));
+}
+
+/** The state as the page draws it, with the hand-overs the page made that this state has not caught up with: a read from
+ * before a move carries an older move or none, and its `at`, the moment the inbox stamps, says which. `moves` holds
+ * `{ [cardId]: { agent, move } }`. */
+export function withMoves(state, moves) {
+  const ids = Object.keys(moves || {});
+  if (!ids.length) return state;
+  const states = { ...state.states };
+  return {
+    ...state,
+    states,
+    cards: state.cards.map((c) => {
+      const made = moves[c.id];
+      // The page's own move wins while the state's own change of hands is older, or missing.
+      if (!made || (c.lastPersonMove && made.move.at <= c.lastPersonMove.at)) return c;
+      // A hand-over leaves the card open for the person to answer, so the fold carries that state with the move: a card that
+      // read orphaned or closed without an answer reopens, and the card in triage or held by an extension stays as it is.
+      if (states[c.id] === 'orphaned' || (states[c.id] === 'closed' && !c.answer)) states[c.id] = 'open';
+      return { ...c, agent: made.agent, lastPersonMove: made.move, lastReassignment: made.move };
+    }),
+  };
 }
 
 export function buildQueue(state, groupBy, pins = [], collapsed = new Set(), opts = {}) {
@@ -258,7 +290,7 @@ export function buildQueue(state, groupBy, pins = [], collapsed = new Set(), opt
   const compare = recency
     ? (a, b) => asked(a) - asked(b) || changedAt(b) - changedAt(a) || rank(a) - rank(b) || a.id.localeCompare(b.id)
     : (a, b) => asked(a) - asked(b) || rank(a) - rank(b) || a.createdAt - b.createdAt;
-  const pending = visible.filter((c) => waiting(st(c))).sort(compare);
+  const pending = visible.filter((c) => waiting(st(c)) && !handedOver(c, state)).sort(compare);
   // A tag reads cut to the inbox's tag limit, which is what the inbox stores and what a card's summary carries, so the
   // page groups and pins the same value the person sees, even on a tag stored longer before the limit.
   const chars = tagChars(state);
@@ -281,9 +313,11 @@ export function buildQueue(state, groupBy, pins = [], collapsed = new Set(), opt
     items: others.filter((c) => pinOf(c) === i),
   }));
   const unpinned = others.filter((c) => pinOf(c) < 0);
-  const sentAt = (c) => (c.closed ? c.closed.at : answers[c.id] ? answers[c.id].savedAt : 0);
+  const sentAt = (c) => (c.closed ? c.closed.at : answers[c.id] ? answers[c.id].savedAt : (c.lastPersonMove?.at ?? c.lastReassignment?.at ?? 0));
   const outbox = visible.filter((c) => ['answered', 'delivered'].includes(st(c))).sort((a, b) => sentAt(b) - sentAt(a));
-  const sent = visible.filter((c) => ['read', 'closed'].includes(st(c))).sort((a, b) => sentAt(b) - sentAt(a));
+  // A closed card, and one the person handed to another agent, are the cards the person is done with. A handed-over card
+  // keeps its open state, since the agent that took it receives the person's answer, but it no longer waits on them.
+  const sent = visible.filter((c) => ['read', 'closed'].includes(st(c)) || handedOver(c, state)).sort((a, b) => sentAt(b) - sentAt(a));
   // No grouping by default. The choices follow the properties the cards carry.
   const tagKeys = [...new Set(visible.flatMap((c) => Object.keys(c.tags || {})))].sort();
   const tagKey = groupBy.startsWith('tag:') ? groupBy.slice(4) : null;

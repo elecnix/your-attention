@@ -89,6 +89,16 @@ describe('footerSegment', () => {
     assert.equal(footerSegment(state({ c1: 'open', c2: 'in-triage' }, [card('c1'), card('c2')]), URL), `1 card ${link('c1', 1)}`);
   });
 
+  it('counts no card the person handed over, except when no ancestor is left to answer it', () => {
+    const move = { from: 's1', to: 's2', at: 5, why: 'the person handed it over', by: 'person' as const };
+    const card = { id: 'c1', agent: 's2', kind: 'ask' as const, title: 'Card c1', priority: 'soon', deliver: 'stream' as const, version: 1, createdAt: 1, updatedAt: 1, rev: 'r-c1', lastPersonMove: move, lastReassignment: move };
+    const state = (reads: string): InboxState => ({ cards: [card], answers: {}, presence: {}, states: { c1: reads } as InboxState['states'], levels: DEFAULT_PRIORITIES, settings: { allowHtml: false } });
+    // The agent that took the card answers the person, so the card waits on that agent and the segment leaves it out.
+    assert.equal(footerSegment(state('open'), URL), '');
+    // Nothing above that agent runs any more, so the card is `orphaned` and its answer waits for the person again.
+    assert.equal(footerSegment(state('orphaned'), URL), `1 card ${link('c1', 1)}`);
+  });
+
   it('puts the inbox’s own system cards first', () => {
     const { inbox, post } = setup();
     post('c1');

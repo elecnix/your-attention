@@ -1,7 +1,7 @@
 // The notices of the inbox page: which one belongs to which card, which ones outlived their card, which sweep the page
 // owes, and the line it reports. Every function takes its inputs as arguments and touches no globals, so a test runs
 // them without a browser.
-import { WAITING_STATES } from './queue.js';
+import { WAITING_STATES, handedOver } from './queue.js';
 
 /** What every notice this page shows starts its tag with: `card:<id>`, in the worker and in the page alike. */
 export const NOTICE_TAG = 'card:';
@@ -58,7 +58,7 @@ export function sweepKey(state, id = '') {
   if (!state || !Array.isArray(state.cards) || !state.states || typeof state.states !== 'object') return null;
   const states = state.states;
   return state.cards
-    .filter((c) => WAITING_STATES.includes(states[c.id]) && c.id !== id)
+    .filter((c) => WAITING_STATES.includes(states[c.id]) && !handedOver(c, state) && c.id !== id)
     .map((c) => c.id)
     .sort()
     .join(',');

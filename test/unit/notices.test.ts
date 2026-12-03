@@ -53,6 +53,15 @@ describe('which notices a sweep closes', () => {
     };
     assert.deepEqual([...waitingIds(state as never)], ['a', 'b']);
   });
+
+  it('counts a card the person handed over as one that no longer waits, though it reads open', () => {
+    const move = { from: 'a', to: 'b', at: 5, why: 'the person handed it over', by: 'person' };
+    const state = { cards: [{ id: 'a', lastPersonMove: move }, { id: 'b' }], states: { a: 'open', b: 'open' } };
+    // The person's notice for it goes, because the agent that took the card answers, so nothing waits on them.
+    assert.equal(sweepKey(state as never), 'b');
+    assert.deepEqual([...waitingIds(state as never)], ['b']);
+    assert.equal(staleNotices([notice('card:a'), notice('card:b')], new Set(['b']), new Set(['a', 'b'])).length, 1);
+  });
 });
 
 describe('the line a sweep reports', () => {

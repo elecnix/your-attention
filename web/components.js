@@ -1222,8 +1222,9 @@ export function AgentMessageDialog({ agent, name, onClose, onSent }) {
 
 /** The ways a card goes to an agent the person picks. **Forward** sends a copy with the note they write, and the card
  * stays with its own agent, which keeps the answer. **Hand over** moves the card itself, so its answer goes to the agent
- * they picked, and the agent that had it hears that it moved. */
-export function ForwardCard({ card, state, movable = false }) {
+ * they picked, the agent that had it hears that it moved, and the page hands the move to its `onMoved`, which takes the card
+ * out of the queue: the caller decides what the page does next, since only it knows what the person was looking at. */
+export function ForwardCard({ card, state, movable = false, onMoved }) {
   const [open, setOpen] = React.useState('');
   const [sent, setSent] = React.useState('');
   const holder = agentName(card.agent, state.cards, state.presence);
@@ -1251,10 +1252,9 @@ export function ForwardCard({ card, state, movable = false }) {
     open === 'hand-over' && h(ForwardDialog, {
       card, state, mode: 'hand-over',
       onClose: () => setOpen(''),
-      onForwarded: (name, noted) => {
-        setSent(noted ? `Handed over to ${name}, with your note attached. Its answer goes there now.` : `Handed over to ${name}. Its answer goes there now.`);
-        setOpen('');
-      },
+      // The card moved, so there is no line to leave under it: the page moves on, and the card carries the move for the next
+      // time the person opens it.
+      onForwarded: (_name, _noted, moved) => { setOpen(''); onMoved?.(moved); },
     }));
 }
 
@@ -1293,8 +1293,10 @@ export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forwa
     try {
       const res = await api(`${BASE}v1/cards/${encodeURIComponent(card.id)}/${handOver ? 'hand-over' : 'forward'}`, { to: picked.id, ...(text ? { note: text } : {}) });
       if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) || {}).error || `the inbox answered ${res.status}`);
+      // A hand-over answers with the card as the inbox stored it, which the page reads to take the card out of the queue.
+      const reply = handOver ? await res.json().catch(() => null) : null;
       ref.current?.close();
-      onForwarded(picked.name, !!text);
+      onForwarded(picked.name, !!text, reply);
     } catch (err) {
       // A refusal says why in the dialog, and nothing changes: the card stays where it is.
       setError(`The card did not ${handOver ? 'move' : 'go'}: ${String((err && err.message) || err)}`);

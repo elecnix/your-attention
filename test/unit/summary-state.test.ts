@@ -6,6 +6,7 @@ import { createHandler } from '../../src/core/http.ts';
 import { Inbox } from '../../src/core/inbox.ts';
 import { MemoryStorage } from '../../src/core/storage.ts';
 import type { CardSummary } from '../../src/core/summary.ts';
+import { buildQueue } from '../../web/queue.js';
 
 const LIMIT = 50;
 import type { Answer, Card } from '../../src/core/types.ts';
@@ -23,6 +24,26 @@ async function setup(store = new MemoryStorage(), shownCardLimit?: number) {
   const state = async () => (await call<State>('GET', '/v1/state', owner)).body;
   return { inbox, store, call, owner, agent, state };
 }
+
+describe('an inbox whose summaries predate a field', () => {
+  it('writes them again when it starts, so a card the person gave away does not come back as waiting', async () => {
+    const store = new MemoryStorage();
+    // The move is a moment ago, so the card reads `open`: an agent that has been away for an hour leaves it `orphaned`,
+    // and that card waits on the person again.
+    const now = Date.now();
+    const move = { from: 'claude:kid', to: 'claude:lead', at: now, why: 'the person handed it over', by: 'person' as const };
+    const card = { id: 'moved', agent: 'claude:lead', kind: 'ask' as const, title: 'Moved', priority: 'now', deliver: 'stream' as const, version: 1, createdAt: now, updatedAt: now, replies: [], reassignedFrom: [move] };
+    store.put('cards', 'moved', { ...card } satisfies Card);
+    // The row an inbox of the release before this one wrote: the newest change of hands, and no record of the person's own.
+    store.put('summaries', 'moved', { ...card, lastReassignment: move, rev: 'old' });
+    store.put('meta', 'summaries', { key: 'summaries', version: 2 });
+    const { state } = await setup(store);
+    const row = store.get<CardSummary>('summaries', 'moved')!;
+    assert.deepEqual(row.lastPersonMove, move);
+    // The queue draws it with the cards the person is done with, so nothing of theirs waits on it.
+    assert.deepEqual(buildQueue((await state()) as never, 'none', []).pending, []);
+  });
+});
 
 describe('the state sends card summaries', () => {
   it('sends what the queue needs and none of the card\'s content', async () => {
