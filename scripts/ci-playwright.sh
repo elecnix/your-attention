@@ -23,9 +23,9 @@ deps_of() {
     awk '/^Missing system dependencies/{on=1; next} /^  /{if(on){sub(/^  /,""); printf "%s ", $0}; next} {on=0}'
 }
 
-# dpkg over the cached set, and the archive's own repair when a package needs one the set left out.
+# dpkg over a set of .deb files, and the archive's own repair when a package needs one the set left out.
 install_debs() {
-  sudo dpkg -i "$DEBS"/*.deb >/dev/null 2>&1 && return 0
+  sudo dpkg -i "$1"/*.deb >/dev/null 2>&1 && return 0
   sudo apt-get -y "${APT[@]}" -f install >/dev/null 2>&1
 }
 
@@ -33,28 +33,34 @@ started=$(date +%s)
 # A set counts only when the run that fetched it installed it: the stamp is what keeps a download that failed halfway
 # from being restored as if it were whole.
 if [ -f "$DEBS/.complete" ] && compgen -G "$DEBS/*.deb" >/dev/null; then
-  install_debs
+  install_debs "$DEBS"
   phase "system libraries from the cache" "$started"
 else
   rm -f "$DEBS"/*.deb "$DEBS/.complete"
+  # apt writes its own `partial/` and `lock` as root, which a tar run by the runner user cannot read, and one such file
+  # fails the whole cache save. The download lands in a staging directory outside the cached paths for that reason.
+  STAGE=$(mktemp -d)
   deps=$(deps_of)
   if [ -n "$deps" ]; then
     # shellcheck disable=SC2086 # the list is what apt takes, split on the spaces awk wrote
     fetch=$(date +%s)
-    # apt writes the resolved set straight into the cache directory, so a partial fetch leaves only what it got, and the
-    # stamp below is what decides whether that set is one to restore.
-    if ! sudo apt-get install -y --no-install-recommends "${APT[@]}" -o "Dir::Cache::archives=$DEBS/" --download-only $deps >/dev/null 2>&1; then
+    # The fetch lands in the staging directory, and the stamp below is what decides whether a set is one to restore.
+    if ! sudo apt-get install -y --no-install-recommends "${APT[@]}" -o "Dir::Cache::archives=$STAGE/" --download-only $deps >/dev/null 2>&1; then
       phase "package index from the image (refused, refreshing)" "$fetch"
       fetch=$(date +%s)
       sudo apt-get update "${APT[@]}" >/dev/null
       phase "apt-get update" "$fetch"
       fetch=$(date +%s)
       # shellcheck disable=SC2086
-      sudo apt-get install -y --no-install-recommends "${APT[@]}" -o "Dir::Cache::archives=$DEBS/" --download-only $deps >/dev/null
+      sudo apt-get install -y --no-install-recommends "${APT[@]}" -o "Dir::Cache::archives=$STAGE/" --download-only $deps >/dev/null
     fi
     phase "package download" "$fetch"
     install=$(date +%s)
-    install_debs && touch "$DEBS/.complete"
+    if install_debs "$STAGE"; then
+      # Only a set this run installed goes into the cache, and only then does the stamp say a later run may use it.
+      cp "$STAGE"/*.deb "$DEBS"/ && touch "$DEBS/.complete"
+    fi
+    rm -rf "$STAGE"
     phase "system libraries installed" "$install"
   else
     # A dry run that lists nothing to install, or a Playwright that cannot list: let it decide, and keep what it fetched.
