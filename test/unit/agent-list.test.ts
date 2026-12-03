@@ -257,6 +257,22 @@ describe('the workspaces the section groups the agents by', () => {
     assert.deepEqual(agentGroups(shared).map((g) => g.label), ['api', 'main on hawthorne', 'main on studio']);
   });
 
+  it('keeps a workspace whose own name reads like a composed label apart from the workspace it imitates', () => {
+    // One machine runs a workspace called `main on hawthorne`, and another a workspace called `main`: the labels read the
+    // same, and one heading that holds both would send a message to the agents of two workspaces.
+    const lookalike = agentList(state({
+      'pi:one': { agent: 'pi:one', online: true, lastSeen: NOW, origin: { name: 'one', host: 'hawthorne', herdrWorkspace: 'main on hawthorne' } } as Presence,
+      'pi:two': { agent: 'pi:two', online: true, lastSeen: NOW, origin: { name: 'two', host: 'hawthorne', herdrWorkspace: 'main' } } as Presence,
+      'pi:three': { agent: 'pi:three', online: true, lastSeen: NOW, origin: { name: 'three', host: 'studio', herdrWorkspace: 'main' } } as Presence,
+    }), NOW);
+    const groups = agentGroups(lookalike);
+    assert.equal(groups.length, 3, 'three workspaces draw three headings');
+    assert.deepEqual(groups.map((g) => g.agents.map((a) => a.name)), [['one'], ['two'], ['three']]);
+    assert.equal(new Set(groups.map((g) => g.label)).size, 3, 'each heading reads a label of its own');
+    // Each heading names the machine beside the workspace it draws.
+    assert.deepEqual(groups.map((g) => g.label), ['main on hawthorne · hawthorne', 'main · hawthorne', 'main on studio']);
+  });
+
   it('puts an agent whose session reported no workspace in the group named for that', () => {
     const none = agentList(state({ 'pi:loose': { agent: 'pi:loose', online: true, lastSeen: NOW, origin: { name: 'loose' } } as Presence }), NOW);
     assert.equal(none[0]?.workspace, null);

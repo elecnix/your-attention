@@ -85,16 +85,42 @@ const textOf = (v) => (v === undefined || v === null || v === '' ? null : String
 export const NO_WORKSPACE = 'No herdr workspace';
 
 /** The rows in the groups the section draws, in the list's own order: each workspace with the agents in it, and the
- * agents whose sessions reported none under the group named for that. A row's label is the heading it sits under, so two
- * rows of one label are one workspace. */
+ * agents whose sessions reported none under the group named for that. A row's label is the heading it sits under, and a
+ * row's key is the workspace and the machine, so two workspaces that read alike never share one heading. */
 export function agentGroups(rows) {
   const groups = [];
   for (const row of rows) {
+    // The key is the workspace and the machine, so two workspaces that read alike stay apart.
+    const key = row.workspace ? `${row.workspace}\u0000${row.host ?? ''}` : row.workspaceLabel;
     const last = groups[groups.length - 1];
-    if (last && last.key === row.workspaceLabel) last.agents.push(row);
-    else groups.push({ key: row.workspaceLabel, workspace: row.workspace, label: row.workspaceLabel, agents: [row] });
+    if (last && last.key === key) last.agents.push(row);
+    else groups.push({ key, workspace: row.workspace, label: row.workspaceLabel, agents: [row] });
   }
+  tellApart(groups);
   return groups;
+}
+
+/** A label that two workspaces would read alike names its machine beside its workspace, and a pair that still reads alike
+ * takes its order, so one heading never covers two workspaces. A workspace can be named `main on hawthorne`, which reads
+ * like `main` on hawthorne, and a message to one of them must reach the agents of that workspace alone. */
+function tellApart(groups) {
+  for (let pass = 0; pass < 2; pass += 1) {
+    const count = new Map();
+    for (const g of groups) count.set(g.label, (count.get(g.label) || 0) + 1);
+    const shared = groups.filter((g) => count.get(g.label) > 1);
+    if (!shared.length) return;
+    // The workspace as herdr names it, then the machine: `main on hawthorne · hawthorne` and `main · hawthorne`.
+    for (const g of shared) {
+      const host = g.agents[0] && g.agents[0].host;
+      g.label = host ? `${g.workspace} · ${host}` : g.label;
+    }
+  }
+  const seen = new Map();
+  for (const g of groups) {
+    const n = (seen.get(g.label) || 0) + 1;
+    seen.set(g.label, n);
+    if (n > 1) g.label = `${g.label} (${n})`;
+  }
 }
 
 /** What the person reads after sending one message to every agent of a workspace: the agents the choice resolved to, by
