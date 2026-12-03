@@ -264,6 +264,14 @@ describe('the workspaces the section groups the agents by', () => {
     assert.deepEqual(agentGroups(none), [{ key: 'No herdr workspace', workspace: null, label: 'No herdr workspace', agents: none }]);
   });
 
+  it('groups a label a client sent as a number instead of throwing the whole list', () => {
+    // The inbox cleans an origin to text, and a build or a client that did not still groups its row: the section draws for
+    // every other agent rather than going blank over one label.
+    const odd = agentList(state({ 'pi:odd': { agent: 'pi:odd', online: true, lastSeen: NOW, origin: { name: 'odd', host: 'laptop', herdrWorkspace: 5 } } as unknown as Presence }), NOW);
+    assert.equal(odd[0]?.workspace, '5');
+    assert.equal(odd[0]?.workspaceLabel, '5');
+  });
+
   it('finds an agent by the workspace it runs in', () => {
     assert.deepEqual(searchAgents(rows, 'hawthorne').map((a) => a.id), ['claude:alpha', 'pi:beta']);
     assert.deepEqual(searchAgents(rows, 'release').map((a) => a.id), ['pi:echo']);

@@ -61,7 +61,8 @@ export interface AgentGroup {
   agents: ListedAgent[];
 }
 
-/** The rows in the groups the section draws: each workspace with the agents in it, then the agents that reported none. */
+/** The rows in the groups the section draws: each workspace with the agents in it, and the agents that reported none in a
+ * group of their own, which sorts by its label with the rest. */
 export function agentGroups(rows: ListedAgent[]): AgentGroup[];
 
 /** What the person reads after one message went to every agent of a workspace: the agents the choice resolved to by

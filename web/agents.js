@@ -38,7 +38,7 @@ export function agentList(state, now = Date.now()) {
       // A pane is where a connection reported its session, so only presence knows one.
       pane: (p && p.origin && p.origin.herdrPane) || null,
       // The herdr workspace the session runs in: the one its connection reported, else the one its newest card carried.
-      workspace: (p && p.origin && p.origin.herdrWorkspace) || newestOrigin(cards, id, 'herdrWorkspace'),
+      workspace: textOf((p && p.origin && p.origin.herdrWorkspace) || newestOrigin(cards, id, 'herdrWorkspace')),
       // What the heading of its group reads, filled in once every row is known, since a label two machines share names
       // the machine.
       workspaceLabel: '',
@@ -77,7 +77,11 @@ export function agentList(state, now = Date.now()) {
   return rows.sort((a, b) => a.workspaceLabel.localeCompare(b.workspaceLabel) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
 
-/** The group an agent joins when its session reported no herdr workspace, which sorts like every other group. */
+/** A field of an origin as text, or null. A value is a string when the inbox cleaned it, and a build or a client that sent
+ * a number still groups the row rather than throwing the sort, as the search reads a name as text. */
+const textOf = (v) => (v === undefined || v === null || v === '' ? null : String(v));
+
+/** The group an agent joins when its session reported no herdr workspace, which sorts by its label like every other group. */
 export const NO_WORKSPACE = 'No herdr workspace';
 
 /** The rows in the groups the section draws, in the list's own order: each workspace with the agents in it, and the

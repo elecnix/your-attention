@@ -103,10 +103,13 @@ describe('GET /v1/agents?q=', () => {
     assert.equal(inbox.summaryState().presenceHidden, 0);
   });
 
-  it('finds a session that left days ago by the workspace it ran in', () => {
+  it('finds a session that left days ago by the workspace it ran in, and whose row the state leaves out', () => {
     const { store, inbox } = busy();
-    store.put<Presence>('presence', 'claude:left', { ...row('claude:left', NOW - 20 * 60_000), origin: { ...row('claude:left', NOW).origin, herdrWorkspace: 'Devex' } });
-    assert.deepEqual(inbox.findAgents('devex').agents.map((p) => p.agent), ['claude:left']);
+    // A row of the hidden ones: the state sends the five a client reads, and this session is among the 3,000 it leaves out.
+    store.put<Presence>('presence', 'claude:dead-1999', { ...row('claude:dead-1999', NOW - 2 * DAY), origin: { ...row('claude:dead-1999', NOW).origin, herdrWorkspace: 'Devex' } });
+    assert.deepEqual(inbox.findAgents('devex').agents.map((p) => p.agent), ['claude:dead-1999']);
+    const shown = inbox.summaryState();
+    assert.equal(shown.presence['claude:dead-1999'], undefined, 'the row the search found is one the state hides');
   });
 
   it('answers nothing for an empty search, and never lists the inbox itself', () => {
