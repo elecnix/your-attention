@@ -1,17 +1,21 @@
 // The two ways a card goes to another agent from the page. Forward sends a copy with the person's note, and the card stays
 // with its own agent, which keeps the answer: nothing about it moves. Hand over moves the card itself, so its answer goes
-// to the agent the person picks and the agent that had it hears that it moved. Neither dialog closes on a click inside it.
+// to the agent the person picks and the agent that had it hears that it moved. The page then moves on to the next card, as
+// it does after an answer, and never comes back to the card it left. Neither dialog closes on a click inside it. Each test
+// starts its own inbox, because what the page shows after a hand-over depends on what else waits, and on nothing else.
 import { expect, test } from '@playwright/test';
 import type { AgentEvent } from '../../src/core/types.ts';
 import { startInbox, type TestInbox } from './inbox.ts';
 
 let inbox: TestInbox;
-test.beforeAll(async () => { inbox = await startInbox(); });
-test.afterAll(async () => { await inbox.close(); });
+test.beforeEach(async () => { inbox = await startInbox(); });
+test.afterEach(async () => { await inbox.close(); });
 
 // Set SHOTS to a folder to keep a picture of the card and of each dialog, for the pull request.
 const shot = (page: import('@playwright/test').Page, name: string) => process.env['SHOTS'] ? page.locator('.focus-card').screenshot({ path: `${process.env['SHOTS']}/${name}.png` }) : undefined;
 const dialogShot = (page: import('@playwright/test').Page, name: string) => process.env['SHOTS'] ? page.getByRole('dialog').screenshot({ path: `${process.env['SHOTS']}/${name}.png` }) : undefined;
+// The whole window, for the part of the page the hand-over changes: the card on screen, and the card it left in the list.
+const pageShot = (page: import('@playwright/test').Page, name: string) => process.env['SHOTS'] ? page.screenshot({ path: `${process.env['SHOTS']}/${name}.png` }) : undefined;
 
 /** The person opens one card from the queue, and the dialog of the action it offers, which every test here starts from.
  * `onCard` runs while the card is open and its dialog is not, for a test that keeps a picture of the card. The page draws
@@ -35,6 +39,21 @@ async function openAction(page: import('@playwright/test').Page, title: string, 
 const holder = async (id: string) => (await inbox.state()).cards.find((c) => c.id === id)?.agent;
 /** A card's state, as the inbox derives it. */
 const stateOf = async (id: string) => (await inbox.state()).states[id];
+
+/** The card on screen, by its title, and the address the page wrote for it. */
+const onScreen = (page: import('@playwright/test').Page) => page.locator('.focus-card .card-title');
+const address = (page: import('@playwright/test').Page) => new URL(page.url()).hash;
+
+/** The close a session posts once it has the card, which is the route `/v1/cards/<id>/close`. The test holds no pairing for
+ * the session that took the card, so it posts that route with the owner's credential. */
+async function closeCard(id: string, outcome = 'Handled by its new owner.'): Promise<void> {
+  const res = await fetch(`${inbox.server.url}/v1/cards/${encodeURIComponent(id)}/close`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${inbox.server.ownerToken}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ kind: 'resolved', outcome }),
+  });
+  expect(res.ok).toBe(true);
+}
 
 /** The first event of one type a stream receives, once it receives one: the notice of a change of hands, or the copy
  * the person forwarded. Each test reads the stream of the agent it is about, so the one helper serves both. */
@@ -111,19 +130,213 @@ test('hands the card itself over, and the agent that had it hears that it moved'
     await dialogShot(page, 'hand-over-dialog');
     await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
     await expect(dialog).not.toBeVisible();
-    const focus = page.locator('.focus-card');
-    // The card now says who had it and who has it, with the note the person wrote beside the move.
-    await expect(focus.locator('.note.reassigned')).toContainText('Handed over from fix-login to release lead by you');
-    await expect(focus.locator('.hand-over-note-text')).toContainText('Take this one, it is yours now.');
-    await expect(focus.locator('.forward-sent')).toContainText('Handed over to release lead');
+    // The card left, and the page keeps it with the cards the person is done with rather than with the ones that wait.
+    await expect(page.locator('.focus-card.done')).toContainText('Nothing needs you');
+    await expect(onScreen(page)).toHaveCount(0);
+    await expect(page.locator('.q.dim .t-title')).toHaveText('Which lockfile wins?');
     await shot(page, 'hand-over-after');
     await expect.poll(() => holder('ho-card')).toBe('claude:lead');
+    // The card keeps who had it and who has it, with the note the person wrote beside the move, for when they open it again.
+    await page.locator('.q', { hasText: 'Which lockfile wins?' }).click();
+    const focus = page.locator('.focus-card');
+    await expect(focus.locator('.note.reassigned')).toContainText('Handed over from fix-login to release lead by you');
+    await expect(focus.locator('.hand-over-note-text')).toContainText('Take this one, it is yours now.');
     // The agent that took the card hears where it came from, and the note with it.
     expect((await eventOn(lead, 'reassigned')).card.reassignedFrom?.at(-1)?.note).toBe('Take this one, it is yours now.');
     // The agent that lost it hears that it moved, under the name of the notice the protocol carries.
     await expect.poll(() => kid.events.find((e) => e.type === 'handed-over')?.type).toBe('handed-over');
   } finally {
     kid.stop();
+    lead.stop();
+  }
+});
+
+test('moves on to the next card after a hand-over, and never comes back to the card it left', async ({ page }) => {
+  await inbox.agent.post({ id: 'mo-first', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
+  await inbox.agent.post({ id: 'mo-next', agent: 'claude:kid', title: 'Which port for the relay?', options: [{ label: 'The default one' }] });
+  const lead = inbox.listen('claude:lead', { name: 'release lead', harness: 'claude', host: 'laptop' });
+  try {
+    const dialog = await openAction(page, 'Which lockfile wins?', 'Hand over to another agent');
+    await dialog.getByRole('radio', { name: /release lead/ }).check();
+    await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
+    await expect(dialog).not.toBeVisible();
+    // The page moves on to the card that waits, exactly as it does after an answer, and the address follows it.
+    await expect(onScreen(page)).toHaveText('Which port for the relay?');
+    expect(address(page)).toBe('#card=mo-next');
+    await expect(page.locator('.q.dim .t-title')).toHaveText('Which lockfile wins?');
+    await pageShot(page, 'hand-over-moved-on');
+    // Answering the card that waited leaves nothing needing the person: the card the hand-over left behind is not next.
+    await page.getByText('The default one', { exact: true }).click();
+    await page.getByRole('button', { name: 'Send answer' }).click();
+    await expect(page.locator('.focus-card.done')).toContainText('Nothing needs you');
+    await expect(onScreen(page)).toHaveCount(0);
+    // The card the person handed over is still in the inbox, open, with the agent that took it.
+    await expect.poll(() => holder('mo-first')).toBe('claude:lead');
+    expect(await stateOf('mo-first')).toBe('open');
+  } finally {
+    lead.stop();
+  }
+});
+
+test('finds a card the person handed over when they search for its title', async ({ page }) => {
+  await inbox.agent.post({ id: 'find-moved', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
+  const lead = inbox.listen('claude:lead', { name: 'release lead', harness: 'claude', host: 'laptop' });
+  try {
+    const dialog = await openAction(page, 'Which lockfile wins?', 'Hand over to another agent');
+    await dialog.getByRole('radio', { name: /release lead/ }).check();
+    await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
+    await expect(dialog).not.toBeVisible();
+    // The list draws it in Sent, so the search above the list has to find it.
+    await page.getByLabel('Search cards').fill('Which lockfile wins?');
+    await expect(page.locator('.search-count')).toHaveText('1 card matches');
+    await expect(page.locator('.q.dim .t-title')).toHaveText('Which lockfile wins?');
+    // The agent the card has now is part of what a search reads, so its name finds the card too.
+    await page.getByLabel('Search cards').fill('claude:lead');
+    await expect(page.locator('.search-count')).toHaveText('1 card matches');
+  } finally {
+    lead.stop();
+  }
+});
+
+test('names the agent of the newer hand-over when a state read from between two of them lands after both', async ({ page }) => {
+  await inbox.agent.post({ id: 'twice-card', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
+  const one = inbox.listen('claude:one', { name: 'release lead one', harness: 'claude', host: 'laptop' });
+  const two = inbox.listen('claude:two', { name: 'release lead two', harness: 'claude', host: 'laptop' });
+  try {
+    await inbox.open(page);
+    await page.locator('.q', { hasText: 'Which lockfile wins?' }).click();
+    await page.getByRole('button', { name: 'Hand over to another agent' }).click();
+    let dialog = page.getByRole('dialog', { name: 'Hand over this card' });
+    await dialog.getByRole('radio', { name: /release lead one/ }).check();
+    await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
+    await expect(dialog).not.toBeVisible();
+    // The next read of the state is held, and it answers with the card after this first hand-over only. Every read after
+    // it waits too, so the reply from between the two moves is the last one the page hears.
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let releaseLater: () => void = () => {};
+    const later = new Promise<void>((resolve) => { releaseLater = resolve; });
+    let reads = 0;
+    await page.route('**/v1/state', async (route) => {
+      if (++reads > 1) { await later; await route.fallback(); return; }
+      const between = await route.fetch();
+      await held;
+      await route.fulfill({ response: between });
+    });
+    // A card that arrives starts that read.
+    await inbox.agent.post({ id: 'twice-other', agent: 'claude:kid', title: 'A card that arrives meanwhile' });
+    await expect.poll(() => reads).toBeGreaterThanOrEqual(1);
+    // The second hand-over, from the row the card left in Sent.
+    await page.locator('.q.dim', { hasText: 'Which lockfile wins?' }).click();
+    await page.getByRole('button', { name: 'Hand over to another agent' }).click();
+    dialog = page.getByRole('dialog', { name: 'Hand over this card' });
+    await dialog.getByRole('radio', { name: /release lead two/ }).check();
+    await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
+    await expect(dialog).not.toBeVisible();
+    // The read from between the two lands now, and the row must still name the agent the person chose last.
+    release();
+    await expect(page.locator('.q.dim .ico')).toHaveAttribute('aria-label', 'Handed over to release lead two');
+    await expect(page.locator('.q.dim .t-title')).toHaveText('Which lockfile wins?');
+    await expect(page.locator('.q:not(.dim)', { hasText: 'Which lockfile wins?' })).toHaveCount(0);
+    // The reads that carry the second move do not change that either.
+    releaseLater();
+    await expect(page.locator('.q.dim .ico')).toHaveAttribute('aria-label', 'Handed over to release lead two');
+  } finally {
+    one.stop();
+    two.stop();
+  }
+});
+
+test('draws a hand-over of an orphaned card in Sent, with no raised hand and no level', async ({ page }) => {
+  // The card's agent left more than an hour ago, so the state says `orphaned` and the card waits on the person.
+  inbox.putPresence({ agent: 'claude:kid', online: false, lastSeen: Date.now() - 61 * 60 * 1000, origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
+  await inbox.agent.post({ id: 'orphan-card', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
+  const lead = inbox.listen('claude:lead', { name: 'release lead', harness: 'claude', host: 'laptop' });
+  try {
+    await inbox.open(page);
+    await expect(page.locator('.q .ico')).toHaveAttribute('aria-label', 'not connected');
+    // Every read of the state after the hand-over waits, so only the page's own fold can put the card right.
+    let release: () => void = () => {};
+    const later = new Promise<void>((resolve) => { release = resolve; });
+    await page.route('**/v1/state', async (route) => { await later; await route.fallback(); });
+    await page.locator('.q', { hasText: 'Which lockfile wins?' }).click();
+    await page.getByRole('button', { name: 'Hand over to another agent' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Hand over this card' });
+    await dialog.getByRole('radio', { name: /release lead/ }).check();
+    await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
+    await expect(dialog).not.toBeVisible();
+    await expect(page.locator('.q.dim .ico')).toHaveAttribute('aria-label', 'Handed over to release lead');
+    await expect(page.locator('.q.dim .t-title')).toHaveText('Which lockfile wins?');
+    await expect(page.locator('.q.dim .prio')).toHaveCount(0);
+    release();
+  } finally {
+    lead.stop();
+  }
+});
+
+test('keeps the card out of the waiting list when a state read answers from before the hand-over', async ({ page }) => {
+  await inbox.agent.post({ id: 'race-first', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
+  const lead = inbox.listen('claude:lead', { name: 'release lead', harness: 'claude', host: 'laptop' });
+  try {
+    // One read of the state is held, and it answers with the cards as they stand now, before the hand-over. Every read
+    // after it waits too, so nothing corrects the stale reply before the test looks.
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let releaseLater: () => void = () => {};
+    const later = new Promise<void>((resolve) => { releaseLater = resolve; });
+    let reads = 0;
+    await page.route('**/v1/state', async (route) => {
+      const nth = ++reads;
+      if (nth > 2) { await later; await route.fallback(); return; }
+      if (nth < 2) { await route.fallback(); return; }
+      const before = await route.fetch();
+      await held;
+      await route.fulfill({ response: before });
+    });
+    await inbox.open(page);
+    await page.locator('.q', { hasText: 'Which lockfile wins?' }).click();
+    // A card that arrives starts the read the handler holds above.
+    await inbox.agent.post({ id: 'race-other', agent: 'claude:kid', title: 'A card that arrives meanwhile' });
+    await expect.poll(() => reads).toBeGreaterThanOrEqual(2);
+    await page.getByRole('button', { name: 'Hand over to another agent' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Hand over this card' });
+    await dialog.getByRole('radio', { name: /release lead/ }).check();
+    await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
+    await expect(dialog).not.toBeVisible();
+    // The held reply lands after the move, and the card the person gave away must stay where it went.
+    release();
+    await expect(page.locator('.q.dim .t-title')).toHaveText('Which lockfile wins?');
+    releaseLater();
+  } finally {
+    lead.stop();
+  }
+});
+
+test('stays where the person left it when the card it handed over is closed by its new owner', async ({ page }) => {
+  await inbox.agent.post({ id: 'nc-first', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
+  await inbox.agent.post({ id: 'nc-next', agent: 'claude:kid', title: 'Which port for the relay?', options: [{ label: 'The default one' }] });
+  const lead = inbox.listen('claude:lead', { name: 'release lead', harness: 'claude', host: 'laptop' });
+  try {
+    const dialog = await openAction(page, 'Which lockfile wins?', 'Hand over to another agent');
+    await dialog.getByRole('radio', { name: /release lead/ }).check();
+    await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
+    await expect(dialog).not.toBeVisible();
+    await expect(onScreen(page)).toHaveText('Which port for the relay?');
+    // Its new owner closes it, once the inbox has given that session the card.
+    await expect.poll(() => holder('nc-first')).toBe('claude:lead');
+    await closeCard('nc-first');
+    await expect.poll(() => stateOf('nc-first')).toBe('closed');
+    // The view stays on the card that waits: a close does not bring the card the person handed over back.
+    await expect(onScreen(page)).toHaveText('Which port for the relay?');
+    expect(address(page)).toBe('#card=nc-next');
+    // It stays where a closed card lives, in Sent, and answering the card that waited still says nothing needs you.
+    await expect(page.locator('.q.dim .t-title')).toHaveText('Which lockfile wins?');
+    await pageShot(page, 'hand-over-closed-by-its-owner');
+    await page.getByText('The default one', { exact: true }).click();
+    await page.getByRole('button', { name: 'Send answer' }).click();
+    await expect(page.locator('.focus-card.done')).toContainText('Nothing needs you');
+    await expect(onScreen(page)).toHaveCount(0);
+  } finally {
     lead.stop();
   }
 });
