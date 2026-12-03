@@ -224,23 +224,50 @@ test('carries the draft on screen when a revision left an older draft behind', a
   }
 });
 
-test('clamps a comment longer than a note, says so in the dialog, and still moves the card', async ({ page }) => {
-  // The answer box takes more than a hand-over note does, so a long comment is cut to what the dialog can send.
+test('speaks for the note on screen: the cut line goes when the note is emptied or shortened', async ({ page }) => {
+  // The answer box takes more than a hand-over note does, so a 2500-character comment fills the note with its first 2000,
+  // and the line under the field speaks for that text alone.
   const long = 'K'.repeat(2500);
   const { lead } = await handOverCard(page, {
     id: 'long-card', comment: long, note: long.slice(0, 2000), extra: { id: 'long-next', title: 'A card that waits' },
     before: async (dialog) => {
-      // The person reads what goes and what stays, before they send it.
-      await expect(dialog.locator('.forward-shortened')).toHaveText('Only the first 2000 characters go with the card. The rest stays in your answer box.');
+      // Reading one: unedited, so the note is the shortened text and the line says what goes and what stays.
       await expect(dialog.getByLabel('Note for the receiving agent')).toHaveValue('K'.repeat(2000));
+      await expect(dialog.locator('.forward-shortened')).toHaveText('Only the first 2000 characters go with the card. The rest stays in your answer box.');
+      // Reading two: emptied, so no line claims anything, and the dialog's note holds nothing to send.
+      await dialog.getByLabel('Note for the receiving agent').fill('');
+      await expect(dialog.locator('.forward-shortened')).toHaveCount(0);
+      // Reading three: shortened to 500, which is the person's own text and not the cut one.
+      await dialog.getByLabel('Note for the receiving agent').fill('K'.repeat(500));
+      await expect(dialog.locator('.forward-shortened')).toHaveCount(0);
     },
   });
   try {
-    // The move went through with those 2000 characters, and the receiving session's event carries them.
+    // The move carried those 500 characters, as the dialog showed them.
     await expect.poll(() => holder('long-card')).toBe('claude:lead');
-    expect((await inbox.detail('long-card')).card.reassignedFrom?.at(-1)?.note).toHaveLength(2000);
-    expect((await eventOn(lead, 'reassigned')).card.reassignedFrom?.at(-1)?.note).toHaveLength(2000);
-    // The rest of the comment never went anywhere, so every word of it stays in the box, whole rather than as a tail.
+    expect((await inbox.detail('long-card')).card.reassignedFrom?.at(-1)?.note).toHaveLength(500);
+    expect((await eventOn(lead, 'reassigned')).card.reassignedFrom?.at(-1)?.note).toHaveLength(500);
+    // The comment never travelled whole, so every word of it stays in the box.
+    await page.locator('.q.dim', { hasText: 'Which lockfile wins?' }).click();
+    expect(await page.locator('.focus-card textarea').first().inputValue()).toBe(long);
+  } finally {
+    lead.stop();
+  }
+});
+
+test('carries no note at all when the note is emptied, and keeps the comment', async ({ page }) => {
+  const long = 'K'.repeat(2500);
+  const { lead } = await handOverCard(page, {
+    id: 'empty-card', comment: long, note: long.slice(0, 2000), extra: { id: 'empty-next', title: 'A card that waits' },
+    before: async (dialog) => {
+      await dialog.getByLabel('Note for the receiving agent').fill('');
+      await expect(dialog.locator('.forward-shortened')).toHaveCount(0);
+    },
+  });
+  try {
+    // An emptied note sends nothing with the move, and the comment stays where the person left it.
+    await expect.poll(() => holder('empty-card')).toBe('claude:lead');
+    expect((await inbox.detail('empty-card')).card.reassignedFrom?.at(-1)?.note).toBeUndefined();
     await page.locator('.q.dim', { hasText: 'Which lockfile wins?' }).click();
     expect(await page.locator('.focus-card textarea').first().inputValue()).toBe(long);
   } finally {

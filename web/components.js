@@ -1181,6 +1181,9 @@ export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forwa
   // A hand-over starts from the comment the person typed in the answer box, so the note they send is what they wrote, and
   // one they empty sends nothing and leaves their comment in the box.
   const [note, setNote] = React.useState(typed);
+  // The note starts from the first MAX_FORWARD_NOTE characters of a longer comment, so the line under the field speaks for
+  // that text alone: any other note the person writes is their own words, whole.
+  const shortened = longer && note === typed;
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
   const handOver = mode === 'hand-over';
@@ -1232,8 +1235,9 @@ export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forwa
         // Command+Enter or Control+Enter sends, as it sends elsewhere on the page.
         onKeyDown: (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(e); },
       })),
-    // The answer box took longer text than a note does, so the person reads which part of their comment goes with the card.
-    longer && h('p', { className: 'note forward-shortened', role: 'status' }, `Only the first ${MAX_FORWARD_NOTE} characters go with the card. The rest stays in your answer box.`),
+    // The line is true exactly while the note on screen is the shortened text the dialog started with: it goes when the
+    // person empties or edits the note, and comes back if they type the whole comment again.
+    shortened && h('p', { className: 'note forward-shortened', role: 'status' }, `Only the first ${MAX_FORWARD_NOTE} characters go with the card. The rest stays in your answer box.`),
     agents.length > 0 && h('input', {
       type: 'search', className: 'forward-search', value: query, autoComplete: 'off', spellCheck: false,
       'aria-label': 'Search the agents', placeholder: 'Name, id, directory, pane',
