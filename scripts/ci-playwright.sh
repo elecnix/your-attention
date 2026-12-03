@@ -63,10 +63,11 @@ else
     rm -rf "$STAGE"
     phase "system libraries installed" "$install"
   else
-    # A dry run that lists nothing to install, or a Playwright that cannot list: let it decide, and keep what it fetched.
-    npx playwright install-deps chromium
-    cp /var/cache/apt/archives/*.deb "$DEBS"/ 2>/dev/null || true
-    touch "$DEBS/.complete"
+    # A dry run that lists nothing to install, or a Playwright that cannot list: let it decide. Its own install keeps the
+    # set only when it says it finished, so a fetch the mirror stopped halfway never reads as one to restore.
+    if npx playwright install-deps chromium && cp /var/cache/apt/archives/*.deb "$DEBS"/ 2>/dev/null; then
+      touch "$DEBS/.complete"
+    fi
     phase "system libraries installed by Playwright" "$started"
   fi
 fi
