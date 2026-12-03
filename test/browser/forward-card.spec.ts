@@ -178,6 +178,23 @@ test('moves on to the next card after a hand-over, and never comes back to the c
   }
 });
 
+test('finds a card the person handed over when they search for its title', async ({ page }) => {
+  await inbox.agent.post({ id: 'find-moved', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
+  const lead = inbox.listen('claude:lead', { name: 'release lead', harness: 'claude', host: 'laptop' });
+  try {
+    const dialog = await openAction(page, 'Which lockfile wins?', 'Hand over to another agent');
+    await dialog.getByRole('radio', { name: /release lead/ }).check();
+    await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
+    await expect(dialog).not.toBeVisible();
+    // The list draws it in Sent, so the search above the list has to find it.
+    await page.getByLabel('Search cards').fill('Which lockfile wins?');
+    await expect(page.locator('.search-count')).toHaveText('1 card matches');
+    await expect(page.locator('.q.dim .t-title')).toHaveText('Which lockfile wins?');
+  } finally {
+    lead.stop();
+  }
+});
+
 test('keeps the card out of the waiting list when a state read answers from before the hand-over', async ({ page }) => {
   await inbox.agent.post({ id: 'race-first', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
   const lead = inbox.listen('claude:lead', { name: 'release lead', harness: 'claude', host: 'laptop' });
