@@ -285,6 +285,34 @@ test('carries no note at all when the note is emptied, and keeps the comment', a
   }
 });
 
+test('carries the comment in the box on screen when a revision turned the card into its own HTML', async ({ page }) => {
+  await inbox.agent.post({ id: 'flip-card', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
+  await inbox.agent.post({ id: 'flip-next', agent: 'claude:kid', title: 'A card that waits' });
+  const kid = inbox.listen('claude:kid', KID);
+  const lead = inbox.listen('claude:lead', LEAD);
+  try {
+    await inbox.open(page);
+    await page.locator('.q', { hasText: 'Which lockfile wins?' }).click();
+    // The person types on the drawn body, and a revision then brings the card's own HTML, whose page draws its own box.
+    await page.locator('.focus-card textarea').first().fill('An older note about the drawn body.');
+    await inbox.agent.post({ id: 'flip-card', agent: 'claude:kid', title: 'Which lockfile wins?', html: '<p>Pick a lockfile.</p>' });
+    await page.getByRole('button', { name: 'Show this card' }).click();
+    const box = page.locator('.focus-card textarea').last();
+    await box.fill('Keep the lockfile from the nightly branch.');
+    expect(await page.evaluate(() => localStorage.getItem('draft:flip-card:1'))).toContain('An older note about the drawn body.');
+    // The note holds the words in the box on screen, not the drawn body's earlier draft.
+    await sendHandOver(page, 'Keep the lockfile from the nightly branch.');
+    await expect.poll(async () => (await inbox.detail('flip-card')).card.reassignedFrom?.at(-1)?.note).toBe('Keep the lockfile from the nightly branch.');
+    expect((await eventOn(lead, 'reassigned')).card.reassignedFrom?.at(-1)?.note).toBe('Keep the lockfile from the nightly branch.');
+    // The draft nobody could see still has its words, and the box that sent its comment is empty.
+    expect(await page.evaluate(() => localStorage.getItem('draft:flip-card:1'))).toContain('An older note about the drawn body.');
+    expect(await page.evaluate(() => localStorage.getItem('draft:flip-card:comment'))).toBeNull();
+  } finally {
+    kid.stop();
+    lead.stop();
+  }
+});
+
 test('forgets only the box the note came from, and keeps words typed in the other', async ({ page }) => {
   await inbox.agent.post({ id: 'two-box', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
   await inbox.agent.post({ id: 'two-next', agent: 'claude:kid', title: 'A card that waits' });

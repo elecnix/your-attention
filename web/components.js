@@ -442,13 +442,15 @@ export function unsentDraft(card) {
   return text && text !== 'Empty answer' ? { ...answer, text } : null;
 }
 
-/** The comment the person typed in a card's answer box and has not sent, on its own: what a hand-over carries with the
- * card, so what goes is what they see in the dialog's note. */
+/// The comment the person typed in a card's answer box and has not sent: what a hand-over sends with the card, so what
+// goes is what they see. The box on screen decides which draft to read. A card that brings its own HTML draws that page's
+// comment box, whose draft survives every revision, and the version draft from an earlier drawn body is a box nobody sees.
 export function unsentComment(card) {
+  if (card.html !== undefined) return String(store.get(`draft:${card.id}:comment`) || '').trim();
   const versions = draftKeys(card.id).map((k) => Number(k.slice(`draft:${card.id}:`.length))).filter((v) => Number.isInteger(v) && v <= card.version);
   const form = versions.length ? store.get(`draft:${card.id}:${Math.max(...versions)}`) : null;
   const { comment } = form ? formValues(form) : { comment: '' };
-  return String(comment || store.get(`draft:${card.id}:comment`) || '').trim();
+  return String(comment || '').trim();
 }
 
 /** Forget every draft this device keeps for a card, once it is sent or discarded. */
@@ -457,20 +459,19 @@ export function forgetDrafts(id) {
   draftsChanged();
 }
 
-/** Forget only the comment a hand-over carried, in the box it came from. A card revised from an HTML body to a drawn one
- * keeps both a form draft and the HTML card's comment, so the other box keeps its words. The version draft also keeps the
- * fields the person picked: only the comment went with the card. */
+/** Forget only the comment a hand-over carried, in the box it came from, which is the one `unsentComment` read. A card
+ * revised between a drawn body and its own HTML keeps drafts for both boxes, and the one not on screen keeps its words. The
+ * version draft also keeps the fields the person picked: only the comment went with the card. */
 export function forgetComment(card) {
-  const versions = draftKeys(card.id).map((k) => Number(k.slice(`draft:${card.id}:`.length))).filter((v) => Number.isInteger(v) && v <= card.version);
-  const key = versions.length ? `draft:${card.id}:${Math.max(...versions)}` : '';
-  const form = key ? store.get(key) : null;
-  const typed = form && typeof form === 'object' ? formValues(form).comment : '';
-  // The note came from the form draft when that box held words, and from the HTML card's box otherwise; the other box is
-  // the person's unsent text and stays as it is.
-  if (typed) {
-    store.set(key, blankComments(form));
-  } else {
+  if (card.html !== undefined) {
     store.del(`draft:${card.id}:comment`);
+  } else {
+    const versions = draftKeys(card.id).map((k) => Number(k.slice(`draft:${card.id}:`.length))).filter((v) => Number.isInteger(v) && v <= card.version);
+    if (versions.length) {
+      const key = `draft:${card.id}:${Math.max(...versions)}`;
+      const form = store.get(key);
+      if (form && typeof form === 'object') store.set(key, blankComments(form));
+    }
   }
   draftsChanged();
 }
