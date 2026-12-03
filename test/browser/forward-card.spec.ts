@@ -187,7 +187,7 @@ test('hands the card itself over, and the agent that had it hears that it moved'
 });
 
 test('carries a comment typed in the answer box with the hand-over, and clears it', async ({ page }) => {
-  const { lead } = await handOverCard(page, { id: 'comment-card', comment: 'Keep the lockfile from the nightly branch.', note: 'Keep the lockfile from the nightly branch.', extra: { id: 'comment-next', title: 'A card that waits' }, before: () => { void dialogShot(page, 'hand-over-with-typed-comment'); } });
+  const { kid, lead } = await handOverCard(page, { id: 'comment-card', comment: 'Keep the lockfile from the nightly branch.', note: 'Keep the lockfile from the nightly branch.', extra: { id: 'comment-next', title: 'A card that waits' }, before: () => { void dialogShot(page, 'hand-over-with-typed-comment'); } });
   try {
     // The move carries the comment on the inbox's own record, and the receiving agent's event carries it too.
     await expect.poll(async () => (await inbox.detail('comment-card')).card.reassignedFrom?.at(-1)?.note).toBe('Keep the lockfile from the nightly branch.');
@@ -196,6 +196,7 @@ test('carries a comment typed in the answer box with the hand-over, and clears i
     await page.locator('.q.dim', { hasText: 'Which lockfile wins?' }).click();
     await expect(page.locator('.focus-card textarea').first()).toHaveValue('');
   } finally {
+    kid.stop();
     lead.stop();
   }
 });
@@ -228,7 +229,7 @@ test('speaks for the note on screen: the cut line goes when the note is emptied 
   // The answer box takes more than a hand-over note does, so a 2500-character comment fills the note with its first 2000,
   // and the line under the field speaks for that text alone.
   const long = 'K'.repeat(2500);
-  const { lead } = await handOverCard(page, {
+  const { kid, lead } = await handOverCard(page, {
     id: 'long-card', comment: long, note: long.slice(0, 2000), extra: { id: 'long-next', title: 'A card that waits' },
     before: async (dialog) => {
       // Reading one: unedited, so the note is the shortened text and the line says what goes and what stays.
@@ -251,13 +252,14 @@ test('speaks for the note on screen: the cut line goes when the note is emptied 
     await page.locator('.q.dim', { hasText: 'Which lockfile wins?' }).click();
     expect(await page.locator('.focus-card textarea').first().inputValue()).toBe(long);
   } finally {
+    kid.stop();
     lead.stop();
   }
 });
 
 test('carries no note at all when the note is emptied, and keeps the comment', async ({ page }) => {
   const long = 'K'.repeat(2500);
-  const { lead } = await handOverCard(page, {
+  const { kid, lead } = await handOverCard(page, {
     id: 'empty-card', comment: long, note: long.slice(0, 2000), extra: { id: 'empty-next', title: 'A card that waits' },
     before: async (dialog) => {
       await dialog.getByLabel('Note for the receiving agent').fill('');
@@ -271,6 +273,32 @@ test('carries no note at all when the note is emptied, and keeps the comment', a
     await page.locator('.q.dim', { hasText: 'Which lockfile wins?' }).click();
     expect(await page.locator('.focus-card textarea').first().inputValue()).toBe(long);
   } finally {
+    kid.stop();
+    lead.stop();
+  }
+});
+
+test('forgets only the box the note came from, and keeps words typed in the other', async ({ page }) => {
+  await inbox.agent.post({ id: 'two-box', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
+  await inbox.agent.post({ id: 'two-next', agent: 'claude:kid', title: 'A card that waits' });
+  const kid = inbox.listen('claude:kid', KID);
+  const lead = inbox.listen('claude:lead', LEAD);
+  try {
+    await inbox.open(page);
+    await page.locator('.q', { hasText: 'Which lockfile wins?' }).click();
+    // A card that was an HTML card keeps its comment in `draft:<id>:comment`, and the drawn form keeps the note's words in
+    // the version draft: the hand-over sends the version draft's words and must leave the other box alone.
+    await page.evaluate(() => localStorage.setItem('draft:two-box:comment', 'Words typed in the HTML box, never sent.'));
+    await page.locator('.focus-card textarea').first().fill('Keep the lockfile from the nightly branch.');
+    await sendHandOver(page, 'Keep the lockfile from the nightly branch.');
+    await expect.poll(async () => (await inbox.detail('two-box')).card.reassignedFrom?.at(-1)?.note).toBe('Keep the lockfile from the nightly branch.');
+    // The box that held the note is empty, and the other box still has what the person typed in it.
+    const kept = await page.evaluate(() => localStorage.getItem('draft:two-box:comment'));
+    expect(kept).toBe('Words typed in the HTML box, never sent.');
+    const form = await page.evaluate(() => localStorage.getItem('draft:two-box:1'));
+    expect(form).not.toContain('Keep the lockfile from the nightly branch.');
+  } finally {
+    kid.stop();
     lead.stop();
   }
 });
@@ -306,7 +334,7 @@ test('forgets only the comment once it travelled, and keeps the option the perso
 });
 
 test('leaves the typed comment where it is when the person empties the note', async ({ page }) => {
-  const { lead } = await handOverCard(page, {
+  const { kid, lead } = await handOverCard(page, {
     id: 'keep-card', comment: 'Keep the lockfile from the nightly branch.', note: 'Keep the lockfile from the nightly branch.',
     extra: { id: 'keep-next', title: 'A card that waits' },
     before: (dialog) => dialog.getByLabel('Note for the receiving agent').fill('').then(() => undefined),
@@ -317,6 +345,7 @@ test('leaves the typed comment where it is when the person empties the note', as
     await page.locator('.q.dim', { hasText: 'Which lockfile wins?' }).click();
     await expect(page.locator('.focus-card textarea').first()).toHaveValue('Keep the lockfile from the nightly branch.');
   } finally {
+    kid.stop();
     lead.stop();
   }
 });

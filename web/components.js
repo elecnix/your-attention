@@ -457,16 +457,21 @@ export function forgetDrafts(id) {
   draftsChanged();
 }
 
-/** Forget only the comment a card's answer box held, once it has gone with a hand-over. The version draft keeps the fields
- * the person picked: only the comment travelled, and an answer they send later still carries those picks. */
+/** Forget only the comment a hand-over carried, in the box it came from. A card revised from an HTML body to a drawn one
+ * keeps both a form draft and the HTML card's comment, so the other box keeps its words. The version draft also keeps the
+ * fields the person picked: only the comment went with the card. */
 export function forgetComment(card) {
   const versions = draftKeys(card.id).map((k) => Number(k.slice(`draft:${card.id}:`.length))).filter((v) => Number.isInteger(v) && v <= card.version);
-  if (versions.length) {
-    const key = `draft:${card.id}:${Math.max(...versions)}`;
-    const form = store.get(key);
-    if (form && typeof form === 'object') store.set(key, blankComments(form));
+  const key = versions.length ? `draft:${card.id}:${Math.max(...versions)}` : '';
+  const form = key ? store.get(key) : null;
+  const typed = form && typeof form === 'object' ? formValues(form).comment : '';
+  // The note came from the form draft when that box held words, and from the HTML card's box otherwise; the other box is
+  // the person's unsent text and stays as it is.
+  if (typed) {
+    store.set(key, blankComments(form));
+  } else {
+    store.del(`draft:${card.id}:comment`);
   }
-  store.del(`draft:${card.id}:comment`);
   draftsChanged();
 }
 
