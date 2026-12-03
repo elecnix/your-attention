@@ -11,6 +11,7 @@ import { start, until, type Harness } from './harness.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const SPAWNER = path.join(ROOT, 'examples', 'spawner', 'spawner.ts');
+const WINDOWS = process.platform === 'win32';
 
 let h: Harness;
 let dir: string;
@@ -27,7 +28,24 @@ function machine(): void {
   fs.writeFileSync(path.join(project, '8d93.jsonl'), `${JSON.stringify({ type: 'user', cwd: path.join(dir, 'work'), sessionId: '8d93' })}\n`);
   const bin = path.join(dir, 'bin');
   fs.mkdirSync(bin);
-  // tmux records each call. A session it made answers has-session, as a running copy would.
+  // tmux records each call. A session it made answers has-session, as a running copy would. Windows runs a .cmd file,
+  // which the spawner finds by PATHEXT and hands to cmd.exe with each argument in quotes.
+  if (WINDOWS) {
+    fs.writeFileSync(path.join(bin, 'tmux.cmd'), [
+      '@echo off',
+      `>>"${dir}\\tmux.log" echo %*`,
+      'if "%~1"=="has-session" goto has',
+      `if "%~1"=="new-session" type nul > "${dir}\\live-%~4"`,
+      'exit /b 0',
+      ':has',
+      'set "n=%~3"',
+      `if exist "${dir}\\live-%n:~1%" exit /b 0`,
+      'exit /b 1',
+      '',
+    ].join('\r\n'));
+    fs.writeFileSync(path.join(bin, 'claude.cmd'), '@exit /b 0\r\n');
+    return;
+  }
   fs.writeFileSync(path.join(bin, 'tmux'), `#!/bin/sh
 echo "$*" >> "${dir}/tmux.log"
 case "$1" in
@@ -38,9 +56,19 @@ esac
   fs.writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
 }
 
+/** What tmux was asked to do, one call a line, without the quotes cmd.exe passes on. */
+const tmuxLog = (): string[] => fs.readFileSync(path.join(dir, 'tmux.log'), 'utf8').replaceAll('"', '').split(/\r?\n/).map((l) => l.trim());
+
 function runSpawner(): void {
   proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', SPAWNER, 'run'], {
-    env: { HOME: path.join(dir, 'home'), PATH: `${path.join(dir, 'bin')}:/usr/bin:/bin`, YOUR_ATTENTION_SPAWNER_HOME: path.join(dir, 'state') },
+    // The stand-in home is HOME, and USERPROFILE on Windows, where os.homedir() reads that. cmd.exe needs the system
+    // folders, so Windows keeps its own PATH after the stand-ins and its SystemRoot and ComSpec.
+    env: {
+      HOME: path.join(dir, 'home'), USERPROFILE: path.join(dir, 'home'),
+      PATH: [path.join(dir, 'bin'), ...(WINDOWS ? [process.env['PATH'] ?? ''] : ['/usr/bin', '/bin'])].join(path.delimiter),
+      ...(WINDOWS ? { PATHEXT: process.env['PATHEXT'] ?? '.COM;.EXE;.BAT;.CMD', SystemRoot: process.env['SystemRoot'] ?? 'C:\\Windows', ComSpec: process.env['ComSpec'] ?? 'C:\\Windows\\system32\\cmd.exe' } : {}),
+      YOUR_ATTENTION_SPAWNER_HOME: path.join(dir, 'state'),
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   proc.stdout?.on('data', (d) => { log += String(d); });
@@ -89,7 +117,7 @@ describe('the reference spawner against your own inbox', () => {
     const [r] = await until(async () => { const s = await startOf('c1'); return s[0]?.state === 'started' ? s : undefined; }, 10_000, `a started request; spawner log: ${log}`);
     assert.deepEqual(r?.frames.map((f) => f.type), ['start-accepted', 'start-started']);
     assert.equal(r?.frames[1]?.place, 'tmux:ya-8d93');
-    assert.match(fs.readFileSync(path.join(dir, 'tmux.log'), 'utf8'), new RegExp(`new-session -d -s ya-8d93 -c ${path.join(dir, 'work')} claude --resume 8d93`));
+    assert.ok(tmuxLog().includes(`new-session -d -s ya-8d93 -c ${path.join(dir, 'work')} claude --resume 8d93`), tmuxLog().join('\n'));
   });
 
   it('refuses a session it has no transcript of with no such agent', async () => {
@@ -116,7 +144,7 @@ describe('the reference spawner against your own inbox', () => {
   it('starts nothing twice for a key it saw: a running copy is already live, and the inbox keeps one request per open card', async () => {
     const again = (await (await h.owner('POST', '/v1/cards/c1/start', {})).json()) as { start: { id: string } };
     assert.equal(again.start.id, (await startOf('c1'))[0]?.id, 'a second command on a started request answers that request');
-    const runs = fs.readFileSync(path.join(dir, 'tmux.log'), 'utf8').split('\n').filter((l) => l.startsWith('new-session') && l.includes('8d93'));
+    const runs = tmuxLog().filter((l) => l.startsWith('new-session') && l.includes('8d93'));
     assert.equal(runs.length, 1);
   });
 });

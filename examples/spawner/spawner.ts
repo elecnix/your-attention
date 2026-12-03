@@ -18,7 +18,7 @@ import { promisify } from 'node:util';
 import WebSocket from 'ws';
 import type { StartFrame } from '../../src/core/types.ts';
 
-const run = promisify(execFile);
+const execFileP = promisify(execFile);
 
 /** A step the spawner reports, as SPEC.md names it. */
 export type Step = Record<string, unknown> & { type: string };
@@ -111,11 +111,38 @@ export function findTranscript(harness: string, session: string, home = os.homed
   return undefined;
 }
 
-/** Whether `bin` is an executable on PATH. */
-function onPath(bin: string): boolean {
-  return (process.env['PATH'] ?? '').split(path.delimiter).some((dir) => {
-    try { fs.accessSync(path.join(dir, bin), fs.constants.X_OK); return true; } catch { return false; }
-  });
+/** The file `bin` names on PATH, or undefined. Windows has no execute bit: there a command is the name with one of the
+ * extensions PATHEXT lists, and a file that exists is enough. */
+export function which(bin: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string | undefined {
+  const dirs = (env['PATH'] ?? env['Path'] ?? '').split(platform === 'win32' ? ';' : ':').filter(Boolean);
+  if (platform === 'win32') {
+    const exts = (env['PATHEXT'] ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
+    for (const dir of dirs) {
+      for (const ext of exts) {
+        const file = path.join(dir, bin + ext.toLowerCase());
+        try { if (fs.statSync(file).isFile()) return file; } catch { /* not here */ }
+      }
+    }
+    return undefined;
+  }
+  for (const dir of dirs) {
+    const file = path.join(dir, bin);
+    try { fs.accessSync(file, fs.constants.X_OK); if (fs.statSync(file).isFile()) return file; } catch { /* not here */ }
+  }
+  return undefined;
+}
+
+/** Run a command found on PATH. On Windows a .cmd or .bat file runs only through cmd.exe, so each argument goes in
+ * double quotes, and an argument that cmd.exe would still read, a quote or a percent sign, is refused. */
+async function run(bin: string, args: string[]): Promise<void> {
+  const file = which(bin) ?? bin;
+  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(file)) {
+    if (args.some((a) => /["%\r\n]/.test(a))) throw new Error(`an argument for ${bin} holds a character cmd.exe would read`);
+    const q = (a: string): string => `"${a}"`;
+    await execFileP(q(file), args.map(q), { shell: true });
+    return;
+  }
+  await execFileP(file, args);
 }
 
 const HOME = process.env['YOUR_ATTENTION_SPAWNER_HOME'] ?? path.join(os.homedir(), '.your-attention', 'spawner');
@@ -141,7 +168,7 @@ function machine(config: Config): StartDeps {
     hosts: config.hosts,
     // The hello's self is one of its hosts: this machine when it serves it, or else the first host it serves.
     self: config.self ?? (config.hosts.includes(shortHost()) ? shortHost() : config.hosts[0] ?? shortHost()),
-    harnesses: Object.keys(RESUME).filter(onPath),
+    harnesses: Object.keys(RESUME).filter((bin) => which(bin) !== undefined),
     transcript: (harness, session) => findTranscript(harness, session),
     live: async (name) => run(TMUX, ['has-session', '-t', `=${name}`]).then(() => true, () => false),
     launch: async (name, cwd, argv) => {

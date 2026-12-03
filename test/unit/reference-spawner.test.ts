@@ -2,7 +2,10 @@
 // it serves, from a transcript it finds, and a key it saw again returns its first outcome.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { handleStart, type StartDeps, type Step } from '../../examples/spawner/spawner.ts';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { handleStart, which, type StartDeps, type Step } from '../../examples/spawner/spawner.ts';
 import type { StartFrame } from '../../src/core/types.ts';
 
 const frame = (change: Partial<StartFrame> = {}): StartFrame => ({
@@ -86,6 +89,25 @@ describe('the reference spawner', () => {
     assert.deepEqual(types(a), ['start-accepted', 'start-started']);
     assert.deepEqual(types(b), types(a));
     assert.deepEqual(b.map((s) => s['id']), ['s_2', 's_2']);
+  });
+
+  it('finds a harness on Windows by the extensions PATHEXT lists, where a file has no execute bit', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-which-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'claude.cmd'), '@exit /b 0\r\n');
+      fs.writeFileSync(path.join(dir, 'pi'), '', { mode: 0o644 });
+      const win = { PATH: `C:\\nowhere;${dir}`, PATHEXT: '.COM;.EXE;.BAT;.CMD' };
+      assert.equal(which('claude', win, 'win32'), path.join(dir, 'claude.cmd'));
+      assert.equal(which('pi', win, 'win32'), undefined, 'a name with no PATHEXT extension is not a command there');
+      // Windows has no execute bit to take away, so the POSIX rule is checked where it exists.
+      if (process.platform === 'win32') return;
+      const posix = { PATH: `/nowhere:${dir}` };
+      assert.equal(which('pi', posix, 'linux'), undefined, 'a file without the execute bit is not a command');
+      fs.chmodSync(path.join(dir, 'pi'), 0o755);
+      assert.equal(which('pi', posix, 'linux'), path.join(dir, 'pi'));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('reports a launch that failed after it accepted', async () => {
