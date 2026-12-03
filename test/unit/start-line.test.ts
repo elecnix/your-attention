@@ -128,7 +128,7 @@ describe('the line under the presence pill', () => {
 
     it('the spawner refuses, one sentence per reason', () => {
       const refused = (reason: string, detail?: string) => line({ answered: true, spawner, request: request({ state: 'refused', last: step('start-refused', '14:02', { reason, ...(detail ? { detail } : {}) }) }) });
-      assert.equal(refused('transcript gone'), 'The spawner on hawthorne cannot start this session, because its transcript is no longer on that machine. Forward the card to another agent.');
+      assert.equal(refused('transcript gone'), 'The spawner on hawthorne cannot start this session, because its transcript is no longer on that machine. Hand the card over to another agent.');
       assert.equal(refused('no such agent'), 'The spawner on hawthorne did not start this session: it has no record of it.');
       assert.equal(refused('already live'), 'The spawner on hawthorne did not start this session: a copy of it already runs on that machine.');
       assert.equal(refused('consulted now'), 'The spawner on hawthorne did not start this session: a consultation of it is open on that machine.');

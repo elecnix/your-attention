@@ -105,7 +105,7 @@ function requestLine(r, spawner, on, answered, time) {
   switch (r.state) {
     case 'refused': {
       const reason = (last && last.reason) || '';
-      if (reason === 'transcript gone') return { tone: 'fail', text: `${who} cannot start this session, because its transcript is no longer on that machine. Forward the card to another agent.` };
+      if (reason === 'transcript gone') return { tone: 'fail', text: `${who} cannot start this session, because its transcript is no longer on that machine. Hand the card over to another agent.` };
       return { tone: 'fail', text: `${who} did not start this session: ${refusalText(reason, last && last.detail)}.` };
     }
     case 'failed':

@@ -1315,7 +1315,7 @@ A spawner is a program on a machine that starts sessions there ([DP46](PRINCIPLE
 
 The answer route takes one more step after the ones [Delivery](#delivery) describes. When the person answers and no connection of the card's agent takes the answer, the inbox stores a start request, with `why: "answer"`, under three conditions. The `resume` setting must be `answer`. The card must name the session's harness and host, from its origin or from the agent's presence row. A paired spawner must list that host and that harness, connected or not. A card whose agent retired with **No agent left** asks for that agent itself. Under `resume: answer` too, when the person hands the card over to an agent that has no connection, the inbox requests a start for that agent, on the host its presence row gives, with `why: "forward"`, the wire's name for a hand-over. A forward sends the other agent a copy and leaves the card where it was, so it starts nothing. A session whose only connection is a consultation still counts as having no connection, and its spawner refuses the start with `consulted now`. A session with a connection under another credential doesn't get a request, because its answer waits for a credential problem that a start can't fix.
 
-A card has at most one open request. A second answer, hand-over or command returns that request, so the spawner sees one key. A request ends when the spawner refuses or fails it, when a bound passes, or when a connection of the session opens. The inbox then records `connectedAt` on it, and the request ends as `connected`, whether the spawner started the session or it came back another way, so a spawner that sleeps never gets it. The next act of the person makes a request under the next number.
+A card has at most one open request. A second answer, hand-over or command returns that request, so the spawner sees one key. A request ends when the spawner refuses or fails it, when a bound passes, or when a connection of the session opens. A refusal with `no such agent` ends it only when no other candidate remains: until then the request goes back to `stored` for the next one. The inbox then records `connectedAt` on it, and the request ends as `connected`, whether the spawner started the session or it came back another way, so a spawner that sleeps never gets it. The next act of the person makes a request under the next number.
 
 `POST /v1/cards/<id>/start` is the card's **Start this session** command, with `why: "command"`. Only the owner may press it, and an agent, extension or spawner token gets 403. Under `resume: off` it answers 409, with a sentence about the setting. It also answers 409 for a card that sends its answer to no session, for a card without a host, harness or session, and for a host that no paired spawner lists. The page offers the command on a card whose session has no connection, when a spawner serves its host, the setting isn't `off`, and no request of the card is under way.
 
@@ -1359,8 +1359,11 @@ Each failure has its own sentence. A refusal gives one sentence per reason, and 
 | `stalled` | The spawner on hawthorne began starting this session at 14:02 and has not reported since, so it may have stopped part way. |
 | `start-failed` | The spawner on hawthorne could not start this session: the harness exited with code 1. |
 | `unconnected` | Started on hawthorne at 14:03, but the session has not connected to this inbox. The inbox has stored your answer. |
-| `start-refused`, `transcript gone` | The spawner on hawthorne cannot start this session, because its transcript is no longer on that machine. Forward the card to another agent. |
-| `start-refused`, another reason | The spawner on hawthorne did not start this session: it has no record of it. |
+| `start-refused`, `transcript gone` | The spawner on hawthorne cannot start this session, because its transcript is no longer on that machine. Hand the card over to another agent. |
+| `start-refused`, `no such agent` from the last candidate | The spawner on hawthorne did not start this session: it has no record of it. |
+| `start-refused`, `machine busy` | The spawner on hawthorne did not start this session: the machine is busy. |
+
+The other reasons follow the same pattern, each with its own cause, such as "a copy of it already runs on that machine" for `already live`. Where a row says "your answer", a request that no answer made, such as one from **Start this session** on a card the person hasn't answered, says "the request": "The inbox has stored the request."
 
 ## Card states
 

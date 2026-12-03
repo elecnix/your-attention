@@ -1890,9 +1890,10 @@ export function StartLine({ card, start, presence, answer }) {
   const ask = async () => {
     setAsking(true);
     setError('');
-    const r = await api(`${BASE}v1/cards/${encodeURIComponent(card.id)}/start`, {});
+    const r = await api(`${BASE}v1/cards/${encodeURIComponent(card.id)}/start`, {}).catch(() => null);
     setAsking(false);
-    if (!r.ok) setError(((await r.json().catch(() => ({}))).error) || 'The inbox did not take the request.');
+    if (!r) setError('The inbox did not answer, so it did not take the request.');
+    else if (!r.ok) setError(((await r.json().catch(() => ({}))).error) || 'The inbox did not take the request.');
   };
   return h('div', { className: `start-line ${line ? line.tone : 'wait'}`, role: line && line.tone === 'fail' ? 'alert' : undefined },
     line && h('span', null, line.text),

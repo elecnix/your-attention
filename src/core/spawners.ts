@@ -380,7 +380,7 @@ export class Spawners {
     for (const r of this.starts()) {
       const due = this.bound(r);
       if (!due || due.at > now) continue;
-      if (due.reason === 'unconnected' && online(r.agent)) { this.put({ ...r, state: 'connected', connectedAt: now }); continue; }
+      if (due.reason === 'unconnected' && online(r.agent)) { this.put(asConnected(r, now)); continue; }
       if (due.reason === 'unacknowledged') this.put({ ...r, miss: { reason: due.reason, at: now } });
       else this.put({ ...r, state: due.reason === 'unconnected' ? 'unconnected' : 'expired', miss: { reason: due.reason, at: now } });
     }
@@ -390,7 +390,7 @@ export class Spawners {
    * whether the spawner started it or it came back another way. A request that waited for a sleeping spawner is then
    * never sent. */
   connected(agent: string): void {
-    for (const r of this.starts()) if (r.agent === agent && !startEnded(r)) this.put({ ...r, state: 'connected', connectedAt: this.now() });
+    for (const r of this.starts()) if (r.agent === agent && !startEnded(r)) this.put(asConnected(r, this.now()));
   }
 
   /** Send a request on its spawner's socket when one is open. A request still in the outbox moves to `sent`, and one the
@@ -419,6 +419,13 @@ export class Spawners {
 function withoutSpawner(r: StartRequest): StartRequest {
   const { spawner: _spawner, ...rest } = r;
   return rest;
+}
+
+/** A request whose session connected at `at`. It ends as `connected`, and a silent-spawner miss leaves with it, so the
+ * card reads the connection and not a failure. */
+function asConnected(r: StartRequest, at: number): StartRequest {
+  const { miss: _miss, ...rest } = r;
+  return { ...rest, state: 'connected', connectedAt: at };
 }
 
 /** The platform's side of a spawner socket: `message` for each text frame, `close` when the socket closes. */

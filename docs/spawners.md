@@ -223,7 +223,7 @@ Each bound is a deadline on the platform alarm ([DP32](../PRINCIPLES.md#dp32-all
 | the spawner stops mid-start | no `start-started` or `start-failed` within 5 minutes of the latest `start-accepted`, and no `start-state` that still holds it; a `start-queued` stops this bound, and the queued row covers that request instead | *The spawner on hawthorne began starting this session at 14:02 and has not reported since, so it may have stopped part way.* |
 | the start fails | `start-failed` | *The spawner on hawthorne could not start this session: the harness exited with code 1.* |
 | the session never connects | no agent connection within 3 minutes of `start-started` | *Started on hawthorne at 14:03, but the session has not connected to this inbox. The inbox has stored your answer.* |
-| the transcript has gone | `start-refused` with `transcript gone` | *The spawner on hawthorne cannot start this session, because its transcript is no longer on that machine. Forward the card to another agent.* |
+| the transcript has gone | `start-refused` with `transcript gone` | *The spawner on hawthorne cannot start this session, because its transcript is no longer on that machine. Hand the card over to another agent.* |
 
 After a reconnect, a spawner sends `start-state`. It keeps the state of each request it has on record. A request it no longer knows, sent before the stop, goes again under the same key. The dedupe then returns the first outcome, if there was one.
 

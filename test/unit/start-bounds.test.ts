@@ -150,6 +150,15 @@ describe('the bounds on a start request', () => {
     assert.equal(next.key, 'c1:2');
   });
 
+  it('drops the silent-spawner miss when the session connects, so the card reads the connection and not a failure', async () => {
+    const { inbox, r, sweep } = await requested();
+    assert.equal(sweep(START_ACK_MS).miss?.reason, 'unacknowledged');
+    inbox.connect(agent, 'claude:8d93', () => {});
+    const done = inbox.spawners.start(r.id);
+    assert.equal(done?.state, 'connected');
+    assert.equal(done?.miss, undefined);
+  });
+
   it('ends a request still waiting for a sleeping spawner when the session comes back by itself, so the spawner never gets it', async () => {
     const { inbox, me, r } = await requested({ connect: false });
     inbox.connect(agent, 'claude:8d93', () => {});
@@ -220,7 +229,7 @@ describe('the sentence each miss puts on the card', () => {
   it('says what the spawner refused, and what failed', async () => {
     const refused = await requested();
     await refused.link.step({ type: 'start-refused', id: refused.r.id, reason: 'transcript gone' });
-    assert.equal(await said(refused.inbox), 'The spawner on hawthorne cannot start this session, because its transcript is no longer on that machine. Forward the card to another agent.');
+    assert.equal(await said(refused.inbox), 'The spawner on hawthorne cannot start this session, because its transcript is no longer on that machine. Hand the card over to another agent.');
     const failed = await requested();
     await failed.link.step({ type: 'start-failed', id: failed.r.id, reason: 'harness exited', detail: 'the harness exited with code 1' });
     assert.equal(await said(failed.inbox), 'The spawner on hawthorne could not start this session: the harness exited with code 1.');

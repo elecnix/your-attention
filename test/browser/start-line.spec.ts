@@ -8,6 +8,7 @@ import { serveStories } from './stories-server.ts';
 
 let storybook: Awaited<ReturnType<typeof serveStories>> | undefined;
 let base = '';
+// Unset when the stories or the inbox failed to start: the teardown then skips it, so the run reports that cause.
 let inbox: TestInbox;
 
 test.beforeAll(async () => {
@@ -15,7 +16,7 @@ test.beforeAll(async () => {
   base = storybook.base;
   inbox = await startInbox();
 });
-test.afterAll(async () => { storybook?.close(); await inbox.close(); });
+test.afterAll(async () => { storybook?.close(); await inbox?.close(); });
 
 const story = (page: Page, name: string) => page.goto(`${base}/iframe.html?id=page--${name}&viewMode=story`);
 // The page writes the time in the browser's locale, as 14:02 or 02:02 PM.
@@ -35,7 +36,7 @@ const LINES: [string, RegExp, boolean][] = [
   ['start-queued', /^The spawner on hawthorne queued the start: 2nd in line, because the machine is busy\.$/, false],
   ['start-started', new RegExp(`^Started again on hawthorne at ${T}, in w1:p3\\. Waiting for it to connect\\.$`), false],
   ['start-connected', new RegExp(`^Started again on hawthorne at ${T}, after your answer\\.$`), false],
-  ['start-refused', /^The spawner on hawthorne cannot start this session, because its transcript is no longer on that machine\. Forward the card to another agent\.$/, true],
+  ['start-refused', /^The spawner on hawthorne cannot start this session, because its transcript is no longer on that machine\. Hand the card over to another agent\.$/, true],
   ['start-failed', /^The spawner on hawthorne could not start this session: the harness exited with code 1\.$/, true],
   ['start-unacknowledged', new RegExp(`^The spawner on hawthorne took the request at ${T} and has not answered\\. It may have stopped\\. The request goes again when it reconnects\\.$`), true],
   ['start-stalled', new RegExp(`^The spawner on hawthorne began starting this session at ${T} and has not reported since, so it may have stopped part way\\.$`), true],
