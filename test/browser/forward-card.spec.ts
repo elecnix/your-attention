@@ -87,10 +87,17 @@ async function handOverCard(page: Page, opts: { id: string; title?: string; comm
   if (extra) await inbox.agent.post({ id: extra.id, agent: 'claude:kid', title: extra.title, ...(extra.options ? { options: extra.options } : {}) });
   const kid = inbox.listen('claude:kid', KID);
   const lead = inbox.listen('claude:lead', LEAD);
-  await inbox.open(page);
-  await page.locator('.q', { hasText: title }).click();
-  if (comment !== undefined) await page.locator('.focus-card textarea').first().fill(comment);
-  await sendHandOver(page, note, { ...(comment === undefined ? { fill: note } : {}), before });
+  // A case that fails inside here never reaches its own finally, so the helper closes what it opened before it rethrows.
+  try {
+    await inbox.open(page);
+    await page.locator('.q', { hasText: title }).click();
+    if (comment !== undefined) await page.locator('.focus-card textarea').first().fill(comment);
+    await sendHandOver(page, note, { ...(comment === undefined ? { fill: note } : {}), before });
+  } catch (err) {
+    kid.stop();
+    lead.stop();
+    throw err;
+  }
   return { kid, lead };
 }
 
