@@ -1037,15 +1037,16 @@ export class Inbox {
   }
 
   /** Step 3 of the answer route (docs/spawners.md): when no stream of the card's agent took the answer, and the setting
-   * asks at the answer, the inbox asks the spawner that serves the session's host to start it. A forward to an agent
-   * with no connection asks the same way. A card with no agent left asks for its retired agent, which is the card's
+   * asks at the answer, the inbox asks the spawner that serves the session's host to start it. A hand-over to an agent
+   * with no connection asks the same way, and a forward, which only sends a copy, asks nothing. A card with no agent left asks for its retired agent, which is the card's
    * agent still. Nothing is asked when no spawner serves the host: the card's line says so, and the answer waits. */
   private askSpawner(cardId: string, why: StartWhy): void {
     if (this.resumeMode() !== 'answer') return;
     const card = this.store.get<Card>('cards', cardId);
     if (!card || card.kind === 'system' || card.deliver !== 'stream') return;
     // A session with any connection runs: one under another credential is a credential problem, which the answer
-    // records, and a spawner would only answer `already live`.
+    // records, and a spawner would only answer `already live`. A consultation (deliver=off) is deliberately not counted:
+    // it never takes the answer, so the request goes, and the spawner refuses it with `consulted now`.
     if ([...this.agents.keys()].some((k) => k.slice(k.indexOf('\n') + 1) === card.agent)) return;
     const answer = this.store.get<Answer>('answers', cardId);
     if (why === 'answer' && (!answer || answer.deliveredAt)) return;
@@ -3103,7 +3104,7 @@ export class Inbox {
       this.flush(to);
       // The agent that lost the card may still run and still wait for an answer, so it hears where the card went.
       if (person) this.sendDepartures({ card: card.id, at });
-      // A forward to an agent with no connection asks its spawner to start it, as an answer does.
+      // A hand-over to an agent with no connection asks its spawner to start it, as an answer does.
       if (person) this.askSpawner(card.id, 'forward');
     }
     return this.store.get<Card>('cards', card.id) ?? next;
