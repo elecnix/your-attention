@@ -25,13 +25,14 @@ async function setup(store = new MemoryStorage(), shownCardLimit?: number) {
 }
 
 describe('a summary an inbox stored before the origin kept where the session runs', () => {
-  it('is written again once, so an upgraded inbox groups the card by its workspace and its machine', () => {
+  it('is written again once from the store a version 3 lane left, so an upgraded inbox groups the card by its workspace and its machine', () => {
     const store = new MemoryStorage();
     const card = { id: 'c1', agent: 'pi:s1', kind: 'ask', title: 'Which region?', priority: 'soon', deliver: 'stream', version: 1, createdAt: 1, updatedAt: 1, replies: [], origin: { name: 'release', host: 'builder', herdrWorkspace: 'api' } };
     store.put('cards', 'c1', card as unknown as Card);
     // The row this inbox wrote before the summary kept a machine or a workspace.
     store.put('summaries', 'c1', { id: 'c1', agent: 'pi:s1', title: 'Which region?', priority: 'soon', origin: { name: 'release' } });
-    store.put('meta', 'summaries', { key: 'summaries', version: 2 });
+    // Version 3 is the lane that wrote the person's last move, and it carries neither field of this change.
+    store.put('meta', 'summaries', { key: 'summaries', version: 3 });
     new Inbox(store, () => 1);
     const written = store.get<CardSummary>('summaries', 'c1');
     assert.deepEqual(written?.origin, { name: 'release', host: 'builder', herdrWorkspace: 'api' });
