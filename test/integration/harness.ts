@@ -59,6 +59,40 @@ export async function start(extra: Partial<ServeOptions> = {}): Promise<Harness>
   return h;
 }
 
+/** A card.created extension on its own connection, which answers the hook for one card as triage does. Each turn of the
+ * stream gives the next hook call, and `verdict` answers it, so a test reads or returns one card at a time. */
+export async function triage(h: Harness): Promise<{ verdict(verdict: 'pass' | 'return' | 'hold', reason: string): Promise<void>; close(): void }> {
+  const token = fs.readFileSync(path.join(h.home, 'extension-token'), 'utf8').trim();
+  const ctl = new AbortController();
+  const res = await fetch(`${h.server.url}/v1/extensions/stream?name=triage&hooks=card.created&policy=fail-open&timeoutMs=120000&screen=new`, { headers: { authorization: `Bearer ${token}` }, signal: ctl.signal });
+  const reader = res.body!.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  const next = async (): Promise<{ request: string; card: Card }> => {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) throw new Error('the extension stream ended');
+      buf += dec.decode(value, { stream: true });
+      let end: number;
+      while ((end = buf.indexOf('\n\n')) >= 0) {
+        const data = buf.slice(0, end).split('\n').find((l) => l.startsWith('data: '));
+        buf = buf.slice(end + 2);
+        if (!data) continue;
+        const ev = JSON.parse(data.slice(6)) as { type: string; hook?: string; id?: string; card?: Card };
+        if (ev.type === 'hook' && ev.hook === 'card.created') return { request: ev.id!, card: ev.card! };
+      }
+    }
+  };
+  return {
+    async verdict(v, reason) {
+      const ev = await next();
+      const r = await fetch(`${h.server.url}/v1/hooks/${ev.request}`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ verdict: v, reason }) });
+      if (r.status !== 200) throw new Error(`the hook answered ${r.status}`);
+    },
+    close: () => ctl.abort(),
+  };
+}
+
 /** Wait until `check` returns a value, or fail after `ms`, saying what it waited for. A wait names its condition with
  * `what` when a test's reader would not recognize it from the check alone, and the check's own source stands in when it
  * does, so a bare "timed out" never names nothing. */

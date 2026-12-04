@@ -1270,7 +1270,9 @@ export class Inbox {
   private sendBack(card: Card, reason: string, by: string, extension?: string, pushback?: string): Card {
     const closed = this.closeAs(card, 'returned', reason);
     const at = closed.closed?.at ?? this.now();
-    this.store.put('cards', card.id, { ...closed, returnNotice: { at, ...(pushback ? { pushback } : {}) } });
+    // Every field the notice needs to be handed out again: the event is built from this row on each connection, so a
+    // reader that hears the verdict late reads the same sender, extension and pushback as one that heard it at once.
+    this.store.put('cards', card.id, { ...closed, returnNotice: { at, by, ...(extension ? { extension } : {}), ...(pushback ? { pushback } : {}) } });
     this.sendReturns({ card: card.id });
     return this.getCard(card.id);
   }
@@ -1278,7 +1280,7 @@ export class Inbox {
   /** Send a triage return to the streams of the agent that posted `card`, under the credential that posted it. A notice no
    * session acknowledged goes to each connection that opens, and `at` is the return it tells of, so a card returned twice
    * has one live notice at a time and an acknowledgment of the earlier return clears nothing. */
-  private sendReturns(only: { card?: string } & ({ to?: undefined } | { to: AgentSend; token: string }) = {}): void {
+  private sendReturns(only: { card?: string } & ({ to?: undefined } | { to: AgentSend; token: string; agent: string }) = {}): void {
     const cards: Card[] = only.card
       ? [this.getCard(only.card)]
       : this.store.list<LiveCard>('live').filter((l) => l.returned)
@@ -1286,12 +1288,17 @@ export class Inbox {
     for (const card of cards) {
       const notice = card.returnNotice;
       if (!notice || notice.readAt !== undefined || card.closed?.kind !== 'returned') continue;
-      if (only.to && !this.tokenCarries(card, only.token)) continue;
+      // The notice belongs to the agent that posted the card, never to another session that shares this inbox's token.
+      if (only.to && (card.agent !== only.agent || !this.tokenCarries(card, only.token))) continue;
       const subs = only.to ? [only.to] : this.streamsUnder(card.agent, card.token);
       if (!subs.length) continue;
+      const by = notice.by ?? card.triage?.by;
+      const extension = notice.extension ?? card.triage?.by;
       const ev: AgentEvent = {
-        type: 'returned', id: randomId(6), card: publicCard(card), reason: card.closed.outcome, by: card.triage?.by,
-        ...(card.triage?.by ? { extension: card.triage.by } : {}), ...(notice.pushback ? { pushback: notice.pushback } : {}),
+        // The id names the return, not the send, so a session that reconnects before acknowledging reads the verdict once:
+        // a client drops an event id it has already delivered, as it drops a copy of an answer.
+        type: 'returned', id: returnEventId(card.id, notice.at), card: publicCard(card), reason: card.closed.outcome, ...(by ? { by } : {}),
+        ...(extension ? { extension } : {}), ...(notice.pushback ? { pushback: notice.pushback } : {}),
       };
       for (const send of subs) send(ev);
     }
@@ -4623,7 +4630,7 @@ export class Inbox {
     // A card the person handed away from this agent while it was away, which its session still waits for.
     this.sendDepartures({ to: send, token: caller.token, agent });
     // A verdict triage gave while no stream of this agent was open, which the session has not acknowledged yet.
-    this.sendReturns({ to: send, token: caller.token });
+    this.sendReturns({ to: send, token: caller.token, agent });
     this.flush(agent);
     // A card the person sent while this agent was away goes out as soon as it connects, as a waiting answer does, and
     // so does one no session acknowledged.
@@ -5765,6 +5772,13 @@ export function forwardedText(card: Card, note: string): string {
     `The card itself is [[${card.id}]], which the page opens. Reply with a card of your own if there is something to say about it; your answer to this message goes to the person, not to ${card.agent}.`,
   ];
   return parts.filter(Boolean).join('\n\n');
+}
+
+/** The id of the notice of one return: the card and the moment of the return, as an answer's id names the card and the
+ * moment the person sent it. Every send of that notice carries the same id, so a session that reconnects before it
+ * acknowledges the verdict sees one event rather than one per connection. */
+export function returnEventId(card: string, at: number): string {
+  return `${card}@${at}`;
 }
 
 export function publicCard(card: Card): Card {

@@ -1,49 +1,14 @@
 // A card triage sends back tells its agent once. The agent's process has two connections when a link reconnects, and
 // the inbox sends a pushback notice to every open connection, so the client must drop the second copy of a judgement.
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { Client } from '../../src/client.ts';
 import type { AgentEvent, Card } from '../../src/core/types.ts';
-import { start, until, type Harness } from './harness.ts';
+import { start, triage, until, type Harness } from './harness.ts';
 
 let h: Harness;
 before(async () => { h = await start(); });
 after(async () => { await h.stop(); });
-
-/** A card.created extension on its own connection, which answers the hook for one card as triage does. */
-async function triage(): Promise<{ verdict(verdict: 'pass' | 'return', reason: string): Promise<void>; close(): void }> {
-  const token = fs.readFileSync(path.join(h.home, 'extension-token'), 'utf8').trim();
-  const ctl = new AbortController();
-  const res = await fetch(`${h.server.url}/v1/extensions/stream?name=triage&hooks=card.created&policy=fail-open&timeoutMs=120000&screen=new`, { headers: { authorization: `Bearer ${token}` }, signal: ctl.signal });
-  const reader = res.body!.getReader();
-  const dec = new TextDecoder();
-  let buf = '';
-  const next = async (): Promise<{ request: string; card: Card }> => {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) throw new Error('the extension stream ended');
-      buf += dec.decode(value, { stream: true });
-      let end: number;
-      while ((end = buf.indexOf('\n\n')) >= 0) {
-        const data = buf.slice(0, end).split('\n').find((l) => l.startsWith('data: '));
-        buf = buf.slice(end + 2);
-        if (!data) continue;
-        const ev = JSON.parse(data.slice(6)) as { type: string; hook?: string; id?: string; card?: Card };
-        if (ev.type === 'hook' && ev.hook === 'card.created') return { request: ev.id!, card: ev.card! };
-      }
-    }
-  };
-  return {
-    async verdict(v, reason) {
-      const ev = await next();
-      const r = await fetch(`${h.server.url}/v1/hooks/${ev.request}`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ verdict: v, reason }) });
-      assert.equal(r.status, 200);
-    },
-    close: () => ctl.abort(),
-  };
-}
 
 describe('a card triage sends back', () => {
   it('reaches its agent once across two connections, and not again after the revision passes', async () => {
@@ -54,7 +19,7 @@ describe('a card triage sends back', () => {
     // Two connections of one process, as a client holds when it reaches the same inbox over two links.
     void client.stream(agent, (e) => { got.push(e); }, stop.signal).catch(() => {});
     void client.stream(agent, (e) => { got.push(e); }, stop.signal).catch(() => {});
-    const t = await triage();
+    const t = await triage(h);
     try {
       await until(() => got.filter((e) => e.type === 'hello').length === 2 || undefined);
       await client.post({ id: 'returned-once', agent, title: 'Ship the export?' });

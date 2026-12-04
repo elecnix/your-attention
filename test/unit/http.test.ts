@@ -274,6 +274,10 @@ describe('limits a hosted inbox needs', () => {
     assert.equal((await call('POST', '/v1/pair', { name: 'x' })).status, 507);
     // The reply route writes nothing, so a full inbox still tells a stale client that replies are gone.
     assert.equal((await call('POST', '/v1/cards/big/reply', { text: 'x' })).status, 410);
+    // Acknowledging a return frees its live row, so a full inbox takes that write: a notice it refused could never be
+    // cleared, and every connection of the agent would hear it again.
+    const returnedCard = inbox.getCard('big');
+    assert.equal((await call('POST', '/v1/cards/big/ack', { notice: 'returned', at: returnedCard.closed?.at ?? 0 })).status, 404);
     // So does the preview, which fills a version for the page to see and keeps none of it.
     const preview = await call('POST', '/v1/preview', { card: { title: 'q', template: { name: 'plan', version: 1, vars: { goal: 'ship it' } } } });
     assert.equal(preview.status, 200);
