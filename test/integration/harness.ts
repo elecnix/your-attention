@@ -23,6 +23,10 @@ export interface Harness {
   /** Receive one agent's events into a list. `stop` ends the stream, and so does stopping the inbox, even after a failed test:
    * a client stream retries a gone inbox forever, so one left open keeps the test process alive. */
   listen(client: Client, agent: string): { events: AgentEvent[]; stop(): void; ended: Promise<void> };
+  /** How many streams of this harness are still open: a recorder that a failed wait forgot would show up here. */
+  openStreams(): number;
+  /** Add a stream's controller to the open set, or remove it. `stop()` aborts every one of them. */
+  track(ctl: AbortController, open?: boolean): void;
   stop(): Promise<void>;
 }
 
@@ -42,12 +46,14 @@ export async function start(extra: Partial<ServeOptions> = {}): Promise<Harness>
     stored: async () => h.server.inbox.state(),
     card: async (id) => (h.server.inbox.state() as { cards: Card[] }).cards.find((c) => c.id === id),
     postAsAgent: (card) => fetch(`${h.server.url}/v1/cards`, { method: 'POST', headers: { authorization: `Bearer ${h.agentToken}`, 'content-type': 'application/json' }, body: JSON.stringify(card) }),
+    openStreams: () => streams.size,
+    track(ctl, open = true) { if (open) streams.add(ctl); else streams.delete(ctl); },
     listen(client, agent) {
       const events: AgentEvent[] = [];
       const ctl = new AbortController();
-      streams.add(ctl);
+      h.track(ctl);
       const ended = client.stream(agent, (e) => { events.push(e); }, ctl.signal);
-      return { events, stop: () => { ctl.abort(); streams.delete(ctl); }, ended };
+      return { events, stop: () => { ctl.abort(); h.track(ctl, false); }, ended };
     },
     async stop() {
       for (const ctl of streams) ctl.abort();
@@ -57,6 +63,144 @@ export async function start(extra: Partial<ServeOptions> = {}): Promise<Harness>
     },
   };
   return h;
+}
+
+/** A card.created extension on its own connection, which answers the hook for one card as triage does. Each turn of the
+ * stream gives the next hook call, and `verdict` answers it, so a test reads or returns one card at a time. */
+export async function triage(h: Harness, name = 'triage'): Promise<{ verdict(verdict: 'pass' | 'return' | 'hold', reason: string): Promise<void>; verdictOn(card: string, verdict: 'pass' | 'return' | 'hold', reason: string, ms?: number): Promise<void>; close(): void }> {
+  const token = fs.readFileSync(path.join(h.home, 'extension-token'), 'utf8').trim();
+  const ctl = new AbortController();
+  const res = await fetch(`${h.server.url}/v1/extensions/stream?name=${name}&hooks=card.created&policy=fail-open&timeoutMs=120000&screen=new`, { headers: { authorization: `Bearer ${token}` }, signal: ctl.signal });
+  const reader = res.body!.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  // One read is in flight at most, and it survives a deadline: a caller that gave up on this read leaves it running, so the
+  // chunk it brings still reaches `buf` for the next call. Without that, a timed-out read would take the next frame and throw
+  // it away, and a call that arrived just after the deadline would be lost to every later wait.
+  let ended: Error | null = null;
+  let reading: Promise<void> | null = null;
+  const fill = (): Promise<void> => {
+    if (!reading) {
+      reading = reader.read().then(({ value, done }) => {
+        reading = null;
+        if (done) ended = new Error('the extension stream ended');
+        else buf += dec.decode(value, { stream: true });
+      }, (e: unknown) => { reading = null; ended = e instanceof Error ? e : new Error(String(e)); });
+    }
+    const now = reading;
+    return now.then(() => { if (ended) throw ended; });
+  };
+  // One chunk can carry several frames, so a look at what already arrived comes before a read: reading first leaves the
+  // second frame of a chunk in `buf`, and the next call blocks on a socket with nothing more to give. A hook call that
+  // arrives goes into `calls`, which outlives a deadline: a wait that gave up leaves the frame it reads where the next
+  // call finds it, so a verdict that lands just after a timeout is not lost.
+  const calls: { request: string; card: Card }[] = [];
+  const pump = (): void => {
+    for (let frame = takeFrame(buf); frame; frame = takeFrame(buf)) {
+      buf = frame.rest;
+      const ev = JSON.parse(frame.data) as { type: string; hook?: string; id?: string; card?: Card };
+      if (ev.type === 'hook' && ev.hook === 'card.created') calls.push({ request: ev.id!, card: ev.card! });
+    }
+  };
+  // `waitCall` waits for a call to be queued and never takes it, so a caller that gave up on its deadline leaves the call
+  // where the next wait finds it. Taking it is the caller's step, once its own deadline has passed.
+  const waitCall = async (ms?: number, what = 'a hook call'): Promise<void> => {
+    const loop = (async () => {
+      for (;;) {
+        pump();
+        if (calls.length) return;
+        await fill();
+      }
+    })();
+    if (ms === undefined) return loop;
+    await within(loop, ms, what);
+  };
+  const next = async (): Promise<{ request: string; card: Card }> => {
+    await waitCall();
+    return calls.shift()!;
+  };
+  const nextBy = async (ms: number, what: string): Promise<{ request: string; card: Card }> => {
+    await waitCall(ms, what);
+    return calls.shift()!;
+  };
+  const answer = async (ev: { request: string }, v: string, reason: string): Promise<void> => {
+    const r = await fetch(`${h.server.url}/v1/hooks/${ev.request}`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ verdict: v, reason }) });
+    if (r.status !== 200) throw new Error(`the hook answered ${r.status}`);
+  };
+  return {
+    async verdict(v, reason) { await answer(await next(), v, reason); },
+    // The stream can carry calls for cards another test posted, so a caller that names its card answers that call and
+    // leaves the others pending: a verdict sent to the wrong card closes a card the test never meant to return.
+    // A call for another card can always be pending, so the wait for the one this caller names has a deadline of its own:
+    // a card id no hook call carries fails here, rather than waiting on a socket until the runner gives up.
+    async verdictOn(card, v, reason, ms = 5000) {
+      // Only the call this card carries leaves `calls`: a wait that gave up on its deadline wakes once more when a
+      // later frame arrives, and must not spend a call another wait is still to read.
+      let live = true;
+      const mine = async () => {
+        for (;;) {
+          pump();
+          if (!live) return undefined as never;
+          const found = calls.findIndex((c) => c.card.id === card);
+          if (found >= 0) return calls.splice(found, 1)[0]!;
+          await fill();
+        }
+      };
+      const ev = await within(mine(), ms, `a hook call for card ${card}`, () => { live = false; });
+      await answer(ev, v, reason);
+    },
+    close: () => ctl.abort(),
+  };
+}
+
+/** A promise, or a rejection once `ms` passes. The timer is cleared when the promise settles, so a wait that answers
+ * leaves nothing armed. */
+function within<T>(p: Promise<T>, ms: number, what: string, late?: () => void): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { late?.(); reject(new Error(`timed out after ${ms} ms waiting for ${what}`)); }, ms);
+  });
+  return Promise.race([p, deadline]).finally(() => { if (timer) clearTimeout(timer); });
+}
+
+/** One connection and the events it received, in an array nothing else writes. `waitFor` waits on that array alone, so a
+ * test that means "on this connection" cannot be satisfied by an event another connection carried. */
+export function record(h: Harness, client: Client, agent: string, signal?: AbortSignal): {
+  events: AgentEvent[];
+  waitFor<T extends AgentEvent['type']>(type: T, ms?: number): Promise<Extract<AgentEvent, { type: T }>>;
+  stop(): void;
+} {
+  const events: AgentEvent[] = [];
+  const ctl = new AbortController();
+  h.track(ctl);
+  const stop = () => { ctl.abort(); h.track(ctl, false); };
+  const all = signal ? AbortSignal.any([signal, ctl.signal]) : ctl.signal;
+  void client.stream(agent, (e) => { events.push(e); }, all).catch(() => {});
+  return {
+    events,
+    // A wait that fails closes the connection before it reports, so a case whose event never arrives leaves nothing open.
+    waitFor: <T extends AgentEvent['type']>(type: T, ms = 5000) =>
+      until(() => events.find((e): e is Extract<AgentEvent, { type: T }> => e.type === type), ms, `a ${type} event on this connection`)
+        .catch((err: unknown) => { stop(); throw err; }),
+    stop,
+  };
+}
+
+/** One complete server-sent event out of a buffer, and what follows it, or undefined while none has arrived whole. A chunk
+ * of a stream can carry several frames, so a reader takes what it holds before it reads again. `data` is undefined for a
+ * frame that carries no value, such as a keepalive comment or an empty one, which a reader skips. */
+export function takeFrame(buf: string): { data: string; rest: string } | undefined {
+  // A keepalive comment or an empty frame carries no event. A reader skips those and looks at the next one, so a chunk
+  // that starts with one still yields the event behind it.
+  for (;;) {
+    const end = buf.indexOf('\n\n');
+    if (end < 0) return undefined;
+    const line = buf.slice(0, end).split('\n').find((l) => l.startsWith('data: '));
+    const data = line === undefined ? '' : line.slice(6);
+    const rest = buf.slice(end + 2);
+    if (data) return { data, rest };
+    buf = rest;
+  }
 }
 
 /** Wait until `check` returns a value, or fail after `ms`, saying what it waited for. A wait names its condition with

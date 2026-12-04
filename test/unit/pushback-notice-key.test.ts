@@ -11,7 +11,7 @@ const fresh = (ev: AgentEvent): boolean => (client as unknown as { fresh(e: Agen
 
 const cardAt = (version: number): Card => ({ id: 'c1', title: 'Ship the export?', version } as Card);
 const returned = (version: number, pushback: string | undefined, id = 'e1'): AgentEvent =>
-  ({ type: 'returned', id, card: cardAt(version), reason: 'Say which export.', by: 'triage', ...(pushback === undefined ? {} : { pushback }) });
+  ({ type: 'returned', id, at: version, card: cardAt(version), reason: 'Say which export.', by: 'triage', ...(pushback === undefined ? {} : { pushback }) });
 const advice = (version: number, pushback: string, by: string, id = 'e1'): AgentEvent =>
   ({ type: 'advice', id, card: cardAt(version), advice: 'Name the export job.', by, pushback });
 

@@ -347,7 +347,9 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     if (me.role === 'spawner') return json({ error: 'a spawner token opens only its socket at /v1/ws?spawner=<id>' }, 403);
     // A full inbox takes the writes that free space or answer cards, and the reply route, which writes nothing, and the
     // preview, which stores nothing, and refuses the rest.
-    const frees = method === 'DELETE' || pinRoute || (method === 'POST' && (a === 'reset' || a === 'archive' || a === 'logout' || a === 'person' || a === 'preview' || c === 'close' || c === 'dismiss' || c === 'return' || c === 'answer' || c === 'reply' || c === 'file-ticket' || c === 'revoke' || a === 'secrets' || (a === 'agents' && c === 'lost')));
+    // Acknowledging a card's notice frees its live row, so the route that acknowledges a return is one of these writes: a
+    // full inbox that refused it would keep the notice, and hand it to every connection of the agent from then on.
+    const frees = method === 'DELETE' || pinRoute || (method === 'POST' && (a === 'reset' || a === 'archive' || a === 'logout' || a === 'person' || a === 'preview' || c === 'close' || c === 'dismiss' || c === 'return' || c === 'answer' || c === 'reply' || c === 'ack' || c === 'file-ticket' || c === 'revoke' || a === 'secrets' || (a === 'agents' && c === 'lost')));
     if (method !== 'GET' && !frees && inbox.storageFull()) return json({ error: 'this inbox is full: remove cards, templates or widgets to make room' }, 507);
     // A message that arrives over two links, or again after a retry, is applied once: the inbox
     // keeps the first result for each x-message-id, per client.
@@ -874,6 +876,9 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
           // The agent the person handed a card away from hears it on its own stream, and acknowledges that notice here.
           // An inbox before this wrote `forwarded` for the same notice, so a session that read that one still answers.
           if (body?.['notice'] === 'handed-over' || body?.['notice'] === 'forwarded') return json(inbox.ackDeparture(me, b, body['at']));
+          // A return waits for the session that posted the card until that session shows it to its model, and this names
+          // the return, so a card returned twice keeps one live notice at a time.
+          if (body?.['notice'] === 'returned') return json(inbox.ackReturn(me, b, body['at']));
           return json(inbox.ack(me, b));
         case 'patch':
           // pullRequests is its own parameter, beside the text edits: null or an empty array clears it, and leaving it out

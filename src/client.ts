@@ -422,6 +422,22 @@ export class Client {
   /** Forget a notice this process handed on but could not get acknowledged, so the copy the inbox sends on the next
    * connection reaches the handler instead of being dropped as one already seen. */
   releaseNotice(ev: Extract<AgentEvent, { type: 'reassigned' }>): void { this.seen.delete(noticeKey(ev)); }
+  /** Tell the inbox the session showed the model the notice of a triage return, so the inbox stops sending it. Call it
+   * only once the notice reached the model: until then every connection of the agent carries it again. `at` is the return
+   * the notice told of, which the event carries as its own `at`: the card's newest close is a later return when the card
+   * was handed over and returned again, and naming that one clears another session's notice. A caller that holds the whole
+   * event passes it, so a failed acknowledgment releases the copy this process dropped. */
+  ackReturn(ev: { card: { id: string }; at: number }, notice?: ReturnNotice): Promise<Card> {
+    return this.ackOrRelease<Card>(`/v1/cards/${encodeURIComponent(ev.card.id)}/ack`, { notice: 'returned', at: ev.at }, () => {
+      const key = notice ?? ev;
+      if ('reason' in key) this.seen.delete(pushbackNoticeKey(key));
+    });
+  }
+  /** Forget the return this process handed on but could not get acknowledged, so the copy the inbox sends on the next
+   * connection reaches the handler instead of being dropped as one already seen. */
+  releaseReturn(ev: ReturnNotice): void {
+    if ('reason' in ev) this.seen.delete(pushbackNoticeKey(ev));
+  }
   /** The person handed this session's card over to another agent, so the answer goes elsewhere from now on. */
   ackDeparture(ev: Departure): Promise<Card> {
     return this.ackHandoverNotice(ev, ev.type, () => this.releaseDeparture(ev));
@@ -742,6 +758,9 @@ function noticeKey(ev: Extract<AgentEvent, { type: 'reassigned' }>): string {
 /** The notice that says this session's card changed hands: the name this release gives it, and the one an inbox of an
  * earlier release still sends. */
 export type Departure = Extract<AgentEvent, { type: 'handed-over' | 'forwarded' }>;
+/** A triage return as a caller names it: the card and the moment of the return, or the whole event, which carries that
+ * moment as its own `at`. */
+export type ReturnNotice = { card: { id: string }; at: number } | Extract<AgentEvent, { type: 'returned' }>;
 
 /** The key that tells one hand-over away from this session from another: the card and the time the person moved it. The
  * name the notice arrived under is no part of it, so a copy replayed under the other name is still one notice. */
@@ -753,7 +772,7 @@ function departureKey(ev: Departure): string {
  * version, since a card that moved on still carries the same judgement and one version can hold several of them. A
  * return the page or an extension on card.changed made appends no record, and every copy of that one send carries the
  * same event id. */
-function pushbackNoticeKey(ev: Extract<AgentEvent, { type: 'returned' | 'advice' }>): string {
+function pushbackNoticeKey(ev: { card: { id: string }; pushback?: string; id?: string }): string {
   return `pushback:${ev.card.id}:${ev.pushback ?? ev.id}`;
 }
 

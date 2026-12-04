@@ -582,6 +582,33 @@ export interface Card {
   replies: Reply[];
   /** Each time the card changed hands because the agent that held it retired, oldest first. The page shows each one. */
   reassignedFrom?: Reassignment[];
+  /** Every verdict triage sent this card back, oldest first, with the moment it read each one. The inbox hands an unread
+   * notice to every connection of the agent the card had at that return, as it hands over a change of hands, so a session
+   * that was away when triage answered still hears the verdict. A later return adds a notice rather than replacing one, so
+   * a card the person handed on and returned again tells each session its own verdict, and an acknowledgment names the
+   * return it clears. */
+  returnNotices?: ReturnNotice[];
+}
+
+/** One verdict triage sent a card back, kept on the card until the session that posted it acknowledges it. */
+export interface ReturnNotice {
+  /** The moment of the return, which names this notice among the card's others and the acknowledgment that clears it. */
+  at: number;
+  /** The record in the card's `pushback` list that this notice carries, so a client delivers one judgement once. */
+  pushback?: string;
+  /** The extension that sent the card back, when an extension did. */
+  by?: string;
+  /** The extension that answered this card on `card.changed`, when one did. */
+  extension?: string;
+  /** The agent the card had when triage returned it, which is the session the verdict belongs to. A hand-over moves the
+   * card to another agent, so this field keeps the verdict with the session that posted it. */
+  agent?: string;
+  /** The credential of that agent at the return, which is the one that may acknowledge the notice. No route sends it. */
+  token?: string;
+  /** What triage said, kept here because a hand-over clears the card's close, and the verdict still needs its reason. */
+  reason?: string;
+  /** When the session that posted the card showed the notice to its model, so the inbox stops sending it. */
+  readAt?: number;
 }
 
 /** One change of hands: the card left `from` because an agent retired, or because the person handed it over. `to` is the
@@ -820,7 +847,10 @@ export type AgentEvent =
   | { type: 'settings'; id: string; requireCard: RequireCardSettings; maxTagChars: number }
   /** `by` names who sent the card back: triage, or the inbox page when it could not draw the card. `extension` names
    * the triage extension, and only a card it sent back takes feedback. */
-  | { type: 'returned'; id: string; card: Card; reason: string; by?: string; extension?: string; pushback?: string }
+  /** `at` is the moment of the return this notice tells of, which an acknowledgment names. It is the notice's own return,
+   * not the card's newest close, since a card handed over and returned again has a later close than the return a session
+   * is reading. */
+  | { type: 'returned'; id: string; at: number; card: Card; reason: string; by?: string; extension?: string; pushback?: string }
   /** A triage extension passed this agent's card to the person, with advice for the agent. `by` names the extension, and
    * `pushback` is the id of the record the card keeps, which a client uses to deliver one judgement once. */
   | { type: 'advice'; id: string; card: Card; advice: string; by: string; pushback?: string }

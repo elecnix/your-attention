@@ -114,7 +114,7 @@ describe('the returned event', () => {
 
   it('says nothing about feedback when the inbox page sent the card back', () => {
     const card = { id: 'c1', title: 'q' } as Card;
-    const text = describeReturned({ type: 'returned', id: 'e1', card, reason: 'The diagram does not draw.', by: 'The inbox page' });
+    const text = describeReturned({ type: 'returned', id: 'e1', at: 1, card, reason: 'The diagram does not draw.', by: 'The inbox page' });
     assert.doesNotMatch(text, /card_triage_feedback/);
   });
 });
