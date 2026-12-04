@@ -869,6 +869,9 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
           // The agent the person handed a card away from hears it on its own stream, and acknowledges that notice here.
           // An inbox before this wrote `forwarded` for the same notice, so a session that read that one still answers.
           if (body?.['notice'] === 'handed-over' || body?.['notice'] === 'forwarded') return json(inbox.ackDeparture(me, b, body['at']));
+          // A return waits for the session that posted the card until that session shows it to its model, and this names
+          // the return, so a card returned twice keeps one live notice at a time.
+          if (body?.['notice'] === 'returned') return json(inbox.ackReturn(me, b, body['at']));
           return json(inbox.ack(me, b));
         case 'patch':
           // pullRequests is its own parameter, beside the text edits: null or an empty array clears it, and leaving it out

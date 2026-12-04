@@ -383,6 +383,10 @@ function listen(client: Client): void {
     }
     if (ev.type === 'returned') {
       await notify(describeReturned(ev), { card_id: ev.card.id });
+      // The inbox sends the verdict on each connection until the session acknowledges it, so a session that was away when
+      // triage answered still hears it. The acknowledgment goes once the notice is pushed, as a departure's does.
+      const at = ev.card.closed?.at;
+      if (at !== undefined) await client.ackReturn({ card: { id: ev.card.id }, at }).catch((e: Error) => log('return not acknowledged:', e.message));
       return;
     }
     if (ev.type === 'advice') {

@@ -1263,17 +1263,37 @@ export class Inbox {
   }
 
   /** Close a card as returned and tell its agent why. `extension` names the triage extension that sent it back, and
-   * `pushback` the record the card keeps for a judgement by one, so the agent's client delivers that notice once. */
+   * `pushback` the record the card keeps for a judgement by one, so the agent's client delivers that notice once.
+   *
+   * The notice is stored on the card, because the session that posted it may have no stream open in this second: an answer
+   * waits for its session the same way, and a verdict that reached only the sockets of one instant was lost for good. */
   private sendBack(card: Card, reason: string, by: string, extension?: string, pushback?: string): Card {
-    this.closeAs(card, 'returned', reason);
-    this.tellAgent(card, { type: 'returned', id: randomId(6), card: publicCard(card), reason, by, ...(extension ? { extension } : {}), ...(pushback ? { pushback } : {}) });
+    const closed = this.closeAs(card, 'returned', reason);
+    const at = closed.closed?.at ?? this.now();
+    this.store.put('cards', card.id, { ...closed, returnNotice: { at, ...(pushback ? { pushback } : {}) } });
+    this.sendReturns({ card: card.id });
     return this.getCard(card.id);
   }
 
-  /** Send an event to the streams of the agent that posted `card`, with the token that posted it. */
-  private tellAgent(card: Card, ev: AgentEvent): void {
-    for (const [k, subs] of this.agents) {
-      if (k === this.key(card.token ?? '', card.agent)) for (const send of subs) send(ev);
+  /** Send a triage return to the streams of the agent that posted `card`, under the credential that posted it. A notice no
+   * session acknowledged goes to each connection that opens, and `at` is the return it tells of, so a card returned twice
+   * has one live notice at a time and an acknowledgment of the earlier return clears nothing. */
+  private sendReturns(only: { card?: string } & ({ to?: undefined } | { to: AgentSend; token: string }) = {}): void {
+    const cards: Card[] = only.card
+      ? [this.getCard(only.card)]
+      : this.store.list<LiveCard>('live').filter((l) => l.returned)
+        .map((l) => this.store.get<Card>('cards', l.id)).filter((c): c is Card => !!c);
+    for (const card of cards) {
+      const notice = card.returnNotice;
+      if (!notice || notice.readAt !== undefined || card.closed?.kind !== 'returned') continue;
+      if (only.to && !this.tokenCarries(card, only.token)) continue;
+      const subs = only.to ? [only.to] : this.streamsUnder(card.agent, card.token);
+      if (!subs.length) continue;
+      const ev: AgentEvent = {
+        type: 'returned', id: randomId(6), card: publicCard(card), reason: card.closed.outcome, by: card.triage?.by,
+        ...(card.triage?.by ? { extension: card.triage.by } : {}), ...(notice.pushback ? { pushback: notice.pushback } : {}),
+      };
+      for (const send of subs) send(ev);
     }
   }
 
@@ -1403,7 +1423,10 @@ export class Inbox {
     const withAdvice = { ...card, ...(pushback ? { pushback } : {}) };
     const shown = card.triage?.state === 'passed' ? this.reached(withAdvice) : { card: withAdvice, first: false };
     this.store.put('cards', card.id, shown.card);
-    for (const r of records) this.tellAgent(card, { type: 'advice', id: randomId(6), card: publicCard(shown.card), advice: r.reason, by: r.by, pushback: r.id });
+    for (const r of records) {
+      const ev: AgentEvent = { type: 'advice', id: randomId(6), card: publicCard(shown.card), advice: r.reason, by: r.by, pushback: r.id };
+      for (const send of this.streamsUnder(card.agent, card.token)) send(ev);
+    }
     return shown;
   }
 
@@ -3109,6 +3132,21 @@ export class Inbox {
     return publicCard(next);
   }
 
+  /** The session that posted a card shows its model the notice of a triage return, so the inbox stops sending it. `at`
+   * names the return the notice told of, so an acknowledgment of an earlier return that arrives after a later one clears
+   * nothing, and only the credential that posted the card, or the owner, may acknowledge it. */
+  ackReturn(caller: Caller, id: string, at: unknown): Card {
+    if (typeof at !== 'number') throw new InboxError(400, 'at must be the time of the return the notice told of');
+    const card = this.carried(caller, id);
+    const notice = card.returnNotice;
+    if (!notice || notice.at !== at) throw new InboxError(404, 'no notice of a return at that time for this card');
+    if (notice.readAt !== undefined) return publicCard(card);
+    const next: Card = { ...card, returnNotice: { ...notice, readAt: this.now() } };
+    this.store.put('cards', id, next);
+    this.emit({ type: 'change', card: id });
+    return publicCard(next);
+  }
+
   /** The agent's session showed the notice of the change of hands at `at`, so the inbox stops sending it. Only the last
    * move has a notice to send, so an acknowledgment of an earlier one, such as a retry that arrives after the card moved
    * again, changes nothing. */
@@ -4584,6 +4622,8 @@ export class Inbox {
     this.sendReassignments(agent, { to: send, token: caller.token });
     // A card the person handed away from this agent while it was away, which its session still waits for.
     this.sendDepartures({ to: send, token: caller.token, agent });
+    // A verdict triage gave while no stream of this agent was open, which the session has not acknowledged yet.
+    this.sendReturns({ to: send, token: caller.token });
     this.flush(agent);
     // A card the person sent while this agent was away goes out as soon as it connects, as a waiting answer does, and
     // so does one no session acknowledged.

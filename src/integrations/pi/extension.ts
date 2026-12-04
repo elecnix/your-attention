@@ -231,6 +231,12 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
             ? `[your-attention] The person approved new card guidance, version ${ev.guidance.version}. Follow it from now on:\n${ev.guidance.text}`
             : `[your-attention] ${ev.type === 'advice' ? describeAdvice(ev) : describeReturned(ev)}`;
           announce(note, ev.type === 'guidance' ? { guidance: String(ev.guidance.version) } : { card_id: ev.card.id });
+          // A triage return reaches this session on each connection until it is acknowledged, so a session that was away
+          // when triage answered still hears the verdict.
+          if (ev.type === 'returned') {
+            const at = ev.card.closed?.at;
+            if (at !== undefined) client.ackReturn({ card: { id: ev.card.id }, at }).catch((e: Error) => log('return not acknowledged:', e.message));
+          }
           return;
         }
         if (ev.type === 'card' || ev.type === 'reassigned' || ev.type === 'handed-over' || ev.type === 'forwarded') {

@@ -415,6 +415,12 @@ export class Client {
   /** Forget a notice this process handed on but could not get acknowledged, so the copy the inbox sends on the next
    * connection reaches the handler instead of being dropped as one already seen. */
   releaseNotice(ev: Extract<AgentEvent, { type: 'reassigned' }>): void { this.seen.delete(noticeKey(ev)); }
+  /** Tell the inbox the session showed the model the notice of a triage return, so the inbox stops sending it. Call it
+   * only once the notice reached the model: until then every connection of the agent carries it again. `at` is the return
+   * the notice told of, which is the card's close. */
+  ackReturn(ev: { card: { id: string }; at: number }): Promise<Card> {
+    return this.ackOrRelease<Card>(`/v1/cards/${encodeURIComponent(ev.card.id)}/ack`, { notice: 'returned', at: ev.at }, () => {});
+  }
   /** The person handed this session's card over to another agent, so the answer goes elsewhere from now on. */
   ackDeparture(ev: Departure): Promise<Card> {
     return this.ackHandoverNotice(ev, ev.type, () => this.releaseDeparture(ev));

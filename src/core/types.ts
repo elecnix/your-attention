@@ -574,6 +574,11 @@ export interface Card {
   replies: Reply[];
   /** Each time the card changed hands because the agent that held it retired, oldest first. The page shows each one. */
   reassignedFrom?: Reassignment[];
+  /** The notice that triage sent this card back, while the session that posted it has not acknowledged it. The inbox hands it
+   * to every connection of that agent until then, as it hands over a change of hands, so a session that was away when triage
+   * answered still hears the verdict. `at` is the moment of the return, `pushback` the record the notice carries, and a later
+   * return replaces the notice, since the session has a newer verdict to hear. */
+  returnNotice?: { at: number; pushback?: string; readAt?: number };
 }
 
 /** One change of hands: the card left `from` because an agent retired, or because the person handed it over. `to` is the
