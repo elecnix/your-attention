@@ -92,6 +92,25 @@ export async function triage(h: Harness, name = 'triage'): Promise<{ verdict(ver
   };
 }
 
+/** One connection and the events it received, in an array nothing else writes. `waitFor` waits on that array alone, so a
+ * test that means "on this connection" cannot be satisfied by an event another connection carried. */
+export function record(client: Client, agent: string, signal?: AbortSignal): {
+  events: AgentEvent[];
+  waitFor<T extends AgentEvent['type']>(type: T, ms?: number): Promise<Extract<AgentEvent, { type: T }>>;
+  stop(): void;
+} {
+  const events: AgentEvent[] = [];
+  const ctl = new AbortController();
+  const all = signal ? AbortSignal.any([signal, ctl.signal]) : ctl.signal;
+  void client.stream(agent, (e) => { events.push(e); }, all).catch(() => {});
+  return {
+    events,
+    waitFor: <T extends AgentEvent['type']>(type: T, ms = 5000) =>
+      until(() => events.find((e): e is Extract<AgentEvent, { type: T }> => e.type === type), ms, `a ${type} event on this connection`),
+    stop: () => ctl.abort(),
+  };
+}
+
 /** One complete server-sent event out of a buffer, and what follows it, or undefined while none has arrived whole. A chunk
  * of a stream can carry several frames, so a reader takes what it holds before it reads again. `data` is undefined for a
  * frame that carries no value, such as a keepalive comment or an empty one, which a reader skips. */

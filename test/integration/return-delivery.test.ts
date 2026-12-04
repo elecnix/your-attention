@@ -1,19 +1,22 @@
 // A triage return waits for the session that posted the card, as an answer does. The notice is stored on the card, goes out
 // on every connection of that agent until the session acknowledges it, and an acknowledgment through the card's own route
 // ends it. The failure this pins: a card posted before its stream connected lost the verdict for good.
+//
+// Every stream here is opened through `record`, which keeps one connection's events in an array nothing else writes. An
+// assertion that means "on this connection" therefore cannot be satisfied by an event another connection carried.
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { Client } from '../../src/client.ts';
 import { returnEventId } from '../../src/core/inbox.ts';
-import type { AgentEvent, Card } from '../../src/core/types.ts';
-import { start, triage, until, type Harness } from './harness.ts';
+import type { Card } from '../../src/core/types.ts';
+import { record, start, triage, type Harness } from './harness.ts';
 
 let h: Harness;
 before(async () => { h = await start(); });
 after(async () => { await h.stop(); });
 
 const getCard = async (id: string): Promise<Card & { pushback?: { id: string }[] }> => (await h.card(id)) as Card & { pushback?: { id: string }[] };
-const returned = (events: AgentEvent[]) => events.filter((e): e is Extract<AgentEvent, { type: 'returned' }> => e.type === 'returned');
+const here = (client: Client, agent: string) => record(client, agent);
 
 /** A card posted with no stream open, and returned by triage in that moment: the ordinary case, a post made before the
  * stream connects or across a reconnect. */
@@ -38,9 +41,9 @@ describe('a card triage sends back while its session is away', () => {
     assert.equal(posted.closed?.outcome, 'Say which export, and what the command prints.');
 
     // The session connects a moment later, and the verdict is waiting for it.
-    const first = h.listen(client, agent);
+    const first = here(client, agent);
     try {
-      const ev = await until(() => first.events.find((e): e is Extract<AgentEvent, { type: 'returned' }> => e.type === 'returned'));
+      const ev = await first.waitFor('returned');
       assert.equal(ev.reason, 'Say which export, and what the command prints.');
       assert.equal(ev.card.id, 'away-returned');
       assert.equal(ev.pushback, posted.pushback![0]!.id, 'the notice names the record it carries');
@@ -53,60 +56,52 @@ describe('a card triage sends back while its session is away', () => {
     // connection that checks is a fresh process, which holds no copy of the notice to drop: only the inbox clearing it
     // keeps this quiet.
     await client.ackReturn({ card: { id: 'away-returned' }, at: posted.closed!.at });
-    const second = h.listen(new Client({ url: h.server.url, token: h.agentToken }), agent);
+    const second = here(new Client({ url: h.server.url, token: h.agentToken }), agent);
     try {
-      await until(() => second.events.find((e) => e.type === 'hello'));
+      await second.waitFor('hello');
       await new Promise((r) => setTimeout(r, 300));
-      assert.deepEqual(returned(second.events), [], 'an acknowledged notice does not go again');
+      assert.deepEqual(second.events.filter((e) => e.type === 'returned'), [], 'an acknowledged notice does not go again');
     } finally {
       second.stop();
     }
   });
 
-  it('re-sends to a reconnecting session under one id, and that session is told once', async () => {
+  it('re-sends to a reconnecting session under one id, and that session reads it once', async () => {
     const agent = 'return-reconnect';
     const posted = await returnedWhileAway('reconnect', agent);
     // One process takes the notice and drops its stream before acknowledging, as a stream that closes mid-acknowledgment.
     const client = new Client({ url: h.server.url, token: h.agentToken });
-    const seen: AgentEvent[] = [];
-    const first = new AbortController();
-    void client.stream(agent, (e) => { seen.push(e); }, first.signal).catch(() => {});
-    await until(() => returned(seen).length === 1);
-    first.abort();
+    const first = here(client, agent);
+    const firstCopy = await first.waitFor('returned');
+    first.stop();
     // A second process connects: the inbox sends the notice again, under the id the first one had, so the wire carried it
     // twice and the id names the return rather than the send.
-    const fresh = new Client({ url: h.server.url, token: h.agentToken });
-    const wire: AgentEvent[] = [];
-    const second = new AbortController();
-    void fresh.stream(agent, (e) => { wire.push(e); }, second.signal).catch(() => {});
+    const fresh = here(new Client({ url: h.server.url, token: h.agentToken }), agent);
     try {
-      const again = await until(() => returned(wire)[0]);
+      const again = await fresh.waitFor('returned');
       assert.equal(again.id, returnEventId('reconnect', posted.closed!.at));
-      assert.equal(again.id, returned(seen)[0]!.id, 'both sends carry one id');
+      assert.equal(again.id, firstCopy.id, 'both sends carry one id');
     } finally {
-      second.abort();
+      fresh.stop();
     }
-    // The first process reconnects. Its own copy of that event still counts as read, so it is told once, not twice. The
-    // wait reads this connection's own events: the first connection's hello says nothing about whether this one opened.
-    const thirdSeen: AgentEvent[] = [];
-    const third = new AbortController();
-    void client.stream(agent, (e) => { thirdSeen.push(e); }, third.signal).catch(() => {});
+    // The first process reconnects. Its own copy of that event still counts as read, so this connection is told nothing;
+    // a client that had forgotten would take the re-send here.
+    const third = here(client, agent);
     try {
-      await until(() => thirdSeen.find((e) => e.type === 'hello'));
+      await third.waitFor('hello');
       await new Promise((r) => setTimeout(r, 300));
-      // This connection is the same client as the first, so a duplicate the inbox sent again would land here: zero is
-      // the check that the client drops the copy it already delivered.
-      assert.equal(returned(thirdSeen).length, 0, 'the reconnected session is told nothing it already read');
+      assert.equal(third.events.filter((e) => e.type === 'returned').length, 0, 'the reconnected session is told nothing it already read');
+      assert.equal(first.events.filter((e) => e.type === 'returned').length, 1, 'its first connection was told once');
     } finally {
-      third.abort();
+      third.stop();
     }
     // Once the session acknowledges it, a process that holds no copy hears nothing.
     await client.ackReturn({ card: { id: 'reconnect' }, at: posted.closed!.at });
-    const after = h.listen(new Client({ url: h.server.url, token: h.agentToken }), agent);
+    const after = here(new Client({ url: h.server.url, token: h.agentToken }), agent);
     try {
-      await until(() => after.events.find((e) => e.type === 'hello'));
+      await after.waitFor('hello');
       await new Promise((r) => setTimeout(r, 300));
-      assert.deepEqual(returned(after.events), [], 'a fresh process hears nothing once the notice is acknowledged');
+      assert.deepEqual(after.events.filter((e) => e.type === 'returned'), [], 'a fresh process hears nothing once the notice is acknowledged');
     } finally {
       after.stop();
     }
@@ -117,35 +112,47 @@ describe('a card triage sends back while its session is away', () => {
     const posted = await returnedWhileAway('half-ack', agent);
     // A process that opens a stream, reads the notice and dies without acknowledging: the ordinary case, a stream that
     // closes between receiving the notice and posting the ack.
-    const dropped = new Client({ url: h.server.url, token: h.agentToken });
-    const firstSeen: AgentEvent[] = [];
-    const first = new AbortController();
-    void dropped.stream(agent, (e) => { firstSeen.push(e); }, first.signal).catch(() => {});
-    await until(() => returned(firstSeen)[0]);
-    first.abort();
+    const dropped = here(new Client({ url: h.server.url, token: h.agentToken }), agent);
+    await dropped.waitFor('returned');
+    dropped.stop();
     // A new process connects: the inbox still holds the notice, and this session reads it and acknowledges it.
     const client = new Client({ url: h.server.url, token: h.agentToken });
-    const secondSeen: AgentEvent[] = [];
-    const second = new AbortController();
-    void client.stream(agent, (e) => { secondSeen.push(e); }, second.signal).catch(() => {});
+    const second = here(client, agent);
     try {
-      const ev = await until(() => returned(secondSeen)[0]);
+      const ev = await second.waitFor('returned');
       assert.equal(ev.reason, 'Say which export, and what the command prints.');
       await client.ackReturn({ card: { id: 'half-ack' }, at: posted.closed!.at });
       // The acknowledgment of that return ends it for every connection of the agent, and this one is a fresh process,
       // which holds no copy to drop.
-      const thirdSeen: AgentEvent[] = [];
-      const third = new AbortController();
-      void new Client({ url: h.server.url, token: h.agentToken }).stream(agent, (e) => { thirdSeen.push(e); }, third.signal).catch(() => {});
+      const third = here(new Client({ url: h.server.url, token: h.agentToken }), agent);
       try {
-        await until(() => thirdSeen.find((e) => e.type === 'hello'));
+        await third.waitFor('hello');
         await new Promise((r) => setTimeout(r, 300));
-        assert.deepEqual(returned(thirdSeen), []);
+        assert.deepEqual(third.events.filter((e) => e.type === 'returned'), []);
       } finally {
-        third.abort();
+        third.stop();
       }
     } finally {
-      second.abort();
+      second.stop();
     }
+  });
+
+  it('keeps two connections apart, so one assertion cannot read the other one\'s events', async () => {
+    const posted = await returnedWhileAway('apart', 'return-apart');
+    const one = here(new Client({ url: h.server.url, token: h.agentToken }), 'return-apart');
+    const other = here(new Client({ url: h.server.url, token: h.agentToken }), 'return-apart-other');
+    try {
+      await one.waitFor('returned');
+      await other.waitFor('hello');
+      await new Promise((r) => setTimeout(r, 300));
+      assert.equal(one.events.filter((e) => e.type === 'returned').length, 1);
+      assert.equal(other.events.filter((e) => e.type === 'returned').length, 0, 'the other connection heard nothing');
+      assert.notEqual(one.events, other.events, 'each recorder writes its own array');
+      await assert.rejects(other.waitFor('returned', 300), /timed out/, 'a wait on one connection cannot be answered by the other');
+    } finally {
+      one.stop();
+      other.stop();
+    }
+    void posted;
   });
 });
