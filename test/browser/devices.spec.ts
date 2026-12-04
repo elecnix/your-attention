@@ -44,6 +44,15 @@ test('lists the keys to this inbox, and signs one device out after asking', asyn
   await expect(dialog).toBeHidden();
 });
 
+test('names what each kind of key does, a spawner\'s included', async ({ page }) => {
+  await inbox.server.inbox.createToken('bellwether on hawthorne', 'spawner', { hosts: ['hawthorne'] });
+  await inbox.server.inbox.createToken('triage', 'extension');
+  await inbox.open(page);
+  const dialog = await openDialog(page, DIALOG);
+  await expect(dialog.locator('li', { hasText: 'bellwether on hawthorne' })).toContainText('starts sessions');
+  await expect(dialog.locator('li', { hasText: 'triage' })).toContainText('checks cards');
+});
+
 test('signs a device out on an inbox with a PIN, because every page call carries its unlock token', async ({ page }) => {
   // On a PIN inbox the list and the delete both need the tab's unlock token. The page adds it to every same-origin
   // request in web/env.js, so a raw fetch from the page has it too, and this case pins that: it would fail with 423.

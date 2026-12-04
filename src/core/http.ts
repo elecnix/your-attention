@@ -317,8 +317,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     if (method === 'GET' && a === 'info') return json({ name: 'your-attention', ...inbox.build, kind: inbox.kind, protocol: PROTOCOL_VERSION, id: inbox.id(), pair: '/v1/pair', checks: inbox.checks() });
     if (method === 'POST' && a === 'pair' && !b) {
       if (inbox.storageFull()) return json({ error: 'this inbox is full' }, 507);
-      const body = await readJson<{ name?: string; role?: Role }>(req, BODY_LIMIT.open);
-      const p = inbox.requestPairing(String(body.name ?? ''), body.role ?? 'agent');
+      const body = await readJson<{ name?: string; role?: Role; hosts?: unknown }>(req, BODY_LIMIT.open);
+      const p = inbox.requestPairing(String(body.name ?? ''), body.role ?? 'agent', body.hosts);
       return json({ id: p.id, code: p.code }, 201);
     }
     if (method === 'GET' && a === 'pair' && b) return json(inbox.collectPairing(b));
@@ -343,6 +343,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     const fileRoute = method === 'GET' && a === 'attachments';
     if (gate.locked && !pinRoute && !fileRoute) return json({ error: 'this inbox is locked: type its PIN to open it', locked: true }, 423);
     const me: Caller = { token: who.token.id, role: who.token.role };
+    // A spawner reads no card, no answer and no state: its one route is its socket, which the platform serves.
+    if (me.role === 'spawner') return json({ error: 'a spawner token opens only its socket at /v1/ws?spawner=<id>' }, 403);
     // A full inbox takes the writes that free space or answer cards, and the reply route, which writes nothing, and the
     // preview, which stores nothing, and refuses the rest.
     const frees = method === 'DELETE' || pinRoute || (method === 'POST' && (a === 'reset' || a === 'archive' || a === 'logout' || a === 'person' || a === 'preview' || c === 'close' || c === 'dismiss' || c === 'return' || c === 'answer' || c === 'reply' || c === 'file-ticket' || c === 'revoke' || a === 'secrets' || (a === 'agents' && c === 'lost')));
@@ -703,6 +705,9 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       return new Response(bytes, { headers: fileHeaders(INLINE_TYPES.has(type) ? type : 'application/octet-stream', inline, file.name, 'private, max-age=86400') });
     }
     if (method === 'GET' && a === 'tokens') { owner(); return json(inbox.listTokens()); }
+    // The spawners and their start requests, for the owner. The page shows what a start request's spawner reported.
+    if (method === 'GET' && a === 'spawners' && !b) { owner(); return json({ spawners: inbox.spawners.publicList() }); }
+    if (method === 'GET' && a === 'starts' && !b) { owner(); return json({ starts: inbox.spawners.starts(url.searchParams.get('card') ?? undefined) }); }
     if (method === 'DELETE' && a === 'tokens' && b) { owner(); inbox.revokeToken(b); return json({ ok: true }); }
 
     // The passkeys that open a locked tab. Adding one and removing one both need an unlocked tab that proves the PIN it
@@ -901,6 +906,9 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
           owner(); return json(inbox.force(b));
         case 'release':
           owner(); return json(publicCard(inbox.release(b)));
+        case 'start':
+          // The card's command: the person asks the spawner that serves the card's host to resume its session.
+          owner(); return json({ start: inbox.requestStart(me, b, { why: 'command' }) }, 201);
         case 'reopen':
           owner(); return json(publicCard(inbox.reopen(me, b)));
         case 'open': {

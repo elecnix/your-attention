@@ -22,7 +22,8 @@ import type { PrivilegedRunner } from '../core/privileged.ts';
 import { instanceName } from '../secrets/registry.ts';
 import { loadMachines, localRunner, MACHINES_FILE, sshRunner } from './privileged.ts';
 import { fileOtpKeys } from './otp-keys.ts';
-import { agentSocket, pageSocket } from '../core/socket.ts';
+import { agentSocket, frameBudget, pageSocket } from '../core/socket.ts';
+import { spawnerSocket } from '../core/spawners.ts';
 import { guardUpgrade } from './upgrade-socket.ts';
 import { WebSocketServer } from 'ws';
 import { Inbox } from '../core/inbox.ts';
@@ -238,6 +239,32 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
       });
       return;
     }
+    const spawner = u.searchParams.get('spawner');
+    if (u.pathname === '/v1/ws' && spawner !== null) {
+      // A spawner is a program, so it signs in with the Authorization header or an auth frame, as an agent does.
+      let me: Caller | undefined;
+      const auth = req.headers.authorization;
+      if (auth?.startsWith('Bearer ')) {
+        const t = await inbox.authenticate(auth.slice(7).trim());
+        if (socket.destroyed) return;
+        if (!t) { socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n'); return; }
+        if (t.role !== 'spawner') { socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return; }
+        me = { token: t.id, role: t.role };
+      }
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        const conn = spawnerSocket(inbox, spawner, { send: (t) => ws.send(t), close: (c, r) => ws.close(c, r) }, me, { allow: frameBudget() });
+        let alive = true;
+        ws.on('pong', () => { alive = true; });
+        const beat = setInterval(() => {
+          if (!alive || !conn.caller) return void ws.terminate();
+          alive = false;
+          ws.ping();
+        }, opts.heartbeatMs ?? 15_000);
+        ws.on('message', (d) => { conn.message(String(d)).catch(() => ws.close(1011, 'the frame could not be handled')); });
+        ws.on('close', () => { clearInterval(beat); conn.close(); });
+      });
+      return;
+    }
     const agent = u.searchParams.get('agent');
     if (u.pathname !== '/v1/ws' || !agent) return void socket.destroy();
     let caller: Caller | undefined;
@@ -246,6 +273,7 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
       const t = await inbox.authenticate(auth.slice(7).trim());
       if (socket.destroyed) return;
       if (!t) { socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n'); return; }
+      if (t.role === 'spawner') { socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return; }
       caller = { token: t.id, role: t.role };
     }
     wss.handleUpgrade(req, socket, head, (ws) => {

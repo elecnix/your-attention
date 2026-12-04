@@ -2056,7 +2056,7 @@ export function DevicesLink() {
       .finally(() => setBusy(null));
   };
   const day = (t) => new Date(t).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
-  const role = (t) => (t.role === 'owner' ? 'signs in' : t.role === 'agent' ? 'posts cards' : 'checks cards');
+  const role = (t) => (t.role === 'owner' ? 'signs in' : t.role === 'agent' ? 'posts cards' : t.role === 'spawner' ? 'starts sessions' : 'checks cards');
   return h(React.Fragment, null,
     h(BarIconButton, { className: 'devices-open', label: 'Devices signed in to this inbox', onClick: () => setOpen(true) },
       h(BarIcon, null,

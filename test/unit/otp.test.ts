@@ -378,7 +378,7 @@ describe('redeeming a ticket', () => {
 
   it('answers each refusal on the route with its status and sentence', async () => {
     const { inbox, ticket } = await approved();
-    const route = (role: Caller['role'], body: unknown) => call(inbox, role, 'POST', '/v1/otp/redeem', body);
+    const route = (role: 'owner' | 'agent' | 'extension', body: unknown) => call(inbox, role, 'POST', '/v1/otp/redeem', body);
     // The handler's tokens are not the token that posted the card.
     const res = await route('agent', { ticket, agent: SESSION });
     assert.equal(res.status, 403);
