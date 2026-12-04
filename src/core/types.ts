@@ -425,7 +425,14 @@ export interface Settings {
   pins?: Pin[];
   /** The rule that a session which settles without an open card is asked for one. Absent means off. */
   requireCard?: RequireCardSettings;
+  /** When the inbox asks a spawner to start a session that has no connection: `answer` at the person's answer or
+   * forward, `command` only when the person presses Start this session, `off` never. Absent means `answer`. */
+  resume?: ResumeMode;
 }
+
+/** The values of the `resume` setting. */
+export type ResumeMode = 'answer' | 'command' | 'off';
+export const RESUME_MODES: readonly ResumeMode[] = ['answer', 'command', 'off'];
 
 /** A change the owner makes to the pins: one pin in or out, so another device's pin is never overwritten. */
 export interface PinChange {
@@ -739,6 +746,9 @@ export interface Presence {
   /** The agent's session discards channel notifications, because it started without a channels option that names
    * this plugin, so an answer pushed there never reaches it. Set by a connection that knows. */
   channelOff?: true;
+  /** A consultation of this session is open: a harness that connected with deliver=off to answer questions about the
+   * session, which never takes its answers. It leaves `online` to the connections that take work. */
+  consulting?: true;
   /** Where the session runs, from the connection that serves it, so a page can label the session and open its pane
    * even when the session has no card in the inbox. A connection that reports none keeps what the row had. */
   origin?: PresenceOrigin;
@@ -974,4 +984,36 @@ export interface StartRequest extends Omit<StartFrame, 'type'> {
   last?: StartStep;
   /** What the spawner's last `start-state` said of it. */
   reported?: { state: string; at: number };
+  /** The bound the platform alarm found missed, and when. A miss of `unacknowledged` keeps the request open, `unconnected`
+   * ends it as `unconnected`, and every other miss ends it as `expired`. */
+  miss?: { reason: StartMiss; at: number };
+  /** When a connection of the session opened while the request was open. The request ended there: the session came back. */
+  connectedAt?: number;
+}
+
+/** Why the platform alarm gave up on a step of a start request: no frame within 30 seconds of the send
+ * (`unacknowledged`, which keeps the request to send again), a spawner still offline or still queueing after a day
+ * (`expired`), nothing for 5 minutes after the latest `start-accepted` (`stalled`), or no connection of the session within
+ * 3 minutes of `start-started` (`unconnected`). docs/spawners.md, "Failure". */
+export type StartMiss = 'unacknowledged' | 'expired' | 'stalled' | 'unconnected';
+
+/** What a spawner's presence row tells a reader of a card: whether it connects, and since when. */
+/** A spawner's connection as the card's line reads it. A spawner that paired and never dialed has no `connectedAt`. */
+export type SpawnerSeen = Pick<SpawnerRow, 'connected' | 'leftAt'> & { connectedAt?: number };
+
+/** On a card's detail: what the card's line under the presence pill reads (docs/spawners.md, "The line on the card").
+ * `host` is the session's machine, `candidate` the spawner that would take a request now, `request` the card's latest
+ * start request and `spawner` the spawner that holds it. */
+export interface StartView {
+  /** Whether the card's agent has a connection that takes work, for a reader without the presence rows. */
+  online: boolean;
+  host?: string;
+  /** The session's harness. */
+  harness?: string;
+  /** No spawner is a candidate, while a paired spawner lists the host and its last hello left out the harness. */
+  harnessMissing?: true;
+  resume: ResumeMode;
+  candidate?: SpawnerSeen;
+  request?: Omit<StartRequest, 'spawner' | 'tried' | 'origin' | 'reported'>;
+  spawner?: SpawnerSeen;
 }

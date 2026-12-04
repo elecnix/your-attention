@@ -277,7 +277,7 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
       caller = { token: t.id, role: t.role };
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
-      const wire = { resumed: false, channelOff: u.searchParams.get('channel') === 'off', origin: originParam(u) };
+      const wire = { resumed: false, channelOff: u.searchParams.get('channel') === 'off', origin: originParam(u), deliverOff: u.searchParams.get('deliver') === 'off' };
       const conn = agentSocket(inbox, agent, { send: (t) => ws.send(t), close: (c, r) => ws.close(c, r) }, caller, u.searchParams.get('instance') ?? undefined, wire);
       // A connection that misses a heartbeat is gone, and presence follows within seconds.
       let alive = true;

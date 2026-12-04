@@ -11,6 +11,7 @@ import { envRequireCard, ruleFromView } from './require-card.ts';
 import { describeDelays } from '../core/require-card.ts';
 import { STEP_MS } from '../core/otp.ts';
 import { cardTools, removedTools } from './tools.ts';
+import { startLine } from '../../web/start-line.js';
 import { argProblem } from './tool-args.ts';
 
 export interface ToolContext {
@@ -152,14 +153,17 @@ export async function runTool(ctx: ToolContext, name: string, args: Record<strin
     }
     case 'card_read': {
       const [id] = [String(args['card_id'])];
-      const { card, state } = await inbox.get(id);
+      const { card, state, answer, start } = await inbox.get(id);
       const versions = card.history?.length ?? 0;
+      // The sentence the person reads under the card's presence pill, about the start of a session with no connection.
+      const line = start && startLine({ ...start, presence: { agent: card.agent, online: start.online, lastSeen: 0 }, answered: !!(answer && !answer.deliveredAt), delivered: !!answer?.deliveredAt, time: (t) => new Date(t).toISOString().slice(11, 16) + ' UTC' });
       const fields = ['text', 'body', 'html', 'title', 'recommendation'] as const;
       const shown = fields
         .filter((f) => card[f] !== undefined)
         .map((f) => `${f} (${String(card[f]).length} chars):\n${card[f]}`);
       return [
         `Card ${card.id}, version ${card.version}, state ${state}.${card.status ? ` Status: ${card.status}` : ''}`,
+        ...(line ? [`Session: ${line.text}`] : []),
         ...(card.pullRequests ? [`Pull requests: ${describePullRequests(card.pullRequests)}`] : []),
         ...shown,
         versions ? `${versions} earlier version${versions === 1 ? '' : 's'} exist; card_patch edits the text above.` : 'No earlier version; card_patch edits the text above.',

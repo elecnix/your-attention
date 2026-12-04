@@ -3,7 +3,7 @@
 import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api, h, notify, report, store, time, unlockToken, withUnlock } from './env.js';
 import { PasskeyForm, PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
-import { OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardProse, ForwardCard, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState, waitingAnswer } from './components.js';
+import { ResumeSetting, StartLine, OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardProse, ForwardCard, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState, waitingAnswer } from './components.js';
 import { after, agentName, attribution, buildQueue, drawnCards, groupByFits, handedOver, movePin, notifies, reassignments, samePin, SECTION_ID, withMoves } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
 import { sweepNotices } from './push.js';
@@ -1002,6 +1002,7 @@ export function App() {
     dealt.length > 0 && h('button', { className: 'btn clear-dealt', onClick: () => api(`${BASE}v1/archive`, {}) },
       `Clear ${dealt.length} answered or closed card${dealt.length === 1 ? '' : 's'}`),
     h(UsageToggle, { telemetry, onChange: changeTelemetry }),
+    h(ResumeSetting, { value: (state.settings || {}).resume, onChange: (resume) => api(`${BASE}v1/settings`, { resume }, 'PUT') }),
     h(PinControls, { pin, onEdit: () => setPinForm('change'), onPasskey: () => setPinForm('passkey'), onLock: () => lockTab().then(() => setAuth('locked')) }));
 
   let main;
@@ -1067,6 +1068,8 @@ export function App() {
         pres && !current.archivedAt && h('span', { className: `pill small ${pres[0]}` }, pres[1]),
         h(CardAge, { card: current }),
         h(FocusToggle, { on: !!focusMode, arrived: arrived.length, onToggle: () => toggleFocusRef.current() })),
+      // Under the pill, what happens to the answer of a session with no connection, and the command that starts it.
+      !current.archivedAt && h(StartLine, { key: current.id, card: current, start: detail.start, presence: state.presence[current.agent], answer: a }),
       // The inbox refused the answer this card sent, and the card came back with what the person typed.
       answerErrors[current.id] && h('div', { className: 'note warn', role: 'alert' }, `Your answer did not reach the inbox: ${answerErrors[current.id]}. What you typed is still on the card.`),
       // A system card an agent asked for names that agent, as the agent's own card does, and the person still answers it.

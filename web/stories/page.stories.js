@@ -21,7 +21,9 @@ function fakeInbox(state) {
       // card id to its list so a card whose agent holds none answers without one.
       const secrets = state.secrets && state.secrets[c ? c.id : ''];
       const replaces = state.replaces && state.replaces[c ? c.id : ''];
-      return c ? Response.json({ card: c, answer: state.answers[c.id], state: state.states[c.id], rev: c.rev, ...(secrets ? { secrets } : {}), ...(replaces ? { replaces } : {}) }) : new Response('{}', { status: 404 });
+      // `starts` maps a card id to the start view GET /v1/cards/<id> carries, for the line under the presence pill.
+      const start = state.starts && state.starts[c ? c.id : ''];
+      return c ? Response.json({ card: c, answer: state.answers[c.id], state: state.states[c.id], rev: c.rev, ...(secrets ? { secrets } : {}), ...(replaces ? { replaces } : {}), ...(start ? { start } : {}) }) : new Response('{}', { status: 404 });
     }
     // Each change the page sends, for a test to read.
     if (init && init.method) { (window.__posted = window.__posted || []).push({ path, body: init.body ? JSON.parse(init.body) : undefined }); return Response.json({ ok: true }); }
@@ -42,7 +44,7 @@ function page(list, extra = {}) {
   // The page fetches a whole card when its summary's rev changes, so each fixture has one.
   const cards = list.map((c) => ({ rev: 1, ...c }));
   const states = Object.fromEntries(cards.map((c) => [c.id, c.state || 'open']));
-  fakeInbox({ cards, answers: extra.answers || {}, presence: extra.presence || { 'claude:demo': { agent: 'claude:demo', online: true, lastSeen: Date.now() } }, states, priorities: {}, levels: [{ id: 'now', label: 'Decide now', definition: '' }, { id: 'soon', label: 'Decide soon', definition: '' }, { id: 'later', label: 'Can wait', definition: '' }], settings: { allowHtml: false }, guidance: { text: '', version: 1 }, secrets: extra.secrets || {}, replaces: extra.replaces || {} });
+  fakeInbox({ cards, answers: extra.answers || {}, presence: extra.presence || { 'claude:demo': { agent: 'claude:demo', online: true, lastSeen: Date.now() } }, states, priorities: {}, levels: [{ id: 'now', label: 'Decide now', definition: '' }, { id: 'soon', label: 'Decide soon', definition: '' }, { id: 'later', label: 'Can wait', definition: '' }], settings: { allowHtml: false, ...(extra.settings || {}) }, guidance: { text: '', version: 1 }, secrets: extra.secrets || {}, replaces: extra.replaces || {}, starts: extra.starts || {} });
   try { localStorage.clear(); } catch {}
   const root = document.createElement('div');
   window.__OpenUI.createRoot(root).render(h(App));
@@ -63,11 +65,56 @@ export const AgentOffline = {
 };
 
 // A session that started without a channels option that names this plugin: the card says so in place of listening.
-export const ChannelOff = {
-  render: () => page([card({ id: 'channel-off', title: 'Deploy now?', options: [{ id: 'y', label: 'Yes' }] })], { presence: { 'claude:demo': { agent: 'claude:demo', online: true, lastSeen: Date.now(), channelOff: true } } }),
-};
+/** A card whose agent's presence row carries `row`, for a pill. */
+function presenceStory(id, row) {
+  return { render: () => page([card({ id, title: 'Deploy now?', options: [{ id: 'y', label: 'Yes' }] })], { presence: { 'claude:demo': { agent: 'claude:demo', lastSeen: Date.now(), ...row } } }) };
+}
+export const ChannelOff = presenceStory('channel-off', { online: true, channelOff: true });
 
 export const NothingWaiting = { render: () => page([]) };
+
+// The line under the presence pill of a session with no connection, at each moment of a start and for each failure
+// (docs/spawners.md). The clock reads 14:02 for the request and 13:40 for the spawner that left.
+const at = (hhmm) => { const d = new Date(); const [hh, mm] = hhmm.split(':'); d.setHours(Number(hh), Number(mm), 0, 0); return d.getTime(); };
+const away = { 'claude:demo': { agent: 'claude:demo', online: false, lastSeen: Date.now() - 600000 } };
+const spawnerOn = { connected: true, connectedAt: at('09:00') };
+const spawnerOff = { connected: false, connectedAt: at('09:00'), leftAt: at('13:40') };
+const step = (type, hhmm, more = {}) => ({ type, at: at(hhmm), spawner: 'sp1', ...more });
+const request = (more) => ({ id: 's_1', key: 'start:1', seq: 1, card: 'start', agent: 'claude:demo', harness: 'claude', session: 'demo', host: 'hawthorne', by: 'person', why: 'answer', at: at('14:02'), state: 'sent', sentAt: at('14:02'), frames: [], ...more });
+const answered = { start: { version: 1, savedAt: at('14:02'), deliveredAt: null, readAt: null, forcedAt: null, values: { choice: 'y' }, comment: '' } };
+function startStory(start, opts = {}) {
+  const view = { online: !!opts.online, resume: 'answer', host: 'hawthorne', candidate: spawnerOn, ...start };
+  // A card with a saved answer reads `answered`, as the inbox derives it, so the page draws it where an answered card goes.
+  const withAnswer = opts.answered !== false && !!(start.request || opts.answered);
+  return page([card({ id: 'start', title: 'Deploy now?', options: [{ id: 'y', label: 'Yes' }], origin: { harness: 'claude', session: 'demo', host: 'hawthorne', name: 'deploy' }, ...(withAnswer ? { state: 'answered' } : {}) })], {
+    presence: opts.presence || away, starts: { start: view }, ...(withAnswer ? { answers: answered } : {}),
+  });
+}
+
+export const StartBeforeAnswer = { render: () => startStory({}) };
+export const StartOnCommand = { render: () => startStory({ resume: 'command' }) };
+export const StartOff = { render: () => startStory({ resume: 'off' }) };
+export const StartNoHarness = { render: () => startStory({ candidate: undefined, harness: 'pi', harnessMissing: true }) };
+export const StartNoSpawner = { render: () => startStory({ candidate: undefined }) };
+export const StartNoSpawnerAfterAnswer = { render: () => startStory({ candidate: undefined }, { answered: true }) };
+export const StartWaitsForSpawner = { render: () => startStory({ request: request({ state: 'stored', sentAt: undefined }), spawner: spawnerOff, candidate: spawnerOff }) };
+export const StartAsked = { render: () => startStory({ request: request({}), spawner: spawnerOn }) };
+export const StartAccepted = { render: () => startStory({ request: request({ state: 'accepted', last: step('start-accepted', '14:02') }), spawner: spawnerOn }) };
+export const StartQueued = { render: () => startStory({ request: request({ state: 'queued', last: step('start-queued', '14:02', { position: 2, reason: 'machine busy' }) }), spawner: spawnerOn }) };
+export const StartStarted = { render: () => startStory({ request: request({ state: 'started', last: step('start-started', '14:03', { place: 'w1:p3' }) }), spawner: spawnerOn }) };
+export const StartConnected = { render: () => startStory({ request: request({ state: 'connected', last: step('start-started', '14:03', { place: 'w1:p3' }), connectedAt: at('14:04') }), spawner: spawnerOn }, { online: true, presence: { 'claude:demo': { agent: 'claude:demo', online: true, lastSeen: Date.now() } } }) };
+export const StartRefused = { render: () => startStory({ request: request({ state: 'refused', last: step('start-refused', '14:02', { reason: 'transcript gone' }) }), spawner: spawnerOn }) };
+export const StartFailed = { render: () => startStory({ request: request({ state: 'failed', last: step('start-failed', '14:03', { reason: 'harness exited', detail: 'the harness exited with code 1' }) }), spawner: spawnerOn }) };
+/** A request the alarm ended in `state` after `last`, with the miss it wrote at `hhmm`. */
+const missed = (state, last, reason, hhmm) => ({ render: () => startStory({ request: request({ state, ...(last ? { last } : {}), miss: { reason, at: at(hhmm) } }), spawner: spawnerOn }) });
+export const StartUnacknowledged = missed('sent', undefined, 'unacknowledged', '14:03');
+export const StartStalled = missed('expired', step('start-accepted', '14:02'), 'stalled', '14:07');
+export const StartUnconnected = missed('unconnected', step('start-started', '14:03'), 'unconnected', '14:06');
+export const StartQueuedExpired = missed('expired', step('start-queued', '14:02', { position: 1 }), 'expired', '14:02');
+export const StartExpired = { render: () => startStory({ request: request({ state: 'expired', sentAt: undefined, miss: { reason: 'expired', at: at('13:40') } }), spawner: spawnerOff, candidate: spawnerOff }) };
+
+// A consultation of the session is open: it connects as the same agent and never takes the answer.
+export const Consultation = presenceStory('consulted', { online: false, consulting: true });
 
 // A card that asks for two secrets, on the whole page: Send answer posts each field's value to the stand-in inbox.
 export const SecretAccessCard = {

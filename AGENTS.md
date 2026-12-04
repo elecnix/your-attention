@@ -55,6 +55,7 @@ test/browser/      Playwright on the page, two people in two browser contexts, a
 | `in-triage` | a hook holds, returns, or times out | `held` or `closed` |
 | `held` | the owner releases it | `open` |
 | `open` | the person answers | `answered` |
+| `answered` | no connection takes the answer, `resume` is `answer`, and a spawner serves the session's host | `answered`, with a start request the card's line shows |
 | `answered` | an agent stream receives the answer | `delivered` |
 | `delivered` | the agent acknowledges | `read` |
 | any | the agent closes it, or it expires | `closed` |

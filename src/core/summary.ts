@@ -182,6 +182,8 @@ export class SummarizedStorage implements Storage {
     this.inner.put(collection, id, value);
     if (collection === 'cards') this.sync(id, value as Card);
     else if (collection === 'answers') this.syncAnswer(id);
+    // A start request is what the line under the card's presence pill reads, so a step makes the page fetch the card again.
+    else if (collection === 'starts') this.syncAnswer((value as { card: string }).card);
   }
   delete(collection: Collection, id: string): void {
     this.inner.delete(collection, id);

@@ -407,7 +407,7 @@ describe('the choice of spawner', () => {
     const me = await pairSpawner(inbox, 'pi only', ['hawthorne']);
     const { conn } = await dial(inbox, me, 'sp-pi', ['hawthorne'], { harnesses: ['pi'] });
     conn.close();
-    assert.throws(() => inbox.requestStart(owner, 'c1', { why: 'answer' }), /No spawner on hawthorne/);
+    assert.throws(() => inbox.requestStart(owner, 'c1', { why: 'answer' }), /The spawner on hawthorne can't start claude sessions/);
   });
 
   it('passes a no such agent refusal to the next candidate in the same pass, and ends on any other refusal', async () => {
