@@ -226,15 +226,63 @@ describe('a card triage sends back while its session is away', () => {
     // The notice stores the credential that may acknowledge it, and no client reads it: the event carries a card built by
     // `publicCard`, and the detail route answers the same card.
     const detail = await h.owner('GET', '/v1/cards/no-token');
-    const body = (await detail.json()) as { card: Card & { returnNotice?: { token?: string; at?: number } } };
-    assert.equal(body.card.returnNotice?.at, posted.closed?.at, 'the notice is there');
-    assert.equal(body.card.returnNotice?.token, undefined, 'the detail carries no notice token');
+    const body = (await detail.json()) as { card: Card & { returnNotices?: { token?: string; at?: number }[] } };
+    assert.equal(body.card.returnNotices?.[0]?.at, posted.closed?.at, 'the notice is there');
+    assert.deepEqual(body.card.returnNotices?.map((n) => n.token), [undefined], 'the detail carries no notice token');
     const watcher = here(new Client({ url: h.server.url, token: h.agentToken }), agent);
     try {
       const ev = await watcher.waitFor('returned');
-      assert.equal((ev.card as { returnNotice?: { token?: string } }).returnNotice?.token, undefined, 'the event carries no notice token');
+      assert.deepEqual((ev.card as { returnNotices?: { token?: string }[] }).returnNotices?.map((n) => n.token), [undefined], 'the event carries no notice token');
     } finally {
       watcher.stop();
+    }
+  });
+
+  it('tells each session its own verdict when a hand-over and a second return follow', async () => {
+    const first = 'return-two-a';
+    const second = 'return-two-b';
+    const posted = await returnedWhileAway('two-returns', first, 'Say which export the person meant.');
+    // The person hands the reopened card to another agent, whose session revises it. A revision goes through the hook
+    // again, so that session gets a verdict of its own, and the first session's verdict has to survive beside it.
+    const moved = await h.owner('POST', '/v1/cards/two-returns/hand-over', { to: second, note: 'Take this one now.' });
+    assert.equal(moved.status, 200);
+    const client = new Client({ url: h.server.url, token: h.agentToken });
+    const t = await triage(h);
+    try {
+      const patch = client.patch('two-returns', [{ old: 'Ship the export?', new: 'Ship the export to the depot?' }], 'title');
+      await t.verdictOn('two-returns', 'return', 'Name the depot the export leaves from.');
+      await patch;
+    } finally {
+      t.close();
+    }
+    const stored = await getCard('two-returns');
+    assert.deepEqual(stored.returnNotices?.map((n) => n.agent), [first, second], 'the card keeps a notice for each return');
+    // The first session, away through both returns, still hears its own verdict and not the other one.
+    const a = here(new Client({ url: h.server.url, token: h.agentToken }), first);
+    try {
+      const ev = await a.waitFor('returned');
+      assert.equal(ev.reason, 'Say which export the person meant.');
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(a.events.filter((e) => e.type === 'returned').length, 1, 'one verdict for the session that posted the card');
+    } finally {
+      a.stop();
+    }
+    // It clears its own notice, and the other session's waits for that session.
+    await client.ackReturn({ card: { id: 'two-returns' }, at: posted.closed!.at });
+    const b = here(new Client({ url: h.server.url, token: h.agentToken }), second);
+    try {
+      const ev = await b.waitFor('returned');
+      assert.equal(ev.reason, 'Name the depot the export leaves from.');
+    } finally {
+      b.stop();
+    }
+    const quietA = here(new Client({ url: h.server.url, token: h.agentToken }), first);
+    try {
+      await quietA.waitFor('hello');
+      await new Promise((r) => setTimeout(r, 200));
+      assert.deepEqual(quietA.events.filter((e) => e.type === 'returned'), [], 'the first session reads its verdict once');
+    } finally {
+      quietA.stop();
     }
   });
 
@@ -262,7 +310,7 @@ describe('a card triage sends back while its session is away', () => {
     await client.patch('revised-return', [{ old: 'Ship the export?', new: 'Ship the export to the warehouse?' }], 'title');
     const revised = await getCard('revised-return');
     assert.equal(revised.version, 2);
-    assert.equal(revised.returnNotice?.at, posted.closed?.at, 'the verdict survives the revision');
+    assert.equal(revised.returnNotices?.[0]?.at, posted.closed?.at, 'the verdict survives the revision');
     // The session that posted the card still hears the verdict on its next connection, and clears it.
     const poster = here(new Client({ url: h.server.url, token: h.agentToken }), agent);
     try {
@@ -284,7 +332,7 @@ describe('a card triage sends back while its session is away', () => {
     // does not come back, and the acknowledgement that clears it stays idempotent.
     await client.patch('revised-return', [{ old: 'warehouse', new: 'depot' }], 'title');
     const reRead = await getCard('revised-return');
-    assert.equal(reRead.returnNotice?.readAt !== undefined, true, 'the read notice survives a revision');
+    assert.equal(reRead.returnNotices?.[0]?.readAt !== undefined, true, 'the read notice survives a revision');
     await client.ackReturn({ card: { id: 'revised-return' }, at: posted.closed!.at });
     const quiet = here(new Client({ url: h.server.url, token: h.agentToken }), agent);
     try {
