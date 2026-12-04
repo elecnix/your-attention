@@ -11,7 +11,7 @@ import { connectionOrigin, type Caller, type Inbox } from './inbox.ts';
 export const FRAMES_PER_MINUTE = 120;
 
 /** Counts a socket's frames in the current minute. */
-function frameBudget(now: () => number = Date.now): () => boolean {
+export function frameBudget(now: () => number = Date.now): () => boolean {
   let start = now();
   let count = 0;
   return () => {
@@ -51,6 +51,8 @@ export function agentSocket(inbox: Inbox, agent: string, ws: SocketLike, caller?
   let disconnect: (() => void) | undefined;
   const allow = frameBudget();
   const start = (c: Caller, quiet: boolean): void => {
+    // A spawner token opens only its own socket, whether it came in the upgrade's header or in an auth frame.
+    if (c.role === 'spawner') return ws.close(4403, 'a spawner token opens only its socket at /v1/ws?spawner=<id>');
     me = c;
     disconnect = inbox.connect(c, agent, (ev) => ws.send(JSON.stringify(ev)), instance, { resumed: quiet, channelOff: opts.channelOff ?? false, origin });
   };

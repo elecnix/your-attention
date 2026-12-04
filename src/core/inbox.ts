@@ -19,6 +19,7 @@ import { WAITING_STATES, cardState, recipient } from './card-state.ts';
 import { LiveIndexStorage, revokedUnannounced, type LiveCard } from './live.ts';
 import { PinLock } from './pin.ts';
 import { PasskeyLock } from './passkey.ts';
+import { pairingHosts, Spawners } from './spawners.ts';
 import { MemoryBlobs, type BlobStore, type Storage } from './storage.ts';
 import { cleanTags, publicMove, SummarizedStorage, tagText, type AnswerSummary, type CardSummary, type ClearedCard } from './summary.ts';
 import { Usage } from './telemetry.ts';
@@ -27,7 +28,7 @@ import { DEFAULT_MAX_TAG_CHARS, MAX_PULL_REQUESTS, MAX_TAG_CHARS_LIMIT, MAX_TAGS
 import { UNKNOWN_BUILD, type Build, type InboxKind } from './version.ts';
 import type {
   Reassignment, AgentEvent, AnchoredComment, Answer, AnswerEvent, Approval, ApprovalPlace, ApprovalResult, AskQuestion, Broadcast, Card, CardGuidance, CardState, CardVersion, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
-  Attachment, NewAttachment, SentImage, Option, PersonPresence, Pin, PinChange, PresenceOrigin, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, Role, SentCard, Settings, Subscription, TagCount, Template, Token, CardKind,
+  Attachment, NewAttachment, SentImage, Option, PersonPresence, Pin, PinChange, PresenceOrigin, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, Role, SentCard, Settings, Subscription, TagCount, Template, Token, CardKind, StartRequest, StartWhy,
   FeedbackFinding, FeedbackVerdict, LateAnswer, OpenCards, Sealed, TriageFeedback, TriagePushback, SecretInfo, SecretRecord, CardReplace,
 } from './types.ts';
 
@@ -698,6 +699,8 @@ export class Inbox {
   readonly pin: PinLock;
   /** The passkeys that open a locked tab beside the PIN. They go when the PIN goes. */
   readonly passkeys: PasskeyLock;
+  /** The spawners that start sessions on the machines they serve, and the start requests the person's acts made. */
+  readonly spawners: Spawners;
 
   /** `keepPresence` is for a platform whose sockets outlive the object, such as a Durable Object that wakes from hibernation.
    * `uploadLimitBytes` caps the bytes of every file this inbox ever stores. Deleting a file gives none back.
@@ -743,6 +746,7 @@ export class Inbox {
     this.pin = new PinLock(store, now, opts.pinIterations);
     this.passkeys = new PasskeyLock(store, this.pin, now);
     this.pin.passkeyCount = () => this.passkeys.count();
+    this.spawners = new Spawners(store, now, (card) => this.emit({ type: 'change', card }));
     // A page that opened before the PIN changed must unlock again.
     this.pin.onChange(() => this.closeLockedPages());
     markDialogCards(this.store);
@@ -752,6 +756,7 @@ export class Inbox {
       for (const p of store.list<Presence>('presence')) {
         if (p.online) store.put('presence', p.agent, { ...p, online: false });
       }
+      this.spawners.disconnectAll();
     }
   }
 
@@ -815,10 +820,10 @@ export class Inbox {
   }
 
   /** Create a token and return its secret. The secret is shown once. */
-  async createToken(name: string, role: Role, opts: { pinExempt?: boolean } = {}): Promise<{ token: Token; secret: string }> {
+  async createToken(name: string, role: Role, opts: { pinExempt?: boolean; hosts?: string[] } = {}): Promise<{ token: Token; secret: string }> {
     const id = randomId(6);
     const secret = newSecret(id);
-    const token: Token = { id, hash: await sha256(secret), name, role, createdAt: this.now(), ...(opts.pinExempt && role === 'owner' ? { pinExempt: true } : {}) };
+    const token: Token = { id, hash: await sha256(secret), name, role, createdAt: this.now(), ...(opts.pinExempt && role === 'owner' ? { pinExempt: true } : {}), ...(role === 'spawner' ? { hosts: opts.hosts ?? [] } : {}) };
     this.store.put('tokens', id, token);
     return { token, secret };
   }
@@ -846,6 +851,7 @@ export class Inbox {
     this.pin.dropUnlocks(id);
     this.removeSubscriptions((s) => s.token === id, 'The token that asked for this webhook was revoked.');
     for (const d of this.store.list<PushDevice>('pushes')) if (d.token === id) this.store.delete('pushes', d.id);
+    this.spawners.dropToken(id);
   }
 
   /** Let an owner token act without the PIN, such as the owner-token file of your own inbox, which only this machine's user reads. */
@@ -921,14 +927,20 @@ export class Inbox {
       .filter((m): m is SignInCode => typeof m?.key === 'string' && m.key.startsWith('signin:'));
   }
 
-  /** A client asks to pair. The person sees a system card with the code. */
-  requestPairing(name: string, role: Role): Pairing {
+  /** A client asks to pair. The person sees a system card with the code. A spawner names the hosts it asks to serve,
+   * and the card shows each one. */
+  requestPairing(name: string, role: Role, hosts?: unknown): Pairing {
     const clean = String(name || '').trim().slice(0, 80);
     if (!clean) throw new InboxError(400, 'name is required');
-    if (role !== 'agent' && role !== 'owner' && role !== 'extension') throw new InboxError(400, 'role must be agent, owner or extension');
+    if (role !== 'agent' && role !== 'owner' && role !== 'extension' && role !== 'spawner') throw new InboxError(400, 'role must be agent, owner, extension or spawner');
+    if (role !== 'spawner' && hosts !== undefined) throw new InboxError(400, 'only a spawner pairs with hosts');
+    let served: string[] | undefined;
+    if (role === 'spawner') {
+      try { served = pairingHosts(hosts); } catch (e) { throw new InboxError(400, (e as Error).message); }
+    }
     const pending = this.store.list<Pairing>('pairings').filter((p) => p.status === 'pending');
     if (pending.length >= MAX_PENDING_PAIRINGS) throw new InboxError(429, 'too many pairing requests are waiting');
-    const pairing: Pairing = { id: randomId(8), name: clean, role, code: pairingCode(), status: 'pending', createdAt: this.now() };
+    const pairing: Pairing = { id: randomId(8), name: clean, role, code: pairingCode(), status: 'pending', createdAt: this.now(), ...(served ? { hosts: served } : {}) };
     // The request shows as a card, so it needs room before it counts as waiting.
     this.makeRoom(`pair-${pairing.id}`);
     this.store.put('pairings', pairing.id, pairing);
@@ -937,8 +949,8 @@ export class Inbox {
       id: `pair-${pairing.id}`,
       agent: SYSTEM_AGENT,
       kind: 'system',
-      title: `Pair ${role === 'owner' ? 'a front-end' : role === 'extension' ? 'an extension' : 'an agent client'}: ${clean}`,
-      text: `A client asks for ${role === 'owner' ? 'full access, as a front-end' : role === 'extension' ? 'extension access: it reads every card and can hold or return them' : 'agent access'}. It shows the code ${pairing.code}. Approve only if the client shows the same code.`,
+      title: `Pair ${role === 'owner' ? 'a front-end' : role === 'extension' ? 'an extension' : role === 'spawner' ? 'a spawner' : 'an agent client'}: ${clean}`,
+      text: `A client asks for ${role === 'owner' ? 'full access, as a front-end' : role === 'extension' ? 'extension access: it reads every card and can hold or return them' : role === 'spawner' ? `spawner access: it may resume sessions you ask to start, on ${served?.join(', ')}. It reads no card and no answer` : 'agent access'}. It shows the code ${pairing.code}. Approve only if the client shows the same code.`,
       options: [
         { id: 'approve', label: 'Approve', description: `The client shows ${pairing.code}` },
         { id: 'deny', label: 'Deny' },
@@ -968,13 +980,39 @@ export class Inbox {
       // Mark the request first, so a second answer during the await mints nothing.
       this.store.put<Pairing>('pairings', id, { ...p, status: 'approved' });
       // The person approved this client on an unlocked page, and its token stays on that machine.
-      const { secret } = await this.createToken(p.name, p.role, { pinExempt: p.role === 'owner' });
+      const { secret } = await this.createToken(p.name, p.role, { pinExempt: p.role === 'owner', hosts: p.hosts });
       this.store.put<Pairing>('pairings', id, { ...p, status: 'approved', secret });
       this.closeAs(card, 'resolved', `Paired ${p.name}.`);
     } else {
       this.store.put<Pairing>('pairings', id, { ...p, status: 'denied' });
       this.closeAs(card, 'resolved', `Denied ${p.name}.`);
     }
+  }
+
+  // ---- spawners ----
+
+  /** The person asks a spawner to resume the session of a card. Only an act of the owner causes a start: an answer, a
+   * forward or the card's command. The request names the session, its host and its harness, and never the card's text.
+   * A second act while the card's request is open answers that request, so two answers start one session. */
+  requestStart(caller: Caller, cardId: string, opts: { why: StartWhy }): StartRequest {
+    if (caller.role !== 'owner') throw new InboxError(403, 'only the owner starts a session');
+    const card = this.getCard(cardId);
+    const presence = this.store.get<Presence>('presence', card.agent);
+    // A card that changed hands, handed over or reassigned, belongs to an agent whose session may run on another machine:
+    // its origin still describes the session that posted it, so the agent's presence row says where to start.
+    const moved = (card.reassignedFrom?.length ?? 0) > 0;
+    const from: Origin = (moved ? presence?.origin : { ...presence?.origin, ...card.origin }) ?? {};
+    const [prefix, ...rest] = card.agent.split(':');
+    const harness = from.harness ?? (rest.length ? prefix : undefined);
+    const session = from.session ?? (rest.length ? rest.join(':') : undefined);
+    const host = from.host;
+    if (!host) throw new InboxError(409, 'this card does not say which machine its session ran on, so no spawner can start it');
+    if (!harness || !session) throw new InboxError(409, 'this card does not name its harness and session, so no spawner can start it');
+    const { name, handle, herdrPane, cwd } = from;
+    const origin = { ...(name ? { name } : {}), ...(handle ? { handle } : {}), ...(herdrPane ? { herdrPane } : {}), ...(cwd ? { cwd } : {}) };
+    const r = this.spawners.request({ card: card.id, agent: card.agent, harness, session, host, origin, by: 'person', why: opts.why, at: this.now() });
+    if (!r) throw new InboxError(409, `No spawner on ${host} connects to this inbox, so nothing can start this session.`);
+    return r;
   }
 
   // ---- cards ----
@@ -1336,7 +1374,7 @@ export class Inbox {
 
   /** Check and complete an extension registration without connecting it. */
   checkExtension(caller: Caller, reg: Partial<ExtensionRegistration>): ExtensionRegistration {
-    if (caller.role === 'agent') throw new InboxError(403, 'only an extension or owner token can register hooks');
+    if (caller.role !== 'extension' && caller.role !== 'owner') throw new InboxError(403, 'only an extension or owner token can register hooks');
     const name = String(reg.name ?? '').trim();
     if (!/^[\w.-]{1,40}$/.test(name)) throw new InboxError(400, 'name must be 1 to 40 letters, digits, dots, dashes or underscores');
     const hooks = (reg.hooks ?? []).map(String);
@@ -1761,6 +1799,7 @@ export class Inbox {
   /** The agent a client's system card speaks for. */
   private requestingAgent(caller: Caller, input: NewCard): string {
     if (caller.role === 'extension') throw new InboxError(403, 'an extension posts no cards');
+    if (caller.role === 'spawner') throw new InboxError(403, 'a spawner posts no cards');
     const agent = String(input?.agent ?? '').trim();
     if (!agent || agent.length > MAX_AGENT_CHARS) throw new InboxError(400, `agent is required, at most ${MAX_AGENT_CHARS} characters`);
     if (agent === SYSTEM_AGENT) throw new InboxError(403, 'the system agent is reserved');
@@ -4612,6 +4651,7 @@ export class Inbox {
    * session runs, so a page can label the session before it posts any card, and a connection that leaves it out keeps
    * the origin the row already carries. */
   connect(caller: Caller, agent: string, send: AgentSend, instance?: string, opts: { resumed?: boolean; channelOff?: boolean; origin?: unknown } = {}): () => void {
+    if (caller.role === 'spawner') throw new InboxError(403, 'a spawner token opens only its socket at /v1/ws?spawner=<id>');
     if (String(agent).length > MAX_AGENT_CHARS) throw new InboxError(400, `agent must be at most ${MAX_AGENT_CHARS} characters`);
     const k = this.key(caller.token, agent);
     let set = this.agents.get(k);

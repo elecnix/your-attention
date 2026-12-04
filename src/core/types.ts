@@ -36,7 +36,8 @@ export type CardKind = 'ask' | 'blocked' | 'system' | 'secret';
 export type CloseKind = 'retracted' | 'self-answered' | 'answered-in-terminal' | 'resolved' | 'expired' | 'returned' | 'dismissed';
 export type CardState = 'in-triage' | 'held' | 'open' | 'orphaned' | 'answered' | 'delivered' | 'read' | 'closed';
 export type Delivery = 'default' | 'steer' | 'followUp' | 'force';
-export type Role = 'owner' | 'agent' | 'extension';
+/** `spawner` is a client that starts sessions on the hosts its pairing names, and reads no card: SPEC.md, "Spawners". */
+export type Role = 'owner' | 'agent' | 'extension' | 'spawner';
 
 export interface Option {
   /** The id a pick names in the answer. An agent may post an option with only a label, which the `card_post` tool
@@ -676,6 +677,8 @@ export interface Token {
   createdAt: number;
   /** An owner token kept on a machine, such as the owner-token file of your own inbox or a paired client, which acts without the PIN. A token that can travel as a link or a cookie never has it. */
   pinExempt?: boolean;
+  /** A spawner token's hosts, as the person approved them. Its hello may name fewer, never another. */
+  hosts?: string[];
 }
 
 /** What a client asks of the inbox on a system card. */
@@ -712,6 +715,8 @@ export interface Pairing {
   role: Role;
   code: string;
   status: 'pending' | 'approved' | 'denied';
+  /** The hosts a spawner asks to serve, which its pairing card shows. */
+  hosts?: string[];
   /** Set once when approved, removed after the client collects it. */
   secret?: string;
   createdAt: number;
@@ -877,4 +882,101 @@ export interface NewCard {
   deliver?: 'stream' | 'none';
   /** On a card of kind `system` from a client: what it asks the inbox to do. */
   system?: SystemRequest;
+}
+
+/** A spawner's first frame on `GET /v1/ws?spawner=<id>`. `self` is the host the spawner runs on, which ranks it first
+ * for that host's cards. SPEC.md, "Spawners". */
+export interface SpawnerHello {
+  type: 'spawner-hello';
+  protocol: number;
+  hosts: string[];
+  harnesses: string[];
+  capabilities: string[];
+  instance?: string;
+  /** The spawner's own machine, one of its hosts. */
+  self: string;
+}
+
+/** The presence row of one spawner: who paired it, whether a socket of it is open, and what its last hello said. The
+ * inbox keeps one row per spawner id, and the token that owns the id never changes. */
+export interface SpawnerRow {
+  id: string;
+  /** The id of the token that owns this spawner id. Never sent to a client. */
+  token: string;
+  /** The name its pairing gave, which the inbox shows and never reads. */
+  name: string;
+  connected: boolean;
+  connectedAt: number;
+  /** When its last socket closed. */
+  leftAt?: number;
+  hosts: string[];
+  harnesses: string[];
+  capabilities: string[];
+  self: string;
+  instance?: string;
+  protocol: number;
+}
+
+/** Why the person's act asks for a start: an answer, a forward to an offline agent, or the card's command. */
+export type StartWhy = 'answer' | 'forward' | 'command';
+
+/** The reasons a spawner gives on `start-refused` and `start-failed`. A reason outside the list is shown as given. */
+export const START_REASONS = ['no such agent', 'already live', 'consulted now', 'transcript gone', 'worktree unrecoverable', 'machine busy', 'harness missing', 'not allowed', 'host offline'] as const;
+
+/** The frame that asks one spawner to resume one session. It names the session and never carries the card's text or its
+ * answer: the session reads the answer from its own stream once it connects. */
+export interface StartFrame {
+  type: 'start';
+  id: string;
+  /** The card id and a number the inbox keeps per card, which moves on only after a request ended and the person asks
+   * again. A spawner that sees a key again returns its first outcome, so one key starts at most one session. */
+  key: string;
+  card: string;
+  agent: string;
+  harness: string;
+  session: string;
+  host: string;
+  origin: { name?: string; handle?: string; herdrPane?: string; cwd?: string };
+  by: 'person';
+  why: StartWhy;
+  at: number;
+}
+
+/** A frame a spawner sends about one start request. The inbox writes it on the request before it answers `ack`. */
+export type SpawnerStep =
+  | { type: 'start-accepted'; id: string }
+  | { type: 'start-queued'; id: string; position?: number; reason?: string }
+  | { type: 'start-started'; id: string; host?: string; place?: string }
+  | { type: 'start-refused'; id: string; reason: string; detail?: string }
+  | { type: 'start-failed'; id: string; reason: string; detail?: string };
+
+/** After each hello, a spawner lists the requests it has on record, so the inbox sends again the ones it forgot. */
+export interface StartStateFrame {
+  type: 'start-state';
+  requests: { id: string; state: string }[];
+}
+
+/** Where a start request stands. `stored` and `sent` are the outbox: no frame of the spawner that holds it is stored.
+ * The next five are the last step a spawner reported. The inbox ends a request with `expired` when a bound passes, and
+ * with `unconnected` when its session has not connected 3 minutes after `start-started`, and with `connected` when its
+ * session connected, which is the start's success. */
+export type StartState = 'stored' | 'sent' | 'accepted' | 'queued' | 'started' | 'refused' | 'failed' | 'expired' | 'unconnected' | 'connected';
+
+/** One step a spawner reported, as the request keeps it. */
+export type StartStep = { type: SpawnerStep['type']; at: number; spawner: string; position?: number; reason?: string; detail?: string; host?: string; place?: string };
+
+/** One request, from one act of the person, to resume one session for one card. */
+export interface StartRequest extends Omit<StartFrame, 'type'> {
+  state: StartState;
+  /** The card's number in `key`. */
+  seq: number;
+  /** The spawner that holds it now, or none while no paired spawner serves the host. */
+  spawner?: string;
+  /** The spawners that answered `no such agent`, which the next pass skips. */
+  tried: string[];
+  sentAt?: number;
+  frames: StartStep[];
+  last?: StartStep;
+  /** What the spawner's last `start-state` said of it. */
+  reported?: { state: string; at: number };
 }
