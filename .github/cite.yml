@@ -18,3 +18,14 @@
 # hour later, so the gate never finished posting. The copy holds no code of
 # ours, and a defect in a rule belongs to the release that published it.
 paths_ignore: ["model/**", ".github/vale/**"]
+
+# Review concurrency: 2. The reviewer's built-in default runs 8 review calls at
+# once. A burst of pull requests across the fleet then saturates the model
+# account that every one of them shares. A call that loses the race to a
+# provider 429 drops its findings to the claim-matching failure path, so the
+# review is shorter than it looks. Two keeps one run productive and leaves the
+# account capacity that other runs need.
+
+roles:
+  review:
+    concurrency: 2
