@@ -23,6 +23,10 @@ export interface Harness {
   /** Receive one agent's events into a list. `stop` ends the stream, and so does stopping the inbox, even after a failed test:
    * a client stream retries a gone inbox forever, so one left open keeps the test process alive. */
   listen(client: Client, agent: string): { events: AgentEvent[]; stop(): void; ended: Promise<void> };
+  /** How many streams of this harness are still open: a recorder that a failed wait forgot would show up here. */
+  openStreams(): number;
+  /** Add a stream's controller to the open set, or remove it. `stop()` aborts every one of them. */
+  track(ctl: AbortController, open?: boolean): void;
   stop(): Promise<void>;
 }
 
@@ -42,12 +46,14 @@ export async function start(extra: Partial<ServeOptions> = {}): Promise<Harness>
     stored: async () => h.server.inbox.state(),
     card: async (id) => (h.server.inbox.state() as { cards: Card[] }).cards.find((c) => c.id === id),
     postAsAgent: (card) => fetch(`${h.server.url}/v1/cards`, { method: 'POST', headers: { authorization: `Bearer ${h.agentToken}`, 'content-type': 'application/json' }, body: JSON.stringify(card) }),
+    openStreams: () => streams.size,
+    track(ctl, open = true) { if (open) streams.add(ctl); else streams.delete(ctl); },
     listen(client, agent) {
       const events: AgentEvent[] = [];
       const ctl = new AbortController();
-      streams.add(ctl);
+      h.track(ctl);
       const ended = client.stream(agent, (e) => { events.push(e); }, ctl.signal);
-      return { events, stop: () => { ctl.abort(); streams.delete(ctl); }, ended };
+      return { events, stop: () => { ctl.abort(); h.track(ctl, false); }, ended };
     },
     async stop() {
       for (const ctl of streams) ctl.abort();
@@ -94,20 +100,24 @@ export async function triage(h: Harness, name = 'triage'): Promise<{ verdict(ver
 
 /** One connection and the events it received, in an array nothing else writes. `waitFor` waits on that array alone, so a
  * test that means "on this connection" cannot be satisfied by an event another connection carried. */
-export function record(client: Client, agent: string, signal?: AbortSignal): {
+export function record(h: Harness, client: Client, agent: string, signal?: AbortSignal): {
   events: AgentEvent[];
   waitFor<T extends AgentEvent['type']>(type: T, ms?: number): Promise<Extract<AgentEvent, { type: T }>>;
   stop(): void;
 } {
   const events: AgentEvent[] = [];
   const ctl = new AbortController();
+  h.track(ctl);
+  const stop = () => { ctl.abort(); h.track(ctl, false); };
   const all = signal ? AbortSignal.any([signal, ctl.signal]) : ctl.signal;
   void client.stream(agent, (e) => { events.push(e); }, all).catch(() => {});
   return {
     events,
+    // A wait that fails closes the connection before it reports, so a case whose event never arrives leaves nothing open.
     waitFor: <T extends AgentEvent['type']>(type: T, ms = 5000) =>
-      until(() => events.find((e): e is Extract<AgentEvent, { type: T }> => e.type === type), ms, `a ${type} event on this connection`),
-    stop: () => ctl.abort(),
+      until(() => events.find((e): e is Extract<AgentEvent, { type: T }> => e.type === type), ms, `a ${type} event on this connection`)
+        .catch((err: unknown) => { stop(); throw err; }),
+    stop,
   };
 }
 

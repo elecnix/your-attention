@@ -9,14 +9,14 @@ import { after, before, describe, it } from 'node:test';
 import { Client } from '../../src/client.ts';
 import { returnEventId } from '../../src/core/inbox.ts';
 import type { Card } from '../../src/core/types.ts';
-import { record, start, triage, type Harness } from './harness.ts';
+import { record, start, triage, until, type Harness } from './harness.ts';
 
 let h: Harness;
 before(async () => { h = await start(); });
 after(async () => { await h.stop(); });
 
 const getCard = async (id: string): Promise<Card & { pushback?: { id: string }[] }> => (await h.card(id)) as Card & { pushback?: { id: string }[] };
-const here = (client: Client, agent: string) => record(client, agent);
+const here = (client: Client, agent: string) => record(h, client, agent);
 
 /** A card posted with no stream open, and returned by triage in that moment: the ordinary case, a post made before the
  * stream connects or across a reconnect. */
@@ -154,5 +154,16 @@ describe('a card triage sends back while its session is away', () => {
       other.stop();
     }
     void posted;
+  });
+
+  it('closes the connection when a wait never sees its event, so a failed case leaves no stream open', async () => {
+    const agent = 'return-never';
+    await new Client({ url: h.server.url, token: h.agentToken }).post({ id: 'never', agent, title: 'Ship the export?' });
+    const before = h.openStreams();
+    const waiting = here(new Client({ url: h.server.url, token: h.agentToken }), agent);
+    // The card was never returned, so this wait rejects, and the recorder closes its own connection as it reports that.
+    await assert.rejects(waiting.waitFor('returned', 300), /timed out/);
+    assert.equal(h.openStreams(), before, 'the failed wait left no stream open');
+    assert.equal(waiting.events.filter((e) => e.type === 'returned').length, 0);
   });
 });
