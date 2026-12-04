@@ -69,23 +69,35 @@ describe('the secrets socket of the Claude Code channel', { skip: process.platfo
 
   it('refuses an unknown token with a line that fails, and writes one export per variable and the masker', () => {
     assert.match(exportLines({ error: 'this token is unknown, used or expired' }, ['node', 'm.ts']), /did not reach the command: this token is unknown, used or expired' >&2; false$/);
-    assert.equal(exportLines({ env: { API_KEY: "it's-not-real", 'BAD NAME': 'x' } }, ['node', 'm.ts']), "export API_KEY='it'\\''s-not-real'\nexec > >('node' 'm.ts' 'API_KEY') 2>&1\ntrue");
+    // The command writes into a file the shell owns, and the exit trap runs the masker on it in the foreground, so a
+    // harness that stops reading when the shell exits has every masked byte (issue #441).
+    assert.equal(exportLines({ env: { API_KEY: "it's-not-real", 'BAD NAME': 'x' } }, ['node', 'm.ts']), `export API_KEY='it'\\''s-not-real'
+__ya_out=$(mktemp "\${TMPDIR:-/tmp}/ya-out.XXXXXX") || { echo 'your-attention: this command did not run, because its output cannot be masked here' >&2; false; }
+chmod 600 "$__ya_out" 2>/dev/null
+__ya_mask() { 'node' 'm.ts' 'API_KEY' < "$1"; }
+__ya_flush() { if [ -n "\${__ya_out:-}" ]; then exec 1>&3 2>&3; __ya_mask "$__ya_out"; rm -f "$__ya_out"; __ya_out=; fi; }
+trap '__ya_flush' EXIT
+exec 3>&1
+exec > "$__ya_out" 2>&1
+true`);
   });
 
   it('fails the command when no grant is live any more, rather than run it with the variables empty', () => {
     assert.match(exportLines({ env: {} }, ['node', 'm.ts']), /did not reach the command: no grant of this session is live any more' >&2; false$/);
   });
 
-  it('masks the output as it streams, so a shell killed by a signal or replaced by exec still shows no value', () => {
+  it('masks every byte the command wrote, and shows nothing when the shell dies before it can', () => {
+    const lines = exportLines({ env: { K: 'value-not-real' } }, [process.execPath, MASKER]);
+    const reader = ['sh', '-c', `printf '%s\n' "$0"`, lines];
+    const normal = spawnSync('bash', ['-c', rewrite(`printf "%s|" "$K"; printf "%s" "$K" >&2`, '/run/s.sock', 'tok', reader)], { encoding: 'utf8' });
+    assert.match(`${normal.stdout}${normal.stderr}`, /\[secret K\]\|\[secret K\]/, 'the masked output arrives');
+    // A shell killed by a signal, replaced by exec, or stripped of its trap never reaches the masker. Its output stays in
+    // the file the shell made, so the harness sees nothing, and nothing it sees can hold the value.
     for (const shell of ['bash', 'zsh']) {
       if (spawnSync(shell, ['-c', 'true']).error) continue;
       for (const ending of ['kill -9 $$', 'exec false', 'trap - EXIT; exit 1']) {
-        const lines = exportLines({ env: { K: 'value-not-real' } }, [process.execPath, MASKER]);
-        const reader = ['sh', '-c', `printf '%s\\n' "$0"`, lines];
         const run = spawnSync(shell, ['-c', rewrite(`printf "%s|" "$K"; printf "%s" "$K" >&2; ${ending}`, '/run/s.sock', 'tok', reader)], { encoding: 'utf8' });
-        const all = `${run.stdout}${run.stderr}`;
-        assert.doesNotMatch(all, /value-not-real/, `${shell}, ${ending}`);
-        assert.match(all, /\[secret K\]\|\[secret K\]/, `${shell}, ${ending}`);
+        assert.doesNotMatch(`${run.stdout}${run.stderr}`, /value-not-real/, `${shell}, ${ending}`);
       }
     }
   });
