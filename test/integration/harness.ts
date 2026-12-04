@@ -74,7 +74,7 @@ export async function triage(h: Harness, name = 'triage'): Promise<{ verdict(ver
     for (;;) {
       for (let frame = takeFrame(buf); frame; frame = takeFrame(buf)) {
         buf = frame.rest;
-        const ev = JSON.parse(frame.data.slice(6)) as { type: string; hook?: string; id?: string; card?: Card };
+        const ev = JSON.parse(frame.data) as { type: string; hook?: string; id?: string; card?: Card };
         if (ev.type === 'hook' && ev.hook === 'card.created') return { request: ev.id!, card: ev.card! };
       }
       const { value, done } = await reader.read();
@@ -93,12 +93,20 @@ export async function triage(h: Harness, name = 'triage'): Promise<{ verdict(ver
 }
 
 /** One complete server-sent event out of a buffer, and what follows it, or undefined while none has arrived whole. A chunk
- * of a stream can carry several frames, so a reader takes what it holds before it reads again. */
+ * of a stream can carry several frames, so a reader takes what it holds before it reads again. `data` is undefined for a
+ * frame that carries no value, such as a keepalive comment or an empty one, which a reader skips. */
 export function takeFrame(buf: string): { data: string; rest: string } | undefined {
-  const end = buf.indexOf('\n\n');
-  if (end < 0) return undefined;
-  const data = buf.slice(0, end).split('\n').find((line) => line.startsWith('data: '));
-  return { data: data ?? '', rest: buf.slice(end + 2) };
+  // A keepalive comment or an empty frame carries no event. A reader skips those and looks at the next one, so a chunk
+  // that starts with one still yields the event behind it.
+  for (;;) {
+    const end = buf.indexOf('\n\n');
+    if (end < 0) return undefined;
+    const line = buf.slice(0, end).split('\n').find((l) => l.startsWith('data: '));
+    const data = line === undefined ? '' : line.slice(6);
+    const rest = buf.slice(end + 2);
+    if (data) return { data, rest };
+    buf = rest;
+  }
 }
 
 /** Wait until `check` returns a value, or fail after `ms`, saying what it waited for. A wait names its condition with
