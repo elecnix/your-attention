@@ -313,6 +313,28 @@ describe('a card triage sends back while its session is away', () => {
     }
   });
 
+  it("leaves one card's hook call for its own wait when another card answers first", async () => {
+    const t = await triage(h);
+    const client = new Client({ url: h.server.url, token: h.agentToken });
+    const settle = () => new Promise((r) => setTimeout(r, 300));
+    try {
+      // The call for the first card reaches the stream first, and the wait for the second card runs before that first
+      // card answers. No frame carries the first card again, so a wait that took its call would leave the last wait
+      // with nothing to read and a five-second deadline to spend.
+      await client.post({ id: 'queued-first', agent: 'return-queued-first', title: 'The first card the stream carries' });
+      await settle();
+      await client.post({ id: 'queued-second', agent: 'return-queued-second', title: 'The second card the stream carries' });
+      await settle();
+      await t.verdictOn('queued-second', 'pass', 'Every check that ran passed the card.');
+      await t.verdictOn('queued-first', 'pass', 'Every check that ran passed the card.');
+      const states = (await h.stored()).states;
+      assert.equal(states['queued-first'], 'open');
+      assert.equal(states['queued-second'], 'open');
+    } finally {
+      t.close();
+    }
+  });
+
   it('keeps the verdict when the agent revises the card before the session reconnects', async () => {
     const agent = 'return-revised';
     const posted = await returnedWhileAway('revised-return', agent);

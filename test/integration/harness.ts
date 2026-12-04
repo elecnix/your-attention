@@ -134,13 +134,20 @@ export async function triage(h: Harness, name = 'triage'): Promise<{ verdict(ver
     // A call for another card can always be pending, so the wait for the one this caller names has a deadline of its own:
     // a card id no hook call carries fails here, rather than waiting on a socket until the runner gives up.
     async verdictOn(card, v, reason, ms = 5000) {
-      for (let seen = 0; seen < 20; seen += 1) {
-        const ev = await nextBy(ms, `a hook call for card ${card}`);
-        if (ev.card.id !== card) continue;
-        await answer(ev, v, reason);
-        return;
-      }
-      throw new Error(`no hook call for card ${card} arrived`);
+      // Only the call this card carries leaves `calls`: a wait that gave up on its deadline wakes once more when a
+      // later frame arrives, and must not spend a call another wait is still to read.
+      let live = true;
+      const mine = async () => {
+        for (;;) {
+          pump();
+          if (!live) return undefined as never;
+          const found = calls.findIndex((c) => c.card.id === card);
+          if (found >= 0) return calls.splice(found, 1)[0]!;
+          await fill();
+        }
+      };
+      const ev = await within(mine(), ms, `a hook call for card ${card}`, () => { live = false; });
+      await answer(ev, v, reason);
     },
     close: () => ctl.abort(),
   };
@@ -148,10 +155,10 @@ export async function triage(h: Harness, name = 'triage'): Promise<{ verdict(ver
 
 /** A promise, or a rejection once `ms` passes. The timer is cleared when the promise settles, so a wait that answers
  * leaves nothing armed. */
-function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+function within<T>(p: Promise<T>, ms: number, what: string, late?: () => void): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms waiting for ${what}`)), ms);
+    timer = setTimeout(() => { late?.(); reject(new Error(`timed out after ${ms} ms waiting for ${what}`)); }, ms);
   });
   return Promise.race([p, deadline]).finally(() => { if (timer) clearTimeout(timer); });
 }
