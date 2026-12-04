@@ -14,20 +14,26 @@ const HOUR = 60 * MINUTE;
 function state() {
   return {
     cards: [
-      card({ id: 'a1', agent: 'claude:demo', title: 'Deploy the preview to staging?', origin: { harness: 'claude-code', name: 'storage', cwd: '/home/nicolas/Source/acme/api' }, createdAt: NOW - 2 * MINUTE }),
-      card({ id: 'a2', agent: 'pi:5f2a', title: 'Which region goes first?', origin: { harness: 'pi', name: 'release', cwd: '/home/nicolas/Source/acme/release' }, createdAt: NOW - 3 * HOUR }),
-      card({ id: 'a3', agent: 'cli:nightly', title: 'The nightly deploy finished.', origin: { harness: 'cli', name: 'nightly', cwd: '/srv/deploy' }, createdAt: NOW - 26 * HOUR }),
+      card({ id: 'a1', agent: 'claude:demo', title: 'Deploy the preview to staging?', origin: { harness: 'claude-code', name: 'storage', cwd: '/home/nicolas/Source/acme/api', herdrWorkspace: 'api' }, createdAt: NOW - 2 * MINUTE }),
+      card({ id: 'a2', agent: 'pi:5f2a', title: 'Which region goes first?', origin: { harness: 'pi', name: 'release', cwd: '/home/nicolas/Source/acme/release', herdrWorkspace: 'release' }, createdAt: NOW - 3 * HOUR }),
+      card({ id: 'a3', agent: 'cli:nightly', title: 'The nightly deploy finished.', origin: { harness: 'cli', name: 'nightly', cwd: '/srv/deploy', herdrWorkspace: 'release' }, createdAt: NOW - 26 * HOUR }),
     ],
     presence: {
-      'claude:demo': { agent: 'claude:demo', online: true, lastSeen: NOW, origin: { name: 'storage', herdrPane: 'w7:p2' } },
-      'cli:nightly': { agent: 'cli:nightly', online: true, lastSeen: NOW },
+      'claude:demo': { agent: 'claude:demo', online: true, lastSeen: NOW, origin: { name: 'storage', host: 'laptop', herdrPane: 'w7:p2', herdrWorkspace: 'api' } },
+      'claude:docs': { agent: 'claude:docs', online: true, lastSeen: NOW, origin: { name: 'docs', host: 'laptop', herdrPane: 'w7:p3', herdrWorkspace: 'api' } },
+      'cli:nightly': { agent: 'cli:nightly', online: true, lastSeen: NOW, origin: { name: 'nightly', host: 'builder', herdrPane: 'w2:p1', herdrWorkspace: 'release' } },
+      // A session that runs outside herdr, or reports no workspace, joins the group named for that.
+      'opencode:loose': { agent: 'opencode:loose', online: true, lastSeen: NOW, origin: { name: 'chores', host: 'laptop' } },
+      // A session whose connection named no workspace takes the one on its newest card, so a search shows this row under
+      // release; the group named for a session with neither is `opencode:loose` above, which sorts with the rest.
       'pi:5f2a': { agent: 'pi:5f2a', online: false, lastSeen: NOW - 3 * HOUR },
     },
   };
 }
 
-// A story opens the section, since nothing clicks in a story. Its search starts empty, so the list shows the two agents
-// that are online, the connected one first, and the pin of the second reads unpinned. The agent away waits for a search.
+// A story opens the section, since nothing clicks in a story. Its search starts empty, so the list shows the agents that
+// are online now, grouped by the workspace each one runs in and alphabetical inside it, and the agent away waits for a
+// search. The heading of a workspace sends one message to every agent in it.
 export const AllAgentsExpanded = { render: () => mount(h(AllAgents, { state: state(), open: true })) };
 
 // The section as the column shows it most of the time: one line, with how many agents are online now.

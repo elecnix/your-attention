@@ -20,3 +20,28 @@ export async function herdrPlace(pane: string | undefined, herdr: Herdr = runHer
     return {};
   }
 }
+
+/** How often a watch reads the pane again, so a session the person moves to another workspace is grouped where it runs
+ * now. The label a person reads moves rarely, and each read is three herdr calls. */
+const WATCH_EVERY_MS = 60_000;
+
+/** The workspace label of a pane, read ahead of the moment it is asked for: a connection builds its origin synchronously
+ * every 20 seconds, and herdr answers over a child process. The first call starts a read, a call after the interval starts
+ * another, and the getter answers the last label it saw, or nothing before the first answer and after a pane herdr cannot
+ * place. Nothing is asked of herdr without a pane. */
+export function workspaceWatch(pane: string | undefined, herdr: Herdr = runHerdr, everyMs = WATCH_EVERY_MS): () => string | undefined {
+  let label: string | undefined;
+  let readAt = Number.NEGATIVE_INFINITY;
+  let reading = false;
+  const read = (): void => {
+    if (!pane || reading) return;
+    reading = true;
+    herdrPlace(pane, herdr).then((place) => { label = place.herdrWorkspace; }, () => {})
+      .finally(() => { reading = false; readAt = Date.now(); });
+  };
+  read();
+  return () => {
+    if (Date.now() - readAt >= everyMs) read();
+    return label;
+  };
+}

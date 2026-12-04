@@ -87,6 +87,7 @@ describe('GET /v1/agents?q=', () => {
     const { inbox } = busy();
     assert.deepEqual(inbox.findAgents('SERVICE 0042').agents.map((p) => p.agent), ['claude:dead-0042']);
     assert.deepEqual(inbox.findAgents('dead-1999').agents.map((p) => p.agent), ['claude:dead-1999']);
+    assert.deepEqual(inbox.findAgents('devex').agents.map((p) => p.agent), [], 'a row that reported no workspace is found by nothing else');
     const pane = inbox.findAgents('w12:p3');
     assert.equal(pane.agents.length, AGENT_SEARCH_LIMIT);
     assert.equal(pane.more, true, 'the answer says when more rows match than it sends');
@@ -100,6 +101,15 @@ describe('GET /v1/agents?q=', () => {
     const inbox = new Inbox(store, () => NOW);
     store.put<Presence>('presence', 'claude:live', { agent: 'claude:live', online: true, lastSeen: NOW });
     assert.equal(inbox.summaryState().presenceHidden, 0);
+  });
+
+  it('finds a session that left days ago by the workspace it ran in, and whose row the state leaves out', () => {
+    const { store, inbox } = busy();
+    // A row of the hidden ones: the state sends the five a client reads, and this session is among the 3,000 it leaves out.
+    store.put<Presence>('presence', 'claude:dead-1999', { ...row('claude:dead-1999', NOW - 2 * DAY), origin: { ...row('claude:dead-1999', NOW).origin, herdrWorkspace: 'Devex' } });
+    assert.deepEqual(inbox.findAgents('devex').agents.map((p) => p.agent), ['claude:dead-1999']);
+    const shown = inbox.summaryState();
+    assert.equal(shown.presence['claude:dead-1999'], undefined, 'the row the search found is one the state hides');
   });
 
   it('answers nothing for an empty search, and never lists the inbox itself', () => {

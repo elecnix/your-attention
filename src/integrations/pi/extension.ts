@@ -6,7 +6,7 @@ import { Type } from 'typebox';
 import { Client, describeAdvice, describeAnswer, describeHandedOver, describeOpenCards, describeReassigned, describeReturned, describeSentCard, loadConfig, NO_INBOX, waitForConfig } from '../../client.ts';
 import type { NewCard } from '../../core/types.ts';
 import { sealedFields } from '../../core/sealed.ts';
-import { herdrPlace } from '../herdr/place.ts';
+import { herdrPlace, workspaceWatch } from '../herdr/place.ts';
 import { saveAnswerImages } from '../images.ts';
 import { createPromptCards, type PromptEvent } from './prompt.ts';
 import { SecretRequests, type GrantDelivery } from '../secrets.ts';
@@ -100,7 +100,10 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
    * session started with. A session with no identity extension has none, and its name stands in.
    */
   const handle = (): string | undefined => process.env['PI_AGENT_NAME']?.trim() || undefined;
-  const here = (): NewCard['origin'] => origin && { ...origin, name: sessionName(), ...(handle() ? { handle: handle() } : {}) };
+  // The workspace the pane sits in, read ahead: the origin is built synchronously every 20 seconds, and a card carries
+  // the same label, so the Agent section groups this session where it runs.
+  const workspaceOf = workspaceWatch(process.env['HERDR_PANE_ID']);
+  const here = (): NewCard['origin'] => origin && { ...origin, name: sessionName(), ...(workspaceOf() ? { herdrWorkspace: workspaceOf() } : {}), ...(handle() ? { handle: handle() } : {}) };
   /**
    * An announcement from this extension, never the person's own words. pi records it as a message of this extension's
    * type, so a session reads it as a note from a tool and the transcript says who sent it, and an idle session is not

@@ -12,7 +12,7 @@ import { naturalSize, zoomSize, zoomedSvg } from './zoom.js';
 import { CEILINGS, DEFAULT_CEILING, clock, DISMISS, GRANT_IDLE_MS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, sealedNowhere, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
 
 import { agentName, presenceOf, triageState, waitingAnswer } from './queue.js';
-import { agentList, harnessName, searchAgents, visibleAgents, withPresence } from './agents.js';
+import { agentGroups, agentList, harnessName, searchAgents, visibleAgents, workspaceNotice, withPresence } from './agents.js';
 import { linkOutcome } from './details.js';
 import { drawStrips, onPastedChange, pastedImages } from './paste-images.js';
 import { skipAria, skipKeyName } from './shortcuts.js';
@@ -442,10 +442,48 @@ export function unsentDraft(card) {
   return text && text !== 'Empty answer' ? { ...answer, text } : null;
 }
 
+/// The comment the person typed in a card's answer box and has not sent: what a hand-over sends with the card, so what
+// goes is what they see. The box on screen decides which draft to read. A card that brings its own HTML draws that page's
+// comment box, whose draft survives every revision, and the version draft from an earlier drawn body is a box nobody sees.
+export function unsentComment(card) {
+  if (card.html !== undefined) return String(store.get(`draft:${card.id}:comment`) || '').trim();
+  const versions = draftKeys(card.id).map((k) => Number(k.slice(`draft:${card.id}:`.length))).filter((v) => Number.isInteger(v) && v <= card.version);
+  const form = versions.length ? store.get(`draft:${card.id}:${Math.max(...versions)}`) : null;
+  const { comment } = form ? formValues(form) : { comment: '' };
+  return String(comment || '').trim();
+}
+
 /** Forget every draft this device keeps for a card, once it is sent or discarded. */
 export function forgetDrafts(id) {
   for (const k of draftKeys(id)) store.del(k);
   draftsChanged();
+}
+
+/** Forget only the comment a hand-over carried, in the box it came from, which is the one `unsentComment` read. A card
+ * revised between a drawn body and its own HTML keeps drafts for both boxes, and the one not on screen keeps its words. The
+ * version draft also keeps the fields the person picked: only the comment went with the card. */
+export function forgetComment(card) {
+  if (card.html !== undefined) {
+    store.del(`draft:${card.id}:comment`);
+  } else {
+    const versions = draftKeys(card.id).map((k) => Number(k.slice(`draft:${card.id}:`.length))).filter((v) => Number.isInteger(v) && v <= card.version);
+    if (versions.length) {
+      const key = `draft:${card.id}:${Math.max(...versions)}`;
+      const form = store.get(key);
+      if (form && typeof form === 'object') store.set(key, blankComments(form));
+    }
+  }
+  draftsChanged();
+}
+
+/** A form state with every comment field emptied, and everything the person picked left as it was. */
+function blankComments(node) {
+  if (!node || typeof node !== 'object') return node;
+  if (Array.isArray(node)) return node.map(blankComments);
+  return Object.fromEntries(Object.entries(node).map(([k, v]) => {
+    if (k === 'comment' && v && typeof v === 'object' && 'value' in v) return [k, { ...v, value: '' }];
+    return [k, blankComments(v)];
+  }));
 }
 
 const LATE_HEAD = {
@@ -1094,8 +1132,9 @@ export function AgentMessageDialog({ agent, name, onClose, onSent }) {
 
 /** The ways a card goes to an agent the person picks. **Forward** sends a copy with the note they write, and the card
  * stays with its own agent, which keeps the answer. **Hand over** moves the card itself, so its answer goes to the agent
- * they picked, and the agent that had it hears that it moved. */
-export function ForwardCard({ card, state, movable = false }) {
+ * they picked, the agent that had it hears that it moved, and the page hands the move to its `onMoved`, which takes the card
+ * out of the queue: the caller decides what the page does next, since only it knows what the person was looking at. */
+export function ForwardCard({ card, state, movable = false, onMoved }) {
   const [open, setOpen] = React.useState('');
   const [sent, setSent] = React.useState('');
   const holder = agentName(card.agent, state.cards, state.presence);
@@ -1122,23 +1161,35 @@ export function ForwardCard({ card, state, movable = false }) {
     }),
     open === 'hand-over' && h(ForwardDialog, {
       card, state, mode: 'hand-over',
+      // The comment the person typed in the answer box travels with the move, which is what they see in the dialog's note.
+      // The answer box takes more than a hand-over note does, so the note starts from what the dialog can send, and the
+      // dialog says when it cut the comment: the person reads what will be shortened before they send it.
+      note: unsentComment(card).slice(0, MAX_FORWARD_NOTE),
+      // The cut is the answer box's own text, and the person keeps all of it: the page claims the comment travelled only
+      // when the whole of it fitted the note, which is what tells the dialog it left nothing behind.
+      longer: unsentComment(card).length > MAX_FORWARD_NOTE,
+      whole: unsentComment(card).length <= MAX_FORWARD_NOTE,
       onClose: () => setOpen(''),
-      onForwarded: (name, noted) => {
-        setSent(noted ? `Handed over to ${name}, with your note attached. Its answer goes there now.` : `Handed over to ${name}. Its answer goes there now.`);
-        setOpen('');
-      },
+      // The card moved, so there is no line to leave under it: the page moves on, and the card carries the move for the next
+      // time the person opens it. A comment the move carried leaves the answer box, since it has been sent.
+      onForwarded: (_name, _noted, moved, carried) => { if (carried === true) forgetComment(card); setOpen(''); onMoved?.(moved); },
     }));
 }
 
 /** The agents either action can name, as the Agents section lists them: a connection now first, then the ones seen, or
  * heard from on a card, most recently. Each row names the harness and the machine the session reported, so the person
  * picks a session rather than an id. */
-export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forward' }) {
+export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forward', note: typed = '', longer = false, whole = true }) {
   const ref = React.useRef(null);
   const noteRef = React.useRef(null);
   const [to, setTo] = React.useState('');
   const [query, setQuery] = React.useState('');
-  const [note, setNote] = React.useState('');
+  // A hand-over starts from the comment the person typed in the answer box, so the note they send is what they wrote, and
+  // one they empty sends nothing and leaves their comment in the box.
+  const [note, setNote] = React.useState(typed);
+  // The note starts from the first MAX_FORWARD_NOTE characters of a longer comment, so the line under the field speaks for
+  // that text alone: any other note the person writes is their own words, whole.
+  const shortened = longer && note === typed;
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
   const handOver = mode === 'hand-over';
@@ -1165,8 +1216,13 @@ export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forwa
     try {
       const res = await api(`${BASE}v1/cards/${encodeURIComponent(card.id)}/${handOver ? 'hand-over' : 'forward'}`, { to: picked.id, ...(text ? { note: text } : {}) });
       if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) || {}).error || `the inbox answered ${res.status}`);
+      // A hand-over answers with the card as the inbox stored it, which the page reads to take the card out of the queue.
+      const reply = handOver ? await res.json().catch(() => null) : null;
       ref.current?.close();
-      onForwarded(picked.name, !!text);
+      // A hand-over says whether its note carried the typed comment, which is the only case that clears the answer box.
+      // A hand-over says whether it sent the typed comment whole, which is the only case that clears the answer box: a
+      // comment cut to fit the note keeps every word in the box, so nothing the person wrote disappears.
+      onForwarded(picked.name, !!text, reply, !!text && whole && text === typed);
     } catch (err) {
       // A refusal says why in the dialog, and nothing changes: the card stays where it is.
       setError(`The card did not ${handOver ? 'move' : 'go'}: ${String((err && err.message) || err)}`);
@@ -1185,18 +1241,23 @@ export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forwa
         // Command+Enter or Control+Enter sends, as it sends elsewhere on the page.
         onKeyDown: (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(e); },
       })),
+    // The line is true exactly while the note on screen is the shortened text the dialog started with: it goes when the
+    // person empties or edits the note, and comes back if they type the whole comment again.
+    shortened && h('p', { className: 'note forward-shortened', role: 'status' }, `Only the first ${MAX_FORWARD_NOTE} characters go with the card. The rest stays in your answer box.`),
     agents.length > 0 && h('input', {
       type: 'search', className: 'forward-search', value: query, autoComplete: 'off', spellCheck: false,
       'aria-label': 'Search the agents', placeholder: 'Name, id, directory, pane',
       onChange: (e) => setQuery(e.target.value),
     }),
     !agents.length && h('p', { className: 'muted' }, 'No other agent has connected to this inbox or posted a card here.'),
-    matches.length > 0 && h('ul', { className: 'forward-agents' }, matches.map((a) => h('li', { key: a.id, className: a.online ? 'forward-agent' : 'forward-agent offline' },
-      h('label', null,
-        h('input', { type: 'radio', name: handOver ? 'hand-over-agent' : 'forward-agent', value: a.id, checked: to === a.id, onChange: () => setTo(a.id) }),
-        h('span', { className: 'forward-name' }, a.name),
-        h('span', { className: 'forward-facts' }, [harnessName(a.harness), a.host].filter(Boolean).join(' · ')),
-        h('span', { className: `forward-state ${a.status}`, title: a.label }, a.online ? 'Connected now' : a.label))))),
+    matches.length > 0 && h('ul', { className: 'forward-agents' }, agentGroups(matches).map((group) => h('li', { key: group.key, className: 'forward-workspace' },
+      h('div', { className: 'forward-workspace-name' }, group.label),
+      h('ul', { className: 'forward-agents-group' }, group.agents.map((a) => h('li', { key: a.id, className: a.online ? 'forward-agent' : 'forward-agent offline' },
+        h('label', null,
+          h('input', { type: 'radio', name: handOver ? 'hand-over-agent' : 'forward-agent', value: a.id, checked: to === a.id, onChange: () => setTo(a.id) }),
+          h('span', { className: 'forward-name' }, a.name),
+          h('span', { className: 'forward-facts' }, [harnessName(a.harness), a.host].filter(Boolean).join(' · ')),
+          h('span', { className: `forward-state ${a.status}`, title: a.label }, a.online ? 'Connected now' : a.label)))))))),
     agents.length > 0 && !matches.length && h('p', { className: 'muted' }, query.trim()
       ? 'No agent matches this search.'
       : 'No agent is connected now. Type a name to find one that is offline.'),
@@ -2201,9 +2262,9 @@ export function AllAgents({ state, pins = [], onTogglePin = () => {}, open: star
         onChange: (e) => setQuery(e.target.value),
       }),
       someone && (matches.length
-        ? h('ul', { className: 'agents-list', 'aria-label': AGENTS_LABEL }, matches.map((a) => h(AgentRow, {
-          key: a.id, agent: a, pinned: pinnedAgent(a.id), showId: sameName(a), onTogglePin,
-          writing: writing === a.id, onWrite: () => setWriting((now) => (now === a.id ? null : a.id)), onClose: () => setWriting(null),
+        ? h('ul', { className: 'agents-list', 'aria-label': AGENTS_LABEL }, agentGroups(matches).map((group) => h(WorkspaceGroup, {
+          key: group.key, group, pinnedAgent, sameName, onTogglePin,
+          writing, onWrite: (id) => setWriting((now) => (now === id ? null : id)), onClose: () => setWriting(null),
         })))
         : h('p', { className: 'note muted' }, query.trim()
           ? 'No agent matches this search.'
@@ -2211,6 +2272,67 @@ export function AllAgents({ state, pins = [], onTogglePin = () => {}, open: star
       // The inbox answers a search with the agents it saw most recently, so a broad word says the list is cut.
       found.more && h('p', { className: 'note muted agents-more' }, 'More agents match this search. Type more of the name to narrow it.'),
       !someone && h('p', { className: 'note muted' }, 'Nobody to send to: no agent has connected to this inbox yet.')));
+}
+
+/** One workspace of the list, with the agents that run in it indented under its heading. The heading sends one message
+ * to every agent of the workspace that is online now, and its confirmation names each one, so a person who meant the
+ * whole workspace reads whom the cards went to. An agent with no workspace sits in the group named for that, which is no
+ * workspace to send a message to as a whole, and only offers its rows. */
+function WorkspaceGroup({ group, pinnedAgent, sameName, onTogglePin, writing, onWrite, onClose }) {
+  const [text, setText] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+  const [result, setResult] = React.useState(null);
+  // The agents a card reaches now: a workspace whose rows are all offline, which a search shows, sends to none.
+  const online = group.agents.filter((a) => a.online);
+  // A group of agents that reported no workspace is no place to write to as a whole, so only a workspace offers that.
+  const whole = group.workspace !== null && online.length > 0;
+  const composeKey = `workspace:${group.key}`;
+  const draft = text.trim();
+  async function sendAll(e) {
+    e.preventDefault();
+    if (!draft || busy) return;
+    const sent = draft;
+    setBusy(true);
+    setResult(null);
+    const outcomes = [];
+    // One card per agent, in the order of the list, so the line under the heading names them as the rows read.
+    for (const agent of online) {
+      try {
+        const body = await sendAgentCard(agent.id, sent);
+        outcomes.push({ name: agent.name, deliveredAt: body.deliveredAt });
+      } catch (err) {
+        outcomes.push({ name: agent.name, error: String((err && err.message) || err) });
+      }
+    }
+    setText((current) => (current.trim() === sent ? '' : current));
+    setResult({ ok: outcomes.every((o) => !o.error), message: workspaceNotice(group.label, outcomes) });
+    setBusy(false);
+  }
+  const names = online.map((a) => a.name).join(', ');
+  return h('li', { className: group.workspace === null ? 'agent-workspace unnamed' : 'agent-workspace', 'data-workspace': group.key },
+    h('div', { className: 'workspace-line' },
+      h('span', { className: 'workspace-name', title: group.workspace === null ? 'Its session reported no herdr workspace' : group.key }, group.label),
+      // A workspace is a recipient of its own, so one message reaches every agent in it that is online now.
+      whole && h('button', {
+        type: 'button', className: 'btn workspace-send', 'aria-expanded': writing === composeKey,
+        'aria-label': `Send a card to the ${online.length === 1 ? 'agent' : `${online.length} agents`} of ${group.label} online now`,
+        onClick: () => onWrite(composeKey),
+      }, online.length === 1 ? 'Send' : `Send to all ${online.length}`)),
+    whole && writing === composeKey && h('form', { className: 'agent-compose workspace-compose', onSubmit: sendAll },
+      h('textarea', {
+        rows: 2, 'aria-label': `Message to ${group.label}`, value: text, placeholder: `Message to ${names}`,
+        onChange: (e) => setText(e.target.value),
+        onKeyDown: (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) sendAll(e); },
+      }),
+      h('p', { className: 'workspace-recipients muted' }, `Goes to ${names}.`),
+      h('div', { className: 'agent-compose-actions' },
+        h('button', { type: 'submit', className: 'btn primary', disabled: busy || !draft }, busy ? 'Sending\u2026' : 'Send'),
+        h('button', { type: 'button', className: 'btn', onClick: () => { onClose(); setResult(null); } }, 'Cancel'))),
+    result && h('p', { className: result.ok ? 'note ok agent-result' : 'note warn agent-result', role: 'status' }, result.message),
+    h('ul', { className: 'agents-group', 'aria-label': group.label }, group.agents.map((a) => h(AgentRow, {
+      key: a.id, agent: a, pinned: pinnedAgent(a.id), showId: sameName(a), onTogglePin, writing: writing === a.id,
+      onWrite: () => onWrite(a.id), onClose,
+    }))));
 }
 
 /** One agent of the list: the name its session reports, its id, what presence says, and where its newest card said it

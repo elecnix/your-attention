@@ -26,7 +26,7 @@ import { envRequireCard, holdsCard, minuteMs, NO_CARD, ruleFromView } from '../r
 import { fileStore, stretchFile } from './card-stretch.ts';
 import { channelEnabled, harnessArgs } from './channel-flag.ts';
 import { boxState, runHerdr } from '../herdr/approve.ts';
-import { herdrPlace } from '../herdr/place.ts';
+import { herdrPlace, workspaceWatch } from '../herdr/place.ts';
 import { cardTools } from '../tools.ts';
 
 const log = (...a: unknown[]): void => console.error('[your-attention]', ...a);
@@ -55,9 +55,12 @@ const origin = { harness: 'claude-code', session, host: os.hostname(), cwd: proc
 /** What this session reports about itself: its name, which a /rename changes while it runs, and the handle an identity
  * plugin gave it at session start. Both are read again on each use, so a rename or a file written after this channel
  * started still reaches the inbox, and neither is invented when the inbox knows neither. */
+// The workspace the pane sits in, read ahead: this origin is built synchronously on each stream tick, and the same label
+// rides on every card, so the Agents section groups this session where it runs.
+const workspaceOf = workspaceWatch(pane);
 const reported = () => {
-  const [name, handle] = [sessionName.read(), agentHandle(session)];
-  return { ...origin, ...(name ? { name } : {}), ...(handle ? { handle } : {}) };
+  const [name, handle, workspace] = [sessionName.read(), agentHandle(session), workspaceOf()];
+  return { ...origin, ...(name ? { name } : {}), ...(handle ? { handle } : {}), ...(workspace ? { herdrWorkspace: workspace } : {}) };
 };
 // Claude Code discards every channel notification of a session started without one of its two channels options, so
 // the inbox shows that this session cannot receive an answer. An unreadable command line claims nothing.

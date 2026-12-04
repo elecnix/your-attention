@@ -307,3 +307,5 @@ rm -f "$header"
 A GitHub Actions token is refused by that endpoint, so upload with a user token. Attach the picture to the pull request it belongs to before marking it ready, because a reviewer opens the body when the merge comes up.
 
 Open the pull request as a draft, and mark it ready once the checks above are green. Cite reviews each pull request and reads this file, so a change that breaks a principle in PRINCIPLES.md is a request to amend the principle in the same pull request.
+
+Cite posts its threads as its check completes, so a lane that merges on Cite waits for that check to finish. It then reads the thread list again a full cycle later, and merges only with every thread resolved. [.github/cite.yml](.github/cite.yml) states the same rule beside the reviewer's scope.

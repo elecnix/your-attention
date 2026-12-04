@@ -1,5 +1,9 @@
 # What Cite reviews here.
 #
+# Cite posts its threads as its check completes, so the lane that merges on this check waits for it to complete,
+# reads the thread list again a full cycle later, and merges only with every thread resolved. AGENTS.md, under
+# Pull requests, states the same rule for the person who opens the pull request.
+#
 # Cite reads this file from the pull request's base ref, so a change cannot
 # rewrite its own review. `model/` holds TLA+ specifications, and this reviewer
 # cannot evaluate them: on #309 it reported COULD_NOT_EVALUATE with

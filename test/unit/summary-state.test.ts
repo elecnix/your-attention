@@ -6,6 +6,7 @@ import { createHandler } from '../../src/core/http.ts';
 import { Inbox } from '../../src/core/inbox.ts';
 import { MemoryStorage } from '../../src/core/storage.ts';
 import type { CardSummary } from '../../src/core/summary.ts';
+import { buildQueue } from '../../web/queue.js';
 
 const LIMIT = 50;
 import type { Answer, Card } from '../../src/core/types.ts';
@@ -23,6 +24,25 @@ async function setup(store = new MemoryStorage(), shownCardLimit?: number) {
   const state = async () => (await call<State>('GET', '/v1/state', owner)).body;
   return { inbox, store, call, owner, agent, state };
 }
+
+describe('a summary an inbox stored before the origin kept where the session runs', () => {
+  it('is written again once from the store a version 3 lane left, and keeps the person\'s move beside the two new fields', async () => {
+    const store = new MemoryStorage();
+    const now = Date.now();
+    const move = { from: 'claude:kid', to: 'claude:lead', at: now, why: 'the person handed it over', by: 'person' as const };
+    const card = { id: 'moved', agent: 'claude:lead', kind: 'ask' as const, title: 'Moved', priority: 'now', deliver: 'stream' as const, version: 1, createdAt: now, updatedAt: now, replies: [], reassignedFrom: [move], origin: { name: 'release', host: 'builder', herdrWorkspace: 'api' } };
+    store.put('cards', 'moved', card satisfies Card);
+    // The row version 3 wrote: the person's move, and neither field of this change.
+    store.put('summaries', 'moved', { ...card, lastPersonMove: move, lastReassignment: move, origin: { name: 'release' }, rev: 'old' });
+    store.put('meta', 'summaries', { key: 'summaries', version: 3 });
+    const { state } = await setup(store);
+    const written = store.get<CardSummary>('summaries', 'moved')!;
+    assert.deepEqual(written.origin, { name: 'release', host: 'builder', herdrWorkspace: 'api' });
+    assert.deepEqual(written.lastPersonMove, move, 'the rewrite keeps the field version 3 added');
+    // The queue draws it with the cards the person is done with, so nothing of theirs waits on it.
+    assert.deepEqual(buildQueue((await state()) as never, 'none', []).pending, []);
+  });
+});
 
 describe('the state sends card summaries', () => {
   it('sends what the queue needs and none of the card\'s content', async () => {

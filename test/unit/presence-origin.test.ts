@@ -247,3 +247,18 @@ describe('an event stream whose origin can change', () => {
     }
   });
 });
+
+describe('the workspace a session reports reaches the presence row', () => {
+  it('keeps the herdr workspace with the fields that label the session and open its pane', () => {
+    // The Agents section groups the rows by workspace, and a connection is the only place a session says which one it
+    // runs in: a row that dropped the label would put every agent in the unnamed group.
+    const { inbox, agentA } = setup();
+    inbox.connect(agentA, 's1', () => {}, undefined, { origin: { harness: 'pi', session: 's1', name: 'release prep', host: 'laptop', herdrPane: 'w3:p2', herdrWorkspace: 'Devex', herdrTab: 'ya-417' } });
+    assert.deepEqual(inbox.state().presence['s1']?.origin, { harness: 'pi', session: 's1', name: 'release prep', host: 'laptop', herdrPane: 'w3:p2', herdrWorkspace: 'Devex' });
+    // A session the person moves to another workspace reports it while it runs, and the row follows.
+    assert.equal(inbox.reportOrigin(agentA, 's1', { harness: 'pi', session: 's1', name: 'release prep', host: 'laptop', herdrPane: 'w3:p2', herdrWorkspace: 'Docs' }), true);
+    assert.equal(inbox.state().presence['s1']?.origin?.herdrWorkspace, 'Docs');
+    // The tab label is a card's, not a row's: the list groups by the workspace alone.
+    assert.equal((inbox.state().presence['s1']?.origin as Record<string, unknown> | undefined)?.['herdrTab'], undefined);
+  });
+});
