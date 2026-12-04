@@ -208,4 +208,33 @@ describe('a card triage sends back while its session is away', () => {
       }
     }
   });
+
+  it('fails with its own error when no hook call carries the card it names', async () => {
+    const t = await triage(h);
+    try {
+      // Nothing posts a card called `absent`, so no hook call will ever carry it. The wait names its own deadline instead
+      // of blocking on the stream until the runner gives up.
+      await assert.rejects(t.verdictOn('absent', 'pass', 'Every check that ran passed the card.'), /timed out after \d+ ms waiting for a hook call for card absent/);
+    } finally {
+      t.close();
+    }
+  });
+
+  it('keeps the agent credential out of a returned card, in its event and in its detail', async () => {
+    const agent = 'return-no-token';
+    const posted = await returnedWhileAway('no-token', agent);
+    // The notice stores the credential that may acknowledge it, and no client reads it: the event carries a card built by
+    // `publicCard`, and the detail route answers the same card.
+    const detail = await h.owner('GET', '/v1/cards/no-token');
+    const body = (await detail.json()) as { card: Card & { returnNotice?: { token?: string; at?: number } } };
+    assert.equal(body.card.returnNotice?.at, posted.closed?.at, 'the notice is there');
+    assert.equal(body.card.returnNotice?.token, undefined, 'the detail carries no notice token');
+    const watcher = here(new Client({ url: h.server.url, token: h.agentToken }), agent);
+    try {
+      const ev = await watcher.waitFor('returned');
+      assert.equal((ev.card as { returnNotice?: { token?: string } }).returnNotice?.token, undefined, 'the event carries no notice token');
+    } finally {
+      watcher.stop();
+    }
+  });
 });

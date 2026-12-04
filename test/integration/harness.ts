@@ -96,9 +96,11 @@ export async function triage(h: Harness, name = 'triage'): Promise<{ verdict(ver
     async verdict(v, reason) { await answer(await next(), v, reason); },
     // The stream can carry calls for cards another test posted, so a caller that names its card answers that call and
     // leaves the others pending: a verdict sent to the wrong card closes a card the test never meant to return.
+    // A call for another card can always be pending, so the wait for the one this caller names has a deadline of its own:
+    // a card id no hook call carries fails here, rather than waiting on a socket until the runner gives up.
     async verdictOn(card, v, reason) {
       for (let seen = 0; seen < 20; seen += 1) {
-        const ev = await next();
+        const ev = await within(next(), 5000, `a hook call for card ${card}`);
         if (ev.card.id !== card) continue;
         await answer(ev, v, reason);
         return;
@@ -107,6 +109,16 @@ export async function triage(h: Harness, name = 'triage'): Promise<{ verdict(ver
     },
     close: () => ctl.abort(),
   };
+}
+
+/** A promise, or a rejection once `ms` passes. The timer is cleared when the promise settles, so a wait that answers
+ * leaves nothing armed. */
+function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms waiting for ${what}`)), ms);
+  });
+  return Promise.race([p, deadline]).finally(() => { if (timer) clearTimeout(timer); });
 }
 
 /** One connection and the events it received, in an array nothing else writes. `waitFor` waits on that array alone, so a
