@@ -1,12 +1,11 @@
 // The AskUserQuestion hooks: a card opens with the terminal dialog, and closes however the dialog ends. A weak
 // question is denied before the dialog opens, so the agent revises it instead of the person seeing it.
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import type { Card } from '../../src/core/types.ts';
 import { readHome } from '../../src/node/home.ts';
-import { runHook, start, until, type Harness } from './harness.ts';
+import { runHook, start, triage, until, type Harness } from './harness.ts';
 
 let h: Harness;
 before(async () => { h = await start(); });
@@ -15,41 +14,6 @@ after(async () => { await h.stop(); });
 // The hook runs as its own process, as Claude Code runs it. The inbox is in this process, so the spawn must not block.
 const hook = (mode: string, input: Record<string, unknown>, env: Record<string, string> = {}): Promise<{ status: number | null; out: string }> =>
   runHook(h, mode, input, { env });
-
-/** A card.created extension that holds its stream open, so the next question is screened rather than skipped. Its
- * `verdict` sends the answer for the card the hook posts, while the hook is still waiting for it. Each test connects
- * under its own name, so a call another test left pending is not resent to this one. */
-async function triage(name: string): Promise<{ verdict(verdict: 'pass' | 'return' | 'hold', reason: string): Promise<void>; close(): void }> {
-  const token = fs.readFileSync(path.join(h.home, 'extension-token'), 'utf8').trim();
-  const ctl = new AbortController();
-  const res = await fetch(`${h.server.url}/v1/extensions/stream?name=${name}&hooks=card.created&policy=fail-open&timeoutMs=120000&screen=new`, { headers: { authorization: `Bearer ${token}` }, signal: ctl.signal });
-  const reader = res.body!.getReader();
-  const dec = new TextDecoder();
-  let buf = '';
-  const next = async (): Promise<{ request: string; card: Card }> => {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) throw new Error('the extension stream ended');
-      buf += dec.decode(value, { stream: true });
-      let end: number;
-      while ((end = buf.indexOf('\n\n')) >= 0) {
-        const data = buf.slice(0, end).split('\n').find((l) => l.startsWith('data: '));
-        buf = buf.slice(end + 2);
-        if (!data) continue;
-        const ev = JSON.parse(data.slice(6)) as { type: string; hook?: string; id?: string; card?: Card };
-        if (ev.type === 'hook' && ev.hook === 'card.created') return { request: ev.id!, card: ev.card! };
-      }
-    }
-  };
-  return {
-    async verdict(v, reason) {
-      const ev = await next();
-      const r = await fetch(`${h.server.url}/v1/hooks/${ev.request}`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ verdict: v, reason }) });
-      assert.equal(r.status, 200);
-    },
-    close: () => ctl.abort(),
-  };
-}
 
 const pending = (sid: string): string | undefined => readHome(path.join('claude', `${sid}.pending`), h.home);
 const deny = (out: string): { hookEventName: string; permissionDecision: string; permissionDecisionReason: string } | undefined =>
@@ -68,7 +32,7 @@ function expectDeny(r: { status: number | null; out: string }, reason: RegExp): 
 /** Ask a question while an extension holds the stream, send one verdict, and give the hook's result. The extension
  * closes once the hook has finished, so a pass or a deny both end in the same place. */
 async function screened(sid: string, question: string, verdict: 'pass' | 'return' | 'hold', reason: string): Promise<{ status: number | null; out: string }> {
-  const t = await triage(`triage-${sid}`);
+  const t = await triage(h, `triage-${sid}`);
   try {
     const running = hook('ask-pre', ask(sid, question), { YOUR_ATTENTION_ASK_WAIT_MS: '5000' });
     await t.verdict(verdict, reason);
@@ -138,7 +102,7 @@ describe('a question under triage', () => {
   });
 
   it('leaves a card held when the hold arrives after the wait, since its dialog is already open', async () => {
-    const t = await triage('triage-s12');
+    const t = await triage(h, 'triage-s12');
     try {
       const r = await hook('ask-pre', ask('s12', 'Late hold?'), { YOUR_ATTENTION_ASK_WAIT_MS: '400' });
       assert.equal(r.status, 0);
@@ -166,7 +130,7 @@ describe('a question under triage', () => {
   });
 
   it('lets the dialog open when triage does not answer in time, and keeps the pending file', async () => {
-    const t = await triage('triage-s9');
+    const t = await triage(h, 'triage-s9');
     try {
       const started = Date.now();
       const r = await hook('ask-pre', ask('s9', 'Slow triage?'), { YOUR_ATTENTION_ASK_WAIT_MS: '400' });

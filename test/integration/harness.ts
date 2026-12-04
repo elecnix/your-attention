@@ -61,10 +61,10 @@ export async function start(extra: Partial<ServeOptions> = {}): Promise<Harness>
 
 /** A card.created extension on its own connection, which answers the hook for one card as triage does. Each turn of the
  * stream gives the next hook call, and `verdict` answers it, so a test reads or returns one card at a time. */
-export async function triage(h: Harness): Promise<{ verdict(verdict: 'pass' | 'return' | 'hold', reason: string): Promise<void>; close(): void }> {
+export async function triage(h: Harness, name = 'triage'): Promise<{ verdict(verdict: 'pass' | 'return' | 'hold', reason: string): Promise<void>; close(): void }> {
   const token = fs.readFileSync(path.join(h.home, 'extension-token'), 'utf8').trim();
   const ctl = new AbortController();
-  const res = await fetch(`${h.server.url}/v1/extensions/stream?name=triage&hooks=card.created&policy=fail-open&timeoutMs=120000&screen=new`, { headers: { authorization: `Bearer ${token}` }, signal: ctl.signal });
+  const res = await fetch(`${h.server.url}/v1/extensions/stream?name=${name}&hooks=card.created&policy=fail-open&timeoutMs=120000&screen=new`, { headers: { authorization: `Bearer ${token}` }, signal: ctl.signal });
   const reader = res.body!.getReader();
   const dec = new TextDecoder();
   let buf = '';
