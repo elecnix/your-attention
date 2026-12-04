@@ -280,5 +280,19 @@ describe('a card triage sends back while its session is away', () => {
     } finally {
       after.stop();
     }
+    // A revision after the acknowledgment keeps the read notice, and a retried acknowledgment still finds it: the verdict
+    // does not come back, and the acknowledgement that clears it stays idempotent.
+    await client.patch('revised-return', [{ old: 'warehouse', new: 'depot' }], 'title');
+    const reRead = await getCard('revised-return');
+    assert.equal(reRead.returnNotice?.readAt !== undefined, true, 'the read notice survives a revision');
+    await client.ackReturn({ card: { id: 'revised-return' }, at: posted.closed!.at });
+    const quiet = here(new Client({ url: h.server.url, token: h.agentToken }), agent);
+    try {
+      await quiet.waitFor('hello');
+      await new Promise((r) => setTimeout(r, 200));
+      assert.deepEqual(quiet.events.filter((e) => e.type === 'returned'), [], 'a revision never brings back a verdict the session read');
+    } finally {
+      quiet.stop();
+    }
   });
 });
