@@ -61,14 +61,15 @@ export async function start(extra: Partial<ServeOptions> = {}): Promise<Harness>
 
 /** Wait until `check` returns a value, or fail after `ms`, saying what it waited for. A wait names its condition with
  * `what` when a test's reader would not recognize it from the check alone, and the check's own source stands in when it
- * does, so a bare "timed out" never names nothing. */
-export async function until<T>(check: () => T | undefined | Promise<T | undefined>, ms = 5000, what = source(check)): Promise<T> {
+ * does, so a bare "timed out" never names nothing. When `what` is a function, the timeout calls it, so it can quote a log
+ * that filled while the wait ran. */
+export async function until<T>(check: () => T | undefined | Promise<T | undefined>, ms = 5000, what: string | (() => string) = source(check)): Promise<T> {
   const started = Date.now();
   for (;;) {
     const v = await check();
     if (v !== undefined && v !== false) return v;
     const waited = Date.now() - started;
-    if (waited > ms) throw new Error(`timed out after ${waited} ms of ${ms} ms waiting for ${what}`);
+    if (waited > ms) throw new Error(`timed out after ${waited} ms of ${ms} ms waiting for ${typeof what === 'function' ? what() : what}`);
     await new Promise((r) => setTimeout(r, 50));
   }
 }

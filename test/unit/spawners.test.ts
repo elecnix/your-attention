@@ -463,6 +463,26 @@ describe('a spawner token that the owner revokes', () => {
   });
 });
 
+describe('a spawner token that the owner revokes while a request is sent', () => {
+  it('ends the request rather than send its key to another spawner, which never saw it', async () => {
+    const { inbox } = setup();
+    postCard(inbox);
+    const me = await pairSpawner(inbox, 'bw', ['hawthorne']);
+    await dial(inbox, me, 'sp-1', ['hawthorne']);
+    const other = await pairSpawner(inbox, 'next', ['hawthorne']);
+    const sb = await dial(inbox, other, 'sp-2', ['hawthorne']);
+    const r = inbox.requestStart(owner, 'c1', { why: 'answer' });
+    assert.equal(inbox.spawners.start(r.id)?.state, 'sent');
+    assert.equal(inbox.spawners.start(r.id)?.spawner, 'sp-1');
+    inbox.revokeToken(me.token);
+    const ended = inbox.spawners.start(r.id);
+    assert.equal(ended?.state, 'failed', 'the removed spawner may have begun the start');
+    assert.equal(ended?.last?.reason, 'spawner removed');
+    assert.equal(sb.ws.of('start').length, 0, 'the other spawner never receives that key');
+    assert.equal(inbox.requestStart(owner, 'c1', { why: 'answer' }).key, 'c1:2');
+  });
+});
+
 describe('a spawner token on an agent socket', () => {
   it('closes with 4403 when the caller came from the upgrade header', async () => {
     const { inbox } = setup();

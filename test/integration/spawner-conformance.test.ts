@@ -106,7 +106,7 @@ after(async () => {
 
 describe('the reference spawner against your own inbox', () => {
   it('says hello with its hosts, its own machine and the harnesses it has', async () => {
-    const row = await until(async () => (await spawners()).find((s) => s.id === 'ref-1' && s.connected), 10_000, `the spawner to connect; its log: ${log}`);
+    const row = await until(async () => (await spawners()).find((s) => s.id === 'ref-1' && s.connected), 10_000, () => `the spawner to connect; its log: ${log}`);
     assert.equal(row.self, 'hawthorne');
     assert.ok(row.harnesses.includes('claude'));
   });
@@ -114,7 +114,7 @@ describe('the reference spawner against your own inbox', () => {
   it('resumes a session it has the transcript of, and reports each step', async () => {
     assert.equal((await card('c1', '8d93')).status, 201);
     assert.equal((await h.owner('POST', '/v1/cards/c1/start', {})).status, 201);
-    const [r] = await until(async () => { const s = await startOf('c1'); return s[0]?.state === 'started' ? s : undefined; }, 10_000, `a started request; spawner log: ${log}`);
+    const [r] = await until(async () => { const s = await startOf('c1'); return s[0]?.state === 'started' ? s : undefined; }, 10_000, () => `a started request; spawner log: ${log}`);
     assert.deepEqual(r?.frames.map((f) => f.type), ['start-accepted', 'start-started']);
     assert.equal(r?.frames[1]?.place, 'tmux:ya-8d93');
     assert.ok(tmuxLog().includes(`new-session -d -s ya-8d93 -c ${path.join(dir, 'work')} claude --resume 8d93`), tmuxLog().join('\n'));
@@ -136,7 +136,7 @@ describe('the reference spawner against your own inbox', () => {
     await h.owner('POST', '/v1/cards/c3/start', {});
     assert.equal((await startOf('c3'))[0]?.state, 'stored');
     runSpawner();
-    await until(async () => (await startOf('c3'))[0]?.state === 'started', 10_000, `the stored start to go after the reconnect; spawner log: ${log}`);
+    await until(async () => (await startOf('c3'))[0]?.state === 'started', 10_000, () => `the stored start to go after the reconnect; spawner log: ${log}`);
     const [first] = await until(async () => { const s = await startOf('c1'); return s[0]?.reported ? s : undefined; }, 10_000);
     assert.equal(first?.reported?.state, 'started', 'start-state reports what the spawner has on record');
   });

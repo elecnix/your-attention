@@ -221,8 +221,8 @@ export class Spawners {
     if (row) this.store.put<SpawnerRow>('spawners', id, { ...row, connected: false, leftAt: this.now() });
   }
 
-  /** The owner revoked a token: its sockets close, and its rows go. A request one of them held passes to the next
-   * candidate, or waits for one. */
+  /** The owner revoked a token: its sockets close, and its rows go. A request one of them held but never received
+   * passes to the next candidate, or waits for one, and a request it received ends. */
   dropToken(token: string): void {
     for (const row of this.list().filter((r) => r.token === token)) {
       this.links.get(row.id)?.link.close(4401, 'the owner removed this spawner');
@@ -230,14 +230,15 @@ export class Spawners {
       this.store.delete('spawners', row.id);
       for (const r of this.starts()) {
         if (r.spawner !== row.id) continue;
-        // A spawner that accepted or queued a request can report nothing more once its token is gone, and it may have
-        // begun the start, so the inbox ends the request instead of passing it on: the person's next act opens a new key.
-        if (r.state === 'accepted' || r.state === 'queued') {
+        // A spawner that received a request can report nothing more once its token is gone, and it may have begun the
+        // start, so the inbox ends the request instead of passing its key to a spawner that never saw it: the person's
+        // next act opens a new key. Only a request the inbox never sent moves on.
+        if (r.state === 'sent' || r.state === 'accepted' || r.state === 'queued') {
           const step: StartStep = { type: 'start-failed', at: this.now(), spawner: row.id, reason: 'spawner removed', detail: 'the owner removed the spawner that held this request' };
           this.put({ ...r, state: 'failed', frames: [...r.frames, step].slice(-MAX_STEPS), last: step });
           continue;
         }
-        if (r.state !== 'stored' && r.state !== 'sent') continue;
+        if (r.state !== 'stored') continue;
         const next = this.target(r.host, r.harness, r.tried).id;
         if (next) this.send(this.hold(r, next));
         else this.put({ ...withoutSpawner(r), state: 'stored' });
