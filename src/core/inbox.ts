@@ -1292,13 +1292,15 @@ export class Inbox {
       if (only.to && (card.agent !== only.agent || !this.tokenCarries(card, only.token))) continue;
       const subs = only.to ? [only.to] : this.streamsUnder(card.agent, card.token);
       if (!subs.length) continue;
-      const by = notice.by ?? card.triage?.by;
-      const extension = notice.extension ?? card.triage?.by;
+      // The sender and the extension come from the notice alone. `card.triage.by` names the extensions that screened the card
+      // on card.created, which is a different fact: an extension on card.changed that returns a card triage passed is not
+      // triage, and a card triage skipped has no extension at all.
       const ev: AgentEvent = {
         // The id names the return, not the send, so a session that reconnects before acknowledging reads the verdict once:
         // a client drops an event id it has already delivered, as it drops a copy of an answer.
-        type: 'returned', id: returnEventId(card.id, notice.at), card: publicCard(card), reason: card.closed.outcome, ...(by ? { by } : {}),
-        ...(extension ? { extension } : {}), ...(notice.pushback ? { pushback: notice.pushback } : {}),
+        type: 'returned', id: returnEventId(card.id, notice.at), card: publicCard(card), reason: card.closed.outcome,
+        ...(notice.by ? { by: notice.by } : {}), ...(notice.extension ? { extension: notice.extension } : {}),
+        ...(notice.pushback ? { pushback: notice.pushback } : {}),
       };
       for (const send of subs) send(ev);
     }

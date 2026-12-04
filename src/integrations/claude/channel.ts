@@ -382,11 +382,13 @@ function listen(client: Client): void {
       return;
     }
     if (ev.type === 'returned') {
-      await notify(describeReturned(ev), { card_id: ev.card.id });
-      // The inbox sends the verdict on each connection until the session acknowledges it, so a session that was away when
-      // triage answered still hears it. The acknowledgment goes once the notice is pushed, as a departure's does.
+      // The inbox sends the verdict on each connection until the session acknowledges it, so the acknowledgment waits
+      // until Claude Code holds the notification, as it waits for a departure's. A push the session never shows is not
+      // acknowledged, and the next connection carries the verdict again.
       const at = ev.card.closed?.at;
-      if (at !== undefined) await client.ackReturn({ card: { id: ev.card.id }, at }).catch((e: Error) => log('return not acknowledged:', e.message));
+      if (at === undefined) { await notify(describeReturned(ev), { card_id: ev.card.id }); return; }
+      // The note names the receipt, as every other notice this channel pushes does, so the transcript check finds it.
+      await pushUntilSeen('return', ev.card.id, ev.id, `[your-attention ${ev.id}] ${describeReturned(ev)}`, () => client.ackReturn({ card: { id: ev.card.id }, at }, ev), () => client.releaseReturn(ev));
       return;
     }
     if (ev.type === 'advice') {

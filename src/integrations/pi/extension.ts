@@ -227,15 +227,18 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
         // A new rule may move the next ask, or turn the asks on or off.
         if (ev.type === 'settings') return asks.resync();
         if (ev.type === 'guidance' || ev.type === 'returned' || ev.type === 'advice') {
+          // A return's note names its receipt, as an answer's and a notice's do, because the acknowledgment waits until that
+          // text appears in the model's context.
           const note = ev.type === 'guidance'
             ? `[your-attention] The person approved new card guidance, version ${ev.guidance.version}. Follow it from now on:\n${ev.guidance.text}`
-            : `[your-attention] ${ev.type === 'advice' ? describeAdvice(ev) : describeReturned(ev)}`;
+            : ev.type === 'returned' ? `[your-attention ${ev.id}] ${describeReturned(ev)}`
+              : `[your-attention] ${describeAdvice(ev)}`;
           announce(note, ev.type === 'guidance' ? { guidance: String(ev.guidance.version) } : { card_id: ev.card.id });
-          // A triage return reaches this session on each connection until it is acknowledged, so a session that was away
-          // when triage answered still hears the verdict.
+          // A return reaches this session on each connection until the model's context holds its notice, as a notice of a
+          // change of hands does, so the acknowledgment waits for the receipt instead of going out with the announcement.
           if (ev.type === 'returned') {
             const at = ev.card.closed?.at;
-            if (at !== undefined) client.ackReturn({ card: { id: ev.card.id }, at }).catch((e: Error) => log('return not acknowledged:', e.message));
+            if (at !== undefined) pending.set(ev.id, () => client.ackReturn({ card: { id: ev.card.id }, at }, ev));
           }
           return;
         }
