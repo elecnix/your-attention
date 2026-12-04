@@ -202,10 +202,23 @@ export function exportLines(reply: Record<string, unknown> | undefined, masker: 
   if (!names.length) return fail('no grant of this session is live any more');
   return [
     ...names.map((n) => `export ${n}=${shellQuote(String((env as Record<string, unknown>)[n]))}`),
-    // Every byte the command writes passes through the masker, so even a shell that dies shows no value. A harness that
-    // stops reading at the shell's exit and masks the result itself asks for no masker, since the masked bytes would
-    // reach nobody.
-    ...(masker.length ? [`exec > >(${[...masker, ...names].map(shellQuote).join(' ')}) 2>&1`] : []),
+    // Every byte the command writes passes through the masker, so even a shell that dies shows no value. The command
+    // writes into a file the shell owns, and the exit trap runs the masker on it in the foreground before the shell
+    // exits: a harness reads a tool result until the shell exits, so a masker still holding bytes after that would
+    // write where nobody reads, which is issue #441. A harness that masks the result itself asks for no masker.
+    ...(masker.length ? [
+      // `mktemp` makes the name unpredictable and the file private, so no other user can read the raw output while the
+      // masker waits to scrub it, and a planted symlink cannot redirect the write into somebody's file.
+      `__ya_out=$(mktemp "\${TMPDIR:-/tmp}/ya-out.XXXXXX") || { echo ` + shellQuote('your-attention: this command did not run, because its output cannot be masked here') + ` >&2; false; }`,
+      'chmod 600 "$__ya_out" 2>/dev/null',
+      `__ya_mask() { ${[...masker, ...names].map(shellQuote).join(' ')} < "$1"; }`,
+      // The trap lives here rather than in rewrite(), because a caller that wraps this output in its own shell has to
+      // flush it too: pi runs the lines for a background tool without rewrite's block, and its log would stay empty.
+      `__ya_flush() { if [ -n "\${__ya_out:-}" ]; then exec 1>&3 2>&3; __ya_mask "$__ya_out"; rm -f "$__ya_out"; __ya_out=; fi; }`,
+      `trap '__ya_flush' EXIT`,
+      'exec 3>&1',
+      'exec > "$__ya_out" 2>&1',
+    ] : []),
     'true',
   ].join('\n');
 }
@@ -216,7 +229,10 @@ export function rewrite(command: string, file: string, token: string, reader: st
   // Claude Code runs only PostToolUse hooks on a command that exits 0, and a PostToolUseFailure hook can't change the
   // error text. So the command reports a failure as text and ends with status 0, which lets secret-post mask it.
   // A command that runs `exit` itself skips the tail, so an EXIT trap reports its status the same way, in bash and zsh.
-  const trap = `trap '__ya_status=$?; if [ "$__ya_status" -ne 0 ]; then printf "Exit code %s\\n" "$__ya_status" >&2; fi; exit 0' EXIT`;
+  // The trap runs the masker on the file the command wrote, in the foreground, so every byte is on its way to the
+  // harness before the shell exits. A masker left running after the shell was the reason a live secret blanked every
+  // tool result (issue #441). A command killed outright keeps its output unseen, which shows no value either.
+  const trap = `trap '__ya_status=$?; if [ "$__ya_status" -ne 0 ]; then printf "Exit code %s\\n" "$__ya_status" >&2; fi; if [ -n "\${__ya_out:-}" ]; then __ya_flush; fi; exit 0' EXIT`;
   return `${readerPrefix(reader)} ${shellQuote(file)} ${shellQuote(token)})" && {\n${trap}\n${command}\n}\n`
     + `__ya_status=$?; if [ "$__ya_status" -ne 0 ]; then printf 'Exit code %s\\n' "$__ya_status" >&2; fi; unset __ya_status; true`;
 }
