@@ -57,6 +57,28 @@ describe('a spawner on your own inbox', () => {
     second.ws.close();
   });
 
+  it('keeps a spawner that signed in with an auth frame past the heartbeat', async () => {
+    const fast = await start({ heartbeatMs: 40 });
+    try {
+      const res = await fetch(`${fast.server.url}/v1/pair`, { method: 'POST', body: JSON.stringify({ name: 'auth-frame spawner', role: 'spawner', hosts: ['hawthorne'] }) });
+      const { id } = (await res.json()) as { id: string };
+      assert.equal((await fast.owner('POST', `/v1/cards/pair-${id}/answer`, { values: { choice: 'approve' } })).status, 200);
+      const { token } = (await (await fetch(`${fast.server.url}/v1/pair/${id}`)).json()) as { token: string };
+      const ws = new WebSocket(`${fast.server.url.replace('http', 'ws')}/v1/ws?spawner=ref-auth`);
+      let closed = false;
+      ws.on('close', () => { closed = true; });
+      await new Promise<void>((r, j) => { ws.once('open', () => r()); ws.once('error', j); });
+      ws.send(JSON.stringify({ type: 'auth', token }));
+      ws.send(JSON.stringify({ type: 'spawner-hello', protocol: 1, self: 'hawthorne', hosts: ['hawthorne'], harnesses: ['claude'], capabilities: ['resume'], instance: 'test' }));
+      await until(async () => ((await (await fast.owner('GET', '/v1/spawners')).json()) as { spawners: { id: string; connected: boolean }[] }).spawners.find((s) => s.id === 'ref-auth' && s.connected));
+      await new Promise((r) => setTimeout(r, 400));
+      assert.equal(closed, false, 'ten heartbeats passed and the socket is still open');
+      ws.close();
+    } finally {
+      await fast.stop();
+    }
+  });
+
   it('refuses a hello with a host the person did not approve, and names it', async () => {
     const token = await pair(['hawthorne']);
     const s = await dial(token, 'ref-2', ['hawthorne', 'vandenberg']);

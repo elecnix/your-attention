@@ -353,6 +353,18 @@ export interface SpawnerHost {
   authenticate(secret: string | null | undefined): Promise<{ id: string; role: Role } | undefined>;
 }
 
+/** A WebSocket close reason holds at most 123 bytes of UTF-8, so a longer one is cut at a whole character. */
+export function closeReason(text: string): string {
+  const enc = new TextEncoder();
+  if (enc.encode(text).byteLength <= 123) return text;
+  let out = '';
+  for (const ch of text) {
+    if (enc.encode(out + ch).byteLength > 120) break;
+    out += ch;
+  }
+  return `${out}…`;
+}
+
 /** One spawner connection over a WebSocket, for any platform. A client that cannot send an Authorization header sends
  * `{type: "auth", token}` first. Then `spawner-hello`, then steps and `start-state`, and `{"type":"ping"}` at any time.
  * `resumed` rebuilds a socket the platform kept open, with the hello it joined with. */
@@ -369,29 +381,36 @@ export function spawnerSocket(
   const refuse = (e: unknown): void => {
     if (!(e instanceof SpawnerRefusal)) throw e;
     link.send({ type: 'error', error: e.message });
-    ws.close(e.code, e.message.slice(0, 120));
+    ws.close(e.code, closeReason(e.message));
   };
   if (me && opts.resumed) {
     try { hello = inbox.spawners.join(me, id, opts.resumed, link, { resumed: true }); } catch (e) { refuse(e); }
   }
+  // Frames are handled one at a time, in order: a hello sent right after an auth frame waits for that sign-in.
+  let queue: Promise<void> = Promise.resolve();
+  const handle = async (raw: string): Promise<void> => {
+    if (opts.allow && !opts.allow()) return ws.close(4429, 'too many frames a minute');
+    let msg: Record<string, unknown> | null;
+    try { msg = JSON.parse(raw) as Record<string, unknown> | null; } catch { return ws.close(1003, 'frames must be JSON'); }
+    if (!msg || typeof msg !== 'object') return ws.close(1003, 'frames must be JSON objects');
+    if (msg['type'] === 'ping') return ws.send('{"type":"pong"}');
+    if (!me) {
+      const token = msg['type'] === 'auth' ? await inbox.authenticate(String(msg['token'] ?? '')) : undefined;
+      if (!token) return ws.close(4401, 'send {type: "auth", token} first');
+      me = { token: token.id, role: token.role };
+      return;
+    }
+    if (!hello) {
+      try { hello = inbox.spawners.join(me, id, msg, link); } catch (e) { refuse(e); }
+      return;
+    }
+    inbox.spawners.frame(id, link, msg);
+  };
   return {
-    async message(raw) {
-      if (opts.allow && !opts.allow()) return ws.close(4429, 'too many frames a minute');
-      let msg: Record<string, unknown> | null;
-      try { msg = JSON.parse(raw) as Record<string, unknown> | null; } catch { return ws.close(1003, 'frames must be JSON'); }
-      if (!msg || typeof msg !== 'object') return ws.close(1003, 'frames must be JSON objects');
-      if (msg['type'] === 'ping') return ws.send('{"type":"pong"}');
-      if (!me) {
-        const token = msg['type'] === 'auth' ? await inbox.authenticate(String(msg['token'] ?? '')) : undefined;
-        if (!token) return ws.close(4401, 'send {type: "auth", token} first');
-        me = { token: token.id, role: token.role };
-        return;
-      }
-      if (!hello) {
-        try { hello = inbox.spawners.join(me, id, msg, link); } catch (e) { refuse(e); }
-        return;
-      }
-      inbox.spawners.frame(id, link, msg);
+    message(raw) {
+      const run = queue.then(() => handle(raw));
+      queue = run.catch(() => undefined);
+      return run;
     },
     close() {
       if (hello) inbox.spawners.leave(id, link);

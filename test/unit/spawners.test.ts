@@ -113,6 +113,15 @@ describe('the spawner socket', () => {
     assert.deepEqual(after?.hosts, ['hawthorne'], 'the row keeps the hosts of the last hello');
   });
 
+  it('closes with a reason of at most 123 bytes when the refused host is not ASCII', async () => {
+    const { inbox } = setup();
+    const me = await pairSpawner(inbox, 'bw', ['hawthorne']);
+    const { ws } = await dial(inbox, me, 'sp-1', ['hawthorne', 'é'.repeat(63)]);
+    assert.equal(ws.closed?.code, 4403);
+    assert.ok(new TextEncoder().encode(String(ws.closed?.reason)).byteLength <= 123, 'a WebSocket close reason holds at most 123 bytes');
+    assert.match(String(ws.of('error')[0]?.['error']), /é{63}/, 'the error frame keeps the whole host');
+  });
+
   it('refuses a hello that declares a host the pairing did not approve, and names the host', async () => {
     const { inbox } = setup();
     const me = await pairSpawner(inbox, 'bw', ['hawthorne']);
