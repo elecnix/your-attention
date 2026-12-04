@@ -1405,7 +1405,7 @@ export class Inbox {
         const ev: AgentEvent = {
           // The id names the return, not the send, so a session that reconnects before acknowledging reads the verdict once:
           // a client drops an event id it has already delivered, as it drops a copy of an answer.
-          type: 'returned', id: returnEventId(card.id, notice.at), card: publicCard(card), reason: notice.reason ?? card.closed?.outcome ?? '',
+          type: 'returned', id: returnEventId(card.id, notice.at), at: notice.at, card: publicCard(card), reason: notice.reason ?? card.closed?.outcome ?? '',
           ...(notice.by ? { by: notice.by } : {}), ...(notice.extension ? { extension: notice.extension } : {}),
           ...(notice.pushback ? { pushback: notice.pushback } : {}),
         };

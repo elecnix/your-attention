@@ -847,7 +847,10 @@ export type AgentEvent =
   | { type: 'settings'; id: string; requireCard: RequireCardSettings; maxTagChars: number }
   /** `by` names who sent the card back: triage, or the inbox page when it could not draw the card. `extension` names
    * the triage extension, and only a card it sent back takes feedback. */
-  | { type: 'returned'; id: string; card: Card; reason: string; by?: string; extension?: string; pushback?: string }
+  /** `at` is the moment of the return this notice tells of, which an acknowledgment names. It is the notice's own return,
+   * not the card's newest close, since a card handed over and returned again has a later close than the return a session
+   * is reading. */
+  | { type: 'returned'; id: string; at: number; card: Card; reason: string; by?: string; extension?: string; pushback?: string }
   /** A triage extension passed this agent's card to the person, with advice for the agent. `by` names the extension, and
    * `pushback` is the id of the record the card keeps, which a client uses to deliver one judgement once. */
   | { type: 'advice'; id: string; card: Card; advice: string; by: string; pushback?: string }

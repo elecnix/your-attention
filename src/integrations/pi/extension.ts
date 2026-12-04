@@ -237,7 +237,9 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
           // A return reaches this session on each connection until the model's context holds its notice, as a notice of a
           // change of hands does, so the acknowledgment waits for the receipt instead of going out with the announcement.
           if (ev.type === 'returned') {
-            const at = ev.card.closed?.at;
+            // The notice's own return, not the card's newest close: the card may have been handed over and returned again
+            // since, and that later close names another session's notice.
+            const at = ev.at;
             if (at !== undefined) pending.set(ev.id, () => client.ackReturn({ card: { id: ev.card.id }, at }, ev));
           }
           return;

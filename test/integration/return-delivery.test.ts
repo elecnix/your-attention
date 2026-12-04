@@ -257,32 +257,43 @@ describe('a card triage sends back while its session is away', () => {
     }
     const stored = await getCard('two-returns');
     assert.deepEqual(stored.returnNotices?.map((n) => n.agent), [first, second], 'the card keeps a notice for each return');
-    // The first session, away through both returns, still hears its own verdict and not the other one.
+    // The second session reads its verdict first and acknowledges the return its event names. Both channels acknowledge
+    // with the event's own `at`, never the card's newest close, which is this very return here: the order that would let a
+    // close-based acknowledgment pass by accident is the other one, so this case takes the earlier session second.
+    const b = here(new Client({ url: h.server.url, token: h.agentToken }), second);
+    let later = 0;
+    try {
+      const ev = await b.waitFor('returned');
+      assert.equal(ev.reason, 'Name the depot the export leaves from.');
+      assert.equal(ev.at, stored.returnNotices?.[1]?.at, 'the event names its own return');
+      later = ev.at!;
+      await client.ackReturn({ card: { id: 'two-returns' }, at: ev.at! }, ev);
+    } finally {
+      b.stop();
+    }
+    // The first session's notice is live still, and only its own event names it: the card's newest close is the second
+    // return, so an acknowledgment built from that close would clear the notice this session never read.
     const a = here(new Client({ url: h.server.url, token: h.agentToken }), first);
     try {
       const ev = await a.waitFor('returned');
       assert.equal(ev.reason, 'Say which export the person meant.');
-      await new Promise((r) => setTimeout(r, 200));
-      assert.equal(a.events.filter((e) => e.type === 'returned').length, 1, 'one verdict for the session that posted the card');
+      assert.notEqual(ev.at, later, 'the first session names the first return');
+      assert.notEqual(ev.card.closed?.at, ev.at, "the card's newest close is not the return this event tells of");
+      await client.ackReturn({ card: { id: 'two-returns' }, at: ev.at! }, ev);
     } finally {
       a.stop();
     }
-    // It clears its own notice, and the other session's waits for that session.
-    await client.ackReturn({ card: { id: 'two-returns' }, at: posted.closed!.at });
-    const b = here(new Client({ url: h.server.url, token: h.agentToken }), second);
-    try {
-      const ev = await b.waitFor('returned');
-      assert.equal(ev.reason, 'Name the depot the export leaves from.');
-    } finally {
-      b.stop();
-    }
-    const quietA = here(new Client({ url: h.server.url, token: h.agentToken }), first);
-    try {
-      await quietA.waitFor('hello');
-      await new Promise((r) => setTimeout(r, 200));
-      assert.deepEqual(quietA.events.filter((e) => e.type === 'returned'), [], 'the first session reads its verdict once');
-    } finally {
-      quietA.stop();
+    const cleared = await getCard('two-returns');
+    assert.deepEqual(cleared.returnNotices?.map((n) => n.readAt !== undefined), [true, true], 'each session cleared its own notice');
+    for (const agent of [first, second]) {
+      const quiet = here(new Client({ url: h.server.url, token: h.agentToken }), agent);
+      try {
+        await quiet.waitFor('hello');
+        await new Promise((r) => setTimeout(r, 200));
+        assert.deepEqual(quiet.events.filter((e) => e.type === 'returned'), [], `${agent} reads its verdict once`);
+      } finally {
+        quiet.stop();
+      }
     }
   });
 
