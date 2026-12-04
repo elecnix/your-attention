@@ -8,7 +8,7 @@ import { oneCardInbox } from './fixture.ts';
 
 describe('settings', () => {
   it('starts with allowHtml off, no grouping or pins, and tags of 64 characters', () => {
-    assert.deepEqual(oneCardInbox().settings(), { allowHtml: false, maxTagChars: 64 });
+    assert.deepEqual(oneCardInbox().settings(), { allowHtml: false, maxTagChars: 64, resume: 'answer' });
   });
 
   it('round trips Group by and the pinned tag values', () => {
@@ -23,7 +23,7 @@ describe('settings', () => {
     const inbox = oneCardInbox();
     inbox.setSettings({ allowHtml: true, groupBy: 'agent', pins: [['topic', 'billing']] });
     const next = inbox.setSettings({ pins: [] });
-    assert.deepEqual(next, { allowHtml: true, groupBy: 'agent', pins: [], maxTagChars: 64 });
+    assert.deepEqual(next, { allowHtml: true, groupBy: 'agent', pins: [], maxTagChars: 64, resume: 'answer' });
   });
 
   it('adds and removes one pin at a time, so a pin another device sets survives', () => {

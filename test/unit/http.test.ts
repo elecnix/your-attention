@@ -214,7 +214,7 @@ describe('http routes for the card model', () => {
     assert.equal((await call('PUT', '/v1/settings', { token: agent, body: { groupBy: 'agent', pins: [['topic', 'billing']] } })).status, 403);
     const saved = (await (await call('PUT', '/v1/settings', { token: owner, body: { groupBy: 'tag:topic', pins: [['topic', 'billing']] } })).json()) as { groupBy: string; pins: [string, string][] };
     assert.deepEqual([saved.groupBy, saved.pins], ['tag:topic', [['topic', 'billing']]]);
-    assert.deepEqual(((await (await call('GET', '/v1/state', { token: owner })).json()) as { settings: { groupBy?: string; pins?: [string, string][] } }).settings, { allowHtml: true, maxTagChars: 64, groupBy: 'tag:topic', pins: [['topic', 'billing']] });
+    assert.deepEqual(((await (await call('GET', '/v1/state', { token: owner })).json()) as { settings: { groupBy?: string; pins?: [string, string][] } }).settings, { allowHtml: true, maxTagChars: 64, resume: 'answer', groupBy: 'tag:topic', pins: [['topic', 'billing']] });
     assert.equal((await call('PUT', '/v1/settings', { token: owner, body: { groupBy: 'week' } })).status, 400);
   });
 

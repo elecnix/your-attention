@@ -55,12 +55,20 @@
   .usage-notice pre { font: calc(12px * var(--text-scale))/1.4 var(--font-code); background: var(--bg); padding: 8px; border-radius: 6px; overflow: auto; }
   .usage-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
   .usage-toggle { margin: 16px 8px 4px; }
+  .resume-setting { margin: 4px 8px; display: block; }
+  .resume-setting select { font: inherit; margin-left: 4px; }
+  .start-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; padding: 8px 10px; border-radius: 8px; font-size: calc(13px * var(--text-scale)); color: var(--muted); background: var(--bg); }
+  .start-line.fail { color: var(--warn); background: var(--warn-bg); }
+  .start-line.note { color: var(--ok); background: var(--ok-bg); }
+  .start-line .btn { margin-left: auto; }
+  .start-error { color: var(--bad); }
   .repo:hover, .repo:focus-visible { color: var(--ink); }
   .pill { display: inline-flex; align-items: center; gap: 8px; padding: 4px 10px; border-radius: 999px; font-size: calc(13px * var(--text-scale)); font-weight: 600; white-space: nowrap; }
   .pill::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
   .on { color: var(--ok); background: var(--ok-bg); }
   .busy { color: var(--info); background: var(--info-bg); }
   .off { color: var(--warn); background: var(--warn-bg); }
+  .consult { color: var(--muted); background: var(--bg); border: 1px dashed var(--line); }
   .down { color: var(--bad); background: var(--bad-bg); }
   .layout { position: relative; padding: 16px; display: grid; grid-template-columns: var(--queue-w, 290px) 1fr; gap: 20px; align-items: start; }
   @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } .queue { order: 2; position: static; max-height: none; } .resizer { display: none; } }

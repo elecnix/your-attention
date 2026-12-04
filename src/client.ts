@@ -10,7 +10,7 @@ import { bodyProblemsMessage, checkDiagrams, findDiagrams } from './core/diagram
 import { InboxError, type SearchFilters, type SearchPage, type TriageFeedbackRecord } from './core/inbox.ts';
 import { isSealed, secretAccesses } from './core/sealed.ts';
 import type { AccessGrant, Candidate, SecretQuery, SourceInfo } from './core/secret-sources.ts';
-import type { AgentEvent, Answer, Card, CardGuidance, CardReplace, CardState, CloseKind, DefaultTags, DefaultTagsWrite, FeedbackFinding, FeedbackVerdict, GuidanceEdit, NewCard, OpenCards, Origin, PublicSubscription, PullRequest, Sealed, SecretInfo, SentCard, Template } from './core/types.ts';
+import type { AgentEvent, Answer, Card, CardGuidance, CardReplace, CardState, CloseKind, DefaultTags, DefaultTagsWrite, FeedbackFinding, FeedbackVerdict, GuidanceEdit, NewCard, OpenCards, Origin, PublicSubscription, PullRequest, Sealed, SecretInfo, SentCard, StartView, Template } from './core/types.ts';
 import type { InboxKind } from './core/version.ts';
 import { homeDir } from './node/home.ts';
 import { questionLines } from '../web/answers.js';
@@ -40,6 +40,13 @@ export interface InboxInfo {
 /** Which inbox answers at an address, read from `GET /v1/info` alone. A build that names `kind` is what it says. An
  * older build left the field out, and the hosted one is the only build that checks neither diagrams nor bodies itself:
  * your own inbox parses both before it takes a card, so it answers `true` to both, or names no `checks` at all. */
+/** Whether this process is a consultation, which never takes an answer: YOUR_ATTENTION_DELIVER=off, as a session
+ * started to answer questions about another session sets it. Every integration streams through `stream`, so the Claude
+ * Code channel, the pi extension and OpenCode all follow it. */
+export function deliverOffFromEnv(env: Record<string, string | undefined> = process.env): boolean {
+  return env['YOUR_ATTENTION_DELIVER']?.trim().toLowerCase() === 'off';
+}
+
 export function inboxKindOf(info: InboxInfo | undefined): InboxKind {
   if (info?.kind === 'hosted' || info?.kind === 'own') return info.kind;
   const checks = info?.checks;
@@ -352,7 +359,7 @@ export class Client {
   list(opts: SearchFilters = {}): Promise<{ results: { card: Card; state: CardState }[]; nextCursor?: string }> {
     return this.call('GET', `/v1/cards${filterParams(opts)}`);
   }
-  get(id: string): Promise<{ card: Card; state: string; secrets?: SecretInfo[]; replaces?: CardReplace[] }> { return this.call('GET', `/v1/cards/${encodeURIComponent(id)}`); }
+  get(id: string): Promise<{ card: Card; state: string; answer?: Answer; secrets?: SecretInfo[]; replaces?: CardReplace[]; start?: StartView }> { return this.call('GET', `/v1/cards/${encodeURIComponent(id)}`); }
   close(id: string, kind: CloseKind, outcome: string, ifUnanswered = false, agent?: string): Promise<Card> {
     // A caller that names its session lets the inbox refuse to close a card that changed hands away from it.
     return this.call('POST', `/v1/cards/${encodeURIComponent(id)}/close`, { kind, outcome, ifUnanswered, ...(agent === undefined ? {} : { agent }) });
@@ -493,12 +500,14 @@ export class Client {
 
   /** Receive answers for one agent until `signal` aborts. Reconnects after a drop, over the next link when one fails.
    * `auto`, the default, uses a WebSocket and falls back to server-sent events on a link that cannot carry one.
-   * `poll` long-polls, for clients that cannot keep a connection. `channelOff` tells the inbox that this session
+   * `poll` long-polls, for clients that cannot keep a connection. `deliverOff` opens a consultation, which never takes
+   * an answer, and it is on when the process runs with YOUR_ATTENTION_DELIVER=off. `channelOff` tells the inbox that this session
    * discards channel notifications, so the person sees why an answer does not arrive. `origin` says where the session
    * runs, so the inbox labels it on a card before it posts one. An origin given as a function is read again every
    * `originEveryMs`, 20 seconds unless set, and a change, such as a renamed session, reaches the inbox without a
    * reconnect: an origin frame over the socket, the address of the next long-poll, or a new event stream. */
-  async stream(agent: string, onEvent: (ev: AgentEvent) => void | Promise<void>, signal: AbortSignal, transport: Transport = 'auto', opts: { channelOff?: boolean; origin?: Origin | (() => Origin | undefined); originEveryMs?: number } = {}): Promise<void> {
+  async stream(agent: string, onEvent: (ev: AgentEvent) => void | Promise<void>, signal: AbortSignal, transport: Transport = 'auto', opts: { channelOff?: boolean; deliverOff?: boolean; origin?: Origin | (() => Origin | undefined); originEveryMs?: number } = {}): Promise<void> {
+    const deliverOff = opts.deliverOff ?? deliverOffFromEnv();
     const originNow = (): Origin | undefined => {
       if (typeof opts.origin !== 'function') return opts.origin;
       try { return opts.origin(); } catch { return reported; }
@@ -508,7 +517,7 @@ export class Client {
     reported = originNow();
     // The origin rides in the address, the one place every transport carries at connect: a browser socket sends no
     // headers, and the event stream and the long-poll have no frame for it.
-    const params = (): string => `${opts.channelOff ? '&channel=off' : ''}${reported ? `&origin=${encodeURIComponent(JSON.stringify(reported))}` : ''}`;
+    const params = (): string => `${opts.channelOff ? '&channel=off' : ''}${deliverOff ? '&deliver=off' : ''}${reported ? `&origin=${encodeURIComponent(JSON.stringify(reported))}` : ''}`;
     /** What the open transport does with a changed origin. With none open, the next connection carries it. */
     let onOrigin: ((o: Origin) => void) | undefined;
     const watch = typeof opts.origin === 'function'

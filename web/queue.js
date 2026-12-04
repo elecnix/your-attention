@@ -131,6 +131,8 @@ export function presenceOf(card, state) {
   // The session still runs: it stopped listening because the inbox kept refusing its stream, so the person reads a lost
   // channel and not an agent that is away.
   if (p && p.lost) return ['off', `Channel lost: ${p.lost.why}. Restart the session to listen again`];
+  // A consultation connects as the same agent id and never takes an answer, so it is neither listening nor busy (DP18).
+  if (p && !p.online && p.consulting) return ['consult', 'Open as a consultation, which never takes the answer: it waits until this session reconnects'];
   if (!p || !p.online) {
     // An orphaned card, and one whose answer the owner already holds, has no session coming back for it, so the answer
     // is kept for whichever session takes the card. The card's state label says nothing more, so the person reads one

@@ -11,9 +11,9 @@ This document is in this repository because it defines part of the inbox protoco
 - **Who starts it.** A *spawner* is a program on a machine. It keeps a connection to the inbox and starts sessions on that machine. The inbox never starts a process. It asks a spawner, and the card shows what the spawner replied.
 - **Discovery.** A spawner pairs with the inbox once, as any device does. The person approves the machines it may serve. The spawner then dials out and keeps a WebSocket open. The inbox never dials a spawner.
 - **The hosted case.** The WebSocket delivers a request that the inbox has already stored, even while the Durable Object hibernates. A machine that sleeps receives the request when it reconnects.
-- **Where.** On the machine where the session last ran, because its transcript is there. To send the answer elsewhere, the person forwards the card. The session never starts on another machine.
+- **Where.** On the machine where the session last ran, because its transcript is there. A hand-over sends the answer to another agent. The session never starts on another machine.
 - **Parent link.** The session comes back under the session that holds it now: its parent, or the adopter that its parent's retirement named. With neither, it comes back as a root. It never becomes a child of the spawner.
-- **Authority.** Only an act of the person starts a session through the inbox. An answer does so, and so does a forward to an offline agent. The card's **Start this session** command does too. An agent starts its own children through its spawner directly, never through the inbox.
+- **Authority.** Only an act of the person starts a session through the inbox. An answer does so, and so does a hand-over to an offline agent. The card's **Start this session** command does too. An agent starts its own children through its spawner directly, never through the inbox.
 - **What comes back.** A resume. It is the same harness session, which reconnects with the same agent id, so the inbox delivers the answer through its own stream. The request has no answer text. A consultation never takes a card's answer.
 - **Failure.** Each step has a bound, enforced by the platform alarm. Each miss puts one sentence on the card. The card never says that a session ended.
 
@@ -81,7 +81,7 @@ A card whose host is missing, or whose host no paired spawner lists, has no cand
 
 ### A spawner that is offline
 
-A request for a paired spawner that is offline waits in storage, and it goes when that spawner connects. On the hosted inbox, the wait is free, because it is one row. The card shows the spawner's name and the time it left. The person then knows that the answer waits for a machine, and can forward the card instead.
+A request for a paired spawner that is offline waits in storage, and it goes when that spawner connects. On the hosted inbox, the wait is free, because it is one row. The card shows the spawner's name and the time it left. The person then knows that the answer waits for a machine, and can hand the card over instead.
 
 ## The hosted case
 
@@ -109,9 +109,9 @@ The inbox sends this frame on the spawner's socket:
 {"type": "start", "id": "s_7Kq2", "key": "c1:a3", "card": "c1", "agent": "claude:8d93…", "harness": "claude", "session": "8d93…", "host": "hawthorne", "origin": {"name": "fix-login", "handle": "cc-steady-shark-44", "herdrPane": "w1:p3", "cwd": "/home/…"}, "by": "person", "why": "answer", "at": 1764694922000}
 ```
 
-- `key` is the card id and a sequence number that the inbox keeps per card. A second answer, forward or command reuses the key of the card's open request, so two answers to one card start one session. A request ends with `start-refused`, with `start-failed`, at any bound in [Failure](#failure), or when its session has not connected 3 minutes after `start-started`. It also ends when its session connects, which is the start's success. After that, the person's next act opens a request under the next number, so a retry starts a session again. A spawner that sees a key again returns its first outcome.
+- `key` is the card id and a sequence number that the inbox keeps per card. A second answer, hand-over or command reuses the key of the card's open request, so two answers to one card start one session. A request ends with `start-refused`, with `start-failed`, at any bound in [Failure](#failure), or when its session has not connected 3 minutes after `start-started`. It also ends when its session connects, which is the start's success. After that, the person's next act opens a request under the next number, so a retry starts a session again. A spawner that sees a key again returns its first outcome.
 - This version sends `by` only as `person`. The field lets a spawner refuse anything else.
-- `why` is `answer`, `forward` or `command`.
+- `why` is `answer`, `forward` or `command`. `forward` is the wire's name for a hand-over.
 - The frame has **no answer text**. The session receives the answer through the inbox's own stream once it connects, so a spawner never reads what the person wrote.
 
 The spawner sends one frame for each step. The inbox writes each frame on the start request before it replies `{"type": "ack", "id"}`:
@@ -131,7 +131,7 @@ A spawner may give these reasons: `no such agent`, `already live`, `consulted no
 
 The session restarts on the machine where it last ran. A harness reopens a session from its transcript, and the transcript is a file on that machine. The inbox doesn't choose a spawner by capacity. A busy spawner answers `start-queued` or `machine busy`, and that answer is the spawner's to give.
 
-A person who wants the answer elsewhere forwards the card to another agent ([A card the person forwards](../SPEC.md#a-card-the-person-forwards)). Moving a session between machines belongs to the spawner, such as `agent_move` in Bellwether. The inbox never requests a move.
+A person who wants the answer elsewhere hands the card over to another agent ([A card the person hands over](../SPEC.md#a-card-the-person-hands-over)). Moving a session between machines belongs to the spawner, such as `agent_move` in Bellwether. The inbox never requests a move.
 
 ## The parent link
 
@@ -150,12 +150,12 @@ In Bellwether, this changes one refusal in [elecnix/bellwether#545](https://gith
 
 ## Authority
 
-**The rule.** A start request goes out only on an act of the owner. One such act is saving an answer. Another is forwarding the card to an offline agent. The third is pressing the card's **Start this session** command. No other act causes one.
+**The rule.** A start request goes out only on an act of the owner. One such act is saving an answer. Another is handing the card over to an offline agent. The third is pressing the card's **Start this session** command. No other act causes one.
 
 | Who | May cause a start? | Through |
 | --- | --- | --- |
-| the person, by an answer, a forward or the command | yes | the inbox |
-| a successor the person named by forwarding | yes, because the forward is the person's act | the inbox |
+| the person, by an answer, a hand-over or the command | yes | the inbox |
+| a successor the person named by a hand-over | yes, because the hand-over is the person's act | the inbox |
 | an agent, for its own children | yes | its own spawner, such as `agent_spawn` with `resume`; never the inbox |
 | an agent, for any other session | no: an `agent` token gets 403 on the command route, and agents cannot answer cards | |
 | an extension or a webhook | no: 403 | |
@@ -218,12 +218,12 @@ Each bound is a deadline on the platform alarm ([DP32](../PRINCIPLES.md#dp32-all
 | no spawner serves the host | at the answer, from the candidates | *No spawner on hawthorne connects to this inbox, so nothing can start this session. Your answer waits for it to reconnect.* |
 | the spawner is offline | the request waits past 24 hours with no connection from any candidate | *The spawner on hawthorne has not connected since 13:40, so the start expired after 24 hours. The inbox has stored your answer.* |
 | the start never leaves the queue | a connected spawner sent `start-queued` and nothing after it for 24 hours | *The spawner on hawthorne queued the start at 14:02 and has not started it in 24 hours, so the request expired. The inbox has stored your answer.* |
-| the spawner refuses | `start-refused` | *The spawner on hawthorne did not start this session: the transcript is no longer on that machine.* One sentence per reason. |
+| the spawner refuses | `start-refused` | *The spawner on hawthorne did not start this session: the machine is busy.* One sentence per reason, and `transcript gone` has the row below. |
 | the spawner does not acknowledge | no frame within 30 seconds of the send | *The spawner on hawthorne took the request at 14:02 and has not answered. It may have stopped. The request goes again when it reconnects.* |
 | the spawner stops mid-start | no `start-started` or `start-failed` within 5 minutes of the latest `start-accepted`, and no `start-state` that still holds it; a `start-queued` stops this bound, and the queued row covers that request instead | *The spawner on hawthorne began starting this session at 14:02 and has not reported since, so it may have stopped part way.* |
 | the start fails | `start-failed` | *The spawner on hawthorne could not start this session: the harness exited with code 1.* |
 | the session never connects | no agent connection within 3 minutes of `start-started` | *Started on hawthorne at 14:03, but the session has not connected to this inbox. The inbox has stored your answer.* |
-| the transcript has gone | `start-refused` with `transcript gone` | *The spawner on hawthorne cannot start this session, because its transcript is no longer on that machine. Forward the card to another agent.* |
+| the transcript has gone | `start-refused` with `transcript gone` | *The spawner on hawthorne cannot start this session, because its transcript is no longer on that machine. Hand the card over to another agent.* |
 
 After a reconnect, a spawner sends `start-state`. It keeps the state of each request it has on record. A request it no longer knows, sent before the stop, goes again under the same key. The dedupe then returns the first outcome, if there was one.
 
@@ -243,7 +243,7 @@ A card whose agent retired while an ancestor ran has already moved to that ances
 
 The setting `resume` takes one of three values. `answer`, the default, asks at step 3. `command` asks only when the person presses **Start this session**. `off` turns the asking off: the page hides the command, and its route answers 409. Under `answer` and `command`, the command appears on every card whose agent is offline and that has a candidate spawner. It takes an answer the person has already saved, or none.
 
-A forward to an offline agent starts a request for that agent, under the same setting.
+A hand-over to an offline agent starts a request for that agent, under the same setting. A forward sends a copy and starts nothing.
 
 ## Your own inbox
 

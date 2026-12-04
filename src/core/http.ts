@@ -517,7 +517,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       let wake: () => void = () => {};
       const woken = new Promise<void>((r) => { wake = r; });
       const channelOff = url.searchParams.get('channel') === 'off';
-      const disconnect = inbox.connect(me, agent, (ev) => { if (ev.type !== 'hello') { events.push(ev); wake(); } }, url.searchParams.get('instance') ?? undefined, { channelOff, origin: originParam(url) });
+      const disconnect = inbox.connect(me, agent, (ev) => { if (ev.type !== 'hello') { events.push(ev); wake(); } }, url.searchParams.get('instance') ?? undefined, { channelOff, origin: originParam(url), deliverOff: url.searchParams.get('deliver') === 'off' });
       let timer: ReturnType<typeof setTimeout> | undefined;
       // A client that drops its connection ends the wait at once, so the inbox lets go of its subscriber and its timer.
       const gone = req.signal.aborted ? Promise.resolve() : new Promise<void>((r) => req.signal.addEventListener('abort', () => r(), { once: true }));
@@ -534,7 +534,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     if (method === 'GET' && a === 'stream') {
       const agent = url.searchParams.get('agent');
       if (!agent) return json({ error: 'agent is required' }, 400);
-      return eventStream((send) => inbox.connect(me, agent, (ev) => send(ev.type, ev), url.searchParams.get('instance') ?? undefined, { channelOff: url.searchParams.get('channel') === 'off', origin: originParam(url) }), heartbeatMs);
+      return eventStream((send) => inbox.connect(me, agent, (ev) => send(ev.type, ev), url.searchParams.get('instance') ?? undefined, { channelOff: url.searchParams.get('channel') === 'off', origin: originParam(url), deliverOff: url.searchParams.get('deliver') === 'off' }), heartbeatMs);
     }
     if (method === 'GET' && a === 'search') {
       const q = url.searchParams.get('q') ?? '';
