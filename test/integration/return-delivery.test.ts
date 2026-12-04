@@ -49,9 +49,11 @@ describe('a card triage sends back while its session is away', () => {
       first.stop();
     }
 
-    // The session shows the notice to its model and acknowledges it, and no later connection hears it again.
+    // The session shows the notice to its model and acknowledges it, and no later connection hears it again. The
+    // connection that checks is a fresh process, which holds no copy of the notice to drop: only the inbox clearing it
+    // keeps this quiet.
     await client.ackReturn({ card: { id: 'away-returned' }, at: posted.closed!.at });
-    const second = h.listen(client, agent);
+    const second = h.listen(new Client({ url: h.server.url, token: h.agentToken }), agent);
     try {
       await until(() => second.events.find((e) => e.type === 'hello'));
       await new Promise((r) => setTimeout(r, 300));
@@ -94,6 +96,16 @@ describe('a card triage sends back while its session is away', () => {
     } finally {
       third.abort();
     }
+    // Once the session acknowledges it, a process that holds no copy hears nothing.
+    await client.ackReturn({ card: { id: 'reconnect' }, at: posted.closed!.at });
+    const after = h.listen(new Client({ url: h.server.url, token: h.agentToken }), agent);
+    try {
+      await until(() => after.events.find((e) => e.type === 'hello'));
+      await new Promise((r) => setTimeout(r, 300));
+      assert.deepEqual(returned(after.events), [], 'a fresh process hears nothing once the notice is acknowledged');
+    } finally {
+      after.stop();
+    }
   });
 
   it('reaches a second process that connected after the first dropped, and stops for both once acknowledged', async () => {
@@ -116,10 +128,11 @@ describe('a card triage sends back while its session is away', () => {
       const ev = await until(() => returned(secondSeen)[0]);
       assert.equal(ev.reason, 'Say which export, and what the command prints.');
       await client.ackReturn({ card: { id: 'half-ack' }, at: posted.closed!.at });
-      // The acknowledgment of that return ends it for every connection of the agent.
+      // The acknowledgment of that return ends it for every connection of the agent, and this one is a fresh process,
+      // which holds no copy to drop.
       const thirdSeen: AgentEvent[] = [];
       const third = new AbortController();
-      void client.stream(agent, (e) => { thirdSeen.push(e); }, third.signal).catch(() => {});
+      void new Client({ url: h.server.url, token: h.agentToken }).stream(agent, (e) => { thirdSeen.push(e); }, third.signal).catch(() => {});
       try {
         await until(() => thirdSeen.find((e) => e.type === 'hello'));
         await new Promise((r) => setTimeout(r, 300));
