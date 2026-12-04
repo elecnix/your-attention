@@ -11,7 +11,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { nodeBuild } from "../src/node/build.ts";
-import { stripTypeScriptTypes } from "node:module";
+import { toJavaScript } from "./pack-sources-lib.js";
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 const SRC = path.join(ROOT, "src");
@@ -26,12 +26,6 @@ function sources(dir) {
 		else if (entry.name.endsWith(".ts") && !entry.name.endsWith(".d.ts")) out.push(full);
 	}
 	return out;
-}
-
-/** The sources import each other with their `.ts` extension, which a `.js` file cannot resolve. */
-function toJavaScript(typescript) {
-	const stripped = stripTypeScriptTypes(typescript);
-	return stripped.replace(/(["'])(\.{1,2}\/[^"']*?)\.ts\1/g, "$1$2.js$1");
 }
 
 fs.rmSync(OUT, { recursive: true, force: true });
