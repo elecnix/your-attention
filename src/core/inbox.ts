@@ -1354,8 +1354,9 @@ export class Inbox {
     const closed = this.closeAs(card, 'returned', reason);
     const at = closed.closed?.at ?? this.now();
     // Every field the notice needs to be handed out again: the event is built from this row on each connection, so a
-    // reader that hears the verdict late reads the same sender, extension and pushback as one that heard it at once.
-    this.store.put('cards', card.id, { ...closed, returnNotice: { at, by, ...(extension ? { extension } : {}), ...(pushback ? { pushback } : {}) } });
+    // reader that hears the verdict late reads the same sender, extension and pushback as one that heard it at once. The
+    // agent and its credential are those of the return, so a later hand-over does not move the verdict to the new agent.
+    this.store.put('cards', card.id, { ...closed, returnNotice: { at, by, reason, agent: card.agent, token: card.token ?? '', ...(extension ? { extension } : {}), ...(pushback ? { pushback } : {}) } });
     this.sendReturns({ card: card.id });
     return this.getCard(card.id);
   }
@@ -1370,10 +1371,13 @@ export class Inbox {
         .map((l) => this.store.get<Card>('cards', l.id)).filter((c): c is Card => !!c);
     for (const card of cards) {
       const notice = card.returnNotice;
-      if (!notice || notice.readAt !== undefined || card.closed?.kind !== 'returned') continue;
-      // The notice belongs to the agent that posted the card, never to another session that shares this inbox's token.
-      if (only.to && (card.agent !== only.agent || !this.tokenCarries(card, only.token))) continue;
-      const subs = only.to ? [only.to] : this.streamsUnder(card.agent, card.token);
+      // A hand-over clears the card's close, so the notice carries its own reason: the verdict outlives that close.
+      if (!notice || notice.readAt !== undefined) continue;
+      // The notice belongs to the agent the card had when the return was written, which a hand-over does not move.
+      const agent = notice.agent ?? card.agent;
+      const token = notice.token ?? card.token;
+      if (only.to && agent !== only.agent) continue;
+      const subs = only.to ? [only.to] : this.streamsUnder(agent, token);
       if (!subs.length) continue;
       // The sender and the extension come from the notice alone. `card.triage.by` names the extensions that screened the card
       // on card.created, which is a different fact: an extension on card.changed that returns a card triage passed is not
@@ -1381,7 +1385,7 @@ export class Inbox {
       const ev: AgentEvent = {
         // The id names the return, not the send, so a session that reconnects before acknowledging reads the verdict once:
         // a client drops an event id it has already delivered, as it drops a copy of an answer.
-        type: 'returned', id: returnEventId(card.id, notice.at), card: publicCard(card), reason: card.closed.outcome,
+        type: 'returned', id: returnEventId(card.id, notice.at), card: publicCard(card), reason: notice.reason ?? card.closed?.outcome ?? '',
         ...(notice.by ? { by: notice.by } : {}), ...(notice.extension ? { extension: notice.extension } : {}),
         ...(notice.pushback ? { pushback: notice.pushback } : {}),
       };
@@ -3241,9 +3245,11 @@ export class Inbox {
    * nothing, and only the credential that posted the card, or the owner, may acknowledge it. */
   ackReturn(caller: Caller, id: string, at: unknown): Card {
     if (typeof at !== 'number') throw new InboxError(400, 'at must be the time of the return the notice told of');
-    const card = this.carried(caller, id);
+    const card = this.getCard(id);
     const notice = card.returnNotice;
     if (!notice || notice.at !== at) throw new InboxError(404, 'no notice of a return at that time for this card');
+    // The verdict reached the session that posted the card, so that session clears it, whichever agent holds the card now.
+    if (caller.role !== 'owner' && !this.tokenCarriesAs(notice.token ?? card.token ?? '', caller.token)) throw new InboxError(403, 'another client holds this card');
     if (notice.readAt !== undefined) return publicCard(card);
     const next: Card = { ...card, returnNotice: { ...notice, readAt: this.now() } };
     this.store.put('cards', id, next);
@@ -5946,6 +5952,10 @@ export function returnEventId(card: string, at: number): string {
 
 export function publicCard(card: Card): Card {
   const { token: _token, pushed: _pushed, reassignedFrom, ...rest } = card;
+  if (rest.returnNotice) {
+    const { token: _noticeToken, ...notice } = rest.returnNotice;
+    rest.returnNotice = notice;
+  }
   // The credential the card left under lets its former agent acknowledge the notice of the move, and belongs to nobody
   // else, so no client reads it.
   const shown = reassignedFrom ? { ...rest, reassignedFrom: reassignedFrom.map(publicMove) } : rest;

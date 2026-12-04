@@ -67,7 +67,7 @@ export async function start(extra: Partial<ServeOptions> = {}): Promise<Harness>
 
 /** A card.created extension on its own connection, which answers the hook for one card as triage does. Each turn of the
  * stream gives the next hook call, and `verdict` answers it, so a test reads or returns one card at a time. */
-export async function triage(h: Harness, name = 'triage'): Promise<{ verdict(verdict: 'pass' | 'return' | 'hold', reason: string): Promise<void>; close(): void }> {
+export async function triage(h: Harness, name = 'triage'): Promise<{ verdict(verdict: 'pass' | 'return' | 'hold', reason: string): Promise<void>; verdictOn(card: string, verdict: 'pass' | 'return' | 'hold', reason: string): Promise<void>; close(): void }> {
   const token = fs.readFileSync(path.join(h.home, 'extension-token'), 'utf8').trim();
   const ctl = new AbortController();
   const res = await fetch(`${h.server.url}/v1/extensions/stream?name=${name}&hooks=card.created&policy=fail-open&timeoutMs=120000&screen=new`, { headers: { authorization: `Bearer ${token}` }, signal: ctl.signal });
@@ -88,11 +88,22 @@ export async function triage(h: Harness, name = 'triage'): Promise<{ verdict(ver
       buf += dec.decode(value, { stream: true });
     }
   };
+  const answer = async (ev: { request: string }, v: string, reason: string): Promise<void> => {
+    const r = await fetch(`${h.server.url}/v1/hooks/${ev.request}`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ verdict: v, reason }) });
+    if (r.status !== 200) throw new Error(`the hook answered ${r.status}`);
+  };
   return {
-    async verdict(v, reason) {
-      const ev = await next();
-      const r = await fetch(`${h.server.url}/v1/hooks/${ev.request}`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ verdict: v, reason }) });
-      if (r.status !== 200) throw new Error(`the hook answered ${r.status}`);
+    async verdict(v, reason) { await answer(await next(), v, reason); },
+    // The stream can carry calls for cards another test posted, so a caller that names its card answers that call and
+    // leaves the others pending: a verdict sent to the wrong card closes a card the test never meant to return.
+    async verdictOn(card, v, reason) {
+      for (let seen = 0; seen < 20; seen += 1) {
+        const ev = await next();
+        if (ev.card.id !== card) continue;
+        await answer(ev, v, reason);
+        return;
+      }
+      throw new Error(`no hook call for card ${card} arrived`);
     },
     close: () => ctl.abort(),
   };

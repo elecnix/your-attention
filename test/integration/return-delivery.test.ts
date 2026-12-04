@@ -25,7 +25,7 @@ async function returnedWhileAway(id: string, agent: string, reason = 'Say which 
   const t = await triage(h);
   try {
     await client.post({ id, agent, title: 'Ship the export?' });
-    await t.verdict('return', reason);
+    await t.verdictOn(id, 'return', reason);
   } finally {
     t.close();
   }
@@ -165,5 +165,47 @@ describe('a card triage sends back while its session is away', () => {
     await assert.rejects(waiting.waitFor('returned', 300), /timed out/);
     assert.equal(h.openStreams(), before, 'the failed wait left no stream open');
     assert.equal(waiting.events.filter((e) => e.type === 'returned').length, 0);
+  });
+
+  it('keeps the verdict with the session that posted the card when the person hands the card over', async () => {
+    const agent = 'return-handed-over';
+    const posted = await returnedWhileAway('handed-return', agent);
+    // The person hands the returned card to another session before the posting session reconnects.
+    const moved = await h.owner('POST', '/v1/cards/handed-return/hand-over', { to: 'return-taker' });
+    assert.equal(moved.status, 200);
+    assert.equal((await getCard('handed-return')).agent, 'return-taker', 'the card belongs to the new agent now');
+    const store = (h.server.inbox as unknown as { store: { list: (c: string) => unknown[]; get: (c: string, id: string) => unknown } }).store;
+    void posted;
+    // The verdict still belongs to the session that posted the card, which hears it on its next connection.
+    const poster = here(new Client({ url: h.server.url, token: h.agentToken }), agent);
+    try {
+      const ev = await poster.waitFor('returned');
+      assert.equal(ev.reason, 'Say which export, and what the command prints.');
+      assert.equal(ev.card.id, 'handed-return');
+    } finally {
+      poster.stop();
+    }
+    // The new agent's session reads the card, and never that verdict.
+    const taker = here(new Client({ url: h.server.url, token: h.agentToken }), 'return-taker');
+    try {
+      await taker.waitFor('reassigned');
+      await new Promise((r) => setTimeout(r, 300));
+      assert.deepEqual(taker.events.filter((e) => e.type === 'returned'), [], 'the new agent hears no verdict it never asked for');
+    } finally {
+      taker.stop();
+    }
+    // The posting session clears it, and no later connection of either agent hears it.
+    const posterClient = new Client({ url: h.server.url, token: h.agentToken });
+    await posterClient.ackReturn({ card: { id: 'handed-return' }, at: posted.closed!.at });
+    for (const who of [agent, 'return-taker']) {
+      const after = here(new Client({ url: h.server.url, token: h.agentToken }), who);
+      try {
+        await after.waitFor('hello');
+        await new Promise((r) => setTimeout(r, 200));
+        assert.deepEqual(after.events.filter((e) => e.type === 'returned'), [], `nothing more for ${who}`);
+      } finally {
+        after.stop();
+      }
+    }
   });
 });

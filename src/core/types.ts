@@ -586,7 +586,20 @@ export interface Card {
    * to every connection of that agent until then, as it hands over a change of hands, so a session that was away when triage
    * answered still hears the verdict. `at` is the moment of the return, `pushback` the record the notice carries, and a later
    * return replaces the notice, since the session has a newer verdict to hear. */
-  returnNotice?: { at: number; pushback?: string; by?: string; extension?: string; readAt?: number };
+  returnNotice?: {
+    at: number;
+    pushback?: string;
+    by?: string;
+    extension?: string;
+    /** The agent the card had when triage returned it, which is the session the verdict belongs to. A hand-over moves the
+     * card to another agent, so this field keeps the verdict with the session that posted it. */
+    agent?: string;
+    /** The credential of that agent at the return, which is the one that may acknowledge the notice. No route sends it. */
+    token?: string;
+    /** What triage said, kept here because a hand-over clears the card's close, and the verdict still needs its reason. */
+    reason?: string;
+    readAt?: number;
+  };
 }
 
 /** One change of hands: the card left `from` because an agent retired, or because the person handed it over. `to` is the
