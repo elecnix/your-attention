@@ -68,19 +68,18 @@ export async function triage(h: Harness, name = 'triage'): Promise<{ verdict(ver
   const reader = res.body!.getReader();
   const dec = new TextDecoder();
   let buf = '';
+  // One chunk can carry several frames, so a look at what already arrived comes before a read: reading first leaves the
+  // second frame of a chunk in `buf`, and the next call blocks on a socket with nothing more to give.
   const next = async (): Promise<{ request: string; card: Card }> => {
     for (;;) {
+      for (let frame = takeFrame(buf); frame; frame = takeFrame(buf)) {
+        buf = frame.rest;
+        const ev = JSON.parse(frame.data.slice(6)) as { type: string; hook?: string; id?: string; card?: Card };
+        if (ev.type === 'hook' && ev.hook === 'card.created') return { request: ev.id!, card: ev.card! };
+      }
       const { value, done } = await reader.read();
       if (done) throw new Error('the extension stream ended');
       buf += dec.decode(value, { stream: true });
-      let end: number;
-      while ((end = buf.indexOf('\n\n')) >= 0) {
-        const data = buf.slice(0, end).split('\n').find((l) => l.startsWith('data: '));
-        buf = buf.slice(end + 2);
-        if (!data) continue;
-        const ev = JSON.parse(data.slice(6)) as { type: string; hook?: string; id?: string; card?: Card };
-        if (ev.type === 'hook' && ev.hook === 'card.created') return { request: ev.id!, card: ev.card! };
-      }
     }
   };
   return {
@@ -91,6 +90,15 @@ export async function triage(h: Harness, name = 'triage'): Promise<{ verdict(ver
     },
     close: () => ctl.abort(),
   };
+}
+
+/** One complete server-sent event out of a buffer, and what follows it, or undefined while none has arrived whole. A chunk
+ * of a stream can carry several frames, so a reader takes what it holds before it reads again. */
+export function takeFrame(buf: string): { data: string; rest: string } | undefined {
+  const end = buf.indexOf('\n\n');
+  if (end < 0) return undefined;
+  const data = buf.slice(0, end).split('\n').find((line) => line.startsWith('data: '));
+  return { data: data ?? '', rest: buf.slice(end + 2) };
 }
 
 /** Wait until `check` returns a value, or fail after `ms`, saying what it waited for. A wait names its condition with

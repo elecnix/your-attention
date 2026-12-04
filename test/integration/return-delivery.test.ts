@@ -86,13 +86,16 @@ describe('a card triage sends back while its session is away', () => {
     } finally {
       second.abort();
     }
-    // The first process reconnects. Its own copy of that event still counts as read, so it is told once, not twice.
+    // The first process reconnects. Its own copy of that event still counts as read, so it is told once, not twice. The
+    // wait reads this connection's own events: the first connection's hello says nothing about whether this one opened.
+    const thirdSeen: AgentEvent[] = [];
     const third = new AbortController();
-    void client.stream(agent, (e) => { seen.push(e); }, third.signal).catch(() => {});
+    void client.stream(agent, (e) => { thirdSeen.push(e); }, third.signal).catch(() => {});
     try {
-      await until(() => seen.find((e) => e.type === 'hello'));
+      await until(() => thirdSeen.find((e) => e.type === 'hello'));
       await new Promise((r) => setTimeout(r, 300));
-      assert.equal(returned(seen).length, 1, 'the session is told once, though the notice went on two connections');
+      assert.equal(returned(thirdSeen).length, 0, 'the reconnected session is told nothing it already read');
+      assert.equal(returned(seen).length, 1, 'the session was told once, though the notice went on two connections');
     } finally {
       third.abort();
     }
