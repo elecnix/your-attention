@@ -481,6 +481,29 @@ describe('the example triage agent reads its local config', () => {
     assert.equal(cfg.logFile, path.join(os.homedir(), '.local', 'state', 'your-attention', 'triage.jsonl'), 'the sample names the rulings log');
   });
 
+  it('tells the classifier how an option is marked recommended, so the flag counts on its own', () => {
+    const fence = /```text\n([\s\S]*?)\n```/.exec(fs.readFileSync(CARD_PROMPT, 'utf8'))?.[1] ?? '';
+    // The two ways an option can be marked, and the rule that reading the first needs nothing else: the card text carries
+    // the mark itself, as `- <label> (recommended)`, so a model never has to infer it from the recommendation.
+    assert.ok(fence.includes("An option is marked recommended when its line in the options reads `- <label> (recommended)`, which is what the agent's `recommended: true` flag renders to, and the flag alone marks it."), 'step 5 names the mark the card text carries');
+    assert.ok(fence.includes("A recommendation whose text begins with the option's label marks it too, and that is another way to write it, never a requirement."), 'step 5 calls the label-leading recommendation an alternative');
+  });
+
+  it('renders the mark the prompt names, on a card whose only mark is the flag', () => {
+    // The same two facts a model sees: the option line carries the mark, and the recommendation names no option.
+    const flagged: Card = {
+      ...card,
+      options: [
+        { label: 'Rotate now', description: 'The deploy rotates the key this afternoon.', recommended: true },
+        { label: 'Wait', description: 'The key expires on Friday.' },
+      ],
+      recommendation: 'The key is read-only, so this afternoon carries the least risk.',
+    };
+    assert.match(cardText(flagged), /^- Rotate now \(recommended\): The deploy rotates the key this afternoon\.$/m);
+    assert.match(cardText(flagged), /^Recommendation: The key is read-only, so this afternoon carries the least risk\.$/m);
+    assert.doesNotMatch(cardText(flagged), /^Recommendation: Rotate now/m);
+  });
+
   it('ships a card prompt with a text fence that asks for the classifier\'s reply format', () => {
     const fence = /```text\n([\s\S]*?)\n```/.exec(fs.readFileSync(CARD_PROMPT, 'utf8'))?.[1] ?? '';
     for (const part of ['VERDICT: COMPLETE | MISSING_CONTEXT', 'RATIONALE:', 'CLARIFYING_QUESTIONS:', 'recommendation', 'what this agent does', 'in brackets', 'the operator who runs this fleet', 'The evidence behind the recommendation', 'in either order', 'the first two sentences', 'each question states its own change', 'only further down', 'the problem it fixes', 'Never ask for a separate goal sentence', 'except the opening that step 1 checks', 'step 3 still checks that it says why', 'Never ask what a name, a term or an acronym means', 'such as "- [3] What does this agent do', 'a software developer who knows common software, cloud, AI and developer-tool terms and products']) assert.ok(fence.includes(part), part);
