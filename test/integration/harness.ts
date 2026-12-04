@@ -67,26 +67,61 @@ export async function start(extra: Partial<ServeOptions> = {}): Promise<Harness>
 
 /** A card.created extension on its own connection, which answers the hook for one card as triage does. Each turn of the
  * stream gives the next hook call, and `verdict` answers it, so a test reads or returns one card at a time. */
-export async function triage(h: Harness, name = 'triage'): Promise<{ verdict(verdict: 'pass' | 'return' | 'hold', reason: string): Promise<void>; verdictOn(card: string, verdict: 'pass' | 'return' | 'hold', reason: string): Promise<void>; close(): void }> {
+export async function triage(h: Harness, name = 'triage'): Promise<{ verdict(verdict: 'pass' | 'return' | 'hold', reason: string): Promise<void>; verdictOn(card: string, verdict: 'pass' | 'return' | 'hold', reason: string, ms?: number): Promise<void>; close(): void }> {
   const token = fs.readFileSync(path.join(h.home, 'extension-token'), 'utf8').trim();
   const ctl = new AbortController();
   const res = await fetch(`${h.server.url}/v1/extensions/stream?name=${name}&hooks=card.created&policy=fail-open&timeoutMs=120000&screen=new`, { headers: { authorization: `Bearer ${token}` }, signal: ctl.signal });
   const reader = res.body!.getReader();
   const dec = new TextDecoder();
   let buf = '';
-  // One chunk can carry several frames, so a look at what already arrived comes before a read: reading first leaves the
-  // second frame of a chunk in `buf`, and the next call blocks on a socket with nothing more to give.
-  const next = async (): Promise<{ request: string; card: Card }> => {
-    for (;;) {
-      for (let frame = takeFrame(buf); frame; frame = takeFrame(buf)) {
-        buf = frame.rest;
-        const ev = JSON.parse(frame.data) as { type: string; hook?: string; id?: string; card?: Card };
-        if (ev.type === 'hook' && ev.hook === 'card.created') return { request: ev.id!, card: ev.card! };
-      }
-      const { value, done } = await reader.read();
-      if (done) throw new Error('the extension stream ended');
-      buf += dec.decode(value, { stream: true });
+  // One read is in flight at most, and it survives a deadline: a caller that gave up on this read leaves it running, so the
+  // chunk it brings still reaches `buf` for the next call. Without that, a timed-out read would take the next frame and throw
+  // it away, and a call that arrived just after the deadline would be lost to every later wait.
+  let ended: Error | null = null;
+  let reading: Promise<void> | null = null;
+  const fill = (): Promise<void> => {
+    if (!reading) {
+      reading = reader.read().then(({ value, done }) => {
+        reading = null;
+        if (done) ended = new Error('the extension stream ended');
+        else buf += dec.decode(value, { stream: true });
+      }, (e: unknown) => { reading = null; ended = e instanceof Error ? e : new Error(String(e)); });
     }
+    const now = reading;
+    return now.then(() => { if (ended) throw ended; });
+  };
+  // One chunk can carry several frames, so a look at what already arrived comes before a read: reading first leaves the
+  // second frame of a chunk in `buf`, and the next call blocks on a socket with nothing more to give. A hook call that
+  // arrives goes into `calls`, which outlives a deadline: a wait that gave up leaves the frame it reads where the next
+  // call finds it, so a verdict that lands just after a timeout is not lost.
+  const calls: { request: string; card: Card }[] = [];
+  const pump = (): void => {
+    for (let frame = takeFrame(buf); frame; frame = takeFrame(buf)) {
+      buf = frame.rest;
+      const ev = JSON.parse(frame.data) as { type: string; hook?: string; id?: string; card?: Card };
+      if (ev.type === 'hook' && ev.hook === 'card.created') calls.push({ request: ev.id!, card: ev.card! });
+    }
+  };
+  // `waitCall` waits for a call to be queued and never takes it, so a caller that gave up on its deadline leaves the call
+  // where the next wait finds it. Taking it is the caller's step, once its own deadline has passed.
+  const waitCall = async (ms?: number, what = 'a hook call'): Promise<void> => {
+    const loop = (async () => {
+      for (;;) {
+        pump();
+        if (calls.length) return;
+        await fill();
+      }
+    })();
+    if (ms === undefined) return loop;
+    await within(loop, ms, what);
+  };
+  const next = async (): Promise<{ request: string; card: Card }> => {
+    await waitCall();
+    return calls.shift()!;
+  };
+  const nextBy = async (ms: number, what: string): Promise<{ request: string; card: Card }> => {
+    await waitCall(ms, what);
+    return calls.shift()!;
   };
   const answer = async (ev: { request: string }, v: string, reason: string): Promise<void> => {
     const r = await fetch(`${h.server.url}/v1/hooks/${ev.request}`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ verdict: v, reason }) });
@@ -98,9 +133,9 @@ export async function triage(h: Harness, name = 'triage'): Promise<{ verdict(ver
     // leaves the others pending: a verdict sent to the wrong card closes a card the test never meant to return.
     // A call for another card can always be pending, so the wait for the one this caller names has a deadline of its own:
     // a card id no hook call carries fails here, rather than waiting on a socket until the runner gives up.
-    async verdictOn(card, v, reason) {
+    async verdictOn(card, v, reason, ms = 5000) {
       for (let seen = 0; seen < 20; seen += 1) {
-        const ev = await within(next(), 5000, `a hook call for card ${card}`);
+        const ev = await nextBy(ms, `a hook call for card ${card}`);
         if (ev.card.id !== card) continue;
         await answer(ev, v, reason);
         return;

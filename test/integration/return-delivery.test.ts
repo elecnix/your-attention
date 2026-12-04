@@ -237,4 +237,48 @@ describe('a card triage sends back while its session is away', () => {
       watcher.stop();
     }
   });
+
+  it('keeps a hook frame that arrives after a deadline, for the next wait to read', async () => {
+    const t = await triage(h);
+    const client = new Client({ url: h.server.url, token: h.agentToken });
+    try {
+      // Nothing carries `late` yet, so the wait gives up. The read it started stays in flight.
+      await assert.rejects(t.verdictOn('late', 'pass', 'Every check that ran passed the card.', 200), /timed out after 200 ms/);
+      // The card posted now is the frame that arrives after that deadline. A reader that threw the timed-out read away
+      // would lose it, and this second wait would hang.
+      await client.post({ id: 'late', agent: 'return-late', title: 'A card that arrives just after the deadline' });
+      await t.verdictOn('late', 'pass', 'Every check that ran passed the card.', 3000);
+      assert.equal((await h.stored()).states['late'], 'open');
+    } finally {
+      t.close();
+    }
+  });
+
+  it('keeps the verdict when the agent revises the card before the session reconnects', async () => {
+    const agent = 'return-revised';
+    const posted = await returnedWhileAway('revised-return', agent);
+    // The agent revises the returned card, which reopens it and rebuilds its fields.
+    const client = new Client({ url: h.server.url, token: h.agentToken });
+    await client.patch('revised-return', [{ old: 'Ship the export?', new: 'Ship the export to the warehouse?' }], 'title');
+    const revised = await getCard('revised-return');
+    assert.equal(revised.version, 2);
+    assert.equal(revised.returnNotice?.at, posted.closed?.at, 'the verdict survives the revision');
+    // The session that posted the card still hears the verdict on its next connection, and clears it.
+    const poster = here(new Client({ url: h.server.url, token: h.agentToken }), agent);
+    try {
+      const ev = await poster.waitFor('returned');
+      assert.equal(ev.reason, 'Say which export, and what the command prints.');
+    } finally {
+      poster.stop();
+    }
+    await client.ackReturn({ card: { id: 'revised-return' }, at: posted.closed!.at });
+    const after = here(new Client({ url: h.server.url, token: h.agentToken }), agent);
+    try {
+      await after.waitFor('hello');
+      await new Promise((r) => setTimeout(r, 200));
+      assert.deepEqual(after.events.filter((e) => e.type === 'returned'), [], 'the acknowledgement clears the revised card too');
+    } finally {
+      after.stop();
+    }
+  });
 });

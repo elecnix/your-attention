@@ -1218,6 +1218,9 @@ export class Inbox {
       // A revision changes what the card asks, never who holds it: the record of each change of hands stays, with the
       // notice an agent that lost the card has not acknowledged.
       ...(before?.reassignedFrom ? { reassignedFrom: before.reassignedFrom } : {}),
+      // A revision reopens a returned card, and the verdict still belongs to the return: the unread notice goes with it, so
+      // the session that posted the card hears it and can clear it, whatever the new body says.
+      ...(before?.returnNotice && before.returnNotice.readAt === undefined ? { returnNotice: before.returnNotice } : {}),
     };
     // The inbox's own system cards quote an agent's words, such as proposed guidance, and the page shows a diagram there as its source.
     if (!this.clientChecks && (kind !== 'system' || caller.token !== '')) requireChecked(findDiagrams(card), checked);
