@@ -111,7 +111,7 @@ The inbox sends this frame on the spawner's socket:
 
 - `key` is the card id and a sequence number that the inbox keeps per card. A second answer, hand-over or command reuses the key of the card's open request, so two answers to one card start one session. A request ends with `start-refused`, with `start-failed`, at any bound in [Failure](#failure), or when its session has not connected 3 minutes after `start-started`. It also ends when its session connects, which is the start's success. After that, the person's next act opens a request under the next number, so a retry starts a session again. A spawner that sees a key again returns its first outcome.
 - This version sends `by` only as `person`. The field lets a spawner refuse anything else.
-- `why` is `answer`, `forward` or `command`. `forward` is the wire's name for a hand-over, since the inbox doesn't request a start for a forward, which only sends a copy.
+- `why` is `answer`, `forward` or `command`. `forward` is the wire's name for a hand-over.
 - The frame has **no answer text**. The session receives the answer through the inbox's own stream once it connects, so a spawner never reads what the person wrote.
 
 The spawner sends one frame for each step. The inbox writes each frame on the start request before it replies `{"type": "ack", "id"}`:
@@ -218,7 +218,7 @@ Each bound is a deadline on the platform alarm ([DP32](../PRINCIPLES.md#dp32-all
 | no spawner serves the host | at the answer, from the candidates | *No spawner on hawthorne connects to this inbox, so nothing can start this session. Your answer waits for it to reconnect.* |
 | the spawner is offline | the request waits past 24 hours with no connection from any candidate | *The spawner on hawthorne has not connected since 13:40, so the start expired after 24 hours. The inbox has stored your answer.* |
 | the start never leaves the queue | a connected spawner sent `start-queued` and nothing after it for 24 hours | *The spawner on hawthorne queued the start at 14:02 and has not started it in 24 hours, so the request expired. The inbox has stored your answer.* |
-| the spawner refuses | `start-refused` | *The spawner on hawthorne did not start this session: the transcript is no longer on that machine.* One sentence per reason. |
+| the spawner refuses | `start-refused` | *The spawner on hawthorne did not start this session: the machine is busy.* One sentence per reason, and `transcript gone` has the row below. |
 | the spawner does not acknowledge | no frame within 30 seconds of the send | *The spawner on hawthorne took the request at 14:02 and has not answered. It may have stopped. The request goes again when it reconnects.* |
 | the spawner stops mid-start | no `start-started` or `start-failed` within 5 minutes of the latest `start-accepted`, and no `start-state` that still holds it; a `start-queued` stops this bound, and the queued row covers that request instead | *The spawner on hawthorne began starting this session at 14:02 and has not reported since, so it may have stopped part way.* |
 | the start fails | `start-failed` | *The spawner on hawthorne could not start this session: the harness exited with code 1.* |

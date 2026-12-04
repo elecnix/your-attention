@@ -21,8 +21,8 @@ const REFUSALS = {
 const QUEUED = { 'machine busy': 'the machine is busy' };
 
 export function refusalText(reason, detail) {
-  const known = REFUSALS[reason];
-  if (known) return known;
+  // An own property only: a reason such as `constructor` names a member every object inherits.
+  if (Object.hasOwn(REFUSALS, reason)) return REFUSALS[reason];
   return detail ? `${reason} (${detail})` : reason;
 }
 
@@ -114,7 +114,7 @@ function requestLine(r, spawner, on, answered, time) {
       return { tone: 'wait', text: `Started again on ${r.host} at ${time(last ? last.at : r.at)}${last && last.place ? `, in ${last.place}` : ''}. Waiting for it to connect.` };
     case 'queued': {
       const pos = last && Number.isInteger(last.position) && last.position > 0 ? `: ${ordinal(last.position)} in line` : '';
-      const reason = last && last.reason ? `, because ${QUEUED[last.reason] || last.reason}` : '';
+      const reason = last && last.reason ? `, because ${Object.hasOwn(QUEUED, last.reason) ? QUEUED[last.reason] : last.reason}` : '';
       return { tone: 'wait', text: `${who} queued the start${pos}${reason}.` };
     }
     case 'accepted':

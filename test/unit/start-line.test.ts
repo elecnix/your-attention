@@ -61,6 +61,8 @@ describe('the line under the presence pill', () => {
       'The spawner on hawthorne accepted the start at 14:02, and is starting this session.'],
     ['says where the start waits in the spawner\'s queue, and why', { state: 'queued', last: step('start-queued', '14:02', { position: 2, reason: 'machine busy' }) },
       'The spawner on hawthorne queued the start: 2nd in line, because the machine is busy.'],
+    ['gives a queue reason that names an inherited member as the spawner wrote it', { state: 'queued', last: step('start-queued', '14:02', { reason: 'toString' }) },
+      'The spawner on hawthorne queued the start, because toString.'],
     ['says the start is queued when the spawner gives no place or reason', { state: 'queued', last: step('start-queued', '14:02') },
       'The spawner on hawthorne queued the start.'],
     ['says where it started and that it waits for the connection', { state: 'started', last: step('start-started', '14:03', { place: 'w1:p3' }) },
@@ -138,6 +140,8 @@ describe('the line under the presence pill', () => {
       assert.equal(refused('not allowed'), 'The spawner on hawthorne did not start this session: its own rules do not allow this start.');
       assert.equal(refused('host offline'), 'The spawner on hawthorne did not start this session: that machine is offline.');
       assert.equal(refused('disk full', 'no space left on /home'), 'The spawner on hawthorne did not start this session: disk full (no space left on /home).');
+      // A reason that names a member every object inherits shows as given, like any reason outside the list.
+      assert.equal(refused('constructor'), 'The spawner on hawthorne did not start this session: constructor.');
     });
 
     it('a start whose session never connected has ended, so the command shows again', () => {

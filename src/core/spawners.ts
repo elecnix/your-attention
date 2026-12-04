@@ -253,13 +253,13 @@ export class Spawners {
         // next act opens a new key. Only a request the inbox never sent moves on.
         if (r.state === 'sent' || r.state === 'accepted' || r.state === 'queued') {
           const step: StartStep = { type: 'start-failed', at: this.now(), spawner: row.id, reason: 'spawner removed', detail: 'the owner removed the spawner that held this request' };
-          this.put({ ...r, state: 'failed', frames: [...r.frames, step].slice(-MAX_STEPS), last: step });
+          this.put({ ...withoutMiss(r), state: 'failed', frames: [...r.frames, step].slice(-MAX_STEPS), last: step });
           continue;
         }
         if (r.state !== 'stored') continue;
         const next = this.target(r.host, r.harness, r.tried).id;
         if (next) this.send(this.hold(r, next));
-        else this.put({ ...withoutSpawner(r), state: 'stored' });
+        else this.put({ ...withoutMiss(withoutSpawner(r)), state: 'stored' });
       }
     }
   }
@@ -427,8 +427,14 @@ function withoutSpawner(r: StartRequest): StartRequest {
 /** A request whose session connected at `at`. It ends as `connected`, and a silent-spawner miss leaves with it, so the
  * card reads the connection and not a failure. */
 function asConnected(r: StartRequest, at: number): StartRequest {
+  return { ...withoutMiss(r), state: 'connected', connectedAt: at };
+}
+
+/** A request without the alarm's verdict on its spawner, for one that a later fact explains: its session connected, or
+ * the owner removed that spawner. */
+function withoutMiss(r: StartRequest): StartRequest {
   const { miss: _miss, ...rest } = r;
-  return { ...rest, state: 'connected', connectedAt: at };
+  return rest;
 }
 
 /** The platform's side of a spawner socket: `message` for each text frame, `close` when the socket closes. */

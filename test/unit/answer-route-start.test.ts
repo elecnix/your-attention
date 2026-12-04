@@ -19,19 +19,20 @@ class FakeWs {
 }
 
 /** An inbox with a card from a Claude Code session on hawthorne, and a spawner that serves hawthorne. */
-async function setup(opts: { resume?: ResumeMode; spawner?: boolean } = {}) {
+async function setup(opts: { resume?: ResumeMode; spawner?: boolean; hosts?: string[] } = {}) {
   let now = 1_800_000_000_000;
   const inbox = new Inbox(new MemoryStorage(), () => now++, new MemoryBlobs());
   if (opts.resume) inbox.setSettings({ resume: opts.resume });
   inbox.postCard(agent, { id: 'c1', agent: 'claude:8d93', title: 'Which one?', origin: { harness: 'claude', session: '8d93', host: 'hawthorne', name: 'fix-login' } });
   const ws = new FakeWs();
   if (opts.spawner !== false) {
-    const p = inbox.requestPairing('bellwether', 'spawner', ['hawthorne', 'vandenberg']);
+    const hosts = opts.hosts ?? ['hawthorne', 'vandenberg'];
+    const p = inbox.requestPairing('bellwether', 'spawner', hosts);
     await inbox.answer(`pair-${p.id}`, { values: { choice: 'approve' }, by: owner });
     const secret = inbox.collectPairing(p.id).token ?? '';
     const token = await inbox.authenticate(secret);
     const conn = spawnerSocket(inbox, 'sp1', ws, { token: token!.id, role: token!.role });
-    await conn.message(JSON.stringify({ type: 'spawner-hello', protocol: 1, self: 'hawthorne', hosts: ['hawthorne', 'vandenberg'], harnesses: ['claude'], capabilities: ['resume'] }));
+    await conn.message(JSON.stringify({ type: 'spawner-hello', protocol: 1, self: hosts[0], hosts, harnesses: ['claude'], capabilities: ['resume'] }));
   }
   return { inbox, ws };
 }
@@ -80,6 +81,13 @@ describe('an answer that no stream took', () => {
     const saved = await answer(inbox);
     assert.equal(saved.comment, 'the second one');
     assert.equal(inbox.spawners.starts('c1').length, 0);
+  });
+
+  it('sends nothing to a connected spawner that serves only another host', async () => {
+    const { inbox, ws } = await setup({ hosts: ['vandenberg'] });
+    await answer(inbox);
+    assert.equal(inbox.spawners.starts('c1').length, 0);
+    assert.equal(ws.of('start').length, 0);
   });
 
   it('waits for the command under resume command, and asks nothing under off', async () => {
@@ -173,6 +181,7 @@ describe('the start view on a card', () => {
     assert.equal(start.harnessMissing, true);
     assert.equal(startLine({ ...start, presence: undefined, answered: false, time: () => '' })?.text, 'This session has no connection to the inbox. The spawner on hawthorne can\'t start pi sessions, so your answer waits until the session reconnects.');
     assert.equal(inbox.cardDetail('c1').start?.harnessMissing, undefined);
+    assert.throws(() => inbox.requestStart(owner, 'c2', { why: 'command' }), { status: 409, message: 'The spawner on hawthorne can\'t start pi sessions, so nothing can start this session.' });
   });
 
   it('is absent on a system card', async () => {

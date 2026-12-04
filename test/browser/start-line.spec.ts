@@ -48,6 +48,9 @@ const LINES: [string, RegExp, boolean][] = [
 for (const [name, text, offer] of LINES) {
   test(`the story ${name} shows its line${offer ? ', and Start this session' : ''}`, async ({ page }) => {
     await story(page, name);
+    // A card the person answered sits in the outbox, so the person opens it from there to read its line.
+    await page.locator('.q', { hasText: 'Deploy now?' }).click();
+    await expect(page.locator('.focus-card .card-title')).toHaveText('Deploy now?');
     const line = page.locator('.focus-card .start-line');
     await expect(line.locator('span').first()).toHaveText(text);
     await expect(line.getByRole('button', { name: 'Start this session' })).toHaveCount(offer ? 1 : 0);

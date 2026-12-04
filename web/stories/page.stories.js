@@ -84,8 +84,10 @@ const request = (more) => ({ id: 's_1', key: 'start:1', seq: 1, card: 'start', a
 const answered = { start: { version: 1, savedAt: at('14:02'), deliveredAt: null, readAt: null, forcedAt: null, values: { choice: 'y' }, comment: '' } };
 function startStory(start, opts = {}) {
   const view = { online: !!opts.online, resume: 'answer', host: 'hawthorne', candidate: spawnerOn, ...start };
-  return page([card({ id: 'start', title: 'Deploy now?', options: [{ id: 'y', label: 'Yes' }], origin: { harness: 'claude', session: 'demo', host: 'hawthorne', name: 'deploy' } })], {
-    presence: opts.presence || away, starts: { start: view }, ...(opts.answered === false ? {} : start.request || opts.answered ? { answers: answered } : {}),
+  // A card with a saved answer reads `answered`, as the inbox derives it, so the page draws it where an answered card goes.
+  const withAnswer = opts.answered !== false && !!(start.request || opts.answered);
+  return page([card({ id: 'start', title: 'Deploy now?', options: [{ id: 'y', label: 'Yes' }], origin: { harness: 'claude', session: 'demo', host: 'hawthorne', name: 'deploy' }, ...(withAnswer ? { state: 'answered' } : {}) })], {
+    presence: opts.presence || away, starts: { start: view }, ...(withAnswer ? { answers: answered } : {}),
   });
 }
 

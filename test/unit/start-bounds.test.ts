@@ -208,6 +208,15 @@ describe('the sentence each miss puts on the card', () => {
     return startLine({ ...start, presence: inbox.state().presence['claude:8d93'], answered, time })?.text ?? '';
   };
 
+  it('ends the request of a silent spawner the owner removes with that reason, not the silence', async () => {
+    const { inbox, me, r, sweep } = await requested();
+    assert.equal(sweep(START_ACK_MS).miss?.reason, 'unacknowledged');
+    inbox.revokeToken(me.token);
+    const ended = inbox.spawners.start(r.id);
+    assert.deepEqual([ended?.state, ended?.miss], ['failed', undefined]);
+    assert.equal(await said(inbox), 'The spawner on hawthorne could not start this session: the owner removed the spawner that held this request.');
+  });
+
   it('says the spawner has not answered', async () => {
     const { inbox, sweep } = await requested();
     sweep(START_ACK_MS);

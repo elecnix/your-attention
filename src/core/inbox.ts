@@ -1012,7 +1012,11 @@ export class Inbox {
     if (!target.host) throw new InboxError(409, 'this card does not say which machine its session ran on, so no spawner can start it');
     if (!target.harness || !target.session) throw new InboxError(409, 'this card does not name its harness and session, so no spawner can start it');
     const r = this.spawners.request({ card: card.id, agent: card.agent, harness: target.harness, session: target.session, host: target.host, origin: target.origin, by: 'person', why: opts.why, at: this.now() });
-    if (!r) throw new InboxError(409, `No spawner on ${target.host} connects to this inbox, so nothing can start this session.`);
+    if (!r) {
+      // A paired spawner lists the host but not the harness: say so, rather than that no spawner serves the machine.
+      if (this.spawners.listsHost(target.host)) throw new InboxError(409, `The spawner on ${target.host} can't start ${target.harness} sessions, so nothing can start this session.`);
+      throw new InboxError(409, `No spawner on ${target.host} connects to this inbox, so nothing can start this session.`);
+    }
     return r;
   }
 
