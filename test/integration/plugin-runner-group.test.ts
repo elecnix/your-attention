@@ -41,8 +41,9 @@ describe('the plugin runner on the pinned-package path', { skip: process.platfor
         await wait(50);
       }
       const pids = fs.readFileSync(inner, 'utf8').trim().split('\n').map(Number).filter((n) => Number.isFinite(n));
-      assert.equal(pids.length, 2, 'npx started the package command');
+      // Recorded before the assertion, so a count that surprises us still leaves nothing running behind the case.
       started.push(...pids);
+      assert.equal(pids.length, 2, 'npx started the package command');
       runner.kill('SIGTERM');
       await Promise.race([exited, deadline(5000)]);
       await wait(300);
