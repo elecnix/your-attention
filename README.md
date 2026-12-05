@@ -129,7 +129,7 @@ claude() {
 }
 ```
 
-**Questions from `AskUserQuestion` as cards (optional).** Add these hooks to `~/.claude/settings.json`, next to any hooks you already have. A machine that later installs the plugin must remove them first. The plugin adds the same hooks, and with both in place every one runs twice. Keep this block or the plugin.
+**Questions from `AskUserQuestion` as cards (optional).** Add these hooks to `~/.claude/settings.json`, or to the file of that name under `CLAUDE_CONFIG_DIR` when you set it, next to any hooks you already have. A machine that later installs the plugin must remove them first. The plugin adds the same hooks, and with both in place every one runs twice. Keep this block or the plugin.
 
 Answer in either place. Your terminal answer closes the card, and a card answer goes to the session. In herdr, the terminal dialog closes too. When you cancel the dialog, or the session moves on without an answer, `ask-cancel` closes the card.
 
