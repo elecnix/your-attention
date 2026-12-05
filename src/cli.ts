@@ -126,9 +126,40 @@ async function infoOf(url: string): Promise<InboxInfo | undefined> {
   return reach.kind === 'inbox' ? reach.info : undefined;
 }
 
+/** The loopback address this machine reaches the inbox at, when the same inbox answers there.
+ *
+ * A page is a secure context only from localhost, 127.0.0.1, [::1] or https. On any other plain-http address the browser
+ * withholds `crypto.subtle`, so a secret field cannot seal what the person types. The inbox publishes the address another
+ * machine opens, which is this computer's network address, so `open` asks the inbox where this machine also reaches it.
+ * An inbox bound to one network interface answers nowhere else, and then the published address is the only one there is. */
+async function loopbackFor(url: string): Promise<string> {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return url;
+  }
+  if (parsed.protocol !== 'http:') return url;
+  const here = await infoOf(url);
+  if (!here?.id) return url;
+  const port = parsed.port || '80';
+  for (const host of ['127.0.0.1', '[::1]', 'localhost']) {
+    const candidate = `http://${host}:${port}`;
+    if (candidate === parsed.origin) return candidate;
+    if ((await infoOf(candidate))?.id === here.id) return candidate;
+  }
+  return url;
+}
+
 /** Whether an inbox answers at this address right now. A probe that did not finish answers no, which is what a caller
  * waiting for an inbox to appear, or to go, wants to hear. */
 const answers = async (url: string): Promise<boolean> => (await infoOf(url)) !== undefined;
+
+/** Whether two paths name one directory, comparing the links a file system resolves rather than the spelling. */
+const sameHome = (a: string, b: string): boolean => {
+  const real = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  return real(a) === real(b);
+};
 
 /** What the address of a paired inbox does: `reachable`, or what the probe saw instead. It says nothing about the
  * pairing's token, which is a different question with its own call, so a timeout here never reads as a verdict on the
@@ -287,7 +318,9 @@ async function signInLink(): Promise<{ link: string; own: string; short?: string
   if (res.status === 403 && !local) fail(notOwnerAdvice(target.url));
   const { code, short, expiresAt, error } = (await res.json().catch(() => ({}))) as { code?: string; short?: unknown; expiresAt?: unknown; error?: string };
   if (!res.ok || !code) fail(`Could not make a sign-in code: ${error ?? res.status}`);
-  const own = `${target.url}/#signin=${encodeURIComponent(code)}`;
+  // This machine's browser opens the inbox at its loopback name, which is a secure context: a page served from the
+  // network address has no crypto.subtle, and the secret field could not seal an answer there.
+  const own = `${local ? await loopbackFor(target.url) : target.url}/#signin=${encodeURIComponent(code)}`;
   // A phone cannot open an address that names this computer itself, so the link a command prints, and the code a terminal
   // draws of it, name the first network address the inbox offers. A hosted inbox, and a paired one, keep their own
   // address. `own` stays the address this machine reaches, which is what `open` hands the browser here.
@@ -415,10 +448,12 @@ switch (command) {
     parseCommand(command, { args: rest });
     // A service restarts the inbox when it exits, so stop the service itself when there is one.
     if (process.platform === 'darwin' || process.platform === 'linux') {
-      const { serviceFile } = await import('./node/service.ts');
+      const { serviceFile, serviceHome } = await import('./node/service.ts');
       const unit = serviceFile('serve', []);
       const sh = (cmd: string) => spawnSync('sh', ['-c', cmd], { stdio: 'ignore' }).status === 0;
-      if (fs.existsSync(unit.path) && sh(unit.running)) {
+      // Only the service that starts this home's inbox may be stopped. A second inbox under its own
+      // YOUR_ATTENTION_HOME stops through its own address, and never by taking the login service down with it.
+      if (fs.existsSync(unit.path) && sh(unit.running) && sameHome(serviceHome(fs.readFileSync(unit.path, 'utf8')), homeDir())) {
         if (!sh(unit.stop)) fail(`The inbox service runs, and \`${unit.stop}\` did not stop it.`);
         console.log(`Stopped the inbox service. It starts again at login, or now with: ${unit.start}`);
         break;

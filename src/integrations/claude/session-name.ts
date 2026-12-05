@@ -1,8 +1,8 @@
 // The name Claude Code shows for a session, read from its transcript, so a card
 // can say which session asks instead of showing the session id.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { claudeConfigDir } from './config-dir.ts';
 
 /** How much of the transcript one read takes at a time, so a transcript of tens of megabytes never becomes one string. */
 const CHUNK = 1 << 20;
@@ -33,7 +33,7 @@ export class SessionName {
   private readonly session: string;
   private readonly root: string;
 
-  constructor(session: string, root = path.join(os.homedir(), '.claude', 'projects')) {
+  constructor(session: string, root = path.join(claudeConfigDir(), 'projects')) {
     this.session = session;
     this.root = root;
   }

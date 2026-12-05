@@ -552,7 +552,7 @@ function SecretInput({ props }) {
   React.useEffect(() => { if (nowhere) rememberTyped(card, name, undefined); }, [nowhere, card, name]);
   if (nowhere) return h('div', { className: 'note' }, nowhere);
   if (!window.isSecureContext || !crypto.subtle) {
-    return h('div', { className: 'note warn' }, 'This page cannot seal a secret over plain HTTP from another machine. Open the inbox on the machine that runs it, or over HTTPS.');
+    return h('div', { className: 'note warn' }, 'This page is not a secure context, so the browser withholds crypto.subtle and nothing here could seal a secret. Open the inbox at a localhost address on the machine that runs it, or over HTTPS.');
   }
   const change = (next) => { setValue(next); rememberTyped(card, name, next && { publicKey, value: next }); };
   return h('span', { className: 'secret' },
@@ -613,7 +613,7 @@ function SecretAccess({ props }) {
       g.candidates.map((c) => option(candidateKey(c), c.label, c.ready ? candidateDetail(c) : `${candidateDetail(c)} · unavailable: ${c.reason || `its source is ${c.status}`}`, !c.ready)))),
     h('div', { role: 'group', 'aria-label': `Other answers for ${name}`, className: 'access-group' },
       option('decline', `Decline: the agent gets no access to ${name}`),
-      option('type', `Type a value for ${name} instead`, canSeal ? '' : 'This page cannot seal a value over plain HTTP from another machine. Open the inbox on the machine that runs it, or over HTTPS.', !canSeal)),
+      option('type', `Type a value for ${name} instead`, canSeal ? '' : 'This page is not a secure context, so the browser withholds crypto.subtle and no value could be sealed here.', !canSeal)),
     picked && h('div', { className: 'access-grant' },
       h('label', { className: 'access-ceiling' }, `${name} access ends at most after `,
         h('select', { value: String(choice.ceiling ?? DEFAULT_CEILING), onChange: (e) => change({ ceiling: Number(e.target.value) }) },
@@ -683,7 +683,7 @@ function PrivilegedAction({ props }) {
   const canSeal = !!(window.isSecureContext && crypto.subtle);
   const change = (next) => { setValue(next); rememberTyped(card, name, next && { privileged: { command, machine, ...(approval ? { approve: true } : {}) }, value: next }); };
   const control = !canSeal
-    ? h('div', { className: 'note warn' }, `This page cannot seal ${approval ? 'an approval' : 'a password'} over plain HTTP from another machine. Open the inbox on the machine that runs it, or over HTTPS.`)
+    ? h('div', { className: 'note warn' }, `This page is not a secure context, so the browser withholds crypto.subtle and ${approval ? 'an approval' : 'a password'} could not be sealed here. Open the inbox at a localhost address on the machine that runs it, or over HTTPS.`)
     : mode === undefined
       ? h('div', { className: readError ? 'note warn' : 'hint', role: readError ? 'alert' : 'status' }, readError
         ? `The inbox didn't say whether ${machine} takes a password or an approval, so this field asks for neither: ${readError}. Reload the page to try again.`
@@ -812,7 +812,7 @@ function OtpEnroll({ props }) {
     rememberEnrol(card, name, entry.text || entry.code ? entry : undefined);
   };
   if (closed) return h('div', { className: 'note' }, CLOSED_SECRET);
-  if (!window.isSecureContext || !crypto.subtle) return h('div', { className: 'note warn' }, 'This page cannot seal a one-time code key over plain HTTP from another machine. Open the inbox on the machine that runs it, or over HTTPS.');
+  if (!window.isSecureContext || !crypto.subtle) return h('div', { className: 'note warn' }, 'This page is not a secure context, so the browser withholds crypto.subtle and a one-time code key could not be sealed here. Open the inbox at a localhost address on the machine that runs it, or over HTTPS.');
   if (error) return h('div', { className: 'note warn', role: 'alert' }, `The inbox didn't say how it keeps its one-time code keys, so this field asks for nothing: ${error}. Reload the page to try again.`);
   if (!store) return h('div', { className: 'hint', role: 'status' }, 'Reading how this inbox keeps its keys…');
   // A key an inbox of your own keeps sits in a file only that inbox's user writes, so a page enrols none: the card

@@ -50,7 +50,7 @@ describe('the sign-in link a terminal prints', () => {
     }
   });
 
-  it('names the address a phone opens, and hands this machine its own', async (t) => {
+  it('names the address a phone opens, and opens a loopback page on this machine', async (t) => {
     // An inbox that listens on every interface has network addresses to offer. One bound to loopback alone has none, and
     // a machine can carry no network interface at all, as a sandbox often does.
     const h = await start({ host: '::' });
@@ -67,14 +67,18 @@ describe('the sign-in link a terminal prints', () => {
       const link = /^(http\S+)$/m.exec(printed.stdout)?.[1] ?? assert.fail(`no link in ${JSON.stringify(printed.stdout)}`);
       assert.ok(link.startsWith(`${addresses[0]}/`), `${link} names the first network address, ${addresses[0]}`);
       assert.doesNotMatch(link, /\/\/(localhost|127\.|\[::1\]|0\.0\.0\.0)[:/]/, 'a phone cannot open an address that names this computer');
-      // The browser on this machine gets the inbox's own address, which resolves here even where the `.local` name does not.
+      // The browser on this machine gets the inbox's loopback address, which is a secure context where the network
+      // address is not, and the same inbox answers there.
       if (process.platform === 'win32') return;
       const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-opener-'));
       const opened = path.join(bin, 'opened');
       for (const name of ['xdg-open', 'open']) fs.writeFileSync(path.join(bin, name), `#!/bin/sh\nprintf %s "$1" > ${opened}\n`, { mode: 0o755 });
       await runCli({ ...env, PATH: `${bin}:${process.env['PATH'] ?? ''}` }, 'open');
       const target = await until(() => (fs.existsSync(opened) ? fs.readFileSync(opened, 'utf8') : undefined), 5000);
-      assert.ok(target.startsWith(h.server.url), `${target} is the address this machine reaches`);
+      const openedUrl = new URL(target);
+      assert.match(openedUrl.hostname, /^(127\.0\.0\.1|localhost|\[::1\])$/, `${target} is a loopback address, which a browser treats as a secure context`);
+      assert.equal(openedUrl.port, new URL(h.server.url).port);
+      assert.equal(((await (await fetch(`${openedUrl.origin}/v1/info`)).json()) as { id?: string }).id, (await (await fetch(`${h.server.url}/v1/info`)).json()).id);
     } finally {
       await h.stop();
     }

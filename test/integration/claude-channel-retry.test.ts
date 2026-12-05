@@ -33,6 +33,8 @@ function envFor(extra: Record<string, string>): Record<string, string> {
   for (const k of Object.keys(env)) if (k.startsWith('HERDR_')) delete env[k];
   delete env['YOUR_ATTENTION_URL'];
   delete env['YOUR_ATTENTION_TOKEN'];
+  // A transcript lives in the home this test made, whatever folder the developer's own Claude Code keeps theirs in.
+  delete env['CLAUDE_CONFIG_DIR'];
   return { ...env, ...extra };
 }
 
@@ -252,6 +254,44 @@ child.on('exit', (code) => process.exit(code ?? 0));
       await listed.close();
       await behindRunner.close();
       await bareRunner.close();
+    }
+  });
+});
+
+describe('the channel with CLAUDE_CONFIG_DIR set', () => {
+  // Claude Code writes its transcripts under CLAUDE_CONFIG_DIR when the person set it, and nowhere else. A channel that
+  // looks in the default folder never finds the receipt, so every answer is pushed again after the retry window and the
+  // card stays delivered.
+  it('reads the transcript there, and pushes the answer once', async () => {
+    const SESSION = 'config-dir-session-1';
+    const config = path.join(h.home, 'claude-config');
+    const transcript = path.join(config, 'projects', '-repo', `${SESSION}.jsonl`);
+    fs.mkdirSync(path.dirname(transcript), { recursive: true });
+    fs.writeFileSync(transcript, '{"type":"start"}\n');
+    const notes: { content: string; meta: { card_id: string; receipt: string } }[] = [];
+    const mcp = new McpClient({ name: 'test', version: '1' });
+    mcp.fallbackNotificationHandler = async (n) => {
+      if (n.method === 'notifications/claude/channel') notes.push(n.params as (typeof notes)[number]);
+    };
+    try {
+      await mcp.connect(new StdioClientTransport({
+        command: process.execPath,
+        args: CHANNEL_ARGS,
+        env: envFor({ CLAUDE_CODE_SESSION_ID: SESSION, CLAUDE_CONFIG_DIR: config }),
+        stderr: 'ignore',
+      }));
+      await mcp.listTools();
+      await mcp.callTool({ name: 'card_post', arguments: { id: 'cfg-1', title: 'From the config dir?', options: ['Yes'] } });
+      await h.owner('POST', '/v1/cards/cfg-1/answer', { values: { choice: 'o1' }, comment: 'read it there' });
+      const note = await until(() => notes.find((n) => n.meta.card_id === 'cfg-1'));
+      // Claude Code writes the event into that transcript when the model receives it.
+      fs.appendFileSync(transcript, `${JSON.stringify({ type: 'user', receipt: note.meta.receipt })}\n`);
+      await until(async () => ((await h.stored()).states['cfg-1'] === 'read' ? true : undefined));
+      // The retry fires on an unread push, so a second push here is the receipt that was never found.
+      await new Promise((r) => setTimeout(r, RETRY_MS * 3));
+      assert.equal(notes.filter((n) => n.meta.card_id === 'cfg-1').length, 1);
+    } finally {
+      await mcp.close();
     }
   });
 });

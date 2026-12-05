@@ -17,6 +17,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import WebSocket from 'ws';
 import type { StartFrame } from '../../src/core/types.ts';
+import { claudeConfigDir } from '../../src/integrations/claude/config-dir.ts';
 
 const execFileP = promisify(execFile);
 
@@ -100,7 +101,7 @@ function transcriptCwd(file: string): string | undefined {
 
 /** Find a session's transcript where each harness keeps it. */
 export function findTranscript(harness: string, session: string, home = os.homedir()): { cwd?: string } | undefined {
-  const dirs = harness === 'claude' ? path.join(home, '.claude', 'projects') : harness === 'pi' ? path.join(home, '.pi', 'agent', 'sessions') : undefined;
+  const dirs = harness === 'claude' ? path.join(claudeConfigDir(home), 'projects') : harness === 'pi' ? path.join(home, '.pi', 'agent', 'sessions') : undefined;
   if (!dirs || !fs.existsSync(dirs)) return undefined;
   for (const project of fs.readdirSync(dirs)) {
     const folder = path.join(dirs, project);
