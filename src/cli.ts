@@ -130,6 +130,12 @@ async function infoOf(url: string): Promise<InboxInfo | undefined> {
  * waiting for an inbox to appear, or to go, wants to hear. */
 const answers = async (url: string): Promise<boolean> => (await infoOf(url)) !== undefined;
 
+/** Whether two paths name one directory, comparing the links a file system resolves rather than the spelling. */
+const sameHome = (a: string, b: string): boolean => {
+  const real = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  return real(a) === real(b);
+};
+
 /** What the address of a paired inbox does: `reachable`, or what the probe saw instead. It says nothing about the
  * pairing's token, which is a different question with its own call, so a timeout here never reads as a verdict on the
  * token. */
@@ -415,10 +421,12 @@ switch (command) {
     parseCommand(command, { args: rest });
     // A service restarts the inbox when it exits, so stop the service itself when there is one.
     if (process.platform === 'darwin' || process.platform === 'linux') {
-      const { serviceFile } = await import('./node/service.ts');
+      const { serviceFile, serviceHome } = await import('./node/service.ts');
       const unit = serviceFile('serve', []);
       const sh = (cmd: string) => spawnSync('sh', ['-c', cmd], { stdio: 'ignore' }).status === 0;
-      if (fs.existsSync(unit.path) && sh(unit.running)) {
+      // Only the service that starts this home's inbox may be stopped. A second inbox under its own
+      // YOUR_ATTENTION_HOME stops through its own address, and never by taking the login service down with it.
+      if (fs.existsSync(unit.path) && sh(unit.running) && sameHome(serviceHome(fs.readFileSync(unit.path, 'utf8')), homeDir())) {
         if (!sh(unit.stop)) fail(`The inbox service runs, and \`${unit.stop}\` did not stop it.`);
         console.log(`Stopped the inbox service. It starts again at login, or now with: ${unit.start}`);
         break;

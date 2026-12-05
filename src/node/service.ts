@@ -43,6 +43,64 @@ function nodeNote(node: UnitNode, name: string): string {
     : 'This unit names node by a link that follows upgrades, such as Homebrew\'s opt link, because a brew upgrade deletes a versioned path.';
 }
 
+/** The home a serve unit runs its inbox on, read back from the unit the service manager keeps.
+ *
+ * `stop` stops a login service only for the home that service runs, so it has to know which home a unit names. The
+ * unit records it in the environment of the shell that wrote it, and the inbox then reads it as `YOUR_ATTENTION_HOME`.
+ * A shell that set no home wrote none, and the inbox ran on the default home. A relative path resolves where the
+ * service manager starts the unit: launchd starts an agent in `/`, and systemd starts a user unit in the home. */
+export function serviceHome(content: string, platform: NodeJS.Platform = process.platform, home: string = os.homedir()): string {
+  const recorded = platform === 'darwin' ? plistHome(content) : platform === 'linux' ? unitHome(content) : undefined;
+  if (recorded === undefined) return path.join(home, '.your-attention');
+  return path.resolve(platform === 'darwin' ? '/' : home, recorded);
+}
+
+/** The words of a systemd `Environment=` line, with the quoting and the escapes systemd accepts undone. */
+function systemdWords(line: string): string[] {
+  const words: string[] = [];
+  let word = '';
+  let inWord = false;
+  let quoted = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const c = line[i];
+    if (c === '\\' && i + 1 < line.length) { i += 1; word += line[i]; inWord = true; continue; }
+    if (c === '"') { quoted = !quoted; inWord = true; continue; }
+    if (!quoted && (c === ' ' || c === '\t')) { if (inWord) { words.push(word); word = ''; inWord = false; } continue; }
+    word += c;
+    inWord = true;
+  }
+  if (inWord) words.push(word);
+  return words;
+}
+
+/** The home a systemd unit names, from its `Environment=` lines. A later assignment wins, as it does in systemd. */
+function unitHome(content: string): string | undefined {
+  let found: string | undefined;
+  for (const raw of content.split('\n')) {
+    const line = raw.trim();
+    if (line.startsWith('#') || !line.startsWith('Environment=')) continue;
+    for (const word of systemdWords(line.slice('Environment='.length))) {
+      const eq = word.indexOf('=');
+      if (eq < 1) continue;
+      // systemd expands `%` in the unit, so a literal `%` is written doubled, and `$$` stands for one `$`.
+      const value = word.slice(eq + 1).replace(/%%/g, '%').replace(/\$\$/g, '$');
+      if (word.slice(0, eq) === 'YOUR_ATTENTION_HOME') found = value;
+    }
+  }
+  return found;
+}
+
+const PLIST_ENTITIES: Record<string, string> = { '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'", '&amp;': '&' };
+
+/** The home a launchd plist names, from the `EnvironmentVariables` dict. */
+function plistHome(content: string): string | undefined {
+  const dict = /<key>EnvironmentVariables<\/key>\s*<dict>([\s\S]*?)<\/dict>/.exec(content);
+  if (!dict) return undefined;
+  const value = /<key>YOUR_ATTENTION_HOME<\/key>\s*<string>([\s\S]*?)<\/string>/.exec(dict[1] ?? '');
+  if (!value) return undefined;
+  return (value[1] ?? '').replace(/&(lt|gt|quot|apos|amp);/g, (m) => PLIST_ENTITIES[m] ?? m);
+}
+
 export function serviceFile(name: string, args: string[], platform: NodeJS.Platform = process.platform, bin = process.argv[1] ?? 'your-attention', node: UnitNode = stableNode(process.execPath), env: NodeJS.ProcessEnv = process.env): ServiceFile {
   const label = `dev.your-attention.${name}`;
   const home = os.homedir();

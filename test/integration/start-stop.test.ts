@@ -16,6 +16,22 @@ function sandbox() {
   return { home, env, inbox: env.YOUR_ATTENTION_HOME };
 }
 
+/** A service manager that answers that the serve unit runs, and writes each call to a log instead of acting on it. */
+function fakeServiceManager(home: string): { env: NodeJS.ProcessEnv; calls: () => string[] } {
+  const bin = path.join(home, 'bin');
+  const log = path.join(home, 'service-manager.log');
+  fs.mkdirSync(bin, { recursive: true });
+  for (const name of ['systemctl', 'launchctl']) {
+    fs.writeFileSync(path.join(bin, name), `#!/bin/sh\necho "${name} $*" >> '${log}'\nexit 0\n`, { mode: 0o755 });
+  }
+  return {
+    env: { PATH: `${bin}${path.delimiter}${process.env['PATH'] ?? ''}` },
+    calls: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : []),
+  };
+}
+
+const unitStops = (call: string) => /^(systemctl .* stop|launchctl bootout) /.test(call);
+
 describe('your-attention stop', () => {
   it('stops the running inbox, which exits cleanly and forgets its address', async () => {
     const { home, env, inbox } = sandbox();
@@ -32,6 +48,58 @@ describe('your-attention stop', () => {
       await assert.rejects(fetch(`${url}/v1/info`));
     } finally {
       await stopAndRemove(serve, home);
+    }
+  });
+
+  it('stops the inbox of its own home, and leaves a login service that runs on another home alone', { skip: process.platform !== 'darwin' && process.platform !== 'linux' }, async () => {
+    const { home, env } = sandbox();
+    const manager = fakeServiceManager(home);
+    // The login service runs on the default home, so its unit records no YOUR_ATTENTION_HOME.
+    const loginEnv: NodeJS.ProcessEnv = { ...env, ...manager.env };
+    delete loginEnv['YOUR_ATTENTION_HOME'];
+    const write = spawnSync(process.execPath, [...CLI, 'service', 'serve', '--write'], { env: loginEnv, encoding: 'utf8' });
+    assert.equal(write.status, 0, write.stderr);
+    const login = await startServe({ ...loginEnv, YOUR_ATTENTION_HOME: path.join(home, '.your-attention') }, home);
+    const second = path.join(home, 'second');
+    const secondEnv = { ...loginEnv, YOUR_ATTENTION_HOME: second };
+    const other = await startServe(secondEnv, second);
+    const exited = new Promise<number | null>((r) => other.child.once('exit', (code) => r(code)));
+    try {
+      const stop = spawnSync(process.execPath, [...CLI, 'stop'], { env: secondEnv, encoding: 'utf8' });
+      assert.equal(stop.status, 0, stop.stderr);
+      assert.match(stop.stdout, new RegExp(`Stopped the inbox on ${other.url}`));
+      assert.equal(await exited, 0);
+      assert.deepEqual(manager.calls().filter(unitStops), []);
+      assert.equal(((await (await fetch(`${login.url}/v1/info`)).json()) as { name: string }).name, 'your-attention');
+    } finally {
+      await stopAndRemove(other.child, second);
+      await stopAndRemove(login.child, home);
+    }
+  });
+
+  it('stops the login service when it runs on this home', { skip: process.platform !== 'darwin' && process.platform !== 'linux' }, () => {
+    const { home, env, inbox } = sandbox();
+    const manager = fakeServiceManager(home);
+    try {
+      // Once with the unit on the default home and no YOUR_ATTENTION_HOME, once with the home named both times, by a
+      // path that differs only in its spelling.
+      const runs: [NodeJS.ProcessEnv, NodeJS.ProcessEnv][] = [
+        [{ YOUR_ATTENTION_HOME: undefined }, { YOUR_ATTENTION_HOME: undefined }],
+        [{ YOUR_ATTENTION_HOME: inbox }, { YOUR_ATTENTION_HOME: `${home}/./.your-attention/` }],
+      ];
+      for (const [unitHome, stopHome] of runs) {
+        const unitEnv: NodeJS.ProcessEnv = { ...env, ...manager.env, ...unitHome };
+        const stopEnv: NodeJS.ProcessEnv = { ...env, ...manager.env, ...stopHome };
+        for (const e of [unitEnv, stopEnv]) if (e['YOUR_ATTENTION_HOME'] === undefined) delete e['YOUR_ATTENTION_HOME'];
+        const before = manager.calls().filter(unitStops).length;
+        assert.equal(spawnSync(process.execPath, [...CLI, 'service', 'serve', '--write'], { env: unitEnv, encoding: 'utf8' }).status, 0);
+        const stop = spawnSync(process.execPath, [...CLI, 'stop'], { env: stopEnv, encoding: 'utf8' });
+        assert.equal(stop.status, 0, stop.stderr);
+        assert.match(stop.stdout, /Stopped the inbox service/);
+        assert.equal(manager.calls().filter(unitStops).length, before + 1);
+      }
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
     }
   });
 

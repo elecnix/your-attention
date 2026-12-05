@@ -318,7 +318,7 @@ your-attention status           # the inbox on this machine, its files, and this
 your-attention clear            # clears the cards you answered or that closed; search finds them for 30 days
 your-attention reset --yes      # removes every card, answer and file; tokens and templates stay
 your-attention login-url        # prints a sign-in link that works once, within 5 minutes
-your-attention stop             # stops the inbox, or its launchd or systemd service
+your-attention stop             # stops the inbox of this home, or its launchd or systemd service
 ```
 
 A card can link a file on the agent's computer with a `file:` address, such as `file:///Users/me/report.html`. On your own inbox, a click opens the file in a new tab, when the card came from the same computer. The inbox serves only files that the card's text or recommendation contains, to the owner only, and a served HTML file can't run scripts. A cloud inbox, and a card from another computer, show the path as code.
