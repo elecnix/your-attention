@@ -52,7 +52,7 @@ describe('services', () => {
 
   it('reads back the home a serve unit records, and the default home when it records none', () => {
     for (const platform of ['darwin', 'linux'] as const) {
-      const odd = '/Users/me/100% "inbox" & <a\\b>';
+      const odd = '/Users/me/100% "inbox" & <a\\b> $$HOME $x';
       assert.equal(serviceHome(serviceFile('serve', ['serve'], platform, '/opt/ya.js', node, { YOUR_ATTENTION_HOME: odd, PATH: '/usr/bin' }).content, platform, '/Users/me'), odd);
       assert.equal(serviceHome(serviceFile('serve', ['serve'], platform, '/opt/ya.js', node, { PATH: '/usr/bin' }).content, platform, '/Users/me'), '/Users/me/.your-attention');
       assert.equal(serviceHome(serviceFile('serve', ['serve'], platform, '/opt/ya.js', node, {}).content, platform, '/Users/me'), '/Users/me/.your-attention');

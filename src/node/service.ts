@@ -82,8 +82,9 @@ function unitHome(content: string): string | undefined {
     for (const word of systemdWords(line.slice('Environment='.length))) {
       const eq = word.indexOf('=');
       if (eq < 1) continue;
-      // systemd expands `%` in the unit, so a literal `%` is written doubled, and `$$` stands for one `$`.
-      const value = word.slice(eq + 1).replace(/%%/g, '%').replace(/\$\$/g, '$');
+      // systemd expands `%` in the unit, so a literal `%` is written doubled. It expands no `$` here: `$$` is the
+      // ExecStart syntax for one `$`, and a value in `Environment=` keeps what the writer put in it.
+      const value = word.slice(eq + 1).replace(/%%/g, '%');
       if (word.slice(0, eq) === 'YOUR_ATTENTION_HOME') found = value;
     }
   }

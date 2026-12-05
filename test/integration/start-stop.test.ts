@@ -12,8 +12,11 @@ const CLI = ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'src/cli.t
 function sandbox() {
   // HOME moves too, so the test never finds or stops a real launchd or systemd service.
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-stop-'));
-  const env = { ...process.env, HOME: home, USERPROFILE: home, YOUR_ATTENTION_HOME: path.join(home, '.your-attention') };
-  return { home, env, inbox: env.YOUR_ATTENTION_HOME };
+  const inbox = path.join(home, '.your-attention');
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, YOUR_ATTENTION_HOME: inbox };
+  // The unit path comes from the home alone, and no test may write a unit into this machine's own config to prove it.
+  delete env['XDG_CONFIG_HOME'];
+  return { home, env, inbox };
 }
 
 /** A service manager that answers that the serve unit runs, and writes each call to a log instead of acting on it. */
