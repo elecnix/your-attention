@@ -11,6 +11,9 @@ import { describe, it } from 'node:test';
 const RUNNER = path.join(import.meta.dirname, '..', '..', 'bin', 'claude-plugin-runner.js');
 
 const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/** A deadline whose timer does not hold the test process open when the race is won by the other side. */
+const deadline = (ms: number): Promise<void> => new Promise((r) => { setTimeout(r, ms).unref(); });
 const dead = (pid: number): boolean => { try { process.kill(pid, 0); return false; } catch { return true; } };
 
 describe('the plugin runner on the pinned-package path', { skip: process.platform === 'win32' }, () => {
@@ -41,7 +44,7 @@ describe('the plugin runner on the pinned-package path', { skip: process.platfor
       assert.equal(pids.length, 2, 'npx started the package command');
       started.push(...pids);
       runner.kill('SIGTERM');
-      await Promise.race([exited, wait(5000)]);
+      await Promise.race([exited, deadline(5000)]);
       await wait(300);
       for (const pid of started) assert.ok(dead(pid), `process ${pid} outlived the runner`);
     } finally {
