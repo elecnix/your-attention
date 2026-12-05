@@ -24,6 +24,9 @@ export interface ClientConfig {
   urls?: string[];
   /** The inbox id from GET /v1/info. Pairing saves it. Without it, the client learns it from the first link only. */
   id?: string;
+  /** How long a request waits for an answer when its caller gives no signal of its own. A hook that must never hold a
+   * session sets it: a link that accepts and never answers would otherwise keep it waiting for ever. */
+  deadlineMs?: number;
 }
 
 /** What `GET /v1/info` answers, as a client reads it. */
@@ -166,11 +169,15 @@ export class Client {
   /** What the inbox checks itself, from GET /v1/info. An inbox from before the field checks everything. */
   private inboxChecks: Promise<{ diagrams: boolean; body: boolean }> | undefined;
 
+  /** The deadline every request without its own signal takes. */
+  private readonly deadlineMs: number | undefined;
+
   constructor(config: ClientConfig) {
     this.urls = [config.url, ...(config.urls ?? [])].map((u) => u.replace(/\/$/, ''));
     this.url = this.urls[0] ?? '';
     this.token = config.token;
     this.inboxId = config.id;
+    this.deadlineMs = config.deadlineMs;
   }
 
   /** Check that a link leads to the same inbox as the first link. A link to another inbox is skipped,
@@ -189,6 +196,8 @@ export class Client {
   /** One call to the inbox. `signal` is the deadline a caller that cannot wait sets, such as the two seconds a report
    * allows a row: without one, the call waits as long as the inbox takes. */
   private async call<T>(method: string, route: string, body?: unknown, opts: { signal?: AbortSignal } = {}): Promise<T> {
+    // A caller that sets no deadline still gets the client's, so a link that accepts and never answers cannot hold it.
+    const signal = opts.signal ?? (this.deadlineMs === undefined ? undefined : AbortSignal.timeout(this.deadlineMs));
     // The same message id on every try, so the inbox applies the message once whichever link brings it.
     const headers: Record<string, string> = { authorization: `Bearer ${this.token}`, 'content-type': 'application/json' };
     if (method !== 'GET') headers['x-message-id'] = crypto.randomUUID();
@@ -196,8 +205,8 @@ export class Client {
     for (const url of [this.url, ...this.urls.filter((u) => u !== this.url)]) {
       let res: Response;
       try {
-        if (url !== this.url && !(await this.sameInbox(url, opts.signal))) continue;
-        res = await fetch(`${url}${route}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: opts.signal });
+        if (url !== this.url && !(await this.sameInbox(url, signal))) continue;
+        res = await fetch(`${url}${route}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal });
       } catch (e) {
         lastError = e;
         continue;
@@ -209,7 +218,7 @@ export class Client {
     }
     // A caller that set a deadline hears the failure itself, so it can say what stopped the call. A caller without one
     // hears about the links, since a retry on another link is the question it asked.
-    if (opts.signal?.aborted) throw lastError;
+    if (signal?.aborted) throw lastError;
     throw new Error(`${method} ${route}: no link answered (${(lastError as Error)?.message ?? 'none tried'})`);
   }
 

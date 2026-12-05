@@ -18,6 +18,11 @@ import { agentHandle } from './agent-handle.ts';
 import { endStretch } from './card-stretch.ts';
 import { herdrPlace } from '../herdr/place.ts';
 
+/** How long the hook waits on the inbox at all. Claude Code holds the prompt until this hook exits, so a link that
+ * accepts and never answers must not hold the session: three seconds is longer than a local inbox and a healthy hosted
+ * one need, and far shorter than the wait a person notices. */
+const INBOX_DEADLINE_MS = 3000;
+
 /** How long ask-pre waits for triage's verdict. Its hook times out at 10 seconds, so the wait leaves time to post and
  * to print. A verdict that arrives later is delivered asynchronously, as before. */
 const ASK_WAIT_MS = 8000;
@@ -109,7 +114,7 @@ export async function main(mode: string): Promise<void> {
   // A hook must never stop the session, so every failure exits quietly.
   // UserPromptSubmit and SessionEnd carry no tool name, and run ask-cancel for whatever is still pending.
   if (!sid || !config || (input.tool_name ?? (mode === 'ask-cancel' ? 'AskUserQuestion' : '')) !== 'AskUserQuestion') return;
-  const inbox = new Client(config);
+  const inbox = new Client({ ...config, deadlineMs: INBOX_DEADLINE_MS });
   // A prompt the person typed is activity, so it ends the stretch of inactivity and cancels the asks for a card. A
   // session that ends leaves no stretch behind, or a resumed session would be asked at once for a stretch long over.
   if (mode === 'ask-cancel' && (input.prompt !== undefined || input.hook_event_name === 'SessionEnd')) {
