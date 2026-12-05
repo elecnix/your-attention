@@ -26,8 +26,16 @@ if (args[0] === 'claude-hook' && (args[1] === 'secret-pre' || args[1] === 'secre
  * harness would keep waiting for output that an orphan holds open: a hook that times out must take its child with it.
  */
 const run = (command, args, options = {}) => new Promise((resolve, reject) => {
-  const child = spawn(command, args, { stdio: 'inherit', ...options });
-  const forward = (signal) => () => { try { child.kill(signal); } catch { /* already gone */ } };
+  // Its own process group, so a signal reaches every process the command starts. The pinned-package path runs `npx`,
+  // which starts the CLI as its own child; signalling only npx would leave that child holding the hook's stdout.
+  const detached = process.platform !== 'win32';
+  const child = spawn(command, args, { stdio: 'inherit', detached, ...options });
+  const forward = (signal) => () => {
+    try {
+      if (detached && child.pid !== undefined) process.kill(-child.pid, signal);
+      else child.kill(signal);
+    } catch { /* already gone */ }
+  };
   const onTerm = forward('SIGTERM');
   const onInt = forward('SIGINT');
   const onHup = forward('SIGHUP');

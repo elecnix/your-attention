@@ -19,10 +19,10 @@ const dead = (pid: number): boolean => {
 describe('the plugin runner when its hook is killed', { skip: process.platform === 'win32' }, () => {
   it('takes the command it started with it, leaving no process holding the hook open', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-runner-'));
+    const pidFile = path.join(dir, 'child.pid');
     let runner: ChildProcess | undefined;
     let started = 0;
     try {
-      const pidFile = path.join(dir, 'child.pid');
       const fake = path.join(dir, 'your-attention');
       fs.writeFileSync(fake, `#!/bin/sh\necho $$ > ${JSON.stringify(pidFile)}\nsleep 30\n`);
       fs.chmodSync(fake, 0o755);
@@ -47,6 +47,8 @@ describe('the plugin runner when its hook is killed', { skip: process.platform =
       assert.ok(dead(started), `the command ${started} outlived the runner`);
     } finally {
       runner?.kill('SIGKILL');
+      // The pid file is the only handle on the command, so read it even when the case failed before it did.
+      if (!started) { try { started = Number(fs.readFileSync(pidFile, 'utf8').trim()); } catch { /* never started */ } }
       if (started) { try { process.kill(started, 'SIGKILL'); } catch { /* already gone */ } }
       fs.rmSync(dir, { recursive: true, force: true });
     }
