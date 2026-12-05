@@ -68,6 +68,8 @@ your-attention open             # opens the inbox page, signed in
 your-attention open --link      # prints a one-time sign-in link, for a private window or another browser
 ```
 
+`open` signs this machine's browser in at the inbox's loopback address, because a page from any other plain-http address is not a secure context and the secret fields there could not seal. The link that `--link` prints names the network address instead, which is the one a phone opens.
+
 The inbox keeps its files in `~/.your-attention`. Set `YOUR_ATTENTION_HOME` to move them.
 
 The [PIN](#protect-the-inbox-with-a-pin) is optional. Your own inbox, used by one person, works fine without it. In a terminal, `start` and `serve` offer to set it while the inbox has none: type `y` and the PIN twice, `s` to skip until the next start, or `n` to stop asking. A service started at login has no terminal, so it never asks.

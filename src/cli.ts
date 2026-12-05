@@ -126,6 +126,31 @@ async function infoOf(url: string): Promise<InboxInfo | undefined> {
   return reach.kind === 'inbox' ? reach.info : undefined;
 }
 
+/** The loopback address this machine reaches the inbox at, when the same inbox answers there.
+ *
+ * A page is a secure context only from localhost, 127.0.0.1, [::1] or https. On any other plain-http address the browser
+ * withholds `crypto.subtle`, so a secret field cannot seal what the person types. The inbox publishes the address another
+ * machine opens, which is this computer's network address, so `open` asks the inbox where this machine also reaches it.
+ * An inbox bound to one network interface answers nowhere else, and then the published address is the only one there is. */
+async function loopbackFor(url: string): Promise<string> {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return url;
+  }
+  if (parsed.protocol !== 'http:') return url;
+  const here = await infoOf(url);
+  if (!here?.id) return url;
+  const port = parsed.port || '80';
+  for (const host of ['127.0.0.1', '[::1]', 'localhost']) {
+    const candidate = `http://${host}:${port}`;
+    if (candidate === parsed.origin) return candidate;
+    if ((await infoOf(candidate))?.id === here.id) return candidate;
+  }
+  return url;
+}
+
 /** Whether an inbox answers at this address right now. A probe that did not finish answers no, which is what a caller
  * waiting for an inbox to appear, or to go, wants to hear. */
 const answers = async (url: string): Promise<boolean> => (await infoOf(url)) !== undefined;
@@ -293,7 +318,9 @@ async function signInLink(): Promise<{ link: string; own: string; short?: string
   if (res.status === 403 && !local) fail(notOwnerAdvice(target.url));
   const { code, short, expiresAt, error } = (await res.json().catch(() => ({}))) as { code?: string; short?: unknown; expiresAt?: unknown; error?: string };
   if (!res.ok || !code) fail(`Could not make a sign-in code: ${error ?? res.status}`);
-  const own = `${target.url}/#signin=${encodeURIComponent(code)}`;
+  // This machine's browser opens the inbox at its loopback name, which is a secure context: a page served from the
+  // network address has no crypto.subtle, and the secret field could not seal an answer there.
+  const own = `${local ? await loopbackFor(target.url) : target.url}/#signin=${encodeURIComponent(code)}`;
   // A phone cannot open an address that names this computer itself, so the link a command prints, and the code a terminal
   // draws of it, name the first network address the inbox offers. A hosted inbox, and a paired one, keep their own
   // address. `own` stays the address this machine reaches, which is what `open` hands the browser here.

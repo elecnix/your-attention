@@ -330,11 +330,11 @@ export function startDeadline(startMs?: number, env: NodeJS.ProcessEnv = process
 /** Start `your-attention serve` as its own process whose inbox lives in `env.YOUR_ATTENTION_HOME`, and wait for the
  * address it writes. Both a process that ends first and a start that misses its deadline fail with a message that says
  * what happened, and a missed deadline stops the child and removes `home` before it throws, so neither is left behind. */
-export async function startServe(env: NodeJS.ProcessEnv, home: string, opts: { output?: string[]; startMs?: number; stdin?: 'ignore' | 'pipe' } = {}): Promise<{ child: ChildProcess; url: string; ms: number }> {
+export async function startServe(env: NodeJS.ProcessEnv, home: string, opts: { output?: string[]; startMs?: number; stdin?: 'ignore' | 'pipe'; host?: string } = {}): Promise<{ child: ChildProcess; url: string; ms: number }> {
   const yaHome = String(env['YOUR_ATTENTION_HOME']);
   const file = path.join(yaHome, 'server.json');
   const { ms, why } = startDeadline(opts.startMs, env);
-  const serve: ChildProcess = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', ...CLI_ARGS, 'serve', '--port', '0', '--host', '127.0.0.1', '--no-mdns'], { env, stdio: [opts.stdin ?? 'ignore', 'pipe', 'pipe'] });
+  const serve: ChildProcess = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', ...CLI_ARGS, 'serve', '--port', '0', '--host', opts.host ?? '127.0.0.1', '--no-mdns'], { env, stdio: [opts.stdin ?? 'ignore', 'pipe', 'pipe'] });
   // Everything the inbox prints is kept, because a start that fails has to say why. A test that searches what the inbox
   // printed, such as for a leaked secret, collects the same lines in its own list, whole.
   const printed: string[] = [];
