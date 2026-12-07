@@ -769,7 +769,7 @@ switch (command) {
     // command says so, because a secret field is often why the person came.
     if (readServerInfo()?.host === undefined) {
       try {
-        if (!selfAddress(new URL(own).hostname)) console.error('The inbox records no host, because it started before that record existed, so the page opens at its network address and cannot seal a secret. Run `your-attention stop` and then `your-attention start` to open a page that can.');
+        if (!selfAddress(new URL(own).hostname)) console.error('The inbox records no host, because it started before that record existed, so the page opens at its network address and cannot seal a secret. Run `your-attention stop` and then `your-attention start`: an inbox bound to every interface then opens a page that can, while one bound to a single interface keeps this address.');
       } catch { /* an address the opener still takes, and no note to give about it */ }
     }
     break;
