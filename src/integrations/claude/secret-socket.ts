@@ -29,21 +29,34 @@ function fitsSocketPath(dir: string): boolean {
   return Buffer.byteLength(path.join(dir, LONGEST_NAME)) <= MAX_SOCKET;
 }
 
-/** The folder of this user's sockets: the runtime folder when the sockets it gives fit a socket path, and the short
- * folder of this user under /tmp otherwise. The temp folder is never the place of the sockets: it is long on macOS, and
- * a TMPDIR inside the home directory pushes the socket past the bytes a socket path may take. The choice reads only the
- * environment and /tmp, never a folder on disk, so every process of a session picks the same folder. */
+/** The temp folder Node would use, read from the same environment as the rest of the choice, so that a test can set it. */
+function tempFolder(env: NodeJS.ProcessEnv): string {
+  return env['TMPDIR'] || env['TEMP'] || env['TMP'] || os.tmpdir();
+}
+
+/** The folder of this user's sockets: `$XDG_RUNTIME_DIR` (a tmpfs on Linux that ends with the login), then the temp
+ * folder, then the user's cache folder, and `/tmp` last. Each one is taken only when the sockets under it fit the bytes
+ * a socket path may take, so a temp folder too long for them, which macOS gives and a TMPDIR inside the home directory
+ * too, moves to the next instead of leaving the session without secrets. The choice reads the environment and the fixed
+ * links of the file system, never a folder's contents, so the channel and the hooks of one session always pick the same
+ * folder. `/tmp` comes last because it is world-writable: another local user can create the fixed name first and keep
+ * this user's sessions from opening their sockets. */
 export function socketDir(env: NodeJS.ProcessEnv = process.env): string {
   const name = `your-attention-${typeof process.getuid === 'function' ? process.getuid() : 'user'}`;
-  // A relative runtime folder is ignored, as the XDG base directory spec says.
+  // A relative folder is ignored, as the XDG base directory spec says.
   const runtime = env['XDG_RUNTIME_DIR'];
-  if (runtime && path.isAbsolute(runtime)) {
-    const dir = path.join(runtime, name);
-    if (fitsSocketPath(dir)) return dir;
-  }
-  // The resolved folder is the one bound and measured: macOS hands out /tmp as a link to /private/tmp.
-  try { return path.join(fs.realpathSync('/tmp'), name); } catch { /* a platform without /tmp, such as Windows */ }
-  return path.join(os.tmpdir(), name);
+  const home = env['HOME'] && path.isAbsolute(env['HOME']) ? env['HOME'] : os.homedir();
+  const cacheHome = env['XDG_CACHE_HOME'];
+  const cache = cacheHome && path.isAbsolute(cacheHome) ? cacheHome : path.join(home, '.cache');
+  const temp = path.join(tempFolder(env), name);
+  const candidates = [runtime && path.isAbsolute(runtime) ? path.join(runtime, name) : undefined, temp, path.join(cache, name)];
+  try {
+    // The resolved folder is the one bound and measured: macOS hands out /tmp as a link to /private/tmp.
+    candidates.push(path.join(fs.realpathSync('/tmp'), name));
+  } catch { /* a platform without /tmp, such as Windows */ }
+  for (const dir of candidates) if (dir && fitsSocketPath(dir)) return dir;
+  // No folder allows a socket path: the temp folder is where the refusal names the reason.
+  return temp;
 }
 
 /** The socket of the channel of `session`. A hash keeps the name short, and `socketDir` keeps the folder short. */

@@ -393,12 +393,17 @@ async function answerSecret(stand: ReturnType<typeof piWithAnotherBash>, id: str
   return until(() => stand.notes.find((m) => m.includes(id)));
 }
 
+/** The folders `blockedRuntime` made, removed once the tests of this file have run. */
+const blockedFolders: string[] = [];
+after(() => { for (const dir of blockedFolders) fs.rmSync(dir, { recursive: true, force: true }); });
+
 /** A file where the folder of this user's sockets goes, so the session cannot make its folder wherever the sockets
- * live. A runtime folder too long for a socket path no longer stops a session (issue #457), so the refusal it hears
- * comes from a folder that cannot be created instead. */
+ * live. A temp folder too long for a socket path no longer stops a session (issue #457), so the refusal it hears comes
+ * from a folder that cannot be created instead. */
 function blockedRuntime(): string {
-  // The blocked folder itself is short, so the session picks it rather than moving to the short folder under /tmp.
+  // The blocked folder itself is short, so the session picks it rather than moving to the cache folder of the user.
   const dir = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-pi-blocked-'));
+  blockedFolders.push(dir);
   const file = path.join(dir, 'file');
   fs.writeFileSync(file, '');
   return file;

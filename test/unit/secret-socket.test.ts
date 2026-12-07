@@ -2,7 +2,6 @@
 // session took over survives the earlier channel's close.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { spawnSync } from 'node:child_process';
@@ -15,8 +14,9 @@ import type { Answer, Card } from '../../src/core/types.ts';
 
 const socketDirOf = (runtimeDir: string): string => socketDir({ XDG_RUNTIME_DIR: runtimeDir });
 
-/** A runtime folder short enough for a socket path on macOS. */
-const runtime = (): string => fs.mkdtempSync(path.join(process.platform === 'darwin' ? '/tmp' : os.tmpdir(), 'ya-sk-'));
+/** A runtime folder short enough for a socket path on every platform, so a long TMPDIR in the shell of a test run
+ * leaves these tests as they are. */
+const runtime = (): string => fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-sk-'));
 
 describe('the secrets socket of the Claude Code channel', { skip: process.platform === 'win32' }, () => {
   it('hands out a token only while a grant lives, and each token reads the variables once', async () => {
@@ -35,26 +35,29 @@ describe('the secrets socket of the Claude Code channel', { skip: process.platfo
     }
   });
 
-  it('keeps the runtime folder when its sockets fit, and moves to the short folder of /tmp when they do not', () => {
+  it('keeps the first folder whose sockets fit, and moves past a temp folder too long for a socket path', () => {
     const dir = runtime();
+    const home = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-home-'));
+    const name = `your-attention-${process.getuid!()}`;
+    const long = path.join(fs.realpathSync('/tmp'), 'x'.repeat(120));
     try {
-      // A Linux runtime folder is a tmpfs that ends with the login, so it stays the place of the sockets when it fits.
-      assert.equal(socketDir({ XDG_RUNTIME_DIR: dir }), path.join(dir, `your-attention-${process.getuid!()}`));
-      // A long runtime folder, as a sandbox under a long user name gives, and a long temp folder, such as macOS's or a
-      // TMPDIR inside the home directory, both leave the sockets to the short folder of this user under /tmp. Its
-      // resolved path is the one bound and measured, since macOS hands out /tmp as a link to /private/tmp.
-      const short = path.join(fs.realpathSync('/tmp'), `your-attention-${process.getuid!()}`);
-      for (const long of [path.join(fs.realpathSync('/tmp'), 'x'.repeat(120)), path.join(os.tmpdir(), 'y'.repeat(120))]) {
-        const env = { XDG_RUNTIME_DIR: long, TMPDIR: long };
-        assert.equal(socketDir(env), short);
-        // The budget counts the staging name, with the longest pid, so every process of a session picks the same folder.
+      // A Linux runtime folder is a tmpfs that ends with the login, so it comes first when its sockets fit.
+      assert.equal(socketDir({ XDG_RUNTIME_DIR: dir }), path.join(dir, name));
+      // A short temp folder stays the place of the sockets when there is no runtime folder.
+      assert.equal(socketDir({ TMPDIR: dir, HOME: home }), path.join(dir, name));
+      // A temp folder and a runtime folder too long for a socket path give way to the cache folder of the user, which
+      // nobody else can write, rather than to /tmp, which every local user can.
+      assert.equal(socketDir({ XDG_RUNTIME_DIR: long, TMPDIR: long, HOME: home }), path.join(home, '.cache', name));
+      // A home too long as well leaves the short folder under /tmp, whose resolved path is the one bound and measured.
+      assert.equal(socketDir({ XDG_RUNTIME_DIR: long, TMPDIR: long, HOME: path.join(long, 'home') }), path.join(fs.realpathSync('/tmp'), name));
+      // The budget counts the staging name, with the longest pid, so every process of a session picks the same folder.
+      for (const env of [{ XDG_RUNTIME_DIR: long, TMPDIR: long, HOME: home }, { TMPDIR: dir, HOME: home }]) {
         assert.ok(Buffer.byteLength(`${socketPath('s1', env)}.${'9'.repeat(10)}.new`) <= 103);
       }
-      // The temp folder is not the place of the sockets even when no runtime folder is set.
-      assert.equal(socketDir({ TMPDIR: path.join(fs.realpathSync('/tmp'), 'z'.repeat(120)) }), short);
       // A relative runtime folder is ignored, as the XDG base directory spec says.
-      assert.equal(socketDir({ XDG_RUNTIME_DIR: 'run/user/1' }), short);
+      assert.equal(socketDir({ XDG_RUNTIME_DIR: 'run/user/1', TMPDIR: dir, HOME: home }), path.join(dir, name));
     } finally {
+      fs.rmSync(home, { recursive: true, force: true });
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -222,11 +225,14 @@ true`);
       assert.equal(run.status, 0, run.stderr);
       const named = spawnSync(process.execPath, ['--input-type=module', '-e', `import { secretsDir } from ${JSON.stringify(runner.replace('claude-plugin-runner.js', 'secrets-dir.js'))}; process.stdout.write(secretsDir(process.env))`], { env: { XDG_RUNTIME_DIR: dir }, encoding: 'utf8' });
       assert.equal(named.stdout, socketDirOf(dir));
-      // The runner picks the same short folder for a runtime folder too long to hold a socket, which is the case the
-      // fallback exists for.
+      // The runner picks the same folder as the channel for a temp folder too long to hold a socket, which is the case
+      // the fallback exists for.
       const longDir = path.join(fs.realpathSync('/tmp'), 'x'.repeat(120));
-      const moved = spawnSync(process.execPath, ['--input-type=module', '-e', `import { secretsDir } from ${JSON.stringify(runner.replace('claude-plugin-runner.js', 'secrets-dir.js'))}; process.stdout.write(secretsDir(process.env))`], { env: { XDG_RUNTIME_DIR: longDir }, encoding: 'utf8' });
-      assert.equal(moved.stdout, socketDirOf(longDir));
+      const home = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-home-'));
+      const env = { XDG_RUNTIME_DIR: longDir, TMPDIR: longDir, HOME: home };
+      const moved = spawnSync(process.execPath, ['--input-type=module', '-e', `import { secretsDir } from ${JSON.stringify(runner.replace('claude-plugin-runner.js', 'secrets-dir.js'))}; process.stdout.write(secretsDir(process.env))`], { env, encoding: 'utf8' });
+      assert.equal(moved.stdout, socketDir(env));
+      fs.rmSync(home, { recursive: true, force: true });
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
