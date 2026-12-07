@@ -127,6 +127,42 @@ describe('the channel while a session cannot receive an answer', () => {
     }
   });
 
+  it('reads the receipt from the transcript under CLAUDE_CONFIG_DIR, and pushes the answer once', { skip: posixOnly }, async () => {
+    // A session started with CLAUDE_CONFIG_DIR writes its transcript there, not under ~/.claude.
+    const SESSION = 'config-dir-session-1';
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-claude-config-'));
+    const herdr = fakeHerdr('');
+    const mcp = new McpClient({ name: 'test', version: '1' });
+    const notes: { content: string; meta: { card_id: string; receipt: string } }[] = [];
+    mcp.fallbackNotificationHandler = async (n) => {
+      if (n.method === 'notifications/claude/channel') notes.push(n.params as (typeof notes)[number]);
+    };
+    const transcript = path.join(configDir, 'projects', '-repo', `${SESSION}.jsonl`);
+    fs.mkdirSync(path.dirname(transcript), { recursive: true });
+    fs.writeFileSync(transcript, '{"type":"start"}\n');
+    try {
+      await mcp.connect(new StdioClientTransport({
+        command: process.execPath,
+        args: CHANNEL_ARGS,
+        env: envFor({ CLAUDE_CODE_SESSION_ID: SESSION, CLAUDE_CONFIG_DIR: configDir, HERDR_PANE_ID: 'w7:p1', HERDR_BIN_PATH: herdr.bin }),
+        stderr: 'ignore',
+      }));
+      await mcp.listTools();
+      await mcp.callTool({ name: 'card_post', arguments: { id: 'config-dir-1', title: 'Ship it?', options: ['Yes'] } });
+      await h.owner('POST', '/v1/cards/config-dir-1/answer', { values: { choice: 'o1' } });
+      const note = await until(() => notes.find((n) => n.meta.card_id === 'config-dir-1'));
+      fs.appendFileSync(transcript, `${JSON.stringify({ type: 'user', receipt: note.meta.receipt })}\n`);
+      await until(async () => (await h.stored()).states['config-dir-1'] === 'read');
+      // Past two retry windows, a channel that had not seen the receipt would have pushed again and typed into the pane.
+      await new Promise((r) => setTimeout(r, RETRY_MS * 3));
+      assert.equal(notes.filter((n) => n.meta.card_id === 'config-dir-1').length, 1, 'the answer is pushed once');
+      assert.ok(!herdr.calls().some((l) => l.startsWith('agent prompt')), 'nothing is typed into the pane');
+    } finally {
+      await mcp.close();
+      fs.rmSync(configDir, { recursive: true, force: true });
+    }
+  });
+
   it('delivers the answer the person saved last, not the one it replaced', { skip: posixOnly }, async () => {
     const SESSION = 'retry-session-3';
     const herdr = fakeHerdr('');
