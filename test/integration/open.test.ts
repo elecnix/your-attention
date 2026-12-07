@@ -67,6 +67,24 @@ describe('your-attention open', () => {
     }
   });
 
+  it('reaches a :: bind on the IPv4 loopback, which is what it hands out', { skip: process.platform === 'win32' }, async (t) => {
+    const { home, env, record } = sandbox();
+    // The default bind is `::`, which takes IPv4 as well unless the machine binds IPv6 alone, and SPEC.md says so.
+    const { child, url } = await startServe(env, home, { host: '::' });
+    try {
+      const file = JSON.parse(fs.readFileSync(path.join(env['YOUR_ATTENTION_HOME']!, 'server.json'), 'utf8')) as { host?: string; port?: number };
+      if (file.host !== '::') { t.skip(`this machine bound ${String(file.host)}, so there is no :: socket to reach`); return; }
+      // The literal the command hands out answers the same inbox, which is the assumption the address rests on.
+      const idOf = async (base: string) => ((await (await fetch(`${base}/v1/info`)).json()) as { id?: string }).id;
+      assert.equal(await idOf(`http://127.0.0.1:${file.port}`), await idOf(url));
+      const run = spawnSync(process.execPath, [...CLI, 'open'], { env, encoding: 'utf8' });
+      assert.equal(run.status, 0, run.stderr);
+      assert.match(opened(record), new RegExp(`^http://127\\.0\\.0\\.1:${file.port}/#signin=`));
+    } finally {
+      await stopAndRemove(child, home);
+    }
+  });
+
   it('keeps the published address when the inbox is bound to one interface', { skip: process.platform === 'win32' ? 'no network interface to bind here' : false }, async (t) => {
     const lan = lanOf();
     if (!lan) { t.skip('this machine has no network address to bind to'); return; }
