@@ -1,6 +1,7 @@
 // The name Claude Code shows for a session, read from its transcript, so a card
 // can say which session asks instead of showing the session id.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { claudeConfigDir } from './config-dir.ts';
 
@@ -8,6 +9,13 @@ import { claudeConfigDir } from './config-dir.ts';
 const CHUNK = 1 << 20;
 /** How many of the transcript's first bytes a read compares, to notice a transcript replaced by another. */
 const HEAD = 256;
+
+/** The folder of Claude Code's transcripts. A session started with CLAUDE_CONFIG_DIR keeps them under that folder, and
+ * every other session under ~/.claude. The folder itself comes from `claudeConfigDir`, which the agent handle reads the
+ * same way, so the two cannot look in different places. */
+export function claudeProjectsDir(env: NodeJS.ProcessEnv = process.env): string {
+  return path.join(claudeConfigDir(os.homedir(), env), 'projects');
+}
 
 /**
  * A /rename or --name writes a custom-title record, and Claude Code keeps appending
@@ -33,7 +41,7 @@ export class SessionName {
   private readonly session: string;
   private readonly root: string;
 
-  constructor(session: string, root = path.join(claudeConfigDir(), 'projects')) {
+  constructor(session: string, root = claudeProjectsDir()) {
     this.session = session;
     this.root = root;
   }

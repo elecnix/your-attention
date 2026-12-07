@@ -16,11 +16,10 @@ import { Client, describeAdvice, describeAnswer, describeHandedOver, describeOpe
 import { sealedFields } from '../../core/sealed.ts';
 import { saveAnswerImages } from '../images.ts';
 import { SecretRequests, type GrantDelivery } from '../secrets.ts';
-import { claudeConfigDir } from './config-dir.ts';
 import { claudeDelivery, readPluginCarrier } from './carrier.ts';
 import { serveSecrets } from './secret-socket.ts';
 import { runTool } from '../run-tool.ts';
-import { SessionName } from './session-name.ts';
+import { SessionName, claudeProjectsDir } from './session-name.ts';
 import { agentHandle } from './agent-handle.ts';
 import { CardAsks } from '../card-asks.ts';
 import { envRequireCard, holdsCard, minuteMs, NO_CARD, ruleFromView } from '../require-card.ts';
@@ -170,7 +169,7 @@ interface Push {
 const pending = new Map<string, Push>();
 /** Cards whose page says the agent did not see the answer, with the label this channel put there. */
 const notSeen = new Map<string, string>();
-const transcriptDir = path.join(claudeConfigDir(), 'projects');
+const transcriptDir = claudeProjectsDir();
 let transcript: string | undefined;
 let offset = 0;
 
