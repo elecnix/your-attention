@@ -298,9 +298,11 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
       if (opts.host !== '::' || !['EAFNOSUPPORT', 'EADDRNOTAVAIL'].includes(e.code ?? '')) return reject(e);
       opts = { ...opts, host: '0.0.0.0' };
       server.once('error', reject);
-      server.listen(opts.port, opts.host, resolve);
+      server.listen({ port: opts.port, host: opts.host }, resolve);
     });
-    server.listen(opts.port, opts.host, resolve);
+    // A bind to `::` asks for a dual-stack socket, so the IPv4 loopback answers too even where the machine sets
+    // net.ipv6.bindv6only. The browser this machine opens needs that address, and the file records the host it bound.
+    server.listen({ port: opts.port, host: opts.host, ipv6Only: false }, resolve);
   });
   const address = server.address();
   const port = typeof address === 'object' && address ? address.port : opts.port;

@@ -61,8 +61,10 @@ describe('the address this machine opens for its own inbox', () => {
     assert.equal(browserAddress('http://192.168.1.5', '0.0.0.0'), 'http://127.0.0.1:80');
   });
 
-  it('keeps a base path, a query and a fragment, so the page it lands on is the inbox page', () => {
-    assert.equal(browserAddress('http://192.168.1.5:4815/i/abc?x=1#top', '0.0.0.0'), 'http://127.0.0.1:4815/i/abc?x=1#top');
+  it('keeps a base path and a query, so the page it lands on is the inbox page, and drops a fragment', () => {
+    assert.equal(browserAddress('http://192.168.1.5:4815/i/abc?x=1', '0.0.0.0'), 'http://127.0.0.1:4815/i/abc?x=1');
+    // The caller appends `#signin=`, which a fragment of the inbox's own would swallow.
+    assert.equal(browserAddress('http://192.168.1.5:4815/i/abc#top', '0.0.0.0'), 'http://127.0.0.1:4815/i/abc');
   });
 
   it('keeps the published address for a bind to one interface, so a page still answers', () => {

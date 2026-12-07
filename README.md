@@ -68,7 +68,7 @@ your-attention open             # opens the inbox page, signed in
 your-attention open --link      # prints a one-time sign-in link, for a private window or another browser
 ```
 
-`open` signs this machine's browser in at `http://127.0.0.1:<port>` when the inbox bound every interface, because a page from any other plain-http address is not a secure context and the secret fields there could not seal. Such an inbox answers on that address, and the page's phone dialog reads the inbox's addresses there.
+`open` signs this machine's browser in at `http://127.0.0.1:<port>` when the inbox bound every interface, because a page from any other plain-http address is not a secure context and the secret fields there could not seal. Such an inbox answers on that address, because `serve` asks for a dual-stack socket, and the page's phone dialog reads the inbox's addresses there.
 
 Where the inbox bound one interface, `open` keeps the address that interface published, and the page says what it cannot seal. An inbox that started before its file recorded the bind gets the published address too, and the terminal adds a line saying a restart decides: every interface then opens a page that can seal, and an inbox bound to one interface keeps that address.
 

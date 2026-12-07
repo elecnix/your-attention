@@ -69,7 +69,7 @@ describe('your-attention open', () => {
 
   it('reaches a :: bind on the IPv4 loopback, which is what it hands out', { skip: process.platform === 'win32' }, async (t) => {
     const { home, env, record } = sandbox();
-    // The default bind is `::`, which takes IPv4 as well unless the machine binds IPv6 alone, and SPEC.md says so.
+    // `serve` asks for a dual-stack socket when it binds `::`, so the IPv4 loopback reaches the same inbox.
     const { child, url } = await startServe(env, home, { host: '::' });
     try {
       const file = JSON.parse(fs.readFileSync(path.join(env['YOUR_ATTENTION_HOME']!, 'server.json'), 'utf8')) as { host?: string; port?: number };
