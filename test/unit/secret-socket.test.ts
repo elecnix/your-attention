@@ -35,6 +35,30 @@ describe('the secrets socket of the Claude Code channel', { skip: process.platfo
     }
   });
 
+  it('keeps the runtime folder when its sockets fit, and moves to the short folder of /tmp when they do not', () => {
+    const dir = runtime();
+    try {
+      // A Linux runtime folder is a tmpfs that ends with the login, so it stays the place of the sockets when it fits.
+      assert.equal(socketDir({ XDG_RUNTIME_DIR: dir }), path.join(dir, `your-attention-${process.getuid!()}`));
+      // A long runtime folder, as a sandbox under a long user name gives, and a long temp folder, such as macOS's or a
+      // TMPDIR inside the home directory, both leave the sockets to the short folder of this user under /tmp. Its
+      // resolved path is the one bound and measured, since macOS hands out /tmp as a link to /private/tmp.
+      const short = path.join(fs.realpathSync('/tmp'), `your-attention-${process.getuid!()}`);
+      for (const long of [path.join(fs.realpathSync('/tmp'), 'x'.repeat(120)), path.join(os.tmpdir(), 'y'.repeat(120))]) {
+        const env = { XDG_RUNTIME_DIR: long, TMPDIR: long };
+        assert.equal(socketDir(env), short);
+        // The budget counts the staging name, with the longest pid, so every process of a session picks the same folder.
+        assert.ok(Buffer.byteLength(`${socketPath('s1', env)}.${'9'.repeat(10)}.new`) <= 103);
+      }
+      // The temp folder is not the place of the sockets even when no runtime folder is set.
+      assert.equal(socketDir({ TMPDIR: path.join(fs.realpathSync('/tmp'), 'z'.repeat(120)) }), short);
+      // A relative runtime folder is ignored, as the XDG base directory spec says.
+      assert.equal(socketDir({ XDG_RUNTIME_DIR: 'run/user/1' }), short);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('leaves the socket of a later channel in place, and gives the path back to the channel that takes it', async () => {
     const dir = runtime();
     const env = { XDG_RUNTIME_DIR: dir };
@@ -198,6 +222,11 @@ true`);
       assert.equal(run.status, 0, run.stderr);
       const named = spawnSync(process.execPath, ['--input-type=module', '-e', `import { secretsDir } from ${JSON.stringify(runner.replace('claude-plugin-runner.js', 'secrets-dir.js'))}; process.stdout.write(secretsDir(process.env))`], { env: { XDG_RUNTIME_DIR: dir }, encoding: 'utf8' });
       assert.equal(named.stdout, socketDirOf(dir));
+      // The runner picks the same short folder for a runtime folder too long to hold a socket, which is the case the
+      // fallback exists for.
+      const longDir = path.join(fs.realpathSync('/tmp'), 'x'.repeat(120));
+      const moved = spawnSync(process.execPath, ['--input-type=module', '-e', `import { secretsDir } from ${JSON.stringify(runner.replace('claude-plugin-runner.js', 'secrets-dir.js'))}; process.stdout.write(secretsDir(process.env))`], { env: { XDG_RUNTIME_DIR: longDir }, encoding: 'utf8' });
+      assert.equal(moved.stdout, socketDirOf(longDir));
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

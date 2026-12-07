@@ -18,9 +18,9 @@ let h: Harness;
 type Note = ChannelNote;
 /** The plugin trees this file makes, and the runtime folders their sockets live in. */
 const made: string[] = [];
-// macOS's temp folder is long enough that a socket path under a folder inside it can pass the 104 bytes macOS allows,
-// so the sockets of the test go where the channel's own test puts them.
-const RUNTIME = fs.mkdtempSync(path.join(process.platform === 'darwin' ? '/tmp' : os.tmpdir(), 'ya-plugin-rt-'));
+// The runtime folder sits in the temp folder on every platform, however long that is: a socket path past the 103 bytes
+// a socket path may take moves to the short folder of this user under /tmp, so the session still gets its secrets.
+const RUNTIME = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-plugin-rt-'));
 const VALUE = 'demo-value-not-real';
 
 /** A plugin tree as the marketplace cache holds it, with `your-attention` on PATH, which is the CLI its runner starts

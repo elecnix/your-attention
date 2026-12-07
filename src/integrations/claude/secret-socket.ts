@@ -17,14 +17,36 @@ export const TOKEN_MS = 30 * 60_000;
 /** The most tokens waiting at once. A command the person refuses leaves its token unused until it expires. */
 export const MAX_TOKENS = 256;
 
-/** The folder of this user's sockets: the runtime folder when the system has one, the temp folder otherwise. */
-export function socketDir(env: NodeJS.ProcessEnv = process.env): string {
-  const runtime = env['XDG_RUNTIME_DIR'];
-  const base = runtime ? runtime : os.tmpdir();
-  return path.join(base, `your-attention-${typeof process.getuid === 'function' ? process.getuid() : 'user'}`);
+/** macOS refuses a socket path past 104 bytes with a bare EINVAL, so the code refuses one past 103. */
+const MAX_SOCKET = 103;
+/** The longest name a socket in the folder takes: 16 hex digits of the session's hash, the extension, and the staging
+ * name a binding renames onto it. A pid takes at most 10 digits, and the budget reserves all of them, because the
+ * channel and the hooks of one session are different processes and must pick the same folder. */
+const LONGEST_NAME = `${'0'.repeat(16)}.sock.${'0'.repeat(10)}.new`;
+
+/** Whether a socket in `dir` fits the bytes a socket path may take. */
+function fitsSocketPath(dir: string): boolean {
+  return Buffer.byteLength(path.join(dir, LONGEST_NAME)) <= MAX_SOCKET;
 }
 
-/** The socket of the channel of `session`. A hash keeps the path under the 104 bytes macOS allows a socket path. */
+/** The folder of this user's sockets: the runtime folder when the sockets it gives fit a socket path, and the short
+ * folder of this user under /tmp otherwise. The temp folder is never the place of the sockets: it is long on macOS, and
+ * a TMPDIR inside the home directory pushes the socket past the bytes a socket path may take. The choice reads only the
+ * environment and /tmp, never a folder on disk, so every process of a session picks the same folder. */
+export function socketDir(env: NodeJS.ProcessEnv = process.env): string {
+  const name = `your-attention-${typeof process.getuid === 'function' ? process.getuid() : 'user'}`;
+  // A relative runtime folder is ignored, as the XDG base directory spec says.
+  const runtime = env['XDG_RUNTIME_DIR'];
+  if (runtime && path.isAbsolute(runtime)) {
+    const dir = path.join(runtime, name);
+    if (fitsSocketPath(dir)) return dir;
+  }
+  // The resolved folder is the one bound and measured: macOS hands out /tmp as a link to /private/tmp.
+  try { return path.join(fs.realpathSync('/tmp'), name); } catch { /* a platform without /tmp, such as Windows */ }
+  return path.join(os.tmpdir(), name);
+}
+
+/** The socket of the channel of `session`. A hash keeps the name short, and `socketDir` keeps the folder short. */
 export function socketPath(session: string, env: NodeJS.ProcessEnv = process.env): string {
   return path.join(socketDir(env), `${crypto.createHash('sha256').update(session).digest('hex').slice(0, 16)}.sock`);
 }
@@ -49,9 +71,10 @@ export async function serveSecrets(secrets: SecretRequests, agent: string, sessi
   // The socket binds at a staging name and takes the path with one rename, so the identity it records is its own even
   // against a channel binding at the same instant.
   const staged = `${file}.${process.pid}.new`;
-  // macOS refuses a socket path past 104 bytes with a bare EINVAL, so the reason is said here.
+  // macOS refuses a socket path past 104 bytes with a bare EINVAL, so the reason is said here. The folder is chosen to
+  // fit, and the check stays because /tmp itself can resolve to a long folder on an unusual machine.
   for (const p of [file, staged]) {
-    if (Buffer.byteLength(p) > 103) throw new Error(`the socket path ${p} is longer than the 103 bytes a socket path may take; set XDG_RUNTIME_DIR to a shorter folder`);
+    if (Buffer.byteLength(p) > MAX_SOCKET) throw new Error(`the socket path ${p} is longer than the 103 bytes a socket path may take; set XDG_RUNTIME_DIR to a shorter folder`);
   }
   privateDir(path.dirname(file));
   // A socket left by a channel of the same session that crashed: nothing answers on it any more.
