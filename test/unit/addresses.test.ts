@@ -54,10 +54,15 @@ describe('the response the probe reads', () => {
 });
 
 describe('the address this machine opens for its own inbox', () => {
-  it('hands out the loopback literal of the family a wildcard socket bound', () => {
+  it('hands out the IPv4 loopback for either wildcard, which both reach and a browser trusts', () => {
     assert.equal(browserAddress('http://192.168.1.5:4815', '0.0.0.0'), 'http://127.0.0.1:4815');
-    assert.equal(browserAddress('http://192.168.1.5:4815', '::'), 'http://[::1]:4815');
+    // `::` takes the IPv4 loopback too, which is where the page's phone dialog reads the inbox's addresses.
+    assert.equal(browserAddress('http://192.168.1.5:4815', '::'), 'http://127.0.0.1:4815');
     assert.equal(browserAddress('http://192.168.1.5', '0.0.0.0'), 'http://127.0.0.1:80');
+  });
+
+  it('keeps a base path, a query and a fragment, so the page it lands on is the inbox page', () => {
+    assert.equal(browserAddress('http://192.168.1.5:4815/i/abc?x=1#top', '0.0.0.0'), 'http://127.0.0.1:4815/i/abc?x=1#top');
   });
 
   it('keeps the published address for a bind to one interface, so a page still answers', () => {

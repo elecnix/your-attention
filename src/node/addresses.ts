@@ -49,10 +49,10 @@ export function selfAddress(hostname: string): boolean {
  * which the browser withholds everywhere else. The file publishes the network address another machine opens, and the
  * host it also records says whether the socket is the wildcard one, because the published address cannot say that.
  *
- * A wildcard bind answers on the loopback of its own family, so the literal of that family is handed out: `0.0.0.0`
- * holds `127.0.0.1` and nothing on `::1`, where a local process could answer the browser's first connection instead,
- * and `::` holds `[::1]`. A browser treats both literals as a secure context. An inbox bound to one interface answers
- * on that interface alone, so it keeps the address the file published, and the page says what it cannot seal there. */
+ * A wildcard bind takes every address of its own, and `::` takes the IPv4 loopback as well unless the machine binds IPv6
+ * alone, so `127.0.0.1` reaches either one. It is a secure context, and the page's phone dialog reads the inbox's
+ * addresses on it, which it does on `localhost` and `127.0.0.1` alone. An inbox bound to one interface answers on that
+ * interface alone, so it keeps the address the file published, and the page says what it cannot seal there. */
 export function browserAddress(url: string, host: string | undefined): string {
   if (host !== '0.0.0.0' && host !== '::') return url;
   let parsed: URL;
@@ -63,7 +63,9 @@ export function browserAddress(url: string, host: string | undefined): string {
   }
   // An https inbox keeps its own name: its certificate names that name, and not a loopback literal.
   if (parsed.protocol !== 'http:') return url;
-  return `${parsed.protocol}//${host === '::' ? '[::1]' : '127.0.0.1'}:${parsed.port || '80'}`;
+  // The caller appends `/#signin=`, so a page at the root keeps no trailing slash of its own.
+  const tail = `${parsed.pathname}${parsed.search}${parsed.hash}`.replace(/^\/$/, '');
+  return `${parsed.protocol}//127.0.0.1:${parsed.port || '80'}${tail}`;
 }
 
 /** The address to print and to encode: the first network address when `url` names this computer itself, and `url` as

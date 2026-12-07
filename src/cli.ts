@@ -765,6 +765,13 @@ switch (command) {
     // computer's `.local` name does not resolve.
     const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
     execFile(opener, [own]);
+    // A server.json written before the file recorded its host cannot say whether the page is a secure context. The
+    // command says so, because a secret field is often why the person came.
+    if (readServerInfo()?.host === undefined) {
+      try {
+        if (!selfAddress(new URL(own).hostname)) console.error('The inbox records no host, because it started before that record existed, so the page opens at its network address and cannot seal a secret. Run `your-attention stop` and then `your-attention start` to open a page that can.');
+      } catch { /* an address the opener still takes, and no note to give about it */ }
+    }
     break;
   }
   case 'tui': {

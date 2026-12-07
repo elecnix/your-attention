@@ -48,6 +48,25 @@ describe('your-attention open', () => {
     }
   });
 
+  it('keeps the published address, and says why, when the file records no host', { skip: process.platform === 'win32' }, async (t) => {
+    const { home, env, record } = sandbox();
+    const { child, url } = await startServe(env, home, { host: '0.0.0.0' });
+    try {
+      if (/^https?:\/\/(localhost|127\.\d+\.\d+\.\d+|\[::1\]):/.test(url)) { t.skip(`this machine has no network address of its own, so ${url} is already loopback`); return; }
+      // A file an inbox wrote before it recorded its host says nothing about the socket, so the command cannot tell a
+      // wildcard bind from one bound to a single interface, and it keeps the address the file published.
+      const file = path.join(env['YOUR_ATTENTION_HOME']!, 'server.json');
+      const written = JSON.parse(fs.readFileSync(file, 'utf8')) as { url: string; port: number; pid: number };
+      fs.writeFileSync(file, JSON.stringify({ url: written.url, port: written.port, pid: written.pid }));
+      const run = spawnSync(process.execPath, [...CLI, 'open'], { env, encoding: 'utf8' });
+      assert.equal(run.status, 0, run.stderr);
+      assert.match(run.stderr, /records no host/);
+      assert.ok(opened(record).startsWith(`${url}/#signin=`), `open handed the browser ${opened(record)}, not the published address`);
+    } finally {
+      await stopAndRemove(child, home);
+    }
+  });
+
   it('keeps the published address when the inbox is bound to one interface', { skip: process.platform === 'win32' ? 'no network interface to bind here' : false }, async (t) => {
     const lan = lanOf();
     if (!lan) { t.skip('this machine has no network address to bind to'); return; }
