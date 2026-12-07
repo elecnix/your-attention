@@ -126,7 +126,7 @@ describe('the pi extension', () => {
     assert.equal(row.origin?.['harness'], 'pi');
     assert.equal(row.origin?.['session'], 'pi-session-1');
     assert.equal(row.origin?.['name'], 'card inbox', 'the name the session reports');
-    assert.equal(row.origin?.['host'], os.hostname());
+    assert.equal(row.origin?.['host'], os.hostname().split('.')[0], 'the short name, which a spawner pairs for');
   });
 
   it('names a card with the name the session has now, after a rename', async () => {

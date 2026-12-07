@@ -410,6 +410,18 @@ describe('the choice of spawner', () => {
     assert.throws(() => inbox.requestStart(owner, 'c1', { why: 'answer' }), /The spawner on hawthorne can't start claude sessions/);
   });
 
+  it('matches a card whose origin records the full .local name against a spawner that paired for the short one', async () => {
+    const { inbox } = setup();
+    // What a Claude Code client records on the Mac: os.hostname(), full name.
+    inbox.postCard(agent, { id: 'c-fqdn', agent: 'claude:8d93', title: 'Which one?', origin: { harness: 'claude', session: '8d93', host: 'MacBookPro-de-Nicolas-6181.local', name: 'fix-login' } });
+    assert.equal(inbox.getCard('c-fqdn')?.origin?.host, 'MacBookPro-de-Nicolas-6181', 'the origin keeps the short name');
+    const me = await pairSpawner(inbox, 'the Mac', ['MacBookPro-de-Nicolas-6181']);
+    const { ws } = await dial(inbox, me, 'sp-mac', ['MacBookPro-de-Nicolas-6181']);
+    const r = inbox.requestStart(owner, 'c-fqdn', { why: 'command' });
+    assert.equal(ws.of('start')[0]?.['id'], r.id, 'the start reaches the spawner');
+    assert.equal(ws.of('start')[0]?.['host'], 'MacBookPro-de-Nicolas-6181', 'and names the short host');
+  });
+
   it('passes a no such agent refusal to the next candidate in the same pass, and ends on any other refusal', async () => {
     const { inbox, clock } = setup();
     postCard(inbox);

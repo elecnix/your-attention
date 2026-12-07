@@ -19,7 +19,7 @@ import { WAITING_STATES, cardState, recipient } from './card-state.ts';
 import { LiveIndexStorage, revokedUnannounced, type LiveCard } from './live.ts';
 import { PinLock } from './pin.ts';
 import { PasskeyLock } from './passkey.ts';
-import { pairingHosts, Spawners } from './spawners.ts';
+import { pairingHosts, shortHostName, Spawners } from './spawners.ts';
 import { MemoryBlobs, type BlobStore, type Storage } from './storage.ts';
 import { cleanTags, publicMove, SummarizedStorage, tagText, type AnswerSummary, type CardSummary, type ClearedCard } from './summary.ts';
 import { Usage } from './telemetry.ts';
@@ -5812,6 +5812,10 @@ function cleanOrigin(origin: unknown): Origin | undefined {
     const v = (origin as Record<string, unknown>)[k];
     if (v !== undefined && v !== null && v !== '') out[k] = String(v).slice(0, 200);
   }
+  // The protocol names a machine by its short name; a client that reports the
+  // full `.local` name must still match a spawner that paired for the short
+  // one, so the origin keeps the short form.
+  if (out.host) out.host = shortHostName(out.host);
   return Object.keys(out).length ? out : undefined;
 }
 
@@ -5823,6 +5827,7 @@ export function connectionOrigin(origin: unknown): PresenceOrigin | undefined {
     const v = (origin as Record<string, unknown>)[k];
     if (v !== undefined && v !== null && v !== '') out[k] = String(v).slice(0, 200);
   }
+  if (out.host) out.host = shortHostName(out.host);
   return Object.keys(out).length ? out : undefined;
 }
 
