@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
-import { SessionName } from '../../src/integrations/claude/session-name.ts';
+import { SessionName, claudeProjectsDir } from '../../src/integrations/claude/session-name.ts';
 
 const roots: string[] = [];
 after(() => { for (const r of roots) fs.rmSync(r, { recursive: true, force: true }); });
@@ -99,5 +99,17 @@ describe('the session name the channel reads again', () => {
   it('refuses a session id that could leave the projects folder', () => {
     const { root } = transcript([{ type: 'ai-title', aiTitle: 'Fix login' }]);
     assert.equal(new SessionName('../sid-1', root).read(), undefined);
+  });
+});
+
+describe('the folder that holds Claude Code transcripts', () => {
+  it('is CLAUDE_CONFIG_DIR/projects when Claude Code runs with its own config folder', () => {
+    assert.equal(claudeProjectsDir({ CLAUDE_CONFIG_DIR: '/demo/claude' }), path.join('/demo/claude', 'projects'));
+  });
+
+  it('is ~/.claude/projects when CLAUDE_CONFIG_DIR is unset or empty', () => {
+    const home = path.join(os.homedir(), '.claude', 'projects');
+    assert.equal(claudeProjectsDir({}), home);
+    assert.equal(claudeProjectsDir({ CLAUDE_CONFIG_DIR: '' }), home);
   });
 });
