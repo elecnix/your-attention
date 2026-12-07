@@ -17,7 +17,8 @@ test('the machine id is made once, kept at mode 0600, and unchanged across calls
   assert.match(first, MACHINE_ID);
   const file = machineKeyPath(env);
   assert.equal(fs.existsSync(file), true, 'the key is written');
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'the key is readable by its owner only');
+  // Windows has no POSIX mode bits, so the owner-only assertion is Unix's.
+  if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'the key is readable by its owner only');
   assert.equal(machineId(env), first, 'a second call answers the same id');
   assert.deepEqual(machineOrigin(env), { machine: first });
 });
