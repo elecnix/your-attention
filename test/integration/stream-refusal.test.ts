@@ -7,7 +7,7 @@ import { after, before, describe, it } from 'node:test';
 import { Client } from '../../src/client.ts';
 import type { AgentEvent } from '../../src/core/types.ts';
 import { presenceOf } from '../../web/queue.js';
-import { start, until, type Harness } from './harness.ts';
+import { orStillRunning, start, until, type Harness } from './harness.ts';
 
 let h: Harness;
 before(async () => { h = await start(); });
@@ -87,13 +87,6 @@ async function rowOf(agent: string): Promise<{ online: boolean; lastSeen: number
   const presence = (await h.stored()).presence as Record<string, { online: boolean; lastSeen: number }>;
   const row = presence[agent];
   return row ? { online: row.online, lastSeen: row.lastSeen } : undefined;
-}
-
-/** Resolve with 'still running' after `ms`, and clear the timer as soon as the race is decided. */
-function orStillRunning<T>(work: Promise<T>, ms: number): Promise<T | 'still running'> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const later = new Promise<'still running'>((r) => { timer = setTimeout(() => r('still running'), ms); });
-  return Promise.race([work, later]).finally(() => clearTimeout(timer));
 }
 
 /** Start one stream that records how it settled, so a test can say whether a refusal ended it. */

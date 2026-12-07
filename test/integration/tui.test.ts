@@ -10,7 +10,7 @@ import { after, afterEach, before, describe, it } from 'node:test';
 import { Client } from '../../src/client.ts';
 import { newSealKeys, openSealed } from '../../src/core/sealed.ts';
 import type { NewCard, Sealed } from '../../src/core/types.ts';
-import { start, until, type Harness } from './harness.ts';
+import { orStillRunning, start, until, type Harness } from './harness.ts';
 import { startTui, type Tui } from './tui-pty.ts';
 
 // A stand-in for herdr that records each command, so a session link in a test never reaches a real herdr.
@@ -48,13 +48,6 @@ async function foldDevice(cards: NewCard[]) {
     throw e;
   }
   return { own, run, done };
-}
-/** The client's exit code, or undefined when it still runs after `ms`. The timer ends with the wait, so none outlives
- * the test that armed it. */
-function exitWithin(t: Tui, ms: number): Promise<number | null | undefined> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<undefined>((r) => { timer = setTimeout(() => r(undefined), ms); });
-  return Promise.race([t.exited, late]).finally(() => { if (timer) clearTimeout(timer); });
 }
 // The list pane is 34 columns wide at 100 columns, and the card pane starts after the border.
 const listOf = (t: Tui) => t.vt.lines().map((l) => l.slice(0, 34)).join('\n');
@@ -598,7 +591,7 @@ describe('your-attention tui', () => {
         const t = run();
         await t.waitFor('Billing one');
         await press(t);
-        assert.equal(await exitWithin(t, 8000), 0, `${mode}: q quits`);
+        assert.equal(await orStillRunning(t.exited, 8000), 0, `${mode}: q quits`);
         assert.equal(own.server.inbox.settings().groupBy, 'tag:topic', `${mode}: the inbox keeps the last Group by`);
         await t.stop();
         // The next run reads Group by from the inbox, so it opens on the topic grouping.
