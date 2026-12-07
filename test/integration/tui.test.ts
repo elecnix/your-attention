@@ -33,6 +33,25 @@ const listen = (id: string) => {
   return { answer: () => until(() => events.find((e) => e.type === 'answer'), 8000), stop };
 };
 const post = (c: NewCard) => agent.post(c);
+/** An inbox of its own whose cards carry topic tags, and a device whose runs share one home, so Group by and the
+ * collapsed groups outlive a run. `done` removes the home and stops the inbox. */
+async function foldDevice(cards: NewCard[]) {
+  const own = await start();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-tui-fold-'));
+  const done = async () => { fs.rmSync(home, { recursive: true, force: true }); await own.stop(); };
+  const run = () => { const t = startTui({ url: own.server.url, token: own.server.ownerToken, env: { YOUR_ATTENTION_HOME: home } }); running.push(t); return t; };
+  try {
+    const ownAgent = new Client({ url: own.server.url, token: own.agentToken });
+    for (const c of cards) await ownAgent.post(c);
+  } catch (e) {
+    await done();
+    throw e;
+  }
+  return { own, run, done };
+}
+// The list pane is 34 columns wide at 100 columns, and the card pane starts after the border.
+const listOf = (t: Tui) => t.vt.lines().map((l) => l.slice(0, 34)).join('\n');
+const paneOf = (t: Tui) => t.vt.lines().map((l) => l.slice(35)).join('\n');
 
 /** A proxy in front of the inbox. `route` decides what happens to each plain request: it may call `forward` now, later,
  * or not at all. Everything else, the page socket too, goes through as it came. */
@@ -509,94 +528,79 @@ describe('your-attention tui', () => {
   });
 
   it('collapses a group with a key or a click, skips over its cards, and keeps it collapsed on the next run', async () => {
-    const own = await start();
+    const { run, done } = await foldDevice([
+      { id: 'fold-b1', agent: 's-fold', title: 'Billing one', priority: 'now', tags: { topic: 'billing' } },
+      { id: 'fold-b2', agent: 's-fold', title: 'Billing two', priority: 'now', tags: { topic: 'billing' } },
+      { id: 'fold-s1', agent: 's-fold', title: 'Search one', priority: 'later', tags: { topic: 'search' } },
+    ]);
     try {
-      const ownAgent = new Client({ url: own.server.url, token: own.agentToken });
-      await ownAgent.post({ id: 'fold-b1', agent: 's-fold', title: 'Billing one', priority: 'now', tags: { topic: 'billing' } });
-      await ownAgent.post({ id: 'fold-b2', agent: 's-fold', title: 'Billing two', priority: 'now', tags: { topic: 'billing' } });
-      await ownAgent.post({ id: 'fold-s1', agent: 's-fold', title: 'Search one', priority: 'later', tags: { topic: 'search' } });
-      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-tui-fold-'));
-      // The list pane is 34 columns wide at 100 columns, and the card pane starts after the border.
-      const list = (t: Tui) => t.vt.lines().map((l) => l.slice(0, 34)).join('\n');
-      const pane = (t: Tui) => t.vt.lines().map((l) => l.slice(35)).join('\n');
-      const run = () => { const t = startTui({ url: own.server.url, token: own.server.ownerToken, env: { YOUR_ATTENTION_HOME: home } }); running.push(t); return t; };
-      try {
-        const t = run();
-        await t.waitFor('Billing one');
-        // Group by nothing, priority, agent, last modified, then the topic tags.
-        for (let i = 0; i < 4; i++) t.send('g');
-        await t.waitFor('▾ billing (2)');
-        // x collapses the group of the open card, which is the first billing card.
-        t.send('x');
-        await t.waitFor('▸ billing (2)');
-        assert.equal(list(t).includes('Billing two'), false, 'the collapsed group hides its cards');
-        assert.ok(pane(t).includes('Billing one'), 'the card on screen stays on screen');
-        // Skip for now passes over the collapsed group's cards.
-        t.send('\x0e');
-        await until(() => (pane(t).includes('Search one') ? true : undefined));
-        assert.equal(list(t).includes('Billing two'), false);
-        await t.stop();
+      const t = run();
+      await t.waitFor('Billing one');
+      // Group by nothing, priority, agent, last modified, then the topic tags.
+      for (let i = 0; i < 4; i++) t.send('g');
+      await t.waitFor('▾ billing (2)');
+      // x collapses the group of the open card, which is the first billing card.
+      t.send('x');
+      await t.waitFor('▸ billing (2)');
+      assert.equal(listOf(t).includes('Billing two'), false, 'the collapsed group hides its cards');
+      assert.ok(paneOf(t).includes('Billing one'), 'the card on screen stays on screen');
+      // Skip for now passes over the collapsed group's cards.
+      t.send('\x0e');
+      await until(() => (paneOf(t).includes('Search one') ? true : undefined));
+      assert.equal(listOf(t).includes('Billing two'), false);
+      await t.stop();
 
-        // A second run on the same device loads the collapsed group again.
-        const u = run();
-        // Group by is the inbox's setting, so the second run starts on the same grouping, and only the collapsed
-        // group comes from this device.
-        await u.waitFor('▸ billing (2)');
-        // The queue passes over the muted group's cards: Skip for now opens the card after them.
-        u.send('\x0e');
-        await until(() => (pane(u).includes('Search one') ? true : undefined));
-        // A click on the heading opens the group again.
-        const head = await u.waitFor('▸ billing (2)');
-        u.click(head.x + 2, head.y);
-        await u.waitFor('▾ billing (2)');
-        await until(() => (list(u).includes('Billing one') ? true : undefined));
-        await u.stop();
-      } finally {
-        fs.rmSync(home, { recursive: true, force: true });
-      }
+      // A second run on the same device loads the collapsed group again.
+      const u = run();
+      // Group by is the inbox's setting, so the second run starts on the same grouping, and only the collapsed
+      // group comes from this device.
+      await u.waitFor('▸ billing (2)');
+      // The queue passes over the muted group's cards: Skip for now opens the card after them.
+      u.send('\x0e');
+      await until(() => (paneOf(u).includes('Search one') ? true : undefined));
+      // A click on the heading opens the group again.
+      const head = await u.waitFor('▸ billing (2)');
+      u.click(head.x + 2, head.y);
+      await u.waitFor('▾ billing (2)');
+      await until(() => (listOf(u).includes('Billing one') ? true : undefined));
+      await u.stop();
     } finally {
-      await own.stop();
+      await done();
     }
   });
 
   it('keeps the Group by the person reached when they quit right after the last g, pressed back to back or one per redraw', async () => {
-    const own = await start();
+    const { own, run, done } = await foldDevice([
+      { id: 'quit-b1', agent: 's-quit', title: 'Billing one', priority: 'now', tags: { topic: 'billing' } },
+      { id: 'quit-s1', agent: 's-quit', title: 'Search one', priority: 'later', tags: { topic: 'search' } },
+    ]);
+    // Group by nothing, priority, agent, last modified, then the topic tags. Each press writes Group by to the inbox,
+    // one write after the other, and q follows the fourth press in the same read, before any of those writes answers.
+    // Ending the input after the keys lets the client exit on its own, so `exited` is the client's own end.
+    const modes: [string, (t: Tui) => Promise<void>][] = [
+      ['back to back', async (t) => { t.send('ggggq'); t.child.stdin!.end(); }],
+      ['one per redraw', async (t) => {
+        for (const label of ['priority', 'agent', 'last modified']) { t.send('g'); await t.waitFor(`Group by ${label}`); }
+        t.send('gq');
+        t.child.stdin!.end();
+      }],
+    ];
     try {
-      const ownAgent = new Client({ url: own.server.url, token: own.agentToken });
-      await ownAgent.post({ id: 'quit-b1', agent: 's-quit', title: 'Billing one', priority: 'now', tags: { topic: 'billing' } });
-      await ownAgent.post({ id: 'quit-s1', agent: 's-quit', title: 'Search one', priority: 'later', tags: { topic: 'search' } });
-      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-tui-quit-'));
-      const run = () => { const t = startTui({ url: own.server.url, token: own.server.ownerToken, env: { YOUR_ATTENTION_HOME: home } }); running.push(t); return t; };
-      // Group by nothing, priority, agent, last modified, then the topic tags. Each press writes Group by to the inbox,
-      // one write after the other, and q follows the fourth press in the same read, before any of those writes answers.
-      // Ending the input after the keys lets the client exit on its own, so `exited` is the client's own end.
-      const modes: [string, (t: Tui) => Promise<void>][] = [
-        ['back to back', async (t) => { t.send('ggggq'); t.child.stdin!.end(); }],
-        ['one per redraw', async (t) => {
-          for (const label of ['priority', 'agent', 'last modified']) { t.send('g'); await t.waitFor(`Group by ${label}`); }
-          t.send('gq');
-          t.child.stdin!.end();
-        }],
-      ];
-      try {
-        for (const [mode, press] of modes) {
-          await own.owner('PUT', '/v1/settings', { groupBy: 'none' });
-          const t = run();
-          await t.waitFor('Billing one');
-          await press(t);
-          assert.equal(await Promise.race([t.exited, new Promise((r) => setTimeout(() => r('still running'), 8000))]), 0, `${mode}: q quits`);
-          assert.equal(own.server.inbox.settings().groupBy, 'tag:topic', `${mode}: the inbox keeps the last Group by`);
-          await t.stop();
-          // The next run reads Group by from the inbox, so it opens on the topic grouping.
-          const u = run();
-          await u.waitFor('▾ billing (1)');
-          await u.stop();
-        }
-      } finally {
-        fs.rmSync(home, { recursive: true, force: true });
+      for (const [mode, press] of modes) {
+        await own.owner('PUT', '/v1/settings', { groupBy: 'none' });
+        const t = run();
+        await t.waitFor('Billing one');
+        await press(t);
+        assert.equal(await Promise.race([t.exited, new Promise((r) => setTimeout(() => r('still running'), 8000))]), 0, `${mode}: q quits`);
+        assert.equal(own.server.inbox.settings().groupBy, 'tag:topic', `${mode}: the inbox keeps the last Group by`);
+        await t.stop();
+        // The next run reads Group by from the inbox, so it opens on the topic grouping.
+        const u = run();
+        await u.waitFor('▾ billing (1)');
+        await u.stop();
       }
     } finally {
-      await own.stop();
+      await done();
     }
   });
 });
