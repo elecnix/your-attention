@@ -12,7 +12,7 @@ import type { Option, Priority, PublicSubscription } from './core/types.ts';
 import type { ReassignInbox } from './integrations/bellwether/watch.ts';
 import { homeDir, readHome, writePrivate } from './node/home.ts';
 import { ensureKek, OTP_KEK_FILE, readKek } from './node/otp-keys.ts';
-import { reachableAddress, selfAddress } from './node/addresses.ts';
+import { browserAddress, reachableAddress, selfAddress } from './node/addresses.ts';
 import { choosePin, httpPinApi, offerPin, terminal } from './node/pin-prompt.ts';
 import { NOTICE, askYesNo, queryUsage, summarize } from './node/telemetry.ts';
 import { keepEvent, unackedNotice, watchLine } from './watch.ts';
@@ -40,11 +40,11 @@ function client(): Client {
 
 /** The address this machine's inbox wrote, when server.json holds one. Another program, or a file written halfway,
  * can leave anything there, and every row of the report is a string. */
-function readServerInfo(): { url: string; pid?: number } | undefined {
+function readServerInfo(): { url: string; pid?: number; host?: string } | undefined {
   try {
-    const info = JSON.parse(fs.readFileSync(path.join(homeDir(), 'server.json'), 'utf8')) as { url?: unknown; pid?: unknown } | null;
+    const info = JSON.parse(fs.readFileSync(path.join(homeDir(), 'server.json'), 'utf8')) as { url?: unknown; pid?: unknown; host?: unknown } | null;
     if (typeof info?.url !== 'string' || !info.url) return undefined;
-    return { url: info.url, ...(typeof info.pid === 'number' ? { pid: info.pid } : {}) };
+    return { url: info.url, ...(typeof info.pid === 'number' ? { pid: info.pid } : {}), ...(typeof info.host === 'string' ? { host: info.host } : {}) };
   } catch {
     return undefined;
   }
@@ -124,31 +124,6 @@ async function probeReach(url: string): Promise<Reach> {
 async function infoOf(url: string): Promise<InboxInfo | undefined> {
   const reach = await probeReach(url);
   return reach.kind === 'inbox' ? reach.info : undefined;
-}
-
-/** The loopback address this machine reaches the inbox at, when the same inbox answers there.
- *
- * A page is a secure context only from localhost, 127.0.0.1, [::1] or https. On any other plain-http address the browser
- * withholds `crypto.subtle`, so a secret field cannot seal what the person types. The inbox publishes the address another
- * machine opens, which is this computer's network address, so `open` asks the inbox where this machine also reaches it.
- * An inbox bound to one network interface answers nowhere else, and then the published address is the only one there is. */
-async function loopbackFor(url: string): Promise<string> {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return url;
-  }
-  if (parsed.protocol !== 'http:') return url;
-  const here = await infoOf(url);
-  if (!here?.id) return url;
-  const port = parsed.port || '80';
-  for (const host of ['127.0.0.1', '[::1]', 'localhost']) {
-    const candidate = `http://${host}:${port}`;
-    if (candidate === parsed.origin) return candidate;
-    if ((await infoOf(candidate))?.id === here.id) return candidate;
-  }
-  return url;
 }
 
 /** Whether an inbox answers at this address right now. A probe that did not finish answers no, which is what a caller
@@ -320,7 +295,7 @@ async function signInLink(): Promise<{ link: string; own: string; short?: string
   if (!res.ok || !code) fail(`Could not make a sign-in code: ${error ?? res.status}`);
   // This machine's browser opens the inbox at its loopback name, which is a secure context: a page served from the
   // network address has no crypto.subtle, and the secret field could not seal an answer there.
-  const own = `${local ? await loopbackFor(target.url) : target.url}/#signin=${encodeURIComponent(code)}`;
+  const own = `${local ? browserAddress(target.url, readServerInfo()?.host) : target.url}/#signin=${encodeURIComponent(code)}`;
   // A phone cannot open an address that names this computer itself, so the link a command prints, and the code a terminal
   // draws of it, name the first network address the inbox offers. A hosted inbox, and a paired one, keep their own
   // address. `own` stays the address this machine reaches, which is what `open` hands the browser here.
@@ -790,6 +765,15 @@ switch (command) {
     // computer's `.local` name does not resolve.
     const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
     execFile(opener, [own]);
+    // A server.json written before the file recorded its host cannot say whether the page is a secure context. The
+    // command says so, because a secret field is often why the person came. A machine that runs no inbox has no such
+    // file, and the page it opened belongs to the inbox it paired with, so the note is for this file alone.
+    const written = readServerInfo();
+    if (written && written.host === undefined) {
+      try {
+        if (!selfAddress(new URL(own).hostname)) console.error('The inbox records no host, because it started before that record existed, so the page opens at its network address and cannot seal a secret. Run `your-attention stop` and then `your-attention start`: an inbox bound to every interface then opens a page that can, while one bound to a single interface keeps this address.');
+      } catch { /* an address the opener still takes, and no note to give about it */ }
+    }
     break;
   }
   case 'tui': {
