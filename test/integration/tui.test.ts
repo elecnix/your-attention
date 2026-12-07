@@ -558,4 +558,45 @@ describe('your-attention tui', () => {
       await own.stop();
     }
   });
+
+  it('keeps the Group by the person reached when they quit right after the last g, pressed back to back or one per redraw', async () => {
+    const own = await start();
+    try {
+      const ownAgent = new Client({ url: own.server.url, token: own.agentToken });
+      await ownAgent.post({ id: 'quit-b1', agent: 's-quit', title: 'Billing one', priority: 'now', tags: { topic: 'billing' } });
+      await ownAgent.post({ id: 'quit-s1', agent: 's-quit', title: 'Search one', priority: 'later', tags: { topic: 'search' } });
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-tui-quit-'));
+      const run = () => { const t = startTui({ url: own.server.url, token: own.server.ownerToken, env: { YOUR_ATTENTION_HOME: home } }); running.push(t); return t; };
+      // Group by nothing, priority, agent, last modified, then the topic tags. Each press writes Group by to the inbox,
+      // one write after the other, and q follows the fourth press in the same read, before any of those writes answers.
+      // Ending the input after the keys lets the client exit on its own, so `exited` is the client's own end.
+      const modes: [string, (t: Tui) => Promise<void>][] = [
+        ['back to back', async (t) => { t.send('ggggq'); t.child.stdin!.end(); }],
+        ['one per redraw', async (t) => {
+          for (const label of ['priority', 'agent', 'last modified']) { t.send('g'); await t.waitFor(`Group by ${label}`); }
+          t.send('gq');
+          t.child.stdin!.end();
+        }],
+      ];
+      try {
+        for (const [mode, press] of modes) {
+          await own.owner('PUT', '/v1/settings', { groupBy: 'none' });
+          const t = run();
+          await t.waitFor('Billing one');
+          await press(t);
+          assert.equal(await Promise.race([t.exited, new Promise((r) => setTimeout(() => r('still running'), 8000))]), 0, `${mode}: q quits`);
+          assert.equal(own.server.inbox.settings().groupBy, 'tag:topic', `${mode}: the inbox keeps the last Group by`);
+          await t.stop();
+          // The next run reads Group by from the inbox, so it opens on the topic grouping.
+          const u = run();
+          await u.waitFor('▾ billing (1)');
+          await u.stop();
+        }
+      } finally {
+        fs.rmSync(home, { recursive: true, force: true });
+      }
+    } finally {
+      await own.stop();
+    }
+  });
 });

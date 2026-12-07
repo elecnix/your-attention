@@ -53,6 +53,27 @@ describe('settingsWrites', () => {
     assert.equal(w.settingsCurrent(w.started()), true);
   });
 
+  it('settles idle once every write queued so far has settled, whichever way each ended', async () => {
+    const { send, held } = heldSend();
+    const w = settingsWrites(send);
+    let idle = false;
+    const settled = w.idle().then(() => { idle = true; });
+    await tick();
+    assert.equal(idle, true, 'nothing was queued');
+    void w.save({ groupBy: 'priority' });
+    void w.save({ groupBy: 'agent' });
+    const both = w.idle().then(() => { idle = true; });
+    idle = false;
+    await tick();
+    held[0]!.ok();
+    await tick();
+    assert.equal(idle, false, 'the second write is still in flight');
+    held[1]!.fail();
+    await both;
+    assert.equal(idle, true, 'a failed write settles idle too');
+    await settled;
+  });
+
   it('refuses a state whose request started before one already applied', () => {
     const w = settingsWrites(() => Promise.resolve());
     const older = w.started();

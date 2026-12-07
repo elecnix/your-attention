@@ -356,7 +356,23 @@ export async function runTui(opts: TuiOptions): Promise<number> {
   }
 
   // ---- input ----
-  const quit = (code = 0) => { stop(); done(code); };
+  // q, Ctrl+C and Escape restore the terminal at once, then give the Group by writes still in flight one moment to
+  // reach the inbox: this client keeps them nowhere else, so a quit that outruns its last write loses the grouping.
+  // The wait is bounded, so a quit never hangs on an inbox that stopped answering.
+  let quitting = false;
+  const quit = (code = 0): void => {
+    if (quitting) return;
+    quitting = true;
+    stop();
+    let ended = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const end = (): void => { if (ended) return; ended = true; clearTimeout(timer); done(code); };
+    timer = setTimeout(() => {
+      process.stderr.write('your-attention tui quit before the inbox answered, so its last Group by may not be kept.\n');
+      end();
+    }, 1500);
+    void writes.idle().then(end);
+  };
   const groups = (): string[] => ['none', 'priority', 'agent', 'recency', ...(m.queue?.tagKeys ?? []).map((k) => `tag:${k}`)];
   /** The inbox keeps Group by, so the page and the terminal client group the same way. */
   const cycleGroup = () => {

@@ -7,7 +7,9 @@
 // - Two writes in flight at once may reach the inbox in either order, over two connections, and the inbox would then
 //   keep the older value. So each write starts after the one before it settled.
 //
-// The page and the terminal client share this module, so both follow the same rule.
+// The page and the terminal client share this module, so both follow the same rule. A client that is closing waits on
+// `idle` before it goes: the inbox is the only place the terminal client keeps these choices, so a quit that outruns its
+// last write drops it.
 
 /** Order a client's settings writes and the states it reads. `send` performs one write and settles when the inbox answers. */
 export function settingsWrites(send) {
@@ -36,6 +38,10 @@ export function settingsWrites(send) {
       if (started <= applied) return false;
       applied = started;
       return true;
+    },
+    /** Settles when every write queued so far has settled, whichever way each one ended. */
+    idle() {
+      return queue;
     },
   };
 }
