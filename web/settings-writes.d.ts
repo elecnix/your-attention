@@ -7,6 +7,8 @@ export interface SettingsWrites {
   settingsCurrent(started: number): boolean;
   /** True when no state of a later request has been applied. A client whose state requests overlap drops a state that answers false. */
   newest(started: number): boolean;
+  /** Settles when every write queued so far has settled, whichever way each one ended. */
+  idle(): Promise<void>;
 }
 
 /** Order a client's settings writes and the states it reads. `send` performs one write and settles when the inbox answers. */
