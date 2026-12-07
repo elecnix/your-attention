@@ -5,7 +5,7 @@ import { describe, it } from 'node:test';
 import { createHandler } from '../../src/core/http.ts';
 import { Inbox, type Caller } from '../../src/core/inbox.ts';
 import { agentSocket } from '../../src/core/socket.ts';
-import { spawnerSocket } from '../../src/core/spawners.ts';
+import { shortHostName, spawnerSocket } from '../../src/core/spawners.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import type { StartRequest } from '../../src/core/types.ts';
 
@@ -420,6 +420,26 @@ describe('the choice of spawner', () => {
     const r = inbox.requestStart(owner, 'c-fqdn', { why: 'command' });
     assert.equal(ws.of('start')[0]?.['id'], r.id, 'the start reaches the spawner');
     assert.equal(ws.of('start')[0]?.['host'], 'MacBookPro-de-Nicolas-6181', 'and names the short host');
+  });
+
+  it('shortens only a .local suffix, so two machines that share a first label stay apart', () => {
+    assert.equal(shortHostName('studio.local'), 'studio');
+    assert.equal(shortHostName('Studio.LOCAL'), 'Studio');
+    assert.equal(shortHostName('studio.corp.example.com'), 'studio.corp.example.com', 'another domain keeps the whole name');
+    assert.equal(shortHostName('  studio.local  '), 'studio');
+    assert.equal(shortHostName(42), '', 'a host that is not a string matches nothing');
+  });
+
+  it('names the short host in the start frame of a card stored with the full .local name', async () => {
+    const { inbox, store } = setup();
+    postCard(inbox, 'c-legacy');
+    const card = store.get<{ origin?: Record<string, unknown> }>('cards', 'c-legacy')!;
+    store.put('cards', 'c-legacy', { ...card, origin: { ...card.origin, host: 'MacBookPro-de-Nicolas-6181.local' } });
+    const me = await pairSpawner(inbox, 'the Mac', ['MacBookPro-de-Nicolas-6181']);
+    const { ws } = await dial(inbox, me, 'sp-mac', ['MacBookPro-de-Nicolas-6181']);
+    const r = inbox.requestStart(owner, 'c-legacy', { why: 'command' });
+    assert.equal(ws.of('start')[0]?.['id'], r.id);
+    assert.equal(ws.of('start')[0]?.['host'], 'MacBookPro-de-Nicolas-6181', 'the frame names the host the spawner pairs for');
   });
 
   it('passes a no such agent refusal to the next candidate in the same pass, and ends on any other refusal', async () => {

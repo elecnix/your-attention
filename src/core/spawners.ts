@@ -18,11 +18,11 @@ const MAX_ITEM_CHARS = 32;
 const MAX_STEPS = 20;
 /** The protocol this inbox speaks to spawners. */
 export const SPAWNER_PROTOCOL = 1;
-/** A machine name as the protocol matches it: the short name, up to its first dot. */
-export function shortHostName(name: string): string {
-  const trimmed = name.trim();
-  const short = trimmed.split('.')[0];
-  return short || trimmed;
+/** A machine name as the protocol matches it: the name a Mac reports without its `.local` suffix, which is the short
+ * name a spawner pairs for. A name with another domain stays whole, because a machine there could share its first
+ * label, and the file route would then trust a card from that machine. */
+export function shortHostName(name: unknown): string {
+  return typeof name === 'string' ? name.trim().replace(/\.local$/i, '') : '';
 }
 
 /** A host as a card's `origin.host` gives it: the short name, up to the first dot. */
@@ -286,7 +286,7 @@ export class Spawners {
     const to = this.target(input.host, input.harness);
     if (!to.any) return undefined;
     const seq = Math.max(0, ...mine.map((r) => r.seq)) + 1;
-    const r: StartRequest = { ...input, id: `s_${randomId(8)}`, key: `${input.card}:${seq}`, seq, state: 'stored', ...(to.id ? { spawner: to.id } : {}), tried: [], frames: [] };
+    const r: StartRequest = { ...input, host: shortHostName(input.host), id: `s_${randomId(8)}`, key: `${input.card}:${seq}`, seq, state: 'stored', ...(to.id ? { spawner: to.id } : {}), tried: [], frames: [] };
     this.put(r);
     this.send(r);
     return this.start(r.id) ?? r;
