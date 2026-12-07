@@ -198,11 +198,11 @@ The presence pill keeps its three states. It comes from connections, as [DP18](.
 
 | Moment | The line |
 | --- | --- |
-| before the answer, a spawner serves the host, and `resume` is `answer` | *This session has no connection to the inbox. When you answer, the spawner on hawthorne starts it again, and your answer goes to it.* |
+| before the answer, a spawner serves the host or the card's machine id, and `resume` is `answer` | *This session has no connection to the inbox. When you answer, the spawner on hawthorne starts it again, and your answer goes to it.* |
 | before the answer, `resume` is `command` | *This session has no connection to the inbox. Press **Start this session** and the spawner on hawthorne starts it again. Otherwise your answer waits until the session reconnects.* |
 | before the answer, `resume` is `off` | *This session has no connection to the inbox, so your answer waits until it reconnects.* |
-| before the answer, a spawner serves the host but not the harness | *This session has no connection to the inbox. The spawner on hawthorne can't start pi sessions, so your answer waits until the session reconnects.* |
-| before the answer, no spawner serves the host | *This session has no connection to the inbox. No spawner on hawthorne connects to this inbox, so your answer waits until the session reconnects.* |
+| before the answer, a spawner serves the host or the machine id but not the harness | *This session has no connection to the inbox. The spawner on hawthorne can't start pi sessions, so your answer waits until the session reconnects.* |
+| before the answer, no spawner serves the host or the machine id | *This session has no connection to the inbox. No spawner on hawthorne connects to this inbox, so your answer waits until the session reconnects.* |
 | request stored, spawner not connected | *The inbox has stored your answer. The spawner on hawthorne has been offline since 13:40, so the start waits for it.* |
 | sent, not yet acknowledged | *Asked the spawner on hawthorne to start this session at 14:02.* |
 | queued | *The spawner on hawthorne queued the start: 2nd in line, because the machine is busy.* |
@@ -217,7 +217,7 @@ Each bound is a deadline on the platform alarm ([DP32](../PRINCIPLES.md#dp32-all
 
 | Failure | How the inbox learns it | The sentence on the card |
 | --- | --- | --- |
-| no spawner serves the host | at the answer, from the candidates | *No spawner on hawthorne connects to this inbox, so nothing can start this session. Your answer waits for it to reconnect.* |
+| no spawner serves the host or the machine id | at the answer, from the candidates | *No spawner on hawthorne connects to this inbox, so nothing can start this session. Your answer waits for it to reconnect.* |
 | the spawner is offline | the request waits past 24 hours with no connection from any candidate | *The spawner on hawthorne has not connected since 13:40, so the start expired after 24 hours. The inbox has stored your answer.* |
 | the start never leaves the queue | a connected spawner sent `start-queued` and nothing after it for 24 hours | *The spawner on hawthorne queued the start at 14:02 and has not started it in 24 hours, so the request expired. The inbox has stored your answer.* |
 | the spawner refuses | `start-refused` | *The spawner on hawthorne did not start this session: the machine is busy.* One sentence per reason, and `transcript gone` has the row below. |
@@ -237,7 +237,7 @@ The answer route keeps the order in [card-ownership-chain.md](card-ownership-cha
 
 2. The successors walk moves the card to the first session above it that has a stream, and that session takes the answer.
 
-3. **New:** if no stream takes the answer, the inbox stores a start request for the card's agent and sends it. This step runs only when the person's setting allows a restart and a spawner serves the card's host.
+3. **New:** if no stream takes the answer, the inbox stores a start request for the card's agent and sends it. This step runs only when the person's setting allows a restart and a spawner serves the card's host or its machine id.
 
 4. Otherwise the answer waits, as it does today.
 

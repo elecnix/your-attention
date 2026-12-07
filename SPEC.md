@@ -1334,11 +1334,11 @@ The page, the terminal client and `card_read` draw one line under the presence p
 
 | Moment | The line |
 | --- | --- |
-| before the answer, a spawner serves the host, under `resume: answer` | This session has no connection to the inbox. When you answer, the spawner on hawthorne starts it again, and your answer goes to it. |
+| before the answer, a spawner serves the host or the machine id, under `resume: answer` | This session has no connection to the inbox. When you answer, the spawner on hawthorne starts it again, and your answer goes to it. |
 | before the answer, under `resume: command` | This session has no connection to the inbox. Press Start this session and the spawner on hawthorne starts it again. Otherwise your answer waits until the session reconnects. |
 | under `resume: off` | This session has no connection to the inbox, so your answer waits until it reconnects. |
-| a paired spawner lists the host, and its last hello left out the harness | This session has no connection to the inbox. The spawner on hawthorne can't start pi sessions, so your answer waits until the session reconnects. |
-| before the answer, no paired spawner lists the host | This session has no connection to the inbox. No spawner on hawthorne connects to this inbox, so your answer waits until the session reconnects. |
+| a paired spawner lists the host or the machine id, and its last hello left out the harness | This session has no connection to the inbox. The spawner on hawthorne can't start pi sessions, so your answer waits until the session reconnects. |
+| before the answer, no paired spawner lists the host or the machine id | This session has no connection to the inbox. No spawner on hawthorne connects to this inbox, so your answer waits until the session reconnects. |
 | stored, spawner offline | The inbox has stored your answer. The spawner on hawthorne has been offline since 13:40, so the start waits for it. |
 | sent | Asked the spawner on hawthorne to start this session at 14:02. |
 | accepted | The spawner on hawthorne accepted the start at 14:02, and is starting this session. |
@@ -1352,7 +1352,7 @@ Each failure has its own sentence. A refusal gives one sentence per reason, and 
 
 | Failure | The line |
 | --- | --- |
-| no spawner serves the host, after the answer | No spawner on hawthorne connects to this inbox, so nothing can start this session. Your answer waits for it to reconnect. |
+| no spawner serves the host or the machine id, after the answer | No spawner on hawthorne connects to this inbox, so nothing can start this session. Your answer waits for it to reconnect. |
 | `expired`, the spawner offline | The spawner on hawthorne has not connected since 13:40, so the start expired after 24 hours. The inbox has stored your answer. |
 | `expired`, the start queued | The spawner on hawthorne queued the start at 14:02 and has not started it in 24 hours, so the request expired. The inbox has stored your answer. |
 | `unacknowledged` | The spawner on hawthorne took the request at 14:02 and has not answered. It may have stopped. The request goes again when it reconnects. |
