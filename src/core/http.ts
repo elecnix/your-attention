@@ -4,7 +4,6 @@ import { randomId } from './crypto.ts';
 import { shortHostName } from './spawners.ts';
 import { fileLinkPaths, folderFilePath } from './file-links.ts';
 import { parseSessionLink } from './session-link.ts';
-import { shortHostName } from './spawners.ts';
 import type { FailurePolicy, HookName, ScreenMode, Verdict } from './hooks.ts';
 import { attachmentType, Inbox, InboxError, MAX_ATTACHMENT_BYTES, publicCard, publicPresence, type Caller, type PushInput, type SearchFilters } from './inbox.ts';
 import { UNLOCK_HEADER, UNLOCK_IDLE_MS, pinKeyError, validKey, type PinKey } from './pin.ts';

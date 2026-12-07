@@ -38,8 +38,10 @@ describe('file links on the laptop inbox', () => {
       text: `The notes: ${url('notes.txt')}. The [report](${url('report.html')}), ${url('My Report.md')}, ${url('sub')}, ${url('gone.txt')} and ${url('big.bin')}.`,
       recommendation: `Also ${pathToFileURL(dir).href}/sub/../other.txt` });
     await agent.post({ id: 'elsewhere', agent: 's1', title: 'From another machine', origin: { host: `not-${here}` }, text: `See ${url('notes.txt')}` });
-    // A client that records the full name of this machine still matches, because both sides compare short.
-    await agent.post({ id: 'dotted', agent: 's1', title: 'Full name', origin: { host: `${here}.example` }, text: `See ${url('notes.txt')}` });
+    // The inbox keeps an origin's host short while the file route names this
+    // machine by os.hostname(), so both sides compare short: the short name
+    // here matches the full one the route holds.
+    await agent.post({ id: 'dotted', agent: 's1', title: 'Full name', origin: { host: here.replace(/\.local$/i, '') }, text: `See ${url('notes.txt')}` });
   });
 
   it('serves a named file to the owner, with its type, in a sandbox that runs no script', async () => {
