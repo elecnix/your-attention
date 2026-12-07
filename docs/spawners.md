@@ -75,11 +75,11 @@ The inbox keeps a presence row per spawner, as it does per agent ([DP34](../PRIN
 
 The card's host comes from `origin.host`, or else from the agent's presence row, and its machine id from `origin.machine`, or else from that row. Every paired spawner whose approved hosts include that host, or whose approved machine ids include that id, is a candidate, connected or not, unless its last hello listed harnesses without the card's harness. A spawner that approved the id ranks before one that matches only the host, because the host may be whatever name the machine answered to before a rename.
 
-Connected spawners rank before offline ones. A connected spawner whose last hello left the card's host out ranks with the offline ones, because it declared that machine offline, so a request for that host waits for it rather than ending in `host offline`. Within each group, spawners on that host rank first: a hello's `self` field names the spawner's own machine, which must be one of its `hosts`. Pairing order breaks any remaining tie.
+Connected spawners rank before offline ones. A connected spawner whose last hello left out both the card's host and its machine id ranks with the offline ones, because it declared that machine offline, so a request for it waits rather than ending in `host offline`. Within each group, spawners on that host rank first: a hello's `self` field names the spawner's own machine, which must be one of its `hosts`. Pairing order breaks any remaining tie.
 
 Each request goes to the first connected candidate. When no candidate has a connection, the request waits for the first one that connects. A `no such agent` refusal passes the request to the next candidate in the same pass, because a spawner on the parent's machine may hold the record of a child that ran elsewhere. Any other refusal ends the pass, because the spawner that knows the session has spoken.
 
-A card whose host is missing, or whose host and machine id no paired spawner lists, has no candidate. The card says so before the person answers.
+A card whose host and machine id no paired spawner lists has no candidate. The card says so before the person answers.
 
 ### A spawner that is offline
 

@@ -582,6 +582,17 @@ describe('a machine id carries the match across a rename', () => {
     assert.equal(r.state, 'stored', 'a spawner serves the card by its machine id');
   });
 
+  it('ranks a connected spawner that serves the card machine id as connected, though its hello lists another host', async () => {
+    const { inbox } = setup();
+    const me = await pairSpawner(inbox, 'the renamed machine', ['MacBookPro-de-Nicolas-6181'], [{ host: 'MacBookPro-de-Nicolas-6181', id: ID }]);
+    await dial(inbox, me, 'sp-renamed', ['MacBookPro-de-Nicolas-6181'], { self: 'MacBookPro-de-Nicolas-6181', machines: [{ host: 'MacBookPro-de-Nicolas-6181', id: ID }] });
+    // The card still names the old host; the hello lists the new one and the id.
+    inbox.postCard(agent, { id: 'c-connected', agent: 'claude:8d93', title: 'Which one?', origin: { harness: 'claude', session: '8d93', host: 'MacBookPro-de-Nicolas-6097', machine: ID, name: 'fix-login' } });
+    const first = inbox.spawners.candidates('MacBookPro-de-Nicolas-6097', 'claude', [], ID)[0];
+    assert.equal(first?.connected, true, 'the id it serves makes the renamed spawner a connected candidate');
+    assert.equal(inbox.requestStart(owner, 'c-connected', { why: 'command' }).state, 'sent', 'so the start goes out at once rather than waiting');
+  });
+
   it('falls back to the host for a card posted before ids, and finds no spawner once the name changed', async () => {
     const { inbox } = setup();
     await pairSpawner(inbox, 'bellwether on this Mac', ['MacBookPro-de-Nicolas-6181'], [{ host: 'MacBookPro-de-Nicolas-6181', id: ID }]);

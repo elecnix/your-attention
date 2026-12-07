@@ -204,8 +204,9 @@ export class Spawners {
 
   /** The spawners that may serve a card on `host` in `harness`, connected or not: every paired spawner whose approved
    * hosts include the host, unless its last hello left out the harness. A pairing that never connected counts as one
-   * offline candidate without an id. A connected spawner whose last hello left out the host ranks with the offline
-   * ones, so a request waits for it rather than being refused. Connected spawners that serve the host come first. Within each group, a spawner whose
+   * offline candidate without an id. A connected spawner whose last hello left out both the host and the card's
+   * machine id ranks with the offline ones, so a request waits for it rather than
+   * being refused. Connected spawners that serve the host come first. Within each group, a spawner whose
    * `self` is the host comes first, then the earliest pairing, and the id breaks a tie. `skip` names the spawner ids
    * that already answered `no such agent`. */
   candidates(host: string, harness: string, skip: string[] = [], machine?: string): Candidate[] {
