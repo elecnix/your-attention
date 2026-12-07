@@ -48,6 +48,16 @@ describe('the secrets socket of the Claude Code channel', { skip: process.platfo
       // A temp folder and a runtime folder too long for a socket path give way to the cache folder of the user, which
       // nobody else can write, rather than to /tmp, which every local user can.
       assert.equal(socketDir({ XDG_RUNTIME_DIR: long, TMPDIR: long, HOME: home }), path.join(home, '.cache', name));
+      // A temp folder other users can write comes after the cache folder too, /tmp itself included: on Linux with no
+      // XDG_RUNTIME_DIR and no TMPDIR, the temp folder is /tmp, and another local user can create the fixed name first.
+      assert.equal(socketDir({ TMPDIR: '/tmp', HOME: home }), path.join(home, '.cache', name));
+      const shared = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-shared-'));
+      fs.chmodSync(shared, 0o777);
+      try {
+        assert.equal(socketDir({ TMPDIR: shared, HOME: home }), path.join(home, '.cache', name));
+      } finally {
+        fs.rmSync(shared, { recursive: true, force: true });
+      }
       // A home too long as well leaves the short folder under /tmp, whose resolved path is the one bound and measured.
       assert.equal(socketDir({ XDG_RUNTIME_DIR: long, TMPDIR: long, HOME: path.join(long, 'home') }), path.join(fs.realpathSync('/tmp'), name));
       // The budget counts the staging name, with the longest pid, so every process of a session picks the same folder.
