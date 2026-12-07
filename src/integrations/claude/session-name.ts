@@ -9,6 +9,12 @@ const CHUNK = 1 << 20;
 /** How many of the transcript's first bytes a read compares, to notice a transcript replaced by another. */
 const HEAD = 256;
 
+/** The folder of Claude Code's transcripts. A session started with CLAUDE_CONFIG_DIR keeps them under that folder, and
+ * every other session under ~/.claude. */
+export function claudeProjectsDir(env: NodeJS.ProcessEnv = process.env): string {
+  return path.join(env['CLAUDE_CONFIG_DIR'] || path.join(os.homedir(), '.claude'), 'projects');
+}
+
 /**
  * A /rename or --name writes a custom-title record, and Claude Code keeps appending
  * ai-title records as it summarizes the session. The latest custom title wins, then
@@ -33,7 +39,7 @@ export class SessionName {
   private readonly session: string;
   private readonly root: string;
 
-  constructor(session: string, root = path.join(os.homedir(), '.claude', 'projects')) {
+  constructor(session: string, root = claudeProjectsDir()) {
     this.session = session;
     this.root = root;
   }
