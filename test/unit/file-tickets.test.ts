@@ -233,3 +233,42 @@ describe('a local file read inside a folder', () => {
     assert.equal(new TextDecoder().decode(await (await localFile(path.join(site(), 'leak.txt')))!.read()), 'secret');
   });
 });
+
+describe('the cards whose files this machine serves', () => {
+  const files = { host: 'studio.local', file: localFiles.file };
+  async function setup() {
+    const storage = new MemoryStorage();
+    const inbox = new Inbox(storage, Date.now, undefined, { pinIterations: 1000 });
+    const handle = createHandler(inbox, { localFiles: files });
+    const owner = (await inbox.createToken('device', 'owner')).secret;
+    const agent = (await inbox.createToken('agents', 'agent')).secret;
+    const call = (method: string, route: string, token: string, body?: unknown) => handle(new Request(`http://inbox.test${route}`, {
+      method,
+      headers: { authorization: `Bearer ${token}` },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }));
+    const post = (id: string, host: unknown) => call('POST', '/v1/cards', agent, { id, agent: 's', title: 'q', origin: { host }, text: 'See file:///srv/site/notes.txt' });
+    return { storage, call, owner, post };
+  }
+
+  it('serves a card from this machine, and refuses one from another machine that shares its first label', async () => {
+    const { post, call, owner } = await setup();
+    await post('c-here', 'studio.local');
+    await post('c-other', 'studio.corp.example.com');
+    const here = await call('GET', '/v1/cards/c-here/file?path=%2Fsrv%2Fsite%2Fnotes.txt', owner);
+    assert.equal(here.status, 303, 'the file opens at its folder ticket');
+    const other = await call('GET', '/v1/cards/c-other/file?path=%2Fsrv%2Fsite%2Fnotes.txt', owner);
+    assert.equal(other.status, 403);
+  });
+
+  it('answers a card whose stored host is not a string, instead of throwing', async () => {
+    const { storage, call, owner, post } = await setup();
+    await post('c-bad', 'studio.local');
+    const card = storage.get<{ origin: Record<string, unknown> }>('cards', 'c-bad')!;
+    storage.put('cards', 'c-bad', { ...card, origin: { ...card.origin, host: 42 } });
+    const detail = await call('GET', '/v1/cards/c-bad', owner);
+    assert.equal(detail.status, 200);
+    const file = await call('GET', '/v1/cards/c-bad/file?path=%2Fsrv%2Fsite%2Fnotes.txt', owner);
+    assert.equal(file.status, 403);
+  });
+});

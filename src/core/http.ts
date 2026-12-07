@@ -3,6 +3,7 @@
 import { randomId } from './crypto.ts';
 import { fileLinkPaths, folderFilePath } from './file-links.ts';
 import { parseSessionLink } from './session-link.ts';
+import { shortHostName } from './spawners.ts';
 import type { FailurePolicy, HookName, ScreenMode, Verdict } from './hooks.ts';
 import { attachmentType, Inbox, InboxError, MAX_ATTACHMENT_BYTES, publicCard, publicPresence, type Caller, type PushInput, type SearchFilters } from './inbox.ts';
 import { UNLOCK_HEADER, UNLOCK_IDLE_MS, pinKeyError, validKey, type PinKey } from './pin.ts';
@@ -201,7 +202,10 @@ function eventStream(start: (send: (event: string, data: unknown) => void, end: 
 export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req: Request) => Promise<Response> {
   const heartbeatMs = options.heartbeatMs ?? 2000;
   /** Whether this inbox serves the files a card names: it has a file system, and the card came from this machine. */
-  const servesFiles = (card: Card): boolean => !!options.localFiles && card.origin?.host === options.localFiles.host;
+  const servesFiles = (card: Card): boolean => {
+    const host = card.origin?.host;
+    return !!options.localFiles && typeof host === 'string' && shortHostName(host) === shortHostName(options.localFiles.host);
+  };
   /** The folder tickets the inbox gave out. A ticket in memory ends when the inbox stops, and the page asks for a new one. */
   const tickets = new Map<string, FolderTicket>();
 

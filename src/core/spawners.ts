@@ -18,6 +18,13 @@ const MAX_ITEM_CHARS = 32;
 const MAX_STEPS = 20;
 /** The protocol this inbox speaks to spawners. */
 export const SPAWNER_PROTOCOL = 1;
+/** A machine name as the protocol matches it: the name a Mac reports without its `.local` suffix, which is the short
+ * name a spawner pairs for. A name with another domain stays whole, because a machine there could share its first
+ * label, and the file route would then trust a card from that machine. */
+export function shortHostName(name: unknown): string {
+  return typeof name === 'string' ? name.trim().replace(/\.local$/i, '') : '';
+}
+
 /** A host as a card's `origin.host` gives it: the short name, up to the first dot. */
 const HOST = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
 /** A spawner id, which the spawner makes once and keeps. */
@@ -165,6 +172,9 @@ export class Spawners {
    * `self` is the host comes first, then the earliest pairing, and the id breaks a tie. `skip` names the spawner ids
    * that already answered `no such agent`. */
   candidates(host: string, harness: string, skip: string[] = []): Candidate[] {
+    // A client may record the full name, such as a `.local` Bonjour name, and
+    // the pairing holds the short one: both sides are compared short.
+    host = shortHostName(host);
     const out: Candidate[] = [];
     const rows = this.list();
     for (const token of this.store.list<Token>('tokens')) {
@@ -186,7 +196,8 @@ export class Spawners {
 
   /** Whether a paired spawner's approved hosts include `host`, whatever harnesses it starts. */
   listsHost(host: string): boolean {
-    return this.store.list<Token>('tokens').some((t) => t.role === 'spawner' && !!t.hosts?.includes(host));
+    const short = shortHostName(host);
+    return this.store.list<Token>('tokens').some((t) => t.role === 'spawner' && !!t.hosts?.includes(short));
   }
 
   /** The spawner id a request goes to now: the first connected candidate, or none while every candidate sleeps. */
@@ -275,7 +286,7 @@ export class Spawners {
     const to = this.target(input.host, input.harness);
     if (!to.any) return undefined;
     const seq = Math.max(0, ...mine.map((r) => r.seq)) + 1;
-    const r: StartRequest = { ...input, id: `s_${randomId(8)}`, key: `${input.card}:${seq}`, seq, state: 'stored', ...(to.id ? { spawner: to.id } : {}), tried: [], frames: [] };
+    const r: StartRequest = { ...input, host: shortHostName(input.host), id: `s_${randomId(8)}`, key: `${input.card}:${seq}`, seq, state: 'stored', ...(to.id ? { spawner: to.id } : {}), tried: [], frames: [] };
     this.put(r);
     this.send(r);
     return this.start(r.id) ?? r;
