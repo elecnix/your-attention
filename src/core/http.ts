@@ -1,6 +1,7 @@
 // The HTTP protocol, with fetch Request and Response only, so the same handler
 // runs on Node, Bun, Deno and Workers. SPEC.md lists each route.
 import { randomId } from './crypto.ts';
+import { shortHostName } from './spawners.ts';
 import { fileLinkPaths, folderFilePath } from './file-links.ts';
 import { parseSessionLink } from './session-link.ts';
 import { shortHostName } from './spawners.ts';

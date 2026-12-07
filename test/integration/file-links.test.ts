@@ -38,6 +38,8 @@ describe('file links on the laptop inbox', () => {
       text: `The notes: ${url('notes.txt')}. The [report](${url('report.html')}), ${url('My Report.md')}, ${url('sub')}, ${url('gone.txt')} and ${url('big.bin')}.`,
       recommendation: `Also ${pathToFileURL(dir).href}/sub/../other.txt` });
     await agent.post({ id: 'elsewhere', agent: 's1', title: 'From another machine', origin: { host: `not-${here}` }, text: `See ${url('notes.txt')}` });
+    // A client that records the full name of this machine still matches, because both sides compare short.
+    await agent.post({ id: 'dotted', agent: 's1', title: 'Full name', origin: { host: `${here}.example` }, text: `See ${url('notes.txt')}` });
   });
 
   it('serves a named file to the owner, with its type, in a sandbox that runs no script', async () => {
@@ -56,6 +58,7 @@ describe('file links on the laptop inbox', () => {
   it('marks the card it serves files for, and no card from another machine', async () => {
     assert.equal(((await (await h.owner('GET', '/v1/cards/files')).json()) as { card: { localFiles?: boolean } }).card.localFiles, true);
     assert.equal(((await (await h.owner('GET', '/v1/cards/elsewhere')).json()) as { card: { localFiles?: boolean } }).card.localFiles, undefined);
+    assert.equal(((await (await h.owner('GET', '/v1/cards/dotted')).json()) as { card: { localFiles?: boolean } }).card.localFiles, true, 'a full name of this machine matches the short one');
   });
 
   it('decodes the address, so a name with a space is served by its decoded path only', async () => {
