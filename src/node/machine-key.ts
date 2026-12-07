@@ -43,9 +43,18 @@ export function machineId(env: Env = process.env): string {
   const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   fs.chmodSync(path.dirname(file), 0o700);
-  fs.writeFileSync(file, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
-  fs.chmodSync(file, 0o600);
-  return machineIdOf(publicKey);
+  try {
+    // `wx` makes the mint atomic: two clients posting at once on a fresh
+    // machine would otherwise each write a key, and the card of the process
+    // that lost the race would name an id no file holds.
+    fs.writeFileSync(file, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600, flag: 'wx' });
+    fs.chmodSync(file, 0o600);
+    return machineIdOf(publicKey);
+  } catch (error) {
+    if ((error as { code?: string }).code !== 'EEXIST') throw error;
+    const winner = crypto.createPublicKey(crypto.createPrivateKey(fs.readFileSync(file, 'utf8')));
+    return machineIdOf(winner);
+  }
 }
 
 /** The origin field that carries this machine's id, spread into a card's origin. */
