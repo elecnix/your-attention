@@ -1,7 +1,7 @@
 // The unit a service manager loads: a launchd agent on macOS, a systemd user unit on Linux.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { serviceFile } from '../../src/node/service.ts';
+import { serviceFile, serviceHome } from '../../src/node/service.ts';
 import type { UnitNode } from '../../src/node/service.ts';
 
 const node: UnitNode = { path: '/opt/ya/bin/node', versioned: false };
@@ -48,5 +48,19 @@ describe('services', () => {
     assert.equal(serviceFile('serve', [], 'linux').stop, 'systemctl --user stop your-attention-serve');
     assert.equal(serviceFile('serve', [], 'darwin').running, 'launchctl print gui/$(id -u)/dev.your-attention.serve');
     assert.equal(serviceFile('serve', [], 'linux').running, 'systemctl --user is-active --quiet your-attention-serve');
+  });
+
+  it('reads back the home a serve unit records, and the default home when it records none', () => {
+    for (const platform of ['darwin', 'linux'] as const) {
+      const odd = '/Users/me/100% "inbox" & <a\\b> $$HOME $x';
+      assert.equal(serviceHome(serviceFile('serve', ['serve'], platform, '/opt/ya.js', node, { YOUR_ATTENTION_HOME: odd, PATH: '/usr/bin' }).content, platform, '/Users/me'), odd);
+      assert.equal(serviceHome(serviceFile('serve', ['serve'], platform, '/opt/ya.js', node, { PATH: '/usr/bin' }).content, platform, '/Users/me'), '/Users/me/.your-attention');
+      assert.equal(serviceHome(serviceFile('serve', ['serve'], platform, '/opt/ya.js', node, {}).content, platform, '/Users/me'), '/Users/me/.your-attention');
+    }
+    // A relative home resolves where the service manager starts the unit: launchd starts it in /, systemd in the home.
+    assert.equal(serviceHome(serviceFile('serve', [], 'darwin', '/opt/ya.js', node, { YOUR_ATTENTION_HOME: 'inbox' }).content, 'darwin', '/Users/me'), '/inbox');
+    assert.equal(serviceHome(serviceFile('serve', [], 'linux', '/opt/ya.js', node, { YOUR_ATTENTION_HOME: 'inbox' }).content, 'linux', '/home/me'), '/home/me/inbox');
+    // A unit edited by hand may write the assignment unquoted, or several on one line, and the last one wins.
+    assert.equal(serviceHome('[Service]\nEnvironment=PATH=/bin YOUR_ATTENTION_HOME=/srv/a\nEnvironment=YOUR_ATTENTION_HOME=/srv/b\n', 'linux', '/home/me'), '/srv/b');
   });
 });

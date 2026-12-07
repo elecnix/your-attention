@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { claudeConfigDir } from './config-dir.ts';
 
 /** How much of the transcript one read takes at a time, so a transcript of tens of megabytes never becomes one string. */
 const CHUNK = 1 << 20;
@@ -10,9 +11,10 @@ const CHUNK = 1 << 20;
 const HEAD = 256;
 
 /** The folder of Claude Code's transcripts. A session started with CLAUDE_CONFIG_DIR keeps them under that folder, and
- * every other session under ~/.claude. */
+ * every other session under ~/.claude. The folder itself comes from `claudeConfigDir`, which the agent handle reads the
+ * same way, so the two cannot look in different places. */
 export function claudeProjectsDir(env: NodeJS.ProcessEnv = process.env): string {
-  return path.join(env['CLAUDE_CONFIG_DIR'] || path.join(os.homedir(), '.claude'), 'projects');
+  return path.join(claudeConfigDir(os.homedir(), env), 'projects');
 }
 
 /**

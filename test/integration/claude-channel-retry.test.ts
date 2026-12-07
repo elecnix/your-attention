@@ -33,6 +33,8 @@ function envFor(extra: Record<string, string>): Record<string, string> {
   for (const k of Object.keys(env)) if (k.startsWith('HERDR_')) delete env[k];
   delete env['YOUR_ATTENTION_URL'];
   delete env['YOUR_ATTENTION_TOKEN'];
+  // A transcript lives in the home this test made, whatever folder the developer's own Claude Code keeps theirs in.
+  delete env['CLAUDE_CONFIG_DIR'];
   return { ...env, ...extra };
 }
 

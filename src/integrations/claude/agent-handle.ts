@@ -3,12 +3,12 @@
 // directory plus two characters, so every session in `main` carries the same `main-9c`.
 // The plugin's SessionStart hook writes the handle to a file per session, and nothing else records it.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { claudeConfigDir } from './config-dir.ts';
 
 /** The folder the hook writes a session's handle into. `CLAUDE_AGENT_IDENTITY_DIR` moves it, as the plugin documents. */
 function folder(): string {
-  return process.env['CLAUDE_AGENT_IDENTITY_DIR']?.trim() || path.join(os.homedir(), '.claude', 'handles');
+  return process.env['CLAUDE_AGENT_IDENTITY_DIR']?.trim() || path.join(claudeConfigDir(), 'handles');
 }
 
 /**
