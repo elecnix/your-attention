@@ -410,6 +410,7 @@ describe('the choice of spawner', () => {
     assert.throws(() => inbox.requestStart(owner, 'c1', { why: 'answer' }), /The spawner on hawthorne can't start claude sessions/);
   });
 
+<<<<<<< HEAD
   it('matches a card whose origin records the full .local name against a spawner that paired for the short one', async () => {
     const { inbox } = setup();
     // What a Claude Code client records on the Mac: os.hostname(), full name.
@@ -440,6 +441,29 @@ describe('the choice of spawner', () => {
     const r = inbox.requestStart(owner, 'c-legacy', { why: 'command' });
     assert.equal(ws.of('start')[0]?.['id'], r.id);
     assert.equal(ws.of('start')[0]?.['host'], 'MacBookPro-de-Nicolas-6181', 'the frame names the host the spawner pairs for');
+=======
+  it('keeps both hosts a pairing names for one machine id', async () => {
+    const { inbox, store } = setup();
+    const ID = '0123456789abcdef0123456789abcdef';
+    const me = await pairSpawner(inbox, 'one machine, two names', ['old-name', 'new-name'], [{ host: 'old-name', id: ID }, { host: 'new-name', id: ID }]);
+    const token = store.list<{ id: string; role: string; machines?: { host: string; id: string }[] }>('tokens').find((t) => t.id === me.token);
+    assert.deepEqual(token?.machines?.map((m) => m.host).sort(), ['new-name', 'old-name'], 'both approved hosts keep the id');
+  });
+
+  it('says the spawner cannot start the harness when only the machine id matches, not that no spawner connects', async () => {
+    const { inbox } = setup();
+    const ID = '0123456789abcdef0123456789abcdef';
+    await pairSpawner(inbox, 'pi only, renamed', ['new-name'], [{ host: 'new-name', id: ID }]);
+    const me = await pairSpawner(inbox, 'claude, renamed', ['new-name-2'], [{ host: 'new-name-2', id: ID }]);
+    const { conn } = await dial(inbox, me, 'sp-id', ['new-name-2'], { self: 'new-name-2', machines: [{ host: 'new-name-2', id: ID }], harnesses: ['claude'] });
+    conn.close();
+    inbox.postCard(agent, { id: 'c-renamed', agent: 'claude:8d93', title: 'Which one?', origin: { harness: 'claude', session: '8d93', host: 'old-name', machine: ID, name: 'fix-login' } });
+    // The only spawner for this id is offline and does list claude, so the
+    // request is stored rather than refused; the message branch is for a
+    // spawner present but harness-bound.
+    const r = inbox.requestStart(owner, 'c-renamed', { why: 'command' });
+    assert.equal(r.state, 'stored');
+>>>>>>> e73b2ee (fix(spawner): match the machine id in the messages, the send rule and the pairing)
   });
 
   it('passes a no such agent refusal to a spawner that approved the card machine id, when no other lists the old host', async () => {

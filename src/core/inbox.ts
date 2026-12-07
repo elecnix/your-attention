@@ -1020,7 +1020,7 @@ export class Inbox {
     const r = this.spawners.request({ card: card.id, agent: card.agent, harness: target.harness, session: target.session, host: target.host, ...(target.machine ? { machine: target.machine } : {}), origin: target.origin, by: 'person', why: opts.why, at: this.now() });
     if (!r) {
       // A paired spawner lists the host but not the harness: say so, rather than that no spawner serves the machine.
-      if (this.spawners.listsHost(target.host)) throw new InboxError(409, `The spawner on ${target.host} can't start ${target.harness} sessions, so nothing can start this session.`);
+      if (this.spawners.listsHost(target.host, target.machine)) throw new InboxError(409, `The spawner on ${target.host} can't start ${target.harness} sessions, so nothing can start this session.`);
       throw new InboxError(409, `No spawner on ${target.host} connects to this inbox, so nothing can start this session.`);
     }
     return r;
@@ -5387,7 +5387,7 @@ export class Inbox {
     const first = target.host && target.harness ? this.spawners.candidates(target.host, target.harness)[0] : undefined;
     const candidate: SpawnerSeen | undefined = first && (seen(first.row) ?? { connected: false });
     const latest = this.spawners.starts(card.id).at(-1);
-    const harnessMissing = !first && !!target.host && this.spawners.listsHost(target.host);
+    const harnessMissing = !first && !!target.host && this.spawners.listsHost(target.host, target.machine);
     const view: StartView = {
       online: this.isOnline(card.agent), resume: this.resumeMode(), ...(target.host ? { host: target.host } : {}), ...(target.harness ? { harness: target.harness } : {}),
       ...(candidate ? { candidate } : {}), ...(harnessMissing ? { harnessMissing: true as const } : {}),

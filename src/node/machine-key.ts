@@ -52,8 +52,19 @@ export function machineId(env: Env = process.env): string {
     return machineIdOf(publicKey);
   } catch (error) {
     if ((error as { code?: string }).code !== 'EEXIST') throw error;
-    const winner = crypto.createPublicKey(crypto.createPrivateKey(fs.readFileSync(file, 'utf8')));
-    return machineIdOf(winner);
+    // The winner created the file at open and writes the PEM just after, so a
+    // read right now can see zero bytes. Give it a moment to land.
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      try {
+        return machineIdOf(crypto.createPublicKey(crypto.createPrivateKey(fs.readFileSync(file, 'utf8'))));
+      } catch (retry) {
+        if ((retry as { code?: string }).code === 'ENOENT') throw retry;
+      }
+      // Synchronous by necessity: origins are built in module scope, so this
+      // rare race path waits in place rather than turning every caller async.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+    throw new Error(`the machine key at ${file} was created by another client and never became readable; try again`);
   }
 }
 

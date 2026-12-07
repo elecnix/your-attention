@@ -79,7 +79,9 @@ export function pairingMachines(raw: unknown, hosts: string[]): MachineId[] {
     const id = String(one['id'] ?? '').trim();
     if (!hosts.includes(host)) throw new Error(`machine ${id.slice(0, 40) || '(no id)'} names host "${host.slice(0, 60)}", which is not one of the hosts this spawner pairs for`);
     if (!MACHINE_ID.test(id)) throw new Error(`"${id.slice(0, 60)}" is not a machine id: 32 lowercase hex characters, the fingerprint of the machine's key`);
-    if (!out.some((m) => m.id === id)) out.push({ host, id });
+    // One machine may answer to two approved hosts, such as its name before
+    // and after a rename; each pair is its own entry.
+    if (!out.some((m) => m.host === host && m.id === id)) out.push({ host, id });
   }
   return out;
 }
@@ -238,10 +240,14 @@ export class Spawners {
     });
   }
 
-  /** Whether a paired spawner's approved hosts include `host`, whatever harnesses it starts. */
-  listsHost(host: string): boolean {
+  /**
+   * Whether a paired spawner serves `host` or `machine`, whatever harnesses it
+   * starts. A card posted before a rename names the old host and the machine
+   * id, and the spawner that serves its id answers for it.
+   */
+  listsHost(host: string, machine?: string): boolean {
     const short = shortHostName(host);
-    return this.store.list<Token>('tokens').some((t) => t.role === 'spawner' && !!t.hosts?.includes(short));
+    return this.store.list<Token>('tokens').some((t) => t.role === 'spawner' && (!!t.hosts?.includes(short) || Boolean(machine && t.machines?.some((m) => m.id === machine))));
   }
 
   /** The spawner id a request goes to now: the first connected candidate, or none while every candidate sleeps. */
