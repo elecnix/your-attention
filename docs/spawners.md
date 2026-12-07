@@ -64,10 +64,10 @@ A spawner finds its inbox the way a session on the same machine does, in the ord
 Connection starts with `GET /v1/ws?spawner=<id>`, sent with the spawner's token. It generates a stable `id` once and keeps it. Its first frame is:
 
 ```json
-{"type": "spawner-hello", "protocol": 1, "self": "vandenberg", "hosts": ["vandenberg", "hawthorne"], "machines": [{"host": "vandenberg", "id": "0123456789abcdef0123456789abcdef"}], "harnesses": ["claude", "pi"], "capabilities": ["resume"], "instance": "<per process>"}
+{"type": "spawner-hello", "protocol": 1, "self": "vandenberg", "hosts": ["vandenberg", "hawthorne"], "machines": [{"host": "vandenberg", "id": "0123456789abcdef0123456789abcdef"}, {"host": "hawthorne", "id": "fedcba9876543210fedcba9876543210"}], "harnesses": ["claude", "pi"], "capabilities": ["resume"], "instance": "<per process>"}
 ```
 
-The inbox keeps a presence row per spawner, as it does per agent ([DP34](../PRINCIPLES.md#dp34-presence-comes-from-connections-and-it-survives-hibernation)). The row records the spawner's connection state, `leftAt`, and the hosts and harnesses of the last hello. The Cloudflare build stores the hello in the socket attachment, so a hibernated inbox still knows its spawners. A second connection with the same id and token closes the first.
+The inbox keeps a presence row per spawner, as it does per agent ([DP34](../PRINCIPLES.md#dp34-presence-comes-from-connections-and-it-survives-hibernation)). The row records the spawner's connection state, `leftAt`, and the hosts, machine ids, harnesses, capabilities, `self` and `instance` of the last hello. The Cloudflare build stores the hello in the socket attachment, so a hibernated inbox still knows its spawners. A second connection with the same id and token closes the first.
 
 `capabilities` leaves room for other machine-side work. [#341](https://github.com/elecnix/your-attention/issues/341), an approval sent from the hosted inbox, needs a process on the pane's machine that holds a connection the hosted inbox can use. That issue may add an `approval` capability on this connection, which this document leaves unspecified.
 
@@ -108,7 +108,7 @@ On your own inbox, shape A runs on the Node build's WebSocket server. A spawner 
 The inbox sends this frame on the spawner's socket:
 
 ```json
-{"type": "start", "id": "s_7Kq2", "key": "c1:a3", "card": "c1", "agent": "claude:8d93…", "harness": "claude", "session": "8d93…", "host": "hawthorne", "machine": "0123456789abcdef0123456789abcdef", "origin": {"name": "fix-login", "handle": "cc-steady-shark-44", "herdrPane": "w1:p3", "cwd": "/home/…"}, "by": "person", "why": "answer", "at": 1764694922000}
+{"type": "start", "id": "s_7Kq2", "key": "c1:a3", "card": "c1", "agent": "claude:8d93…", "harness": "claude", "session": "8d93…", "host": "hawthorne", "machine": "fedcba9876543210fedcba9876543210", "origin": {"name": "fix-login", "handle": "cc-steady-shark-44", "herdrPane": "w1:p3", "cwd": "/home/…"}, "by": "person", "why": "answer", "at": 1764694922000}
 ```
 
 - `key` is the card id and a sequence number that the inbox keeps per card. A second answer, hand-over or command reuses the key of the card's open request, so two answers to one card start one session. A request ends with `start-refused`, with `start-failed`, at any bound in [Failure](#failure), or when its session has not connected 3 minutes after `start-started`. It also ends when its session connects, which is the start's success. After that, the person's next act opens a request under the next number, so a retry starts a session again. A spawner that sees a key again returns its first outcome.
