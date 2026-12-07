@@ -450,6 +450,17 @@ describe('the choice of spawner', () => {
     assert.deepEqual(token?.machines?.map((m) => m.host).sort(), ['new-name', 'old-name'], 'both approved hosts keep the id');
   });
 
+  it('names the approved machine ids in the owner read, though the last hello dropped one', async () => {
+    const { inbox } = setup();
+    const ID = '0123456789abcdef0123456789abcdef';
+    const me = await pairSpawner(inbox, 'one machine, two names', ['old-name', 'new-name'], [{ host: 'old-name', id: ID }, { host: 'new-name', id: ID }]);
+    await dial(inbox, me, 'sp-read', ['new-name'], { self: 'new-name', machines: [{ host: 'new-name', id: ID }] });
+    const row = inbox.spawners.publicList().find((r) => r.id === 'sp-read');
+    assert.deepEqual(row?.approvedHosts, ['old-name', 'new-name']);
+    assert.deepEqual(row?.approvedMachines, [{ host: 'old-name', id: ID }, { host: 'new-name', id: ID }]);
+    assert.ok(!('token' in (row ?? {})), 'the owner read carries no token id');
+  });
+
   it('says the spawner cannot start the harness when only the machine id matches, not that no spawner connects', async () => {
     const { inbox } = setup();
     const ID = '0123456789abcdef0123456789abcdef';
