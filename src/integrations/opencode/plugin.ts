@@ -5,7 +5,7 @@
 // OpenCode hands plugins its own Zod, as tool.schema from @opencode-ai/plugin, and wants tool arguments in it.
 // The plugin takes that Zod as an argument, so this package needs no Zod of its own.
 import os from 'node:os';
-import { machineOrigin } from '../../node/machine-key.ts';
+import { machineOriginOrNone } from '../../node/machine-key.ts';
 import { Client, describeAdvice, describeAnswer, describeHandedOver, describeOpenCards, describeReassigned, describeReturned, describeSentCard, loadConfig, NO_INBOX, waitForConfig } from '../../client.ts';
 import type { AgentEvent, Origin } from '../../core/types.ts';
 import { herdrPlace, workspaceWatch } from '../herdr/place.ts';
@@ -155,7 +155,7 @@ export function createPlugin(z: unknown) {
         const sealed = await secrets.receive(ev.card, ev.answer);
         const what = `The person answered card "${ev.card.title}" (id ${ev.card.id}):\n${describeAnswer(ev.card, ev.answer, await saveAnswerImages(box, agentOf(session), ev.answer))}${sealed ? `\n${sealed}` : ''}${describeOpenCards(ev.openCards)}`;
         await send(session, `[your-attention answer ${ev.id}] ${what}`);
-      }, stop.signal, 'auto', { origin: () => ({ harness: 'opencode', session, host: os.hostname(), ...machineOrigin(), herdrPane: process.env['HERDR_PANE_ID'], ...(workspaceOf() ? { herdrWorkspace: workspaceOf() } : {}) }) }).catch(() => {});
+      }, stop.signal, 'auto', { origin: () => ({ harness: 'opencode', session, host: os.hostname(), ...machineOriginOrNone(), herdrPane: process.env['HERDR_PANE_ID'], ...(workspaceOf() ? { herdrWorkspace: workspaceOf() } : {}) }) }).catch(() => {});
     };
     const follow = (session: string): void => {
       if (followed.has(session)) return;
@@ -185,7 +185,7 @@ export function createPlugin(z: unknown) {
     const origin = async (ctx: ToolContext): Promise<Origin> => {
       const title = await client.session.get({ path: { id: ctx.sessionID } }).then((r) => r.data?.title, () => undefined);
       const pane = process.env['HERDR_PANE_ID'];
-      return { harness: 'opencode', session: ctx.sessionID, name: title || undefined, host: os.hostname(), ...machineOrigin(), cwd: ctx.directory || directory, herdrPane: pane, ...(await herdrPlace(pane)) };
+      return { harness: 'opencode', session: ctx.sessionID, name: title || undefined, host: os.hostname(), ...machineOriginOrNone(), cwd: ctx.directory || directory, herdrPane: pane, ...(await herdrPlace(pane)) };
     };
 
     const tool = Object.fromEntries(cardTools.map((t): [string, ToolDefinition] => [t.name, {

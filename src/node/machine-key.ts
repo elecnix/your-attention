@@ -52,3 +52,17 @@ export function machineId(env: Env = process.env): string {
 export function machineOrigin(env: Env = process.env): { machine: string } {
   return { machine: machineId(env) };
 }
+
+/**
+ * The origin field that carries this machine's id, or nothing when the key
+ * cannot be read or made. A client that posts through a home it cannot write
+ * keeps working on the host match instead of losing its channel to a throw at
+ * load time.
+ */
+export function machineOriginOrNone(env: Env = process.env): { machine?: string } {
+  try {
+    return machineOrigin(env);
+  } catch {
+    return {};
+  }
+}

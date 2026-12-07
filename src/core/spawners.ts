@@ -312,7 +312,7 @@ export class Spawners {
           continue;
         }
         if (r.state !== 'stored') continue;
-        const next = this.target(r.host, r.harness, r.tried).id;
+        const next = this.target(r.host, r.harness, r.tried, r.machine).id;
         if (next) this.send(this.hold(r, next));
         else this.put({ ...withoutMiss(withoutSpawner(r)), state: 'stored' });
       }
@@ -366,7 +366,7 @@ export class Spawners {
     // the pass, and so does a `no such agent` from the last candidate.
     if (type === 'start-refused' && reason === 'no such agent') {
       const tried = [...r.tried, id];
-      const after = this.target(r.host, r.harness, tried);
+      const after = this.target(r.host, r.harness, tried, r.machine);
       next = after.id ? { ...next, tried, state: 'stored', spawner: after.id } : after.any ? { ...withoutSpawner(next), tried, state: 'stored' } : { ...next, tried };
     }
     this.put(next);

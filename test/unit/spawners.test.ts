@@ -442,6 +442,23 @@ describe('the choice of spawner', () => {
     assert.equal(ws.of('start')[0]?.['host'], 'MacBookPro-de-Nicolas-6181', 'the frame names the host the spawner pairs for');
   });
 
+  it('passes a no such agent refusal to a spawner that approved the card machine id, when no other lists the old host', async () => {
+    const { inbox, clock } = setup();
+    const ID = '0123456789abcdef0123456789abcdef';
+    // The card was posted before the rename: its host is gone, its machine id is not.
+    inbox.postCard(agent, { id: 'c-old', agent: 'claude:8d93', title: 'Which one?', origin: { harness: 'claude', session: '8d93', host: 'MacBookPro-de-Nicolas-6097', machine: ID, name: 'fix-login' } });
+    const first = await pairSpawner(inbox, 'the renamed machine', ['MacBookPro-de-Nicolas-6181'], [{ host: 'MacBookPro-de-Nicolas-6181', id: ID }]);
+    clock.advance(1000);
+    const second = await pairSpawner(inbox, 'the same machine, second spawner', ['MacBookPro-de-Nicolas-6182'], [{ host: 'MacBookPro-de-Nicolas-6182', id: ID }]);
+    const sfirst = await dial(inbox, first, 'sp-first', ['MacBookPro-de-Nicolas-6181'], { self: 'MacBookPro-de-Nicolas-6181', machines: [{ host: 'MacBookPro-de-Nicolas-6181', id: ID }] });
+    const ssecond = await dial(inbox, second, 'sp-second', ['MacBookPro-de-Nicolas-6182'], { self: 'MacBookPro-de-Nicolas-6182', machines: [{ host: 'MacBookPro-de-Nicolas-6182', id: ID }] });
+    const r = inbox.requestStart(owner, 'c-old', { why: 'command' });
+    assert.equal(sfirst.ws.of('start')[0]?.['id'], r.id, 'the machine id finds the first spawner');
+    await sfirst.conn.message(JSON.stringify({ type: 'start-refused', id: r.id, reason: 'no such agent', detail: '' }));
+    assert.equal(ssecond.ws.of('start')[0]?.['id'], r.id, 'the retry passes the id on to the second spawner that approved it');
+    assert.equal(inbox.spawners.start(r.id)?.spawner, 'sp-second');
+  });
+
   it('passes a no such agent refusal to the next candidate in the same pass, and ends on any other refusal', async () => {
     const { inbox, clock } = setup();
     postCard(inbox);
