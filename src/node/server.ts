@@ -317,7 +317,9 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
   /** Write the file for `address`. The inbox keeps the address it published until the write lands, so a call that
    * throws, as a full disk makes it throw, leaves both the file and `url` as they were. */
   const writeServerFile = (address: string): void => {
-    const bytes = JSON.stringify({ url: address, port, pid: process.pid });
+    // The host the socket bound is part of the record: a wildcard bind is the one case where the loopback of the same
+    // port reaches this inbox, and a reader of the file cannot tell that from the address alone.
+    const bytes = JSON.stringify({ url: address, port, pid: process.pid, host: opts.host });
     writePrivate(path.join(home, 'server.json'), bytes);
     serverFile = bytes;
     url = address;

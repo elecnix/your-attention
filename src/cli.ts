@@ -40,11 +40,11 @@ function client(): Client {
 
 /** The address this machine's inbox wrote, when server.json holds one. Another program, or a file written halfway,
  * can leave anything there, and every row of the report is a string. */
-function readServerInfo(): { url: string; pid?: number } | undefined {
+function readServerInfo(): { url: string; pid?: number; host?: string } | undefined {
   try {
-    const info = JSON.parse(fs.readFileSync(path.join(homeDir(), 'server.json'), 'utf8')) as { url?: unknown; pid?: unknown } | null;
+    const info = JSON.parse(fs.readFileSync(path.join(homeDir(), 'server.json'), 'utf8')) as { url?: unknown; pid?: unknown; host?: unknown } | null;
     if (typeof info?.url !== 'string' || !info.url) return undefined;
-    return { url: info.url, ...(typeof info.pid === 'number' ? { pid: info.pid } : {}) };
+    return { url: info.url, ...(typeof info.pid === 'number' ? { pid: info.pid } : {}), ...(typeof info.host === 'string' ? { host: info.host } : {}) };
   } catch {
     return undefined;
   }
@@ -126,29 +126,25 @@ async function infoOf(url: string): Promise<InboxInfo | undefined> {
   return reach.kind === 'inbox' ? reach.info : undefined;
 }
 
-/** The loopback address this machine reaches the inbox at, when the same inbox answers there.
+/** The address this machine's browser opens for its own inbox, where the page is a secure context.
  *
- * A page is a secure context only from localhost, 127.0.0.1, [::1] or https. On any other plain-http address the browser
- * withholds `crypto.subtle`, so a secret field cannot seal what the person types. The inbox publishes the address another
- * machine opens, which is this computer's network address, so `open` asks the inbox where this machine also reaches it.
- * An inbox bound to one network interface answers nowhere else, and then the published address is the only one there is. */
-async function loopbackFor(url: string): Promise<string> {
-  let parsed: URL;
+ * A page served over plain HTTP is a secure context only at a loopback origin, and a secret field needs `crypto.subtle`,
+ * which the browser withholds everywhere else. `server.json` names the network address another machine opens, and it also
+ * records the host the inbox bound, because the address alone cannot say whether the socket is the wildcard one.
+ *
+ * A wildcard bind is the only case where the loopback of the same port is this inbox: one listener answers on loopback and
+ * on every interface at once. The name `localhost` is what a browser treats as a secure origin, and it is also the origin
+ * a passkey accepts where an IP literal would be refused. An inbox bound to one interface answers on that interface alone,
+ * so `open` hands the browser the address the file published, and the page says in place of a field what it cannot seal. */
+function browserAddress(url: string, host: string | undefined): string {
+  if (host !== '0.0.0.0' && host !== '::') return url;
   try {
-    parsed = new URL(url);
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return url;
+    return `${parsed.protocol}//localhost:${parsed.port || (parsed.protocol === 'https:' ? '443' : '80')}`;
   } catch {
     return url;
   }
-  if (parsed.protocol !== 'http:') return url;
-  const here = await infoOf(url);
-  if (!here?.id) return url;
-  const port = parsed.port || '80';
-  for (const host of ['127.0.0.1', '[::1]', 'localhost']) {
-    const candidate = `http://${host}:${port}`;
-    if (candidate === parsed.origin) return candidate;
-    if ((await infoOf(candidate))?.id === here.id) return candidate;
-  }
-  return url;
 }
 
 /** Whether an inbox answers at this address right now. A probe that did not finish answers no, which is what a caller
@@ -320,7 +316,7 @@ async function signInLink(): Promise<{ link: string; own: string; short?: string
   if (!res.ok || !code) fail(`Could not make a sign-in code: ${error ?? res.status}`);
   // This machine's browser opens the inbox at its loopback name, which is a secure context: a page served from the
   // network address has no crypto.subtle, and the secret field could not seal an answer there.
-  const own = `${local ? await loopbackFor(target.url) : target.url}/#signin=${encodeURIComponent(code)}`;
+  const own = `${local ? browserAddress(target.url, readServerInfo()?.host) : target.url}/#signin=${encodeURIComponent(code)}`;
   // A phone cannot open an address that names this computer itself, so the link a command prints, and the code a terminal
   // draws of it, name the first network address the inbox offers. A hosted inbox, and a paired one, keep their own
   // address. `own` stays the address this machine reaches, which is what `open` hands the browser here.

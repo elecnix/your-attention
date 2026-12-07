@@ -1,5 +1,6 @@
 // `your-attention open` hands this machine's browser an address where the page is a secure context, so a secret field
-// can seal its answer with crypto.subtle.
+// can seal its answer with crypto.subtle. That is the loopback name for an inbox bound to every interface, and the
+// address the inbox published for one bound to a single interface, which nothing reaches on loopback.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -10,28 +11,54 @@ import { ROOT, startServe, stopAndRemove } from './harness.ts';
 
 const CLI = ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'src/cli.ts')];
 
+/** A home for one command, and an opener in place of the platform's that records the address it receives. */
+function sandbox(): { home: string; env: NodeJS.ProcessEnv; record: string; path: string } {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-open-'));
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, YOUR_ATTENTION_HOME: path.join(home, '.your-attention') };
+  // A test may not write anything into this machine's own configuration, and the address it opens must not stray there either.
+  delete env['XDG_CONFIG_HOME'];
+  const bin = path.join(home, 'bin');
+  const record = path.join(home, 'opened');
+  fs.mkdirSync(bin, { recursive: true });
+  for (const name of ['xdg-open', 'open']) fs.writeFileSync(path.join(bin, name), `#!/bin/sh\nprintf '%s' "$1" > '${record}'\n`, { mode: 0o755 });
+  return { home, env: { ...env, PATH: `${bin}${path.delimiter}${process.env['PATH'] ?? ''}` }, record, path: bin };
+}
+
+const opened = (record: string): string => fs.readFileSync(record, 'utf8');
+
+const lanOf = (): string | undefined => Object.values(os.networkInterfaces()).flat().find((i) => i && i.family === 'IPv4' && !i.internal)?.address;
+
 describe('your-attention open', () => {
-  it('opens a loopback address when the inbox runs on this machine', { skip: process.platform === 'win32' }, async (t) => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-open-'));
-    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, YOUR_ATTENTION_HOME: path.join(home, '.your-attention') };
-    // A test may not write anything into this machine's own configuration, and the address the test opens must not stray there either.
-    delete env['XDG_CONFIG_HOME'];
-    // The opener the platform's browsers go through, replaced by a script that records the address it was handed.
-    const bin = path.join(home, 'bin');
-    const record = path.join(home, 'opened');
-    fs.mkdirSync(bin, { recursive: true });
-    for (const name of ['xdg-open', 'open']) fs.writeFileSync(path.join(bin, name), `#!/bin/sh\nprintf '%s' "$1" > '${record}'\n`, { mode: 0o755 });
-    // An inbox bound to every interface publishes this machine's network address, which is the one that made the page insecure.
+  it('opens the loopback name when the inbox is bound to every interface', { skip: process.platform === 'win32' }, async (t) => {
+    const { home, env, record } = sandbox();
+    // A published network address is what made the page insecure: the file names the address another machine opens.
     const { child, url } = await startServe(env, home, { host: '0.0.0.0' });
     try {
       if (/^https?:\/\/(localhost|127\.\d+\.\d+\.\d+|\[::1\]):/.test(url)) { t.skip(`this machine has no network address of its own, so ${url} is already loopback`); return; }
-      const opened = spawnSync(process.execPath, [...CLI, 'open'], { env: { ...env, PATH: `${bin}${path.delimiter}${process.env['PATH'] ?? ''}` }, encoding: 'utf8' });
-      assert.equal(opened.status, 0, opened.stderr);
-      const address = fs.readFileSync(record, 'utf8');
-      assert.match(address, /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+\/#signin=/, `open handed the browser ${address}, which is not a secure context`);
-      // The address reaches the same inbox, so the sign-in code minted for it signs in here.
+      // The file records the host the socket bound, which is what says whether the loopback of that port is this inbox.
+      assert.equal((JSON.parse(fs.readFileSync(path.join(env['YOUR_ATTENTION_HOME']!, 'server.json'), 'utf8')) as { host?: string }).host, '0.0.0.0');
+      const run = spawnSync(process.execPath, [...CLI, 'open'], { env, encoding: 'utf8' });
+      assert.equal(run.status, 0, run.stderr);
+      const address = opened(record);
+      assert.match(address, /^http:\/\/localhost:\d+\/#signin=/, `open handed the browser ${address}, which is not a secure context`);
       const at = async (base: string) => ((await (await fetch(`${base}/v1/info`)).json()) as { id?: string }).id;
       assert.equal(await at(new URL(address).origin), await at(url));
+    } finally {
+      await stopAndRemove(child, home);
+    }
+  });
+
+  it('keeps the published address when the inbox is bound to one interface', { skip: process.platform === 'win32' ? 'no network interface to bind here' : false }, async (t) => {
+    const lan = lanOf();
+    if (!lan) { t.skip('this machine has no network address to bind to'); return; }
+    const { home, env, record } = sandbox();
+    // Nothing answers on loopback for this inbox, so a browser there would reach no page at all.
+    const { child, url } = await startServe(env, home, { host: lan });
+    try {
+      assert.match(url, new RegExp(`^http://${lan.replace(/\./g, '\\.')}:\\d+$`));
+      const run = spawnSync(process.execPath, [...CLI, 'open'], { env, encoding: 'utf8' });
+      assert.equal(run.status, 0, run.stderr);
+      assert.ok(opened(record).startsWith(`${url}/#signin=`), `open handed the browser ${opened(record)}, which is not the address the inbox published`);
     } finally {
       await stopAndRemove(child, home);
     }
