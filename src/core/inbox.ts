@@ -1021,7 +1021,7 @@ export class Inbox {
     if (!r) {
       // A paired spawner lists the host but not the harness: say so, rather than that no spawner serves the machine.
       if (this.spawners.listsHost(target.host, target.machine)) throw new InboxError(409, `The spawner on ${target.host} can't start ${target.harness} sessions, so nothing can start this session.`);
-      throw new InboxError(409, `No spawner on ${target.host} connects to this inbox, so nothing can start this session.`);
+      throw new InboxError(409, `No spawner on ${target.host}${target.machine ? ` or for machine ${target.machine}` : ''} connects to this inbox, so nothing can start this session.`);
     }
     return r;
   }

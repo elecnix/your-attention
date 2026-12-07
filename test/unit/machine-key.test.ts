@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import test from 'node:test';
 import { MACHINE_ID } from '../../src/core/machine-key.ts';
 import { machineId, machineKeyPath, machineOrigin } from '../../src/node/machine-key.ts';
@@ -66,4 +67,29 @@ test('a mint never replaces a key another client already landed', (t) => {
   const id = machineId(env);
   assert.equal(fs.readFileSync(machineKeyPath(env), 'utf8'), kept, 'the bytes on disk stay the winner\'s');
   assert.equal(id, machineId(env));
+});
+
+test('eight clients that heal one empty key together answer the same id', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-machine-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  // An interrupted mint left this, and both clients start healing at once.
+  fs.writeFileSync(machineKeyPath({ YOUR_ATTENTION_HOME: home }), '');
+  const go = path.join(home, 'go');
+  const module = new URL('../../src/node/machine-key.ts', import.meta.url).href;
+  const child = (name: string) => new Promise<string>((resolve, reject) => {
+    const script = `import { machineId } from ${JSON.stringify(module)}; import fs from 'node:fs'; const spin = new Int32Array(new SharedArrayBuffer(4)); while (!fs.existsSync(process.env.GO_FILE)) Atomics.wait(spin, 0, 0, 5); process.stdout.write(machineId({ YOUR_ATTENTION_HOME: process.env.HOME_DIR }));`;
+    const run = spawn(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', '--input-type=module', '-e', script], { env: { ...process.env, GO_FILE: go, HOME_DIR: home } });
+    let out = '';
+    run.stdout.on('data', (chunk) => { out += chunk; });
+    run.on('error', reject);
+    run.on('exit', (code) => (code === 0 ? resolve(out) : reject(new Error(`child ${name} exited ${code}`))));
+  });
+  const both = Promise.all(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map(child));
+  // Both children wait on the same file, so they heal within a millisecond.
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  fs.writeFileSync(go, 'go');
+  const [a = '', ...rest] = await both;
+  assert.match(a, MACHINE_ID);
+  for (const one of rest) assert.equal(one, a, 'every client answers the key one of them linked');
+  assert.equal(machineId({ YOUR_ATTENTION_HOME: home }), a, 'and the file names that same key');
 });

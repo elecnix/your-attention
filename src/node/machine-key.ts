@@ -27,6 +27,32 @@ export function machineIdOf(publicKey: crypto.KeyObject): string {
   return crypto.createHash('sha256').update(publicKey.export({ type: 'spki', format: 'der' })).digest('hex').slice(0, 32);
 }
 
+/** The id a PEM private key names. */
+function idOfPem(text: string): string {
+  return machineIdOf(crypto.createPublicKey(crypto.createPrivateKey(text)));
+}
+
+/**
+ * Whether this client took the heal lock an empty machine-key is replaced
+ * under. A holder that died leaves the lock behind, and five seconds is far
+ * longer than a heal takes, so an older lock is cleared and the next client
+ * tries again.
+ */
+function claimHealLock(lock: string): boolean {
+  try {
+    fs.closeSync(fs.openSync(lock, 'wx', 0o600));
+    return true;
+  } catch (error) {
+    if ((error as { code?: string }).code !== 'EEXIST') throw error;
+  }
+  try {
+    if (Date.now() - fs.statSync(lock).mtimeMs > 5000) fs.unlinkSync(lock);
+  } catch {
+    // Another client cleared it first, or it vanished with the heal.
+  }
+  return false;
+}
+
 /**
  * This machine's id, making the keypair the first time. A file that exists but
  * does not parse throws rather than quietly minting a new identity, because a
@@ -44,8 +70,7 @@ export function machineId(env: Env = process.env): string {
     let text: string | undefined;
     try {
       text = fs.readFileSync(file, 'utf8');
-      const privateKey = crypto.createPrivateKey(text);
-      return machineIdOf(crypto.createPublicKey(privateKey));
+      return idOfPem(text);
     } catch (error) {
       if ((error as { code?: string }).code === 'ENOENT') break;
       // An interrupted mint leaves zero bytes and no key to keep. Give a writer
@@ -71,7 +96,7 @@ export function machineId(env: Env = process.env): string {
     fs.writeFileSync(temp, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600, flag: 'wx' });
     fs.chmodSync(temp, 0o600);
     for (let attempt = 0; ; attempt += 1) {
-      if (attempt >= 60) throw new Error(`the machine key at ${file} was created by another client and never became readable; try again`);
+      if (attempt >= 400) throw new Error(`the machine key at ${file} was created by another client and never became readable; try again`);
       try {
         fs.linkSync(temp, file);
         return machineIdOf(publicKey);
@@ -94,11 +119,40 @@ export function machineId(env: Env = process.env): string {
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
         continue;
       }
-      // An empty file names no key, so replacing it loses nothing.
+      // An empty file names no key, and only the holder of the heal lock may
+      // remove it: two clients that both read '' would otherwise each unlink,
+      // and the second would delete the key the first just linked.
+      const lock = `${file}.heal-lock`;
+      if (!claimHealLock(lock)) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        continue;
+      }
       try {
+        // The key may have landed while this client waited for the lock.
+        let now: string | undefined;
+        try {
+          now = fs.readFileSync(file, 'utf8');
+          return idOfPem(now);
+        } catch (retry) {
+          const code = (retry as { code?: string }).code;
+          if (code === 'ENOENT') continue;
+          if (now !== '') throw retry;
+        }
         fs.unlinkSync(file);
-      } catch (error) {
-        if ((error as { code?: string }).code !== 'ENOENT') throw error;
+        try {
+          fs.linkSync(temp, file);
+          return machineIdOf(publicKey);
+        } catch (error) {
+          if ((error as { code?: string }).code !== 'EEXIST') throw error;
+          // A linker that does not take the lock landed first; its key wins.
+          return idOfPem(fs.readFileSync(file, 'utf8'));
+        }
+      } finally {
+        try {
+          fs.unlinkSync(lock);
+        } catch {
+          // Released once.
+        }
       }
     }
   } finally {

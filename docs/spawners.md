@@ -37,7 +37,7 @@ This document is in this repository because it defines part of the inbox protoco
 | A spawner | choosing the harness command, the working directory, the pane or the process; checking that no copy of the session runs; restoring the parent link; reporting each step | read a card's text or its answer, answer a card, move a card, decide that a session ended |
 | Bellwether, as one spawner | its records, its guards (load band, `RESUME_CAP`, one live copy, dedupe, worktree recovery), the parent and adopter records | anything the inbox owns |
 
-**The test.** A second spawner, written by someone else, can serve the same inbox if it follows the messages in this document. The pairing card shows the inbox only a display name and a list of hosts. No branch in the inbox reads that name. The reference spawner in `examples/spawner/` is that second spawner, and the conformance suite runs against it.
+**The test.** A second spawner, written by someone else, can serve the same inbox if it follows the messages in this document. The pairing card shows the inbox only a display name, a list of hosts and their machine ids. No branch in the inbox reads that name. The reference spawner in `examples/spawner/` is that second spawner, and the conformance suite runs against it.
 
 ### The direction this replaces
 
@@ -49,7 +49,7 @@ This design keeps Bellwether's `resume-request` and every guard behind it ([elec
 
 ### Pairing
 
-Like any client, a spawner pairs ([DP38](../PRINCIPLES.md#dp38-every-client-proves-who-it-is-even-on-a-lan)), with `POST /v1/pair {name, role: "spawner", hosts, machines}`. Its `hosts` list names the hosts it asks to serve, at most 16, and `machines` lists `{host, id}` pairs for the same machines. The person approves or denies the whole request on a pairing card that shows the name, the code, each host and each id. The token's record keeps the approved hosts and ids.
+Like any client, a spawner pairs ([DP38](../PRINCIPLES.md#dp38-every-client-proves-who-it-is-even-on-a-lan)), with `POST /v1/pair {name, role: "spawner", hosts, machines}`. Its `hosts` list names the hosts it asks to serve, at most 16, and `machines` lists at most 16 `{host, id}` pairs for the same machines. The person approves or denies the whole request on a pairing card that shows the name, the code, each host and each id. The token's record keeps the approved hosts and ids.
 
 A spawner may declare fewer hosts when it connects, as when one of its machines is offline. It may never declare more. To serve another host, it pairs again. A compromised spawner cannot widen the hosts it serves without a card the person approves.
 
