@@ -453,17 +453,21 @@ describe('the choice of spawner', () => {
   it('says the spawner cannot start the harness when only the machine id matches, not that no spawner connects', async () => {
     const { inbox } = setup();
     const ID = '0123456789abcdef0123456789abcdef';
-    await pairSpawner(inbox, 'pi only, renamed', ['new-name'], [{ host: 'new-name', id: ID }]);
-    const me = await pairSpawner(inbox, 'claude, renamed', ['new-name-2'], [{ host: 'new-name-2', id: ID }]);
-    const { conn } = await dial(inbox, me, 'sp-id', ['new-name-2'], { self: 'new-name-2', machines: [{ host: 'new-name-2', id: ID }], harnesses: ['claude'] });
+    // The only spawner for this id starts pi, and the card asks for claude.
+    const me = await pairSpawner(inbox, 'pi only, renamed', ['new-name'], [{ host: 'new-name', id: ID }]);
+    const { conn } = await dial(inbox, me, 'sp-id', ['new-name'], { self: 'new-name', machines: [{ host: 'new-name', id: ID }], harnesses: ['pi'] });
     conn.close();
     inbox.postCard(agent, { id: 'c-renamed', agent: 'claude:8d93', title: 'Which one?', origin: { harness: 'claude', session: '8d93', host: 'old-name', machine: ID, name: 'fix-login' } });
+<<<<<<< HEAD
     // The only spawner for this id is offline and does list claude, so the
     // request is stored rather than refused; the message branch is for a
     // spawner present but harness-bound.
     const r = inbox.requestStart(owner, 'c-renamed', { why: 'command' });
     assert.equal(r.state, 'stored');
 >>>>>>> e73b2ee (fix(spawner): match the machine id in the messages, the send rule and the pairing)
+=======
+    assert.throws(() => inbox.requestStart(owner, 'c-renamed', { why: 'command' }), /can't start claude sessions/);
+>>>>>>> 89f6bd6 (fix(spawner): bound the hello machine list, and let a reader wait for the key)
   });
 
   it('passes a no such agent refusal to a spawner that approved the card machine id, when no other lists the old host', async () => {

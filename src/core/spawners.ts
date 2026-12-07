@@ -106,12 +106,16 @@ export function readHello(raw: unknown, approved: string[], approvedMachines: Ma
   const hosts = [...new Set(m['hosts'] as string[])];
   const extra = hosts.find((h) => !approved.includes(h));
   if (extra !== undefined) throw new SpawnerRefusal(4403, `host ${extra.slice(0, 63)} was not approved for this spawner: pair again to serve it`);
-  const machines = Array.isArray(m['machines']) ? (m['machines'] as unknown[]).flatMap((entry) => {
+  const listed = Array.isArray(m['machines']) ? (m['machines'] as unknown[]) : [];
+  if (listed.length > MAX_SPAWNER_HOSTS) throw new SpawnerRefusal(4400, `machines, when given, lists at most ${MAX_SPAWNER_HOSTS} machines`);
+  const machines: MachineId[] = [];
+  for (const entry of listed) {
     const one = (entry ?? {}) as Record<string, unknown>;
     const host = typeof one['host'] === 'string' ? one['host'] : undefined;
     const id = typeof one['id'] === 'string' ? one['id'] : undefined;
-    return host && id ? [{ host, id }] : [];
-  }) : [];
+    if (!host || !id) throw new SpawnerRefusal(4400, 'each machine must name a host and an id');
+    if (!machines.some((m) => m.host === host && m.id === id)) machines.push({ host, id });
+  }
   const unapproved = machines.find((one) => !approvedMachines.some((yes) => yes.host === one.host && yes.id === one.id));
   if (unapproved) throw new SpawnerRefusal(4403, `machine ${unapproved.id.slice(0, 40)} was not approved for this spawner: pair again to serve it`);
   const self = m['self'];

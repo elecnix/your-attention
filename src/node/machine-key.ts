@@ -34,11 +34,19 @@ export function machineIdOf(publicKey: crypto.KeyObject): string {
  */
 export function machineId(env: Env = process.env): string {
   const file = machineKeyPath(env);
-  try {
-    const privateKey = crypto.createPrivateKey(fs.readFileSync(file, 'utf8'));
-    return machineIdOf(crypto.createPublicKey(privateKey));
-  } catch (error) {
-    if ((error as { code?: string }).code !== 'ENOENT') throw new Error(`the machine key at ${file} cannot be read: ${(error as Error).message}. Remove it to mint a new identity, which no existing card names.`);
+  // Between another client's `wx` create and its PEM landing, the file exists
+  // and reads empty, which is not corruption: wait for the bytes before
+  // deciding, because the message for a corrupt key tells a person to remove
+  // the very key the other client's card already names.
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const privateKey = crypto.createPrivateKey(fs.readFileSync(file, 'utf8'));
+      return machineIdOf(crypto.createPublicKey(privateKey));
+    } catch (error) {
+      if ((error as { code?: string }).code === 'ENOENT') break;
+      if (attempt >= 50) throw new Error(`the machine key at ${file} cannot be read: ${(error as Error).message}. Remove it to mint a new identity, which no existing card names.`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
   }
   const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
