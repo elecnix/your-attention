@@ -120,8 +120,8 @@ export function machineId(env: Env = process.env): string {
         continue;
       }
       // An empty file names no key, and only the holder of the heal lock may
-      // remove it: two clients that both read '' would otherwise each unlink,
-      // and the second would delete the key the first just linked.
+      // replace it: two clients that both read '' would otherwise each replace
+      // it, and the second would discard the key the first just linked.
       const lock = `${file}.heal-lock`;
       if (!claimHealLock(lock)) {
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
@@ -138,14 +138,48 @@ export function machineId(env: Env = process.env): string {
           if (code === 'ENOENT') continue;
           if (now !== '') throw retry;
         }
-        fs.unlinkSync(file);
+        // The empty file is moved aside rather than removed. An unlink would
+        // delete a key another client landed in the moment this one read the
+        // file, while bytes moved aside can be read back and answered. A
+        // rename that finds no file, or that this platform refuses while
+        // another client holds the file open, is tried again.
+        const aside = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.empty`;
         try {
-          fs.linkSync(temp, file);
-          return machineIdOf(publicKey);
+          fs.renameSync(file, aside);
         } catch (error) {
-          if ((error as { code?: string }).code !== 'EEXIST') throw error;
-          // A linker that does not take the lock landed first; its key wins.
-          return idOfPem(fs.readFileSync(file, 'utf8'));
+          const code = (error as { code?: string }).code;
+          if (code === 'ENOENT') continue;
+          if (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') {
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+            continue;
+          }
+          throw error;
+        }
+        try {
+          if (fs.readFileSync(aside, 'utf8') !== '') {
+            // A key landed between the read and the move. It goes back, and
+            // this client answers it: no path here replaces a key that exists.
+            try {
+              fs.linkSync(aside, file);
+            } catch (error) {
+              if ((error as { code?: string }).code !== 'EEXIST') throw error;
+            }
+            return idOfPem(fs.readFileSync(file, 'utf8'));
+          }
+          try {
+            fs.linkSync(temp, file);
+            return machineIdOf(publicKey);
+          } catch (error) {
+            if ((error as { code?: string }).code !== 'EEXIST') throw error;
+            // A linker that does not take the lock landed first; its key wins.
+            return idOfPem(fs.readFileSync(file, 'utf8'));
+          }
+        } finally {
+          try {
+            fs.unlinkSync(aside);
+          } catch {
+            // The move never happened, or this client put the bytes back.
+          }
         }
       } finally {
         try {
