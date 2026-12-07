@@ -179,11 +179,11 @@ export class Spawners {
     return this.store.list<SpawnerRow>('spawners');
   }
 
-  /** The rows as the owner reads them: no token id, with the pairing's time and its approved hosts. */
-  publicList(): (Omit<SpawnerRow, 'token'> & { pairedAt: number; approvedHosts: string[] })[] {
+  /** The rows as the owner reads them: no token id, with the pairing's time, its approved hosts and its approved machine ids. */
+  publicList(): (Omit<SpawnerRow, 'token'> & { pairedAt: number; approvedHosts: string[]; approvedMachines: MachineId[] })[] {
     return this.list().map(({ token, ...row }) => {
       const t = this.store.get<Token>('tokens', token);
-      return { ...row, pairedAt: t?.createdAt ?? 0, approvedHosts: t?.hosts ?? [] };
+      return { ...row, pairedAt: t?.createdAt ?? 0, approvedHosts: t?.hosts ?? [], approvedMachines: t?.machines ?? [] };
     });
   }
 

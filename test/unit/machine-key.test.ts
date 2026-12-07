@@ -82,7 +82,7 @@ test('eight clients that heal one empty key together answer the same id', async 
     let out = '';
     run.stdout.on('data', (chunk) => { out += chunk; });
     run.on('error', reject);
-    run.on('exit', (code) => (code === 0 ? resolve(out) : reject(new Error(`child ${name} exited ${code}`))));
+    run.on('close', (code) => (code === 0 ? resolve(out) : reject(new Error(`child ${name} exited ${code}`))));
   });
   const both = Promise.all(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map(child));
   // Both children wait on the same file, so they heal within a millisecond.
