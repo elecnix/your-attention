@@ -58,31 +58,56 @@ export function machineId(env: Env = process.env): string {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
     }
   }
-  const { privateKey } = crypto.generateKeyPairSync('ed25519');
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   fs.chmodSync(path.dirname(file), 0o700);
-  // The mint writes a temporary file beside the key and renames it into place,
-  // so no reader ever sees a half-written key and a client killed mid-write
-  // leaves the previous state alone. The file is renamed over an empty one too:
-  // an empty file names no key, so replacing it loses nothing.
+  // The mint writes a temporary file beside the key and links it into place.
+  // link, unlike rename, never replaces a key another client just landed: the
+  // loser of a concurrent mint reads the winner's key and answers its id, so
+  // every client agrees on one identity, and a reader never sees a partial
+  // key because the name appears only once its bytes are complete.
   const temp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   try {
     fs.writeFileSync(temp, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600, flag: 'wx' });
     fs.chmodSync(temp, 0o600);
-    fs.renameSync(temp, file);
-  } catch (error) {
+    for (let attempt = 0; ; attempt += 1) {
+      if (attempt >= 60) throw new Error(`the machine key at ${file} was created by another client and never became readable; try again`);
+      try {
+        fs.linkSync(temp, file);
+        return machineIdOf(publicKey);
+      } catch (error) {
+        if ((error as { code?: string }).code !== 'EEXIST') throw error;
+      }
+      // Another client's key is already in place, or a legacy writer left an
+      // empty file it is about to fill. Read it, and give that writer the same
+      // wait the read path gives.
+      let text: string | undefined;
+      try {
+        text = fs.readFileSync(file, 'utf8');
+        return machineIdOf(crypto.createPublicKey(crypto.createPrivateKey(text)));
+      } catch (retry) {
+        const code = (retry as { code?: string }).code;
+        if (code === 'ENOENT') continue;
+        if (text !== '') throw retry;
+      }
+      if (attempt < 50) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        continue;
+      }
+      // An empty file names no key, so replacing it loses nothing.
+      try {
+        fs.unlinkSync(file);
+      } catch (error) {
+        if ((error as { code?: string }).code !== 'ENOENT') throw error;
+      }
+    }
+  } finally {
     try {
       fs.unlinkSync(temp);
     } catch {
-      // The temp file never landed, or the rename consumed it.
+      // The temp file never landed, or an earlier step removed it.
     }
-    throw error;
   }
-  // Two clients that mint at once rename over each other, and the last rename
-  // wins. Every client answers the key the file now holds, so they converge on
-  // one id instead of one of them naming a key the file never kept.
-  const settled = crypto.createPublicKey(crypto.createPrivateKey(fs.readFileSync(file, 'utf8')));
-  return machineIdOf(settled);
 }
 
 /** The origin field that carries this machine's id, spread into a card's origin. */

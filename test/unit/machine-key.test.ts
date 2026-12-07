@@ -56,3 +56,14 @@ test('the id is always the key the file holds, so a key another client lands las
   assert.notEqual(after, first, 'the file decides, not an earlier answer');
   assert.match(after, MACHINE_ID);
 });
+
+test('a mint never replaces a key another client already landed', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-machine-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const env = { YOUR_ATTENTION_HOME: home };
+  const kept = crypto.generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' });
+  fs.writeFileSync(machineKeyPath(env), kept, { mode: 0o600 });
+  const id = machineId(env);
+  assert.equal(fs.readFileSync(machineKeyPath(env), 'utf8'), kept, 'the bytes on disk stay the winner\'s');
+  assert.equal(id, machineId(env));
+});
