@@ -19,7 +19,8 @@ import { WAITING_STATES, cardState, recipient } from './card-state.ts';
 import { LiveIndexStorage, revokedUnannounced, type LiveCard } from './live.ts';
 import { PinLock } from './pin.ts';
 import { PasskeyLock } from './passkey.ts';
-import { pairingHosts, shortHostName, Spawners } from './spawners.ts';
+import { pairingHosts, pairingMachines, shortHostName, Spawners } from './spawners.ts';
+import type { MachineId } from './machine-key.ts';
 import { MemoryBlobs, type BlobStore, type Storage } from './storage.ts';
 import { cleanTags, publicMove, SummarizedStorage, tagText, type AnswerSummary, type CardSummary, type ClearedCard } from './summary.ts';
 import { Usage } from './telemetry.ts';
@@ -831,10 +832,10 @@ export class Inbox {
   }
 
   /** Create a token and return its secret. The secret is shown once. */
-  async createToken(name: string, role: Role, opts: { pinExempt?: boolean; hosts?: string[] } = {}): Promise<{ token: Token; secret: string }> {
+  async createToken(name: string, role: Role, opts: { pinExempt?: boolean; hosts?: string[]; machines?: MachineId[] } = {}): Promise<{ token: Token; secret: string }> {
     const id = randomId(6);
     const secret = newSecret(id);
-    const token: Token = { id, hash: await sha256(secret), name, role, createdAt: this.now(), ...(opts.pinExempt && role === 'owner' ? { pinExempt: true } : {}), ...(role === 'spawner' ? { hosts: opts.hosts ?? [] } : {}) };
+    const token: Token = { id, hash: await sha256(secret), name, role, createdAt: this.now(), ...(opts.pinExempt && role === 'owner' ? { pinExempt: true } : {}), ...(role === 'spawner' ? { hosts: opts.hosts ?? [], ...(opts.machines?.length ? { machines: opts.machines } : {}) } : {}) };
     this.store.put('tokens', id, token);
     return { token, secret };
   }
@@ -940,18 +941,20 @@ export class Inbox {
 
   /** A client asks to pair. The person sees a system card with the code. A spawner names the hosts it asks to serve,
    * and the card shows each one. */
-  requestPairing(name: string, role: Role, hosts?: unknown): Pairing {
+  requestPairing(name: string, role: Role, hosts?: unknown, machines?: unknown): Pairing {
     const clean = String(name || '').trim().slice(0, 80);
     if (!clean) throw new InboxError(400, 'name is required');
     if (role !== 'agent' && role !== 'owner' && role !== 'extension' && role !== 'spawner') throw new InboxError(400, 'role must be agent, owner, extension or spawner');
-    if (role !== 'spawner' && hosts !== undefined) throw new InboxError(400, 'only a spawner pairs with hosts');
+    if (role !== 'spawner' && (hosts !== undefined || machines !== undefined)) throw new InboxError(400, 'only a spawner pairs with hosts and machines');
     let served: string[] | undefined;
+    let ids: MachineId[] | undefined;
     if (role === 'spawner') {
       try { served = pairingHosts(hosts); } catch (e) { throw new InboxError(400, (e as Error).message); }
+      try { ids = pairingMachines(machines, served); } catch (e) { throw new InboxError(400, (e as Error).message); }
     }
     const pending = this.store.list<Pairing>('pairings').filter((p) => p.status === 'pending');
     if (pending.length >= MAX_PENDING_PAIRINGS) throw new InboxError(429, 'too many pairing requests are waiting');
-    const pairing: Pairing = { id: randomId(8), name: clean, role, code: pairingCode(), status: 'pending', createdAt: this.now(), ...(served ? { hosts: served } : {}) };
+    const pairing: Pairing = { id: randomId(8), name: clean, role, code: pairingCode(), status: 'pending', createdAt: this.now(), ...(served ? { hosts: served } : {}), ...(ids?.length ? { machines: ids } : {}) };
     // The request shows as a card, so it needs room before it counts as waiting.
     this.makeRoom(`pair-${pairing.id}`);
     this.store.put('pairings', pairing.id, pairing);
@@ -961,7 +964,7 @@ export class Inbox {
       agent: SYSTEM_AGENT,
       kind: 'system',
       title: `Pair ${role === 'owner' ? 'a front-end' : role === 'extension' ? 'an extension' : role === 'spawner' ? 'a spawner' : 'an agent client'}: ${clean}`,
-      text: `A client asks for ${role === 'owner' ? 'full access, as a front-end' : role === 'extension' ? 'extension access: it reads every card and can hold or return them' : role === 'spawner' ? `spawner access: it may resume sessions you ask to start, on ${served?.join(', ')}. It reads no card and no answer` : 'agent access'}. It shows the code ${pairing.code}. Approve only if the client shows the same code.`,
+      text: `A client asks for ${role === 'owner' ? 'full access, as a front-end' : role === 'extension' ? 'extension access: it reads every card and can hold or return them' : role === 'spawner' ? `spawner access: it may resume sessions you ask to start, on ${served?.join(', ')}${ids?.length ? ` (machine ${ids.map((m) => `${m.host} ${m.id}`).join(', ')})` : ''}. It reads no card and no answer` : 'agent access'}. It shows the code ${pairing.code}. Approve only if the client shows the same code.`,
       options: [
         { id: 'approve', label: 'Approve', description: `The client shows ${pairing.code}` },
         { id: 'deny', label: 'Deny' },
@@ -991,7 +994,7 @@ export class Inbox {
       // Mark the request first, so a second answer during the await mints nothing.
       this.store.put<Pairing>('pairings', id, { ...p, status: 'approved' });
       // The person approved this client on an unlocked page, and its token stays on that machine.
-      const { secret } = await this.createToken(p.name, p.role, { pinExempt: p.role === 'owner', hosts: p.hosts });
+      const { secret } = await this.createToken(p.name, p.role, { pinExempt: p.role === 'owner', hosts: p.hosts, ...(p.machines?.length ? { machines: p.machines } : {}) });
       this.store.put<Pairing>('pairings', id, { ...p, status: 'approved', secret });
       this.closeAs(card, 'resolved', `Paired ${p.name}.`);
     } else {
@@ -1014,7 +1017,7 @@ export class Inbox {
     const target = this.startTarget(card);
     if (!target.host) throw new InboxError(409, 'this card does not say which machine its session ran on, so no spawner can start it');
     if (!target.harness || !target.session) throw new InboxError(409, 'this card does not name its harness and session, so no spawner can start it');
-    const r = this.spawners.request({ card: card.id, agent: card.agent, harness: target.harness, session: target.session, host: target.host, origin: target.origin, by: 'person', why: opts.why, at: this.now() });
+    const r = this.spawners.request({ card: card.id, agent: card.agent, harness: target.harness, session: target.session, host: target.host, ...(target.machine ? { machine: target.machine } : {}), origin: target.origin, by: 'person', why: opts.why, at: this.now() });
     if (!r) {
       // A paired spawner lists the host but not the harness: say so, rather than that no spawner serves the machine.
       if (this.spawners.listsHost(target.host)) throw new InboxError(409, `The spawner on ${target.host} can't start ${target.harness} sessions, so nothing can start this session.`);
@@ -1026,7 +1029,7 @@ export class Inbox {
   /** The session a start request names for a card: the card's agent, on the machine and harness its origin gives, or
    * those its presence row gives once the card changed hands, since the origin still describes the session that posted
    * it. The agent id `<harness>:<session>` fills in what neither says. */
-  private startTarget(card: Card): { harness?: string; session?: string; host?: string; origin: StartRequest['origin'] } {
+  private startTarget(card: Card): { harness?: string; session?: string; host?: string; machine?: string; origin: StartRequest['origin'] } {
     const presence = this.store.get<Presence>('presence', card.agent);
     // A card that changed hands, handed over or reassigned, belongs to an agent whose session may run on another machine:
     // its origin still describes the session that posted it, unless it names the card's agent, so the agent's presence
@@ -1037,10 +1040,13 @@ export class Inbox {
     const harness = posted?.harness ?? presence?.origin?.harness ?? (rest.length ? prefix : undefined);
     const session = posted?.session ?? presence?.origin?.session ?? (rest.length ? rest.join(':') : undefined);
     const host = posted?.host ?? presence?.origin?.host;
+    // The posting client stamps its machine's key id beside the host, so a
+    // rename between the post and the answer leaves the match intact.
+    const machine = posted?.machine ?? presence?.origin?.machine;
     const { name, handle, herdrPane } = posted ?? presence?.origin ?? {};
     const cwd = posted?.cwd;
     const origin = { ...(name ? { name } : {}), ...(handle ? { handle } : {}), ...(herdrPane ? { herdrPane } : {}), ...(cwd ? { cwd } : {}) };
-    return { ...(harness ? { harness } : {}), ...(session ? { session } : {}), ...(host ? { host } : {}), origin };
+    return { ...(harness ? { harness } : {}), ...(session ? { session } : {}), ...(host ? { host } : {}), ...(machine ? { machine } : {}), origin };
   }
 
   /** Step 3 of the answer route (docs/spawners.md): when no stream of the card's agent took the answer, and the setting
@@ -1059,8 +1065,8 @@ export class Inbox {
     if (why === 'answer' && (!answer || answer.deliveredAt)) return;
     const target = this.startTarget(card);
     if (!target.host || !target.harness || !target.session) return;
-    if (!this.spawners.candidates(target.host, target.harness).length) return;
-    this.spawners.request({ card: card.id, agent: card.agent, harness: target.harness, session: target.session, host: target.host, origin: target.origin, by: 'person', why, at: this.now() });
+    if (!this.spawners.candidates(target.host, target.harness, [], target.machine).length) return;
+    this.spawners.request({ card: card.id, agent: card.agent, harness: target.harness, session: target.session, host: target.host, ...(target.machine ? { machine: target.machine } : {}), origin: target.origin, by: 'person', why, at: this.now() });
   }
 
   // ---- cards ----
@@ -5765,11 +5771,11 @@ function quote(text: string): string {
   return text ? text.split('\n').map((l) => `> ${l}`).join('\n') : '_(nothing)_';
 }
 
-const ORIGIN_FIELDS = ['harness', 'session', 'name', 'handle', 'host', 'cwd', 'herdrPane', 'herdrWorkspace', 'herdrTab'] as const;
+const ORIGIN_FIELDS = ['harness', 'session', 'name', 'handle', 'host', 'machine', 'cwd', 'herdrPane', 'herdrWorkspace', 'herdrTab'] as const;
 
 /** The origin fields a presence row keeps: what labels a session on a card, what opens its pane, and the workspace the
  * Agents section groups it by. The tab label stays a card's, since the list groups by the workspace alone. */
-const PRESENCE_ORIGIN_FIELDS = ['harness', 'session', 'name', 'handle', 'host', 'herdrPane', 'herdrWorkspace'] as const;
+const PRESENCE_ORIGIN_FIELDS = ['harness', 'session', 'name', 'handle', 'host', 'machine', 'herdrPane', 'herdrWorkspace'] as const;
 
 /** A post's tags as the merge reads them: an object of values, or nothing. A client that sends anything else keeps the
  * tags it sent on the card, as it always did. */

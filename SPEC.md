@@ -114,8 +114,8 @@ On your own inbox, the server writes `owner-token` and `agent-token` to its home
 
 ## Pairing
 
-1. The client sends `POST /v1/pair {name, role}` and gets `{id, code}`, where the code has six digits. A spawner adds `hosts`, the machines it asks to serve: 1 to 16 short host names, as `uname -n` prints them up to the first dot. Another role that sends `hosts` gets 400.
-2. The inbox posts a system card that shows the name, the role and the code, and each host a spawner lists. When the person approves, the token keeps those hosts.
+1. The client sends `POST /v1/pair {name, role}` and gets `{id, code}`, where the code has six digits. A spawner adds `hosts`, the machines it asks to serve: 1 to 16 short host names, as `uname -n` prints them up to the first dot. It may also add `machines`, each a `{host, id}` whose host is one of its hosts and whose id is the 32-hex fingerprint of that machine's key. A start whose card carries that id matches this spawner whatever the machine is called today. Another role that sends `hosts` or `machines` gets 400.
+2. The inbox posts a system card that shows the name, the role and the code, each host a spawner lists, and each machine id beside its host. When the person approves, the token keeps those hosts and ids.
 3. The person checks that both screens show the same code, then picks `approve` or `deny` in the `choice` field.
 4. The client polls `GET /v1/pair/<id>`. It gets `{status:"approved", token}` once, then `{status:"approved"}` after that.
 
@@ -1488,10 +1488,10 @@ A spawner is a client that starts sessions on the machines it serves. The inbox 
 A spawner pairs with role `spawner` and its `hosts`, as [Pairing](#pairing) describes. It makes an id once and keeps it: 1 to 64 characters from `[A-Za-z0-9_-]`. It opens `GET /v1/ws?spawner=<id>` with its token in the `Authorization` header, or sends `{type: "auth", token}` as its first frame, and then sends its hello. The inbox handles a spawner's frames one at a time, in the order they came, so a hello sent right after the auth frame waits for that sign-in:
 
 ```json
-{"type": "spawner-hello", "protocol": 1, "self": "hawthorne", "hosts": ["hawthorne"], "harnesses": ["claude", "pi"], "capabilities": ["resume"], "instance": "<per process>"}
+{"type": "spawner-hello", "protocol": 1, "self": "hawthorne", "hosts": ["hawthorne"], "machines": [{"host": "hawthorne", "id": "0123456789abcdef0123456789abcdef"}], "harnesses": ["claude", "pi"], "capabilities": ["resume"], "instance": "<per process>"}
 ```
 
-`hosts` lists 1 to 16 hosts, each one a host the person approved. A hello may list fewer of them, as while one machine is offline. A host outside the approved list closes the socket. `self` names the spawner's own machine, which must be one of `hosts`. `harnesses` and `capabilities` each list at most 8 words of at most 32 characters. The spawner sends `{"type":"ping"}` every 20 seconds and gets `{"type":"pong"}`, as an agent socket does.
+`hosts` lists 1 to 16 hosts, each one a host the person approved. A hello may list fewer of them, as while one machine is offline. A host outside the approved list closes the socket. `machines`, when given, lists machine ids the pairing approved, each with its host. An id or a host the pairing did not approve closes the socket. `self` names the spawner's own machine, which must be one of `hosts`. `harnesses` and `capabilities` each list at most 8 words of at most 32 characters. The spawner sends `{"type":"ping"}` every 20 seconds and gets `{"type":"pong"}`, as an agent socket does.
 
 The inbox closes the socket and says why, in an `{type: "error", error}` frame and in the close reason:
 

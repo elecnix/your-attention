@@ -321,8 +321,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     if (method === 'GET' && a === 'info') return json({ name: 'your-attention', ...inbox.build, kind: inbox.kind, protocol: PROTOCOL_VERSION, id: inbox.id(), pair: '/v1/pair', checks: inbox.checks() });
     if (method === 'POST' && a === 'pair' && !b) {
       if (inbox.storageFull()) return json({ error: 'this inbox is full' }, 507);
-      const body = await readJson<{ name?: string; role?: Role; hosts?: unknown }>(req, BODY_LIMIT.open);
-      const p = inbox.requestPairing(String(body.name ?? ''), body.role ?? 'agent', body.hosts);
+      const body = await readJson<{ name?: string; role?: Role; hosts?: unknown; machines?: unknown }>(req, BODY_LIMIT.open);
+      const p = inbox.requestPairing(String(body.name ?? ''), body.role ?? 'agent', body.hosts, body.machines);
       return json({ id: p.id, code: p.code }, 201);
     }
     if (method === 'GET' && a === 'pair' && b) return json(inbox.collectPairing(b));

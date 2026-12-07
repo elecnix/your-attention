@@ -1,4 +1,5 @@
 // The message model, version 1. SPEC.md describes each field and rule.
+import type { MachineId } from './machine-key.ts';
 import type { OtpOpen } from './otp.ts';
 
 export const PROTOCOL_VERSION = 1;
@@ -86,6 +87,8 @@ export interface Broadcast {
 export interface Origin {
   harness?: string;
   session?: string;
+  /** The id of the machine the session ran on, from its key (src/node/machine-key.ts): a card's origin keeps it so a rename never breaks spawner matching. */
+  machine?: string;
   /** The name the session reports: for Claude Code, the title it derives from the working directory, such as `main-9c`. */
   name?: string;
   /** The handle the agent's identity gives it, such as `cc-keen-serval-92` or `ripe-snake-11`. It tells two sessions of
@@ -101,7 +104,7 @@ export interface Origin {
 
 /** Where a connected session runs, as its connection reports it: the fields a presence row keeps, and the page labels
  * a row with, opens from, or groups by. A card's origin carries `cwd` and the herdr tab label as well. */
-export type PresenceOrigin = Pick<Origin, 'harness' | 'session' | 'name' | 'handle' | 'host' | 'herdrPane' | 'herdrWorkspace'>;
+export type PresenceOrigin = Pick<Origin, 'harness' | 'session' | 'name' | 'handle' | 'host' | 'machine' | 'herdrPane' | 'herdrWorkspace'>;
 
 /** The GitHub pull request a card is about, as structured data: the repository and its number. The inbox stores only
  * this identifier, never a title, address or state, because GitHub is the source and those would go stale. */
@@ -708,6 +711,8 @@ export interface Token {
   pinExempt?: boolean;
   /** A spawner token's hosts, as the person approved them. Its hello may name fewer, never another. */
   hosts?: string[];
+  /** The machines it may start sessions for, by key id, as the person approved them. A start carrying one of these ids reaches this spawner whatever the host is called today. */
+  machines?: MachineId[];
 }
 
 /** What a client asks of the inbox on a system card. */
@@ -746,6 +751,8 @@ export interface Pairing {
   status: 'pending' | 'approved' | 'denied';
   /** The hosts a spawner asks to serve, which its pairing card shows. */
   hosts?: string[];
+  /** The machine ids it asks to serve, each shown on the pairing card beside its host. */
+  machines?: MachineId[];
   /** Set once when approved, removed after the client collects it. */
   secret?: string;
   createdAt: number;
@@ -925,6 +932,8 @@ export interface SpawnerHello {
   type: 'spawner-hello';
   protocol: number;
   hosts: string[];
+  /** The machine ids this spawner answers to, each with the host it belongs to; a subset of the pairing's. */
+  machines?: MachineId[];
   harnesses: string[];
   capabilities: string[];
   instance?: string;
@@ -945,6 +954,7 @@ export interface SpawnerRow {
   /** When its last socket closed. */
   leftAt?: number;
   hosts: string[];
+  machines?: MachineId[];
   harnesses: string[];
   capabilities: string[];
   self: string;
@@ -971,6 +981,8 @@ export interface StartFrame {
   harness: string;
   session: string;
   host: string;
+  /** The machine id the card's origin carried, when it carried one: the spawner match uses it before the host. */
+  machine?: string;
   origin: { name?: string; handle?: string; herdrPane?: string; cwd?: string };
   by: 'person';
   why: StartWhy;

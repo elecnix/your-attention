@@ -7,6 +7,7 @@
 // ask-cancel: the dialog ended without an answer: the person pressed Escape, the tool failed, the next prompt arrived, or
 //           the session ended. The card closes unless the person answered it on the card.
 import fs from 'node:fs';
+import { machineOrigin } from '../../node/machine-key.ts';
 import os from 'node:os';
 import path from 'node:path';
 import { Client, loadConfig } from '../../client.ts';
@@ -142,7 +143,7 @@ export async function main(mode: string): Promise<void> {
         questions,
         dialog: true,
         priority: 'now',
-        origin: { harness: 'claude-code', session: sid, name: claudeSessionName(sid), handle: agentHandle(sid), host: os.hostname(), cwd: process.cwd(), herdrPane: process.env['HERDR_PANE_ID'], ...(await herdrPlace(process.env['HERDR_PANE_ID'])) },
+        origin: { harness: 'claude-code', session: sid, name: claudeSessionName(sid), handle: agentHandle(sid), host: os.hostname(), ...machineOrigin(), cwd: process.cwd(), herdrPane: process.env['HERDR_PANE_ID'], ...(await herdrPlace(process.env['HERDR_PANE_ID'])) },
       });
       fs.mkdirSync(path.dirname(pendingFile), { recursive: true });
       fs.writeFileSync(pendingFile, id);

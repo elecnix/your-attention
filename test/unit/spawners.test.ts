@@ -21,8 +21,8 @@ function setup() {
 }
 
 /** Pair a spawner for `hosts`, approve it as the person, and return its caller. */
-async function pairSpawner(inbox: Inbox, name: string, hosts: string[]): Promise<Caller & { secret: string }> {
-  const p = inbox.requestPairing(name, 'spawner', hosts);
+async function pairSpawner(inbox: Inbox, name: string, hosts: string[], machines?: unknown): Promise<Caller & { secret: string }> {
+  const p = inbox.requestPairing(name, 'spawner', hosts, machines);
   await inbox.answer(`pair-${p.id}`, { values: { choice: 'approve' }, by: owner });
   const secret = inbox.collectPairing(p.id).token ?? '';
   const token = await inbox.authenticate(secret);
@@ -522,5 +522,25 @@ describe('a spawner token on an agent socket', () => {
     const ws = new FakeWs();
     agentSocket(inbox, 'claude:8d93', ws, me);
     assert.equal(ws.closed?.code, 4403);
+  });
+});
+
+describe('a machine id carries the match across a rename', () => {
+  const ID = '0123456789abcdef0123456789abcdef';
+
+  it('routes a start to the spawner that approved the card machine id, though the host is called something else now', async () => {
+    const { inbox } = setup();
+    await pairSpawner(inbox, 'bellwether on this Mac', ['MacBookPro-de-Nicolas-6181'], [{ host: 'MacBookPro-de-Nicolas-6181', id: ID }]);
+    // The card was posted before the rename: its host no longer exists, its machine id does.
+    inbox.postCard(agent, { id: 'c2', agent: 'claude:8d93', title: 'Which one?', origin: { harness: 'claude', session: '8d93', host: 'MacBookPro-de-Nicolas-6097', machine: ID, name: 'fix-login' } });
+    const r = inbox.requestStart(owner, 'c2', { why: 'command' });
+    assert.equal(r.state, 'stored', 'a spawner serves the card by its machine id');
+  });
+
+  it('falls back to the host for a card posted before ids, and finds no spawner once the name changed', async () => {
+    const { inbox } = setup();
+    await pairSpawner(inbox, 'bellwether on this Mac', ['MacBookPro-de-Nicolas-6181'], [{ host: 'MacBookPro-de-Nicolas-6181', id: ID }]);
+    inbox.postCard(agent, { id: 'c3', agent: 'claude:8d93', title: 'Which one?', origin: { harness: 'claude', session: '8d93', host: 'MacBookPro-de-Nicolas-6097', name: 'fix-login' } });
+    assert.throws(() => inbox.requestStart(owner, 'c3', { why: 'command' }), /No spawner on MacBookPro-de-Nicolas-6097 connects/);
   });
 });

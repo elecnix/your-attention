@@ -6,6 +6,7 @@
 // This module owns the presence row of each spawner and every start request. Storage calls are synchronous, so a step
 // is written before the `ack` that answers it goes out, and a request leaves the outbox only once a step is stored.
 import { randomId } from './crypto.ts';
+import { MACHINE_ID, type MachineId } from './machine-key.ts';
 import type { Storage } from './storage.ts';
 import type { Role, SpawnerHello, SpawnerRow, SpawnerStep, StartFrame, StartMiss, StartRequest, StartStep, Token } from './types.ts';
 
@@ -62,6 +63,27 @@ export function pairingHosts(raw: unknown): string[] {
   return [...new Set(hosts)];
 }
 
+/**
+ * The machine ids a spawner asks to serve at pairing: each an approved host
+ * with the id its key gives it. A start whose card carries that id reaches
+ * this spawner whatever the machine is called today, so a Bonjour name that
+ * macOS changed never strands an answer.
+ */
+export function pairingMachines(raw: unknown, hosts: string[]): MachineId[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw) || raw.length > MAX_SPAWNER_HOSTS) throw new Error(`machines, when given, lists at most ${MAX_SPAWNER_HOSTS} machines`);
+  const out: MachineId[] = [];
+  for (const entry of raw) {
+    const one = (entry ?? {}) as Record<string, unknown>;
+    const host = String(one['host'] ?? '').trim();
+    const id = String(one['id'] ?? '').trim();
+    if (!hosts.includes(host)) throw new Error(`machine ${id.slice(0, 40) || '(no id)'} names host "${host.slice(0, 60)}", which is not one of the hosts this spawner pairs for`);
+    if (!MACHINE_ID.test(id)) throw new Error(`"${id.slice(0, 60)}" is not a machine id: 32 lowercase hex characters, the fingerprint of the machine's key`);
+    if (!out.some((m) => m.id === id)) out.push({ host, id });
+  }
+  return out;
+}
+
 /** A list of short words from a hello, such as harnesses. */
 function words(raw: unknown, what: string): string[] {
   if (raw === undefined) return [];
@@ -72,7 +94,7 @@ function words(raw: unknown, what: string): string[] {
 }
 
 /** Read a hello, or refuse it. A hello may name fewer hosts than the pairing approved, never another. */
-export function readHello(raw: unknown, approved: string[]): SpawnerHello {
+export function readHello(raw: unknown, approved: string[], approvedMachines: MachineId[] = []): SpawnerHello {
   const m = (raw ?? {}) as Record<string, unknown>;
   if (m['type'] !== 'spawner-hello') throw new SpawnerRefusal(4400, 'send {type: "spawner-hello"} first');
   if (m['protocol'] !== SPAWNER_PROTOCOL) throw new SpawnerRefusal(4400, `this inbox speaks spawner protocol ${SPAWNER_PROTOCOL}`);
@@ -82,6 +104,14 @@ export function readHello(raw: unknown, approved: string[]): SpawnerHello {
   const hosts = [...new Set(m['hosts'] as string[])];
   const extra = hosts.find((h) => !approved.includes(h));
   if (extra !== undefined) throw new SpawnerRefusal(4403, `host ${extra.slice(0, 63)} was not approved for this spawner: pair again to serve it`);
+  const machines = Array.isArray(m['machines']) ? (m['machines'] as unknown[]).flatMap((entry) => {
+    const one = (entry ?? {}) as Record<string, unknown>;
+    const host = typeof one['host'] === 'string' ? one['host'] : undefined;
+    const id = typeof one['id'] === 'string' ? one['id'] : undefined;
+    return host && id ? [{ host, id }] : [];
+  }) : [];
+  const unapproved = machines.find((one) => !approvedMachines.some((yes) => yes.host === one.host && yes.id === one.id));
+  if (unapproved) throw new SpawnerRefusal(4403, `machine ${unapproved.id.slice(0, 40)} was not approved for this spawner: pair again to serve it`);
   const self = m['self'];
   if (typeof self !== 'string' || !hosts.includes(self)) throw new SpawnerRefusal(4400, 'self must name the spawner\'s own machine, which is one of its hosts');
   const instance = m['instance'];
@@ -90,6 +120,7 @@ export function readHello(raw: unknown, approved: string[]): SpawnerHello {
     type: 'spawner-hello',
     protocol: SPAWNER_PROTOCOL,
     hosts,
+    ...(machines.length ? { machines } : {}),
     harnesses: words(m['harnesses'], 'harnesses'),
     capabilities: words(m['capabilities'], 'capabilities'),
     self,
@@ -171,26 +202,39 @@ export class Spawners {
    * ones, so a request waits for it rather than being refused. Connected spawners that serve the host come first. Within each group, a spawner whose
    * `self` is the host comes first, then the earliest pairing, and the id breaks a tie. `skip` names the spawner ids
    * that already answered `no such agent`. */
-  candidates(host: string, harness: string, skip: string[] = []): Candidate[] {
+  candidates(host: string, harness: string, skip: string[] = [], machine?: string): Candidate[] {
     // A client may record the full name, such as a `.local` Bonjour name, and
     // the pairing holds the short one: both sides are compared short.
     host = shortHostName(host);
     const out: Candidate[] = [];
     const rows = this.list();
+    const servesId = (token: Token): boolean => Boolean(machine && token.machines?.some((m) => m.id === machine));
+    const rowServesId = (row: SpawnerRow): boolean => Boolean(machine && row.machines?.some((m) => m.id === machine));
     for (const token of this.store.list<Token>('tokens')) {
-      if (token.role !== 'spawner' || !token.hosts?.includes(host)) continue;
+      if (token.role !== 'spawner') continue;
+      const byId = servesId(token);
+      // A card that carries a machine id reaches a spawner that approved that
+      // id whatever the host is called today; a card with none falls back to
+      // the host, as every card posted before ids did.
+      if (!byId && !token.hosts?.includes(host)) continue;
       const mine = rows.filter((r) => r.token === token.id);
       if (!mine.length) out.push({ token, connected: false });
       for (const row of mine) {
         if (skip.includes(row.id) || !row.harnesses.includes(harness)) continue;
-        out.push({ token, row, connected: row.connected && this.links.has(row.id) && row.hosts.includes(host) });
+        out.push({ token, row, connected: row.connected && this.links.has(row.id) && (rowServesId(row) || row.hosts.includes(host)) });
       }
     }
-    const rank = (c: Candidate): [number, number, number, string] => [c.connected ? 0 : 1, c.row?.self === host ? 0 : 1, c.token.createdAt, c.row?.id ?? ''];
+    const rank = (c: Candidate): [number, number, number, number, string] => [
+      machine !== undefined && c.token.machines?.some((m) => m.id === machine) ? 0 : 1,
+      c.connected ? 0 : 1,
+      c.row?.self === host ? 0 : 1,
+      c.token.createdAt,
+      c.row?.id ?? '',
+    ];
     return out.sort((a, b) => {
       const x = rank(a);
       const y = rank(b);
-      return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || (x[3] < y[3] ? -1 : x[3] > y[3] ? 1 : 0);
+      return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || x[3] - y[3] || (x[4] < y[4] ? -1 : x[4] > y[4] ? 1 : 0);
     });
   }
 
@@ -201,8 +245,8 @@ export class Spawners {
   }
 
   /** The spawner id a request goes to now: the first connected candidate, or none while every candidate sleeps. */
-  private target(host: string, harness: string, skip: string[] = []): { any: boolean; id?: string } {
-    const all = this.candidates(host, harness, skip);
+  private target(host: string, harness: string, skip: string[] = [], machine?: string): { any: boolean; id?: string } {
+    const all = this.candidates(host, harness, skip, machine);
     const live = all.find((c) => c.connected)?.row?.id;
     return live ? { any: true, id: live } : { any: all.length > 0 };
   }
@@ -215,7 +259,7 @@ export class Spawners {
     if (!SPAWNER_ID.test(id)) throw new SpawnerRefusal(4400, 'spawner must be 1 to 64 letters, digits, dashes or underscores');
     const token = this.store.get<Token>('tokens', caller.token);
     if (!token) throw new SpawnerRefusal(4401, 'this token was revoked');
-    const hello = readHello(raw, token.hosts ?? []);
+    const hello = readHello(raw, token.hosts ?? [], token.machines ?? []);
     const before = this.store.get<SpawnerRow>('spawners', id);
     if (before && before.token !== caller.token) throw new SpawnerRefusal(4409, 'this spawner id belongs to another pairing');
     const open = this.links.get(id);
@@ -227,13 +271,13 @@ export class Spawners {
     if (opts.resumed && before) return hello;
     const row: SpawnerRow = {
       id, token: caller.token, name: token.name, connected: true, connectedAt: this.now(),
-      hosts: hello.hosts, harnesses: hello.harnesses, capabilities: hello.capabilities, protocol: hello.protocol, self: hello.self,
+      hosts: hello.hosts, ...(hello.machines?.length ? { machines: hello.machines } : {}), harnesses: hello.harnesses, capabilities: hello.capabilities, protocol: hello.protocol, self: hello.self,
       ...(hello.instance ? { instance: hello.instance } : {}),
     };
     this.store.put<SpawnerRow>('spawners', id, row);
     // A request that waits for any candidate to connect goes to the first one that does.
     for (const r of this.starts()) {
-      if (r.spawner === undefined && r.state === 'stored' && this.candidates(r.host, r.harness, r.tried).some((c) => c.connected && c.row?.id === id)) this.hold(r, id);
+      if (r.spawner === undefined && r.state === 'stored' && this.candidates(r.host, r.harness, r.tried, r.machine).some((c) => c.connected && c.row?.id === id)) this.hold(r, id);
     }
     for (const r of this.starts()) if (r.spawner === id && (r.state === 'stored' || r.state === 'sent')) this.send(r);
     return hello;
@@ -283,7 +327,7 @@ export class Spawners {
     const mine = this.starts(input.card);
     const open = mine.find((r) => !startEnded(r));
     if (open) return open;
-    const to = this.target(input.host, input.harness);
+    const to = this.target(input.host, input.harness, [], input.machine);
     if (!to.any) return undefined;
     const seq = Math.max(0, ...mine.map((r) => r.seq)) + 1;
     const r: StartRequest = { ...input, host: shortHostName(input.host), id: `s_${randomId(8)}`, key: `${input.card}:${seq}`, seq, state: 'stored', ...(to.id ? { spawner: to.id } : {}), tried: [], frames: [] };
@@ -417,8 +461,8 @@ export class Spawners {
       r = { ...rest, sentAt: this.now() };
       this.put(r);
     }
-    const { id, key, card, agent, harness, session, host, origin, by, why, at } = r;
-    const frame: StartFrame = { type: 'start', id, key, card, agent, harness, session, host, origin, by, why, at };
+    const { id, key, card, agent, harness, session, host, machine, origin, by, why, at } = r;
+    const frame: StartFrame = { type: 'start', id, key, card, agent, harness, session, host, ...(machine ? { machine } : {}), origin, by, why, at };
     if (r.state === 'stored') this.put({ ...r, state: 'sent', sentAt: this.now() });
     open.link.send(frame);
   }
