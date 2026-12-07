@@ -157,8 +157,10 @@ export function machineId(env: Env = process.env): string {
         }
         try {
           if (fs.readFileSync(aside, 'utf8') !== '') {
-            // A key landed between the read and the move. It goes back, and
-            // this client answers it: no path here replaces a key that exists.
+            // A key landed between the read and the move. It goes back while
+            // the name is still free, and this client answers it. When another
+            // client has linked one into that gap, its key keeps the name and
+            // this one cannot: one file name holds one key.
             try {
               fs.linkSync(aside, file);
             } catch (error) {
