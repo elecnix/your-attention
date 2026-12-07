@@ -22,6 +22,7 @@ This document is in this repository because it defines part of the inbox protoco
 
 - **Spawner.** A client of the inbox, with its own token role. It can start a session on the machines it serves. Bellwether offers one through a plugin. Anyone can write another.
 - **Host.** A machine name as a card's `origin.host` gives it: the short name that the machine's `uname -n` prints, up to its first dot.
+- **Machine id.** The fingerprint of the ed25519 key a machine keeps at `machine-key`, which a card's `origin.machine` and a spawner's pairing and hello carry. It stays the same through a rename, so it decides the match before the host does.
 - **Resume.** Starting a harness again on an existing session, so that the session reconnects to the inbox as the same agent id, `<harness>:<session>`.
 - **Consultation.** Starting a harness on an existing session to ask it questions, as `bellwether knowledge consult` does. The session reports to nobody, and the work stays where it ended.
 - **Start request.** One record in the inbox that asks one spawner to resume one session for one card. It has a key, a state, and the spawner's last answer.
@@ -48,7 +49,7 @@ This design keeps Bellwether's `resume-request` and every guard behind it ([elec
 
 ### Pairing
 
-Like any client, a spawner pairs ([DP38](../PRINCIPLES.md#dp38-every-client-proves-who-it-is-even-on-a-lan)), with `POST /v1/pair {name, role: "spawner", hosts}`. Its `hosts` list names the hosts it asks to serve, at most 16. The person approves or denies the whole request on a pairing card that shows the name, the code, and each host. The token's record keeps the approved hosts.
+Like any client, a spawner pairs ([DP38](../PRINCIPLES.md#dp38-every-client-proves-who-it-is-even-on-a-lan)), with `POST /v1/pair {name, role: "spawner", hosts, machines}`. Its `hosts` list names the hosts it asks to serve, at most 16, and `machines` lists `{host, id}` pairs for the same machines. The person approves or denies the whole request on a pairing card that shows the name, the code, each host and each id. The token's record keeps the approved hosts and ids.
 
 A spawner may declare fewer hosts when it connects, as when one of its machines is offline. It may never declare more. To serve another host, it pairs again. A compromised spawner cannot widen the hosts it serves without a card the person approves.
 
@@ -63,7 +64,7 @@ A spawner finds its inbox the way a session on the same machine does, in the ord
 Connection starts with `GET /v1/ws?spawner=<id>`, sent with the spawner's token. It generates a stable `id` once and keeps it. Its first frame is:
 
 ```json
-{"type": "spawner-hello", "protocol": 1, "self": "vandenberg", "hosts": ["vandenberg", "hawthorne"], "harnesses": ["claude", "pi"], "capabilities": ["resume"], "instance": "<per process>"}
+{"type": "spawner-hello", "protocol": 1, "self": "vandenberg", "hosts": ["vandenberg", "hawthorne"], "machines": [{"host": "vandenberg", "id": "0123456789abcdef0123456789abcdef"}], "harnesses": ["claude", "pi"], "capabilities": ["resume"], "instance": "<per process>"}
 ```
 
 The inbox keeps a presence row per spawner, as it does per agent ([DP34](../PRINCIPLES.md#dp34-presence-comes-from-connections-and-it-survives-hibernation)). The row records the spawner's connection state, `leftAt`, and the hosts and harnesses of the last hello. The Cloudflare build stores the hello in the socket attachment, so a hibernated inbox still knows its spawners. A second connection with the same id and token closes the first.
@@ -72,13 +73,13 @@ The inbox keeps a presence row per spawner, as it does per agent ([DP34](../PRIN
 
 ### Which spawner serves a card
 
-The card's host comes from `origin.host`, or else from the agent's presence row. Every paired spawner whose approved hosts include that host is a candidate, connected or not, unless its last hello listed harnesses without the card's harness.
+The card's host comes from `origin.host`, or else from the agent's presence row, and its machine id from `origin.machine`, or else from that row. Every paired spawner whose approved hosts include that host, or whose approved machine ids include that id, is a candidate, connected or not, unless its last hello listed harnesses without the card's harness. A spawner that approved the id ranks before one that matches only the host, because the host may be whatever name the machine answered to before a rename.
 
 Connected spawners rank before offline ones. A connected spawner whose last hello left the card's host out ranks with the offline ones, because it declared that machine offline, so a request for that host waits for it rather than ending in `host offline`. Within each group, spawners on that host rank first: a hello's `self` field names the spawner's own machine, which must be one of its `hosts`. Pairing order breaks any remaining tie.
 
 Each request goes to the first connected candidate. When no candidate has a connection, the request waits for the first one that connects. A `no such agent` refusal passes the request to the next candidate in the same pass, because a spawner on the parent's machine may hold the record of a child that ran elsewhere. Any other refusal ends the pass, because the spawner that knows the session has spoken.
 
-A card whose host is missing, or whose host no paired spawner lists, has no candidate. The card says so before the person answers.
+A card whose host is missing, or whose host and machine id no paired spawner lists, has no candidate. The card says so before the person answers.
 
 ### A spawner that is offline
 
@@ -107,7 +108,7 @@ On your own inbox, shape A runs on the Node build's WebSocket server. A spawner 
 The inbox sends this frame on the spawner's socket:
 
 ```json
-{"type": "start", "id": "s_7Kq2", "key": "c1:a3", "card": "c1", "agent": "claude:8d93…", "harness": "claude", "session": "8d93…", "host": "hawthorne", "origin": {"name": "fix-login", "handle": "cc-steady-shark-44", "herdrPane": "w1:p3", "cwd": "/home/…"}, "by": "person", "why": "answer", "at": 1764694922000}
+{"type": "start", "id": "s_7Kq2", "key": "c1:a3", "card": "c1", "agent": "claude:8d93…", "harness": "claude", "session": "8d93…", "host": "hawthorne", "machine": "0123456789abcdef0123456789abcdef", "origin": {"name": "fix-login", "handle": "cc-steady-shark-44", "herdrPane": "w1:p3", "cwd": "/home/…"}, "by": "person", "why": "answer", "at": 1764694922000}
 ```
 
 - `key` is the card id and a sequence number that the inbox keeps per card. A second answer, hand-over or command reuses the key of the card's open request, so two answers to one card start one session. A request ends with `start-refused`, with `start-failed`, at any bound in [Failure](#failure), or when its session has not connected 3 minutes after `start-started`. It also ends when its session connects, which is the start's success. After that, the person's next act opens a request under the next number, so a retry starts a session again. A spawner that sees a key again returns its first outcome.
