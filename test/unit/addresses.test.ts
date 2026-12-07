@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { guardedLookup, nullBodyStatus, privateAddress, publicAddresses } from '../../src/adapters/addresses.ts';
+import { browserAddress } from '../../src/node/addresses.ts';
 
 describe('a name an attachment probe must not call', () => {
   it('refuses a literal address and a local name without asking the resolver', async () => {
@@ -49,5 +50,27 @@ describe('the response the probe reads', () => {
   it('takes no body for the statuses the platform refuses one on, 205 included', () => {
     for (const status of [204, 205, 304]) assert.equal(nullBodyStatus(status), true, String(status));
     for (const status of [200, 206, 302, 403, 404]) assert.equal(nullBodyStatus(status), false, String(status));
+  });
+});
+
+describe('the address this machine opens for its own inbox', () => {
+  it('hands out the loopback literal of the family a wildcard socket bound', () => {
+    assert.equal(browserAddress('http://192.168.1.5:4815', '0.0.0.0'), 'http://127.0.0.1:4815');
+    assert.equal(browserAddress('http://192.168.1.5:4815', '::'), 'http://[::1]:4815');
+    assert.equal(browserAddress('http://192.168.1.5', '0.0.0.0'), 'http://127.0.0.1:80');
+  });
+
+  it('keeps the published address for a bind to one interface, so a page still answers', () => {
+    assert.equal(browserAddress('http://192.168.1.5:4815', '192.168.1.5'), 'http://192.168.1.5:4815');
+    assert.equal(browserAddress('http://192.168.1.5:4815', undefined), 'http://192.168.1.5:4815');
+    assert.equal(browserAddress('http://192.168.1.5:4815', ''), 'http://192.168.1.5:4815');
+  });
+
+  it('keeps an https address, whose certificate names that name and not a loopback literal', () => {
+    assert.equal(browserAddress('https://192.168.1.5:8443', '0.0.0.0'), 'https://192.168.1.5:8443');
+  });
+
+  it('keeps an address it cannot parse', () => {
+    assert.equal(browserAddress('not a url', '0.0.0.0'), 'not a url');
   });
 });

@@ -40,7 +40,7 @@ describe('your-attention open', () => {
       const run = spawnSync(process.execPath, [...CLI, 'open'], { env, encoding: 'utf8' });
       assert.equal(run.status, 0, run.stderr);
       const address = opened(record);
-      assert.match(address, /^http:\/\/localhost:\d+\/#signin=/, `open handed the browser ${address}, which is not a secure context`);
+      assert.match(address, /^http:\/\/127\.0\.0\.1:\d+\/#signin=/, `open handed the browser ${address}, which is not a secure context`);
       const at = async (base: string) => ((await (await fetch(`${base}/v1/info`)).json()) as { id?: string }).id;
       assert.equal(await at(new URL(address).origin), await at(url));
     } finally {

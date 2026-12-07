@@ -12,7 +12,7 @@ import type { Option, Priority, PublicSubscription } from './core/types.ts';
 import type { ReassignInbox } from './integrations/bellwether/watch.ts';
 import { homeDir, readHome, writePrivate } from './node/home.ts';
 import { ensureKek, OTP_KEK_FILE, readKek } from './node/otp-keys.ts';
-import { reachableAddress, selfAddress } from './node/addresses.ts';
+import { browserAddress, reachableAddress, selfAddress } from './node/addresses.ts';
 import { choosePin, httpPinApi, offerPin, terminal } from './node/pin-prompt.ts';
 import { NOTICE, askYesNo, queryUsage, summarize } from './node/telemetry.ts';
 import { keepEvent, unackedNotice, watchLine } from './watch.ts';
@@ -124,27 +124,6 @@ async function probeReach(url: string): Promise<Reach> {
 async function infoOf(url: string): Promise<InboxInfo | undefined> {
   const reach = await probeReach(url);
   return reach.kind === 'inbox' ? reach.info : undefined;
-}
-
-/** The address this machine's browser opens for its own inbox, where the page is a secure context.
- *
- * A page served over plain HTTP is a secure context only at a loopback origin, and a secret field needs `crypto.subtle`,
- * which the browser withholds everywhere else. `server.json` names the network address another machine opens, and it also
- * records the host the inbox bound, because the address alone cannot say whether the socket is the wildcard one.
- *
- * A wildcard bind is the only case where the loopback of the same port is this inbox: one listener answers on loopback and
- * on every interface at once. The name `localhost` is what a browser treats as a secure origin, and it is also the origin
- * a passkey accepts where an IP literal would be refused. An inbox bound to one interface answers on that interface alone,
- * so `open` hands the browser the address the file published, and the page says in place of a field what it cannot seal. */
-function browserAddress(url: string, host: string | undefined): string {
-  if (host !== '0.0.0.0' && host !== '::') return url;
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return url;
-    return `${parsed.protocol}//localhost:${parsed.port || (parsed.protocol === 'https:' ? '443' : '80')}`;
-  } catch {
-    return url;
-  }
 }
 
 /** Whether an inbox answers at this address right now. A probe that did not finish answers no, which is what a caller

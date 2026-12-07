@@ -43,6 +43,29 @@ export function selfAddress(hostname: string): boolean {
   return /^(localhost|127(\.\d{1,3}){3}|\[::1\]|0\.0\.0\.0)$/.test(hostname);
 }
 
+/** The address this machine's browser opens for the inbox on `url`, given the host the socket bound.
+ *
+ * A page served over plain HTTP is a secure context only at a loopback origin, and a secret field needs `crypto.subtle`,
+ * which the browser withholds everywhere else. The file publishes the network address another machine opens, and the
+ * host it also records says whether the socket is the wildcard one, because the published address cannot say that.
+ *
+ * A wildcard bind answers on the loopback of its own family, so the literal of that family is handed out: `0.0.0.0`
+ * holds `127.0.0.1` and nothing on `::1`, where a local process could answer the browser's first connection instead,
+ * and `::` holds `[::1]`. A browser treats both literals as a secure context. An inbox bound to one interface answers
+ * on that interface alone, so it keeps the address the file published, and the page says what it cannot seal there. */
+export function browserAddress(url: string, host: string | undefined): string {
+  if (host !== '0.0.0.0' && host !== '::') return url;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return url;
+  }
+  // An https inbox keeps its own name: its certificate names that name, and not a loopback literal.
+  if (parsed.protocol !== 'http:') return url;
+  return `${parsed.protocol}//${host === '::' ? '[::1]' : '127.0.0.1'}:${parsed.port || '80'}`;
+}
+
 /** The address to print and to encode: the first network address when `url` names this computer itself, and `url` as
  * it is otherwise. A hosted inbox, and a paired one, keep their own address. */
 export function reachableAddress(url: string, network: readonly string[]): string {
