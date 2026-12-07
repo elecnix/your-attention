@@ -2,7 +2,7 @@
 // can seal its answer with crypto.subtle. That is the loopback name for an inbox bound to every interface, and the
 // address the inbox published for one bound to a single interface, which nothing reaches on loopback.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,6 +25,11 @@ function sandbox(): { home: string; env: NodeJS.ProcessEnv; record: string; path
 }
 
 const opened = (record: string): string => fs.readFileSync(record, 'utf8');
+
+/** Run a command without blocking this process, which has to answer the stub a test hands the command. */
+const runAsync = (env: NodeJS.ProcessEnv, ...args: string[]): Promise<{ status: number; stdout: string; stderr: string }> => new Promise((resolve) => {
+  execFile(process.execPath, [...CLI, ...args], { env, encoding: 'utf8', timeout: 20_000 }, (err, stdout, stderr) => resolve({ status: err ? Number((err as { code?: number }).code ?? 1) : 0, stdout, stderr }));
+});
 
 const lanOf = (): string | undefined => Object.values(os.networkInterfaces()).flat().find((i) => i && i.family === 'IPv4' && !i.internal)?.address;
 
@@ -82,6 +87,34 @@ describe('your-attention open', () => {
       assert.match(opened(record), new RegExp(`^http://127\\.0\\.0\\.1:${file.port}/#signin=`));
     } finally {
       await stopAndRemove(child, home);
+    }
+  });
+
+  it('says nothing about a host on a machine that runs no inbox', { skip: process.platform === 'win32' }, async (t) => {
+    const lan = lanOf();
+    if (!lan) { t.skip('this machine has no network address to serve on'); return; }
+    const { home, env, record } = sandbox();
+    // An inbox paired as owner on a machine that runs none: nothing writes server.json here, and the page it opens
+    // belongs to the inbox it paired with, so a note about a local file's host would be about nothing.
+    const http = await import('node:http');
+    const stub = http.createServer((q, r) => {
+      q.resume();
+      if (q.url === '/v1/sign-in-codes') { r.writeHead(200, { 'content-type': 'application/json' }); r.end(JSON.stringify({ code: 'paired-code' })); return; }
+      r.writeHead(404); r.end('{}');
+    });
+    await new Promise<void>((resolve) => stub.listen(0, lan, resolve));
+    const port = (stub.address() as { port: number }).port;
+    try {
+      fs.mkdirSync(env['YOUR_ATTENTION_HOME']!, { recursive: true });
+      fs.writeFileSync(path.join(env['YOUR_ATTENTION_HOME']!, 'owner.json'), JSON.stringify({ url: `http://${lan}:${port}`, token: 'owner-token-of-the-paired-inbox' }));
+      const run = await runAsync(env, 'open');
+      assert.equal(run.status, 0, run.stderr);
+      assert.doesNotMatch(run.stderr, /records no host/);
+      assert.ok(opened(record).startsWith(`http://${lan}:${port}/#signin=paired-code`), opened(record));
+    } finally {
+      stub.closeAllConnections();
+      await new Promise<void>((resolve) => stub.close(() => resolve()));
+      fs.rmSync(home, { recursive: true, force: true });
     }
   });
 

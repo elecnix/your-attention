@@ -766,8 +766,10 @@ switch (command) {
     const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
     execFile(opener, [own]);
     // A server.json written before the file recorded its host cannot say whether the page is a secure context. The
-    // command says so, because a secret field is often why the person came.
-    if (readServerInfo()?.host === undefined) {
+    // command says so, because a secret field is often why the person came. A machine that runs no inbox has no such
+    // file, and the page it opened belongs to the inbox it paired with, so the note is for this file alone.
+    const written = readServerInfo();
+    if (written && written.host === undefined) {
       try {
         if (!selfAddress(new URL(own).hostname)) console.error('The inbox records no host, because it started before that record existed, so the page opens at its network address and cannot seal a secret. Run `your-attention stop` and then `your-attention start`: an inbox bound to every interface then opens a page that can, while one bound to a single interface keeps this address.');
       } catch { /* an address the opener still takes, and no note to give about it */ }
