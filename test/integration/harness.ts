@@ -218,6 +218,14 @@ export async function until<T>(check: () => T | undefined | Promise<T | undefine
   }
 }
 
+/** Resolve with 'still running' after `ms`, and clear the timer as soon as the race is decided, so a wait that answers
+ * leaves nothing armed. */
+export function orStillRunning<T>(work: Promise<T>, ms: number): Promise<T | 'still running'> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const later = new Promise<'still running'>((r) => { timer = setTimeout(() => r('still running'), ms); });
+  return Promise.race([work, later]).finally(() => clearTimeout(timer));
+}
+
 /** One check's source on one line, short enough for an error message. */
 function source(check: () => unknown): string {
   const text = check.toString().replace(/\s+/g, ' ').trim();
