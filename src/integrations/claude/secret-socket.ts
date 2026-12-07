@@ -46,11 +46,30 @@ function isPublic(dir: string): boolean {
   try { return (fs.statSync(dir).mode & 0o002) !== 0; } catch { return false; }
 }
 
+/** Whether this user could make a folder at `dir`: the nearest folder above it that exists must be one this user can
+ * write. A home the user cannot write, as a container that starts with `-u` and HOME=/root gives, is no place for the
+ * sockets, and a folder that cannot be made there fails the session instead of moving on. */
+function canCreate(dir: string): boolean {
+  let at = dir;
+  for (;;) {
+    try {
+      if (!fs.statSync(at).isDirectory()) return false;
+      fs.accessSync(at, fs.constants.W_OK);
+      return true;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+      const up = path.dirname(at);
+      if (up === at) return false;
+      at = up;
+    }
+  }
+}
+
 /** The folder of this user's sockets: `$XDG_RUNTIME_DIR` (a tmpfs on Linux that ends with the login), then the temp
  * folder when other users cannot write it, then the user's cache folder under the home, then `/tmp`, then a temp folder
- * others can write. Each one is taken only when the sockets under it fit the bytes a socket path may take, so a temp
- * folder too long for them, which macOS gives and a TMPDIR inside the home directory too, moves to the next instead of
- * leaving the session without secrets. The choice reads the environment and the file system's fixed links and
+ * others can write. Each one is taken only when the sockets under it fit the bytes a socket path may take and this user
+ * can create the folder, so a temp folder too long for them, which macOS gives and a TMPDIR inside the home directory
+ * too, or a home the user cannot write, moves to the next instead of leaving the session without secrets. The choice reads the environment and the file system's fixed links and
  * permissions, never what a folder holds, so the channel and the hooks of one session always pick the same folder. A
  * folder other users can write, `/tmp` or a shared temp folder, comes after the cache folder, because another local
  * user can create the fixed name there first and keep this user's sessions from opening their sockets. */
@@ -70,8 +89,8 @@ export function socketDir(env: NodeJS.ProcessEnv = process.env): string {
   candidates.push(path.join(tmp, name));
   // A shared temp folder that is not /tmp keeps its place as the last resort, after the cache folder.
   if (shared && temp !== tmp) candidates.push(path.join(temp, name));
-  for (const dir of candidates) if (dir && fitsSocketPath(dir)) return dir;
-  // No folder allows a socket path: the temp folder is where the refusal names the reason.
+  for (const dir of candidates) if (dir && fitsSocketPath(dir) && canCreate(dir)) return dir;
+  // No folder fits and is writable: the temp folder is where the refusal names the reason.
   return path.join(temp, name);
 }
 

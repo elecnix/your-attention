@@ -58,6 +58,16 @@ describe('the secrets socket of the Claude Code channel', { skip: process.platfo
       } finally {
         fs.rmSync(shared, { recursive: true, force: true });
       }
+      // A home this user cannot write is no place for the sockets: its cache folder cannot be made, so a writable
+      // shared folder after it serves instead.
+      const readOnlyHome = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-ro-home-'));
+      fs.chmodSync(readOnlyHome, 0o500);
+      try {
+        assert.equal(socketDir({ TMPDIR: '/tmp', HOME: readOnlyHome }), path.join(fs.realpathSync('/tmp'), name));
+      } finally {
+        fs.chmodSync(readOnlyHome, 0o700);
+        fs.rmSync(readOnlyHome, { recursive: true, force: true });
+      }
       // A home too long as well leaves the short folder under /tmp, whose resolved path is the one bound and measured.
       assert.equal(socketDir({ XDG_RUNTIME_DIR: long, TMPDIR: long, HOME: path.join(long, 'home') }), path.join(fs.realpathSync('/tmp'), name));
       // The budget counts the staging name, with the longest pid, so every process of a session picks the same folder.

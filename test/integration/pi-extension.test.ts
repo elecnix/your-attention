@@ -397,16 +397,16 @@ async function answerSecret(stand: ReturnType<typeof piWithAnotherBash>, id: str
 const blockedFolders: string[] = [];
 after(() => { for (const dir of blockedFolders) fs.rmSync(dir, { recursive: true, force: true }); });
 
-/** A file where the folder of this user's sockets goes, so the session cannot make its folder wherever the sockets
- * live. A temp folder too long for a socket path no longer stops a session (issue #457), so the refusal it hears comes
- * from a folder that cannot be created instead. */
+/** A runtime folder where the folder of this user's sockets is a link to another folder, which the channel refuses to
+ * serve from, so the session cannot deliver its grants. A temp folder too long for a socket path no longer stops a
+ * session (issue #457), and neither does a folder this user cannot write, so the refusal it hears comes from that link. */
 function blockedRuntime(): string {
-  // The blocked folder itself is short, so the session picks it rather than moving to the cache folder of the user.
   const dir = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-pi-blocked-'));
   blockedFolders.push(dir);
-  const file = path.join(dir, 'file');
-  fs.writeFileSync(file, '');
-  return file;
+  const target = path.join(dir, 'target');
+  fs.mkdirSync(target);
+  fs.symlinkSync(target, path.join(dir, `your-attention-${process.getuid!()}`), 'dir');
+  return dir;
 }
 
 describe('a pi whose bash tool another extension owns', { skip: process.platform === 'win32' && 'the session\'s commands read secrets from a Unix socket' }, () => {
@@ -486,7 +486,7 @@ describe('a pi whose bash tool another extension owns', { skip: process.platform
       assert.doesNotMatch(msg, /Every command/, 'the carrier is installed, and no command of this session reads it');
       assert.match(msg, /A command may run without it: this session has the carrier for a granted value, but nothing confirmed that a command reads the grant store/);
       assert.doesNotMatch(msg, /restart/i, 'the carrier is installed, so a restart is not what this session needs');
-      assert.match(msg, /The commands of this session do not get the value where the answer says it goes: .*not a directory.*Tell the person\./);
+      assert.match(msg, /The commands of this session do not get the value where the answer says it goes: .*is not a folder.*Tell the person\./);
       assert.equal(await stand.run('bash', { command: 'echo "len=${#NPM_OTP}"' }), 'len=0\n');
     } finally {
       if (saved === undefined) delete process.env['XDG_RUNTIME_DIR'];
@@ -509,7 +509,7 @@ describe('a pi whose bash tool another extension owns', { skip: process.platform
       assert.match(msg, /No command in this session gets it: this session has no carrier for a granted value, so \$NPM_OTP is readable only in this conversation/);
       assert.match(msg, /restarting the session, which loads its extension again, is the one action that changes that/);
       assert.match(msg, /A restart drops the grant, so answer the card again after it/);
-      assert.match(msg, /The commands of this session do not get the value where the answer says it goes: .*not a directory/);
+      assert.match(msg, /The commands of this session do not get the value where the answer says it goes: .*is not a folder/);
       assert.equal(await stand.run('bash', { command: 'echo "len=${#NPM_OTP}"' }), 'len=0\n');
     } finally {
       if (saved === undefined) delete process.env['XDG_RUNTIME_DIR'];

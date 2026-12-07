@@ -22,6 +22,22 @@ export function secretsDir(env = process.env) {
   const cacheHome = env.XDG_CACHE_HOME;
   const cache = cacheHome && path.isAbsolute(cacheHome) ? cacheHome : path.join(home, '.cache');
   const fits = (dir) => Buffer.byteLength(path.join(dir, LONGEST_NAME)) <= MAX_SOCKET;
+  // A home the user cannot write is no place for the sockets: the nearest folder above the candidate must be writable.
+  const makes = (dir) => {
+    let at = dir;
+    for (;;) {
+      try {
+        if (!fs.statSync(at).isDirectory()) return false;
+        fs.accessSync(at, fs.constants.W_OK);
+        return true;
+      } catch (e) {
+        if (e.code !== 'ENOENT') return false;
+        const up = path.dirname(at);
+        if (up === at) return false;
+        at = up;
+      }
+    }
+  };
   const temp = real(env.TMPDIR || env.TEMP || env.TMP || os.tmpdir());
   const writable = shared(temp);
   const candidates = [runtime && path.isAbsolute(runtime) ? path.join(runtime, name) : undefined];
@@ -30,6 +46,6 @@ export function secretsDir(env = process.env) {
   const tmp = real('/tmp');
   candidates.push(path.join(tmp, name));
   if (writable && temp !== tmp) candidates.push(path.join(temp, name));
-  for (const dir of candidates) if (dir && fits(dir)) return dir;
+  for (const dir of candidates) if (dir && fits(dir) && makes(dir)) return dir;
   return path.join(temp, name);
 }
