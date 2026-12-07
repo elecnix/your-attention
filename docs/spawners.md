@@ -163,13 +163,13 @@ In Bellwether, this changes one refusal in [elecnix/bellwether#545](https://gith
 | an extension or a webhook | no: 403 | |
 | a knowledge consultation | never starts a resume, and never takes an answer | |
 
-On top of that, the spawner applies its own rule. It resumes only a session that it has a record of, on a host the person approved, through the harness's own resume path. It never runs a command that a request names. A request identifies one session and nothing more.
+On top of that, the spawner applies its own rule. It resumes only a session that it has a record of, on a host or for a machine id the person approved, through the harness's own resume path. It never runs a command that a request names. A request identifies one session and nothing more.
 
 **A compromised spawner** can lie about outcomes, so the card says *started* while nothing runs. The next bound catches that, because no connection arrives. It can also refuse every request, or start known sessions on its approved hosts when nobody asked.
 
 It can't read a card or an answer, answer a card, move a card, see other spawners, or reach a host the person did not approve. It runs as the person's user on its machine, so it could already start any process there. The token gives it no further power on the machine.
 
-**A compromised inbox** can send forged start requests. An operator of the hosted inbox who changes the Worker is one way this happens. A spawner then starts a session it already knows, on a host the person approved, and the request has no text. The session reads only what the inbox later delivers. That arrives as an answer framed as the person's.
+**A compromised inbox** can send forged start requests. An operator of the hosted inbox who changes the Worker is one way this happens. A spawner then starts a session it already knows, on a host or for a machine id the person approved, and the request has no text. The session reads only what the inbox later delivers. That arrives as an answer framed as the person's.
 
 The dedupe key, Bellwether's load band, and `RESUME_CAP` limit how often this can happen. The device signature described under [The hosted case](#the-hosted-case) closes it.
 

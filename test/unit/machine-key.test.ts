@@ -2,6 +2,7 @@
 // whose public half's fingerprint is the machine's id in the protocol. A
 // hostname that macOS renames never enters it.
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -29,4 +30,29 @@ test('a machine key that cannot be read is refused rather than replaced', (t) =>
   const env = { YOUR_ATTENTION_HOME: home };
   fs.writeFileSync(machineKeyPath(env), 'not a key');
   assert.throws(() => machineId(env), /cannot be read/);
+});
+
+test('a zero-byte machine-key left by an interrupted mint is replaced, not refused', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-machine-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const env = { YOUR_ATTENTION_HOME: home };
+  // A client killed between creating the file and writing its PEM leaves this.
+  fs.writeFileSync(machineKeyPath(env), '');
+  const id = machineId(env);
+  assert.match(id, MACHINE_ID, 'the machine gets an id instead of losing every card its origin would name');
+  assert.equal(machineId(env), id, 'and the healed key is the one every later call reads');
+});
+
+test('the id is always the key the file holds, so a key another client lands last wins', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-machine-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const env = { YOUR_ATTENTION_HOME: home };
+  const first = machineId(env);
+  // A concurrent mint renames its own key over this one; every client must
+  // then answer the id that key names, not a copy it remembered.
+  const other = crypto.generateKeyPairSync('ed25519');
+  fs.writeFileSync(machineKeyPath(env), other.privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+  const after = machineId(env);
+  assert.notEqual(after, first, 'the file decides, not an earlier answer');
+  assert.match(after, MACHINE_ID);
 });

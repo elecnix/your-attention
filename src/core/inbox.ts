@@ -5384,7 +5384,7 @@ export class Inbox {
     if (card.kind === 'system' || card.deliver !== 'stream') return {};
     const target = this.startTarget(card);
     const seen = (row: SpawnerRow | undefined): SpawnerSeen | undefined => row && { connected: row.connected, connectedAt: row.connectedAt, ...(row.leftAt !== undefined ? { leftAt: row.leftAt } : {}) };
-    const first = target.host && target.harness ? this.spawners.candidates(target.host, target.harness)[0] : undefined;
+    const first = target.host && target.harness ? this.spawners.candidates(target.host, target.harness, [], target.machine)[0] : undefined;
     const candidate: SpawnerSeen | undefined = first && (seen(first.row) ?? { connected: false });
     const latest = this.spawners.starts(card.id).at(-1);
     const harnessMissing = !first && !!target.host && this.spawners.listsHost(target.host, target.machine);

@@ -30,50 +30,59 @@ export function machineIdOf(publicKey: crypto.KeyObject): string {
 /**
  * This machine's id, making the keypair the first time. A file that exists but
  * does not parse throws rather than quietly minting a new identity, because a
- * machine that changes its id breaks every card posted under the old one.
+ * machine that changes its id breaks every card posted under the old one. A
+ * zero-byte file is the one exception: an interrupted mint leaves an empty file
+ * that names no key, so it is replaced the same way a missing one is.
  */
 export function machineId(env: Env = process.env): string {
   const file = machineKeyPath(env);
-  // Between another client's `wx` create and its PEM landing, the file exists
-  // and reads empty, which is not corruption: wait for the bytes before
-  // deciding, because the message for a corrupt key tells a person to remove
-  // the very key the other client's card already names.
+  // Between another client's write and its rename, the visible file never
+  // changes; a write that lands in place can still be seen empty for a moment,
+  // so wait for the bytes before deciding, because the message for a corrupt
+  // key tells a person to remove the very key the other client's card names.
   for (let attempt = 0; ; attempt += 1) {
+    let text: string | undefined;
     try {
-      const privateKey = crypto.createPrivateKey(fs.readFileSync(file, 'utf8'));
+      text = fs.readFileSync(file, 'utf8');
+      const privateKey = crypto.createPrivateKey(text);
       return machineIdOf(crypto.createPublicKey(privateKey));
     } catch (error) {
       if ((error as { code?: string }).code === 'ENOENT') break;
-      if (attempt >= 50) throw new Error(`the machine key at ${file} cannot be read: ${(error as Error).message}. Remove it to mint a new identity, which no existing card names.`);
+      // An interrupted mint leaves zero bytes and no key to keep. Give a writer
+      // that lands its bytes in place a moment, as the old code did, and then
+      // replace the empty file; anything else unreadable stays refused.
+      if (attempt >= 50) {
+        if (text === '') break;
+        throw new Error(`the machine key at ${file} cannot be read: ${(error as Error).message}. Remove it to mint a new identity, which no existing card names.`);
+      }
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
     }
   }
-  const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
+  const { privateKey } = crypto.generateKeyPairSync('ed25519');
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   fs.chmodSync(path.dirname(file), 0o700);
+  // The mint writes a temporary file beside the key and renames it into place,
+  // so no reader ever sees a half-written key and a client killed mid-write
+  // leaves the previous state alone. The file is renamed over an empty one too:
+  // an empty file names no key, so replacing it loses nothing.
+  const temp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   try {
-    // `wx` makes the mint atomic: two clients posting at once on a fresh
-    // machine would otherwise each write a key, and the card of the process
-    // that lost the race would name an id no file holds.
-    fs.writeFileSync(file, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600, flag: 'wx' });
-    fs.chmodSync(file, 0o600);
-    return machineIdOf(publicKey);
+    fs.writeFileSync(temp, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600, flag: 'wx' });
+    fs.chmodSync(temp, 0o600);
+    fs.renameSync(temp, file);
   } catch (error) {
-    if ((error as { code?: string }).code !== 'EEXIST') throw error;
-    // The winner created the file at open and writes the PEM just after, so a
-    // read right now can see zero bytes. Give it a moment to land.
-    for (let attempt = 0; attempt < 50; attempt += 1) {
-      try {
-        return machineIdOf(crypto.createPublicKey(crypto.createPrivateKey(fs.readFileSync(file, 'utf8'))));
-      } catch (retry) {
-        if ((retry as { code?: string }).code === 'ENOENT') throw retry;
-      }
-      // Synchronous by necessity: origins are built in module scope, so this
-      // rare race path waits in place rather than turning every caller async.
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    try {
+      fs.unlinkSync(temp);
+    } catch {
+      // The temp file never landed, or the rename consumed it.
     }
-    throw new Error(`the machine key at ${file} was created by another client and never became readable; try again`);
+    throw error;
   }
+  // Two clients that mint at once rename over each other, and the last rename
+  // wins. Every client answers the key the file now holds, so they converge on
+  // one id instead of one of them naming a key the file never kept.
+  const settled = crypto.createPublicKey(crypto.createPrivateKey(fs.readFileSync(file, 'utf8')));
+  return machineIdOf(settled);
 }
 
 /** The origin field that carries this machine's id, spread into a card's origin. */
