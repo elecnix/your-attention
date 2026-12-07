@@ -20,9 +20,10 @@ export const MAX_TOKENS = 256;
 /** macOS refuses a socket path past 104 bytes with a bare EINVAL, so the code refuses one past 103. */
 const MAX_SOCKET = 103;
 /** The longest name a socket in the folder takes: 16 hex digits of the session's hash, the extension, and the staging
- * name a binding renames onto it. A pid takes at most 10 digits, and the budget reserves all of them, because the
- * channel and the hooks of one session are different processes and must pick the same folder. */
-const LONGEST_NAME = `${'0'.repeat(16)}.sock.${'0'.repeat(10)}.new`;
+ * name a binding renames onto it. A pid takes at most 7 digits, since Linux caps pid_max at 4194304 and macOS stops at
+ * 99999, and the budget reserves all of them, because the channel and the hooks of one session are different processes
+ * and must pick the same folder. */
+const LONGEST_NAME = `${'0'.repeat(16)}.sock.${'0'.repeat(7)}.new`;
 
 /** Whether a socket in `dir` fits the bytes a socket path may take. */
 function fitsSocketPath(dir: string): boolean {

@@ -52,7 +52,7 @@ describe('the secrets socket of the Claude Code channel', { skip: process.platfo
       assert.equal(socketDir({ XDG_RUNTIME_DIR: long, TMPDIR: long, HOME: path.join(long, 'home') }), path.join(fs.realpathSync('/tmp'), name));
       // The budget counts the staging name, with the longest pid, so every process of a session picks the same folder.
       for (const env of [{ XDG_RUNTIME_DIR: long, TMPDIR: long, HOME: home }, { TMPDIR: dir, HOME: home }]) {
-        assert.ok(Buffer.byteLength(`${socketPath('s1', env)}.${'9'.repeat(10)}.new`) <= 103);
+        assert.ok(Buffer.byteLength(`${socketPath('s1', env)}.${'9'.repeat(7)}.new`) <= 103);
       }
       // A relative runtime folder is ignored, as the XDG base directory spec says.
       assert.equal(socketDir({ XDG_RUNTIME_DIR: 'run/user/1', TMPDIR: dir, HOME: home }), path.join(dir, name));
