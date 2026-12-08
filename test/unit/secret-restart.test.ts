@@ -3,6 +3,7 @@
 // holds the contract, and issue #466 the defect.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { Inbox, type Caller } from '../../src/core/inbox.ts';
@@ -23,7 +24,7 @@ function setup() {
   let now = T0;
   const clock = (): number => now;
   const inbox = new Inbox(new MemoryStorage(), clock);
-  const keyDir = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-seal-'));
+  const keyDir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'ya-seal-'));
   const channel = (who = AGENT) => {
     const secrets = new SecretRequests(clock, { keyDir });
     const client = {
@@ -64,7 +65,7 @@ describe('a secret card whose session restarted before the answer arrived', () =
     }
   });
 
-  it('keeps the key in a file only this user can read, in a folder only this user can enter', async () => {
+  it('keeps the key in a file only this user can read, in a folder only this user can enter', { skip: process.platform === 'win32' ? 'needs file modes' : false }, async () => {
     const s = setup();
     try {
       await post(s.channel().ctx);
@@ -102,7 +103,7 @@ describe('a secret card whose session restarted before the answer arrived', () =
       const answer = await s.inbox.answer('r1', { values: { [NAME]: await sealValue(keyOf(card.body!), 'passphrase-one') } });
       await first.secrets.receive(card, answer);
       assert.equal(files(s.keyDir).length, 1, 'an answer received but not read yet keeps its key, since the stream hands it again after a restart');
-      first.secrets.consumed('r1', AGENT);
+      first.secrets.consumed('r1');
       assert.deepEqual(files(s.keyDir), []);
       assert.deepEqual(first.secrets.env(AGENT), { [NAME]: 'passphrase-one' }, 'the channel that read it keeps the value');
     } finally {
@@ -118,6 +119,62 @@ describe('a secret card whose session restarted before the answer arrived', () =
       await runTool(first.ctx, 'card_close', { card_id: 'r1', kind: 'retracted', outcome: 'the vault no longer needs it' });
       assert.deepEqual(files(s.keyDir), []);
       assert.equal(s.channel().secrets.canOpenCard('r1', AGENT), false);
+    } finally {
+      s.done();
+    }
+  });
+
+  it('removes the key when a session of another agent closes the card', async () => {
+    const s = setup();
+    try {
+      await post(s.channel().ctx);
+      await runTool(s.channel('claude:ancestor').ctx, 'card_close', { card_id: 'r1', kind: 'retracted', outcome: 'the vault no longer needs it' });
+      assert.deepEqual(files(s.keyDir), []);
+    } finally {
+      s.done();
+    }
+  });
+
+  it('still posts the card, with its key in memory, when the key folder is refused', async () => {
+    const s = setup();
+    try {
+      fs.rmSync(s.keyDir, { recursive: true });
+      fs.writeFileSync(s.keyDir, 'not a folder');
+      const channel = s.channel();
+      assert.match(await post(channel.ctx), /Posted card r1/);
+      const card = s.inbox.getCard('r1');
+      const answer = await s.inbox.answer('r1', { values: { [NAME]: await sealValue(keyOf(card.body!), 'passphrase-one') } });
+      await channel.secrets.receive(card, answer);
+      assert.deepEqual(channel.secrets.env(AGENT), { [NAME]: 'passphrase-one' });
+    } finally {
+      s.done();
+    }
+  });
+
+  it('never follows a link in the key folder when it sweeps', { skip: process.platform === 'win32' ? 'needs symlinks' : false }, async () => {
+    const s = setup();
+    const outside = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'ya-outside-'));
+    try {
+      fs.writeFileSync(path.join(outside, 'notes.json'), 'not a key');
+      fs.mkdirSync(s.keyDir, { recursive: true });
+      fs.symlinkSync(outside, path.join(s.keyDir, '0123456789abcdef'));
+      s.channel();
+      assert.equal(fs.existsSync(path.join(outside, 'notes.json')), true);
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+      s.done();
+    }
+  });
+
+  it('sweeps a key a killed channel left half written', async () => {
+    const s = setup();
+    try {
+      const folder = path.join(s.keyDir, '0123456789abcdef');
+      fs.mkdirSync(folder, { recursive: true });
+      // A pid above the largest any system gives, so no live process wrote it.
+      fs.writeFileSync(path.join(folder, 'fedcba9876543210.json.2147483646.tmp'), '{"keys":[]}');
+      s.channel();
+      assert.equal(fs.existsSync(folder), false);
     } finally {
       s.done();
     }

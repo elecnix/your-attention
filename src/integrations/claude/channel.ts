@@ -460,7 +460,7 @@ function listen(client: Client): void {
     const body = `${head}${urgency}\n${describeAnswer(card, answer, await saveAnswerImages(client, agent, answer))}${sealed ? `\n${sealed}` : ''}${describeOpenCards(ev.openCards)}`;
     // A newer answer to the same card replaces the one the channel is still trying to deliver.
     for (const [older, push] of pending) if (push.card === card.id && !push.notice) pending.delete(older);
-    const ack = (): Promise<void> => need().ack(card.id).then(() => { log('read', card.id); secrets.consumed(card.id, card.agent); void clearNotSeen(card.id); }, (e: Error) => log('ack failed:', e.message));
+    const ack = (): Promise<void> => need().ack(card.id).then(() => { log('read', card.id); secrets.consumed(card.id); void clearNotSeen(card.id); }, (e: Error) => log('ack failed:', e.message));
     const push: Push = { card: card.id, ack, body, meta: { card_id: card.id, receipt }, at: Date.now(), pushing: true, pushes: 1 };
     pending.set(receipt, push);
     try {

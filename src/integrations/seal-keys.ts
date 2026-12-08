@@ -2,7 +2,8 @@
 // same session that starts after a reboot, a resume or a plugin restart still opens it. Each key sits in a file of mode
 // 0600, in a folder per session of mode 0700, under a folder of mode 0700 in this user's home: no other local user can
 // read it, and it never leaves the machine. A key lives until the session reads the answer, the agent closes the card,
-// or SEAL_KEY_TTL_MS passes, and a new store sweeps the keys past that limit.
+// or SEAL_KEY_TTL_MS passes, and a new store sweeps the keys past that limit. A folder the store refuses, or a disk
+// that fails, never stops a channel: the key stays in that channel's memory, as it did before the store existed.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,6 +16,28 @@ const MAX_KEYS = 10;
 /** The folder of the seal keys of this user's sessions. */
 export function sealKeyDir(home: string = homeDir()): string {
   return path.join(home, 'seal-keys');
+}
+
+/** Whether `entry` is a real folder of this user, never a link, so the sweep reads and deletes only inside the store. */
+function ownFolder(entry: string): boolean {
+  try {
+    const st = fs.lstatSync(entry);
+    return st.isDirectory() && !st.isSymbolicLink() && (typeof process.getuid !== 'function' || st.uid === process.getuid());
+  } catch {
+    return false;
+  }
+}
+
+/** Whether the process that wrote `<card>.json.<pid>.tmp` still runs, so its rename may yet finish the save. */
+function writerRuns(name: string): boolean {
+  const pid = Number(/\.(\d+)\.tmp$/.exec(name)?.[1]);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
 }
 
 const hash = (s: string): string => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16);
@@ -59,20 +82,24 @@ export class SealKeyStore {
     return stored;
   }
 
-  /** Keep `key` for `card`, before the card's other keys. */
-  async save(agent: string, card: string, key: CryptoKey): Promise<void> {
+  /** Keep `key` for `card`, before the card's other keys. Answers false when the disk refused it, and the key then
+   * lives only in the memory of the channel that posted the card. */
+  async save(agent: string, card: string, key: CryptoKey): Promise<boolean> {
     const jwk = (await crypto.subtle.exportKey('jwk', key)) as JsonWebKey;
     const file = this.file(agent, card);
-    privateDir(this.dir);
-    privateDir(path.dirname(file));
-    const stored: Stored = { card, agent, savedAt: this.now(), keys: [jwk, ...(this.read(agent, card)?.keys ?? [])].slice(0, MAX_KEYS) };
     const tmp = `${file}.${process.pid}.tmp`;
     try {
+      privateDir(this.dir);
+      privateDir(path.dirname(file));
+      const stored: Stored = { card, agent, savedAt: this.now(), keys: [jwk, ...(this.read(agent, card)?.keys ?? [])].slice(0, MAX_KEYS) };
       fs.writeFileSync(tmp, JSON.stringify(stored), { mode: 0o600 });
       fs.chmodSync(tmp, 0o600);
       fs.renameSync(tmp, file);
+      return true;
+    } catch {
+      return false;
     } finally {
-      fs.rmSync(tmp, { force: true });
+      try { fs.rmSync(tmp, { force: true }); } catch { /* nothing was written */ }
     }
   }
 
@@ -90,8 +117,21 @@ export class SealKeyStore {
     return this.read(agent, card) !== undefined;
   }
 
-  delete(agent: string, card: string): void {
-    fs.rmSync(this.file(agent, card), { force: true });
+  /** Remove the key of `card` from every session's folder, since a session of another agent, such as an ancestor that
+   * holds the card after a retirement, may be the one that closes it. */
+  delete(card: string): void {
+    const name = `${hash(card)}.json`;
+    let sessions: string[];
+    try { sessions = fs.readdirSync(this.dir); } catch { return; }
+    for (const session of sessions) {
+      const folder = path.join(this.dir, session);
+      if (!ownFolder(folder)) continue;
+      const file = path.join(folder, name);
+      try {
+        if ((JSON.parse(fs.readFileSync(file, 'utf8')) as Stored).card === card) fs.rmSync(file, { force: true });
+      } catch { /* no key of this card here */ }
+      try { fs.rmdirSync(folder); } catch { /* it still holds a key */ }
+    }
   }
 
   /** Remove every key past its time, and every file that is not a key of this store, along with folders left empty. */
@@ -100,14 +140,23 @@ export class SealKeyStore {
     try { sessions = fs.readdirSync(this.dir); } catch { return; }
     for (const session of sessions) {
       const folder = path.join(this.dir, session);
+      // A link, or a folder of another user, is never the store's own, so the sweep neither reads nor deletes in it.
+      if (!ownFolder(folder)) continue;
       let names: string[];
       try { names = fs.readdirSync(folder); } catch { continue; }
-      // A `.tmp` file is a save in progress, which its rename finishes.
-      for (const name of names.filter((n) => n.endsWith('.json'))) {
+      for (const name of names) {
         const file = path.join(folder, name);
-        let stored: Stored | undefined;
-        try { stored = JSON.parse(fs.readFileSync(file, 'utf8')) as Stored; } catch { stored = undefined; }
-        if (!stored || !(stored.savedAt + this.ttl > this.now())) fs.rmSync(file, { force: true });
+        try {
+          if (name.endsWith('.tmp')) {
+            // A save in progress, which its rename finishes, unless the channel that wrote it no longer runs.
+            if (!writerRuns(name)) fs.rmSync(file, { force: true });
+            continue;
+          }
+          if (!name.endsWith('.json')) continue;
+          let stored: Stored | undefined;
+          try { stored = JSON.parse(fs.readFileSync(file, 'utf8')) as Stored; } catch { stored = undefined; }
+          if (!stored || !(stored.savedAt + this.ttl > this.now())) fs.rmSync(file, { force: true });
+        } catch { /* the next channel tries again */ }
       }
       try { fs.rmdirSync(folder); } catch { /* it still holds a key */ }
     }

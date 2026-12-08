@@ -385,15 +385,15 @@ export class SecretRequests {
   }
 
   /** Drops every request `card` made, for a card the agent closed or answered for good, and its key on disk. */
-  forgetCard(card: string, agent?: string): void {
+  forgetCard(card: string): void {
     for (const name of [...this.asked.keys()]) this.forget(name, card);
-    if (agent) this.store?.delete(agent, card);
+    this.store?.delete(card);
   }
 
   /** The session read the answer to `card`, so no later channel needs its key. This channel keeps it in memory, which an
    * answer the person sends again still opens. */
-  consumed(card: string, agent: string): void {
-    this.store?.delete(agent, card);
+  consumed(card: string): void {
+    this.store?.delete(card);
   }
 
   /** Drops the request `card` made for `name`, and no other card's. */

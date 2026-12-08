@@ -153,7 +153,7 @@ export function createPlugin(z: unknown) {
           return;
         }
         if (ev.type !== 'answer') return;
-        pending.set(ev.id, () => box.ack(ev.card.id).then(() => secrets.consumed(ev.card.id, ev.card.agent)));
+        pending.set(ev.id, () => box.ack(ev.card.id).then(() => secrets.consumed(ev.card.id)));
         const sealed = await secrets.receive(ev.card, ev.answer);
         const what = `The person answered card "${ev.card.title}" (id ${ev.card.id}):\n${describeAnswer(ev.card, ev.answer, await saveAnswerImages(box, agentOf(session), ev.answer))}${sealed ? `\n${sealed}` : ''}${describeOpenCards(ev.openCards)}`;
         await send(session, `[your-attention answer ${ev.id}] ${what}`);
