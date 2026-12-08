@@ -1,5 +1,6 @@
 // your-attention <command>. Run it with no command for the list.
 import { execFile, spawn, spawnSync } from 'node:child_process';
+import { machineOriginOrNone } from './node/machine-key.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -838,7 +839,7 @@ switch (command) {
     if (!values.agent || !values.title) usageError(command, 'needs --agent and --title');
     const c = client();
     const options: Option[] | undefined = values.option?.map((label, i) => ({ id: `o${i + 1}`, label }));
-    const card = await c.post({ agent: values.agent, title: values.title, text: values.text, options, priority: values.priority as Priority, origin: { harness: 'cli', host: os.hostname(), cwd: process.cwd() } });
+    const card = await c.post({ agent: values.agent, title: values.title, text: values.text, options, priority: values.priority as Priority, origin: { harness: 'cli', host: os.hostname(), ...machineOriginOrNone(), cwd: process.cwd() } });
     console.log(card.id);
     if (!values.wait) break;
     const stop = new AbortController();
@@ -966,7 +967,7 @@ switch (command) {
     }
     // The card names the shell that asked, as an agent's own card names its session, and opens its herdr pane.
     const pane = process.env['HERDR_PANE_ID'];
-    const origin = { harness: 'cli', host: os.hostname(), cwd: process.cwd(), ...(pane ? { herdrPane: pane, ...(await herdrPlace(pane)) } : {}) };
+    const origin = { harness: 'cli', host: os.hostname(), ...machineOriginOrNone(), cwd: process.cwd(), ...(pane ? { herdrPane: pane, ...(await herdrPlace(pane)) } : {}) };
     const r = await client().subscribe(values.agent, { url: webhook, headers }, origin).catch((e: Error) => fail(`The inbox refused the webhook: ${e.message}`));
     console.error(`Asked the inbox to send the answers for ${values.agent} to ${new URL(r.subscription.url).host}. Nothing goes out until you approve the card "${r.card.title}" in the inbox.`);
     console.error('Each call carries x-your-attention-signature, an HMAC-SHA256 of the body keyed with the secret below. The inbox shows it only this once.');

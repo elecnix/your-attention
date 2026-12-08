@@ -38,6 +38,14 @@ describe('file links on the laptop inbox', () => {
       text: `The notes: ${url('notes.txt')}. The [report](${url('report.html')}), ${url('My Report.md')}, ${url('sub')}, ${url('gone.txt')} and ${url('big.bin')}.`,
       recommendation: `Also ${pathToFileURL(dir).href}/sub/../other.txt` });
     await agent.post({ id: 'elsewhere', agent: 's1', title: 'From another machine', origin: { host: `not-${here}` }, text: `See ${url('notes.txt')}` });
+    // The inbox keeps an origin's host short while the file route names this
+    // machine by os.hostname(), so both sides compare short. One card carries
+    // the full name and one the short name, so the case differs from
+    // os.hostname() whichever form this machine's own name takes.
+    const full = /\.local$/i.test(here) ? here : `${here}.local`;
+    const short = full.replace(/\.local$/i, '');
+    await agent.post({ id: 'dotted', agent: 's1', title: 'Full name', origin: { host: full }, text: `See ${url('notes.txt')}` });
+    await agent.post({ id: 'shortened', agent: 's1', title: 'Short name', origin: { host: short }, text: `See ${url('notes.txt')}` });
   });
 
   it('serves a named file to the owner, with its type, in a sandbox that runs no script', async () => {
@@ -56,6 +64,8 @@ describe('file links on the laptop inbox', () => {
   it('marks the card it serves files for, and no card from another machine', async () => {
     assert.equal(((await (await h.owner('GET', '/v1/cards/files')).json()) as { card: { localFiles?: boolean } }).card.localFiles, true);
     assert.equal(((await (await h.owner('GET', '/v1/cards/elsewhere')).json()) as { card: { localFiles?: boolean } }).card.localFiles, undefined);
+    assert.equal(((await (await h.owner('GET', '/v1/cards/dotted')).json()) as { card: { localFiles?: boolean } }).card.localFiles, true, 'a full name of this machine matches the short one');
+    assert.equal(((await (await h.owner('GET', '/v1/cards/shortened')).json()) as { card: { localFiles?: boolean } }).card.localFiles, true, 'a short name of this machine matches the full one');
   });
 
   it('decodes the address, so a name with a space is served by its decoded path only', async () => {

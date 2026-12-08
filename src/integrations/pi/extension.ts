@@ -2,6 +2,7 @@
 // the session as a user message, steering the current turn or starting a new
 // one. The answer is marked read when it reaches the model context.
 import os from 'node:os';
+import { machineOriginOrNone } from '../../node/machine-key.ts';
 import { Type } from 'typebox';
 import { Client, describeAdvice, describeAnswer, describeHandedOver, describeOpenCards, describeReassigned, describeReturned, describeSentCard, loadConfig, NO_INBOX, waitForConfig } from '../../client.ts';
 import type { NewCard } from '../../core/types.ts';
@@ -204,7 +205,7 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
     session = next;
     agent = `pi:${session}`;
     sessionName = () => ctx.sessionManager.getSessionName?.();
-    origin = { harness: 'pi', session, name: sessionName(), host: os.hostname(), cwd: ctx.sessionManager.getCwd(), herdrPane: process.env['HERDR_PANE_ID'] };
+    origin = { harness: 'pi', session, name: sessionName(), host: os.hostname(), ...machineOriginOrNone(), cwd: ctx.sessionManager.getCwd(), herdrPane: process.env['HERDR_PANE_ID'] };
     stop?.abort();
     stop = new AbortController();
     const mine = stop;

@@ -21,8 +21,8 @@ function setup() {
 }
 
 /** Pair a spawner for `hosts`, approve it as the person, and return its caller. */
-async function pairSpawner(inbox: Inbox, name: string, hosts: string[]): Promise<Caller & { secret: string }> {
-  const p = inbox.requestPairing(name, 'spawner', hosts);
+async function pairSpawner(inbox: Inbox, name: string, hosts: string[], machines?: unknown): Promise<Caller & { secret: string }> {
+  const p = inbox.requestPairing(name, 'spawner', hosts, machines);
   await inbox.answer(`pair-${p.id}`, { values: { choice: 'approve' }, by: owner });
   const secret = inbox.collectPairing(p.id).token ?? '';
   const token = await inbox.authenticate(secret);
@@ -442,6 +442,53 @@ describe('the choice of spawner', () => {
     assert.equal(ws.of('start')[0]?.['host'], 'MacBookPro-de-Nicolas-6181', 'the frame names the host the spawner pairs for');
   });
 
+  it('keeps both hosts a pairing names for one machine id', async () => {
+    const { inbox, store } = setup();
+    const ID = '0123456789abcdef0123456789abcdef';
+    const me = await pairSpawner(inbox, 'one machine, two names', ['old-name', 'new-name'], [{ host: 'old-name', id: ID }, { host: 'new-name', id: ID }]);
+    const token = store.list<{ id: string; role: string; machines?: { host: string; id: string }[] }>('tokens').find((t) => t.id === me.token);
+    assert.deepEqual(token?.machines?.map((m) => m.host).sort(), ['new-name', 'old-name'], 'both approved hosts keep the id');
+  });
+
+  it('names the approved machine ids in the owner read, though the last hello dropped one', async () => {
+    const { inbox } = setup();
+    const ID = '0123456789abcdef0123456789abcdef';
+    const me = await pairSpawner(inbox, 'one machine, two names', ['old-name', 'new-name'], [{ host: 'old-name', id: ID }, { host: 'new-name', id: ID }]);
+    await dial(inbox, me, 'sp-read', ['new-name'], { self: 'new-name', machines: [{ host: 'new-name', id: ID }] });
+    const row = inbox.spawners.publicList().find((r) => r.id === 'sp-read');
+    assert.deepEqual(row?.approvedHosts, ['old-name', 'new-name']);
+    assert.deepEqual(row?.approvedMachines, [{ host: 'old-name', id: ID }, { host: 'new-name', id: ID }]);
+    assert.ok(!('token' in (row ?? {})), 'the owner read carries no token id');
+  });
+
+  it('says the spawner cannot start the harness when only the machine id matches, not that no spawner connects', async () => {
+    const { inbox } = setup();
+    const ID = '0123456789abcdef0123456789abcdef';
+    // The only spawner for this id starts pi, and the card asks for claude.
+    const me = await pairSpawner(inbox, 'pi only, renamed', ['new-name'], [{ host: 'new-name', id: ID }]);
+    const { conn } = await dial(inbox, me, 'sp-id', ['new-name'], { self: 'new-name', machines: [{ host: 'new-name', id: ID }], harnesses: ['pi'] });
+    conn.close();
+    inbox.postCard(agent, { id: 'c-renamed', agent: 'claude:8d93', title: 'Which one?', origin: { harness: 'claude', session: '8d93', host: 'old-name', machine: ID, name: 'fix-login' } });
+    assert.throws(() => inbox.requestStart(owner, 'c-renamed', { why: 'command' }), /can't start claude sessions/);
+  });
+
+  it('passes a no such agent refusal to a spawner that approved the card machine id, when no other lists the old host', async () => {
+    const { inbox, clock } = setup();
+    const ID = '0123456789abcdef0123456789abcdef';
+    // The card was posted before the rename: its host is gone, its machine id is not.
+    inbox.postCard(agent, { id: 'c-old', agent: 'claude:8d93', title: 'Which one?', origin: { harness: 'claude', session: '8d93', host: 'MacBookPro-de-Nicolas-6097', machine: ID, name: 'fix-login' } });
+    const first = await pairSpawner(inbox, 'the renamed machine', ['MacBookPro-de-Nicolas-6181'], [{ host: 'MacBookPro-de-Nicolas-6181', id: ID }]);
+    clock.advance(1000);
+    const second = await pairSpawner(inbox, 'the same machine, second spawner', ['MacBookPro-de-Nicolas-6182'], [{ host: 'MacBookPro-de-Nicolas-6182', id: ID }]);
+    const sfirst = await dial(inbox, first, 'sp-first', ['MacBookPro-de-Nicolas-6181'], { self: 'MacBookPro-de-Nicolas-6181', machines: [{ host: 'MacBookPro-de-Nicolas-6181', id: ID }] });
+    const ssecond = await dial(inbox, second, 'sp-second', ['MacBookPro-de-Nicolas-6182'], { self: 'MacBookPro-de-Nicolas-6182', machines: [{ host: 'MacBookPro-de-Nicolas-6182', id: ID }] });
+    const r = inbox.requestStart(owner, 'c-old', { why: 'command' });
+    assert.equal(sfirst.ws.of('start')[0]?.['id'], r.id, 'the machine id finds the first spawner');
+    await sfirst.conn.message(JSON.stringify({ type: 'start-refused', id: r.id, reason: 'no such agent', detail: '' }));
+    assert.equal(ssecond.ws.of('start')[0]?.['id'], r.id, 'the retry passes the id on to the second spawner that approved it');
+    assert.equal(inbox.spawners.start(r.id)?.spawner, 'sp-second');
+  });
+
   it('passes a no such agent refusal to the next candidate in the same pass, and ends on any other refusal', async () => {
     const { inbox, clock } = setup();
     postCard(inbox);
@@ -522,5 +569,36 @@ describe('a spawner token on an agent socket', () => {
     const ws = new FakeWs();
     agentSocket(inbox, 'claude:8d93', ws, me);
     assert.equal(ws.closed?.code, 4403);
+  });
+});
+
+describe('a machine id carries the match across a rename', () => {
+  const ID = '0123456789abcdef0123456789abcdef';
+
+  it('routes a start to the spawner that approved the card machine id, though the host is called something else now', async () => {
+    const { inbox } = setup();
+    await pairSpawner(inbox, 'bellwether on this Mac', ['MacBookPro-de-Nicolas-6181'], [{ host: 'MacBookPro-de-Nicolas-6181', id: ID }]);
+    // The card was posted before the rename: its host no longer exists, its machine id does.
+    inbox.postCard(agent, { id: 'c2', agent: 'claude:8d93', title: 'Which one?', origin: { harness: 'claude', session: '8d93', host: 'MacBookPro-de-Nicolas-6097', machine: ID, name: 'fix-login' } });
+    const r = inbox.requestStart(owner, 'c2', { why: 'command' });
+    assert.equal(r.state, 'stored', 'a spawner serves the card by its machine id');
+  });
+
+  it('ranks a connected spawner that serves the card machine id as connected, though its hello lists another host', async () => {
+    const { inbox } = setup();
+    const me = await pairSpawner(inbox, 'the renamed machine', ['MacBookPro-de-Nicolas-6181'], [{ host: 'MacBookPro-de-Nicolas-6181', id: ID }]);
+    await dial(inbox, me, 'sp-renamed', ['MacBookPro-de-Nicolas-6181'], { self: 'MacBookPro-de-Nicolas-6181', machines: [{ host: 'MacBookPro-de-Nicolas-6181', id: ID }] });
+    // The card still names the old host; the hello lists the new one and the id.
+    inbox.postCard(agent, { id: 'c-connected', agent: 'claude:8d93', title: 'Which one?', origin: { harness: 'claude', session: '8d93', host: 'MacBookPro-de-Nicolas-6097', machine: ID, name: 'fix-login' } });
+    const first = inbox.spawners.candidates('MacBookPro-de-Nicolas-6097', 'claude', [], ID)[0];
+    assert.equal(first?.connected, true, 'the id it serves makes the renamed spawner a connected candidate');
+    assert.equal(inbox.requestStart(owner, 'c-connected', { why: 'command' }).state, 'sent', 'so the start goes out at once rather than waiting');
+  });
+
+  it('falls back to the host for a card posted before ids, and finds no spawner once the name changed', async () => {
+    const { inbox } = setup();
+    await pairSpawner(inbox, 'bellwether on this Mac', ['MacBookPro-de-Nicolas-6181'], [{ host: 'MacBookPro-de-Nicolas-6181', id: ID }]);
+    inbox.postCard(agent, { id: 'c3', agent: 'claude:8d93', title: 'Which one?', origin: { harness: 'claude', session: '8d93', host: 'MacBookPro-de-Nicolas-6097', name: 'fix-login' } });
+    assert.throws(() => inbox.requestStart(owner, 'c3', { why: 'command' }), /No spawner on MacBookPro-de-Nicolas-6097 connects/);
   });
 });

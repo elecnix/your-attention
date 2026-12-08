@@ -9,7 +9,8 @@ This document is in this repository because it defines part of the inbox protoco
 ## The answer in short
 
 - **Who starts it.** A *spawner* is a program on a machine. It keeps a connection to the inbox and starts sessions on that machine. The inbox never starts a process. It asks a spawner, and the card shows what the spawner replied.
-- **Discovery.** A spawner pairs with the inbox once, as any device does. The person approves the machines it may serve. The spawner then dials out and keeps a WebSocket open. The inbox never dials a spawner.
+- **Discovery.** A spawner pairs with the inbox once, as any device does, sending `{name, role: "spawner", hosts, machines}` where each machine is `{host, id}`. The person approves the machines it may serve, by host name and by machine id, and the pairing card shows both. A hello repeats the ids of the machines it serves, as it repeats their hosts, and every start lists the card's `machine` beside its `host`. The spawner then dials out and keeps a WebSocket open. The inbox never dials a spawner.
+- **The machine id.** A posting client stamps its origin with its machine's id: the fingerprint of an ed25519 key the machine makes once and keeps at `machine-key` in the your-attention home. The inbox matches the spawner that approved that id before it matches a host name, so a Bonjour name that macOS changes after a collision never breaks an answer. An older card has only a host in its origin, and the host match serves it as before.
 - **The hosted case.** The WebSocket delivers a request that the inbox has already stored, even while the Durable Object hibernates. A machine that sleeps receives the request when it reconnects.
 - **Where.** On the machine where the session last ran, because its transcript is there. A hand-over sends the answer to another agent. The session never starts on another machine.
 - **Parent link.** The session comes back under the session that holds it now: its parent, or the adopter that its parent's retirement named. With neither, it comes back as a root. It never becomes a child of the spawner.
@@ -21,6 +22,7 @@ This document is in this repository because it defines part of the inbox protoco
 
 - **Spawner.** A client of the inbox, with its own token role. It can start a session on the machines it serves. Bellwether offers one through a plugin. Anyone can write another.
 - **Host.** A machine name as a card's `origin.host` gives it: the short name that the machine's `uname -n` prints, up to its first dot.
+- **Machine id.** The fingerprint of the ed25519 key a machine keeps at `machine-key`, which a card's `origin.machine` and a spawner's pairing and hello carry. It stays the same through a rename, so it decides the match before the host does.
 - **Resume.** Starting a harness again on an existing session, so that the session reconnects to the inbox as the same agent id, `<harness>:<session>`.
 - **Consultation.** Starting a harness on an existing session to ask it questions, as `bellwether knowledge consult` does. The session reports to nobody, and the work stays where it ended.
 - **Start request.** One record in the inbox that asks one spawner to resume one session for one card. It has a key, a state, and the spawner's last answer.
@@ -35,7 +37,7 @@ This document is in this repository because it defines part of the inbox protoco
 | A spawner | choosing the harness command, the working directory, the pane or the process; checking that no copy of the session runs; restoring the parent link; reporting each step | read a card's text or its answer, answer a card, move a card, decide that a session ended |
 | Bellwether, as one spawner | its records, its guards (load band, `RESUME_CAP`, one live copy, dedupe, worktree recovery), the parent and adopter records | anything the inbox owns |
 
-**The test.** A second spawner, written by someone else, can serve the same inbox if it follows the messages in this document. The pairing card shows the inbox only a display name and a list of hosts. No branch in the inbox reads that name. The reference spawner in `examples/spawner/` is that second spawner, and the conformance suite runs against it.
+**The test.** A second spawner, written by someone else, can serve the same inbox if it follows the messages in this document. The pairing card shows the inbox only a display name, a list of hosts and their machine ids. No branch in the inbox reads that name. The reference spawner in `examples/spawner/` is that second spawner, and the conformance suite runs against it.
 
 ### The direction this replaces
 
@@ -47,7 +49,7 @@ This design keeps Bellwether's `resume-request` and every guard behind it ([elec
 
 ### Pairing
 
-Like any client, a spawner pairs ([DP38](../PRINCIPLES.md#dp38-every-client-proves-who-it-is-even-on-a-lan)), with `POST /v1/pair {name, role: "spawner", hosts}`. Its `hosts` list names the hosts it asks to serve, at most 16. The person approves or denies the whole request on a pairing card that shows the name, the code, and each host. The token's record keeps the approved hosts.
+Like any client, a spawner pairs ([DP38](../PRINCIPLES.md#dp38-every-client-proves-who-it-is-even-on-a-lan)), with `POST /v1/pair {name, role: "spawner", hosts, machines}`. Its `hosts` list names the hosts it asks to serve, at most 16, and `machines` lists at most 16 `{host, id}` pairs for the same machines. The person approves or denies the whole request on a pairing card that shows the name, the code, each host and each id. The token's record keeps the approved hosts and ids.
 
 A spawner may declare fewer hosts when it connects, as when one of its machines is offline. It may never declare more. To serve another host, it pairs again. A compromised spawner cannot widen the hosts it serves without a card the person approves.
 
@@ -62,22 +64,22 @@ A spawner finds its inbox the way a session on the same machine does, in the ord
 Connection starts with `GET /v1/ws?spawner=<id>`, sent with the spawner's token. It generates a stable `id` once and keeps it. Its first frame is:
 
 ```json
-{"type": "spawner-hello", "protocol": 1, "self": "vandenberg", "hosts": ["vandenberg", "hawthorne"], "harnesses": ["claude", "pi"], "capabilities": ["resume"], "instance": "<per process>"}
+{"type": "spawner-hello", "protocol": 1, "self": "vandenberg", "hosts": ["vandenberg", "hawthorne"], "machines": [{"host": "vandenberg", "id": "0123456789abcdef0123456789abcdef"}, {"host": "hawthorne", "id": "fedcba9876543210fedcba9876543210"}], "harnesses": ["claude", "pi"], "capabilities": ["resume"], "instance": "<per process>"}
 ```
 
-The inbox keeps a presence row per spawner, as it does per agent ([DP34](../PRINCIPLES.md#dp34-presence-comes-from-connections-and-it-survives-hibernation)). The row records the spawner's connection state, `leftAt`, and the hosts and harnesses of the last hello. The Cloudflare build stores the hello in the socket attachment, so a hibernated inbox still knows its spawners. A second connection with the same id and token closes the first.
+The inbox keeps a presence row per spawner, as it does per agent ([DP34](../PRINCIPLES.md#dp34-presence-comes-from-connections-and-it-survives-hibernation)). The row records the spawner's connection state, `leftAt`, and the hosts, machine ids, harnesses, capabilities, `self` and `instance` of the last hello. The Cloudflare build stores the hello in the socket attachment, so a hibernated inbox still knows its spawners. A second connection with the same id and token closes the first.
 
 `capabilities` leaves room for other machine-side work. [#341](https://github.com/elecnix/your-attention/issues/341), an approval sent from the hosted inbox, needs a process on the pane's machine that holds a connection the hosted inbox can use. That issue may add an `approval` capability on this connection, which this document leaves unspecified.
 
 ### Which spawner serves a card
 
-The card's host comes from `origin.host`, or else from the agent's presence row. Every paired spawner whose approved hosts include that host is a candidate, connected or not, unless its last hello listed harnesses without the card's harness.
+The card's host comes from `origin.host`, or else from the agent's presence row, and its machine id from `origin.machine`, or else from that row. Every paired spawner whose approved hosts include that host, or whose approved machine ids include that id, is a candidate, connected or not, unless its last hello listed harnesses without the card's harness.
 
-Connected spawners rank before offline ones. A connected spawner whose last hello left the card's host out ranks with the offline ones, because it declared that machine offline, so a request for that host waits for it rather than ending in `host offline`. Within each group, spawners on that host rank first: a hello's `self` field names the spawner's own machine, which must be one of its `hosts`. Pairing order breaks any remaining tie.
+A candidate whose pairing approved the card's machine id ranks before the rest, then a connected spawner before a sleeping one, then a spawner whose `self` is the card's host, then the earliest pairing, and the id breaks a tie. A connected spawner whose last hello left out both the card's host and its machine id ranks with the sleeping ones, because it declared that machine offline, so a request for it waits rather than ending in `host offline`. A hello's `self` names the spawner's own machine, which must be one of its `hosts`.
 
-Each request goes to the first connected candidate. When no candidate has a connection, the request waits for the first one that connects. A `no such agent` refusal passes the request to the next candidate in the same pass, because a spawner on the parent's machine may hold the record of a child that ran elsewhere. Any other refusal ends the pass, because the spawner that knows the session has spoken.
+Each request goes to the first connected candidate in that order, so a host-only match answers only while no candidate that approved the id has a connection. While no candidate has a connection, the request waits for the first one that connects. A `no such agent` refusal passes the request to the next candidate in the same pass, because a spawner on the parent's machine may hold the record of a child that ran elsewhere. Any other refusal ends the pass, because the spawner that knows the session has spoken.
 
-A card whose host is missing, or whose host no paired spawner lists, has no candidate. The card says so before the person answers.
+A card whose host and machine id no paired spawner lists has no candidate. The card says so before the person answers.
 
 ### A spawner that is offline
 
@@ -106,7 +108,7 @@ On your own inbox, shape A runs on the Node build's WebSocket server. A spawner 
 The inbox sends this frame on the spawner's socket:
 
 ```json
-{"type": "start", "id": "s_7Kq2", "key": "c1:a3", "card": "c1", "agent": "claude:8d93…", "harness": "claude", "session": "8d93…", "host": "hawthorne", "origin": {"name": "fix-login", "handle": "cc-steady-shark-44", "herdrPane": "w1:p3", "cwd": "/home/…"}, "by": "person", "why": "answer", "at": 1764694922000}
+{"type": "start", "id": "s_7Kq2", "key": "c1:a3", "card": "c1", "agent": "claude:8d93…", "harness": "claude", "session": "8d93…", "host": "hawthorne", "machine": "fedcba9876543210fedcba9876543210", "origin": {"name": "fix-login", "handle": "cc-steady-shark-44", "herdrPane": "w1:p3", "cwd": "/home/…"}, "by": "person", "why": "answer", "at": 1764694922000}
 ```
 
 - `key` is the card id and a sequence number that the inbox keeps per card. A second answer, hand-over or command reuses the key of the card's open request, so two answers to one card start one session. A request ends with `start-refused`, with `start-failed`, at any bound in [Failure](#failure), or when its session has not connected 3 minutes after `start-started`. It also ends when its session connects, which is the start's success. After that, the person's next act opens a request under the next number, so a retry starts a session again. A spawner that sees a key again returns its first outcome.
@@ -161,13 +163,13 @@ In Bellwether, this changes one refusal in [elecnix/bellwether#545](https://gith
 | an extension or a webhook | no: 403 | |
 | a knowledge consultation | never starts a resume, and never takes an answer | |
 
-On top of that, the spawner applies its own rule. It resumes only a session that it has a record of, on a host the person approved, through the harness's own resume path. It never runs a command that a request names. A request identifies one session and nothing more.
+On top of that, the spawner applies its own rule. It resumes only a session that it has a record of, on a host or for a machine id the person approved, through the harness's own resume path. It never runs a command that a request names. A request identifies one session and nothing more.
 
 **A compromised spawner** can lie about outcomes, so the card says *started* while nothing runs. The next bound catches that, because no connection arrives. It can also refuse every request, or start known sessions on its approved hosts when nobody asked.
 
 It can't read a card or an answer, answer a card, move a card, see other spawners, or reach a host the person did not approve. It runs as the person's user on its machine, so it could already start any process there. The token gives it no further power on the machine.
 
-**A compromised inbox** can send forged start requests. An operator of the hosted inbox who changes the Worker is one way this happens. A spawner then starts a session it already knows, on a host the person approved, and the request has no text. The session reads only what the inbox later delivers. That arrives as an answer framed as the person's.
+**A compromised inbox** can send forged start requests. An operator of the hosted inbox who changes the Worker is one way this happens. A spawner then starts a session it already knows, on a host or for a machine id the person approved, and the request has no text. The session reads only what the inbox later delivers. That arrives as an answer framed as the person's.
 
 The dedupe key, Bellwether's load band, and `RESUME_CAP` limit how often this can happen. The device signature described under [The hosted case](#the-hosted-case) closes it.
 
@@ -196,11 +198,11 @@ The presence pill keeps its three states. It comes from connections, as [DP18](.
 
 | Moment | The line |
 | --- | --- |
-| before the answer, a spawner serves the host, and `resume` is `answer` | *This session has no connection to the inbox. When you answer, the spawner on hawthorne starts it again, and your answer goes to it.* |
+| before the answer, a spawner serves the host or the card's machine id, and `resume` is `answer` | *This session has no connection to the inbox. When you answer, the spawner on hawthorne starts it again, and your answer goes to it.* |
 | before the answer, `resume` is `command` | *This session has no connection to the inbox. Press **Start this session** and the spawner on hawthorne starts it again. Otherwise your answer waits until the session reconnects.* |
 | before the answer, `resume` is `off` | *This session has no connection to the inbox, so your answer waits until it reconnects.* |
-| before the answer, a spawner serves the host but not the harness | *This session has no connection to the inbox. The spawner on hawthorne can't start pi sessions, so your answer waits until the session reconnects.* |
-| before the answer, no spawner serves the host | *This session has no connection to the inbox. No spawner on hawthorne connects to this inbox, so your answer waits until the session reconnects.* |
+| before the answer, a spawner serves the host or the machine id but not the harness | *This session has no connection to the inbox. The spawner on hawthorne can't start pi sessions, so your answer waits until the session reconnects.* |
+| before the answer, no spawner serves the host or the machine id | *This session has no connection to the inbox. No spawner on hawthorne connects to this inbox, so your answer waits until the session reconnects.* |
 | request stored, spawner not connected | *The inbox has stored your answer. The spawner on hawthorne has been offline since 13:40, so the start waits for it.* |
 | sent, not yet acknowledged | *Asked the spawner on hawthorne to start this session at 14:02.* |
 | queued | *The spawner on hawthorne queued the start: 2nd in line, because the machine is busy.* |
@@ -215,7 +217,7 @@ Each bound is a deadline on the platform alarm ([DP32](../PRINCIPLES.md#dp32-all
 
 | Failure | How the inbox learns it | The sentence on the card |
 | --- | --- | --- |
-| no spawner serves the host | at the answer, from the candidates | *No spawner on hawthorne connects to this inbox, so nothing can start this session. Your answer waits for it to reconnect.* |
+| no spawner serves the host or the machine id | at the answer, from the candidates | *No spawner on hawthorne connects to this inbox, so nothing can start this session. Your answer waits for it to reconnect.* |
 | the spawner is offline | the request waits past 24 hours with no connection from any candidate | *The spawner on hawthorne has not connected since 13:40, so the start expired after 24 hours. The inbox has stored your answer.* |
 | the start never leaves the queue | a connected spawner sent `start-queued` and nothing after it for 24 hours | *The spawner on hawthorne queued the start at 14:02 and has not started it in 24 hours, so the request expired. The inbox has stored your answer.* |
 | the spawner refuses | `start-refused` | *The spawner on hawthorne did not start this session: the machine is busy.* One sentence per reason, and `transcript gone` has the row below. |
@@ -235,7 +237,7 @@ The answer route keeps the order in [card-ownership-chain.md](card-ownership-cha
 
 2. The successors walk moves the card to the first session above it that has a stream, and that session takes the answer.
 
-3. **New:** if no stream takes the answer, the inbox stores a start request for the card's agent and sends it. This step runs only when the person's setting allows a restart and a spawner serves the card's host.
+3. **New:** if no stream takes the answer, the inbox stores a start request for the card's agent and sends it. This step runs only when the person's setting allows a restart and a spawner serves the card's host or its machine id.
 
 4. Otherwise the answer waits, as it does today.
 

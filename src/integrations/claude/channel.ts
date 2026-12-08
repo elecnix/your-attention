@@ -6,6 +6,7 @@
 // own herdr pane, so an answer is never left waiting unnoticed.
 // stdout carries the MCP protocol, so logs go to stderr.
 import { execFile } from 'node:child_process';
+import { machineOriginOrNone } from '../../node/machine-key.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -51,7 +52,7 @@ const pluginCarrier = readPluginCarrier(process.env['CLAUDE_PLUGIN_ROOT']);
 /** The session's name, read again from the transcript on each use: Claude Code titles a session after its first
  * prompts, and the person can rename it with /rename. A read costs a stat, plus the bytes the transcript gained. */
 const sessionName = new SessionName(session);
-const origin = { harness: 'claude-code', session, host: os.hostname(), cwd: process.env['CLAUDE_PROJECT_DIR'] ?? process.cwd(), herdrPane: pane };
+const origin = { harness: 'claude-code', session, host: os.hostname(), ...machineOriginOrNone(), cwd: process.env['CLAUDE_PROJECT_DIR'] ?? process.cwd(), herdrPane: pane };
 /** What this session reports about itself: its name, which a /rename changes while it runs, and the handle an identity
  * plugin gave it at session start. Both are read again on each use, so a rename or a file written after this channel
  * started still reaches the inbox, and neither is invented when the inbox knows neither. */
