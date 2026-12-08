@@ -162,7 +162,7 @@ flowchart TB
   FT -- "new tab and its assets: GET /v1/files/ticket/path" --> LF
   LF -- "sandboxed" --> BROWSER
   subgraph SESSION["agent session: memory only"]
-    GR["grants: each value with its idle window, ceiling and case id"]
+    GR["grants: each value with its deadline and case id, until the session ends, a revoke or the deadline"]
   end
   subgraph SEALKEYS["agent session's machine: ~/.your-attention/seal-keys, files 0600 in folders 0700"]
     SK["each secret card's private seal key, until the session reads the answer, the agent closes the card or 7 days pass"]

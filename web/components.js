@@ -10,7 +10,7 @@ import { highlightCode } from './highlight.js';
 import { copyText, installCopy } from './copy.js';
 import { groupCode, readSignIn } from './sign-in.js';
 import { imageSize, naturalSize, zoomSize, zoomedSvg } from './zoom.js';
-import { CEILINGS, DEFAULT_CEILING, clock, DISMISS, GRANT_IDLE_MS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, sealedNowhere, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
+import { CEILINGS, DEFAULT_CEILING, clock, DISMISS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, sealedNowhere, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
 
 import { agentName, presenceOf, triageState, waitingAnswer } from './queue.js';
 import { canStart, startLine } from './start-line.js';
@@ -611,7 +611,6 @@ function SecretInput({ props }) {
 // The person grants one candidate for as long as the ceiling they pick, declines, or types a value instead. The choice
 // stays in this tab's memory with the typed secrets, and Send answer turns it into the field's value. An untouched
 // field sends nothing, which the inbox reads as declined.
-const minutes = (ms) => `${Math.round(ms / 60_000)} minutes`;
 function SecretAccess({ props }) {
   const card = React.useContext(SecretScope);
   const nowhere = React.useContext(SealedNowhere);
@@ -662,7 +661,7 @@ function SecretAccess({ props }) {
       h('label', { className: 'access-ceiling' }, `${name} access ends at most after `,
         h('select', { value: String(choice.ceiling ?? DEFAULT_CEILING), onChange: (e) => change({ ceiling: Number(e.target.value) }) },
           CEILINGS.map((c) => h('option', { key: c.ms, value: String(c.ms) }, c.label)))),
-      h('span', { className: 'hint' }, `That is ${clock(until)} if you send now. Access also ends after ${minutes(GRANT_IDLE_MS)} without use, and use never moves the end later.`)),
+      h('span', { className: 'hint' }, `That is ${clock(until)} if you send now. Use never moves the end later.`)),
     choice.pick === 'type' && canSeal && h('span', { className: 'secret-field' },
       h('svg', { className: 'key-icon', viewBox: '0 0 24 24', 'aria-hidden': 'true', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' }, ICONS.key.map((d) => h('path', { key: d, d }))),
       h('input', { type: 'password', name, 'aria-label': `Value of ${name}`, autoComplete: 'off', spellCheck: false, value: choice.value ?? '', onChange: (e) => change({ value: e.target.value }) })),

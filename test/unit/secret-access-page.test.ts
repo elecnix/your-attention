@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, CEILINGS, describe as describeAnswer, revocableGrants } from '../../web/answers.js';
-import { GRANT_DEFAULT_MS, GRANT_IDLE_MS, GRANT_MAX_MS } from '../../src/core/secret-sources.ts';
-import { GRANT_IDLE_MS as PAGE_IDLE_MS } from '../../web/answers.js';
+import { GRANT_DEFAULT_MS, GRANT_MAX_MS } from '../../src/core/secret-sources.ts';
 import type { Card } from '../../src/core/types.ts';
 
 const list = [
@@ -69,10 +68,9 @@ describe('the value a secret_access field answers', () => {
     assert.equal(accessValue({ pick: 'type', value: 'x' }, candidates, now), undefined);
   });
 
-  it('offers ceilings from the default up to 24 hours, and the same idle window as the grant store', () => {
+  it('offers ceilings from the default up to 24 hours', () => {
     assert.ok(CEILINGS.some((c) => c.ms === GRANT_DEFAULT_MS));
     assert.equal(Math.max(...CEILINGS.map((c) => c.ms)), GRANT_MAX_MS);
-    assert.equal(PAGE_IDLE_MS, GRANT_IDLE_MS);
   });
 });
 

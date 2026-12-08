@@ -10,7 +10,7 @@ import { sealedFields } from '../../core/sealed.ts';
 import { herdrPlace, workspaceWatch } from '../herdr/place.ts';
 import { saveAnswerImages } from '../images.ts';
 import { createPromptCards, type PromptEvent } from './prompt.ts';
-import { SecretRequests, type GrantDelivery } from '../secrets.ts';
+import { SecretRequests, type GrantDelivery, secretMaxAge } from '../secrets.ts';
 import { sealKeyDir } from '../seal-keys.ts';
 import { installSecretBash, loadPiTools, type PiTools } from './secret-bash.ts';
 import { SHELL_TOOLS, shellToolsLeftOut, startSecretShell, whoRunsBash, type SecretShell, type ToolInfo } from './secret-shell.ts';
@@ -144,7 +144,7 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
   // Receipt id -> the acknowledgment to send once the model's context holds that receipt: an answer's, or a notice's.
   const pending = new Map<string, () => Promise<unknown>>();
   // Each card's seal key also waits on disk, so an answer that reaches this session after pi restarted still opens.
-  const secrets = new SecretRequests(Date.now, { keyDir: sealKeyDir() });
+  const secrets = new SecretRequests(Date.now, { keyDir: sealKeyDir(), maxAgeMs: secretMaxAge() });
   /** The socket a `bash` that another extension owns reads, and null once this session cannot have one. */
   let shell: SecretShell | null = null;
   /** Whether pi runs this extension's `bash`, whose spawn hook puts the grants in each command's environment. */

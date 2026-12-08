@@ -1089,6 +1089,7 @@ export class Inbox {
     const priority = input.priority ?? (levels.some((l) => l.id === 'soon') ? 'soon' : levels[0]?.id ?? 'soon');
     if (!levels.some((l) => l.id === priority)) throw new InboxError(400, `priority must be one of ${levels.map((l) => l.id).join(', ')}`);
     if (input.rating !== undefined && !(Number.isInteger(input.rating) && input.rating >= 1 && input.rating <= 5)) throw new InboxError(400, 'rating must be 1 to 5');
+    if (input.secretMaxAge !== undefined && !(Number.isInteger(input.secretMaxAge) && input.secretMaxAge > 0)) throw new InboxError(400, 'secretMaxAge must be a whole number of milliseconds above 0');
     if (!input.multiple && Array.isArray(input.options) && input.options.filter((o) => o?.recommended === true).length > 1) throw new InboxError(400, 'a card without multiple takes at most one recommended option');
     checkQuestions(input.questions);
     checkPlacements(input, input.kind ?? 'ask');
@@ -1206,6 +1207,8 @@ export class Inbox {
       status: input.status ?? before?.status,
       expiresAt: input.expiresAt,
       rating: input.rating,
+      // The inbox holds a typed value's record to the same 24 hours it holds any grant to.
+      secretMaxAge: input.secretMaxAge === undefined ? undefined : Math.min(input.secretMaxAge, GRANT_MAX_MS),
       triage: before?.triage,
       pushback: before?.pushback,
       history: history.length ? history : undefined,
@@ -4194,7 +4197,7 @@ export class Inbox {
         // The answer being stored carries the one before it, which still held the replaced ciphertext.
         answer = { ...answer, previous: answer.previous.map((p) => this.stripRecord({ ...p, previous: [] } as Answer, before)) };
       }
-      const ceiling = initialCeiling(access ? 'source' : 'typed', now, access?.until);
+      const ceiling = initialCeiling(access ? 'source' : 'typed', now, access?.until, card.secretMaxAge);
       const record: SecretRecord = {
         id: newSecretId(), agent: card.agent, token: card.token ?? '', name, card: card.id, field,
         receivedAt: now, expiresAt: ceiling, ceiling, opens: 0, scope: access ? 'agent' : 'session',

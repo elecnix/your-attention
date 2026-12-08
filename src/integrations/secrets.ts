@@ -2,10 +2,11 @@
 // stays in this process, so only the session that asked can open the answer. Each value opens in memory into the
 // session's grant store, and the harness adds it to the environment of each command it starts while the grant lives.
 // Nothing here writes a value to a file, and the model gets the variable's name, never the value or a path.
-import { GRANT_DEFAULT_MS, GRANT_IDLE_MS, type AccessGrant, type Candidate, type SecretQuery } from '../core/secret-sources.ts';
+import { GRANT_MAX_MS, type AccessGrant, type Candidate, type SecretQuery } from '../core/secret-sources.ts';
 import { isOtpApproval } from '../core/otp.ts';
 import { isSealed, newSealKeys, openSealed, sealedFields } from '../core/sealed.ts';
 import { SealKeyStore } from './seal-keys.ts';
+import { TYPED_RETENTION_MS } from '../core/secret-records.ts';
 import type { Answer, Card, SecretInfo } from '../core/types.ts';
 import { addToPlacements, placementValues } from '../core/widgets.ts';
 import { Grants, postedAfter, type CardRef } from '../secrets/grant.ts';
@@ -63,6 +64,21 @@ const isAccessGrant = (v: unknown): v is AccessGrant => {
   return typeof g['grant'] === 'string' && typeof g['until'] === 'number' && typeof g['case'] === 'string' && isSealed(g['sealed']);
 };
 
+/** How long a value the person typed stays with the session, by default. A grant has no idle window, so a session that
+ * pauses for a review between two commands keeps it. Eight hours covers a working day of steps with review pauses
+ * between them, so the person types a key once per day of work rather than once per step, and the key still ends the
+ * same day it was given. */
+export const SECRET_MAX_AGE_MS = 8 * 60 * 60_000;
+
+/** The max age a session gives its typed values: `YOUR_ATTENTION_SECRET_MAX_AGE`, as minutes (`90m`) or hours (`2h`, or
+ * a bare number), capped at the inbox's 24-hour ceiling. A value it cannot read leaves the default. */
+export function secretMaxAge(env: NodeJS.ProcessEnv = process.env): number {
+  const m = /^\s*(\d+(?:\.\d+)?)\s*(m|h)?\s*$/i.exec(env['YOUR_ATTENTION_SECRET_MAX_AGE'] ?? '');
+  if (!m) return SECRET_MAX_AGE_MS;
+  const ms = Number(m[1]) * (m[2]?.toLowerCase() === 'm' ? 60_000 : 60 * 60_000);
+  return ms > 0 ? Math.min(ms, GRANT_MAX_MS) : SECRET_MAX_AGE_MS;
+}
+
 /** How long a card's seal key waits on disk for the card's answer, so a channel of the session that starts after a
  * restart still opens it. */
 export const SEAL_KEY_TTL_MS = 7 * 24 * 60 * 60_000;
@@ -96,9 +112,16 @@ export class SecretRequests {
 
   /** `keyDir` keeps each card's private key on disk as well as in memory, so an answer that reaches a later channel of
    * the same session, after a reboot, a resume or a plugin restart, still opens. */
-  constructor(now: () => number = Date.now, opts: { keyDir?: string } = {}) {
+  /** How long a value the person typed stays with this session, which `card_post` states on each secret card so the
+   * inbox's record ends with the grant. */
+  readonly maxAgeMs: number;
+
+  /** `keyDir` keeps each card's private key on disk as well as in memory. `maxAgeMs` is how long a value the person typed
+   * stays, at most the inbox's 24-hour ceiling. */
+  constructor(now: () => number = Date.now, opts: { keyDir?: string; maxAgeMs?: number } = {}) {
     this.now = now;
     this.grants = new Grants(now);
+    this.maxAgeMs = Math.min(opts.maxAgeMs ?? SECRET_MAX_AGE_MS, GRANT_MAX_MS);
     this.store = opts.keyDir ? new SealKeyStore(opts.keyDir, now, SEAL_KEY_TTL_MS) : undefined;
   }
 
@@ -273,7 +296,9 @@ export class SecretRequests {
       const now = this.now();
       // A value typed on the card lasts an hour from the person's answer, as a grant with the default ceiling does. A
       // clock that runs behind the inbox's never makes the hour start later than now.
-      const until = access ? access.until : Math.min(answer.savedAt ?? now, now) + GRANT_DEFAULT_MS;
+      // A typed value lasts the max age the card was posted with, the same clock the inbox gives its record. A card posted
+      // before cards stated one keeps the record's old hour.
+      const until = access ? access.until : Math.min(answer.savedAt ?? now, now) + Math.min(card.secretMaxAge ?? TYPED_RETENTION_MS, GRANT_MAX_MS);
       // An answer can reach the session after its ceiling, such as one queued while the session was away. An expired
       // answer is no decision against the name, so a live grant another card gave for it stays.
       if (until <= now) {
@@ -297,7 +322,8 @@ export class SecretRequests {
         agent: card.agent,
         value: plain,
         until,
-        idleMs: GRANT_IDLE_MS,
+        // No idle window: a pause between two commands, such as a review, never ends the grant.
+        idleMs: Number.POSITIVE_INFINITY,
         now,
         card: ref.card,
         askedAt: ref.askedAt,
@@ -395,6 +421,14 @@ export class SecretRequests {
     this.store?.delete(card);
   }
 
+  /** End this session's grant of `name` now, for an agent that is done with it. Answers the card whose answer gave the
+   * value, or undefined when no live grant held the name. A command that reads the name afterwards hears it ended. */
+  revokeName(agent: string, name: string): { card: string } | undefined {
+    const held = this.grants.grant(agent, name);
+    if (!held || !this.grants.end(agent, name)) return undefined;
+    return { card: held.card };
+  }
+
   /** The session read the answer to `card`, so no later channel needs its key. This channel keeps it in memory, which an
    * answer the person sends again still opens. */
   consumed(card: string): void {
@@ -423,7 +457,7 @@ export class SecretRequests {
     if (plain === undefined) return undefined;
     const now = this.now();
     const ref = this.ref(name, { id: card, createdAt: now });
-    this.grants.hold({ name, agent, value: plain, until, idleMs: GRANT_IDLE_MS, now, card, askedAt: ref.askedAt, order: ref.order });
+    this.grants.hold({ name, agent, value: plain, until, idleMs: Number.POSITIVE_INFINITY, now, card, askedAt: ref.askedAt, order: ref.order });
     // The name was asked for on this card, so a command that reads it after the step says the grant ended, not that the
     // session still waits.
     this.granted.set(name, ref);

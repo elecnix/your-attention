@@ -3,7 +3,7 @@
 // value in a store shaped like the page renderer's, {form: {field: {value}}}, so web/answers.js turns it into the
 // same answer the page sends. A component the terminal cannot draw says so, with the card's address in the browser.
 import type { ElementNode, ParseResult } from '@openuidev/lang-core';
-import { CEILINGS, DEFAULT_CEILING, GRANT_IDLE_MS, accessCandidates, candidateDetail, candidateGroups, candidateKey, type AccessCandidate, type AccessChoice } from '../../web/answers.js';
+import { CEILINGS, DEFAULT_CEILING, accessCandidates, candidateDetail, candidateGroups, candidateKey, type AccessCandidate, type AccessChoice } from '../../web/answers.js';
 import { Doc, type Span } from './doc.ts';
 import { editKey, editPaste, editRows, cursorPos, indexAt, type EditState } from './edit.ts';
 import type { KeyEvent } from './input.ts';
@@ -693,7 +693,7 @@ export class BodyRenderer {
         { text: `< ${CEILINGS[at]!.label} >`, style: { ...s.bold, ...(cf ? { inverse: true } : {}) }, target: cid },
       ], { first: [...this.pad(), { text: cf ? `${g.marker} ` : '  ', style: s.focus, target: cid }] });
       doc.end(cid);
-      doc.para([{ text: `Access also ends after ${Math.round(GRANT_IDLE_MS / 60_000)} minutes without use, and use never moves the end later. Left and right change it.`, style: s.dim }], { first: [...this.pad(), { text: '  ' }] });
+      doc.para([{ text: 'Use never moves the end later. Left and right change it.', style: s.dim }], { first: [...this.pad(), { text: '  ' }] });
     }
     // A pick of Type from before the close draws no field: the closed card takes no value.
     if (!closed && pick() === 'type') this.textField(n, form, false, undefined, true);
