@@ -10,21 +10,18 @@ const MAX_SOCKET = 103;
  * name a binding renames onto it, with the 7 digits of the longest pid. */
 const LONGEST_NAME = `${'0'.repeat(16)}.sock.${'0'.repeat(7)}.new`;
 
-/** The folder of this user's sockets, the first candidate whose sockets fit a socket path: `$XDG_RUNTIME_DIR`, the temp
- * folder when other users cannot write it, the user's cache folder, /tmp, and a temp folder others can write. A folder
- * other users can write comes after the cache folder, because another local user can create the fixed name there first. */
+/** The folder of this user's sockets. The folders other users cannot write come first, `$XDG_RUNTIME_DIR` and then the
+ * temp folder; the cache folder under the home follows when other users cannot write the home; `/tmp` and the folders
+ * other users can write come last, the cache folder among them when the home is one of those. A folder other users can
+ * write comes after the cache folder, because another local user can create the fixed name there first. */
 export function secretsDir(env = process.env) {
   const name = `your-attention-${typeof process.getuid === 'function' ? process.getuid() : 'user'}`;
   const real = (dir) => { try { return fs.realpathSync(dir); } catch { return dir; } };
-  // A group-writable folder is as open to its members as /tmp is to everyone, and a folder whose permissions cannot be
-  // read counts as shared.
+  // A folder that another local user can write, by its group or by anyone, is theirs to take a fixed name in first. A
+  // folder whose permissions cannot be read counts as shared.
   const shared = (dir) => { try { return (fs.statSync(dir).mode & 0o022) !== 0; } catch { return true; } };
-  const runtime = env.XDG_RUNTIME_DIR;
-  const home = env.HOME && path.isAbsolute(env.HOME) ? env.HOME : os.homedir();
-  const cacheHome = env.XDG_CACHE_HOME;
-  const cache = cacheHome && path.isAbsolute(cacheHome) ? cacheHome : path.join(home, '.cache');
   const fits = (dir) => Buffer.byteLength(path.join(dir, LONGEST_NAME)) <= MAX_SOCKET;
-  // A home the user cannot write is no place for the sockets: the nearest folder above the candidate must be writable.
+  // The nearest folder above the candidate that exists must be one this user can write.
   const makes = (dir) => {
     let at = dir;
     for (;;) {
@@ -40,14 +37,22 @@ export function secretsDir(env = process.env) {
       }
     }
   };
+  const runtime = env.XDG_RUNTIME_DIR;
+  const home = env.HOME && path.isAbsolute(env.HOME) ? env.HOME : os.homedir();
+  const cacheHome = env.XDG_CACHE_HOME;
+  const cache = cacheHome && path.isAbsolute(cacheHome) ? cacheHome : path.join(home, '.cache');
   const temp = real(env.TMPDIR || env.TEMP || env.TMP || os.tmpdir());
-  const writable = shared(temp);
-  const candidates = [runtime && path.isAbsolute(runtime) ? path.join(runtime, name) : undefined];
-  if (!writable) candidates.push(path.join(temp, name));
-  candidates.push(path.join(cache, name));
-  const tmp = real('/tmp');
-  candidates.push(path.join(tmp, name));
-  if (writable && temp !== tmp) candidates.push(path.join(temp, name));
-  for (const dir of candidates) if (dir && fits(dir) && makes(dir)) return dir;
+  const bases = [runtime && path.isAbsolute(runtime) ? runtime : undefined, temp].filter(Boolean);
+  const privateBases = bases.filter((dir) => !shared(dir)).map((dir) => path.join(dir, name));
+  const sharedBases = bases.filter(shared).map((dir) => path.join(dir, name));
+  const cacheWithPrivate = !shared(home);
+  const candidates = [
+    ...privateBases,
+    ...(cacheWithPrivate ? [path.join(cache, name)] : []),
+    path.join(real('/tmp'), name),
+    ...(cacheWithPrivate ? [] : [path.join(cache, name)]),
+    ...sharedBases,
+  ];
+  for (const dir of new Set(candidates)) if (fits(dir) && makes(dir)) return dir;
   return path.join(temp, name);
 }

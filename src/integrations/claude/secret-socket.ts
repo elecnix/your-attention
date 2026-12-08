@@ -66,14 +66,16 @@ function canCreate(dir: string): boolean {
   }
 }
 
-/** The folder of this user's sockets: `$XDG_RUNTIME_DIR` (a tmpfs on Linux that ends with the login), then the temp
- * folder when other users cannot write it, then the user's cache folder under the home, then `/tmp`, then a temp folder
- * others can write. Each one is taken only when the sockets under it fit the bytes a socket path may take and this user
- * can create the folder, so a temp folder too long for them, which macOS gives and a TMPDIR inside the home directory
- * too, or a home the user cannot write, moves to the next instead of leaving the session without secrets. The choice reads the environment and the file system's fixed links and
- * permissions, never what a folder holds, so the channel and the hooks of one session always pick the same folder. A
- * folder other users can write, `/tmp` or a shared temp folder, comes after the cache folder, because another local
- * user can create the fixed name there first and keep this user's sessions from opening their sockets. */
+/** The folder of this user's sockets. The folders other users cannot write come first, `$XDG_RUNTIME_DIR` (a tmpfs on
+ * Linux that ends with the login) and then the temp folder; the cache folder under the home follows when other users
+ * cannot write the home; `/tmp` and the folders other users can write come last, the cache folder among them when the
+ * home is one of those. Each one is taken only when the sockets under it fit the bytes a socket path may take and this
+ * user can create the folder, so a temp folder too long for them, which macOS gives and a TMPDIR inside the home
+ * directory too, or a home the user cannot write, moves to the next instead of leaving the session without secrets. The
+ * choice reads the environment and the file system's fixed links and permissions, never what a folder holds, so the
+ * channel and the hooks of one session always pick the same folder. A folder other users can write comes after the
+ * cache folder, because another local user can create the fixed name there first and keep this user's sessions from
+ * opening their sockets. */
 export function socketDir(env: NodeJS.ProcessEnv = process.env): string {
   const name = `your-attention-${typeof process.getuid === 'function' ? process.getuid() : 'user'}`;
   // A relative folder is ignored, as the XDG base directory spec says.
@@ -82,15 +84,19 @@ export function socketDir(env: NodeJS.ProcessEnv = process.env): string {
   const cacheHome = env['XDG_CACHE_HOME'];
   const cache = cacheHome && path.isAbsolute(cacheHome) ? cacheHome : path.join(home, '.cache');
   const temp = realFolder(tempFolder(env));
-  const shared = isShared(temp);
-  const candidates: (string | undefined)[] = [runtime && path.isAbsolute(runtime) ? path.join(runtime, name) : undefined];
-  if (!shared) candidates.push(path.join(temp, name));
-  candidates.push(path.join(cache, name));
-  const tmp = realFolder('/tmp');
-  candidates.push(path.join(tmp, name));
-  // A shared temp folder that is not /tmp keeps its place as the last resort, after the cache folder.
-  if (shared && temp !== tmp) candidates.push(path.join(temp, name));
-  for (const dir of candidates) if (dir && fitsSocketPath(dir) && canCreate(dir)) return dir;
+  const bases = [runtime && path.isAbsolute(runtime) ? runtime : undefined, temp].filter((d): d is string => Boolean(d));
+  const privateBases = bases.filter((d) => !isShared(d)).map((d) => path.join(d, name));
+  const sharedBases = bases.filter(isShared).map((d) => path.join(d, name));
+  // The cache folder is no safer than the home that holds it, so a shared home puts it with the shared folders.
+  const cacheWithPrivate = !isShared(home);
+  const candidates = [
+    ...privateBases,
+    ...(cacheWithPrivate ? [path.join(cache, name)] : []),
+    path.join(realFolder('/tmp'), name),
+    ...(cacheWithPrivate ? [] : [path.join(cache, name)]),
+    ...sharedBases,
+  ];
+  for (const dir of new Set(candidates)) if (fitsSocketPath(dir) && canCreate(dir)) return dir;
   // No folder fits and is writable: the temp folder is where the refusal names the reason.
   return path.join(temp, name);
 }

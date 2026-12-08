@@ -69,6 +69,21 @@ describe('the secrets socket of the Claude Code channel', { skip: process.platfo
         fs.rmSync(group, { recursive: true, force: true });
       }
       assert.equal(socketDir({ TMPDIR: path.join(fs.realpathSync('/tmp'), 'ya-missing-tmp'), HOME: home }), path.join(home, '.cache', name));
+      // A runtime folder other users can write is no safer than /tmp, and so is a home they can write: the shared
+      // runtime folder waits behind the private cache folder, and that cache folder waits behind /tmp.
+      const open = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-open-'));
+      const openHome = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-open-home-'));
+      fs.chmodSync(open, 0o777);
+      fs.chmodSync(openHome, 0o777);
+      try {
+        assert.equal(socketDir({ XDG_RUNTIME_DIR: open, TMPDIR: '/tmp', HOME: home }), path.join(home, '.cache', name));
+        assert.equal(socketDir({ TMPDIR: '/tmp', HOME: openHome }), path.join(fs.realpathSync('/tmp'), name));
+      } finally {
+        fs.chmodSync(open, 0o700);
+        fs.chmodSync(openHome, 0o700);
+        fs.rmSync(open, { recursive: true, force: true });
+        fs.rmSync(openHome, { recursive: true, force: true });
+      }
       // A home this user cannot write is no place for the sockets: its cache folder cannot be made, so a writable
       // shared folder after it serves instead.
       const readOnlyHome = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-ro-home-'));
