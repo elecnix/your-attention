@@ -17,14 +17,91 @@ export const TOKEN_MS = 30 * 60_000;
 /** The most tokens waiting at once. A command the person refuses leaves its token unused until it expires. */
 export const MAX_TOKENS = 256;
 
-/** The folder of this user's sockets: the runtime folder when the system has one, the temp folder otherwise. */
-export function socketDir(env: NodeJS.ProcessEnv = process.env): string {
-  const runtime = env['XDG_RUNTIME_DIR'];
-  const base = runtime ? runtime : os.tmpdir();
-  return path.join(base, `your-attention-${typeof process.getuid === 'function' ? process.getuid() : 'user'}`);
+/** macOS refuses a socket path past 104 bytes with a bare EINVAL, so the code refuses one past 103. */
+const MAX_SOCKET = 103;
+/** The longest name a socket in the folder takes: 16 hex digits of the session's hash, the extension, and the staging
+ * name a binding renames onto it. A pid takes at most 7 digits, since Linux caps pid_max at 4194304 and macOS stops at
+ * 99999, and the budget reserves all of them, because the channel and the hooks of one session are different processes
+ * and must pick the same folder. */
+const LONGEST_NAME = `${'0'.repeat(16)}.sock.${'0'.repeat(7)}.new`;
+
+/** Whether a socket in `dir` fits the bytes a socket path may take. */
+function fitsSocketPath(dir: string): boolean {
+  return Buffer.byteLength(path.join(dir, LONGEST_NAME)) <= MAX_SOCKET;
 }
 
-/** The socket of the channel of `session`. A hash keeps the path under the 104 bytes macOS allows a socket path. */
+/** The temp folder Node would use, read from the same environment as the rest of the choice, so that a test can set it. */
+function tempFolder(env: NodeJS.ProcessEnv): string {
+  return env['TMPDIR'] || env['TEMP'] || env['TMP'] || os.tmpdir();
+}
+
+/** The folder a path really names. macOS hands out /tmp and the temp folder as links into /private, and the resolved
+ * path is the one bound and measured. */
+function realFolder(dir: string): string {
+  try { return fs.realpathSync(dir); } catch { return dir; }
+}
+
+/** Whether another local user can write this folder, by its group or by anyone, which makes a fixed name in it theirs
+ * to take first. A folder whose permissions cannot be read counts as shared. */
+function isShared(dir: string): boolean {
+  try { return (fs.statSync(dir).mode & 0o022) !== 0; } catch { return true; }
+}
+
+/** Whether this user could make a folder at `dir`: the nearest folder above it that exists must be one this user can
+ * write. A home the user cannot write, as a container that starts with `-u` and HOME=/root gives, is no place for the
+ * sockets, and a folder that cannot be made there fails the session instead of moving on. */
+function canCreate(dir: string): boolean {
+  let at = dir;
+  for (;;) {
+    try {
+      if (!fs.statSync(at).isDirectory()) return false;
+      fs.accessSync(at, fs.constants.W_OK);
+      return true;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+      const up = path.dirname(at);
+      if (up === at) return false;
+      at = up;
+    }
+  }
+}
+
+/** The folder of this user's sockets. The folders other users cannot write come first, `$XDG_RUNTIME_DIR` (a tmpfs on
+ * Linux that ends with the login) and then the temp folder; the cache folder under the home follows when other users
+ * cannot write the home; `/tmp` and the folders other users can write come last, the cache folder among them when the
+ * home is one of those. Each one is taken only when the sockets under it fit the bytes a socket path may take and this
+ * user can create the folder, so a temp folder too long for them, which macOS gives and a TMPDIR inside the home
+ * directory too, or a home the user cannot write, moves to the next instead of leaving the session without secrets. The
+ * choice reads the environment and the file system's fixed links and permissions, never what a folder holds, so the
+ * channel and the hooks of one session always pick the same folder. A folder other users can write comes after the
+ * cache folder, because another local user can create the fixed name there first and keep this user's sessions from
+ * opening their sockets. */
+export function socketDir(env: NodeJS.ProcessEnv = process.env): string {
+  const name = `your-attention-${typeof process.getuid === 'function' ? process.getuid() : 'user'}`;
+  // A relative folder is ignored, as the XDG base directory spec says.
+  const runtime = env['XDG_RUNTIME_DIR'];
+  const home = env['HOME'] && path.isAbsolute(env['HOME']) ? env['HOME'] : os.homedir();
+  const cacheHome = env['XDG_CACHE_HOME'];
+  const cache = cacheHome && path.isAbsolute(cacheHome) ? cacheHome : path.join(home, '.cache');
+  const temp = realFolder(tempFolder(env));
+  const bases = [runtime && path.isAbsolute(runtime) ? runtime : undefined, temp].filter((d): d is string => Boolean(d));
+  const privateBases = bases.filter((d) => !isShared(d)).map((d) => path.join(d, name));
+  const sharedBases = bases.filter(isShared).map((d) => path.join(d, name));
+  // The cache folder is no safer than the home that holds it, so a shared home puts it with the shared folders.
+  const cacheWithPrivate = !isShared(home);
+  const candidates = [
+    ...privateBases,
+    ...(cacheWithPrivate ? [path.join(cache, name)] : []),
+    path.join(realFolder('/tmp'), name),
+    ...(cacheWithPrivate ? [] : [path.join(cache, name)]),
+    ...sharedBases,
+  ];
+  for (const dir of new Set(candidates)) if (fitsSocketPath(dir) && canCreate(dir)) return dir;
+  // No folder fits and is writable: the temp folder is where the refusal names the reason.
+  return path.join(temp, name);
+}
+
+/** The socket of the channel of `session`. A hash keeps the name short, and `socketDir` keeps the folder short. */
 export function socketPath(session: string, env: NodeJS.ProcessEnv = process.env): string {
   return path.join(socketDir(env), `${crypto.createHash('sha256').update(session).digest('hex').slice(0, 16)}.sock`);
 }
@@ -49,9 +126,10 @@ export async function serveSecrets(secrets: SecretRequests, agent: string, sessi
   // The socket binds at a staging name and takes the path with one rename, so the identity it records is its own even
   // against a channel binding at the same instant.
   const staged = `${file}.${process.pid}.new`;
-  // macOS refuses a socket path past 104 bytes with a bare EINVAL, so the reason is said here.
+  // macOS refuses a socket path past 104 bytes with a bare EINVAL, so the reason is said here. The folder is chosen to
+  // fit, and the check stays because /tmp itself can resolve to a long folder on an unusual machine.
   for (const p of [file, staged]) {
-    if (Buffer.byteLength(p) > 103) throw new Error(`the socket path ${p} is longer than the 103 bytes a socket path may take; set XDG_RUNTIME_DIR to a shorter folder`);
+    if (Buffer.byteLength(p) > MAX_SOCKET) throw new Error(`the socket path ${p} is longer than the 103 bytes a socket path may take; set XDG_RUNTIME_DIR to a shorter folder`);
   }
   privateDir(path.dirname(file));
   // A socket left by a channel of the same session that crashed: nothing answers on it any more.

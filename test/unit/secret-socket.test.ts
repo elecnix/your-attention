@@ -2,7 +2,6 @@
 // session took over survives the earlier channel's close.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { spawnSync } from 'node:child_process';
@@ -15,8 +14,9 @@ import type { Answer, Card } from '../../src/core/types.ts';
 
 const socketDirOf = (runtimeDir: string): string => socketDir({ XDG_RUNTIME_DIR: runtimeDir });
 
-/** A runtime folder short enough for a socket path on macOS. */
-const runtime = (): string => fs.mkdtempSync(path.join(process.platform === 'darwin' ? '/tmp' : os.tmpdir(), 'ya-sk-'));
+/** A runtime folder short enough for a socket path on every platform, so a long TMPDIR in the shell of a test run
+ * leaves these tests as they are. */
+const runtime = (): string => fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-sk-'));
 
 describe('the secrets socket of the Claude Code channel', { skip: process.platform === 'win32' }, () => {
   it('hands out a token only while a grant lives, and each token reads the variables once', async () => {
@@ -31,6 +31,79 @@ describe('the secrets socket of the Claude Code channel', { skip: process.platfo
       assert.equal(fs.statSync(path.dirname(served.path)).mode & 0o777, 0o700);
     } finally {
       served.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the first folder whose sockets fit, and moves past a temp folder too long for a socket path', () => {
+    const dir = runtime();
+    const home = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-home-'));
+    const name = `your-attention-${process.getuid!()}`;
+    const long = path.join(fs.realpathSync('/tmp'), 'x'.repeat(120));
+    try {
+      // A Linux runtime folder is a tmpfs that ends with the login, so it comes first when its sockets fit.
+      assert.equal(socketDir({ XDG_RUNTIME_DIR: dir }), path.join(dir, name));
+      // A short temp folder stays the place of the sockets when there is no runtime folder.
+      assert.equal(socketDir({ TMPDIR: dir, HOME: home }), path.join(dir, name));
+      // A temp folder and a runtime folder too long for a socket path give way to the cache folder of the user, which
+      // nobody else can write, rather than to /tmp, which every local user can.
+      assert.equal(socketDir({ XDG_RUNTIME_DIR: long, TMPDIR: long, HOME: home }), path.join(home, '.cache', name));
+      // A temp folder other users can write comes after the cache folder too, /tmp itself included: on Linux with no
+      // XDG_RUNTIME_DIR and no TMPDIR, the temp folder is /tmp, and another local user can create the fixed name first.
+      assert.equal(socketDir({ TMPDIR: '/tmp', HOME: home }), path.join(home, '.cache', name));
+      const shared = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-shared-'));
+      fs.chmodSync(shared, 0o777);
+      try {
+        assert.equal(socketDir({ TMPDIR: shared, HOME: home }), path.join(home, '.cache', name));
+      } finally {
+        fs.rmSync(shared, { recursive: true, force: true });
+      }
+      // A folder this group can write counts as shared, as does a temp folder that does not exist yet, whose permissions
+      // are unknown, so the private cache folder goes first.
+      const group = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-group-'));
+      fs.chmodSync(group, 0o770);
+      try {
+        assert.equal(socketDir({ TMPDIR: group, HOME: home }), path.join(home, '.cache', name));
+      } finally {
+        fs.chmodSync(group, 0o700);
+        fs.rmSync(group, { recursive: true, force: true });
+      }
+      assert.equal(socketDir({ TMPDIR: path.join(fs.realpathSync('/tmp'), 'ya-missing-tmp'), HOME: home }), path.join(home, '.cache', name));
+      // A runtime folder other users can write is no safer than /tmp, and so is a home they can write: the shared
+      // runtime folder waits behind the private cache folder, and that cache folder waits behind /tmp.
+      const open = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-open-'));
+      const openHome = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-open-home-'));
+      fs.chmodSync(open, 0o777);
+      fs.chmodSync(openHome, 0o777);
+      try {
+        assert.equal(socketDir({ XDG_RUNTIME_DIR: open, TMPDIR: '/tmp', HOME: home }), path.join(home, '.cache', name));
+        assert.equal(socketDir({ TMPDIR: '/tmp', HOME: openHome }), path.join(fs.realpathSync('/tmp'), name));
+      } finally {
+        fs.chmodSync(open, 0o700);
+        fs.chmodSync(openHome, 0o700);
+        fs.rmSync(open, { recursive: true, force: true });
+        fs.rmSync(openHome, { recursive: true, force: true });
+      }
+      // A home this user cannot write is no place for the sockets: its cache folder cannot be made, so a writable
+      // shared folder after it serves instead.
+      const readOnlyHome = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-ro-home-'));
+      fs.chmodSync(readOnlyHome, 0o500);
+      try {
+        assert.equal(socketDir({ TMPDIR: '/tmp', HOME: readOnlyHome }), path.join(fs.realpathSync('/tmp'), name));
+      } finally {
+        fs.chmodSync(readOnlyHome, 0o700);
+        fs.rmSync(readOnlyHome, { recursive: true, force: true });
+      }
+      // A home too long as well leaves the short folder under /tmp, whose resolved path is the one bound and measured.
+      assert.equal(socketDir({ XDG_RUNTIME_DIR: long, TMPDIR: long, HOME: path.join(long, 'home') }), path.join(fs.realpathSync('/tmp'), name));
+      // The budget counts the staging name, with the longest pid, so every process of a session picks the same folder.
+      for (const env of [{ XDG_RUNTIME_DIR: long, TMPDIR: long, HOME: home }, { TMPDIR: dir, HOME: home }]) {
+        assert.ok(Buffer.byteLength(`${socketPath('s1', env)}.${'9'.repeat(7)}.new`) <= 103);
+      }
+      // A relative runtime folder is ignored, as the XDG base directory spec says.
+      assert.equal(socketDir({ XDG_RUNTIME_DIR: 'run/user/1', TMPDIR: dir, HOME: home }), path.join(dir, name));
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -198,6 +271,17 @@ true`);
       assert.equal(run.status, 0, run.stderr);
       const named = spawnSync(process.execPath, ['--input-type=module', '-e', `import { secretsDir } from ${JSON.stringify(runner.replace('claude-plugin-runner.js', 'secrets-dir.js'))}; process.stdout.write(secretsDir(process.env))`], { env: { XDG_RUNTIME_DIR: dir }, encoding: 'utf8' });
       assert.equal(named.stdout, socketDirOf(dir));
+      // The runner picks the same folder as the channel for a temp folder too long to hold a socket, which is the case
+      // the fallback exists for.
+      const longDir = path.join(fs.realpathSync('/tmp'), 'x'.repeat(120));
+      const home = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-home-'));
+      const env = { XDG_RUNTIME_DIR: longDir, TMPDIR: longDir, HOME: home };
+      try {
+        const moved = spawnSync(process.execPath, ['--input-type=module', '-e', `import { secretsDir } from ${JSON.stringify(runner.replace('claude-plugin-runner.js', 'secrets-dir.js'))}; process.stdout.write(secretsDir(process.env))`], { env, encoding: 'utf8' });
+        assert.equal(moved.stdout, socketDir(env));
+      } finally {
+        fs.rmSync(home, { recursive: true, force: true });
+      }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

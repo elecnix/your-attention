@@ -393,6 +393,22 @@ async function answerSecret(stand: ReturnType<typeof piWithAnotherBash>, id: str
   return until(() => stand.notes.find((m) => m.includes(id)));
 }
 
+/** The folders `blockedRuntime` made, removed once the tests of this file have run. */
+const blockedFolders: string[] = [];
+after(() => { for (const dir of blockedFolders) fs.rmSync(dir, { recursive: true, force: true }); });
+
+/** A runtime folder where the folder of this user's sockets is a link to another folder, which the channel refuses to
+ * serve from, so the session cannot deliver its grants. A temp folder too long for a socket path no longer stops a
+ * session (issue #457), and neither does a folder this user cannot write, so the refusal it hears comes from that link. */
+function blockedRuntime(): string {
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-pi-blocked-'));
+  blockedFolders.push(dir);
+  const target = path.join(dir, 'target');
+  fs.mkdirSync(target);
+  fs.symlinkSync(target, path.join(dir, `your-attention-${process.getuid!()}`), 'dir');
+  return dir;
+}
+
 describe('a pi whose bash tool another extension owns', { skip: process.platform === 'win32' && 'the session\'s commands read secrets from a Unix socket' }, () => {
   it('gives the command the secret anyway, masked in its output, with no file written', async () => {
     const stand = piWithAnotherBash('pi-session-other-bash');
@@ -460,9 +476,9 @@ describe('a pi whose bash tool another extension owns', { skip: process.platform
   it('says the commands do not get the secret when it cannot place it there, rather than that they do', async () => {
     const stand = piWithAnotherBash('pi-session-no-socket');
     yourAttention(stand.api as never, async () => piTools);
-    // A socket path past the 103 bytes a socket path may take, so the session cannot serve its grants.
+    // A folder the session cannot make, so it cannot serve its grants wherever the sockets live.
     const saved = process.env['XDG_RUNTIME_DIR'];
-    process.env['XDG_RUNTIME_DIR'] = path.join(os.tmpdir(), 'x'.repeat(120));
+    process.env['XDG_RUNTIME_DIR'] = blockedRuntime();
     await stand.on.get('session_start')?.({}, stand.context);
     try {
       await until(async () => (await state()).presence['pi:pi-session-no-socket']?.online);
@@ -470,7 +486,7 @@ describe('a pi whose bash tool another extension owns', { skip: process.platform
       assert.doesNotMatch(msg, /Every command/, 'the carrier is installed, and no command of this session reads it');
       assert.match(msg, /A command may run without it: this session has the carrier for a granted value, but nothing confirmed that a command reads the grant store/);
       assert.doesNotMatch(msg, /restart/i, 'the carrier is installed, so a restart is not what this session needs');
-      assert.match(msg, /The commands of this session do not get the value where the answer says it goes: .*longer than the 103 bytes.*Tell the person\./);
+      assert.match(msg, /The commands of this session do not get the value where the answer says it goes: .*is not a folder.*Tell the person\./);
       assert.equal(await stand.run('bash', { command: 'echo "len=${#NPM_OTP}"' }), 'len=0\n');
     } finally {
       if (saved === undefined) delete process.env['XDG_RUNTIME_DIR'];
@@ -484,7 +500,7 @@ describe('a pi whose bash tool another extension owns', { skip: process.platform
     const stand = piWithAnotherBash('pi-session-no-carrier');
     yourAttention(stand.api as never, async () => undefined);
     const saved = process.env['XDG_RUNTIME_DIR'];
-    process.env['XDG_RUNTIME_DIR'] = path.join(os.tmpdir(), 'x'.repeat(120));
+    process.env['XDG_RUNTIME_DIR'] = blockedRuntime();
     await stand.on.get('session_start')?.({}, stand.context);
     try {
       await until(async () => (await state()).presence['pi:pi-session-no-carrier']?.online);
@@ -493,7 +509,7 @@ describe('a pi whose bash tool another extension owns', { skip: process.platform
       assert.match(msg, /No command in this session gets it: this session has no carrier for a granted value, so \$NPM_OTP is readable only in this conversation/);
       assert.match(msg, /restarting the session, which loads its extension again, is the one action that changes that/);
       assert.match(msg, /A restart drops the grant, so answer the card again after it/);
-      assert.match(msg, /The commands of this session do not get the value where the answer says it goes: .*longer than the 103 bytes/);
+      assert.match(msg, /The commands of this session do not get the value where the answer says it goes: .*is not a folder/);
       assert.equal(await stand.run('bash', { command: 'echo "len=${#NPM_OTP}"' }), 'len=0\n');
     } finally {
       if (saved === undefined) delete process.env['XDG_RUNTIME_DIR'];
@@ -525,7 +541,7 @@ describe('a pi whose bash tool another extension owns', { skip: process.platform
     stand.registered.delete('bash');
     yourAttention(stand.api as never, async () => piTools);
     const saved = process.env['XDG_RUNTIME_DIR'];
-    process.env['XDG_RUNTIME_DIR'] = path.join(os.tmpdir(), 'x'.repeat(120));
+    process.env['XDG_RUNTIME_DIR'] = blockedRuntime();
     await stand.on.get('session_start')?.({}, stand.context);
     try {
       await until(async () => (await state()).presence['pi:pi-session-bg-refused']?.online);
