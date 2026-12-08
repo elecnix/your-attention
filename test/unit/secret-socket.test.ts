@@ -58,6 +58,17 @@ describe('the secrets socket of the Claude Code channel', { skip: process.platfo
       } finally {
         fs.rmSync(shared, { recursive: true, force: true });
       }
+      // A folder this group can write counts as shared, as does a temp folder that does not exist yet, whose permissions
+      // are unknown, so the private cache folder goes first.
+      const group = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-group-'));
+      fs.chmodSync(group, 0o770);
+      try {
+        assert.equal(socketDir({ TMPDIR: group, HOME: home }), path.join(home, '.cache', name));
+      } finally {
+        fs.chmodSync(group, 0o700);
+        fs.rmSync(group, { recursive: true, force: true });
+      }
+      assert.equal(socketDir({ TMPDIR: path.join(fs.realpathSync('/tmp'), 'ya-missing-tmp'), HOME: home }), path.join(home, '.cache', name));
       // A home this user cannot write is no place for the sockets: its cache folder cannot be made, so a writable
       // shared folder after it serves instead.
       const readOnlyHome = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-ro-home-'));
@@ -250,9 +261,12 @@ true`);
       const longDir = path.join(fs.realpathSync('/tmp'), 'x'.repeat(120));
       const home = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-home-'));
       const env = { XDG_RUNTIME_DIR: longDir, TMPDIR: longDir, HOME: home };
-      const moved = spawnSync(process.execPath, ['--input-type=module', '-e', `import { secretsDir } from ${JSON.stringify(runner.replace('claude-plugin-runner.js', 'secrets-dir.js'))}; process.stdout.write(secretsDir(process.env))`], { env, encoding: 'utf8' });
-      assert.equal(moved.stdout, socketDir(env));
-      fs.rmSync(home, { recursive: true, force: true });
+      try {
+        const moved = spawnSync(process.execPath, ['--input-type=module', '-e', `import { secretsDir } from ${JSON.stringify(runner.replace('claude-plugin-runner.js', 'secrets-dir.js'))}; process.stdout.write(secretsDir(process.env))`], { env, encoding: 'utf8' });
+        assert.equal(moved.stdout, socketDir(env));
+      } finally {
+        fs.rmSync(home, { recursive: true, force: true });
+      }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

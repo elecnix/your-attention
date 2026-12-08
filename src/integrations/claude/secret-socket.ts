@@ -41,9 +41,10 @@ function realFolder(dir: string): string {
   try { return fs.realpathSync(dir); } catch { return dir; }
 }
 
-/** Whether another local user can write this folder, which makes a fixed name in it theirs to take first. */
-function isPublic(dir: string): boolean {
-  try { return (fs.statSync(dir).mode & 0o002) !== 0; } catch { return false; }
+/** Whether another local user can write this folder, by its group or by anyone, which makes a fixed name in it theirs
+ * to take first. A folder whose permissions cannot be read counts as shared. */
+function isShared(dir: string): boolean {
+  try { return (fs.statSync(dir).mode & 0o022) !== 0; } catch { return true; }
 }
 
 /** Whether this user could make a folder at `dir`: the nearest folder above it that exists must be one this user can
@@ -81,7 +82,7 @@ export function socketDir(env: NodeJS.ProcessEnv = process.env): string {
   const cacheHome = env['XDG_CACHE_HOME'];
   const cache = cacheHome && path.isAbsolute(cacheHome) ? cacheHome : path.join(home, '.cache');
   const temp = realFolder(tempFolder(env));
-  const shared = isPublic(temp);
+  const shared = isShared(temp);
   const candidates: (string | undefined)[] = [runtime && path.isAbsolute(runtime) ? path.join(runtime, name) : undefined];
   if (!shared) candidates.push(path.join(temp, name));
   candidates.push(path.join(cache, name));

@@ -16,7 +16,9 @@ const LONGEST_NAME = `${'0'.repeat(16)}.sock.${'0'.repeat(7)}.new`;
 export function secretsDir(env = process.env) {
   const name = `your-attention-${typeof process.getuid === 'function' ? process.getuid() : 'user'}`;
   const real = (dir) => { try { return fs.realpathSync(dir); } catch { return dir; } };
-  const shared = (dir) => { try { return (fs.statSync(dir).mode & 0o002) !== 0; } catch { return false; } };
+  // A group-writable folder is as open to its members as /tmp is to everyone, and a folder whose permissions cannot be
+  // read counts as shared.
+  const shared = (dir) => { try { return (fs.statSync(dir).mode & 0o022) !== 0; } catch { return true; } };
   const runtime = env.XDG_RUNTIME_DIR;
   const home = env.HOME && path.isAbsolute(env.HOME) ? env.HOME : os.homedir();
   const cacheHome = env.XDG_CACHE_HOME;
