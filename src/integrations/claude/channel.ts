@@ -29,6 +29,7 @@ import { channelEnabled, harnessArgs } from './channel-flag.ts';
 import { boxState, runHerdr } from '../herdr/approve.ts';
 import { herdrPlace, workspaceWatch } from '../herdr/place.ts';
 import { cardTools } from '../tools.ts';
+import { sealKeyDir } from '../seal-keys.ts';
 
 const log = (...a: unknown[]): void => console.error('[your-attention]', ...a);
 // A session can resume while its inbox is stopped, and Claude Code never starts a channel that closed: it reports the
@@ -44,7 +45,9 @@ const need = (): Client => {
 const session = process.env['CLAUDE_CODE_SESSION_ID'] ?? `pid-${process.ppid}`;
 const agent = `claude:${session}`;
 const pane = process.env['HERDR_PANE_ID'];
-const secrets = new SecretRequests();
+// Each card's seal key also waits on disk, so an answer that reaches a channel of this session started after this one, by a
+// reboot, a resume or a plugin restart, still opens.
+const secrets = new SecretRequests(Date.now, { keyDir: sealKeyDir() });
 /** The plugin Claude Code started this channel from, as its own files on disk read: Claude Code exports its root to an
  * MCP server of the plugin. It is read once, because a plugin update moves the files and restarts the sessions that load
  * them, so this session keeps what it loaded. Undefined when the channel runs outside a plugin, or the folder is gone. */
@@ -449,7 +452,7 @@ function listen(client: Client): void {
     // granted value says how it arrives, and only the session's own plugin and hooks know that. A card with no sealed
     // field and no one-time code grants nothing, and neither does another channel of this session's card, which holds no
     // key for it: only the channel that posted the card takes the socket its commands read.
-    const carries = secrets.canOpenCard(card.id) && (sealedFields(card).length > 0 || (card.otp?.length ?? 0) > 0);
+    const carries = secrets.canOpenCard(card.id, card.agent) && (sealedFields(card).length > 0 || (card.otp?.length ?? 0) > 0);
     const delivery = carries ? await grantDelivery() : undefined;
     const received = await secrets.receiveDetail(card, answer, delivery?.state);
     let sealed = received.text;
@@ -457,7 +460,7 @@ function listen(client: Client): void {
     const body = `${head}${urgency}\n${describeAnswer(card, answer, await saveAnswerImages(client, agent, answer))}${sealed ? `\n${sealed}` : ''}${describeOpenCards(ev.openCards)}`;
     // A newer answer to the same card replaces the one the channel is still trying to deliver.
     for (const [older, push] of pending) if (push.card === card.id && !push.notice) pending.delete(older);
-    const ack = (): Promise<void> => need().ack(card.id).then(() => { log('read', card.id); void clearNotSeen(card.id); }, (e: Error) => log('ack failed:', e.message));
+    const ack = (): Promise<void> => need().ack(card.id).then(() => { log('read', card.id); secrets.consumed(card.id, card.agent); void clearNotSeen(card.id); }, (e: Error) => log('ack failed:', e.message));
     const push: Push = { card: card.id, ack, body, meta: { card_id: card.id, receipt }, at: Date.now(), pushing: true, pushes: 1 };
     pending.set(receipt, push);
     try {

@@ -1,0 +1,138 @@
+// A secret card's answer opens in the session that posted it even when the channel that posted it has ended and a new
+// channel of the same session receives the answer: a reboot, a resume or a plugin restart. SPEC.md#delivery-in-the-session
+// holds the contract, and issue #466 the defect.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { Inbox, type Caller } from '../../src/core/inbox.ts';
+import { sealValue } from '../../src/core/sealed.ts';
+import { MemoryStorage } from '../../src/core/storage.ts';
+import type { NewCard } from '../../src/core/types.ts';
+import { SEAL_KEY_TTL_MS, SecretRequests } from '../../src/integrations/secrets.ts';
+import { runTool } from '../../src/integrations/run-tool.ts';
+import type { Client } from '../../src/client.ts';
+
+const AGENT = 'claude:s1';
+const NAME = 'VAULT_PASSPHRASE';
+const agent: Caller = { token: 'ta', role: 'agent' };
+const T0 = Date.UTC(2026, 11, 8, 12, 0);
+
+/** An inbox, a folder for the session's keys, and a channel of the session, which `restart` replaces with a new one. */
+function setup() {
+  let now = T0;
+  const clock = (): number => now;
+  const inbox = new Inbox(new MemoryStorage(), clock);
+  const keyDir = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-seal-'));
+  const channel = (who = AGENT) => {
+    const secrets = new SecretRequests(clock, { keyDir });
+    const client = {
+      post: async (c: NewCard) => inbox.postCard(agent, c),
+      close: async () => {},
+    } as unknown as Client;
+    const ctx = { inbox: client, secrets, agent: who, origin: async () => undefined, arrival: 'later' } as unknown as Parameters<typeof runTool>[0];
+    return { secrets, ctx };
+  };
+  return { inbox, keyDir, channel, advance: (ms: number) => { now += ms; }, done: () => fs.rmSync(keyDir, { recursive: true, force: true }) };
+}
+
+/** The public key the page seals to, from the secret field of the card as the inbox stores it. */
+function keyOf(body: string): JsonWebKey {
+  const literal = /SecretInput\("VAULT_PASSPHRASE", ("(?:[^"\\]|\\.)*")\)/.exec(body)![1]!;
+  return JSON.parse(JSON.parse(literal)) as JsonWebKey;
+}
+
+/** Every file under `dir`. */
+const files = (dir: string): string[] => fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name));
+
+const post = (ctx: Parameters<typeof runTool>[0], id = 'r1') => runTool(ctx, 'card_post', { id, title: 'Passphrase for the vault?', body: `root = Card([field])\nfield = widget secret ${JSON.stringify({ name: NAME, purpose: 'the vault' })}` });
+
+describe('a secret card whose session restarted before the answer arrived', () => {
+  it('opens the answer in the new channel of the same session', async () => {
+    const s = setup();
+    try {
+      await post(s.channel().ctx);
+      const restarted = s.channel();
+      const card = s.inbox.getCard('r1');
+      const answer = await s.inbox.answer('r1', { values: { [NAME]: await sealValue(keyOf(card.body!), 'passphrase-one') } });
+      assert.equal(restarted.secrets.canOpenCard('r1', AGENT), true, 'the new channel can open the card');
+      const text = await restarted.secrets.receive(card, answer);
+      assert.doesNotMatch(text, /no longer has the key/);
+      assert.deepEqual(restarted.secrets.env(AGENT), { [NAME]: 'passphrase-one' });
+    } finally {
+      s.done();
+    }
+  });
+
+  it('keeps the key in a file only this user can read, in a folder only this user can enter', async () => {
+    const s = setup();
+    try {
+      await post(s.channel().ctx);
+      const kept = files(s.keyDir);
+      assert.equal(kept.length, 1);
+      assert.equal(fs.statSync(kept[0]!).mode & 0o777, 0o600);
+      for (let dir = path.dirname(kept[0]!); dir !== path.dirname(s.keyDir); dir = path.dirname(dir)) {
+        assert.equal(fs.statSync(dir).mode & 0o777, 0o700, dir);
+      }
+    } finally {
+      s.done();
+    }
+  });
+
+  it('does not open the answer in another session', async () => {
+    const s = setup();
+    try {
+      await post(s.channel().ctx);
+      const other = s.channel('claude:s2');
+      const card = s.inbox.getCard('r1');
+      const answer = await s.inbox.answer('r1', { values: { [NAME]: await sealValue(keyOf(card.body!), 'passphrase-one') } });
+      assert.equal(other.secrets.canOpenCard('r1', 'claude:s2'), false);
+      assert.match(await other.secrets.receive({ ...card, agent: 'claude:s2' }, answer), /no longer has the key/);
+    } finally {
+      s.done();
+    }
+  });
+
+  it('removes the key once the session read the answer', async () => {
+    const s = setup();
+    try {
+      const first = s.channel();
+      await post(first.ctx);
+      const card = s.inbox.getCard('r1');
+      const answer = await s.inbox.answer('r1', { values: { [NAME]: await sealValue(keyOf(card.body!), 'passphrase-one') } });
+      await first.secrets.receive(card, answer);
+      assert.equal(files(s.keyDir).length, 1, 'an answer received but not read yet keeps its key, since the stream hands it again after a restart');
+      first.secrets.consumed('r1', AGENT);
+      assert.deepEqual(files(s.keyDir), []);
+      assert.deepEqual(first.secrets.env(AGENT), { [NAME]: 'passphrase-one' }, 'the channel that read it keeps the value');
+    } finally {
+      s.done();
+    }
+  });
+
+  it('removes the key when the agent closes the card', async () => {
+    const s = setup();
+    try {
+      const first = s.channel();
+      await post(first.ctx);
+      await runTool(first.ctx, 'card_close', { card_id: 'r1', kind: 'retracted', outcome: 'the vault no longer needs it' });
+      assert.deepEqual(files(s.keyDir), []);
+      assert.equal(s.channel().secrets.canOpenCard('r1', AGENT), false);
+    } finally {
+      s.done();
+    }
+  });
+
+  it('drops a key older than its time limit', async () => {
+    const s = setup();
+    try {
+      await post(s.channel().ctx);
+      s.advance(SEAL_KEY_TTL_MS + 1);
+      const late = s.channel();
+      assert.equal(late.secrets.canOpenCard('r1', AGENT), false);
+      assert.deepEqual(files(s.keyDir), [], 'a new channel sweeps the stale key');
+    } finally {
+      s.done();
+    }
+  });
+});

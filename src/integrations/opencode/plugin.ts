@@ -12,6 +12,7 @@ import { herdrPlace, workspaceWatch } from '../herdr/place.ts';
 import { runTool } from '../run-tool.ts';
 import { saveAnswerImages } from '../images.ts';
 import { SecretRequests } from '../secrets.ts';
+import { sealKeyDir } from '../seal-keys.ts';
 import { cardTools } from '../tools.ts';
 
 // The parts of OpenCode's plugin API this plugin uses.
@@ -97,7 +98,8 @@ export function createPlugin(z: unknown) {
       if (!inbox) throw new Error(NO_INBOX);
       return inbox;
     };
-    const secrets = new SecretRequests();
+    // Each card's seal key also waits on disk, so an answer that reaches a session after OpenCode restarted still opens.
+    const secrets = new SecretRequests(Date.now, { keyDir: sealKeyDir() });
     // The sessions this process follows, each with its answer stream, and the answers sent but not yet read.
     const followed = new Map<string, AbortController>();
     /** This plugin's life: dispose aborts the wait for an inbox along with the streams, so a reload leaves no timer. */
@@ -151,7 +153,7 @@ export function createPlugin(z: unknown) {
           return;
         }
         if (ev.type !== 'answer') return;
-        pending.set(ev.id, () => box.ack(ev.card.id));
+        pending.set(ev.id, () => box.ack(ev.card.id).then(() => secrets.consumed(ev.card.id, ev.card.agent)));
         const sealed = await secrets.receive(ev.card, ev.answer);
         const what = `The person answered card "${ev.card.title}" (id ${ev.card.id}):\n${describeAnswer(ev.card, ev.answer, await saveAnswerImages(box, agentOf(session), ev.answer))}${sealed ? `\n${sealed}` : ''}${describeOpenCards(ev.openCards)}`;
         await send(session, `[your-attention answer ${ev.id}] ${what}`);

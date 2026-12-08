@@ -134,7 +134,7 @@ export async function runTool(ctx: ToolContext, name: string, args: Record<strin
       }
       const sealing = await ctx.secrets.prepare(card.body, (q) => inbox.secretLookup(q));
       const posted = await inbox.post({ ...card, body: sealing.body });
-      sealing.keep(posted.id, posted.createdAt);
+      await sealing.keep(posted.id, posted.createdAt, ctx.agent);
       const inherited = posted.inheritedTags ?? [];
       const tags = inherited.length ? `It took the default tags ${inherited.join(', ')}.` : 'It took no default tags.';
       const open = describeOpenCards(posted.openCards);
@@ -249,7 +249,7 @@ export async function runTool(ctx: ToolContext, name: string, args: Record<strin
     case 'card_close':
       await inbox.close(String(args['card_id']), args['kind'] as CloseKind, String(args['outcome'] ?? ''), false, agent);
       // A card the agent takes back asks for nothing more, so a command that reads its name stops waiting on it.
-      ctx.secrets.forgetCard(String(args['card_id']));
+      ctx.secrets.forgetCard(String(args['card_id']), ctx.agent);
       return 'Closed.';
     case 'card_triage_feedback': {
       const findings = Array.isArray(args['findings']) ? (args['findings'] as FeedbackFinding[]) : undefined;
