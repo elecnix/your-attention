@@ -9,7 +9,7 @@
 // command as the model wrote it.
 import fs from 'node:fs';
 import { READER_SCRIPT } from './secret-env-paths.ts';
-import { ask, readerPrefix, rewrite, socketPath } from './secret-socket.ts';
+import { ask, channelSocket, readerPrefix, rewrite } from './secret-socket.ts';
 
 interface HookInput {
   session_id?: string;
@@ -24,7 +24,7 @@ export const READER = [process.execPath, READER_SCRIPT];
 /** What the hook prints for `input`, or undefined to leave the call as it is. */
 export async function handle(mode: 'secret-pre' | 'secret-post', input: HookInput, env: NodeJS.ProcessEnv = process.env): Promise<object | undefined> {
   if (!input.session_id) return undefined;
-  const file = socketPath(input.session_id, env);
+  const file = channelSocket(input.session_id, env);
   // A value a command wrote to a file can come back through Read or another tool, so secret-post masks every tool.
   if (mode === 'secret-post') return post(file, input);
   if (input.tool_name !== 'Bash') return undefined;

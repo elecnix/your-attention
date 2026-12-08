@@ -56,3 +56,10 @@ export function secretsDir(env = process.env) {
   for (const dir of new Set(candidates)) if (fits(dir) && makes(dir)) return dir;
   return path.join(temp, name);
 }
+
+/** The folder of the sockets of a channel before 0.2.5, which a session started before an upgrade still listens in:
+ * `$XDG_RUNTIME_DIR`, or the temp folder. src/integrations/claude/secret-socket.ts names the same folder. */
+export function legacySecretsDir(env = process.env) {
+  const runtime = env.XDG_RUNTIME_DIR;
+  return path.join(runtime ? runtime : env.TMPDIR || env.TEMP || env.TMP || os.tmpdir(), `your-attention-${typeof process.getuid === 'function' ? process.getuid() : 'user'}`);
+}

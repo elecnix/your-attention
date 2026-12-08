@@ -8,16 +8,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { secretsDir } from './secrets-dir.js';
+import { legacySecretsDir, secretsDir } from './secrets-dir.js';
 
 const args = process.argv.slice(2);
 
 // The secret hooks run on every tool call, and they have nothing to do unless a channel of this user holds a grant,
-// which is when it opens its socket. Checking the folder costs far less than starting the CLI.
+// which is when it opens its socket. Checking the folder costs far less than starting the CLI. A channel before 0.2.5
+// opened its socket in another folder, and a session that started before an upgrade still runs one, so both count.
 if (args[0] === 'claude-hook' && (args[1] === 'secret-pre' || args[1] === 'secret-post')) {
-  let sockets = [];
-  try { sockets = fs.readdirSync(secretsDir()).filter((f) => f.endsWith('.sock')); } catch { /* no folder yet */ }
-  if (!sockets.length) process.exit(0);
+  const holdsSocket = (dir) => { try { return fs.readdirSync(dir).some((f) => f.endsWith('.sock')); } catch { return false; } };
+  if (![...new Set([secretsDir(), legacySecretsDir()])].some(holdsSocket)) process.exit(0);
 }
 
 /**

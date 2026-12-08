@@ -1,11 +1,13 @@
 // The Claude Code channel's socket for secrets: one token per command, and a socket that a later channel of the same
 // session took over survives the earlier channel's close.
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { spawnSync } from 'node:child_process';
-import { ask, exportLines, rewrite, serveSecrets, socketDir, socketPath } from '../../src/integrations/claude/secret-socket.ts';
+import { ask, exportLines, legacySocketDir, rewrite, serveSecrets, socketDir, socketPath } from '../../src/integrations/claude/secret-socket.ts';
 import { handle, READER } from '../../src/integrations/claude/secret-hook.ts';
 import { MASKER } from '../../src/integrations/claude/secret-env-paths.ts';
 import { SecretRequests } from '../../src/integrations/secrets.ts';
@@ -301,6 +303,59 @@ true`);
       const plain = await handle('secret-post', { session_id: 's3', tool_name: 'Bash', tool_input: { command: 'ls' }, tool_response: { stdout: 'a', stderr: '', interrupted: false, isImage: false } }, env);
       assert.equal(plain, undefined, 'a command the hook did not rewrite got no secret, so its output goes through');
     } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it('reaches a channel from before 0.2.5, which still listens in the temp folder, from the hooks of the current CLI', async () => {
+    // A session keeps the channel it started with, and its hooks start the CLI on PATH, so a session started before an
+    // upgrade to 0.2.5 runs an old channel beside new hooks. The old channel put its socket in `$XDG_RUNTIME_DIR` or the
+    // temp folder, whatever its length. This temp folder is short enough for that socket and too long for the budget
+    // socketDir keeps, so the current folder is the cache folder and the two disagree, as on a Mac whose TMPDIR sits in
+    // the home folder.
+    const dir = runtime();
+    const home = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-home-'));
+    const name = `your-attention-${process.getuid!()}`;
+    const temp = path.join(dir, 'p'.repeat(75 - dir.length - 2 - name.length));
+    const legacyDir = path.join(temp, name);
+    const session = 'old-channel';
+    const legacy = path.join(legacyDir, `${crypto.createHash('sha256').update(session).digest('hex').slice(0, 16)}.sock`);
+    const env = { TMPDIR: temp, HOME: home };
+    fs.mkdirSync(legacyDir, { recursive: true, mode: 0o700 });
+    assert.notEqual(path.dirname(socketPath(session, env)), legacyDir, 'the current folder differs from the old one');
+    // The old channel speaks the same protocol on its socket: a guard, a token, and a mask.
+    const asked: string[] = [];
+    const old = net.createServer((sock) => {
+      let buf = '';
+      sock.setEncoding('utf8');
+      sock.on('data', (chunk: string) => {
+        buf += chunk;
+        if (!buf.includes('\n')) return;
+        const req = JSON.parse(buf.slice(0, buf.indexOf('\n'))) as { op: string; value?: unknown };
+        asked.push(req.op);
+        sock.end(`${JSON.stringify(req.op === 'token' ? { token: 'old-token' } : req.op === 'mask' ? { value: 'masked by the old channel' } : {})}\n`);
+      });
+    });
+    await new Promise<void>((resolve) => old.listen(legacy, resolve));
+    try {
+      const pre = await handle('secret-pre', { session_id: session, tool_name: 'Bash', tool_input: { command: 'printf "%s" "$K"' } }, env) as { hookSpecificOutput?: { updatedInput?: { command: string } } } | undefined;
+      const command = pre?.hookSpecificOutput?.updatedInput?.command;
+      assert.ok(command, 'the hook rewrites the command for the old channel');
+      assert.ok(command.includes(legacy), 'the reader reads the old channel\'s socket');
+      assert.match(command, /old-token/);
+      const post = await handle('secret-post', { session_id: session, tool_name: 'Bash', tool_input: { command }, tool_response: { stdout: 'raw' } }, env) as { hookSpecificOutput: { updatedToolOutput: unknown } };
+      assert.equal(post.hookSpecificOutput.updatedToolOutput, 'masked by the old channel');
+      assert.deepEqual(asked, ['guard', 'token', 'mask']);
+      // The plugin runner looks in the old folder too, so it starts the CLI for this session. With an empty PATH, the
+      // CLI cannot start, so a status other than 0 shows the runner tried.
+      const runner = path.join(import.meta.dirname, '..', '..', 'bin', 'claude-plugin-runner.js');
+      const run = spawnSync(process.execPath, [runner, 'claude-hook', 'secret-post'], { env: { ...env, PATH: '' }, input: '{}', encoding: 'utf8' });
+      assert.notEqual(run.status, 0, 'the runner starts the CLI for a socket in the old folder');
+      const named = spawnSync(process.execPath, ['--input-type=module', '-e', `import { legacySecretsDir } from ${JSON.stringify(runner.replace('claude-plugin-runner.js', 'secrets-dir.js'))}; process.stdout.write(legacySecretsDir(process.env))`], { env, encoding: 'utf8' });
+      assert.equal(named.stdout, legacyDir);
+      assert.equal(legacySocketDir(env), legacyDir);
+    } finally {
+      await new Promise<void>((resolve) => old.close(() => resolve()));
+      fs.rmSync(home, { recursive: true, force: true });
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

@@ -101,9 +101,32 @@ export function socketDir(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(temp, name);
 }
 
+/** The name of the socket of `session` in a folder: a hash keeps it short. */
+function socketName(session: string): string {
+  return `${crypto.createHash('sha256').update(session).digest('hex').slice(0, 16)}.sock`;
+}
+
 /** The socket of the channel of `session`. A hash keeps the name short, and `socketDir` keeps the folder short. */
 export function socketPath(session: string, env: NodeJS.ProcessEnv = process.env): string {
-  return path.join(socketDir(env), `${crypto.createHash('sha256').update(session).digest('hex').slice(0, 16)}.sock`);
+  return path.join(socketDir(env), socketName(session));
+}
+
+/** The folder of the sockets of a channel before 0.2.5: `$XDG_RUNTIME_DIR`, or the temp folder, whatever their length.
+ * A session keeps the channel it started with, while its hooks start the CLI on PATH, so after an upgrade an old
+ * channel still listens here. */
+export function legacySocketDir(env: NodeJS.ProcessEnv = process.env): string {
+  const runtime = env['XDG_RUNTIME_DIR'];
+  return path.join(runtime ? runtime : tempFolder(env), `your-attention-${typeof process.getuid === 'function' ? process.getuid() : 'user'}`);
+}
+
+/** The socket the hooks of `session` ask: the one at `socketPath` when it exists, else the one a channel before 0.2.5
+ * opened in `legacySocketDir`, else `socketPath`. A channel binds only `socketPath`, so the short folder stays the one a
+ * current channel uses, and a session that started before the upgrade keeps its secrets until it restarts. */
+export function channelSocket(session: string, env: NodeJS.ProcessEnv = process.env): string {
+  const file = socketPath(session, env);
+  if (fs.existsSync(file)) return file;
+  const legacy = path.join(legacySocketDir(env), socketName(session));
+  return fs.existsSync(legacy) ? legacy : file;
 }
 
 /** Make the folder with mode 0700, or check that the one already there belongs to this user and nobody else can enter. */
