@@ -236,13 +236,15 @@ The browser suite needs system libraries that `npx playwright install --with-dep
 
 ## Releases
 
-A release is a version on npm and a tag that names it. `release.yml` runs on a `v*` tag and refuses one that disagrees with `package.json` or `.claude-plugin/plugin.json`. The job publishes the package to npm, and it creates the GitHub release whose tarball the Homebrew formula installs only once `npm view` answers with the version.
+A release is a version on npm and a tag that names it. `release.yml` runs on a `v*` tag and refuses one that disagrees with `package.json` or `.claude-plugin/plugin.json`. The job stages the version for the owner's approval, and a rerun after that approval creates the GitHub release whose tarball the Homebrew formula installs.
 
 The job authenticates with the OIDC token GitHub mints for it. The trusted publisher on npmjs.com specifies this workflow file, this repository and the `npm` environment in place of a stored npm token. That token also has npm sign an attestation, which ties the published tarball to this repository and this workflow run.
 
-A package setting on npmjs.com holds the trusted publisher. Enter it once under Settings → Trusted Publisher, with these values: repository `your-attention`; workflow filename `release.yml`; and environment `npm`, with `npm publish` allowed. A trust that allows only `npm stage publish` would stage every release and wait for an approval. Once a release has proven the trust, Publishing access can require two-factor authentication and disallow tokens, which stops a stored token from publishing even though the trust keeps working.
+A package setting on npmjs.com holds the trusted publisher. Enter it once under Settings → Trusted Publisher, with these values: repository `your-attention`; workflow filename `release.yml`; and environment `npm`, with `npm publish` left off so the trust allows stage publishes only.
 
-A push of a tag starts the release job. Watch it with `gh run watch --workflow release.yml`. It fails when npm already serves the version, when the tag and the version files disagree, and when npm does not serve the version five minutes after the publish.
+The owner approves each staged version on npmjs.com, and the account's passkey answers npm's check. Once a release has proven the trust, Publishing access can require two-factor authentication and disallow tokens, which stops a stored token from publishing even though the trust keeps working.
+
+A push of a tag starts the job, which stages the version and then passes, with a notice that shows the approval page's URL. It fails when the tag and the version files disagree, and when npm refuses the stage.
 
 1. Set `version` in `package.json`, and the same value in `.claude-plugin/plugin.json`, where a unit test checks it. The inbox reads its version from the package at run time, so `GET /v1/info` follows on its own.
 2. Merge that bump to `main` through a pull request, so CI has passed on the commit you publish and tag.
@@ -252,12 +254,13 @@ A push of a tag starts the release job. Watch it with `gh run watch --workflow r
    git tag -a v1.2.3 -m "v1.2.3" <merge commit> && git push origin v1.2.3
    ```
 
-   A pushed tag publishes that one commit and nothing else, and it stays where it is. `livecheck` in the tap's formula follows the releases, so the next release is the new tag.
+   A pushed tag stages that one commit and nothing else, and it stays where it is. `livecheck` in the tap's formula follows the releases, so the next release is the new tag.
+4. Watch the run with `gh run watch --workflow release.yml`. A green run has staged the version. Approve it at <https://www.npmjs.com/settings/elecnix/staged-packages>, where one passkey approves a batch of staged versions.
+5. Rerun the run once npm serves the version: `gh run rerun <run id>`. The guard sees the version served, stages nothing, and the rerun creates the GitHub release.
+6. Read what npm serves: `npm view your-attention@1.2.3 version dist.attestations` names the version and the attestation. A version that npm lists has no second publish, because npm answers `You cannot publish over the previously published versions`, so a release after a publish needs a new version number.
+7. Move the `your-attention` ref in the `elecnix/claude-plugins` marketplace from `claude-plugin` to the new tag once the GitHub release exists, as its Bellwether entry does at each release.
 
-4. Read what npm serves: `npm view your-attention@1.2.3 version dist.attestations` names the version and the attestation. A version that npm lists has no second publish, because npm answers `You cannot publish over the previously published versions`, so a release after a publish needs a new version number.
-5. Move the `your-attention` ref in the `elecnix/claude-plugins` marketplace from `claude-plugin` to the new tag once the GitHub release exists, as its Bellwether entry does at each release.
-
-A failed publish leaves the version unpublished. Rerun the failed jobs of that run with `gh run rerun --failed`, which repeats the same commit. When the commit itself is wrong, release a new version.
+A staged version is not a failure: it waits for the owner, and the rerun finishes the release. When a run goes red, the tag check or the stage itself failed; read the error, and `gh run rerun --failed` repeats it on the same commit. When the commit itself is wrong, release a new version.
 
 ## Invite codes on the hosted service
 
