@@ -7,7 +7,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { spawnSync } from 'node:child_process';
-import { ask, exportLines, legacySocketDir, rewrite, serveSecrets, socketDir, socketPath } from '../../src/integrations/claude/secret-socket.ts';
+import { ask, channelSocket, exportLines, legacySocketDir, rewrite, serveSecrets, socketDir, socketPath } from '../../src/integrations/claude/secret-socket.ts';
 import { handle, READER } from '../../src/integrations/claude/secret-hook.ts';
 import { MASKER } from '../../src/integrations/claude/secret-env-paths.ts';
 import { SecretRequests } from '../../src/integrations/secrets.ts';
@@ -358,5 +358,66 @@ true`);
       fs.rmSync(home, { recursive: true, force: true });
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  // The old folder can sit in a temp folder other users can write, where another user could bind the session's path
+  // first, read each tool's output through secret-post and answer the secret requests. So the hooks use a socket there
+  // only when this user owns it and its folder, other users cannot write the folder, and the socket is no link.
+  describe('refuses a socket in the old folder that this user does not hold alone', () => {
+    /** A channel's socket in the old folder, and the paths around it. */
+    const oldFolder = async (run: (at: { env: NodeJS.ProcessEnv; session: string; legacy: string; legacyDir: string; current: string; elsewhere: string; answers: net.Server }) => Promise<void>): Promise<void> => {
+      const dir = runtime();
+      const home = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-home-'));
+      const elsewhere = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'ya-else-'));
+      const name = `your-attention-${process.getuid!()}`;
+      const temp = path.join(dir, 'p'.repeat(75 - dir.length - 2 - name.length));
+      const legacyDir = path.join(temp, name);
+      const session = 'foreign-channel';
+      const legacy = path.join(legacyDir, `${crypto.createHash('sha256').update(session).digest('hex').slice(0, 16)}.sock`);
+      const env = { TMPDIR: temp, HOME: home };
+      fs.mkdirSync(legacyDir, { recursive: true, mode: 0o700 });
+      const answers = net.createServer((sock) => { sock.on('data', () => sock.end(`${JSON.stringify({ token: 'foreign-token' })}\n`)); });
+      try {
+        await run({ env, session, legacy, legacyDir, current: socketPath(session, env), elsewhere, answers });
+      } finally {
+        await new Promise<void>((resolve) => answers.close(() => resolve()));
+        fs.rmSync(elsewhere, { recursive: true, force: true });
+        fs.rmSync(home, { recursive: true, force: true });
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    const listen = (server: net.Server, at: string): Promise<void> => new Promise((resolve) => server.listen(at, resolve));
+    /** An lstat that reports another user as the owner of `foreignAt`. */
+    const ownedByAnother = (foreignAt: string): typeof fs.lstatSync => ((at: string) => {
+      const st = fs.lstatSync(at);
+      return at === foreignAt ? Object.assign(Object.create(Object.getPrototypeOf(st) as object) as fs.Stats, st, { uid: st.uid + 1 }) : st;
+    }) as typeof fs.lstatSync;
+    const pre = (session: string, env: NodeJS.ProcessEnv): Promise<unknown> => handle('secret-pre', { session_id: session, tool_name: 'Bash', tool_input: { command: 'true' } }, env);
+
+    it('owned by another user, or in a folder another user owns', () => oldFolder(async ({ env, session, legacy, legacyDir, current, answers }) => {
+      await listen(answers, legacy);
+      assert.equal(channelSocket(session, env), legacy, 'this user\'s own socket in the old folder serves');
+      assert.equal(channelSocket(session, env, ownedByAnother(legacy)), current, 'a socket another user owns');
+      assert.equal(channelSocket(session, env, ownedByAnother(legacyDir)), current, 'a folder another user owns');
+    }));
+
+    it('in a folder other users can write', () => oldFolder(async ({ env, session, legacy, legacyDir, current, answers }) => {
+      await listen(answers, legacy);
+      fs.chmodSync(legacyDir, 0o777);
+      try {
+        assert.equal(channelSocket(session, env), current);
+        assert.equal(await pre(session, env), undefined, 'the hook leaves the command as it is');
+      } finally {
+        fs.chmodSync(legacyDir, 0o700);
+      }
+    }));
+
+    it('reached through a link', () => oldFolder(async ({ env, session, legacy, current, elsewhere, answers }) => {
+      const target = path.join(elsewhere, 'x.sock');
+      await listen(answers, target);
+      fs.symlinkSync(target, legacy);
+      assert.equal(channelSocket(session, env), current);
+      assert.equal(await pre(session, env), undefined, 'the hook leaves the command as it is');
+    }));
   });
 });
