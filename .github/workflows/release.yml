@@ -54,34 +54,47 @@ jobs:
             exit 1
           fi
       - run: npm ci
-      - name: publish to npm
-        # npm 11.5.1 is the first release that publishes through trusted publishing. The
-        # pinned version keeps the behavior the provenance was proven with, whatever npm the
-        # Node image carries. A version npm already serves is a pass, so a rerun is safe.
+      - name: stage the publish, unless npm already serves the version
+        # npm 11.15 is the first release with staged publishing, and the pinned version keeps
+        # the behavior the trust was proven with. The trusted publisher allows stage publishes,
+        # so this command stages the version and the owner approves it on npmjs.com; a rerun
+        # after that approval finds the version served and stages nothing.
+        id: stage
         run: |
           version=$(node -p "require('./package.json').version")
           if npm view "your-attention@$version" version >/dev/null 2>&1; then
-            echo "npm already serves your-attention@$version, so nothing is published"
+            echo "npm already serves your-attention@$version, so this run stages nothing"
+            echo "served=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          npx -y npm@12 publish
-      - name: wait until npm serves the version
-        # A release is done when npm serves it, not when the publish command exits.
+          npx -y npm@12 stage publish
+          echo "served=false" >> "$GITHUB_OUTPUT"
+      - name: wait until npm serves the version, or report the stage waiting for approval
+        # A staged version is a success for this run, not a failure: the owner approves it after
+        # the run, and a rerun then finishes the release. Only npm refusing the stage fails here.
+        id: serve
         run: |
           version=$(node -p "require('./package.json').version")
+          if [ "${{ steps.stage.outputs.served }}" = "true" ]; then
+            echo "served=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           tries=0
-          while [ "$tries" -lt 30 ]; do
+          while [ "$tries" -lt 6 ]; do
             served=$(npm view "your-attention@$version" version 2>/dev/null || true)
             if [ "$served" = "$version" ]; then
               echo "npm serves your-attention@$version"
+              echo "served=true" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             tries=$((tries + 1))
             sleep 10
           done
-          echo "::error::npm did not serve your-attention@$version five minutes after the publish"
-          exit 1
+          echo "served=false" >> "$GITHUB_OUTPUT"
+          echo "::notice title=staged::your-attention@$version is staged for approval. Approve it at https://www.npmjs.com/settings/elecnix/staged-packages, then rerun this run (gh run rerun $GITHUB_RUN_ID) to create the GitHub release."
       - name: create the GitHub release
+        # A version staged for approval has no release yet; the rerun after approval makes it.
+        if: steps.serve.outputs.served == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
