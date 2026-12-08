@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 import { Inbox, type Caller } from '../../src/core/inbox.ts';
 import { sealValue } from '../../src/core/sealed.ts';
 import { GRANT_MAX_MS } from '../../src/core/secret-sources.ts';
+import { TYPED_RETENTION_MS, initialCeiling } from '../../src/core/secret-records.ts';
 import { MemoryStorage } from '../../src/core/storage.ts';
 import type { NewCard } from '../../src/core/types.ts';
 import { SECRET_MAX_AGE_MS, SecretRequests, secretMaxAge } from '../../src/integrations/secrets.ts';
@@ -104,5 +105,23 @@ describe('a value the person typed on a secret card', () => {
     assert.match(said, new RegExp(NAME));
     assert.deepEqual(s.secrets.env(AGENT), {});
     assert.notEqual(record(s).state, 'live', 'the person\'s list shows it ended');
+  });
+
+  it('ends every live record of the name when the agent revokes it, on each card that gave it', async () => {
+    const s = setup();
+    await granted(s);
+    await runTool(s.ctx, 'card_post', { id: 'k2', title: 'OpenRouter key again?', body: `root = Card([field])\nfield = widget secret ${JSON.stringify({ name: NAME })}` });
+    const second = s.inbox.getCard('k2');
+    await s.secrets.receive(second, await s.inbox.answer('k2', { values: { [NAME]: await sealValue(keyOf(second.body!), 'sk-second') } }));
+    await runTool(s.ctx, 'secret_revoke', { name: NAME });
+    assert.deepEqual(s.inbox.listSecrets(agent, AGENT).filter((r) => r.name === NAME && r.state === 'live').map((r) => r.card), []);
+  });
+});
+
+describe('the deadline of a typed value\'s record', () => {
+  it('falls back to the default when the card\'s max age is not a number of milliseconds above 0', () => {
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1, 0, '8h' as unknown as number]) {
+      assert.equal(initialCeiling('typed', T0, undefined, bad), T0 + TYPED_RETENTION_MS, String(bad));
+    }
   });
 });

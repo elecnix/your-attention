@@ -256,7 +256,7 @@ export async function runTool(ctx: ToolContext, name: string, args: Record<strin
       const name = String(args['name'] ?? '');
       const held = ctx.secrets.revokeName(agent, name);
       // The inbox's record of the value ends too, so the person's list shows the agent gave it back.
-      const live = (await inbox.secrets(agent)).secrets.filter((r) => r.name === name && r.state === 'live' && (!held?.card || r.card === held.card));
+      const live = (await inbox.secrets(agent)).secrets.filter((r) => r.name === name && r.state === 'live');
       for (const r of live) await inbox.forgetSecret(r.id, agent);
       if (!held && !live.length) return `This session holds no ${name}, so there was nothing to revoke.`;
       return `${name} is revoked: commands of this session no longer get it${live.length ? ', and the inbox\'s record of it ended' : ''}. Post a new card if you need it again.`;

@@ -55,7 +55,11 @@ export function noteOpened(record: SecretRecord, token: string): string[] {
 /** The ceiling a record starts with. A value the person typed lasts the session's grant; one a source released lasts
  * the ceiling the person chose on the card, which is at most `GRANT_MAX_MS` past the answer. */
 export function initialCeiling(kind: 'typed' | 'source', receivedAt: number, until?: number, maxAge?: number): number {
-  if (kind === 'typed') return receivedAt + Math.min(maxAge ?? TYPED_RETENTION_MS, GRANT_MAX_MS);
+  if (kind === 'typed') {
+    // A card that states no max age, or one that is not a number of milliseconds above 0, gets the default.
+    const age = typeof maxAge === 'number' && Number.isFinite(maxAge) && maxAge > 0 ? maxAge : TYPED_RETENTION_MS;
+    return receivedAt + Math.min(age, GRANT_MAX_MS);
+  }
   const asked = typeof until === 'number' && Number.isFinite(until) ? until : receivedAt + GRANT_DEFAULT_MS;
   return Math.min(asked, receivedAt + GRANT_MAX_MS);
 }
