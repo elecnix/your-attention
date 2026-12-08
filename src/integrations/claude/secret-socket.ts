@@ -101,9 +101,51 @@ export function socketDir(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(temp, name);
 }
 
+/** The name of the socket of `session` in a folder: a hash keeps it short. */
+function socketName(session: string): string {
+  return `${crypto.createHash('sha256').update(session).digest('hex').slice(0, 16)}.sock`;
+}
+
 /** The socket of the channel of `session`. A hash keeps the name short, and `socketDir` keeps the folder short. */
 export function socketPath(session: string, env: NodeJS.ProcessEnv = process.env): string {
-  return path.join(socketDir(env), `${crypto.createHash('sha256').update(session).digest('hex').slice(0, 16)}.sock`);
+  return path.join(socketDir(env), socketName(session));
+}
+
+/** The folder of the sockets of a channel before 0.2.5: `$XDG_RUNTIME_DIR`, or the temp folder, whatever their length.
+ * A session keeps the channel it started with, while its hooks start the CLI on PATH, so after an upgrade an old
+ * channel still listens here. */
+export function legacySocketDir(env: NodeJS.ProcessEnv = process.env): string {
+  const runtime = env['XDG_RUNTIME_DIR'];
+  return path.join(runtime ? runtime : tempFolder(env), `your-attention-${typeof process.getuid === 'function' ? process.getuid() : 'user'}`);
+}
+
+/** Whether the socket of a channel before 0.2.5 at `file` is this user's alone: this user owns the socket and its
+ * folder, other users cannot write the folder, and neither is a link. The old folder can sit in a temp folder every
+ * local user can write, such as /tmp, where another user could bind a session's path first, read each tool's output
+ * through secret-post and answer its secret requests. A folder only this user can write keeps the socket from being
+ * swapped after the check. */
+function heldAlone(file: string, lstat: typeof fs.lstatSync): boolean {
+  if (typeof process.getuid !== 'function') return false;
+  const uid = process.getuid();
+  try {
+    const dir = lstat(path.dirname(file));
+    const sock = lstat(file);
+    return dir.isDirectory() && dir.uid === uid && (dir.mode & 0o022) === 0
+      && sock.isSocket() && sock.uid === uid;
+  } catch {
+    return false;
+  }
+}
+
+/** The socket the hooks of `session` ask: the one at `socketPath` when it exists, else the one a channel before 0.2.5
+ * opened in `legacySocketDir` when this user holds it alone, else `socketPath`. A channel binds only `socketPath`, so the
+ * short folder stays the one a current channel uses, and a session that started before the upgrade keeps its secrets
+ * until it restarts. `lstat` is for a test that needs a file another user owns. */
+export function channelSocket(session: string, env: NodeJS.ProcessEnv = process.env, lstat: typeof fs.lstatSync = fs.lstatSync): string {
+  const file = socketPath(session, env);
+  if (fs.existsSync(file)) return file;
+  const legacy = path.join(legacySocketDir(env), socketName(session));
+  return heldAlone(legacy, lstat) ? legacy : file;
 }
 
 /** Make the folder with mode 0700, or check that the one already there belongs to this user and nobody else can enter. */
