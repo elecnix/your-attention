@@ -10,7 +10,7 @@ import type { Card } from '../../src/core/types.ts';
 import { base32Encode, totp } from '../../src/core/otp.ts';
 import { seal } from '../../web/sealed.js';
 import { setHome } from '../home-env.ts';
-import { start, until, type Harness } from './harness.ts';
+import { start, triage, until, type Harness } from './harness.ts';
 
 let h: Harness;
 // A minute of the ask schedule lasts 100 ms here, so the asks land at 200, 500 and 1000 ms.
@@ -334,6 +334,42 @@ describe('the pi extension', () => {
     // Its own kind of entry is what tells a session this is not the person: an announcement starts no turn of its own.
     assert.equal(note.options?.triggerTurn, undefined, 'an idle session is not started for an announcement');
     assert.equal(sent.filter((m) => m.text.includes('Show the link, not the number.')).length, 0, 'and it never arrives as a user message');
+  });
+
+  it('starts a turn on an idle session for a card triage sent back, and acknowledges it once the model reads it', async () => {
+    // A return asks the session to revise the card and post it again. An announcement waits for the next turn, which an
+    // idle session never starts, so the card would wait on a revision nobody knows is due.
+    idle = true;
+    const t = await triage(h, 'triage-pi-return');
+    try {
+      await tools.get('card_post')!.execute('call-ret', { id: 'pi-returned', title: 'Ship the export?', text: 'A card.' }, undefined, undefined, ctx);
+      await t.verdictOn('pi-returned', 'return', 'Say which export, and what the command prints.');
+    } finally {
+      t.close();
+    }
+    const msg = await delivered('sent back card pi-returned');
+    assert.match(msg.text, /^\[your-attention pi-returned@\d+\] Triage sent back card pi-returned \("Ship the export\?"\): Say which export, and what the command prints\./);
+    assert.equal(msg.options?.deliverAs, 'steer', 'an idle session starts a turn for it');
+    assert.equal(announced.filter((n) => n.message.content.includes('pi-returned')).length, 0, 'it is not queued as an announcement');
+    // The inbox stops sending the return once the model's context holds its notice.
+    await handlers.get('context')?.({ messages: [{ role: 'user', content: msg.text }] }, ctx);
+    await until(async () => ((await h.card('pi-returned')) as Card & { returnNotices?: { readAt?: number }[] }).returnNotices?.every((n) => n.readAt !== undefined) || undefined);
+  });
+
+  it('starts a turn on an idle session for triage advice on a card it let through', async () => {
+    idle = true;
+    const t = await triage(h, 'triage-pi-advice');
+    try {
+      await tools.get('card_post')!.execute('call-adv', { id: 'pi-advised', title: 'Merge the fix?', text: 'A card.' }, undefined, undefined, ctx);
+      await t.verdictOn('pi-advised', 'pass', '', 5000, 'Link the pull request in the title.');
+    } finally {
+      t.close();
+    }
+    const msg = await delivered('Link the pull request in the title.');
+    assert.match(msg.text, /^\[your-attention\] triage-pi-advice let card pi-advised \("Merge the fix\?"\) through to the person, with advice/);
+    assert.equal(msg.options?.deliverAs, 'steer', 'an idle session starts a turn for it');
+    assert.equal(announced.filter((n) => n.message.content.includes('pi-advised')).length, 0, 'it is not queued as an announcement');
+    await tools.get('card_close')!.execute('call-adv-close', { card_id: 'pi-advised', kind: 'retracted', outcome: 'The advice test is over.' }, undefined, undefined, ctx).catch(() => {});
   });
 });
 

@@ -67,7 +67,7 @@ export async function start(extra: Partial<ServeOptions> = {}): Promise<Harness>
 
 /** A card.created extension on its own connection, which answers the hook for one card as triage does. Each turn of the
  * stream gives the next hook call, and `verdict` answers it, so a test reads or returns one card at a time. */
-export async function triage(h: Harness, name = 'triage'): Promise<{ verdict(verdict: 'pass' | 'return' | 'hold', reason: string): Promise<void>; verdictOn(card: string, verdict: 'pass' | 'return' | 'hold', reason: string, ms?: number): Promise<void>; close(): void }> {
+export async function triage(h: Harness, name = 'triage'): Promise<{ verdict(verdict: 'pass' | 'return' | 'hold', reason: string): Promise<void>; verdictOn(card: string, verdict: 'pass' | 'return' | 'hold', reason: string, ms?: number, advice?: string): Promise<void>; close(): void }> {
   const token = fs.readFileSync(path.join(h.home, 'extension-token'), 'utf8').trim();
   const ctl = new AbortController();
   const res = await fetch(`${h.server.url}/v1/extensions/stream?name=${name}&hooks=card.created&policy=fail-open&timeoutMs=120000&screen=new`, { headers: { authorization: `Bearer ${token}` }, signal: ctl.signal });
@@ -123,8 +123,9 @@ export async function triage(h: Harness, name = 'triage'): Promise<{ verdict(ver
     await waitCall(ms, what);
     return calls.shift()!;
   };
-  const answer = async (ev: { request: string }, v: string, reason: string): Promise<void> => {
-    const r = await fetch(`${h.server.url}/v1/hooks/${ev.request}`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ verdict: v, reason }) });
+  // A pass can carry advice, which the inbox gives the card's agent once the card reaches the person.
+  const answer = async (ev: { request: string }, v: string, reason: string, advice?: string): Promise<void> => {
+    const r = await fetch(`${h.server.url}/v1/hooks/${ev.request}`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ verdict: v, reason, ...(advice === undefined ? {} : { advice }) }) });
     if (r.status !== 200) throw new Error(`the hook answered ${r.status}`);
   };
   return {
@@ -133,7 +134,7 @@ export async function triage(h: Harness, name = 'triage'): Promise<{ verdict(ver
     // leaves the others pending: a verdict sent to the wrong card closes a card the test never meant to return.
     // A call for another card can always be pending, so the wait for the one this caller names has a deadline of its own:
     // a card id no hook call carries fails here, rather than waiting on a socket until the runner gives up.
-    async verdictOn(card, v, reason, ms = 5000) {
+    async verdictOn(card, v, reason, ms = 5000, advice) {
       // Only the call this card carries leaves `calls`: a wait that gave up on its deadline wakes once more when a
       // later frame arrives, and must not spend a call another wait is still to read.
       let live = true;
@@ -147,7 +148,7 @@ export async function triage(h: Harness, name = 'triage'): Promise<{ verdict(ver
         }
       };
       const ev = await within(mine(), ms, `a hook call for card ${card}`, () => { live = false; });
-      await answer(ev, v, reason);
+      await answer(ev, v, reason, advice);
     },
     close: () => ctl.abort(),
   };

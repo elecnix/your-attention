@@ -226,22 +226,27 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
       void client.stream(agent, async (ev) => {
         // A new rule may move the next ask, or turn the asks on or off.
         if (ev.type === 'settings') return asks.resync();
-        if (ev.type === 'guidance' || ev.type === 'returned' || ev.type === 'advice') {
+        if (ev.type === 'guidance') {
+          // Guidance is reference material the model follows when it next acts, so it waits for that turn.
+          announce(`[your-attention] The person approved new card guidance, version ${ev.guidance.version}. Follow it from now on:\n${ev.guidance.text}`, { guidance: String(ev.guidance.version) });
+          return;
+        }
+        if (ev.type === 'returned' || ev.type === 'advice') {
+          // A return asks the session to revise the card and post it again, and advice may ask it to patch the card, so
+          // each starts a turn on an idle session, as the Claude Code channel's push does. An announcement would wait for
+          // a turn that an idle session never starts, and the card would wait on a revision nobody knows is due.
           // A return's note names its receipt, as an answer's and a notice's do, because the acknowledgment waits until that
           // text appears in the model's context.
-          const note = ev.type === 'guidance'
-            ? `[your-attention] The person approved new card guidance, version ${ev.guidance.version}. Follow it from now on:\n${ev.guidance.text}`
-            : ev.type === 'returned' ? `[your-attention ${ev.id}] ${describeReturned(ev)}`
-              : `[your-attention] ${describeAdvice(ev)}`;
-          announce(note, ev.type === 'guidance' ? { guidance: String(ev.guidance.version) } : { card_id: ev.card.id });
+          const note = ev.type === 'returned' ? `[your-attention ${ev.id}] ${describeReturned(ev)}` : `[your-attention] ${describeAdvice(ev)}`;
           // A return reaches this session on each connection until the model's context holds its notice, as a notice of a
-          // change of hands does, so the acknowledgment waits for the receipt instead of going out with the announcement.
-          if (ev.type === 'returned') {
-            // The notice's own return, not the card's newest close: the card may have been handed over and returned again
-            // since, and that later close names another session's notice.
-            const at = ev.at;
-            if (at !== undefined) pending.set(ev.id, () => client.ackReturn({ card: { id: ev.card.id }, at }, ev));
-          }
+          // change of hands does, so the acknowledgment waits for the receipt instead of going out with the message.
+          // The notice's own return, not the card's newest close: the card may have been handed over and returned again
+          // since, and that later close names another session's notice.
+          const at = ev.type === 'returned' ? ev.at : undefined;
+          if (at !== undefined) pending.set(ev.id, () => client.ackReturn({ card: { id: ev.card.id }, at }, ev));
+          const what = ev.type === 'returned' ? `the return of card ${ev.card.id}` : `the advice on card ${ev.card.id}`;
+          // A message the session never took is never acknowledged, so the inbox sends the return again on the next connection.
+          if (!await deliver(note, ctx.isIdle() ? 'steer' : 'followUp', what)) pending.delete(ev.id);
           return;
         }
         if (ev.type === 'card' || ev.type === 'reassigned' || ev.type === 'handed-over' || ev.type === 'forwarded') {
