@@ -1,8 +1,12 @@
 name: release
 
 # A tag that names the version package.json declares is the release: it publishes the
-# package to npm when NPM_TOKEN is set, then creates the GitHub release whose tag the
+# package to npm through trusted publishing, then creates the GitHub release whose tag the
 # Homebrew formula and livecheck read. Nothing here runs on a branch.
+#
+# npm trusts this file, this repository and the npm environment, and takes the job's OIDC
+# token in place of a stored token, so no NPM_TOKEN exists and nobody approves a stage. The
+# trust names the workflow filename alone, so this file keeps its name.
 
 on:
   push:
@@ -10,44 +14,80 @@ on:
 
 permissions:
   contents: write
-  # npm publish --provenance signs an attestation with the job's OIDC token.
+  # npm trades this token for the right to publish, and signs the provenance with it.
   id-token: write
+
+# A publish is never cancelled halfway, because nobody knows how much of it landed.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   release:
     name: release
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # The trusted publisher names this environment. A repository rule keeps its deployments
+    # to v* tags, so only a tag can use it.
+    environment: npm
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
         with:
           persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5.0.0
         with:
-          node-version: 22
+          node-version: 24
           registry-url: https://registry.npmjs.org
-          cache: npm
-      - name: the tag names the version package.json declares
+          # A release build takes no cache: the tarball is the one artifact nobody can retry cheaply.
+      - name: the tag names the version both files declare
         # A tag on a commit whose version says something else ships a package nobody can
         # identify, and the formula then pins a URL that never existed. Fail before that.
         run: |
           version=$(node -p "require('./package.json').version")
+          plugin=$(node -p "require('./.claude-plugin/plugin.json').version")
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "::error::the tag $GITHUB_REF_NAME does not match the version $version in package.json"
             exit 1
           fi
+          if [ "$plugin" != "$version" ]; then
+            echo "::error::.claude-plugin/plugin.json declares $plugin, not $version"
+            exit 1
+          fi
+      - run: npm ci
       - name: publish to npm
-        # The guard is a shell test, not a step condition: GitHub refuses to read `secrets` in an
-        # `if`, and that refusal is a startup failure, which runs no step at all.
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        # npm 11.5.1 is the first release that publishes through trusted publishing. The
+        # pinned version keeps the behavior the provenance was proven with, whatever npm the
+        # Node image carries. A version npm already serves is a pass, so a rerun is safe.
         run: |
-          if [ -z "${NODE_AUTH_TOKEN}" ]; then
-            echo "NPM_TOKEN is not set: skipping the npm publish, and creating the release alone"
+          version=$(node -p "require('./package.json').version")
+          if npm view "your-attention@$version" version >/dev/null 2>&1; then
+            echo "npm already serves your-attention@$version, so nothing is published"
             exit 0
           fi
-          npm publish --provenance --access public
+          npx -y npm@12 publish
+      - name: wait until npm serves the version
+        # A release is done when npm serves it, not when the publish command exits.
+        run: |
+          version=$(node -p "require('./package.json').version")
+          tries=0
+          while [ "$tries" -lt 30 ]; do
+            served=$(npm view "your-attention@$version" version 2>/dev/null || true)
+            if [ "$served" = "$version" ]; then
+              echo "npm serves your-attention@$version"
+              exit 0
+            fi
+            tries=$((tries + 1))
+            sleep 10
+          done
+          echo "::error::npm did not serve your-attention@$version five minutes after the publish"
+          exit 1
       - name: create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --generate-notes --title "$GITHUB_REF_NAME" --verify-tag
+        run: |
+          # A rerun finds the release it made last time.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "the GitHub release $GITHUB_REF_NAME already exists"
+            exit 0
+          fi
+          gh release create "$GITHUB_REF_NAME" --generate-notes --title "$GITHUB_REF_NAME" --verify-tag
