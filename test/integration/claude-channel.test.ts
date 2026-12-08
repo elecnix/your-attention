@@ -50,7 +50,7 @@ async function sealThrough(client: McpClient, id: string, name: string, value: s
 describe('the Claude Code channel', () => {
   it('offers the card tools', async () => {
     const { tools } = await mcp.listTools();
-    assert.deepEqual(tools.map((t) => t.name).sort(), ['card_close', 'card_guidance', 'card_otp', 'card_patch', 'card_post', 'card_read', 'card_search', 'card_status', 'card_tag', 'card_tags', 'card_template_save', 'card_triage_feedback', 'card_widget_save', 'settings']);
+    assert.deepEqual(tools.map((t) => t.name).sort(), ['card_close', 'card_guidance', 'card_otp', 'card_patch', 'card_post', 'card_read', 'card_search', 'card_status', 'card_tag', 'card_tags', 'card_template_save', 'card_triage_feedback', 'card_widget_save', 'secret_revoke', 'settings']);
   });
 
   it('tells the session that its AskUserQuestion also becomes a card, and triage may send a weak one back', () => {
