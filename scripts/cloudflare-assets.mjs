@@ -1,6 +1,7 @@
 // Gathers the built-in page and the OpenUI browser bundle into .cloudflare/assets for wrangler.
 import fs from 'node:fs';
 import path from 'node:path';
+import { PRISM_SCRIPTS } from '../web/highlight.js';
 
 const out = path.resolve('.cloudflare/assets');
 fs.rmSync(out, { recursive: true, force: true });
@@ -15,4 +16,7 @@ for (const f of fs.readdirSync(vendor)) fs.copyFileSync(path.join(vendor, f), pa
 fs.copyFileSync(path.resolve('node_modules/qrcode-generator/dist/qrcode.mjs'), path.join(out, 'vendor', 'qrcode.mjs'));
 // The diagram renderer, the version the inbox checks diagrams with.
 fs.copyFileSync(path.resolve('node_modules/mermaid/dist/mermaid.min.js'), path.join(out, 'vendor', 'mermaid.min.js'));
+// The highlighter that colors fenced code, and its languages.
+fs.mkdirSync(path.join(out, 'vendor', 'prism'));
+for (const f of PRISM_SCRIPTS) fs.copyFileSync(path.resolve('node_modules/prismjs/components', f), path.join(out, 'vendor', 'prism', f));
 console.log(`assets in ${out}`);

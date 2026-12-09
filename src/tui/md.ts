@@ -125,7 +125,9 @@ function block(doc: Doc, b: MdNode, ctx: MdContext, pad: Span[], width: number, 
     return;
   }
   if (b.type === 'pre') {
-    const code = b.children.map((c) => (typeof c === 'string' ? c : c.children.join(''))).join('');
+    // The page may color the code with a span per token, and the terminal draws only its text.
+    const textOf = (n: MdNode | string): string => (typeof n === 'string' ? n : n.children.map(textOf).join(''));
+    const code = b.children.map(textOf).join('');
     codeBlock(doc, code, pad, ctx.theme);
     return;
   }

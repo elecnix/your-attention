@@ -9,6 +9,7 @@ import { FileBlobs, localFile } from '../adapters/files.ts';
 import { guardedFetch, privateAddress as askResolver } from '../adapters/addresses.ts';
 import { advertise, type Advertisement } from '../adapters/mdns.ts';
 import { checkMermaid } from '../adapters/mermaid.ts';
+import { PRISM_SCRIPTS } from '../../web/highlight.js';
 import { bodyErrors, fallbackBody } from '../adapters/openui-body.ts';
 import { SqliteStorage } from '../adapters/sqlite.ts';
 import { randomId } from '../core/crypto.ts';
@@ -49,6 +50,8 @@ export const VENDOR_FILES: Record<string, string> = {
   'qrcode.mjs': fileURLToPath(import.meta.resolve('qrcode-generator')),
   // The renderer the page draws diagrams with, the version the inbox checks them with.
   'mermaid.min.js': fileURLToPath(import.meta.resolve('mermaid/dist/mermaid.min.js')),
+  // The highlighter that colors fenced code, and its languages, in the order web/index.html loads them.
+  ...Object.fromEntries(PRISM_SCRIPTS.map((f) => [`prism/${f}`, fileURLToPath(import.meta.resolve(`prismjs/components/${f}`))])),
 };
 
 export interface ServeOptions {
