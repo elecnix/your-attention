@@ -1,5 +1,7 @@
 export const IMAGE_TYPES: string[];
 export const IMAGE_LIMIT_BYTES: number;
+/** The event a draft's thumbnail sends to open its image full screen; its detail is `{src, alt, from}`. */
+export const ZOOM_IMAGE_EVENT: string;
 export const IMAGE_COUNT_LIMIT: number;
 export const IMAGE_TOTAL_BYTES: number;
 export function imageFiles(clipboard: { items?: ArrayLike<{ kind: string; type: string; getAsFile(): unknown }> } | null | undefined): { type: string; size: number; name: string }[];

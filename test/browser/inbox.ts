@@ -38,6 +38,8 @@ export interface TestInbox {
   home: string;
   /** Open the page signed in, as the owner. */
   open(page: Page): Promise<void>;
+  /** Open the page signed in, then the card with this title from the queue, and wait until the card pane shows it. */
+  openCard(page: Page, title: string): Promise<void>;
   /** The whole cards and answers, as the inbox stores them. The page reads summaries from GET /v1/state, and each card it opens. */
   state(): Promise<{ cards: Card[]; states: Record<string, string>; answers: Record<string, { values: Record<string, unknown>; comment: string }> }>;
   /** One card and its answer, as the owner's `GET /v1/cards/<id>` returns them, draft included. */
@@ -65,13 +67,19 @@ export async function startInbox(opts: { usage?: boolean; pinPrompt?: boolean; a
   if (!opts.pinPrompt) server.inbox.pin.setNeverAsk(true);
   const agent = new Client({ url: server.url, token: fs.readFileSync(path.join(home, 'agent-token'), 'utf8').trim() });
   const stops: (() => void)[] = [];
+  const open = async (page: Page) => {
+    await page.goto(`${server.url}/#token=${server.ownerToken}`);
+    await page.locator('.bar .pill.on').waitFor();
+  };
   return {
     server,
     agent,
     home,
-    async open(page) {
-      await page.goto(`${server.url}/#token=${server.ownerToken}`);
-      await page.locator('.bar .pill.on').waitFor();
+    open,
+    async openCard(page, title) {
+      await open(page);
+      await page.locator('.q', { hasText: title }).click();
+      await page.locator('.card-title').filter({ hasText: title }).first().waitFor();
     },
     async state() {
       return server.inbox.state() as unknown as Awaited<ReturnType<TestInbox['state']>>;

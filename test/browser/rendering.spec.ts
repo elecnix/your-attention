@@ -53,8 +53,8 @@ test('an image with a description shows it as a caption, and an image with only 
   await expect(figures.nth(4).locator('figcaption')).toHaveCount(0);
   // The image keeps its alt and the tooltip stays, so the caption is not read twice.
   await expect(figures.nth(0).locator('img')).toHaveAttribute('alt', 'The queue grouped by agent');
-  await expect(figures.nth(0).locator('a')).toHaveAttribute('title', 'The queue grouped by agent');
-  await expect(figures.nth(1).locator('a')).toHaveAttribute('title', 'b.png');
+  await expect(figures.nth(0).locator('.image-open')).toHaveAttribute('title', 'The queue grouped by agent');
+  await expect(figures.nth(1).locator('.image-open')).toHaveAttribute('title', 'b.png');
   await expect(caption).toHaveAttribute('aria-hidden', 'true');
   // The caption reads in the card's body color, at the body size.
   const style = (selector: string) => page.locator(selector).first().evaluate((el) => { const s = getComputedStyle(el); return [s.color, s.fontSize]; });
