@@ -1703,6 +1703,8 @@ A button with a focus icon is at the top right of the open card, and Command+per
 
 **Skip for now** answers the skip key that `web/shortcuts.js` declares in `SKIP_KEY`, with the modifiers that key lists for each platform. The next card opens in queue order.
 
+Command+J on a Mac or Control+J elsewhere opens the card before the one on screen, and Command+K or Control+K opens the card after it, in queue order. The keys work in focus mode only. Each card they open is a step in the browser's history, as a card opened from a link is. Unlike Skip for now, they never wrap around. A step past either end of the queue opens nothing. Even there the page takes the key, which keeps the browser's own Command+J from opening its downloads. A key held down steps once, and the other platform's modifier does nothing. A key pressed in a field belongs to the field, as the skip key's does.
+
 The button's tooltip spells the key while the pointer rests on the button or the keyboard focuses it, drawn as the page draws an icon's tooltip. It takes no room, so the button measures as it does without a key, and it stays out of the button's name, so a screen reader reads the label alone. A key pressed in a field belongs to the field. The shortcut does nothing there.
 
 Focus mode belongs to the page, not to one card. An answer, a dismissal, Skip for now, a link to another card and the back button open the next card as they do outside focus mode, and that card fills the screen with focus still on, scrolled to its top. A link inside a card keeps focus on and opens the linked card, because the person follows it to keep reading. When no card waits, the pane says that nothing needs you, full screen, with the focus button at the top right, and the next card that arrives opens there.
@@ -1757,7 +1759,7 @@ The open card marks each match it draws with the fill of the queue's `<mark>`, i
 
 A card that brings its own HTML keeps its marks outside the frame. The frame runs with `sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"`, without `allow-same-origin`, under `default-src 'none'`, so the page cannot read the frame's text and the search never reaches inside it. Sending the query into the frame would hand the person's words to the agent's own script, so the page does not.
 
-Command+K on a Mac and Control+K elsewhere focus the field and select its text, from anywhere on the page. The open card's fields keep their text. The other modifier does nothing here, because Control+K deletes to the end of the line in a Mac text field. Escape clears the field and gives focus back. The terminal client has no search field yet.
+Command+K on a Mac and Control+K elsewhere focus the field and select its text, from anywhere on the page. Focus mode hides the field, and there the same key opens the card after the one on screen instead. The open card's fields keep their text. The other modifier does nothing here, because Control+K deletes to the end of the line in a Mac text field. Escape clears the field and gives focus back. The terminal client has no search field yet.
 
 ## Discovery
 

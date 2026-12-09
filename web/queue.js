@@ -375,6 +375,14 @@ export function after(order, id) {
   return (rest[0] || {}).id || null;
 }
 
+/** The card one step before (-1) or after (1) this one, in the order the queue shows, or null past either end and for a
+ * card the queue does not list. Unlike `after`, it never wraps: the keys that step through cards stop at the first and the last. */
+export function beside(order, id, step) {
+  const i = order.findIndex((c) => c.id === id);
+  if (i < 0) return null;
+  return (order[i + step] || {}).id || null;
+}
+
 /** How many cards a queue draws, which is what a search above it counts. A card in `in-triage` has no row and no
  * heading, so the count leaves it out: a count that promises a card the list refuses to draw is a lie. */
 export const drawnCards = (queue) => Object.keys(queue.groupOf).length;
