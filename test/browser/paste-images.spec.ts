@@ -78,7 +78,7 @@ for (const how of ['paste', 'drop'] as const) {
   });
 }
 
-test('clicking a thumbnail opens the full image in a new tab, before and after sending', async ({ page }) => {
+test('a draft thumbnail opens the full image in a new tab, and once sent the image opens full screen on the card', async ({ page }) => {
   const card = await openCard(page, 'pi-5', 'Open an image');
   await putFiles(page, '.focus-card textarea', [{ type: 'image/png', name: 'big.png' }]);
   const draft = page.waitForEvent('popup');
@@ -92,9 +92,12 @@ test('clicking a thumbnail opens the full image in a new tab, before and after s
   const row = page.locator('.q', { hasText: 'Open an image' });
   await expect(row.locator('.ico.open, .ico.open-filled')).toHaveCount(0);
   await row.click();
-  const sent = card.locator('.gallery a[target=_blank]');
+  const sent = card.locator('.gallery .image-open');
   await expect(sent).toHaveCount(1);
-  const answered = page.waitForEvent('popup');
   await sent.click();
-  expect((await answered).url()).toContain('/v1/attachments/pi-5.a0.');
+  const zoomed = page.locator('dialog.image-zoom .image-zoomed > img');
+  await expect(zoomed).toHaveAttribute('src', /\/v1\/attachments\/pi-5\.a0\./);
+  await expect.poll(() => zoomed.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('dialog.image-zoom')).toBeHidden();
 });

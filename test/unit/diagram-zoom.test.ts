@@ -1,7 +1,7 @@
 // A click on a diagram opens it full screen. These are the parts that decide its size and copy its SVG, without a browser.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { naturalSize, zoomSize, zoomedSvg } from '../../web/zoom.js';
+import { imageSize, naturalSize, zoomSize, zoomedSvg } from '../../web/zoom.js';
 
 const svg = (id: string, viewBox: string) =>
   `<svg id="${id}" width="100%" viewBox="${viewBox}" style="max-width: 300px;"><style>#${id} .node rect{fill:red}</style>`
@@ -56,5 +56,18 @@ describe('zoomedSvg', () => {
   });
   it('returns an SVG with no id unchanged', () => {
     assert.equal(zoomedSvg('<svg viewBox="0 0 1 1"></svg>'), '<svg viewBox="0 0 1 1"></svg>');
+  });
+});
+
+describe('imageSize', () => {
+  it('shrinks a picture larger than the screen until it fits both ways, and keeps its aspect ratio', () => {
+    assert.deepEqual(imageSize({ width: 3000, height: 2000 }, { width: 1200, height: 900 }), { width: 1200, height: 800 });
+    assert.deepEqual(imageSize({ width: 1000, height: 2000 }, { width: 1200, height: 900 }), { width: 450, height: 900 });
+  });
+  it('opens a picture that fits the screen at its own size, since a larger one would blur', () => {
+    assert.deepEqual(imageSize({ width: 600, height: 400 }, { width: 1200, height: 900 }), { width: 600, height: 400 });
+  });
+  it('answers null for a picture that has not loaded', () => {
+    assert.equal(imageSize({ width: 0, height: 0 }, { width: 1200, height: 900 }), null);
   });
 });

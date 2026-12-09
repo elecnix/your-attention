@@ -1,5 +1,5 @@
-// A click on a diagram opens it full screen. This file decides the size it opens at and copies its SVG. The page uses it,
-// and the unit tests read it without a browser.
+// A click on a diagram or an image opens it full screen. This file decides the size it opens at and copies a diagram's SVG.
+// The page uses it, and the unit tests read it without a browser.
 
 /** The width and height of a mermaid SVG, from its viewBox, or null when it has none to read. */
 export function naturalSize(svg) {
@@ -24,4 +24,13 @@ export function zoomedSvg(svg) {
   if (!id) return svg;
   const name = id[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return svg.replace(new RegExp(`${name}(?![0-9])`, 'g'), `${id[1]}-zoom`);
+}
+
+/** The size a picture of `natural` size opens at on a `screen`. It keeps its aspect ratio and shrinks until it fits both
+ * ways, but never grows past its own size, where a photo or a screenshot would blur. Null for a picture that has not
+ * loaded, whose size is not known yet. */
+export function imageSize(natural, screen) {
+  if (!(natural.width > 0 && natural.height > 0)) return null;
+  const scale = Math.min(screen.width / natural.width, screen.height / natural.height, 1);
+  return { width: Math.round(natural.width * scale), height: Math.round(natural.height * scale) };
 }

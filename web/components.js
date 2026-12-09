@@ -9,7 +9,7 @@ import { SESSION_LINK, codeBlock, renderInline, renderMarkdown } from './markdow
 import { highlightCode } from './highlight.js';
 import { copyText, installCopy } from './copy.js';
 import { groupCode, readSignIn } from './sign-in.js';
-import { naturalSize, zoomSize, zoomedSvg } from './zoom.js';
+import { imageSize, naturalSize, zoomSize, zoomedSvg } from './zoom.js';
 import { CEILINGS, DEFAULT_CEILING, clock, DISMISS, GRANT_IDLE_MS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, sealedNowhere, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
 
 import { agentName, presenceOf, triageState, waitingAnswer } from './queue.js';
@@ -169,34 +169,55 @@ export function Diagram({ source }) {
     h(ZoomableDiagram, { svg: drawn.svg }));
 }
 
-// A drawn diagram is a button that opens it full screen. The overlay shows the same SVG on the page background, as large as
-// the screen fits. A click or a tap anywhere, Escape or the back button closes it, and the page is where the person left it.
+// A drawn diagram is a button that opens it full screen, in the overlay an image opens in too.
 function ZoomableDiagram({ svg }) {
   const [open, setOpen] = React.useState(false);
   const button = React.useRef(null);
+  const zoomed = React.useMemo(() => zoomedSvg(svg), [svg]);
+  const size = (_el, room) => {
+    const natural = naturalSize(zoomed);
+    return natural ? zoomSize(natural, room) : room;
+  };
+  return h(React.Fragment, null,
+    h('button', { ref: button, type: 'button', className: 'diagram-open', 'aria-label': 'Open the diagram full screen', title: 'Open the diagram full screen',
+      onClick: (e) => { e.stopPropagation(); setOpen(true); }, dangerouslySetInnerHTML: { __html: svg } }),
+    open ? h(ZoomOverlay, { kind: 'diagram', size, returnFocus: button, onClosed: () => setOpen(false), holder: { dangerouslySetInnerHTML: { __html: zoomed } } }) : null);
+}
+
+// The size a picture opens at: shrunk to fit the screen, and its own size when it fits. Until it loads, its size is unknown.
+const imageFit = (el, room) => {
+  const img = el.querySelector('img');
+  return img ? imageSize({ width: img.naturalWidth, height: img.naturalHeight }, room) : null;
+};
+/** An image of a card, full screen. */
+const ZoomedImage = ({ src, alt, returnFocus, onClosed }) => h(ZoomOverlay, { kind: 'image', size: imageFit, returnFocus, onClosed }, h('img', { src, alt }));
+
+// The full-screen view a diagram or an image opens in. The overlay shows it on the page background, at the size `size`
+// answers for the room the screen has. A click or a tap anywhere, Escape or the back button closes it, and the page is
+// where the person left it, with focus back on what opened it.
+function ZoomOverlay({ kind, size, returnFocus, onClosed, holder: holderProps = null, children = null }) {
   const dialog = React.useRef(null);
   const holder = React.useRef(null);
   const close = React.useRef(null);
   const endRef = React.useRef(() => {});
-  const zoomed = React.useMemo(() => zoomedSvg(svg), [svg]);
   React.useEffect(() => {
-    if (!open) return undefined;
     const el = dialog.current;
     const y = window.scrollY;
     let done = false;
     // The back button closes the overlay, so opening it adds a step to the browser's history with the same address.
-    history.pushState({ ...(history.state || {}), diagram: true }, '', location.href);
+    history.pushState({ ...(history.state || {}), zoom: true }, '', location.href);
     el.showModal();
     close.current?.focus({ preventScroll: true });
     const fit = () => {
-      const natural = naturalSize(zoomed);
       const style = getComputedStyle(el);
       const room = { width: el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight), height: el.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) };
-      const size = natural ? zoomSize(natural, room) : room;
-      holder.current.style.width = `${size.width}px`;
-      holder.current.style.height = `${size.height}px`;
+      const box = size(holder.current, room);
+      holder.current.style.width = box ? `${box.width}px` : '';
+      holder.current.style.height = box ? `${box.height}px` : '';
     };
     fit();
+    // A picture tells its size once it loads. A load does not bubble, so the holder hears it while it travels down.
+    holder.current.addEventListener('load', fit, true);
     const end = (fromHistory) => {
       if (done) return;
       done = true;
@@ -205,25 +226,22 @@ function ZoomableDiagram({ svg }) {
       if (el.open) el.close();
       if (!fromHistory) history.back();
       window.scrollTo(window.scrollX, y);
-      button.current?.focus({ preventScroll: true });
-      setOpen(false);
+      returnFocus?.current?.focus({ preventScroll: true });
+      onClosed();
     };
     const popped = () => end(true);
     endRef.current = () => end(false);
     window.addEventListener('popstate', popped);
     window.addEventListener('resize', fit);
     return () => end(false);
-  }, [open]);
+  }, []);
   // A click inside a card's option must not pick the option, and Escape belongs to the overlay alone, not to the page's
   // shortcut that ends focus mode or clears the pane.
   const shut = (e) => { e.stopPropagation(); e.preventDefault(); endRef.current(); };
-  return h(React.Fragment, null,
-    h('button', { ref: button, type: 'button', className: 'diagram-open', 'aria-label': 'Open the diagram full screen', title: 'Open the diagram full screen',
-      onClick: (e) => { e.stopPropagation(); setOpen(true); }, dangerouslySetInnerHTML: { __html: svg } }),
-    open ? h('dialog', { ref: dialog, className: 'diagram-zoom', 'aria-label': 'The diagram, full screen', onClick: shut,
-      onKeyDown: (e) => { if (e.key === 'Escape') shut(e); }, onCancel: (e) => e.preventDefault() },
-    h('button', { ref: close, type: 'button', className: 'icon-btn diagram-close', 'aria-label': 'Close the full-screen diagram', title: 'Close the full-screen diagram' }, h('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, h('path', { d: 'M18 6 6 18' }), h('path', { d: 'm6 6 12 12' }))),
-    h('div', { ref: holder, className: 'diagram-zoomed', dangerouslySetInnerHTML: { __html: zoomed } })) : null);
+  return h('dialog', { ref: dialog, className: `zoom ${kind}-zoom`, 'aria-label': `The ${kind}, full screen`, onClick: shut,
+    onKeyDown: (e) => { if (e.key === 'Escape') shut(e); }, onCancel: (e) => e.preventDefault() },
+  h('button', { ref: close, type: 'button', className: 'icon-btn zoom-close', 'aria-label': `Close the full-screen ${kind}`, title: `Close the full-screen ${kind}` }, h('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, h('path', { d: 'M18 6 6 18' }), h('path', { d: 'm6 6 12 12' }))),
+  h('div', { ref: holder, className: `zoomed ${kind}-zoomed`, ...holderProps }, children));
 }
 
 // A field label reads Markdown, as card text does, so a label can link to the pull request it asks about.
@@ -363,10 +381,23 @@ function CardBody({ draftKey, response, broken, onAction }) {
     onStateUpdate: (s) => { stateRef.current = s; store.set(draftKey, s); draftsChanged(); },
     onAction: (ev) => actionRef.current({ ...ev, formState: stateRef.current || ev.formState }),
   }), [draftKey]);
+  // A click on a picture the body draws opens it full screen, as an attachment opens: an Image, an ImageBlock, an
+  // ImageGallery, whose own viewer it replaces, and a picture in MarkDownRenderer. A picture inside a link or a control,
+  // such as an option card's, keeps that control's click.
+  const [zoom, setZoom] = React.useState(null);
+  const zoomImage = (e) => {
+    const img = e.target instanceof Element ? e.target.closest('img') : null;
+    const src = img && (img.currentSrc || img.getAttribute('src'));
+    if (!src || img.closest('a[href], button, label, [role="radio"], [role="checkbox"], [role="option"]')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setZoom({ src, alt: img.alt, from: { current: img } });
+  };
   // One Renderer in one place draws both, so a swap keeps what the person typed, as a revision does.
   return h(React.Fragment, null,
     broken && h('div', { className: 'note warn' }, 'Part of this card did not draw, because its body has an error. The source from that error on is at the end of the card.'),
-    h('div', { className: broken ? 'body-source' : 'card-body' }, h(Renderer, { response, library, initialState, ...handlers })));
+    h('div', { className: broken ? 'body-source' : 'card-body', onClickCapture: zoomImage }, h(Renderer, { response, library, initialState, ...handlers })),
+    zoom ? h(ZoomedImage, { src: zoom.src, alt: zoom.alt, returnFocus: zoom.from, onClosed: () => setZoom(null) }) : null);
 }
 
 // A body drawn on its own, as the person would see it on a card: a template filled in, or a widget placed. It takes no
@@ -1472,14 +1503,18 @@ const captionOf = (f) => {
 // A file name has no spaces, or it ends in an extension. Anything else is a sentence a person wrote about the picture.
 const isFileName = (text) => !/\s/.test(text) || /\.\w{1,5}$/.test(text);
 
-// One image of a card: its thumbnail, the tooltip and the alt that open its file, and the caption a person reads.
+// One image of a card: its thumbnail, which opens it full screen as a diagram opens, its tooltip and alt, and the caption
+// a person reads.
 function ImageFigure({ file }) {
+  const [open, setOpen] = React.useState(false);
+  const button = React.useRef(null);
   const title = file.alt || file.name;
   const caption = captionOf(file);
   return h('figure', null,
-    h('a', { href: fileUrl(file), target: '_blank', rel: 'noopener', title },
-      h('img', { src: fileUrl(file), alt: file.alt || file.name, loading: 'lazy' })),
-    caption ? h('figcaption', { 'aria-hidden': 'true' }, caption) : null);
+    h('button', { ref: button, type: 'button', className: 'image-open', title, 'aria-label': `Open ${title} full screen`, onClick: (e) => { e.stopPropagation(); setOpen(true); } },
+      h('img', { src: fileUrl(file), alt: title, loading: 'lazy' })),
+    caption ? h('figcaption', { 'aria-hidden': 'true' }, caption) : null,
+    open ? h(ZoomedImage, { src: fileUrl(file), alt: title, returnFocus: button, onClosed: () => setOpen(false) }) : null);
 }
 
 // A card that brings its own HTML runs in a frame with scripts but no access to the inbox.
