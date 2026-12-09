@@ -76,7 +76,7 @@ export class SealKeyStore {
     try { stored = JSON.parse(fs.readFileSync(file, 'utf8')) as Stored; } catch { return undefined; }
     if (stored.card !== card || stored.agent !== agent || !Array.isArray(stored.keys)) return undefined;
     if (!(stored.savedAt + this.ttl > this.now())) {
-      fs.rmSync(file, { force: true });
+      try { fs.rmSync(file, { force: true }); } catch { /* the next sweep tries again */ }
       return undefined;
     }
     return stored;
@@ -85,10 +85,10 @@ export class SealKeyStore {
   /** Keep `key` for `card`, before the card's other keys. Answers false when the disk refused it, and the key then
    * lives only in the memory of the channel that posted the card. */
   async save(agent: string, card: string, key: CryptoKey): Promise<boolean> {
-    const jwk = (await crypto.subtle.exportKey('jwk', key)) as JsonWebKey;
     const file = this.file(agent, card);
     const tmp = `${file}.${process.pid}.tmp`;
     try {
+      const jwk = (await crypto.subtle.exportKey('jwk', key)) as JsonWebKey;
       privateDir(this.dir);
       privateDir(path.dirname(file));
       const stored: Stored = { card, agent, savedAt: this.now(), keys: [jwk, ...(this.read(agent, card)?.keys ?? [])].slice(0, MAX_KEYS) };

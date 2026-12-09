@@ -163,7 +163,9 @@ export class SecretRequests {
           this.asked.set(a.name, [entry, ...list.filter((e) => e.card !== id)].sort((x, y) => y.order - x.order));
         }
         // The key goes to disk once the card is posted, so an answer that reaches a later channel of the session opens.
-        if (agent) await this.store?.save(agent, id, privateKey);
+        // A disk that fails leaves the key in this channel's memory, and the card is posted either way, so the agent still
+        // learns its id.
+        if (agent) await this.store?.save(agent, id, privateKey).catch(() => false);
       },
     };
   }

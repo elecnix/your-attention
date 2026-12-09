@@ -184,6 +184,38 @@ describe('a secret card whose session restarted before the answer arrived', () =
     }
   });
 
+  it('names the posted card even when keeping its key on disk fails', async () => {
+    const s = setup();
+    try {
+      const channel = s.channel();
+      (channel.secrets as unknown as { store: { save: () => Promise<boolean> } }).store.save = async () => { throw new Error('disk gone'); };
+      assert.match(await post(channel.ctx), /Posted card r1/);
+      const card = s.inbox.getCard('r1');
+      const answer = await s.inbox.answer('r1', { values: { [NAME]: await sealValue(keyOf(card.body!), 'passphrase-one') } });
+      await channel.secrets.receive(card, answer);
+      assert.deepEqual(channel.secrets.env(AGENT), { [NAME]: 'passphrase-one' }, 'the key stayed in memory');
+    } finally {
+      s.done();
+    }
+  });
+
+  it('answers that an expired key is gone even when its file cannot be removed', { skip: process.platform === 'win32' || process.getuid?.() === 0 ? 'needs file modes that bind this user' : false }, async () => {
+    const s = setup();
+    const kept: string[] = [];
+    try {
+      const channel = s.channel();
+      await post(channel.ctx);
+      kept.push(path.dirname(files(s.keyDir)[0]!));
+      s.advance(SEAL_KEY_TTL_MS + 1);
+      fs.chmodSync(kept[0]!, 0o500);
+      assert.equal(channel.secrets.canOpenCard('r1', AGENT), true, 'this channel still holds the key in memory');
+      assert.equal(s.channel().secrets.canOpenCard('r1', AGENT), false);
+    } finally {
+      for (const dir of kept) fs.chmodSync(dir, 0o700);
+      s.done();
+    }
+  });
+
   it('sweeps a key a killed channel left half written', async () => {
     const s = setup();
     try {
