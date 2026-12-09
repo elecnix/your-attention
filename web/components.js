@@ -16,7 +16,7 @@ import { agentName, presenceOf, triageState, waitingAnswer } from './queue.js';
 import { canStart, startLine } from './start-line.js';
 import { agentGroups, agentList, harnessName, searchAgents, visibleAgents, workspaceNotice, withPresence } from './agents.js';
 import { linkOutcome } from './details.js';
-import { drawStrips, onPastedChange, pastedImages } from './paste-images.js';
+import { ZOOM_IMAGE_EVENT, drawStrips, onPastedChange, pastedImages } from './paste-images.js';
 import { skipAria, skipKeyName } from './shortcuts.js';
 
 export { agentName, answerValues, approvalValues, cardSource, describe, formValues, parseSource, presenceOf, recommendedOptions, secretFieldsOf, triageState, waitingAnswer };
@@ -191,6 +191,18 @@ const imageFit = (el, room) => {
 };
 /** An image of a card, full screen. */
 const ZoomedImage = ({ src, alt, returnFocus, onClosed }) => h(ZoomOverlay, { kind: 'image', size: imageFit, returnFocus, onClosed }, h('img', { src, alt }));
+
+// An image drawn outside React, such as a draft's thumbnail under a field, opens full screen through the event it sends.
+// The page mounts one host, which opens the overlay an attachment opens in.
+export function ImageZoomHost() {
+  const [zoom, setZoom] = React.useState(null);
+  React.useEffect(() => {
+    const open = (e) => setZoom(e.detail);
+    window.addEventListener(ZOOM_IMAGE_EVENT, open);
+    return () => window.removeEventListener(ZOOM_IMAGE_EVENT, open);
+  }, []);
+  return zoom ? h(ZoomedImage, { src: zoom.src, alt: zoom.alt, returnFocus: { current: zoom.from }, onClosed: () => setZoom(null) }) : null;
+}
 
 // The full-screen view a diagram or an image opens in. The overlay shows it on the page background, at the size `size`
 // answers for the room the screen has. A click or a tap anywhere, Escape or the back button closes it, and the page is

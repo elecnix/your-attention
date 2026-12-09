@@ -78,14 +78,28 @@ for (const how of ['paste', 'drop'] as const) {
   });
 }
 
-test('a draft thumbnail opens the full image in a new tab, and once sent the image opens full screen on the card', async ({ page }) => {
+test('a pasted image opens full screen on the card, as a draft thumbnail and once sent', async ({ page }) => {
   const card = await openCard(page, 'pi-5', 'Open an image');
   await putFiles(page, '.focus-card textarea', [{ type: 'image/png', name: 'big.png' }]);
-  const draft = page.waitForEvent('popup');
-  await card.locator('.pasted-thumb a').click();
-  const tab = await draft;
-  await expect.poll(() => tab.evaluate(() => document.images[0]?.naturalWidth ?? 0)).toBeGreaterThan(0);
-  await tab.close();
+  // The draft's thumbnail opens the same overlay as an attachment, and no tab.
+  const tabs = page.context().pages().length;
+  const thumb = card.locator('.pasted-thumb .image-open');
+  await expect(thumb).toHaveAccessibleName('Open big.png full screen');
+  await thumb.click();
+  const draft = page.locator('dialog.image-zoom .image-zoomed > img');
+  await expect(draft).toBeVisible();
+  await expect.poll(() => draft.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  await expect(page.getByRole('button', { name: 'Close the full-screen image' })).toBeFocused();
+  expect(page.context().pages().length).toBe(tabs);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('dialog.image-zoom')).toBeHidden();
+  await expect(thumb).toBeFocused();
+  // A click on the overlay closes it too, and the draft keeps its image.
+  await thumb.click();
+  await expect(draft).toBeVisible();
+  await page.mouse.click(10, 10);
+  await expect(page.locator('dialog.image-zoom')).toBeHidden();
+  await expect(card.locator('.pasted-thumb img')).toHaveCount(1);
   await card.locator('button', { hasText: 'Send answer' }).click();
   // The page opens the next card as the answer lands, so the receipt with its gallery is read by opening the card again,
   // once its row in the queue reads as answered and the page has left it.
