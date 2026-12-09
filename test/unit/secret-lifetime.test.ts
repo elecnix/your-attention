@@ -118,6 +118,16 @@ describe('a value the person typed on a secret card', () => {
   });
 });
 
+describe('a max age with a fraction', () => {
+  it('reads as whole milliseconds, so the inbox takes the card that carries it', async () => {
+    // 2.3 hours is 8279999.999999999 milliseconds in floating point, and the inbox takes only a whole number.
+    assert.equal(secretMaxAge({ YOUR_ATTENTION_SECRET_MAX_AGE: '2.3h' }), 8_280_000);
+    const s = setup({ maxAgeMs: 2.3 * HOUR });
+    await granted(s);
+    assert.equal(s.inbox.getCard('k1').secretMaxAge, 8_280_000);
+  });
+});
+
 describe('the deadline of a typed value\'s record', () => {
   it('falls back to the default when the card\'s max age is not a number of milliseconds above 0', () => {
     for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1, 0, '8h' as unknown as number]) {

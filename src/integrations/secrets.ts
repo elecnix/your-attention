@@ -75,7 +75,8 @@ export const SECRET_MAX_AGE_MS = 8 * 60 * 60_000;
 export function secretMaxAge(env: NodeJS.ProcessEnv = process.env): number {
   const m = /^\s*(\d+(?:\.\d+)?)\s*(m|h)?\s*$/i.exec(env['YOUR_ATTENTION_SECRET_MAX_AGE'] ?? '');
   if (!m) return SECRET_MAX_AGE_MS;
-  const ms = Number(m[1]) * (m[2]?.toLowerCase() === 'm' ? 60_000 : 60 * 60_000);
+  // Rounded, since a fraction such as 2.3 hours is not a whole number of milliseconds in floating point, and the inbox takes only one.
+  const ms = Math.round(Number(m[1]) * (m[2]?.toLowerCase() === 'm' ? 60_000 : 60 * 60_000));
   return ms > 0 ? Math.min(ms, GRANT_MAX_MS) : SECRET_MAX_AGE_MS;
 }
 
@@ -121,7 +122,7 @@ export class SecretRequests {
   constructor(now: () => number = Date.now, opts: { keyDir?: string; maxAgeMs?: number } = {}) {
     this.now = now;
     this.grants = new Grants(now);
-    this.maxAgeMs = Math.min(opts.maxAgeMs ?? SECRET_MAX_AGE_MS, GRANT_MAX_MS);
+    this.maxAgeMs = Math.min(Math.round(opts.maxAgeMs ?? SECRET_MAX_AGE_MS), GRANT_MAX_MS);
     this.store = opts.keyDir ? new SealKeyStore(opts.keyDir, now, SEAL_KEY_TTL_MS) : undefined;
   }
 
