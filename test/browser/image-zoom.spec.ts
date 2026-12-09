@@ -66,6 +66,9 @@ test('an image attachment opens full screen, and a click, Escape or the back but
   const box = (await zoomedImg(page).boundingBox())!;
   expect(box.width).toBeCloseTo(640, 0);
   expect(box.height).toBeCloseTo(400, 0);
+  // The full picture, not the thumbnail's crop with its frame and corners.
+  await expect(zoomedImg(page)).toHaveCSS('border-radius', '0px');
+  await expect(zoomedImg(page)).toHaveCSS('object-fit', 'contain');
   const view = page.viewportSize()!;
   expect(Math.abs(box.x + box.width / 2 - view.width / 2)).toBeLessThan(2);
   const dir = path.join('test-results', 'image-zoom');
