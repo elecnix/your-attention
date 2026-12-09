@@ -113,8 +113,8 @@ const clamp = (v, low, high) => Math.max(low, Math.min(v, Math.max(low, high)));
 const MARK = 'remark';
 const MARK_SENT = 'remark-sent';
 const MARK_ON = 'remark-on';
-/** The width of the column at the card's right edge where each remark's icon sits, beside the line its words end on. */
-export const GUTTER = 30;
+/** The size of the icon at the end of a remark's words: smaller than the one over a selection, since it stays on the card. */
+const markSize = () => (coarse() ? 36 : 26);
 /** The block that wraps a line of text: two text nodes in different blocks have a line break between them, which a
  * selection reads as whitespace, and two nodes in one block, such as the words around a code span, have none. */
 const BLOCK = 'p, li, td, th, h1, h2, h3, h4, h5, h6, pre, blockquote, .card-title, .card-text, .recommendation, .card-body, .body-source';
@@ -152,8 +152,8 @@ export function rangeOf(box, quote) {
   return range;
 }
 
-/** Where a remark's words are drawn, measured against the card: the icon's place in the gutter beside their last line, and
- * the line under which its editor opens. */
+/** Where a remark's words are drawn, measured against the card: the icon's place at the bottom right of their last
+ * character, where the icon over a selection of the same words would sit, and the line under which its editor opens. */
 function placeOf(box, range) {
   const rects = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
   if (!rects.length) return undefined;
@@ -161,21 +161,22 @@ function placeOf(box, range) {
   const frame = box.getBoundingClientRect();
   return {
     rects: rects.map((r) => ({ left: r.left - frame.left, top: r.top - frame.top, right: r.right - frame.left, bottom: r.bottom - frame.top })),
-    top: last.top - frame.top + (last.height - (coarse() ? 32 : 24)) / 2,
-    left: frame.width - (coarse() ? 36 : GUTTER),
+    size: markSize(),
+    top: last.bottom - frame.top - 4,
+    left: clamp(last.right - frame.left - markSize() / 3, 2, frame.width - markSize() - 2),
     lineBottom: last.bottom - frame.top,
     lineLeft: last.left - frame.left,
   };
 }
 
-/** The editor's box under a remark's last line. It hangs from the gutter icon at the right edge, so it sits beside the
- * words rather than over the rest of the card, and on a phone it takes the card's width under the line. */
+/** The editor's box under a remark's icon, which sits at the end of its words, so the editor opens next to them. On a
+ * phone it takes the card's width under the line. */
 function popoverAt(place, frameWidth) {
   const width = Math.min(380, frameWidth - 16);
-  const left = Math.max(8, frameWidth - width - 8);
+  const middle = place.left + place.size / 2;
+  const left = clamp(middle - 28, 8, frameWidth - width - 8);
   // The caret points up at the icon's middle.
-  const half = coarse() ? 16 : 12;
-  return { left, top: place.lineBottom + 10, width, caret: clamp(place.left + half - left - 5, 12, width - 22) };
+  return { left, top: place.top + place.size + 8, width, caret: clamp(middle - left - 5, 12, width - 22) };
 }
 
 /** The ranges the page draws as remarks, by kind. A browser without the Highlight API draws no underline, and the icons
@@ -273,12 +274,12 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
           const place = range && placeOf(box, range);
           return place ? { range, ...place } : null;
         });
-        // Two remarks whose words end on one line would draw one icon over the other, so the later one steps down.
-        const order = next.map((m, i) => i).filter((i) => next[i]).sort((a, b) => next[a].top - next[b].top);
+        // Two remarks whose words end side by side would draw one icon over the other, so the later one steps right.
+        const order = next.map((m, i) => i).filter((i) => next[i]).sort((a, b) => next[a].top - next[b].top || next[a].left - next[b].left);
         for (let k = 1; k < order.length; k++) {
           const before = next[order[k - 1]];
           const m = next[order[k]];
-          if (m.top < before.top + 26) next[order[k]] = { ...m, top: before.top + 26 };
+          if (Math.abs(m.top - before.top) < m.size && m.left < before.left + m.size + 2) next[order[k]] = { ...m, left: before.left + m.size + 2 };
         }
         setMarks((old) => (JSON.stringify(old.map((m) => m && [m.top, m.lineBottom, m.left, m.rects])) === JSON.stringify(next.map((m) => m && [m.top, m.lineBottom, m.left, m.rects])) && old.length === next.length && old.every((m, i) => (m === null) === (next[i] === null)) ? old : next));
       });
@@ -294,15 +295,6 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
     document.fonts?.ready.then(measure);
     return () => { cancelAnimationFrame(frame); watch?.disconnect(); sized?.disconnect(); };
   }, [boxRef, list, sent, card.version, enabled]);
-
-  // The card makes room at its right edge for the icons while any remark is drawn on it.
-  const placed = marks.some(Boolean);
-  React.useEffect(() => {
-    const box = boxRef.current;
-    if (!box) return undefined;
-    box.classList.toggle('has-remarks', placed);
-    return () => box.classList.remove('has-remarks');
-  }, [boxRef, placed]);
 
   // The underline under every remark's words, and the stronger mark under the one the person points at or has open.
   const open = draft && draft.edit !== undefined ? draft.edit : viewing >= 0 ? list.length + viewing : -1;
@@ -499,7 +491,6 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
   const unplacedWaiting = list.map((r, i) => i).filter((i) => !marks[i]);
   const unplacedSent = sent.map((r, i) => i).filter((i) => !marks[list.length + i]);
   const editLabels = draft ? { label: `${EDIT_LABEL}${quoteName(draft.quote)}`, fieldLabel: `Change the comment on${quoteName(draft.quote)}`, action: 'Save comment' } : {};
-  const count = (n, kind) => (n === 1 ? `1 comment on the text ${kind}` : `${n} comments on the text ${kind}`);
 
   return h('div', { className: 'anchors' },
     enabled && marks.map((m, i) => m && h(MarkIcon, {
@@ -515,9 +506,6 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
       onRemove: () => remove(editing),
     }),
     enabled && viewAt && h(SentRemark, { ...popoverAt(viewAt, frameWidth), remark: sent[viewing], onClose: () => setViewing(-1) }),
-    enabled && (list.length > 0 || sent.length > 0) && h('div', { className: 'anchor-count' },
-      [list.length && count(list.length, 'will go with your answer'), sent.length && count(sent.length, 'went with your answer')].filter(Boolean).join('. '),
-      placed ? '. Click an underline or its icon to read one.' : '.'),
     enabled && unplacedWaiting.length > 0 && h(AnchorList, {
       list: unplacedWaiting.map((i) => list[i]), away: unplacedWaiting.map((i) => away[i]),
       onRemove: (k) => remove(unplacedWaiting[k]), onEdit: (k) => edit(unplacedWaiting[k]), hold: holds,
@@ -528,12 +516,12 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
     enabled && unplacedSent.length > 0 && h(AnchorList, { list: unplacedSent.map((i) => sent[i]), away: unplacedSent.map((i) => away[list.length + i]), head: 'Comments on words the card no longer shows, sent with the answer' }));
 }
 
-/** The icon beside the line where a remark's words end. It sits in the card's right margin, so it never covers a word. */
+/** The icon at the bottom right of a remark's words, where the icon over their selection sat when the person added it. */
 function MarkIcon({ place, sent, open, quote, onClick, onHover }) {
   const label = `${sent ? 'Read the comment you sent on' : 'Edit your comment on'}${quoteName(quote)}`;
   return h('button', {
     type: 'button', className: `mark-icon${sent ? ' sent' : ''}${open ? ' open' : ''}`, 'aria-label': label, title: label, 'aria-expanded': open,
-    style: { left: place.left, top: place.top },
+    style: { left: place.left, top: place.top, width: place.size, height: place.size },
     onPointerDown: (e) => e.preventDefault(),
     onMouseEnter: () => onHover(true), onMouseLeave: () => onHover(false),
     onClick,
