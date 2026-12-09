@@ -67,6 +67,8 @@ describe('imageSize', () => {
     ['a tall picture larger than the screen shrinks to the height, keeping its aspect ratio', { width: 1000, height: 2000 }, { width: 450, height: 900 }],
     ['a picture that fits the screen opens at its own size, since a larger one would blur', { width: 600, height: 400 }, { width: 600, height: 400 }],
     ['a picture that has not loaded has no size yet', { width: 0, height: 0 }, null],
+    ['a thin picture keeps one pixel on its short side, rather than rounding to nothing', { width: 1, height: 2000 }, { width: 1, height: 900 }],
+    ['a flat picture keeps one pixel of height when it shrinks to the width', { width: 5000, height: 1 }, { width: 1200, height: 1 }],
   ];
   for (const [why, natural, opens] of cases) it(why, () => assert.deepEqual(imageSize(natural, screen), opens));
 });

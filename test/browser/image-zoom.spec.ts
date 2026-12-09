@@ -132,3 +132,17 @@ test('the images a card body draws open full screen too, and a gallery opens no 
     await expect(overlay(page)).toBeHidden();
   }
 });
+
+test('in focus mode an image opens full screen, and Escape closes it and leaves focus mode on', async ({ page }) => {
+  const src = await picture(page, 320, 200);
+  await inbox.agent.post({ id: 'focus', agent: 's-focus', title: 'A picture in focus mode', priority: 'now', attachments: [{ src, name: 'shot.png' }] });
+  await inbox.openCard(page, 'A picture in focus mode');
+  await page.keyboard.press('ControlOrMeta+.');
+  const toggle = page.locator('.focus-card .focus-toggle');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  const opener = page.locator('.gallery .image-open');
+  await zoomIn(page, opener, (await page.locator('.gallery img').getAttribute('src'))!);
+  await page.keyboard.press('Escape');
+  await expect(overlay(page)).toBeHidden();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+});

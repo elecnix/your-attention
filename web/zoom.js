@@ -32,5 +32,6 @@ export function zoomedSvg(svg) {
 export function imageSize(natural, screen) {
   if (!(natural.width > 0 && natural.height > 0)) return null;
   const scale = Math.min(screen.width / natural.width, screen.height / natural.height, 1);
-  return { width: Math.round(natural.width * scale), height: Math.round(natural.height * scale) };
+  // A thin picture keeps one pixel on its short side, where rounding would leave it nothing to draw.
+  return { width: Math.max(1, Math.round(natural.width * scale)), height: Math.max(1, Math.round(natural.height * scale)) };
 }
