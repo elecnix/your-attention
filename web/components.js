@@ -6,6 +6,7 @@ import { cardAge } from './age.js';
 import { extendLibrary } from './library-spec.js';
 import { bodyFaults, fallbackSources } from './body-faults.js';
 import { SESSION_LINK, codeBlock, renderInline, renderMarkdown } from './markdown.js';
+import { highlightCode } from './highlight.js';
 import { copyText, installCopy } from './copy.js';
 import { groupCode, readSignIn } from './sign-in.js';
 import { naturalSize, zoomSize, zoomedSvg } from './zoom.js';
@@ -1445,7 +1446,7 @@ export function FileView({ file }) {
     } else if (file.type === 'application/json') {
       let pretty = text;
       try { pretty = JSON.stringify(JSON.parse(text), null, 2); } catch {}
-      body = h('pre', null, pretty);
+      body = h('pre', null, h('code', null, highlightCode(h, pretty, 'json') ?? pretty));
     } else body = h('pre', null, text);
   }
   return h('div', { className: 'file' }, h('div', { className: 'file-head' }, download, h('span', { className: 'file-size' }, [file.type, sizeText(file.size)].filter(Boolean).join(' · '))), body);

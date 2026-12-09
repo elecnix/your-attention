@@ -752,6 +752,23 @@
   .copy-toast { position: fixed; z-index: 30; transform: translate(-50%, calc(-100% - 6px)); padding: 2px 8px; border-radius: 6px; background: var(--ink); color: var(--panel); font-size: calc(12px * var(--text-scale)); line-height: 1.4; white-space: nowrap; pointer-events: none; }
   .copy-toast[data-tone="bad"] { background: var(--bad); }
   .copy-toast:not([data-show]) { opacity: 0; }
+  /* Colors in fenced code, by the token web/highlight.js finds. Each is a muted tint of the body text, so a block reads as
+     text with quiet hints and no hue glares on the dark page. Weight and font stay those of the code around them. */
+  :root { --tok-keyword: #4b45a6; --tok-string: #2f6b45; --tok-number: #8a5a00; --tok-key: #1f5b86; --tok-func: #7a3f8f; --tok-comment: var(--muted); --tok-punct: #5c5c57; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --tok-keyword: #b3b5f0; --tok-string: #a9d4b4; --tok-number: #e3c08e; --tok-key: #9cc6e4; --tok-func: #d4b6e3; --tok-punct: #b9b9b2; }
+  }
+  :root[data-theme="dark"] { --tok-keyword: #b3b5f0; --tok-string: #a9d4b4; --tok-number: #e3c08e; --tok-key: #9cc6e4; --tok-func: #d4b6e3; --tok-punct: #b9b9b2; }
+  .tok-comment, .tok-prolog, .tok-doctype, .tok-cdata, .tok-shebang { color: var(--tok-comment); }
+  .tok-keyword, .tok-atrule, .tok-important, .tok-title, .tok-tag, .tok-selector, .tok-builtin, .tok-directive, .tok-list, .tok-hr { color: var(--tok-keyword); }
+  .tok-string, .tok-char, .tok-regex, .tok-url, .tok-template-string, .tok-attr-value, .tok-code-snippet, .tok-code { color: var(--tok-string); }
+  .tok-number, .tok-boolean, .tok-constant, .tok-null, .tok-symbol, .tok-entity, .tok-variable, .tok-lifetime-annotation, .tok-macro { color: var(--tok-number); }
+  .tok-property, .tok-key, .tok-attr-name, .tok-parameter, .tok-namespace, .tok-url-reference, .tok-annotation, .tok-decorator { color: var(--tok-key); }
+  .tok-function, .tok-class-name, .tok-function-definition, .tok-bold, .tok-italic { color: var(--tok-func); }
+  .tok-punctuation, .tok-operator { color: var(--tok-punct); }
+  .tok-deleted { color: var(--bad); }
+  .tok-inserted { color: var(--ok); }
+  .tok-coord { color: var(--info); }
   /* An approval: the sentence the inbox types into a pane, its toggle and its pane link beside it, then the pane it goes to. */
   .approvals { margin: 0 0 12px; display: flex; flex-direction: column; gap: 12px; }
   .approval-label { color: var(--ink); margin-bottom: 4px; }
