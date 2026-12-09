@@ -251,7 +251,7 @@ test('Escape closes the form with nothing saved, and leaves the card open', asyn
 });
 
 test('the form stays when the page scrolls under it, and the icon goes', async ({ page }) => {
-  const card = await openCard(page, ['Ship the migration on Friday.', ...Array.from({ length: 40 }, (_, i) => `Line ${i + 1} of the plan.`)].join('\n\n'));
+  await openCard(page, ['Ship the migration on Friday.', ...Array.from({ length: 40 }, (_, i) => `Line ${i + 1} of the plan.`)].join('\n\n'));
   await openForm(page, '.focus-card .card-text', 'Ship the migration on Friday');
   await expect(form(page)).toBeVisible();
   await form(page).getByRole('textbox').fill('Keep the form open through this.');
@@ -278,7 +278,7 @@ test('a refused answer keeps the remarks', async ({ page }) => {
 
 test('a remark on words past 200 characters of card text is not called gone', async ({ page }) => {
   // The card's words run well past the length a quote keeps, and the phrase the remark quotes sits after that point.
-  const card = await openCard(page, [`${'Background paragraph. '.repeat(20)}The zebra benchmark favours Redis.`, 'before you start.'].join('\n\n'));
+  await openCard(page, [`${'Background paragraph. '.repeat(20)}The zebra benchmark favours Redis.`, 'before you start.'].join('\n\n'));
   await addRemark(page, '.focus-card .card-text', 'The zebra benchmark favours Redis.', 'Check the quokka numbers before you rely on it.');
   await expect(marks(page)).toHaveCount(1);
   // The words are on the card, so the remark says nothing about them being gone. The list measures the card a frame after
@@ -289,7 +289,7 @@ test('a remark on words past 200 characters of card text is not called gone', as
 });
 
 test('a phrase that ends the card text selects cleanly', async ({ page }) => {
-  const card = await openCard(page);
+  await openCard(page);
   await setSelection(page, '.focus-card .card-text', 'before you start.');
   await expect(icon(page)).toBeVisible();
   await icon(page).click();
@@ -297,7 +297,7 @@ test('a phrase that ends the card text selects cleanly', async ({ page }) => {
 });
 
 test('the form stays while the field has focus and the person types', async ({ page }) => {
-  const card = await openCard(page);
+  await openCard(page);
   await openForm(page, '.focus-card .card-text', 'keep a rollback that has been rehearsed');
   const field = form(page).getByRole('textbox');
   await field.click();
@@ -333,7 +333,7 @@ test('Cancel brings the icon back over the words it quoted, and it stays after t
 });
 
 test('a quote that crosses an inline element is still on the card', async ({ page }) => {
-  const card = await openCard(page, 'Run `npm test`.');
+  await openCard(page, 'Run `npm test`.');
   // The selection starts inside the code span and ends on the period after it, with no space at either side.
   await addRemark(page, '.focus-card .card-text', 'npm test.', 'And check the coverage report.');
   await expect(marks(page)).toHaveCount(1);
@@ -342,8 +342,11 @@ test('a quote that crosses an inline element is still on the card', async ({ pag
   await expect(page.locator('.anchors .anchor-gone')).toHaveCount(0);
 });
 
-test('a click outside the form leaves it open while it holds text', async ({ page }) => {
+test('a click outside closes an empty form, and leaves one that holds text open', async ({ page }) => {
   const card = await openCard(page);
+  await openForm(page, '.focus-card .card-text', 'Take a backup first');
+  await page.locator('.focus-card .card-title').click();
+  await expect(form(page)).toBeHidden();
   await openForm(page, '.focus-card .card-text', 'Take a backup first');
   await form(page).getByRole('textbox').fill('Check that it restores.');
   // The click drops the selection, and a person cannot select exactly the same words again, so the form stays with them.
@@ -366,14 +369,6 @@ test('a click outside the form leaves it open while it holds text', async ({ pag
   await expect(form(page)).toBeHidden();
   await expect(marks(page)).toHaveCount(1);
   expect(await page.evaluate((id) => localStorage.getItem(`remarks:${id}`), card.id)).toContain('Check that it restores.');
-});
-
-test('a click outside an empty form closes it', async ({ page }) => {
-  const card = await openCard(page);
-  await openForm(page, '.focus-card .card-text', 'Take a backup first');
-  await expect(form(page)).toBeVisible();
-  await page.locator('.focus-card .card-title').click();
-  await expect(form(page)).toBeHidden();
 });
 
 test('a form that holds text does not follow the person to the next card', async ({ page }) => {
@@ -404,7 +399,7 @@ test('a form that holds text does not follow the person to the next card', async
 });
 
 test('Escape keeps the typed text for the next opening over the same words', async ({ page }) => {
-  const card = await openCard(page);
+  await openCard(page);
   await openForm(page, '.focus-card .card-text', 'Take a backup first');
   await form(page).getByRole('textbox').fill('Check that it restores.');
   await page.keyboard.press('Escape');
@@ -535,7 +530,7 @@ test('the revision diff and the agent replies take no remark', async ({ page }) 
 });
 
 test('a link under the selection is never what the icon acts on', async ({ page }) => {
-  const card = await openCard(page);
+  await openCard(page);
   const popups: string[] = [];
   page.on('popup', (p) => popups.push(p.url()));
   // Dragging from inside the link drags no address and selects no words: the browser keeps that gesture, and the page
