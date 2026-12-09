@@ -489,8 +489,10 @@ export function describe(card, a) {
   return earlier ? `${earlier}\n${text}` : text;
 }
 
-/** A remark's quote inside the words around it, marked as a CriticMarkup highlight, as the agent reads it: src/client.ts writes the same line. */
-function anchoredQuote(c) {
+/** A remark's quote inside the words around it, marked as a CriticMarkup highlight, when the page sent them. The person and
+ * the agent read the same line, so src/client.ts writes it with this function too. A side of the full 32 characters was cut
+ * from a longer text, so it carries an ellipsis. */
+export function anchoredQuote(c) {
   if (!c.prefix && !c.suffix) return c.quote;
   const before = c.prefix ? `${c.prefix.length >= 32 ? '…' : ''}${c.prefix}` : '';
   const after = c.suffix ? `${c.suffix}${c.suffix.length >= 32 ? '…' : ''}` : '';

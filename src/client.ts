@@ -10,10 +10,10 @@ import { bodyProblemsMessage, checkDiagrams, findDiagrams } from './core/diagram
 import { InboxError, type SearchFilters, type SearchPage, type TriageFeedbackRecord } from './core/inbox.ts';
 import { isSealed, secretAccesses } from './core/sealed.ts';
 import type { AccessGrant, Candidate, SecretQuery, SourceInfo } from './core/secret-sources.ts';
-import type { AgentEvent, AnchoredComment, Answer, Card, CardGuidance, CardReplace, CardState, CloseKind, DefaultTags, DefaultTagsWrite, FeedbackFinding, FeedbackVerdict, GuidanceEdit, NewCard, OpenCards, Origin, PublicSubscription, PullRequest, Sealed, SecretInfo, SentCard, StartView, Template } from './core/types.ts';
+import type { AgentEvent, Answer, Card, CardGuidance, CardReplace, CardState, CloseKind, DefaultTags, DefaultTagsWrite, FeedbackFinding, FeedbackVerdict, GuidanceEdit, NewCard, OpenCards, Origin, PublicSubscription, PullRequest, Sealed, SecretInfo, SentCard, StartView, Template } from './core/types.ts';
 import type { InboxKind } from './core/version.ts';
 import { homeDir } from './node/home.ts';
-import { questionLines } from '../web/answers.js';
+import { anchoredQuote, questionLines } from '../web/answers.js';
 import { answerFields, cardAt, cardFields, describeFields, type FieldId } from '../web/field-ids.js';
 import { cardAge } from '../web/age.js';
 
@@ -920,14 +920,6 @@ export function describeOpenCards(open: OpenCards | undefined): string {
   return `\n\n${[head, ...lines, ...(more > 0 ? [`… and ${more} more`] : [])].join('\n')}`;
 }
 
-/** A remark's quote as the agent reads it: inside the words around it, marked as a CriticMarkup highlight, when the page sent them. A side of the
- * full 32 characters was cut from a longer text, so it carries an ellipsis. web/answers.js writes the same line. */
-export function anchoredQuote(c: AnchoredComment): string {
-  if (!c.prefix && !c.suffix) return c.quote;
-  const before = c.prefix ? `${c.prefix.length >= 32 ? '…' : ''}${c.prefix}` : '';
-  const after = c.suffix ? `${c.suffix}${c.suffix.length >= 32 ? '…' : ''}` : '';
-  return `${before}{==${c.quote}==}${after}`;
-}
 
 /** What a card_post or card_patch reply says about a card's IDs: one line per form, for the version just saved. */
 export function describeCardFields(card: Card): string {

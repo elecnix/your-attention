@@ -114,11 +114,29 @@ async function overWords(page: Page, needle: string, selector = '.focus-card .ca
   await page.mouse.move(at.x, at.y);
   return at;
 }
-
-test('a drag over the text offers the icon, and the form opens at the selection', async ({ page }) => {
-  const card = await textCard();
+/** Post a card of this test's own, open the page, and open the card on it. */
+async function openCard(page: Page, text?: string): Promise<{ id: string; title: string }> {
+  const card = await textCard(text);
   await inbox.open(page);
   await focus(page, card.title);
+  return card;
+}
+/** Drag over `needle` and open the form from the icon the selection offers. */
+async function openForm(page: Page, selector: string, needle: string): Promise<void> {
+  await dragOver(page, selector, needle);
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+}
+/** Add a remark on `needle` through the form, as a person does. */
+async function addRemark(page: Page, selector: string, needle: string, text: string): Promise<void> {
+  await openForm(page, selector, needle);
+  await form(page).getByRole('textbox').fill(text);
+  await form(page).getByRole('button', { name: 'Add comment' }).click();
+  await expect(form(page)).toBeHidden();
+}
+
+test('a drag over the text offers the icon, and the form opens at the selection', async ({ page }) => {
+  const card = await openCard(page);
   const text = page.locator('.focus-card .card-text');
   await dragOver(page, '.focus-card .card-text', 'keep a rollback that has been rehearsed');
   await expect(icon(page)).toBeVisible();
@@ -186,9 +204,7 @@ test('a drag over the text offers the icon, and the form opens at the selection'
 });
 
 test('a remark on words the card says twice underlines the place the person selected', async ({ page }) => {
-  const card = await textCard('Friday is fine for the backup. Friday is late for the release.');
-  await inbox.open(page);
-  await focus(page, card.title);
+  const card = await openCard(page, 'Friday is fine for the backup. Friday is late for the release.');
   // Select the second Friday, which the first match of the words alone would never find.
   await page.evaluate(() => {
     const root = document.querySelector('.focus-card .card-text')!;
@@ -222,12 +238,8 @@ test('a remark on words the card says twice underlines the place the person sele
 });
 
 test('Escape closes the form with nothing saved, and leaves the card open', async ({ page }) => {
-  const card = await textCard();
-  await inbox.open(page);
-  await focus(page, card.title);
-  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
-  await expect(icon(page)).toBeVisible();
-  await icon(page).click();
+  const card = await openCard(page);
+  await openForm(page, '.focus-card .card-text', 'Take a backup first');
   await form(page).getByRole('textbox').fill('Nothing comes of this.');
   await page.keyboard.press('Escape');
   await expect(form(page)).toBeHidden();
@@ -239,12 +251,8 @@ test('Escape closes the form with nothing saved, and leaves the card open', asyn
 });
 
 test('the form stays when the page scrolls under it, and the icon goes', async ({ page }) => {
-  const card = await textCard(['Ship the migration on Friday.', ...Array.from({ length: 40 }, (_, i) => `Line ${i + 1} of the plan.`)].join('\n\n'));
-  await inbox.open(page);
-  await focus(page, card.title);
-  await dragOver(page, '.focus-card .card-text', 'Ship the migration on Friday');
-  await expect(icon(page)).toBeVisible();
-  await icon(page).click();
+  const card = await openCard(page, ['Ship the migration on Friday.', ...Array.from({ length: 40 }, (_, i) => `Line ${i + 1} of the plan.`)].join('\n\n'));
+  await openForm(page, '.focus-card .card-text', 'Ship the migration on Friday');
   await expect(form(page)).toBeVisible();
   await form(page).getByRole('textbox').fill('Keep the form open through this.');
   // A phone scrolls as its keyboard opens, and a field the page focuses can scroll it too. The icon points at words whose
@@ -256,14 +264,8 @@ test('the form stays when the page scrolls under it, and the icon goes', async (
 });
 
 test('a refused answer keeps the remarks', async ({ page }) => {
-  const card = await textCard();
-  await inbox.open(page);
-  await focus(page, card.title);
-  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
-  await expect(icon(page)).toBeVisible();
-  await icon(page).click();
-  await form(page).getByRole('textbox').fill('Check that it restores.');
-  await form(page).getByRole('button', { name: 'Add comment' }).click();
+  const card = await openCard(page);
+  await addRemark(page, '.focus-card .card-text', 'Take a backup first', 'Check that it restores.');
   await expect(marks(page)).toHaveCount(1);
   // The inbox refuses the answer, so nothing of it went: the remark waits with its quote for the next try.
   await page.route('**/v1/cards/*/answer', (route) => route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'the inbox answered 409' }) }));
@@ -276,14 +278,8 @@ test('a refused answer keeps the remarks', async ({ page }) => {
 
 test('a remark on words past 200 characters of card text is not called gone', async ({ page }) => {
   // The card's words run well past the length a quote keeps, and the phrase the remark quotes sits after that point.
-  const card = await textCard([`${'Background paragraph. '.repeat(20)}The zebra benchmark favours Redis.`, 'before you start.'].join('\n\n'));
-  await inbox.open(page);
-  await focus(page, card.title);
-  await dragOver(page, '.focus-card .card-text', 'The zebra benchmark favours Redis.');
-  await expect(icon(page)).toBeVisible();
-  await icon(page).click();
-  await form(page).getByRole('textbox').fill('Check the quokka numbers before you rely on it.');
-  await form(page).getByRole('button', { name: 'Add comment' }).click();
+  const card = await openCard(page, [`${'Background paragraph. '.repeat(20)}The zebra benchmark favours Redis.`, 'before you start.'].join('\n\n'));
+  await addRemark(page, '.focus-card .card-text', 'The zebra benchmark favours Redis.', 'Check the quokka numbers before you rely on it.');
   await expect(marks(page)).toHaveCount(1);
   // The words are on the card, so the remark says nothing about them being gone. The list measures the card a frame after
   // it draws, so the assertion polls that measure rather than reading before it.
@@ -293,9 +289,7 @@ test('a remark on words past 200 characters of card text is not called gone', as
 });
 
 test('a phrase that ends the card text selects cleanly', async ({ page }) => {
-  const card = await textCard();
-  await inbox.open(page);
-  await focus(page, card.title);
+  const card = await openCard(page);
   await setSelection(page, '.focus-card .card-text', 'before you start.');
   await expect(icon(page)).toBeVisible();
   await icon(page).click();
@@ -303,12 +297,8 @@ test('a phrase that ends the card text selects cleanly', async ({ page }) => {
 });
 
 test('the form stays while the field has focus and the person types', async ({ page }) => {
-  const card = await textCard();
-  await inbox.open(page);
-  await focus(page, card.title);
-  await dragOver(page, '.focus-card .card-text', 'keep a rollback that has been rehearsed');
-  await expect(icon(page)).toBeVisible();
-  await icon(page).click();
+  const card = await openCard(page);
+  await openForm(page, '.focus-card .card-text', 'keep a rollback that has been rehearsed');
   const field = form(page).getByRole('textbox');
   await field.click();
   // Focusing the field collapses the selection, and the page reads the selection after it settles. The form keeps the
@@ -326,33 +316,26 @@ test('the form stays while the field has focus and the person types', async ({ p
   expect(fieldBox.scroll).toBeGreaterThan(fieldBox.client);
 });
 
-test('Cancel brings the icon back over the words it quoted', async ({ page }) => {
-  const card = await textCard();
-  await inbox.open(page);
-  await focus(page, card.title);
-  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
-  await expect(icon(page)).toBeVisible();
-  await icon(page).click();
+test('Cancel brings the icon back over the words it quoted, and it stays after the click settles', async ({ page }) => {
+  await openCard(page);
+  await openForm(page, '.focus-card .card-text', 'Take a backup first');
   // The field takes focus and ends the selection, so the icon must come back from the words the form opened with.
   await form(page).getByRole('textbox').click();
   await page.waitForTimeout(400);
   await form(page).getByRole('button', { name: 'Cancel' }).click();
   await expect(form(page)).toBeHidden();
   await expect(icon(page)).toBeVisible();
+  // The Cancel click's own pointerup must not read the selection the field's focus ended, a settle later.
+  await page.waitForTimeout(400);
+  await expect(icon(page)).toBeVisible();
   await icon(page).click();
   await expect(form(page).locator('.anchor-quote')).toHaveText('Take a backup first');
 });
 
 test('a quote that crosses an inline element is still on the card', async ({ page }) => {
-  const card = await textCard('Run `npm test`.');
-  await inbox.open(page);
-  await focus(page, card.title);
+  const card = await openCard(page, 'Run `npm test`.');
   // The selection starts inside the code span and ends on the period after it, with no space at either side.
-  await dragOver(page, '.focus-card .card-text', 'npm test.');
-  await expect(icon(page)).toBeVisible();
-  await icon(page).click();
-  await form(page).getByRole('textbox').fill('And check the coverage report.');
-  await form(page).getByRole('button', { name: 'Add comment' }).click();
+  await addRemark(page, '.focus-card .card-text', 'npm test.', 'And check the coverage report.');
   await expect(marks(page)).toHaveCount(1);
   // Every word is still drawn, so the remark says nothing about them being gone.
   await page.waitForTimeout(250);
@@ -360,12 +343,8 @@ test('a quote that crosses an inline element is still on the card', async ({ pag
 });
 
 test('a click outside the form leaves it open while it holds text', async ({ page }) => {
-  const card = await textCard();
-  await inbox.open(page);
-  await focus(page, card.title);
-  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
-  await expect(icon(page)).toBeVisible();
-  await icon(page).click();
+  const card = await openCard(page);
+  await openForm(page, '.focus-card .card-text', 'Take a backup first');
   await form(page).getByRole('textbox').fill('Check that it restores.');
   // The click drops the selection, and a person cannot select exactly the same words again, so the form stays with them.
   await page.locator('.focus-card .card-title').click();
@@ -390,12 +369,8 @@ test('a click outside the form leaves it open while it holds text', async ({ pag
 });
 
 test('a click outside an empty form closes it', async ({ page }) => {
-  const card = await textCard();
-  await inbox.open(page);
-  await focus(page, card.title);
-  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
-  await expect(icon(page)).toBeVisible();
-  await icon(page).click();
+  const card = await openCard(page);
+  await openForm(page, '.focus-card .card-text', 'Take a backup first');
   await expect(form(page)).toBeVisible();
   await page.locator('.focus-card .card-title').click();
   await expect(form(page)).toBeHidden();
@@ -406,9 +381,7 @@ test('a form that holds text does not follow the person to the next card', async
   const second = await textCard();
   await inbox.open(page);
   await focus(page, first.title);
-  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
-  await expect(icon(page)).toBeVisible();
-  await icon(page).click();
+  await openForm(page, '.focus-card .card-text', 'Take a backup first');
   await form(page).getByRole('textbox').fill('Check that it restores.');
   // The queue moves to the other card, and the form belongs to the card it was opened on: it goes with it.
   await page.locator('.queue .q', { hasText: second.title }).click();
@@ -416,9 +389,7 @@ test('a form that holds text does not follow the person to the next card', async
   await expect(form(page)).toHaveCount(0);
   await expect(marks(page)).toHaveCount(0);
   // A remark added on the second card is the second card's, and the first card keeps its typed draft.
-  await dragOver(page, '.focus-card .card-text', 'keep a rollback that has been rehearsed');
-  await expect(icon(page)).toBeVisible();
-  await icon(page).click();
+  await openForm(page, '.focus-card .card-text', 'keep a rollback that has been rehearsed');
   await expect(form(page).getByRole('textbox')).toHaveValue('');
   await form(page).getByRole('textbox').fill('Who rehearses it?');
   await form(page).getByRole('button', { name: 'Add comment' }).click();
@@ -428,33 +399,23 @@ test('a form that holds text does not follow the person to the next card', async
   expect(kept[2]).toContain('Check that it restores.');
   // Back on the first card, opening the form over the same words shows the text the first card was waiting with.
   await focus(page, first.title);
-  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
-  await expect(icon(page)).toBeVisible();
-  await icon(page).click();
+  await openForm(page, '.focus-card .card-text', 'Take a backup first');
   await expect(form(page).getByRole('textbox')).toHaveValue('Check that it restores.');
 });
 
 test('Escape keeps the typed text for the next opening over the same words', async ({ page }) => {
-  const card = await textCard();
-  await inbox.open(page);
-  await focus(page, card.title);
-  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
-  await expect(icon(page)).toBeVisible();
-  await icon(page).click();
+  const card = await openCard(page);
+  await openForm(page, '.focus-card .card-text', 'Take a backup first');
   await form(page).getByRole('textbox').fill('Check that it restores.');
   await page.keyboard.press('Escape');
   await expect(form(page)).toBeHidden();
   await page.locator('.focus-card .card-title').click();
-  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
-  await expect(icon(page)).toBeVisible();
-  await icon(page).click();
+  await openForm(page, '.focus-card .card-text', 'Take a backup first');
   await expect(form(page).getByRole('textbox')).toHaveValue('Check that it restores.');
 });
 
 test('a click on the underlined words edits the remark there, and Remove takes it away', async ({ page }) => {
-  const card = await textCard();
-  await inbox.open(page);
-  await focus(page, card.title);
+  const card = await openCard(page);
   const add = async (needle: string, text: string) => {
     await dragOver(page, '.focus-card .card-text', needle);
     await expect(icon(page)).toBeVisible();
@@ -520,31 +481,9 @@ test('a click on the underlined words edits the remark there, and Remove takes i
   ]);
 });
 
-test('the icon Cancel brings back stays after the click settles', async ({ page }) => {
-  const card = await textCard();
-  await inbox.open(page);
-  await focus(page, card.title);
-  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
-  await expect(icon(page)).toBeVisible();
-  await icon(page).click();
-  await form(page).getByRole('textbox').click();
-  await page.waitForTimeout(400);
-  await form(page).getByRole('button', { name: 'Cancel' }).click();
-  await expect(icon(page)).toBeVisible();
-  // The Cancel click's own pointerup must not read the selection the field's focus ended, a settle later.
-  await page.waitForTimeout(400);
-  await expect(icon(page)).toBeVisible();
-});
-
 test('a late answer carries the remarks the card waited with', async ({ page }) => {
-  const card = await textCard();
-  await inbox.open(page);
-  await focus(page, card.title);
-  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
-  await expect(icon(page)).toBeVisible();
-  await icon(page).click();
-  await form(page).getByRole('textbox').fill('Check that it restores.');
-  await form(page).getByRole('button', { name: 'Add comment' }).click();
+  const card = await openCard(page);
+  await addRemark(page, '.focus-card .card-text', 'Take a backup first', 'Check that it restores.');
   // The person leaves a word in the answer box, the agent takes the card back, and the card offers to send it anyway.
   await page.locator('.focus-card textarea').last().fill('One more thing.');
   await inbox.agent.close(card.id, 'retracted', 'Picked another card.');
@@ -565,25 +504,17 @@ test('a card whose id ends in draft keeps its own keys', async ({ page }) => {
   await inbox.agent.post({ id: other.id, agent: 's-anchor', title: other.title, text: TEXT, priority: 'later' });
   await inbox.open(page);
   await focus(page, card.title);
-  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
-  await expect(icon(page)).toBeVisible();
-  await icon(page).click();
+  await openForm(page, '.focus-card .card-text', 'Take a backup first');
   await form(page).getByRole('textbox').fill('Draft of the first card.');
   await page.keyboard.press('Escape');
   await expect(form(page)).toBeHidden();
   // A remark on the other card writes its list, which must not be the first card's typed remark.
   await focus(page, other.title);
-  await dragOver(page, '.focus-card .card-text', 'keep a rollback that has been rehearsed');
-  await expect(icon(page)).toBeVisible();
-  await icon(page).click();
-  await form(page).getByRole('textbox').fill('Remark of the second card.');
-  await form(page).getByRole('button', { name: 'Add comment' }).click();
+  await addRemark(page, '.focus-card .card-text', 'keep a rollback that has been rehearsed', 'Remark of the second card.');
   await expect(marks(page)).toHaveCount(1);
   // Back on the first card, its typed remark is still there.
   await focus(page, card.title);
-  await dragOver(page, '.focus-card .card-text', 'Take a backup first');
-  await expect(icon(page)).toBeVisible();
-  await icon(page).click();
+  await openForm(page, '.focus-card .card-text', 'Take a backup first');
   await expect(form(page).getByRole('textbox')).toHaveValue('Draft of the first card.');
 });
 
@@ -604,9 +535,7 @@ test('the revision diff and the agent replies take no remark', async ({ page }) 
 });
 
 test('a link under the selection is never what the icon acts on', async ({ page }) => {
-  const card = await textCard();
-  await inbox.open(page);
-  await focus(page, card.title);
+  const card = await openCard(page);
   const popups: string[] = [];
   page.on('popup', (p) => popups.push(p.url()));
   // Dragging from inside the link drags no address and selects no words: the browser keeps that gesture, and the page
@@ -643,25 +572,15 @@ test('a table in a card body takes a remark too', async ({ page }) => {
   await inbox.agent.post({ id, agent: 's-anchor', title, body: TABLE_BODY, priority: 'soon' });
   await inbox.open(page);
   await focus(page, title);
-  await dragOver(page, '.focus-card .card-body', 'Back up');
-  await expect(icon(page)).toBeVisible();
-  await icon(page).click();
-  await form(page).getByRole('textbox').fill('Ana is away that week.');
-  await form(page).getByRole('button', { name: 'Add comment' }).click();
+  await addRemark(page, '.focus-card .card-body', 'Back up', 'Ana is away that week.');
   await expect.poll(() => underlined(page)).toEqual(['Back up']);
   await page.getByRole('button', { name: 'Send answer' }).click();
   await expect.poll(async () => plain((await inbox.detail(id)).answer?.comments)).toEqual([{ quote: 'Back up', text: 'Ana is away that week.' }]);
 });
 
 test('a remark says so when the agent revises away the text it quotes', async ({ page }) => {
-  const card = await textCard('Ship on Thursday after the backup.');
-  await inbox.open(page);
-  await focus(page, card.title);
-  await dragOver(page, '.focus-card .card-text', 'Ship on Thursday');
-  await expect(icon(page)).toBeVisible();
-  await icon(page).click();
-  await form(page).getByRole('textbox').fill('Not this week.');
-  await form(page).getByRole('button', { name: 'Add comment' }).click();
+  const card = await openCard(page, 'Ship on Thursday after the backup.');
+  await addRemark(page, '.focus-card .card-text', 'Ship on Thursday', 'Not this week.');
   await expect(marks(page)).toHaveCount(1);
   await expect(page.locator('.anchors .anchor-gone')).toHaveCount(0);
   // The agent revises the card under the person, dropping the words the remark is about. With nothing to underline, the
