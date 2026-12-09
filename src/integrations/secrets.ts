@@ -200,6 +200,9 @@ export class SecretRequests {
       const v = answer.values[field];
       if (isOtpApproval(v)) {
         this.tickets.set(v.ticket, { card: card.id, agent: card.agent });
+        // The ack that follows this answer deletes the key on disk, and card_otp redeems only after it, so a channel
+        // that started after the post takes the key into memory now.
+        await this.recall(card.id, card.agent);
         continue;
       }
       // A decline, or a card that came back with no decision on this field, ends the ask: a later command that reads
@@ -506,12 +509,17 @@ export class SecretRequests {
     for (const key of this.keys.get(id) ?? []) {
       try { return await openSealed(key, sealed); } catch { /* sealed for another version's key */ }
     }
-    // A channel that started after the one that posted the card reads the keys that one kept on disk.
-    const kept = agent ? await this.store?.load(agent, id) ?? [] : [];
-    if (kept.length) this.keys.set(id, [...(this.keys.get(id) ?? []), ...kept].slice(0, 10));
-    for (const key of kept) {
+    for (const key of agent ? await this.recall(id, agent) : []) {
       try { return await openSealed(key, sealed); } catch { /* sealed for another version's key */ }
     }
     return undefined;
+  }
+
+  /** The keys of `id` that a channel which started after the one that posted the card reads from disk, kept in memory
+   * from then on, so they outlast the file the ack deletes. */
+  private async recall(id: string, agent: string): Promise<CryptoKey[]> {
+    const kept = await this.store?.load(agent, id) ?? [];
+    if (kept.length) this.keys.set(id, [...(this.keys.get(id) ?? []), ...kept].slice(0, 10));
+    return kept;
   }
 }

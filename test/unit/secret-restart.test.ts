@@ -9,7 +9,7 @@ import { describe, it } from 'node:test';
 import { Inbox, type Caller } from '../../src/core/inbox.ts';
 import { sealValue } from '../../src/core/sealed.ts';
 import { MemoryStorage } from '../../src/core/storage.ts';
-import type { NewCard } from '../../src/core/types.ts';
+import type { Card, NewCard } from '../../src/core/types.ts';
 import { SEAL_KEY_TTL_MS, SecretRequests } from '../../src/integrations/secrets.ts';
 import { runTool } from '../../src/integrations/run-tool.ts';
 import type { Client } from '../../src/client.ts';
@@ -242,6 +242,24 @@ describe('a secret card whose session restarted before the answer arrived', () =
       const restarted = s.channel();
       fs.writeFileSync(files(s.keyDir)[0]!, 'null');
       assert.equal(restarted.secrets.canOpenCard('r1', AGENT), false);
+    } finally {
+      s.done();
+    }
+  });
+
+  it('redeems an approved one-time code in a channel that started after the card was posted', async () => {
+    const s = setup();
+    try {
+      // A stand-in inbox, since this one keeps no one-time code keys: it stores the card as posted.
+      let card = undefined as unknown as Card;
+      const first = s.channel();
+      const ctx = { ...first.ctx, inbox: { post: async (c: NewCard) => (card = { ...c, agent: AGENT, otp: ['NPM_OTP'], createdAt: T0 } as unknown as Card), close: async () => {} } } as unknown as Parameters<typeof runTool>[0];
+      await runTool(ctx, 'card_post', { id: 'o1', title: 'Code for the publish?', body: `root = Card([npm])\nnpm = widget otp ${JSON.stringify({ name: 'NPM_OTP', key: 'npm', purpose: 'npm stage publish' })}` });
+      assert.equal(files(s.keyDir).length, 1, 'the posting channel kept the key on disk');
+      const restarted = s.channel();
+      await restarted.secrets.receive(card, { values: { NPM_OTP: { ticket: 'T1', key: 'npm', expiresAt: T0 + 60_000 } } } as never);
+      restarted.secrets.consumed('o1');
+      assert.equal(restarted.secrets.canOpenTicket('T1'), true);
     } finally {
       s.done();
     }
