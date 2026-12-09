@@ -65,6 +65,25 @@ describe('a secret card whose session restarted before the answer arrived', () =
     }
   });
 
+  it('opens an answer sealed to an earlier version of the card after a restart', async () => {
+    const s = setup();
+    try {
+      const first = s.channel();
+      await post(first.ctx);
+      const earlier = keyOf(s.inbox.getCard('r1').body!);
+      await post(first.ctx);
+      assert.notDeepEqual(keyOf(s.inbox.getCard('r1').body!), earlier, 'the revision made a new key pair');
+      const restarted = s.channel();
+      const card = s.inbox.getCard('r1');
+      const answer = await s.inbox.answer('r1', { values: { [NAME]: await sealValue(earlier, 'passphrase-old') } });
+      const text = await restarted.secrets.receive(card, answer);
+      assert.doesNotMatch(text, /no longer has the key/);
+      assert.deepEqual(restarted.secrets.env(AGENT), { [NAME]: 'passphrase-old' });
+    } finally {
+      s.done();
+    }
+  });
+
   it('keeps the key in a file only this user can read, in a folder only this user can enter', { skip: process.platform === 'win32' ? 'needs file modes' : false }, async () => {
     const s = setup();
     try {
@@ -212,6 +231,18 @@ describe('a secret card whose session restarted before the answer arrived', () =
       assert.equal(s.channel().secrets.canOpenCard('r1', AGENT), false);
     } finally {
       for (const dir of kept) fs.chmodSync(dir, 0o700);
+      s.done();
+    }
+  });
+
+  it('answers that no key is there when the key file holds null', async () => {
+    const s = setup();
+    try {
+      await post(s.channel().ctx);
+      const restarted = s.channel();
+      fs.writeFileSync(files(s.keyDir)[0]!, 'null');
+      assert.equal(restarted.secrets.canOpenCard('r1', AGENT), false);
+    } finally {
       s.done();
     }
   });

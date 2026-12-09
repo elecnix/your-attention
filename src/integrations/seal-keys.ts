@@ -74,7 +74,7 @@ export class SealKeyStore {
     const file = this.file(agent, card);
     let stored: Stored;
     try { stored = JSON.parse(fs.readFileSync(file, 'utf8')) as Stored; } catch { return undefined; }
-    if (stored.card !== card || stored.agent !== agent || !Array.isArray(stored.keys)) return undefined;
+    if (!stored || stored.card !== card || stored.agent !== agent || !Array.isArray(stored.keys)) return undefined;
     if (!(stored.savedAt + this.ttl > this.now())) {
       try { fs.rmSync(file, { force: true }); } catch { /* the next sweep tries again */ }
       return undefined;
