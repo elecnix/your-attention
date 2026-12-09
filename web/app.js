@@ -4,7 +4,7 @@ import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api,
 import { PasskeyForm, PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
 import { ImageZoomHost, ResumeSetting, StartLine, OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardProse, ForwardCard, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState, waitingAnswer } from './components.js';
-import { after, agentName, attribution, buildQueue, drawnCards, groupByFits, handedOver, movePin, notifies, reassignments, samePin, SECTION_ID, withMoves } from './queue.js';
+import { after, agentName, beside, attribution, buildQueue, drawnCards, groupByFits, handedOver, movePin, notifies, reassignments, samePin, SECTION_ID, withMoves } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
 import { sweepNotices } from './push.js';
 import { TemplatesLink } from './saved-view.js';
@@ -12,7 +12,7 @@ import { cardDetails, linkIds, linkLookup, ownLinkIds, summaryOutcome } from './
 import { highlightParts, matchCard, searchTerms } from './search.js';
 import { clearCardHighlight, highlightCard } from './card-highlight.js';
 import { arrivals, notifiable, readFocusMode, releaseNotice } from './focus.js';
-import { IS_MAC, bindSkipKey, inField } from './shortcuts.js';
+import { IS_MAC, bindCardStepKeys, bindSkipKey, inField } from './shortcuts.js';
 import { Anchors, clearRemarks, readRemarks } from './remarks.js';
 import { settingsWrites } from './settings-writes.js';
 import { answerOpen } from './otp-device.js';
@@ -98,6 +98,8 @@ export function App() {
   const focusRef = React.useRef(null);
   // Skip for now for the key, while a card is on screen: the button's own handler, or nothing without a card.
   const skipRef = React.useRef(null);
+  // Steps to the card before or after the one on screen in focus mode, and answers whether the page took the key.
+  const stepRef = React.useRef(null);
   // The last time the person pressed a key, the pointer or a field, so a failed answer puts its card back only while they
   // have not moved on to reading or typing on the card it opened.
   const touchedRef = React.useRef(0);
@@ -365,11 +367,16 @@ export function App() {
   // button's tooltip names the key, and a key pressed in a field belongs to the field.
   React.useEffect(() => bindSkipKey(document, IS_MAC, () => skipRef.current && skipRef.current()), []);
 
+  // In focus mode, Command+J on a Mac or Control+J elsewhere opens the card before the one on screen, and Command+K or
+  // Control+K the card after it. Outside focus mode the keys go on, so Command+K still focuses the search field. This
+  // binding comes before the search shortcut's, which leaves a key this one took.
+  React.useEffect(() => bindCardStepKeys(document, IS_MAC, (step) => !!stepRef.current && stepRef.current(step)), []);
+
   // Command+K on a Mac, Control+K elsewhere, focuses the search field from anywhere on the page, a field of the card included.
   // The other modifier is left alone: Control+K on a Mac deletes to the end of the line in a text field.
   React.useEffect(() => {
     const key = (e) => {
-      if (e.key.toLowerCase() !== 'k' || (IS_MAC ? !e.metaKey || e.ctrlKey : !e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.isComposing) return;
+      if (e.defaultPrevented || e.key.toLowerCase() !== 'k' || (IS_MAC ? !e.metaKey || e.ctrlKey : !e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.isComposing) return;
       const field = searchRef.current;
       if (!field) return;
       e.preventDefault();
@@ -623,7 +630,7 @@ export function App() {
 
   // The key skips the card on screen, and the sign-in, lock and loading screens hold none: they clear the handler the
   // page drew before them, so the key does nothing there.
-  if (auth !== 'ok' || !state) skipRef.current = null;
+  if (auth !== 'ok' || !state) { skipRef.current = null; stepRef.current = null; }
   if (auth === 'needed') {
     const phone = h('p', null, 'On a phone: on a page that is signed in, tap the phone button at the top, then scan its QR code, or type its code above. The code works once, within 5 minutes.');
     // A device with no address bar, such as an iPhone Home Screen app, signs in with a typed code or a pasted link.
@@ -757,6 +764,14 @@ export function App() {
   const skip = () => { pinnedRef.current = null; go(next(current && current.id)); };
   // The shortcut runs the same handler, and a page with no card on screen has nothing to skip.
   skipRef.current = current ? skip : null;
+  // In focus mode the step keys take the key even at either end of the queue, where they open nothing, so the browser's
+  // own Command+J never opens its downloads over the card. Outside focus mode they leave it to the search shortcut.
+  stepRef.current = (step) => {
+    if (!focusModeRef.current) return false;
+    const id = current ? beside(order, current.id, step) : null;
+    if (id) { pinnedRef.current = null; go(id); }
+    return true;
+  };
   // Open the card after the answered one, and say which card that was, for a caller that may have to come back.
   const moveOn = (id) => {
     // The queue of the draw the person answered in: the reply may already have moved their card to the outbox, and the

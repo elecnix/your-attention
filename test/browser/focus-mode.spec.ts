@@ -198,6 +198,54 @@ test('Skip for now in focus keeps focus mode on and opens the next card, scrolle
   await expect(toggle(page)).toHaveAttribute('aria-pressed', 'true');
 });
 
+test('in focus, Command+K opens the card after the one on screen and Command+J the card before, stopping at either end', async ({ page }) => {
+  await post('fm-step-1', 'The first card in the queue', { priority: 'now' });
+  await post('fm-step-2', 'The middle card', { priority: 'soon' });
+  await post('fm-step-3', 'The last card in the queue', { priority: 'later' });
+  await inbox.open(page);
+  await focusOn(page, 'The middle card');
+  await page.keyboard.press('ControlOrMeta+k');
+  await expectFocusedOn(page, 'The last card in the queue');
+  // Past the last card the key opens nothing, where Skip for now would wrap around to the first.
+  await page.keyboard.press('ControlOrMeta+k');
+  await expectFocusedOn(page, 'The last card in the queue');
+  await page.keyboard.press('ControlOrMeta+j');
+  await expectFocusedOn(page, 'The middle card');
+  await page.keyboard.press('ControlOrMeta+j');
+  await expectFocusedOn(page, 'The first card in the queue');
+  await page.keyboard.press('ControlOrMeta+j');
+  await expectFocusedOn(page, 'The first card in the queue');
+  // Each step is a step in the browser's history, as any other card the person opens.
+  await page.goBack();
+  await expectFocusedOn(page, 'The middle card');
+});
+
+test('in focus, Command+J and Command+K pressed in a field leave the card on screen and the text the person typed', async ({ page }) => {
+  await post('fm-field-1', 'A card with an answer half typed', { priority: 'now' });
+  await post('fm-field-2', 'The card after it', { priority: 'soon' });
+  await inbox.open(page);
+  await focusOn(page, 'A card with an answer half typed');
+  const field = page.locator('.focus-card textarea').first();
+  await field.fill('Half an answer');
+  await field.press('ControlOrMeta+k');
+  await field.press('ControlOrMeta+j');
+  await expectFocusedOn(page, 'A card with an answer half typed');
+  await expect(field).toHaveValue('Half an answer');
+});
+
+test('outside focus mode, Command+K still focuses the search field and Command+J opens no card', async ({ page }) => {
+  await post('fm-off-1', 'The card on screen', { priority: 'now' });
+  await post('fm-off-2', 'Another card', { priority: 'soon' });
+  await inbox.open(page);
+  await page.locator('.q', { hasText: 'Another card' }).click();
+  await expect(page.locator('.focus-card .card-title')).toHaveText('Another card');
+  await page.keyboard.press('ControlOrMeta+j');
+  await expect(page.locator('.focus-card .card-title')).toHaveText('Another card');
+  await page.keyboard.press('ControlOrMeta+k');
+  await expect(page.locator('.search-field')).toBeFocused();
+  await expect(page.locator('.focus-card .card-title')).toHaveText('Another card');
+});
+
 test('Dismiss in focus keeps focus mode on and opens the next card', async ({ page }) => {
   await post('fm-dismiss-1', 'A card to dismiss in focus', { priority: 'now' });
   await post('fm-dismiss-2', 'The card after the dismissed one', { priority: 'soon' });

@@ -95,6 +95,8 @@ export function samePin(a: Pin, b: Pin): boolean;
 /** The pins with one pin swapped with the neighbour it moves toward, or the same list when it cannot move that way. */
 export function movePin(pins: Pin[], pin: Pin, delta: number): Pin[];
 export function after(order: Card[], id: string | null): string | null;
+/** The card one step before (-1) or after (1) this one in the queue's order, or null past either end: it never wraps. */
+export function beside(order: { id: string }[], id: string | null, step: number): string | null;
 /** How many cards the queue draws, which is what a search above it counts: a card in `in-triage` has no row. */
 export function drawnCards(queue: Queue): number;
 /** Whether a card that just arrived raises a notification: not when its group is collapsed, unless it is at the highest level. */
