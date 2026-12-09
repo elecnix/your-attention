@@ -27,10 +27,15 @@ const hasToken = (el: El, cls: string, t: string) => tokens(el).some(([c, s]) =>
 // The page loads these files as classic scripts. Node loads the same files, in the same order, onto the global the page uses.
 const require = createRequire(import.meta.url);
 const g = globalThis as { Prism?: unknown };
-before(() => { for (const f of PRISM_SCRIPTS) require(`prismjs/components/${f}`); });
-after(() => { delete g.Prism; });
 
 describe('colors in fenced code', () => {
+  // Inside the describe, because the unit tests share one process and a top-level hook would load Prism for every file.
+  before(() => { for (const f of PRISM_SCRIPTS) require(`prismjs/components/${f}`); });
+  after(() => {
+    delete g.Prism;
+    for (const f of PRISM_SCRIPTS) delete require.cache[require.resolve(`prismjs/components/${f}`)];
+  });
+
   it('colors JSON keys, strings, numbers and literals by the fence', () => {
     const el = code('```json\n{"name": "inbox", "port": 8080, "ok": true}\n```');
     assert.ok(hasToken(el, 'tok-property', '"name"'), JSON.stringify(tokens(el)));
