@@ -12,6 +12,8 @@ import { homeDir } from '../node/home.ts';
 const RSA = { name: 'RSA-OAEP', hash: 'SHA-256' } as const;
 /** The most keys a card keeps, newest first, as the session's memory keeps them: a revision posted again makes a new one. */
 const MAX_KEYS = 10;
+/** How long a half-written key may wait for its rename. A save writes and renames in one step, so a minute is long past it. */
+const TMP_STALE_MS = 60_000;
 
 /** The folder of the seal keys of this user's sessions. */
 export function sealKeyDir(home: string = homeDir()): string {
@@ -151,8 +153,9 @@ export class SealKeyStore {
         const file = path.join(folder, name);
         try {
           if (name.endsWith('.tmp')) {
-            // A save in progress, which its rename finishes, unless the channel that wrote it no longer runs.
-            if (!writerRuns(name)) fs.rmSync(file, { force: true });
+            // A save in progress, which its rename finishes at once, unless the channel that wrote it no longer runs. A
+            // file older than TMP_STALE_MS is left over whatever runs under its pid now, since the system gives pids again.
+            if (!writerRuns(name) || !(fs.statSync(file).mtimeMs + TMP_STALE_MS > Date.now())) fs.rmSync(file, { force: true });
             continue;
           }
           if (!name.endsWith('.json')) continue;

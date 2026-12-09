@@ -265,6 +265,23 @@ describe('a secret card whose session restarted before the answer arrived', () =
     }
   });
 
+  it('removes a half-written key whose writer pid now belongs to another process, once it is a minute old', async () => {
+    const s = setup();
+    try {
+      const folder = path.join(s.keyDir, '0123456789abcdef');
+      fs.mkdirSync(folder, { recursive: true });
+      // This process runs, so its pid stands for one the system gave again to another process.
+      const tmp = path.join(folder, `fedcba9876543210.json.${process.pid}.tmp`);
+      fs.writeFileSync(tmp, '{"keys":[]}');
+      const old = new Date(Date.now() - 120_000);
+      fs.utimesSync(tmp, old, old);
+      s.channel();
+      assert.equal(fs.existsSync(tmp), false);
+    } finally {
+      s.done();
+    }
+  });
+
   it('sweeps a key a killed channel left half written', async () => {
     const s = setup();
     try {
