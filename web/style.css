@@ -29,6 +29,7 @@
   .bar h1 { font-size: calc(17px * var(--text-scale)); margin: 0; flex: 1 1 auto; }
   .pasted-strip { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 10px; }
   .pasted-thumb { position: relative; margin: 0; }
+  .pasted-thumb .image-open { width: auto; }
   .pasted-thumb img { display: block; max-width: 140px; max-height: 100px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
   .pasted-remove { position: absolute; top: 2px; right: 2px; width: 20px; height: 20px; padding: 0; border: 1px solid var(--line); border-radius: 50%; background: var(--panel); color: var(--ink); font: inherit; line-height: 1; cursor: pointer; }
   .notify { display: inline-flex; align-items: center; gap: 6px; font-size: calc(13px * var(--text-scale)); color: var(--muted); cursor: pointer; }
@@ -451,7 +452,8 @@
   /* An image and the description under it read as one item. The caption wraps over as many lines as it needs,
      so a long one grows its row instead of leaving the grid, and every image keeps the same height. */
   .gallery figure { display: grid; gap: 4px; align-content: start; min-width: 0; margin: 0; }
-  .gallery a { display: block; }
+  .image-open { display: block; width: 100%; margin: 0; padding: 0; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; cursor: zoom-in; }
+  .image-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .gallery figcaption { color: var(--body-text); font-size: calc(15px * var(--text-scale)); line-height: 1.4; overflow-wrap: anywhere; }
   .gallery img { display: block; width: 100%; height: 140px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); }
   .file { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
@@ -472,13 +474,18 @@
      diagram as large as the screen fits, and scrolls a diagram taller than the screen. A click anywhere closes it. */
   .diagram-open { display: block; width: 100%; margin: 0; padding: 0; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; cursor: zoom-in; }
   .diagram-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  html:has(dialog.diagram-zoom[open]) { overflow: hidden; }
-  dialog.diagram-zoom { position: fixed; inset: 0; width: auto; height: auto; max-width: none; max-height: none; margin: 0; padding: 16px; border: 0; box-sizing: border-box; background: var(--bg); color: var(--ink); overflow: auto; overscroll-behavior: contain; cursor: zoom-out; }
-  dialog.diagram-zoom[open] { display: flex; }
-  dialog.diagram-zoom::backdrop { background: var(--bg); }
-  .diagram-zoomed { flex: none; margin: auto; }
+  html:has(dialog.zoom[open]) { overflow: hidden; }
+  dialog.zoom { position: fixed; inset: 0; width: auto; height: auto; max-width: none; max-height: none; margin: 0; padding: 16px; border: 0; box-sizing: border-box; background: var(--bg); color: var(--ink); overflow: auto; overscroll-behavior: contain; cursor: zoom-out; }
+  dialog.zoom[open] { display: flex; }
+  dialog.zoom::backdrop { background: var(--bg); }
+  .zoomed { flex: none; margin: auto; }
   .diagram-zoomed svg { display: block; width: 100% !important; height: 100% !important; max-width: none !important; }
-  .diagram-close { position: fixed; top: 12px; right: 16px; z-index: 1; background: var(--panel); border-color: var(--line); }
+  /* The overlay of an attachment sits inside its gallery, so the thumbnail's crop, frame and corners are undone here. */
+  .image-zoomed img { display: block; width: 100%; height: 100%; object-fit: contain; border: 0; border-radius: 0; background: none; }
+  /* A picture a card body draws opens full screen with a click, as an attachment does. */
+  .card-body img { cursor: zoom-in; }
+  .card-body :is(a[href], button, label, [role="radio"], [role="checkbox"], [role="option"]) img { cursor: auto; }
+  .zoom-close { position: fixed; top: 12px; right: 16px; z-index: 1; background: var(--panel); border-color: var(--line); }
   .markdown blockquote { margin: 0; padding-left: 10px; border-left: 3px solid var(--line); color: var(--muted); }
   .html-card { display: block; width: 100%; height: 360px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
   details.changes { margin: 0 0 12px; font-size: calc(13px * var(--text-scale)); }

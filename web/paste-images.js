@@ -2,6 +2,9 @@
 // thumbnails under a field. The state is per card, so a draft survives a re-render and a revision of the card.
 // An answer takes any file. A thumbnail shows an image; anything else shows its name, since an img cannot draw it.
 export const IMAGE_LIMIT_BYTES = 8 * 1024 * 1024;
+/** The event a draft's thumbnail sends to open its image full screen. The strip is drawn outside React, so the page's
+ * ImageZoomHost hears it and opens the overlay an attachment opens in. Its detail is `{src, alt, from}`. */
+export const ZOOM_IMAGE_EVENT = 'your-attention:zoom-image';
 // The answer route reads a body of at most 16 MB, and base64 makes an image four thirds of its size, so the images of
 // one answer share a budget well under that. Ten images of 8 MB would be a body of 107 MB, which no route accepts.
 export const IMAGE_TOTAL_BYTES = 10 * 1024 * 1024;
@@ -133,11 +136,26 @@ export function drawStrips(cardId) {
       drop.textContent = '×';
       drop.setAttribute('aria-label', `Remove ${img.name}`);
       drop.addEventListener('click', () => { pastedImages.remove(cardId, img.key); drawStrips(cardId); });
-      const open = document.createElement('a');
-      open.href = img.url;
-      open.target = '_blank';
-      open.rel = 'noopener';
-      open.title = `Open ${img.name} in a new tab`;
+      let open;
+      if (pic.tagName === 'IMG') {
+        // An image opens full screen on the card, as an attachment does.
+        open = document.createElement('button');
+        open.type = 'button';
+        open.className = 'image-open';
+        open.title = `Open ${img.name} full screen`;
+        open.setAttribute('aria-label', `Open ${img.name} full screen`);
+        open.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          window.dispatchEvent(new CustomEvent(ZOOM_IMAGE_EVENT, { detail: { src: img.url, alt: pic.alt, from: open } }));
+        });
+      } else {
+        open = document.createElement('a');
+        open.href = img.url;
+        open.target = '_blank';
+        open.rel = 'noopener';
+        open.title = `Open ${img.name} in a new tab`;
+      }
       open.append(pic);
       fig.append(open, drop);
       strip.append(fig);
