@@ -195,8 +195,10 @@ describe('a secret card whose session restarted before the answer arrived', () =
       fs.symlinkSync(outside, s.keyDir);
       const channel = s.channel();
       await post(channel.ctx);
+      const only = [path.join(outside, 'notes', 'a.json')];
+      assert.deepEqual(files(outside), only, 'the key went nowhere under the link');
       channel.secrets.forgetCard('r1');
-      assert.equal(fs.existsSync(path.join(outside, 'notes', 'a.json')), true);
+      assert.deepEqual(files(outside), only, 'the forget removed nothing under the link');
     } finally {
       fs.rmSync(outside, { recursive: true, force: true });
       s.done();
