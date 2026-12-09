@@ -3,7 +3,7 @@
 // and HTML in a block stays text.
 import fs from 'node:fs';
 import path from 'node:path';
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
 import { startInbox, type TestInbox } from './inbox.ts';
 
 let inbox: TestInbox;
@@ -16,18 +16,13 @@ const MD_SRC = '# Plan\n\n- **bridge** first\n- run `npm test`';
 const TS_SRC = 'export function port(): number {\n  return 8080; // the default\n}';
 const HTML_SRC = '<img src=x onerror="window.__xss = 1"><script>window.__xss = 2</script>';
 
-async function openCard(page: Page, title: string): Promise<void> {
-  await inbox.open(page);
-  await page.locator('.q', { hasText: title }).click();
-  await expect(page.locator('.card-title')).toHaveText(title);
-}
 const color = (l: Locator) => l.evaluate((e) => getComputedStyle(e).color);
 
 test('a fence colors its code by its language, and the Copy button copies the same text', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: inbox.server.url });
   await inbox.agent.post({ id: 'colors', agent: 's-colors', title: 'Colored fences', priority: 'now',
     text: `Config:\n\n\`\`\`json\n${JSON_SRC}\n\`\`\`\n\nNotes:\n\n\`\`\`markdown\n${MD_SRC}\n\`\`\`\n\nCode:\n\n\`\`\`ts\n${TS_SRC}\n\`\`\`\n\nPlain:\n\n\`\`\`\nmake all\n\`\`\`` });
-  await openCard(page, 'Colored fences');
+  await inbox.openCard(page, 'Colored fences');
   const blocks = page.locator('.card-text .code-block');
   await expect(blocks).toHaveCount(4);
   const json = blocks.nth(0).locator('code');
@@ -67,7 +62,7 @@ test('a fence colors its code by its language, and the Copy button copies the sa
 test('HTML in a fence stays text: no element it names is made, and no script it holds runs', async ({ page }) => {
   await inbox.agent.post({ id: 'inert', agent: 's-inert', title: 'HTML in a fence', priority: 'now',
     text: `\`\`\`html\n${HTML_SRC}\n\`\`\`\n\n\`\`\`markdown\n${HTML_SRC}\n\`\`\`` });
-  await openCard(page, 'HTML in a fence');
+  await inbox.openCard(page, 'HTML in a fence');
   const codes = page.locator('.card-text .code-block code');
   await expect(codes).toHaveCount(2);
   await expect(codes.nth(0).locator('.tok-tag').first()).toBeVisible();
@@ -82,7 +77,7 @@ test('a TextContent in a body and a Markdown attachment color their fences too',
   await inbox.agent.post({ id: 'body-colors', agent: 's-body-colors', title: 'Colored body', priority: 'now',
     body: `root = Card([t])\nt = TextContent(${JSON.stringify(`Run:\n\n\`\`\`json\n{"ok": true}\n\`\`\``)})`,
     attachments: [{ src: `data:text/markdown;base64,${b64(`# Steps\n\n\`\`\`python\ndef main():\n    return 0\n\`\`\``)}`, name: 'steps.md' }] });
-  await openCard(page, 'Colored body');
+  await inbox.openCard(page, 'Colored body');
   await expect(page.locator('.card-body .code-block code .tok-boolean')).toHaveText('true');
   const file = page.locator('.file .markdown .code-block code');
   await expect(file.locator('.tok-keyword').first()).toHaveText('def');

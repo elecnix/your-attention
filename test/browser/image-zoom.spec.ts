@@ -30,12 +30,6 @@ async function picture(page: Page, width: number, height: number, type = 'image/
   }, [width, height, type] as const);
 }
 
-async function openCard(page: Page, title: string) {
-  await inbox.open(page);
-  await page.locator('.q', { hasText: title }).click();
-  await expect(page.locator('.focus-card .card-title')).toHaveText(title);
-}
-
 /** Clicks the image, and checks the overlay covers the viewport, shows the same picture, and opens no tab. */
 async function zoomIn(page: Page, image: ReturnType<Page['locator']>, src: string) {
   const tabs = page.context().pages().length;
@@ -52,7 +46,7 @@ test('an image attachment opens full screen, and a click, Escape or the back but
   const src = await picture(page, 640, 400);
   await inbox.agent.post({ id: 'att', agent: 's-att', title: 'A picture to zoom', text: lead, priority: 'now',
     attachments: [{ src, name: 'layout.png', alt: 'The new layout' }] });
-  await openCard(page, 'A picture to zoom');
+  await inbox.openCard(page, 'A picture to zoom');
   const opener = page.locator('.gallery .image-open');
   await expect(opener).toHaveAccessibleName('Open The new layout full screen');
   await opener.scrollIntoViewIfNeeded();
@@ -104,7 +98,7 @@ test('a picture larger than the screen opens shrunk to fit it, with its aspect r
   await page.setViewportSize({ width: 800, height: 600 });
   const src = await picture(page, 2000, 1000);
   await inbox.agent.post({ id: 'big', agent: 's-big', title: 'A large picture', priority: 'now', attachments: [{ src, name: 'big.png' }] });
-  await openCard(page, 'A large picture');
+  await inbox.openCard(page, 'A large picture');
   const opener = page.locator('.gallery .image-open');
   await zoomIn(page, opener, (await page.locator('.gallery img').getAttribute('src'))!);
   const box = (await zoomedImg(page).boundingBox())!;
@@ -128,7 +122,7 @@ test('the images a card body draws open full screen too, and a gallery opens no 
     `d = MarkDownRenderer(${JSON.stringify(`A picture in Markdown:\n\n![Markdown picture](${inbox.server.url}/icon-192.png)`)})`,
   ].join('\n');
   await inbox.agent.post({ id: 'widgets', agent: 's-widgets', title: 'Pictures in a body', priority: 'now', body });
-  await openCard(page, 'Pictures in a body');
+  await inbox.openCard(page, 'Pictures in a body');
   const images = page.locator('.card-body img');
   await expect(images).toHaveCount(5);
   for (let i = 0; i < 5; i++) {

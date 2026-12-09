@@ -60,14 +60,13 @@ describe('zoomedSvg', () => {
 });
 
 describe('imageSize', () => {
-  it('shrinks a picture larger than the screen until it fits both ways, and keeps its aspect ratio', () => {
-    assert.deepEqual(imageSize({ width: 3000, height: 2000 }, { width: 1200, height: 900 }), { width: 1200, height: 800 });
-    assert.deepEqual(imageSize({ width: 1000, height: 2000 }, { width: 1200, height: 900 }), { width: 450, height: 900 });
-  });
-  it('opens a picture that fits the screen at its own size, since a larger one would blur', () => {
-    assert.deepEqual(imageSize({ width: 600, height: 400 }, { width: 1200, height: 900 }), { width: 600, height: 400 });
-  });
-  it('answers null for a picture that has not loaded', () => {
-    assert.equal(imageSize({ width: 0, height: 0 }, { width: 1200, height: 900 }), null);
-  });
+  const screen = { width: 1200, height: 900 };
+  // Each case: the picture's own size, the size it opens at on that screen, and why.
+  const cases: [string, { width: number; height: number }, { width: number; height: number } | null][] = [
+    ['a wide picture larger than the screen shrinks to the width, keeping its aspect ratio', { width: 3000, height: 2000 }, { width: 1200, height: 800 }],
+    ['a tall picture larger than the screen shrinks to the height, keeping its aspect ratio', { width: 1000, height: 2000 }, { width: 450, height: 900 }],
+    ['a picture that fits the screen opens at its own size, since a larger one would blur', { width: 600, height: 400 }, { width: 600, height: 400 }],
+    ['a picture that has not loaded has no size yet', { width: 0, height: 0 }, null],
+  ];
+  for (const [why, natural, opens] of cases) it(why, () => assert.deepEqual(imageSize(natural, screen), opens));
 });
