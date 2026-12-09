@@ -484,9 +484,17 @@ export function describe(card, a) {
   // An answer to a version the card has since left says so first, on the card, where the person reads the answer.
   const earlier = typeof a.version === 'number' && a.version < card.version ? `(to version ${a.version}, before the agent revised the card to version ${card.version})` : '';
   // Each remark says which words of the card it is about, as the agent reads it, so the person sees what will be read.
-  const remarks = (a.comments || []).map((c) => `Comment on "${c.quote}": ${String(c.text).split('\n').join('\n  ')}`);
+  const remarks = (a.comments || []).map((c) => `Comment on "${anchoredQuote(c)}": ${String(c.text).split('\n').join('\n  ')}`);
   const text = [...asked, ...picks, a.comment && (asked.length ? `Comment: ${a.comment}` : a.comment), ...remarks].filter(Boolean).join('\n') || 'Empty answer';
   return earlier ? `${earlier}\n${text}` : text;
+}
+
+/** A remark's quote inside the words around it, marked as a CriticMarkup highlight, as the agent reads it: src/client.ts writes the same line. */
+function anchoredQuote(c) {
+  if (!c.prefix && !c.suffix) return c.quote;
+  const before = c.prefix ? `${c.prefix.length >= 32 ? '…' : ''}${c.prefix}` : '';
+  const after = c.suffix ? `${c.suffix}${c.suffix.length >= 32 ? '…' : ''}` : '';
+  return `${before}{==${c.quote}==}${after}`;
 }
 
 // What changed since the version before, line by line.

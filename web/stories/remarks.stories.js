@@ -1,5 +1,5 @@
-// Stories for a comment anchored to the text it is about: the icon over a selection, the form it opens there, and the
-// remarks a card waits with under the words they quote. The selection story selects its phrase the way a person does, so
+// Stories for a comment anchored to the text it is about: the icon over a selection, the form it opens there, the dashed
+// underline under the words each remark quotes, and the list that holds a remark whose words the card no longer says. The selection story selects its phrase the way a person does, so
 // the icon is drawn by the page's own code rather than placed by hand.
 import { AnchorForm, AnchorList, Anchors, writeRemarks } from '../remarks.js';
 import { ClosedCard, LinkedText } from '../components.js';
@@ -56,6 +56,17 @@ export const SelectionOnTheCard = {
   render: () => {
     writeRemarks('story-remarks-selection', []);
     return mount(h(StoryCard, { id: 'story-remarks-selection', select: 'keep a rollback that has been rehearsed' }));
+  },
+};
+
+// Two remarks the card waits with, each drawn as a dashed underline under its words, with no list under the text.
+export const UnderlinedOnTheCard = {
+  render: () => {
+    writeRemarks('story-remarks-underlined', [
+      { quote: 'Take a backup first', prefix: 'Ship the migration on Friday. ', suffix: ', and keep a rollback', text: 'Check that it restores.' },
+      { quote: 'keep a rollback that has been rehearsed', prefix: 'Take a backup first, and ', suffix: '. Read https://', text: 'Who rehearses it, and when?' },
+    ]);
+    return mount(h(StoryCard, { id: 'story-remarks-underlined' }));
   },
 };
 

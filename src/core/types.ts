@@ -659,6 +659,10 @@ export interface LateAnswer {
 export interface AnchoredComment {
   /** The selected text as one line of plain text, at most 200 characters. */
   quote: string;
+  /** Up to 32 characters of the card's text just before the quote, as in the W3C text quote selector. */
+  prefix?: string;
+  /** Up to 32 characters of the card's text just after the quote. */
+  suffix?: string;
   /** What the person said about it, as they typed it. */
   text: string;
 }
