@@ -28,13 +28,20 @@ const quoteName = (quote) => ` "${quote.length > 40 ? `${quote.slice(0, 40)}…`
 
 export const remarksKey = (id) => `remarks:${id}`;
 
-/** The remarks this device keeps for a card and has not sent: each one a quote and what the person said about it. */
+/** The remarks this device keeps for a card and has not sent: each one a quote, the words around it, and what the person
+ * said about it. */
 export function readRemarks(id) {
   const list = store.get(remarksKey(id));
   if (!Array.isArray(list)) return [];
   return list.filter((r) => r && typeof r.quote === 'string' && typeof r.text === 'string' && r.quote && r.text)
-    .map((r) => ({ quote: r.quote, text: r.text }));
+    .map((r) => ({ quote: r.quote, ...context(r), text: r.text }));
 }
+
+/** The words around a quote, as a remark keeps them: only the sides it has. */
+const context = (r) => ({
+  ...(typeof r.prefix === 'string' && r.prefix ? { prefix: r.prefix } : {}),
+  ...(typeof r.suffix === 'string' && r.suffix ? { suffix: r.suffix } : {}),
+});
 
 export function writeRemarks(id, list) {
   if (list.length) store.set(remarksKey(id), list);
@@ -89,6 +96,7 @@ function anchorIn(box) {
   if (link && link === end.closest('a')) return undefined;
   const quote = quoteOf(selection.toString());
   if (!quote) return undefined;
+  const around = contextOf(box, range);
   const rects = [...range.getClientRects()].filter((r) => r.width > 0 || r.height > 0);
   const last = rects[rects.length - 1] || range.getBoundingClientRect();
   const frame = box.getBoundingClientRect();
@@ -98,6 +106,7 @@ function anchorIn(box) {
   const width = Math.min(360, frame.width - 8);
   return {
     quote,
+    ...around,
     size,
     left: clamp(last.right - frame.left - size / 2, 2, frame.width - size - 2),
     top: last.bottom - frame.top + gap,
@@ -108,6 +117,129 @@ function anchorIn(box) {
 }
 
 const clamp = (v, low, high) => Math.max(low, Math.min(v, Math.max(low, high)));
+
+/** The highlights the page draws over the words of a remark: a waiting one, a sent one, and the one the person points at. */
+const MARK = 'remark';
+const MARK_SENT = 'remark-sent';
+const MARK_ON = 'remark-on';
+/** The most characters of the card's text a remark keeps on each side of its quote, as the inbox does. */
+export const MAX_CONTEXT = 32;
+/** The block that wraps a line of text: two text nodes in different blocks have a line break between them, which a
+ * selection reads as whitespace, and two nodes in one block, such as the words around a code span, have none. */
+const BLOCK = 'p, li, td, th, h1, h2, h3, h4, h5, h6, pre, blockquote, .card-title, .card-text, .recommendation, .card-body, .body-source';
+
+/** The card's words as one line, with whitespace read as one space as a quote reads it, and the node and offset each of its
+ * characters came from. A space between two blocks points at the first character after it. */
+function cardText(box) {
+  const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+  let text = '';
+  const at = [];
+  let gap = false;
+  let block = null;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const el = node.parentElement;
+    if (!el || !el.closest(TEXT) || el.closest(NOT_TEXT) || el.closest(NOT_CURRENT)) continue;
+    const here = el.closest(BLOCK);
+    if (block && here !== block) gap = true;
+    block = here;
+    const s = node.textContent || '';
+    for (let i = 0; i < s.length; i++) {
+      if (/\s/.test(s[i])) { gap = true; continue; }
+      if (gap && text) { text += ' '; at.push([node, i]); }
+      gap = false;
+      text += s[i];
+      at.push([node, i]);
+    }
+  }
+  return { text, at };
+}
+
+/** The words just before and just after a selection, as the W3C text quote selector keeps them: they tell apart two
+ * places where the card says the same words. They come from the part of the card the selection starts in, such as its
+ * title or its text, so the context never runs on into the form the page draws under a card's words. */
+function contextOf(box, range) {
+  const region = textAt(range.startContainer, box)?.closest(TEXT) ?? box;
+  const { text, at } = cardText(region);
+  let first = -1;
+  let last = -1;
+  for (let i = 0; i < at.length; i++) {
+    const [node, offset] = at[i];
+    // A character is in the selection when both of its edges are.
+    if (range.comparePoint(node, offset) === 0 && range.comparePoint(node, offset + 1) === 0 && text[i] !== ' ') {
+      if (first < 0) first = i;
+      last = i;
+    }
+  }
+  if (first < 0) return {};
+  return context({ prefix: text.slice(Math.max(0, first - MAX_CONTEXT), first), suffix: text.slice(last + 1, last + 1 + MAX_CONTEXT) });
+}
+
+/** How many characters two strings share, reading from their ends or their starts. */
+const sharedEnd = (a, b) => { let n = 0; while (n < a.length && n < b.length && a[a.length - 1 - n] === b[b.length - 1 - n]) n++; return n; };
+const sharedStart = (a, b) => { let n = 0; while (n < a.length && n < b.length && a[n] === b[n]) n++; return n; };
+
+/** The words a remark quotes where the card draws them now, as a Range, or undefined when the card no longer says them.
+ * When the card says them more than once, the place whose words around it match the remark's context wins, and the first
+ * place wins a tie. Whitespace counts as one space, as it does in the quote. */
+export function rangeOf(box, remark) {
+  const { quote, prefix = '', suffix = '' } = typeof remark === 'string' ? { quote: remark } : remark;
+  if (!quote) return undefined;
+  const { text, at } = cardText(box);
+  let best = -1;
+  let score = -1;
+  for (let i = text.indexOf(quote); i >= 0; i = text.indexOf(quote, i + 1)) {
+    const fit = sharedEnd(text.slice(0, i), prefix) + sharedStart(text.slice(i + quote.length), suffix);
+    if (fit > score) { best = i; score = fit; }
+  }
+  if (best < 0) return undefined;
+  const [sn, so] = at[best];
+  const [en, eo] = at[best + quote.length - 1];
+  const range = document.createRange();
+  range.setStart(sn, so);
+  range.setEnd(en, eo + 1);
+  return range;
+}
+
+/** Where a remark's words are drawn, measured against the card: each line box they cover, and the last one, under which
+ * the remark's preview and editor open. */
+function placeOf(box, range) {
+  const rects = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
+  if (!rects.length) return undefined;
+  const frame = box.getBoundingClientRect();
+  const boxes = rects.map((r) => ({ left: r.left - frame.left, top: r.top - frame.top, right: r.right - frame.left, bottom: r.bottom - frame.top }));
+  return { rects: boxes, last: boxes[boxes.length - 1] };
+}
+
+/** The box that opens under a remark's last line, next to its words: from their start on that line, and inside the card.
+ * On a phone it takes the card's width. Its caret points up at the words. */
+function popoverAt(place, frameWidth) {
+  const width = Math.min(380, frameWidth - 16);
+  const { last } = place;
+  const left = clamp(last.left, 8, frameWidth - width - 8);
+  const middle = last.left + Math.min(24, (last.right - last.left) / 2);
+  return { left, top: last.bottom + 6, width, caret: clamp(middle - left - 5, 12, width - 22) };
+}
+
+/** The ranges the page draws as remarks, by kind. A browser without the Highlight API draws no underline, and the key on
+ * each remark's words still reaches it. */
+function paint(waiting, sent, on) {
+  if (typeof CSS === 'undefined' || !CSS.highlights || typeof Highlight !== 'function') return;
+  const set = (name, ranges) => { if (ranges.length) CSS.highlights.set(name, new Highlight(...ranges)); else CSS.highlights.delete(name); };
+  set(MARK, waiting);
+  set(MARK_SENT, sent);
+  set(MARK_ON, on);
+}
+
+/** Whether two measures of a remark found the same words in the same place: a redraw of the card's text makes new nodes,
+ * which a range over the old ones no longer paints. */
+function sameMark(a, b) {
+  if (!a || !b) return a === b;
+  const same = (x, y) => x.startContainer === y.startContainer && x.startOffset === y.startOffset && x.endContainer === y.endContainer && x.endOffset === y.endOffset;
+  return same(a.range, b.range) && JSON.stringify(a.rects) === JSON.stringify(b.rects);
+}
+
+/** The mark under a point of the card, by the index of its remark, or -1. */
+const markAt = (marks, x, y) => marks.findIndex((m) => m && m.rects.some((r) => x >= r.left && x <= r.right && y >= r.top - 2 && y <= r.bottom + 2));
 
 /** What the card says now: the words the person can select, without the page's own parts. A remark keeps its quote, so
  * the page compares the quote with this text to say whether the words it names are still on the card. The history is not
@@ -145,8 +277,15 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
   // it can tell a form with words from an empty one.
   const [draft, setDraft] = React.useState(null);
   const [text, setText] = React.useState('');
-  const holds = !!text.trim();
+  // A new remark holds the form once it has words. A waiting remark's editor holds it once its words differ from the
+  // remark's, since it opens with the remark's own text.
+  const holds = draft && draft.edit !== undefined ? text.trim() !== (list[draft.edit]?.text ?? '') : !!text.trim();
   const [away, setAway] = React.useState([]);
+  // Where each remark's words are drawn on the card now: a range and its place, or null for words the page cannot find.
+  // `hot` is the remark the pointer is over, and `viewing` the sent remark whose words the person opened.
+  const [marks, setMarks] = React.useState([]);
+  const [hot, setHot] = React.useState(-1);
+  const [viewing, setViewing] = React.useState(-1);
   React.useEffect(() => { setList(readRemarks(card.id)); }, [card.id, resetAt]);
 
   // The words a remark quotes may leave the card when its agent revises it. The remark keeps its quote either way, and
@@ -171,6 +310,49 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
     watch?.observe(box, { childList: true, subtree: true, characterData: true });
     return () => { cancelAnimationFrame(frame); watch?.disconnect(); };
   }, [boxRef, list, sent, card.version]);
+
+  // Each remark's words, found on the card and measured. The card redraws its text on a revision and wraps it again on a
+  // resize, so both measure again. The page's own parts change too, such as this module's icons, and a measure that finds
+  // the same places keeps the old array so nothing redraws.
+  React.useEffect(() => {
+    const box = boxRef.current;
+    if (!box || !all.length || !enabled) { setMarks((old) => (old.length ? NONE : old)); return; }
+    let frame = 0;
+    const measure = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const next = all.map((r) => {
+          const range = rangeOf(box, r);
+          const place = range && placeOf(box, range);
+          return place ? { range, ...place } : null;
+        });
+        setMarks((old) => (old.length === next.length && old.every((m, i) => sameMark(m, next[i])) ? old : next));
+      });
+    };
+    measure();
+    const watch = typeof MutationObserver === 'function' ? new MutationObserver((records) => {
+      if (records.every((r) => r.target instanceof Element && r.target.closest('.anchors'))) return;
+      measure();
+    }) : null;
+    watch?.observe(box, { childList: true, subtree: true, characterData: true });
+    const sized = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
+    sized?.observe(box);
+    document.fonts?.ready.then(measure);
+    return () => { cancelAnimationFrame(frame); watch?.disconnect(); sized?.disconnect(); };
+  }, [boxRef, list, sent, card.version, enabled]);
+
+  // The underline under every remark's words, and the stronger mark under the one the person points at or has open.
+  const open = draft && draft.edit !== undefined ? draft.edit : viewing >= 0 ? list.length + viewing : -1;
+  React.useEffect(() => {
+    // A measure taken for another list paints nothing until the next one, rather than a remark's words under another's.
+    const fresh = marks.length === list.length + sent.length;
+    const at = (i) => (fresh ? marks[i]?.range : undefined);
+    const waiting = list.map((_, i) => at(i)).filter(Boolean);
+    const gone = sent.map((_, i) => at(list.length + i)).filter(Boolean);
+    const on = [hot, open].filter((i) => i >= 0).map(at).filter(Boolean);
+    paint(waiting, gone, on);
+  }, [marks, hot, open, list.length, sent.length]);
+  React.useEffect(() => () => paint([], [], []), []);
 
   // The one rule that closes the form. A click elsewhere drops a selection, and the same words cannot be selected again, so
   // a form that holds words goes only when the person closes it, or when the card does. Cancel and Escape close it and keep
@@ -212,6 +394,7 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
       if (e.target instanceof Element && e.target.closest('.anchors')) return;
       setAnchor(null);
       setIconShown(false);
+      setViewing(-1);
       shut.current?.('outside');
     };
     // A release ends a drag with a selection already made, which changes no selection again. A release inside this module,
@@ -260,6 +443,46 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
     };
   }, [enabled, boxRef, card.id]);
 
+  // The pointer over a remark's underlined words shows what the remark says, under them, and a click on them opens it. A
+  // click that ends a drag has made a selection, which offers a new remark instead. A link among the words stays a link.
+  const pick = React.useRef(null);
+  React.useEffect(() => {
+    const box = boxRef.current;
+    if (!box || !enabled) return undefined;
+    const under = (e) => {
+      if (!(e.target instanceof Element) || e.target.closest('.anchors, a, button, input, textarea, select')) return -1;
+      const frame = box.getBoundingClientRect();
+      return markAt(pick.current?.marks ?? NONE, e.clientX - frame.left, e.clientY - frame.top);
+    };
+    const clicked = (e) => {
+      const selection = window.getSelection();
+      if (selection && !selection.isCollapsed) return;
+      const i = under(e);
+      if (i >= 0) pick.current.open(i);
+    };
+    const moved = (e) => {
+      if (e.pointerType && e.pointerType !== 'mouse') return;
+      const i = under(e);
+      setHot((old) => (old === i ? old : i));
+    };
+    const left = () => setHot(-1);
+    box.addEventListener('click', clicked);
+    box.addEventListener('pointermove', moved);
+    box.addEventListener('pointerleave', left);
+    return () => {
+      box.removeEventListener('click', clicked);
+      box.removeEventListener('pointermove', moved);
+      box.removeEventListener('pointerleave', left);
+    };
+  }, [boxRef, enabled]);
+  // Words with a remark under the pointer take a click, so the pointer says so.
+  React.useEffect(() => {
+    const box = boxRef.current;
+    if (!box) return undefined;
+    box.classList.toggle('over-remark', hot >= 0);
+    return () => box.classList.remove('over-remark');
+  }, [boxRef, hot]);
+
   // A form with words in it keeps them: an icon or an edit that opened another form would take the text it holds.
   const mayOpen = () => !holds;
   // The form opens with what the person typed last time on these words, if anything, so a click elsewhere loses nothing.
@@ -273,6 +496,7 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
   // Edit opens the same form over one remark of the list, in its place, so the remark can be changed and added again.
   const edit = (i) => {
     if (!mayOpen() || !list[i]) return;
+    setViewing(-1);
     setText(list[i].text);
     setDraft({ quote: list[i].quote, edit: i, text: list[i].text });
   };
@@ -281,8 +505,8 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
     const words = remark.trim();
     if (!words) return;
     const next = draft.edit === undefined
-      ? [...list, { quote: draft.quote, text: words }]
-      : list.map((r, j) => (j === draft.edit ? { quote: r.quote, text: words } : r));
+      ? [...list, { quote: draft.quote, ...context(draft), text: words }]
+      : list.map((r, j) => (j === draft.edit ? { ...r, text: words } : r));
     writeRemarks(card.id, next);
     // An edited remark is not a typed remark waiting for its words, so it leaves any stored draft as it was.
     if (draft.edit === undefined) writeDraft(card.id, undefined);
@@ -297,6 +521,8 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
     const next = list.filter((_, j) => j !== i);
     writeRemarks(card.id, next);
     setList(next);
+    // The remark's mark goes with it now, so no mark points at the remark after it until the card is measured again.
+    setMarks((old) => old.filter((_, j) => j !== i));
     // The list moved under a form that edits it: the edit goes with the remark it was changing, or follows its own one.
     if (draft?.edit === i) close('removed');
     else if (draft?.edit !== undefined && i < draft.edit) setDraft({ ...draft, edit: draft.edit - 1 });
@@ -314,20 +540,84 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
     },
   } : null;
 
+  // A remark whose words are drawn on the card opens there, from its words or the key the keyboard reaches them by. One the page cannot place, such as
+  // a remark on words the agent revised away, stays in the list under the text, where it still says which words it was about.
+  const openMark = (i) => {
+    if (i < list.length) {
+      if (editing === i) close('person');
+      else edit(i);
+    } else {
+      if (holds) return;
+      if (draft) close('person');
+      setViewing((v) => (v === i - list.length ? -1 : i - list.length));
+    }
+  };
+  // A measure belongs to the list it was taken for: one taken before the list grew or shrank places nothing until the next.
+  const placedNow = marks.length === all.length ? marks : NONE;
+  pick.current = { marks: placedNow, open: openMark };
+  const box = boxRef.current;
+  const frameWidth = box ? box.getBoundingClientRect().width : 0;
+  const editAt = editing !== undefined ? placedNow[editing] : null;
+  const viewAt = viewing >= 0 ? placedNow[list.length + viewing] : null;
+  // Before the first measure nothing is placed yet, and a list under the text would flash: only a measure says a remark
+  // has nowhere to go.
+  const measured = placedNow === marks && marks.length > 0;
+  const unplacedWaiting = measured ? list.map((r, i) => i).filter((i) => !marks[i]) : [];
+  const unplacedSent = measured ? sent.map((r, i) => i).filter((i) => !marks[list.length + i]) : [];
+  const editLabels = draft ? { label: `${EDIT_LABEL}${quoteName(draft.quote)}`, fieldLabel: `Change the comment on${quoteName(draft.quote)}`, action: 'Save comment' } : {};
+
   return h('div', { className: 'anchors' },
+    enabled && placedNow.map((m, i) => m && h(MarkKey, {
+      key: `mark:${i}:${all[i].quote}`, place: m, sent: i >= list.length, open: i === open, quote: all[i].quote,
+      onClick: () => openMark(i),
+    })),
+    // What a remark says, under its words while the pointer is over them, unless its editor is already open there.
+    enabled && hot >= 0 && hot !== open && placedNow[hot] && h(Preview, { ...popoverAt(placedNow[hot], frameWidth), remark: all[hot], sent: hot >= list.length }),
     anchor && iconShown && enabled && !holds && h(AnchorIcon, { anchor, iconRef, onClick: () => openForm(anchor) }),
     enabled && draft && editing === undefined && h(AnchorForm, {
       ...formProps, left: draft.formLeft, top: draft.formTop, width: draft.formWidth,
     }),
-    enabled && h(AnchorList, {
-      list, away, onRemove: remove, onEdit: edit, hold: holds, editing,
-      form: enabled && formProps && editing !== undefined ? h(AnchorForm, {
-        ...formProps, inline: true, label: `${EDIT_LABEL}${quoteName(draft.quote)}`,
-        fieldLabel: `Change the comment on${quoteName(draft.quote)}`, action: 'Save comment',
-      }) : null,
-      head: list.length === 1 ? 'Your comment on the text, waiting with the answer' : `Your ${list.length} comments on the text, waiting with the answer`,
+    enabled && formProps && editAt && h(AnchorForm, {
+      ...formProps, ...editLabels, ...popoverAt(editAt, frameWidth), popover: true,
+      onRemove: () => remove(editing),
     }),
-    enabled && sent.length > 0 && h(AnchorList, { list: sent, away: away.slice(list.length), head: sent.length === 1 ? 'Your comment on the text, sent with the answer' : `Your ${sent.length} comments on the text, sent with the answer` }));
+    enabled && viewAt && h(SentRemark, { ...popoverAt(viewAt, frameWidth), remark: sent[viewing], onClose: () => setViewing(-1) }),
+    enabled && unplacedWaiting.length > 0 && h(AnchorList, {
+      list: unplacedWaiting.map((i) => list[i]), away: unplacedWaiting.map((i) => away[i]),
+      onRemove: (k) => remove(unplacedWaiting[k]), onEdit: (k) => edit(unplacedWaiting[k]), hold: holds,
+      editing: editing !== undefined && !editAt ? unplacedWaiting.indexOf(editing) : undefined,
+      form: formProps && editing !== undefined && !editAt ? h(AnchorForm, { ...formProps, ...editLabels, inline: true }) : null,
+      head: 'Comments on words the card no longer shows, waiting with the answer',
+    }),
+    enabled && unplacedSent.length > 0 && h(AnchorList, { list: unplacedSent.map((i) => sent[i]), away: unplacedSent.map((i) => away[list.length + i]), head: 'Comments on words the card no longer shows, sent with the answer' }));
+}
+
+/** The key the keyboard reaches a remark by, just past the end of its words. The pointer reads the words themselves, so
+ * the key shows only while it has the focus, and a pointer passes through it to the text behind. */
+function MarkKey({ place, sent, open, quote, onClick }) {
+  const label = `${sent ? 'Read the comment you sent on' : EDIT_LABEL}${quoteName(quote)}`;
+  const { last } = place;
+  return h('button', {
+    type: 'button', className: `mark-key${sent ? ' sent' : ''}`, 'aria-label': label, 'aria-expanded': open,
+    style: { left: last.right + 2, top: last.top + (last.bottom - last.top - 22) / 2 },
+    onClick,
+  }, h(Icon, null));
+}
+
+/** What a remark says, shown under its words while the pointer is over them: a read, never a field. */
+function Preview({ left, top, width, caret, remark, sent }) {
+  return h('div', { className: 'anchor-preview', role: 'tooltip', style: { left, top, maxWidth: width, '--caret': `${caret}px` } },
+    sent && h('div', { className: 'anchor-kicker' }, 'Sent with your answer'),
+    h('div', { className: 'anchor-text' }, remark.text));
+}
+
+/** A sent remark, opened from its words: what the person said, which the answer already carried, so nothing here edits it. */
+function SentRemark({ left, top, width, caret, remark, onClose }) {
+  const key = (e) => { if (e.key === 'Escape') { e.preventDefault(); onClose(); } };
+  return h('div', { className: 'anchor-form popover', role: 'dialog', 'aria-label': `Your comment on${quoteName(remark.quote)}`, style: { left, top, width, '--caret': `${caret}px` }, onKeyDown: key, tabIndex: -1 },
+    h('div', { className: 'anchor-kicker' }, 'Sent with your answer'),
+    h('div', { className: 'anchor-text' }, remark.text),
+    h('div', { className: 'anchor-buttons' }, h('button', { type: 'button', className: 'btn', onClick: onClose }, 'Close')));
 }
 
 /** The icon the page offers over a selection: a click opens the form, and the pointer that clicks it never takes the
@@ -345,7 +635,7 @@ export function AnchorIcon({ anchor, onClick, iconRef }) {
  * Cancel. Escape and Cancel close it without adding the remark, and the text stays with the card, so the next opening of
  * the form over the same words brings it back. `inline` draws it where a remark of the list sits, and `label`,
  * `fieldLabel` and `action` say that it changes that remark rather than adding one. */
-export function AnchorForm({ quote, left, top, width, onAdd, onClose, draft = '', onType, inline = false, label = LABEL, fieldLabel = 'Your comment on the selected text', action = 'Add comment' }) {
+export function AnchorForm({ quote, left, top, width, caret, popover = false, onAdd, onClose, onRemove, draft = '', onType, inline = false, label = LABEL, fieldLabel = 'Your comment on the selected text', action = 'Add comment' }) {
   const [text, setText] = React.useState(draft);
   const send = () => { if (text.trim()) onAdd(text); };
   const key = (e) => {
@@ -353,16 +643,18 @@ export function AnchorForm({ quote, left, top, width, onAdd, onClose, draft = ''
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); }
   };
   return h('div', {
-    className: inline ? 'anchor-form inline' : 'anchor-form', role: 'dialog', 'aria-label': label, onKeyDown: key,
-    style: inline ? undefined : { left, top, width },
+    className: inline ? 'anchor-form inline' : popover ? 'anchor-form popover' : 'anchor-form', role: 'dialog', 'aria-label': label, onKeyDown: key,
+    style: inline ? undefined : { left, top, width, ...(caret !== undefined ? { '--caret': `${caret}px` } : {}) },
   },
-    h('div', { className: 'anchor-quote' }, quote),
+    // A popover hangs under the words it is about, which the card underlines, so it does not quote them again.
+    popover ? h('div', { className: 'anchor-kicker' }, 'Your comment, waiting with the answer') : h('div', { className: 'anchor-quote' }, quote),
     h('textarea', {
       className: 'anchor-input', autoFocus: true, rows: 2, maxLength: MAX_REMARK, value: text,
       placeholder: 'What about these words?', 'aria-label': fieldLabel,
       onChange: (e) => { setText(e.target.value); onType?.(e.target.value); }, onKeyDown: key,
     }),
     h('div', { className: 'anchor-buttons' },
+      onRemove && h('button', { type: 'button', className: 'btn remove', onClick: onRemove }, 'Remove'),
       h('button', { type: 'button', className: 'btn primary', disabled: !text.trim(), onClick: send }, action),
       h('button', { type: 'button', className: 'btn', onClick: onClose }, 'Cancel')));
 }

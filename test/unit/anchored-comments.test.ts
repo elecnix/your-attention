@@ -141,6 +141,35 @@ describe('a remark anchored to selected text', () => {
     assert.deepEqual(ev.answer.comments, TWO);
   });
 
+  it('keeps the words around the quote, as the W3C text quote selector does, so repeated words name their place', async () => {
+    const saved = await stored({ quote: 'Friday', prefix: ' on\n the migration on ', suffix: '. Take a backup', text: 'Not this Friday.' });
+    // Whitespace reads as one space, as in the quote, and the space at each edge stays: it is part of the context.
+    assert.deepEqual(saved, { quote: 'Friday', prefix: ' on the migration on ', suffix: '. Take a backup', text: 'Not this Friday.' });
+    // The context next to the quote is what tells two places apart, so a long one keeps the characters nearest it.
+    const long = await stored({ quote: 'Friday', prefix: `${'x'.repeat(40)}ship on `, suffix: ` evening${'y'.repeat(40)}`, text: 'Long context.' });
+    assert.equal(long?.prefix, `${'x'.repeat(24)}ship on `);
+    assert.equal(long?.suffix, ` evening${'y'.repeat(24)}`);
+    // A remark with no context, or an empty one, keeps none.
+    assert.deepEqual(await stored({ quote: 'Friday', prefix: '', text: 'No context.' }), { quote: 'Friday', text: 'No context.' });
+  });
+
+  it('shows the agent and the person the quote inside its context', async () => {
+    const { inbox, owner } = setup();
+    const saved = await inbox.answer('c1', {
+      comments: [
+        { quote: 'Friday', prefix: 'Ship the migration on ', suffix: '. Take a backup first, and keeps', text: 'Not this Friday.' },
+        { quote: 'Ship', prefix: '', suffix: ' the migration', text: 'At the start.' },
+      ],
+      by: owner,
+    });
+    // A context of the full 32 characters was cut from a longer text, so it ends with an ellipsis there.
+    // The quote is marked as CriticMarkup marks a highlight, which square brackets cannot do: they are the field ids.
+    const line = 'Comment on "Ship the migration on {==Friday==}. Take a backup first, and keeps…": Not this Friday.';
+    assert.ok(describeAnswer(inbox.getCard('c1'), saved).includes(line), describeAnswer(inbox.getCard('c1'), saved));
+    assert.ok(describeForPerson(inbox.getCard('c1'), saved).includes(line));
+    assert.ok(describeAnswer(inbox.getCard('c1'), saved).includes('Comment on "{==Ship==} the migration": At the start.'));
+  });
+
   it('stores the remarks an HTTP answer carries, and refuses the field it cannot read', async () => {
     const { call, owner } = await httpInbox();
     await call('POST', '/v1/cards', { token: owner, body: { id: 'c1', agent: 's1', title: 'Ship it?', text: TEXT } });

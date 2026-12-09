@@ -397,6 +397,22 @@
   .anchor-text { white-space: pre-wrap; overflow-wrap: anywhere; }
   .anchor-gone { color: var(--warn); font-size: calc(13px * var(--text-scale)); }
   @media (pointer: coarse) { .anchor-icon svg { width: 22px; height: 22px; } .anchor-form textarea { font-size: 16px; } }
+  /* A remark marks its words where the card draws them, as a document editor's comment does: a dashed underline under the
+     words. The pointer over them shows the remark under their line, and a click opens its editor there. The keyboard
+     reaches each remark by a key past its words, which shows only while it has the focus. */
+  ::highlight(remark) { text-decoration: underline dashed var(--accent); text-decoration-thickness: 1px; background-color: color-mix(in srgb, var(--accent) 7%, transparent); }
+  ::highlight(remark-sent) { text-decoration: underline dashed var(--muted); text-decoration-thickness: 1px; }
+  ::highlight(remark-on) { background-color: color-mix(in srgb, var(--accent) 22%, transparent); }
+  .focus-card.over-remark :is(.card-title, .card-text, .recommendation, .card-body, .body-source) { cursor: pointer; }
+  .mark-key { position: absolute; z-index: 5; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 1px solid var(--accent); border-radius: 50%; background: var(--panel); color: var(--accent); opacity: 0; pointer-events: none; }
+  .mark-key svg { width: 13px; height: 13px; }
+  .mark-key:focus-visible { opacity: 1; outline: 2px solid var(--accent); outline-offset: 1px; }
+  .anchor-preview { position: absolute; z-index: 6; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--body-text); box-shadow: 0 6px 24px rgba(0, 0, 0, .28); pointer-events: none; }
+  .anchor-preview::before { content: ""; position: absolute; top: -6px; left: var(--caret, 24px); width: 10px; height: 10px; background: var(--panel); border-left: 1px solid var(--line); border-top: 1px solid var(--line); transform: rotate(45deg); }
+  .anchor-form.popover { gap: 6px; }
+  .anchor-form.popover::before { content: ""; position: absolute; top: -6px; left: var(--caret, 24px); width: 10px; height: 10px; background: var(--panel); border-left: 1px solid var(--line); border-top: 1px solid var(--line); transform: rotate(45deg); }
+  .anchor-kicker { color: var(--muted); font-size: calc(13px * var(--text-scale)); }
+  .anchor-buttons .btn.remove { margin-right: auto; }
   .check-with-text .row { display: flex; align-items: center; gap: 8px; }
   .check-with-text .reveal { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; text-decoration: underline dotted; text-underline-offset: 3px; cursor: pointer; text-align: left; }
   .check-with-text .revealed { margin-top: 8px; }

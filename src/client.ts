@@ -13,7 +13,7 @@ import type { AccessGrant, Candidate, SecretQuery, SourceInfo } from './core/sec
 import type { AgentEvent, Answer, Card, CardGuidance, CardReplace, CardState, CloseKind, DefaultTags, DefaultTagsWrite, FeedbackFinding, FeedbackVerdict, GuidanceEdit, NewCard, OpenCards, Origin, PublicSubscription, PullRequest, Sealed, SecretInfo, SentCard, StartView, Template } from './core/types.ts';
 import type { InboxKind } from './core/version.ts';
 import { homeDir } from './node/home.ts';
-import { questionLines } from '../web/answers.js';
+import { anchoredQuote, questionLines } from '../web/answers.js';
 import { answerFields, cardAt, cardFields, describeFields, type FieldId } from '../web/field-ids.js';
 import { cardAge } from '../web/age.js';
 
@@ -920,6 +920,7 @@ export function describeOpenCards(open: OpenCards | undefined): string {
   return `\n\n${[head, ...lines, ...(more > 0 ? [`… and ${more} more`] : [])].join('\n')}`;
 }
 
+
 /** What a card_post or card_patch reply says about a card's IDs: one line per form, for the version just saved. */
 export function describeCardFields(card: Card): string {
   const fields = cardFields(card);
@@ -999,7 +1000,7 @@ export function describeAnswer(card: Card, answer: Answer, imagePaths?: string[]
   }
   if (answer.comment) lines.push(`${tag('comment')}Comment: ${answer.comment}`);
   // Each remark says which words of the card it is about, and the quote goes first so the remark reads against them.
-  for (const c of answer.comments ?? []) lines.push(`Comment on "${c.quote}": ${c.text.split('\n').join('\n  ')}`);
+  for (const c of answer.comments ?? []) lines.push(`Comment on "${anchoredQuote(c)}": ${c.text.split('\n').join('\n  ')}`);
   // Pasted images are files: name each path, or say how many came when the integration has not saved them.
   const images = answer.images ?? [];
   if (imagePaths?.length) images.forEach((f, i) => lines.push(`Image${f.field ? ` pasted in ${f.field}` : ''}: ${imagePaths[i] ?? f.name}`));

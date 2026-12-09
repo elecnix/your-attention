@@ -371,6 +371,8 @@ const MAX_FINDING_COMMENT_CHARS = 1000;
 const MAX_FINDING_QUOTE_CHARS = 300;
 /** The longest anchor a remark quotes, in characters. A longer selection still anchors to the words it starts with. */
 export const MAX_ANCHORED_QUOTE_CHARS = 200;
+/** The most characters of context a remark keeps on each side of its quote. */
+export const MAX_ANCHORED_CONTEXT_CHARS = 32;
 /** The longest remark the person writes about a quote. */
 export const MAX_ANCHORED_TEXT_CHARS = 1000;
 /** How many remarks one answer carries. */
@@ -5644,7 +5646,12 @@ function anchoredComments(v: unknown): AnchoredComment[] | undefined {
     const text = String(o['text'] ?? '').trim();
     if (!text) throw new InboxError(400, `${at}: text is what the person said about the quote, and it is required`);
     if (text.length > MAX_ANCHORED_TEXT_CHARS) throw new InboxError(400, `${at}: text must be at most ${MAX_ANCHORED_TEXT_CHARS} characters`);
-    return { quote, text };
+    // The words around the quote tell two places with the same words apart. Each side keeps the characters nearest the
+    // quote, and the space at its edge, which is part of the context.
+    const context = (v: unknown) => (typeof v === 'string' ? v.replace(/\s+/g, ' ') : '');
+    const prefix = context(o['prefix']).slice(-MAX_ANCHORED_CONTEXT_CHARS);
+    const suffix = context(o['suffix']).slice(0, MAX_ANCHORED_CONTEXT_CHARS);
+    return { quote, ...(prefix ? { prefix } : {}), ...(suffix ? { suffix } : {}), text };
   });
   return out.length ? out : undefined;
 }
