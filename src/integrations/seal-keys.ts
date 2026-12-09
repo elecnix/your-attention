@@ -121,6 +121,7 @@ export class SealKeyStore {
    * holds the card after a retirement, may be the one that closes it. */
   delete(card: string): void {
     const name = `${hash(card)}.json`;
+    if (!ownFolder(this.dir)) return;
     let sessions: string[];
     try { sessions = fs.readdirSync(this.dir); } catch { return; }
     for (const session of sessions) {
@@ -136,6 +137,8 @@ export class SealKeyStore {
 
   /** Remove every key past its time, and every file that is not a key of this store, along with folders left empty. */
   private sweep(): void {
+    // A link at the store's own path leads outside it, so neither the sweep nor a delete reads or removes through it.
+    if (!ownFolder(this.dir)) return;
     let sessions: string[];
     try { sessions = fs.readdirSync(this.dir); } catch { return; }
     for (const session of sessions) {

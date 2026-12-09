@@ -166,6 +166,24 @@ describe('a secret card whose session restarted before the answer arrived', () =
     }
   });
 
+  it('never follows the key folder itself when it is a link', { skip: process.platform === 'win32' ? 'needs symlinks' : false }, async () => {
+    const s = setup();
+    const outside = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'ya-outside-'));
+    try {
+      fs.mkdirSync(path.join(outside, 'notes'));
+      fs.writeFileSync(path.join(outside, 'notes', 'a.json'), 'not a key');
+      fs.rmSync(s.keyDir, { recursive: true, force: true });
+      fs.symlinkSync(outside, s.keyDir);
+      const channel = s.channel();
+      await post(channel.ctx);
+      channel.secrets.forgetCard('r1');
+      assert.equal(fs.existsSync(path.join(outside, 'notes', 'a.json')), true);
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+      s.done();
+    }
+  });
+
   it('sweeps a key a killed channel left half written', async () => {
     const s = setup();
     try {
