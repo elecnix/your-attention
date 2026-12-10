@@ -170,3 +170,9 @@ export function assertGeneratedConfig(text: string, production: string[]): void 
   for (const p of production) if (text.includes(`"${p}"`)) throw new Error(`wrangler.measure.jsonc names ${p}`);
   if (config.r2_buckets || config.routes || config.route || config.analytics_engine_datasets) throw new Error('wrangler.measure.jsonc binds a resource the measurement never makes');
 }
+
+/** The arguments of `wrangler tail`: only a Worker this measurement deployed, and JSON that the job writes to a file. */
+export function tailArgs(name: string): string[] {
+  assertStagingName(name);
+  return ['wrangler', 'tail', name, '--format', 'json'];
+}

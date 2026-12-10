@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { describe, it } from 'node:test';
 import {
   BUDGET_EXTRA_MS, cardBody, joinCpu, parseTail, productionNames, redact, stagingConfig, summarize, verdict,
-  type Sample,
+  tailArgs, type Sample,
 } from '../../scripts/measure-sealed-lib.ts';
 
 const base = JSON.parse(fs.readFileSync(new URL('../../wrangler.jsonc', import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, ''));
@@ -119,5 +119,17 @@ describe('redaction', () => {
   });
   it('ignores an empty secret instead of blanking every character', () => {
     assert.equal(redact('abc', ['']), 'abc');
+  });
+});
+
+describe('the tail', () => {
+  it('tails only a Worker of this measurement', () => {
+    assert.deepEqual(tailArgs('your-attention-measure-7'), ['wrangler', 'tail', 'your-attention-measure-7', '--format', 'json']);
+    for (const name of ['app', 'telemetry', 'your-attention-measure-', 'your-attention-measure-1 app']) assert.throws(() => tailArgs(name), /refusing/, name);
+  });
+  it('writes its output to a file and drops its errors, never to the job log', () => {
+    const src = fs.readFileSync(new URL('../../scripts/measure-sealed.ts', import.meta.url), 'utf8');
+    assert.match(src, /stdio: \['ignore', fs\.openSync\(tailLog, 'w'\), 'ignore'\]/);
+    assert.doesNotMatch(src, /console\.log\([^)]*(tailLog|readFileSync\(tailLog)/);
   });
 });

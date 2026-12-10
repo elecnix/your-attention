@@ -10,7 +10,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { cpuLimit, createNamespace, deleteNamespace, deleteWorker, plan, putInvite, type Account } from './measure-sealed-cf.ts';
-import { assertGeneratedConfig, CARDS, joinCpu, parseTail, productionNames, readJsonc, redact, stagingConfig, summarize, verdict, type Sample } from './measure-sealed-lib.ts';
+import { assertGeneratedConfig, CARDS, joinCpu, parseTail, productionNames, readJsonc, redact, stagingConfig, summarize, tailArgs, verdict, type Sample } from './measure-sealed-lib.ts';
 import { createInbox, measure, seed, type Deps, type Options } from './measure-sealed-run.ts';
 
 const env = (name: string): string => {
@@ -56,9 +56,10 @@ async function run(): Promise<void> {
   const secrets = [s.invite, s.inboxIdSecret, s.key, process.env['CLOUDFLARE_API_TOKEN'] ?? ''];
   const d: Deps = { fetch, sleep: (ms) => delay(ms), now: () => performance.now(), log: (l) => console.log(redact(l, secrets)) };
 
-  // The tail starts first, so it holds an event for every request below.
+  // The tail starts first, so it holds an event for every request below. Its output goes to a file and never to the log,
+  // since an event can hold a request address, and stderr is dropped for the same reason.
   const tailLog = `${env('RUNNER_TEMP')}/tail.jsonl`;
-  const tail = spawn('npx', ['wrangler', 'tail', s.name, '--format', 'json'], { env: process.env, stdio: ['ignore', fs.openSync(tailLog, 'w'), 'ignore'] });
+  const tail = spawn('npx', tailArgs(s.name), { env: process.env, stdio: ['ignore', fs.openSync(tailLog, 'w'), 'ignore'] });
   await delay(15000);
 
   const sealed = await createInbox(d, o, 'sealed');
