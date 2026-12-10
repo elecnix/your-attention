@@ -73,6 +73,18 @@ describe('the Image component check', () => {
     assert.match(bodyErrors(body('Image("   ", "repo-qr.png")'), FILES).join('\n'), /`pic`.*alt/);
   });
 
+  it('says nothing about the card\'s pictures when no list of attachments came', () => {
+    const errors = bodyErrors(body('Image("QR")'));
+    assert.equal(errors.length, 1, errors.join('\n'));
+    assert.match(errors[0]!, /names no picture/);
+    assert.doesNotMatch(errors[0]!, /The card has/);
+  });
+
+  it('counts an attachment whose type no address answered as a picture when it lists them', () => {
+    const errors = bodyErrors(body('Image("QR", "missing.png")'), [{ name: 'xyz123', type: 'application/octet-stream' }]);
+    assert.match(errors[0]!, /The card has these pictures: xyz123\./);
+  });
+
   it('checks the alt and the width of an Image even when no list of attachments comes', () => {
     // An inbox that predates the preview list sends none, and these rules need none.
     assert.match(bodyErrors(body('Image("", "https://example.com/chart.png")')).join('\n'), /alt text/);

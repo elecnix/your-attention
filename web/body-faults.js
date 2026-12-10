@@ -47,20 +47,21 @@ export function imageFaults(parsed, files) {
   // Without the card's attachments, as an inbox that predates the preview list sends, alt and width are still checked.
   const listed = Array.isArray(files);
   const pictures = listed ? files.filter((f) => isPictureType(f.type)) : [];
-  const shown = listed ? files.filter((f) => /^image\//.test(String(f.type ?? ''))) : [];
-  const have = shown.length ? `The card has these pictures: ${shown.map((f) => f.name).join(', ')}.` : 'The card has no attachments that are pictures.';
+  const have = !listed ? '' : pictures.length ? `The card has these pictures: ${pictures.map((f) => f.name).join(', ')}.` : 'The card has no attachments that are pictures.';
+  // A sentence about a name ends with the pictures the card holds, which only a list of its attachments can say.
+  const withHave = (text) => (have ? `${text} ${have}` : text);
   const errors = [];
   for (const { statement, alt, src, width } of bodyImages(parsed)) {
     const at = `\`${statement}\``;
     if (typeof alt !== 'string' || !alt.trim()) errors.push(`${at}: an Image needs alt text, the sentence a person who cannot see the picture reads. Write it first: Image("QR code for the repository", "repo-qr.png").`);
     if (typeof src !== 'string' || !src) {
-      errors.push(`${at}: this Image names no picture, so it draws an empty box. Give the name of an attachment as its second argument, or an https address. ${have}`);
+      errors.push(withHave(`${at}: this Image names no picture, so it draws an empty box. Give the name of an attachment as its second argument, or an https address.`));
     } else if (listed) {
       const named = files.filter((f) => f.name === src);
       const picture = named.filter((f) => isPictureType(f.type));
       if (picture.length > 1) errors.push(`${at}: the Image names \`${src}\`, and the card has ${picture.length} pictures with that name, so the body names no one file. Rename all but one of them.`);
-      else if (!picture.length && named.length) errors.push(`${at}: the Image names \`${src}\`, an attachment of type ${named[0].type}, which is not a picture. ${have}`);
-      else if (!picture.length && !/^(https?:\/\/\S+|data:image\/[\w.+-]+)/i.test(src)) errors.push(`${at}: the Image names \`${src}\`, which is no attachment of the card and no http(s) or data: image address. ${have}`);
+      else if (!picture.length && named.length) errors.push(withHave(`${at}: the Image names \`${src}\`, an attachment of type ${named[0].type}, which is not a picture.`));
+      else if (!picture.length && !/^(https?:\/\/\S+|data:image\/[\w.+-]+)/i.test(src)) errors.push(withHave(`${at}: the Image names \`${src}\`, which is no attachment of the card and no http(s) or data: image address.`));
     }
     if (width !== undefined && !(typeof width === 'number' && width > 0)) errors.push(`${at}: the width of an Image is a positive number of pixels, such as 240.`);
   }
