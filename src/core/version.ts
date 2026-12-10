@@ -13,6 +13,12 @@ export interface Build {
  * the usage collector refuses a report that carries it. */
 export const UNKNOWN_BUILD: Build = { version: 'unknown' };
 
+/** The one line `your-attention --version` prints: the release, then the commit in parentheses when the build knows it.
+ * Both values are the ones `GET /v1/info` reports for the same build. */
+export function versionLine(build: Build): string {
+  return build.commit ? `${build.version} (${build.commit})` : build.version;
+}
+
 /** Which inbox answers at an address: your own, which runs on a computer its user owns, or a hosted one, which runs on
  * the operator's platform. A client reads it from `GET /v1/info` before it sends what only one of them takes, such as a
  * one-time code key, which a hosted inbox seals under an opening secret and your own keeps in a file. */

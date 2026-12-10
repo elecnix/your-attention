@@ -8,6 +8,7 @@ import { describe, it } from 'node:test';
 import { createHandler } from '../../src/core/http.ts';
 import { Inbox } from '../../src/core/inbox.ts';
 import { MemoryStorage } from '../../src/core/storage.ts';
+import { versionLine } from '../../src/core/version.ts';
 import { PROTOCOL_VERSION } from '../../src/core/types.ts';
 import { checkoutCommit, nodeBuild } from '../../src/node/build.ts';
 import { withTempDir } from './temp-dir.ts';
@@ -23,6 +24,19 @@ async function info(build = nodeBuild(), prefix = '/v1'): Promise<{ status: numb
   const res = await createHandler(new Inbox(new MemoryStorage(), Date.now, undefined, { build }))(new Request(`http://inbox.test${prefix}/info`));
   return { status: res.status, body: (await res.json()) as Info };
 }
+
+describe('the line --version prints', () => {
+  it('holds the release and the commit that GET /v1/info reports for the same build', async () => {
+    const { body } = await info();
+    const line = versionLine(nodeBuild());
+    assert.equal(line, `${String(body.version)} (${String(body.commit)})`);
+    assert.doesNotMatch(line, /\n/);
+  });
+
+  it('is the release alone when the build knows no commit', () => {
+    assert.equal(versionLine({ version: '1.2.3' }), '1.2.3');
+  });
+});
 
 describe('the build an inbox reports', () => {
   it('names the version its package declares', async () => {
