@@ -179,6 +179,56 @@ for (const size of SIZES) {
 
 test.use({ colorScheme: 'dark' });
 
+test('a locked frame and a 428 at the same moment share one open, and the answer arrives', async ({ page }) => {
+  const stub = sealedStub();
+  await stub.install(page);
+  await page.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}&k=${KEY}`);
+  await page.locator('.bar .pill.on').waitFor();
+  const heard = inbox.listen('s-overlap');
+  await inbox.agent.post({ id: 'c-overlap', agent: 's-overlap', title: 'Which region?', text: 'For the replica.', priority: 'now' });
+  await page.locator('.q', { hasText: 'Which region?' }).click();
+  await page.locator('textarea').first().fill('The one beside the primary.');
+  const socketsBefore = stub.sockets;
+  const opensBefore = stub.keyCalls.length;
+  const refused: number[] = [];
+  page.on('response', (r) => { if (r.url().endsWith('/v1/cards/c-overlap/answer')) refused.push(r.status()); });
+  // Each open takes 400 ms, so the frame's open is still in flight when the answer meets the lock.
+  stub.openDelay = 400;
+  stub.maxOpensInFlight = 0;
+  stub.lock();
+  await page.getByRole('button', { name: 'Send answer' }).click();
+  await expect.poll(() => heard.events.find((e) => e.type === 'answer')).toBeTruthy();
+  const ev = heard.events.find((e) => e.type === 'answer');
+  expect(ev?.type === 'answer' && ev.answer.comment).toBe('The one beside the primary.');
+  // The answer met the lock during the frame's open, and went again after it.
+  expect(refused).toEqual([428, 200]);
+  expect(stub.maxOpensInFlight).toBe(1);
+  expect(stub.keyCalls.length - opensBefore).toBe(1);
+  expect(stub.sockets).toBe(socketsBefore);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('a sealed inbox with a PIN opens with the key, then asks for the PIN, then shows its cards', async ({ page }) => {
+  await inbox.server.inbox.pin.set('2468');
+  await inbox.agent.post({ id: 'c-pin', agent: 's-pin', title: 'Rotate the token?', text: 'It is a year old.', priority: 'now' });
+  const stub = sealedStub({ sealed: true, key: KEY });
+  await stub.install(page);
+  const order: string[] = [];
+  page.on('response', (r) => { const p = new URL(r.url()).pathname; if (/\/v1\/(key\/open|unlock|state)$/.test(p)) order.push(`${p.replace(/^.*\/v1\//, '')} ${r.status()}`); });
+  await page.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}&k=${KEY}`);
+  await expect(page.getByRole('heading', { name: 'Unlock your inbox' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'This inbox is sealed' })).toHaveCount(0);
+  await page.getByLabel('PIN').fill('2468');
+  await page.getByRole('button', { name: 'Unlock' }).click();
+  await expect(page.locator('.card-title')).toHaveText('Rotate the token?');
+  // The key opened the inbox before the PIN gate, the state then answered 423, and after the unlock it answered.
+  expect(order.indexOf('key/open 204')).toBeGreaterThan(-1);
+  expect(order.indexOf('key/open 204')).toBeLessThan(order.indexOf('state 423'));
+  expect(order.indexOf('state 423')).toBeLessThan(order.indexOf('unlock 200'));
+  expect(order.lastIndexOf('state 200')).toBeGreaterThan(order.indexOf('unlock 200'));
+  keyStaysOut(stub, KEY);
+});
+
 test('a disconnect reconnects even when GET /v1/info answers with a body that is not JSON', async ({ page }) => {
   const stub = sealedStub();
   await stub.install(page);

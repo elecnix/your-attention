@@ -26,6 +26,10 @@ export interface SealedStub {
   answers: { card: string; body: Record<string, unknown> }[];
   /** Route a page or a browser context through the stand-in. */
   install(target: Page | BrowserContext): Promise<void>;
+  /** The most opens in flight at one moment, so a spec sees that two causes of an open share one request. */
+  maxOpensInFlight: number;
+  /** How long each open takes to answer, so the causes of an open can overlap. */
+  openDelay: number;
   /** How many page sockets the pages opened, so a spec sees that a lock reconnects nothing. */
   sockets: number;
   /** The inbox falls asleep and wakes without its key: it keeps every page socket and sends each one the locked frame.
@@ -37,6 +41,7 @@ export interface SealedStub {
 
 export function sealedStub(opts: { sealed?: boolean; key?: string } = {}): SealedStub {
   const sockets = new Set<WebSocketRoute>();
+  let inFlight = 0;
   const stub: SealedStub = {
     sealed: !!opts.sealed,
     locked: !!opts.sealed,
@@ -45,6 +50,8 @@ export function sealedStub(opts: { sealed?: boolean; key?: string } = {}): Seale
     requests: [],
     answers: [],
     sockets: 0,
+    maxOpensInFlight: 0,
+    openDelay: 0,
     async install(target) {
       target.on('request', (r: Request) => { stub.requests.push({ url: r.url(), body: r.postData() }); });
       await target.route(/\/v1\//, async (route) => {
@@ -65,6 +72,10 @@ export function sealedStub(opts: { sealed?: boolean; key?: string } = {}): Seale
         if (method === 'POST' && path.endsWith('/v1/key/open')) {
           const key = String(body()['key'] ?? '');
           stub.keyCalls.push({ path: '/v1/key/open', key });
+          inFlight++;
+          stub.maxOpensInFlight = Math.max(stub.maxOpensInFlight, inFlight);
+          if (stub.openDelay) await new Promise((r) => setTimeout(r, stub.openDelay));
+          inFlight--;
           if (!stub.sealed || key !== stub.key) return json(403, { error: 'not this inbox\'s key' });
           stub.locked = false;
           return json(204);
