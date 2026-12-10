@@ -184,6 +184,6 @@ describe('the sentence a post ends with in a session whose channel is off', () =
     assert.match(channelOffNote(plugin, false), /^Answers will not arrive in this session, because it started without a channels option for this plugin: /);
     const inPane = channelOffNote(undefined, true);
     assert.doesNotMatch(inPane, /will not arrive/, 'the channel types an unseen answer into the session\'s own pane');
-    assert.match(inPane, /^Answers reach this session only when the channel types them into its herdr pane, after two pushes go unseen and never over a draft, because it started without a channels option for this plugin: start Claude Code with --dangerously-load-development-channels=server:your-attention so they arrive as channel events\.$/);
+    assert.match(inPane, /^The channel types each answer into this session's herdr pane once the transcript shows neither of its two pushes, and never over a draft, because it started without a channels option for this plugin: start Claude Code with --dangerously-load-development-channels=server:your-attention so they arrive as channel events\.$/);
   });
 });

@@ -126,13 +126,13 @@ export function channelOption(pluginRoot: string | undefined): string {
 }
 
 /** The sentence a post ends with in a session whose channel is off. Claude Code drops the answer the channel pushes, so
- * outside herdr none arrives. In a herdr pane the channel types an answer whose two pushes went unseen into the session's
- * own pane, unless the person has a draft there, so one does arrive, later and as a typed message. */
+ * outside herdr none arrives. In a herdr pane the channel types an answer into the session's own pane once the transcript
+ * shows neither of its two pushes, unless the person has a draft there, so one does arrive, later and as a typed message. */
 export function channelOffNote(pluginRoot: string | undefined, inPane: boolean): string {
   const why = 'because it started without a channels option for this plugin';
   const option = channelOption(pluginRoot);
   return inPane
-    ? `Answers reach this session only when the channel types them into its herdr pane, after two pushes go unseen and never over a draft, ${why}: start Claude Code with ${option} so they arrive as channel events.`
+    ? `The channel types each answer into this session's herdr pane once the transcript shows neither of its two pushes, and never over a draft, ${why}: start Claude Code with ${option} so they arrive as channel events.`
     : `Answers will not arrive in this session, ${why}: start Claude Code with ${option} so they do.`;
 }
 
