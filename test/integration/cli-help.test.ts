@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { COMMANDS } from '../../src/cli-usage.ts';
+import { versionLine } from '../../src/core/version.ts';
+import { nodeBuild } from '../../src/node/build.ts';
 import { runCli } from './harness.ts';
 
 // An empty home, so no command finds an inbox to talk to: help and usage mistakes must not need one.
@@ -52,6 +54,17 @@ describe('help for each command', () => {
       const { stdout } = await expectExit(0, args);
       for (const text of texts) assert.ok(stdout.includes(text), `${args.join(' ')} prints ${text}`);
     });
+  });
+});
+
+describe('the version', () => {
+  it('prints the release and commit on one line for version and --version, and the usage lists it', async () => {
+    for (const args of [['version'], ['--version']]) {
+      const { stdout } = await expectExit(0, args);
+      assert.equal(stdout, `${versionLine(nodeBuild())}\n`, args.join(' '));
+    }
+    const { stdout } = await expectExit(0, ['help']);
+    assert.match(stdout, /^ {2}version\b/m);
   });
 });
 
