@@ -12,7 +12,8 @@ type Drawn = { label: string; title: string; shapes: Shape[] };
 /** Every top-bar button that shows an icon, with the box of each shape it draws, measured from the icon's own corner. */
 async function barIcons(page: import('@playwright/test').Page): Promise<Drawn[]> {
   return page.locator('.bar-inner button:has(svg)').evaluateAll((buttons) => buttons.map((b) => {
-    const parts = [...b.querySelectorAll('svg > *')] as SVGGraphicsElement[];
+    // Only drawn shapes have a box: a <title>, <desc> or <defs> draws nothing, so the scan leaves it out.
+    const parts = [...b.querySelectorAll('svg > *')].filter((p): p is SVGGraphicsElement => p instanceof SVGGraphicsElement);
     const boxes = parts.map((p) => ({ tag: p.tagName, box: p.getBBox() }));
     const left = Math.min(...boxes.map((s) => s.box.x));
     const top = Math.min(...boxes.map((s) => s.box.y));
@@ -38,7 +39,10 @@ test('each top-bar icon button says what it opens, and no two of them draw the s
   const drawn = await barIcons(page);
   const labels = drawn.map((d) => d.label);
   expect(labels).toEqual(expect.arrayContaining(['Devices signed in to this inbox', 'One-time codes for two-factor sign-in']));
-  for (const d of drawn) expect(d.title, `${d.label} shows its name on hover`).toBe(d.label);
+  for (const d of drawn) {
+    expect(d.label, 'every icon button has a name').not.toBe('');
+    expect(d.title, `${d.label} shows its name on hover`).toBe(d.label);
+  }
   expect(new Set(labels).size, 'no two buttons share a name').toBe(labels.length);
 
   const twins = drawn.flatMap((a, i) => drawn.slice(i + 1).filter((b) => alike(a.shapes, b.shapes)).map((b) => `${a.label} / ${b.label}`));
