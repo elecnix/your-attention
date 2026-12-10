@@ -8,7 +8,8 @@ import { Client, describeAnswer, loadConfig, notOwnerAdvice, ownerConfig, ownerP
 import { herdrPlace } from './integrations/herdr/place.ts';
 import { parseTagsFlag } from './integrations/tags.ts';
 import { base32Encode, keyChecksum, readKey, verifyTotp } from './core/otp.ts';
-import { sealValue } from './core/sealed.ts';
+import { newSealKeys, sealValue } from './core/sealed.ts';
+import { inboxFetch, isInboxKey, keyAddress, KeyMissing, login, openPairingKey } from './inbox-key.ts';
 import type { Option, Priority, PublicSubscription } from './core/types.ts';
 import type { ReassignInbox } from './integrations/bellwether/watch.ts';
 import { homeDir, readHome, writePrivate } from './node/home.ts';
@@ -165,9 +166,9 @@ const UNREADABLE = 'answered 200 with a body this report cannot read';
 
 /** A GET of one route as JSON, with this machine's token. A status that is not 2xx stops the read in its own words, so a
  * refused token never reads as a section that has nothing to report. */
-function readJson(url: string, token: string): Promise<Reading<unknown>> {
+function readJson(url: string, route: string, token: string): Promise<Reading<unknown>> {
   return readWithin(async (signal) => {
-    const res = await fetch(url, { headers: { authorization: `Bearer ${token}` }, signal });
+    const res = await inboxFetch({ url, token }, route, { headers: { authorization: `Bearer ${token}` }, signal });
     if (!res.ok) throw new Error(`answered ${res.status}`);
     return await res.json().catch(() => { throw new Error(UNREADABLE); });
   });
@@ -177,7 +178,7 @@ function readJson(url: string, token: string): Promise<Reading<unknown>> {
  * print is a read that failed, not a PIN of none. */
 function readPin(url: string, token: string): Promise<Reading<{ set: boolean; neverAsk: boolean; lockedUntil: number | null }>> {
   return readWithin(async (signal) => {
-    const res = await fetch(`${url}/v1/pin`, { headers: { authorization: `Bearer ${token}` }, signal });
+    const res = await inboxFetch({ url, token }, '/v1/pin', { headers: { authorization: `Bearer ${token}` }, signal });
     if (!res.ok) throw new Error(`answered ${res.status}`);
     const p = (await res.json().catch(() => undefined)) as { set?: unknown; neverAsk?: unknown; lockedUntil?: unknown } | null | undefined;
     if (!p || typeof p.set !== 'boolean' || typeof p.neverAsk !== 'boolean') throw new Error(UNREADABLE);
@@ -192,8 +193,9 @@ function readPin(url: string, token: string): Promise<Reading<{ set: boolean; ne
 async function approvalOf(url: string, token: string): Promise<string> {
   let res: Response;
   try {
-    res = await fetch(`${url}/v1/unread`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(2000) });
+    res = await inboxFetch({ url, token }, '/v1/unread', { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(2000) });
   } catch (e) {
+    if (e instanceof KeyMissing) return 'unknown: the inbox is sealed and this machine has no key for it, so run `your-attention login` with its full address';
     return `unknown: ${whyNoAnswer(e)}`;
   }
   if (res.status === 401) return 'rejected: 401 unrecognised token';
@@ -288,7 +290,10 @@ async function signInLink(): Promise<{ link: string; own: string; short?: string
   const local = runningHere();
   const paired = local ? undefined : ownerPairing();
   const target = local ?? paired ?? fail('No inbox runs on this machine. Start one with `your-attention start`, or pair this machine with your inbox as owner: `your-attention pair <url> --role owner`.');
-  const res = await fetch(`${target.url}/v1/sign-in-codes`, { method: 'POST', headers: { authorization: `Bearer ${target.token}`, 'content-type': 'application/json', 'x-your-attention': '1' }, body: '{}' }).catch(() => undefined);
+  const res = await inboxFetch(target, '/v1/sign-in-codes', { method: 'POST', headers: { authorization: `Bearer ${target.token}`, 'content-type': 'application/json', 'x-your-attention': '1' }, body: '{}' }).catch((e: unknown) => {
+    if (e instanceof Error && 'status' in e) fail(e.message);
+    return undefined;
+  });
   if (!res) fail(local ? 'No inbox runs on this machine. Start one with `your-attention start`.' : `The inbox this machine paired with, ${target.url}, did not answer.`);
   // An agent token cannot sign a browser in: only the owner's can.
   if (res.status === 403 && !local) fail(notOwnerAdvice(target.url));
@@ -301,9 +306,12 @@ async function signInLink(): Promise<{ link: string; own: string; short?: string
   // draws of it, name the first network address the inbox offers. A hosted inbox, and a paired one, keep their own
   // address. `own` stays the address this machine reaches, which is what `open` hands the browser here.
   const link = reachableAddress(own, await networkFor(target, local !== undefined));
+  // A sealed inbox's address carries its key after the #, so the browser that signs in can open the inbox. Only a
+  // pairing holds one: the inbox this machine runs is not sealed.
+  const key = paired && isInboxKey(paired.key) ? paired.key : undefined;
   return {
-    link,
-    own,
+    link: key ? keyAddress(link, key) : link,
+    own: key ? keyAddress(own, key) : own,
     // An inbox from before short codes answers without one, so the command prints the link alone.
     ...(typeof short === 'string' && short.length === 8 ? { short } : {}),
     ...(typeof expiresAt === 'number' ? { expiresAt } : {}),
@@ -475,7 +483,7 @@ switch (command) {
         const pin = await readPin(here.url, ownerToken);
         inbox.push(['PIN', 'value' in pin ? describePin(pin.value) : `unknown: ${pin.stopped}`]);
         // The usage setting lives in the inbox, and only its owner may read it.
-        const usage = await readJson(`${here.url}/v1/telemetry`, ownerToken);
+        const usage = await readJson(here.url, '/v1/telemetry', ownerToken);
         const setting = 'value' in usage ? telemetryOf(usage.value) : undefined;
         inbox.push(['usage counts', setting ? telemetryLine(setting) : `unknown: ${'value' in usage ? UNREADABLE : usage.stopped}`]);
       }
@@ -554,7 +562,7 @@ switch (command) {
     }
     // The answer webhooks: every one with the owner token of the inbox here, or the agent pairing's own.
     const hookTarget = info && here && ownerToken ? { url: here.url, token: ownerToken } : agentPairing();
-    const hooks = hookTarget ? await readJson(`${hookTarget.url.replace(/\/$/, '')}/v1/subscriptions`, hookTarget.token) : undefined;
+    const hooks = hookTarget ? await readJson(hookTarget.url.replace(/\/$/, ''), '/v1/subscriptions', hookTarget.token) : undefined;
 
     console.log(section('Inbox on this machine', inbox));
     console.log(`\n${section('Files on this machine', files)}`);
@@ -612,6 +620,13 @@ switch (command) {
     // A drawn code carries no address of its own, so the link follows it. In a pipe the first line is the link already.
     if (!printed.note) console.log(link);
     if (expiresAt !== undefined) console.log(expiryLine(expiresAt));
+    break;
+  }
+  case 'login': {
+    const { positionals } = parseCommand(command, { args: rest, allowPositionals: true });
+    const address = positionals[0] ?? usageError(command, "needs the inbox's full address, which ends with #k= and its key");
+    const r = await login(address).catch((e: Error) => fail(e.message));
+    console.log(`Saved the key for ${r.url} in ${r.files.join(' and ')}.`);
     break;
   }
   case 'qr': {
@@ -815,20 +830,25 @@ switch (command) {
   case 'pair': {
     const { values, positionals } = parseCommand(command, { args: rest, allowPositionals: true, options: { name: { type: 'string', default: `${os.userInfo().username}@${os.hostname()}` }, role: { type: 'string', default: 'agent' } } });
     const url = (positionals[0] ?? usageError(command, 'needs the address of the inbox')).replace(/\/$/, '');
-    const res = await fetch(`${url}/v1/pair`, { method: 'POST', body: JSON.stringify({ name: values.name, role: values.role }) });
+    // The session's public key goes with the request, so an owner who approves it on a sealed inbox can seal the inbox's
+    // key to it. The private half stays in this process.
+    const seal = await newSealKeys();
+    const res = await fetch(`${url}/v1/pair`, { method: 'POST', body: JSON.stringify({ name: values.name, role: values.role, publicKey: seal.publicKey }) });
     const req = (await res.json()) as { id?: string; code?: string; error?: string };
     if (!res.ok || !req.id) fail(`Pairing refused: ${req.error ?? res.status}`);
     console.log(`Pairing code: ${req.code}. Approve the card with this code in your inbox.`);
     for (;;) {
       await new Promise((r) => setTimeout(r, 1000));
-      const s = (await (await fetch(`${url}/v1/pair/${req.id}`)).json()) as { status: string; token?: string };
+      const s = (await (await fetch(`${url}/v1/pair/${req.id}`)).json()) as { status: string; token?: string; key?: unknown };
       if (s.status === 'denied') fail('The pairing was denied.');
       if (s.token) {
-        const info = (await (await fetch(`${url}/v1/info`)).json()) as { id?: string };
+        const info = (await (await fetch(`${url}/v1/info`)).json()) as { id?: string; sealed?: boolean };
         // An owner pairing gets a file of its own, so it never replaces the agent pairing the agents on this machine use.
         const file = path.join(homeDir(), values.role === 'owner' ? 'owner.json' : 'client.json');
-        writePrivate(file, JSON.stringify({ url, token: s.token, id: info.id }));
-        console.log(`Paired. The token is in ${file}.`);
+        const key = await openPairingKey(seal.privateKey, s.key);
+        writePrivate(file, JSON.stringify({ url, token: s.token, id: info.id, ...(key ? { key } : {}) }));
+        console.log(key ? `Paired. The token and the inbox's key are in ${file}.` : `Paired. The token is in ${file}.`);
+        if (info.sealed && !key) console.log(`This inbox is sealed and its approval sent no key, so run \`your-attention login\` with the inbox's full address from a device that has it.`);
         break;
       }
     }

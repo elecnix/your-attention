@@ -6,7 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { inspect } from 'node:util';
 import { test } from 'node:test';
-import { InboxOpener, KeyMissing, KeyRefused, StillLocked, isInboxKey, keyAddress, keyForUrl, parseKeyAddress, KEY_MISSING } from '../../src/inbox-key.ts';
+import { InboxOpener, KeyMissing, KeyRefused, StillLocked, isInboxKey, keyAddress, keyForUrl, login, openPairingKey, pairingApprovalKey, parseKeyAddress, KEY_MISSING } from '../../src/inbox-key.ts';
+import { newSealKeys } from '../../src/core/sealed.ts';
 import { sealedStub } from '../sealed-stub.ts';
 
 const KEY = 'A'.repeat(42) + 'Q';
@@ -161,4 +162,105 @@ test('before a stream connects, a locked inbox is opened, and one without a key 
 test('an opener prints without its key', () => {
   const opener = new InboxOpener('agent-token', KEY);
   assert.doesNotMatch(`${inspect(opener, { showHidden: true, depth: 5 })} ${JSON.stringify(opener)} ${String(opener)}`, new RegExp(KEY));
+});
+
+const tmpHome = (): string => fs.mkdtempSync(path.join(os.tmpdir(), 'ya-login-'));
+const mode = (f: string): number => fs.statSync(f).mode & 0o777;
+
+test('login with the key alone writes it beside each pairing of that inbox, mode 0600, after the inbox accepts it', async () => {
+  const stub = await sealedStub({ key: KEY });
+  const home = tmpHome();
+  try {
+    fs.writeFileSync(path.join(home, 'client.json'), JSON.stringify({ url: stub.url, token: 'agent-token', id: 'i1' }), { mode: 0o644 });
+    fs.writeFileSync(path.join(home, 'owner.json'), JSON.stringify({ url: 'https://other.example', token: 'o' }));
+    const r = await login(`${stub.url}/#k=${KEY}`, home);
+    assert.deepEqual(r.files, [path.join(home, 'client.json')]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(home, 'client.json'), 'utf8')), { url: stub.url, token: 'agent-token', id: 'i1', key: KEY });
+    assert.equal(mode(path.join(home, 'client.json')), 0o600);
+    assert.doesNotMatch(fs.readFileSync(path.join(home, 'owner.json'), 'utf8'), new RegExp(KEY));
+  } finally {
+    await stub.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('login refuses a wrong key and keeps nothing', async () => {
+  const stub = await sealedStub({ key: KEY });
+  const home = tmpHome();
+  try {
+    const before = JSON.stringify({ url: stub.url, token: 'agent-token' });
+    fs.writeFileSync(path.join(home, 'client.json'), before);
+    await assert.rejects(login(`${stub.url}#k=${'W'.repeat(43)}`, home), KeyRefused);
+    assert.equal(fs.readFileSync(path.join(home, 'client.json'), 'utf8'), before);
+  } finally {
+    await stub.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('login with no pairing of that inbox says to pair, or to use an address with a token', async () => {
+  const home = tmpHome();
+  try {
+    await assert.rejects(login(`https://h.example/i/1#k=${KEY}`, home), /pair with `your-attention pair https:\/\/h.example\/i\/1` first, or log in with an address that carries a token/);
+    await assert.rejects(login('https://h.example/i/1', home), /carries no key/);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('login with a token and the key writes both to owner.json in one step', async () => {
+  const stub = await sealedStub({ key: KEY, id: 'inbox-9' });
+  const home = tmpHome();
+  try {
+    const r = await login(`${stub.url}#token=owner-secret&k=${KEY}`, home);
+    const file = path.join(home, 'owner.json');
+    assert.deepEqual(r.files, [file]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { url: stub.url, token: 'owner-secret', id: 'inbox-9', key: KEY });
+    assert.equal(mode(file), 0o600);
+    assert.equal(fs.existsSync(path.join(home, 'client.json')), false);
+  } finally {
+    await stub.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('an approval seals the key to the public key the pairing sent, and the session opens it', async () => {
+  const { publicKey, privateKey } = await newSealKeys();
+  const sealed = await pairingApprovalKey({ id: 'pair-ab', publicKey }, 'approve', KEY);
+  assert.ok(sealed);
+  assert.doesNotMatch(JSON.stringify(sealed), new RegExp(KEY));
+  assert.equal(await openPairingKey(privateKey, sealed), KEY);
+  // Nothing to send for a denial, another card, a pairing without a public key, or an owner without the key.
+  assert.equal(await pairingApprovalKey({ id: 'pair-ab', publicKey }, 'deny', KEY), undefined);
+  assert.equal(await pairingApprovalKey({ id: 'c1', publicKey }, 'approve', KEY), undefined);
+  assert.equal(await pairingApprovalKey({ id: 'pair-ab' }, 'approve', KEY), undefined);
+  assert.equal(await pairingApprovalKey({ id: 'pair-ab', publicKey }, 'approve', undefined), undefined);
+  // A session opens nothing from an answer without a sealed key, or one sealed to another key pair.
+  assert.equal(await openPairingKey(privateKey, undefined), undefined);
+  assert.equal(await openPairingKey((await newSealKeys()).privateKey, sealed), undefined);
+});
+
+test('a session takes the key its machine keeps, from client.json or, under the environment, from the pairing of that address', async () => {
+  const { loadConfig } = await import('../../src/client.ts');
+  const home = tmpHome();
+  const saved = { url: process.env['YOUR_ATTENTION_URL'], token: process.env['YOUR_ATTENTION_TOKEN'] };
+  try {
+    delete process.env['YOUR_ATTENTION_URL'];
+    delete process.env['YOUR_ATTENTION_TOKEN'];
+    fs.writeFileSync(path.join(home, 'client.json'), JSON.stringify({ url: 'https://a.example/i/1', token: 't', key: KEY }));
+    assert.equal(loadConfig(home)?.key, KEY);
+    process.env['YOUR_ATTENTION_URL'] = 'https://a.example/i/1/';
+    process.env['YOUR_ATTENTION_TOKEN'] = 'other';
+    assert.deepEqual(loadConfig(home), { url: 'https://a.example/i/1/', token: 'other', key: KEY });
+    process.env['YOUR_ATTENTION_URL'] = 'https://b.example/i/2';
+    assert.equal(loadConfig(home)?.key, undefined);
+    delete process.env['YOUR_ATTENTION_URL'];
+    fs.writeFileSync(path.join(home, 'client.json'), JSON.stringify({ url: 'https://a.example/i/1', token: 't', key: 'short' }));
+    assert.equal(loadConfig(home)?.key, undefined);
+  } finally {
+    for (const [k, v] of [['YOUR_ATTENTION_URL', saved.url], ['YOUR_ATTENTION_TOKEN', saved.token]] as const) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });

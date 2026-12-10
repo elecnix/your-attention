@@ -39,6 +39,7 @@ const LIST: [name: string, syntax: string, summary: string][] = [
   ['clear', 'clear', 'clear the cards you answered or that closed; search still finds them'],
   ['reset', 'reset --yes', 'remove every card, answer and file; tokens and templates stay'],
   ['login-url', 'login-url [--qr] [--style half|blocks|ascii]', 'print a sign-in link that works once, like open --link'],
+  ['login', 'login <address>', "keep the key of a sealed inbox from its full address, which ends with #k=, beside this machine's pairing"],
   ['qr', 'qr [--style half|blocks|ascii]', 'print that sign-in link as a QR code, for a phone camera'],
   ['pin', 'pin status|set|reset|clear', 'read, set, reset or remove the PIN that each browser tab types'],
   ['otp', 'otp list|devices|enroll <label> [--allow ID]... [--device ID]...|allow <label> ID...|disallow <label> ID...|remove <label>', 'keep authenticator keys for the inbox, so an approval on a card gives an agent a one-time code'],
@@ -98,6 +99,7 @@ const OPTIONS: Record<string, [string, string][]> = {
     ['--qr', 'draw the link as a QR code, then print the address it encodes and when the link stops working'],
     ['--style half|blocks|ascii', 'how to draw the code, half by default'],
   ],
+  login: [['<address>', "the inbox's full address with its key after #k=, from a bookmark, a QR code or login-url on a device that has it; with #token= too, it signs this machine in as owner"]],
   qr: [['--style half|blocks|ascii', 'how to draw the code: half puts two module rows on a line, blocks one, and ascii uses # for a font that spaces half blocks badly']],
   pin: [
     ['status', 'say whether the inbox has a PIN, the default'],

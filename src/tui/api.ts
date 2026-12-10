@@ -12,6 +12,8 @@ import type { InboxState } from '../../web/queue.js';
 import { ownerPairing } from '../client.ts';
 import { pinKey } from '../core/pin.ts';
 import { homeDir } from '../node/home.ts';
+import { InboxOpener, keyForUrl, pairingApprovalKey } from '../inbox-key.ts';
+import type { Sealed } from '../core/types.ts';
 
 export interface OwnerConfig { url: string; token: string; source: string }
 
@@ -49,10 +51,26 @@ export class InboxApi {
   /** The unlock token of an inbox with a PIN, for this process only. */
   private unlock: string | undefined;
   readonly viewer = `tui-${Math.random().toString(36).slice(2, 12)}`;
+  /** Opens a sealed inbox that locked, with the key the owner pairing of this address keeps. */
+  private readonly opener: InboxOpener;
+  /** The key of a sealed inbox, which an approval of a pairing seals to the session that asked. */
+  readonly #key: string | undefined;
 
-  constructor(config: { url: string; token: string }) {
+  constructor(config: { url: string; token: string; key?: string | undefined }) {
     this.url = config.url;
     this.token = config.token;
+    this.#key = config.key ?? keyForUrl(config.url);
+    this.opener = new InboxOpener(config.token, this.#key);
+  }
+
+  /** What an answer to card `id` carries beside its values: on a pairing card that the person approves, the inbox's key
+   * sealed to the public key the pairing sent, which only the single-card read carries. Nothing for any other answer. */
+  async answerExtras(id: string, values: Record<string, unknown>): Promise<{ key?: Sealed }> {
+    const choice = [values['choice']].flat()[0];
+    if (!id.startsWith('pair-') || choice !== 'approve' || this.#key === undefined) return {};
+    const { card } = await this.call<{ card: { id: string; publicKey?: unknown } }>('GET', `/v1/cards/${encodeURIComponent(id)}`);
+    const key = await pairingApprovalKey(card, choice, this.#key);
+    return key ? { key } : {};
   }
 
   private headers(json: boolean): Record<string, string> {
@@ -63,7 +81,7 @@ export class InboxApi {
   }
 
   async call<T = Record<string, unknown>>(method: string, route: string, body?: unknown): Promise<T> {
-    const res = await fetch(`${this.url}${route}`, { method, headers: this.headers(body !== undefined), body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
+    const res = await this.opener.fetch(this.url, route, { method, headers: this.headers(body !== undefined), body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok) throw new ApiError(res.status, data);
     return data as T;
@@ -91,7 +109,7 @@ export class InboxApi {
 
   /** The text of an attached file. */
   async file(id: string): Promise<string> {
-    const res = await fetch(`${this.url}/v1/attachments/${encodeURIComponent(id)}`, { headers: this.headers(false), signal: AbortSignal.timeout(15_000) });
+    const res = await this.opener.fetch(this.url, `/v1/attachments/${encodeURIComponent(id)}`, { headers: this.headers(false), signal: AbortSignal.timeout(15_000) });
     if (!res.ok) throw new ApiError(res.status, {});
     return res.text();
   }
@@ -128,7 +146,7 @@ export class InboxApi {
     const overStream = async () => {
       sse = new AbortController();
       try {
-        const res = await fetch(`${this.url}/v1/events?${viewer}`, { headers: this.headers(false), signal: sse.signal });
+        const res = await this.opener.fetch(this.url, `/v1/events?${viewer}`, { headers: this.headers(false), signal: sse.signal });
         if (!res.ok || !res.body) throw new Error(String(res.status));
         onOpen();
         const reader = res.body.getReader();
@@ -152,7 +170,10 @@ export class InboxApi {
       // one does, answers the stream with 410 each time.
       if (!stopped) retry = setTimeout(overSocket, 1000);
     };
-    const overSocket = () => {
+    const overSocket = async () => {
+      // A socket of a locked inbox never opens, so a locked inbox opens first. One that cannot open is tried again.
+      await this.opener.openIfLocked(this.url).catch(() => undefined);
+      if (stopped) return;
       let opened = false;
       // The inbox reads a socket's unlock token from its address only, as for the page.
       const u = `${this.url.replace(/^http/, 'ws')}/v1/ws?page=1${viewer ? `&${viewer}` : ''}${this.unlock ? `&unlock=${encodeURIComponent(this.unlock)}` : ''}`;
@@ -180,7 +201,7 @@ export class InboxApi {
         retry = setTimeout(overSocket, 1000);
       });
     };
-    overSocket();
+    void overSocket();
     return () => {
       stopped = true;
       clearInterval(watchdog);

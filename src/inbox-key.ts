@@ -4,7 +4,9 @@
 // integration made the call. The key never goes into a message, a log line, an argument list or the environment.
 import fs from 'node:fs';
 import path from 'node:path';
-import { homeDir } from './node/home.ts';
+import { isSealed, openSealed, sealValue } from './core/sealed.ts';
+import type { Sealed } from './core/types.ts';
+import { homeDir, writePrivate } from './node/home.ts';
 
 /** 32 random bytes, written as 43 characters of base64url. */
 const KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/;
@@ -111,6 +113,8 @@ export class InboxOpener {
         });
         await res.body?.cancel();
         if (res.status === 403) throw new KeyRefused(url);
+        if (res.status === 409) throw new Error(`The inbox at ${url} is not sealed, so it takes no key.`);
+        if (res.status === 401) throw new Error(`The inbox at ${url} refused this machine's token, so pair again with \`your-attention pair ${url}\`.`);
         if (!res.ok) throw new Error(`POST /v1/key/open: ${res.status}`);
       })().finally(() => this.#opening.delete(url));
       this.#opening.set(url, pending);
@@ -153,4 +157,65 @@ export class InboxOpener {
   }
 
   toJSON(): Record<string, never> { return {}; }
+}
+
+/** The key a pairing brought: the inbox's key sealed to the public key the session sent, opened with its private half.
+ * An answer without one, or with one that does not open to a key, brings none. */
+export async function openPairingKey(privateKey: CryptoKey, sealed: unknown): Promise<string | undefined> {
+  if (!isSealed(sealed)) return undefined;
+  try {
+    const key = await openSealed(privateKey, sealed);
+    return isInboxKey(key) ? key : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The `key` an owner client sends beside `values` when it approves a pairing card: the inbox's key sealed to the
+ * public key the pairing session sent, which the single-card read carries. Every owner client that is not the page
+ * approves through this, so the session gets the key. A card that is not a pairing, a choice other than approve, a
+ * pairing without a public key, or an owner without the key gives nothing to send. */
+export async function pairingApprovalKey(card: { id: string; publicKey?: unknown }, choice: unknown, key: string | undefined): Promise<Sealed | undefined> {
+  if (!card.id.startsWith('pair-') || choice !== 'approve' || !isInboxKey(key)) return undefined;
+  const pub = card.publicKey;
+  if (typeof pub !== 'object' || pub === null) return undefined;
+  return sealValue(pub as JsonWebKey, key);
+}
+
+/** The pairing files of this machine, as `login` reads and writes them. */
+const PAIRING_FILES = ['client.json', 'owner.json'] as const;
+
+/** Keep the key of a full inbox address on this machine. An address that carries an owner token as well, as
+ * `#token=...&k=...` does, writes both to owner.json in one step, which is how a new machine gets in. An address with
+ * the key alone writes it beside each pairing whose address is that inbox. Either way the inbox checks the key first,
+ * with the token it goes with, so a wrong key is never kept. */
+export async function login(address: string, home = homeDir()): Promise<{ url: string; files: string[] }> {
+  const parsed = parseKeyAddress(address);
+  if (!parsed) throw new Error('That address carries no key, so give the full address of the inbox, which ends with #k= and 43 characters.');
+  const { url, key, token } = parsed;
+  const file = (f: string): string => path.join(home, f);
+  if (token) {
+    await new InboxOpener(token, key).open(url);
+    const id = await fetch(`${url}/v1/info`).then(async (r) => ((await r.json()) as { id?: unknown }).id).catch(() => undefined);
+    writePrivate(file('owner.json'), JSON.stringify({ url, token, ...(typeof id === 'string' ? { id } : {}), key }));
+    return { url, files: [file('owner.json')] };
+  }
+  const matches: { name: string; pairing: Record<string, unknown> }[] = [];
+  for (const name of PAIRING_FILES) {
+    try {
+      const pairing = JSON.parse(fs.readFileSync(file(name), 'utf8')) as Record<string, unknown>;
+      if (typeof pairing['url'] === 'string' && same(pairing['url'], url) && typeof pairing['token'] === 'string' && pairing['token']) matches.push({ name, pairing });
+    } catch { /* no such pairing */ }
+  }
+  const first = matches[0];
+  if (!first) throw new Error(`This machine has no pairing with ${url}, so pair with \`your-attention pair ${url}\` first, or log in with an address that carries a token.`);
+  await new InboxOpener(String(first.pairing['token']), key).open(url);
+  for (const m of matches) writePrivate(file(m.name), JSON.stringify({ ...m.pairing, key }));
+  return { url, files: matches.map((m) => file(m.name)) };
+}
+
+/** One request with a token this machine keeps, for a caller that holds no `Client`: it goes through an opener with
+ * the key the pairing of that address keeps, unless the caller names the key. */
+export function inboxFetch(target: { url: string; token: string; key?: string | undefined }, route: string, init: RequestInit & { body?: string | undefined } = {}, home?: string): Promise<Response> {
+  return new InboxOpener(target.token, target.key ?? keyForUrl(target.url, home)).fetch(target.url, route, init);
 }

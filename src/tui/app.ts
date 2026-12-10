@@ -140,7 +140,7 @@ export async function runTui(opts: TuiOptions): Promise<number> {
       try { await api.post(`/v1/cards/${encodeURIComponent(c.id)}/open`); status('Opened the session.', 'ok'); } catch (e) { status(`Could not open the session: ${(e as Error).message}`, 'warn'); }
       return;
     }
-    let body: { values: Record<string, unknown>; comment: string; version?: number };
+    let body: { values: Record<string, unknown>; comment: string; version?: number; key?: unknown };
     if (c.broadcast && !c.closed) {
       // An edit proposal read against an older guidance than the state's shows no diff yet, so approving waits for it.
       const b = c.broadcast;
@@ -155,6 +155,8 @@ export async function runTui(opts: TuiOptions): Promise<number> {
     } else {
       try {
         body = { ...(await view.sealedAnswer()), version: c.version };
+        // Approving a pairing on a sealed inbox hands the session the inbox's key, sealed to it.
+        Object.assign(body, await api.answerExtras(c.id, body.values));
       } catch (e) {
         view.notice = { text: `The secret could not be sealed: ${(e as Error).message}`, style: 'warn' };
         schedule();

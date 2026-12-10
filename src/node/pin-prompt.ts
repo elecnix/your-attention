@@ -3,6 +3,7 @@
 // typed hidden and never printed.
 import readline from 'node:readline';
 import { newPinKey } from '../core/pin.ts';
+import { inboxFetch } from '../inbox-key.ts';
 
 export interface PinApi {
   status(): Promise<{ set: boolean; passkeys?: number; neverAsk: boolean; lockedUntil: number | null }>;
@@ -104,7 +105,7 @@ export async function offerPin(t: Terminal, api: PinApi): Promise<'set' | 'skipp
 
 /** The PIN calls over HTTP, with a token kept on this machine. */
 export function httpPinApi(url: string, token: string): PinApi & { raw(method: string, path: string, body?: unknown): Promise<Response> } {
-  const raw = (method: string, path: string, body?: unknown): Promise<Response> => fetch(`${url}${path}`, {
+  const raw = (method: string, path: string, body?: unknown): Promise<Response> => inboxFetch({ url, token }, path, {
     method,
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),

@@ -78,6 +78,21 @@ export async function sealedStub(opts: { key: string; sealed?: boolean; relockAf
       if (!p) return json(res, 404, { error: 'no such pairing' });
       return json(res, 200, { status: p.status, ...(p.token ? { token: p.token } : {}), ...(p.key ? { key: p.key } : {}) });
     }
+    // The pairing card an owner client reads before it approves, with the public key the session sent, and its answer,
+    // whose `key` beside `values` the inbox keeps on the pairing record.
+    const card = /^\/v1\/cards\/pair-([^/]+)(\/answer)?$/.exec(route);
+    if (card && !opts.upstream) {
+      const p = pairings.get(card[1] ?? '');
+      if (!p) return json(res, 404, { error: 'no such card' });
+      if (card[2] && stub.locked) return json(res, 428, { need: 'key' });
+      if (!card[2]) return json(res, 200, { card: { id: `pair-${card[1]}`, kind: 'system', title: `Pair ${p.name}`, ...(p.publicKey ? { publicKey: p.publicKey } : {}) }, state: 'open' });
+      const answer = JSON.parse(body || '{}') as { values?: { choice?: unknown }; key?: unknown };
+      const choice = [answer.values?.choice].flat()[0];
+      if (answer.key !== undefined && (choice !== 'approve' || !p.publicKey)) return json(res, 400, { error: 'a key goes only with the approval of a pairing that sent a public key' });
+      if (choice === 'approve') Object.assign(p, { status: 'approved', token: `token-${card[1]}`, ...(answer.key !== undefined ? { key: answer.key } : {}) });
+      else p.status = 'denied';
+      return json(res, 200, { ok: true });
+    }
     if (opts.other428) return json(res, 428, { need: 'pin' });
     if (stub.locked && route.startsWith('/v1/') && route !== '/v1/info') return json(res, 428, { need: 'key' });
     if (!opts.upstream) return json(res, 200, {});
