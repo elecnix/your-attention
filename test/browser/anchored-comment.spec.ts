@@ -409,6 +409,59 @@ test('Escape keeps the typed text for the next opening over the same words', asy
   await expect(form(page).getByRole('textbox')).toHaveValue('Check that it restores.');
 });
 
+test('a remark on one word of a commented sentence draws apart from it, and the pointer reads the smaller one', async ({ page }) => {
+  await openCard(page);
+  const add = async (needle: string, text: string) => {
+    await dragOver(page, '.focus-card .card-text', needle);
+    await expect(icon(page)).toBeVisible();
+    await icon(page).click();
+    await form(page).getByRole('textbox').fill(text);
+    await form(page).getByRole('button', { name: 'Add comment' }).click();
+    await expect(form(page)).toBeHidden();
+  };
+  const sentence = 'Take a backup first, and keep a rollback that has been rehearsed';
+  await add(sentence, 'The whole step needs an owner.');
+  await add('backup', 'A full backup, not a snapshot.');
+  await expect(marks(page)).toHaveCount(2);
+  // The word inside the sentence draws as its own remark, apart from the sentence's underline around it.
+  await expect.poll(() => underlined(page)).toEqual([sentence]);
+  await expect.poll(() => underlined(page, 'remark-inner')).toEqual(['backup']);
+  const preview = page.locator('.anchors .anchor-preview');
+  // The pointer reads the smaller remark under it, and the sentence's own remark over the sentence's other words.
+  await overWords(page, 'backup');
+  await expect(preview).toHaveText('A full backup, not a snapshot.');
+  await overWords(page, 'rollback');
+  await expect(preview).toHaveText('The whole step needs an owner.');
+  // Back over the word, then back over the sentence: each shows its own remark again.
+  await overWords(page, 'backup');
+  await expect(preview).toHaveText('A full backup, not a snapshot.');
+  await overWords(page, 'rehearsed');
+  await expect(preview).toHaveText('The whole step needs an owner.');
+  // A click opens the remark the pointer reads.
+  const at = await overWords(page, 'backup');
+  await page.mouse.click(at.x, at.y);
+  await expect(page.getByRole('dialog', { name: 'Edit the comment on "backup"' })).toBeVisible();
+});
+
+test('the pointer already over the words when a remark is added shows it, without another move', async ({ page }) => {
+  await openCard(page);
+  await dragOver(page, '.focus-card .card-text', 'backup');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await form(page).getByRole('textbox').fill('A full backup.');
+  const at = await char(page, '.focus-card .card-text', 'backup');
+  // One move lands over the words in the same task as the click that adds the remark, before the page has measured where
+  // its words are drawn. The pointer sends no other move, as a person who adds a comment and then holds still does.
+  await page.evaluate(({ x, y }) => {
+    const add = [...document.querySelectorAll('button')].find((b) => b.textContent === 'Add comment')!;
+    add.click();
+    const target = document.elementFromPoint(x, y)!;
+    target.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: x, clientY: y, pointerType: 'mouse' }));
+  }, at);
+  await expect(form(page)).toBeHidden();
+  await expect(page.locator('.anchors .anchor-preview')).toHaveText('A full backup.');
+});
+
 test('a click on the underlined words edits the remark there, and Remove takes it away', async ({ page }) => {
   const card = await openCard(page);
   const add = async (needle: string, text: string) => {

@@ -402,6 +402,10 @@
      reaches each remark by a key past its words, which shows only while it has the focus. */
   ::highlight(remark) { text-decoration: underline dashed var(--accent); text-decoration-thickness: 1px; background-color: color-mix(in srgb, var(--accent) 7%, transparent); }
   ::highlight(remark-sent) { text-decoration: underline dashed var(--muted); text-decoration-thickness: 1px; }
+  /* A remark on words inside another remark's words, such as one word of a commented paragraph, draws a solid underline
+     twice as thick over the dashed one around it, so the word reads as its own comment. */
+  ::highlight(remark-inner) { text-decoration: underline solid var(--accent); text-decoration-thickness: 2px; background-color: color-mix(in srgb, var(--accent) 14%, transparent); }
+  ::highlight(remark-sent-inner) { text-decoration: underline solid var(--muted); text-decoration-thickness: 2px; }
   ::highlight(remark-on) { background-color: color-mix(in srgb, var(--accent) 22%, transparent); }
   .focus-card.over-remark :is(.card-title, .card-text, .recommendation, .card-body, .body-source) { cursor: pointer; }
   .mark-key { position: absolute; z-index: 5; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 1px solid var(--accent); border-radius: 50%; background: var(--panel); color: var(--accent); opacity: 0; pointer-events: none; }
