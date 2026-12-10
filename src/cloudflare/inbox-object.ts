@@ -197,9 +197,10 @@ export class InboxObject {
   }
 
   /** Seal an inbox that is not sealed: its rows in this request, then its files. */
-  private async sealWith(key: Uint8Array<ArrayBuffer>): Promise<void> {
-    await this.vault.seal(key);
+  private async sealWith(key: Uint8Array<ArrayBuffer>): Promise<boolean> {
+    if (!(await this.vault.seal(key))) return false;
     await this.blobs.sealExisting();
+    return true;
   }
 
   /** Open a locked inbox. Its inbox is built again on the opened rows, and the cards whose expiry passed while it was

@@ -5,10 +5,11 @@
 import { DatabaseSync } from 'node:sqlite';
 
 /** The `sql` of a Durable Object's storage, over a SQLite database in memory. */
-export function sqlOn(db: DatabaseSync = new DatabaseSync(':memory:')) {
+export function sqlOn(db: DatabaseSync = new DatabaseSync(':memory:'), read: (rows: number) => void = () => {}) {
   return { exec: (q: string, ...b: unknown[]) => {
     const stmt = db.prepare(q);
     const rows = /^\s*select/i.test(q) ? stmt.all(...(b as never[])) as Record<string, unknown>[] : (stmt.run(...(b as never[])), []);
+    read(rows.length);
     return { toArray: () => rows };
   } };
 }
@@ -64,12 +65,7 @@ export function runtime(extra: Record<string, unknown> = {}, opts: { listClosing
     id: { toString: () => 'object-1' },
     storage: {
       // Like SqlStorage.exec: the statement runs at once, and the cursor holds its rows.
-      sql: { exec: (q: string, ...b: unknown[]) => {
-        const stmt = db.prepare(q);
-        const rows = /^\s*select/i.test(q) ? stmt.all(...(b as never[])) as Record<string, unknown>[] : (stmt.run(...(b as never[])), []);
-        rowsRead += rows.length;
-        return { toArray: () => rows };
-      } },
+      sql: sqlOn(db, (n) => { rowsRead += n; }),
       setAlarm: async (t: number) => { alarm = t; },
     },
     acceptWebSocket: (ws: FakeSocket, tags: string[] = []) => { sockets.push(ws); socketTags.set(ws, tags); },

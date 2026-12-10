@@ -173,12 +173,13 @@ export class SealedStorage implements Storage {
   }
 
   /** Seal an inbox that is not sealed: open every row into memory, then store each one sealed, delete its plain copy
-   * and the full-text table, and store the key check, all in one turn. Files follow, in `sealFiles`. */
-  async seal(key: Uint8Array<ArrayBuffer>): Promise<void> {
-    if (this.mode !== 'plain') throw new Error('this inbox is sealed already');
+   * and the full-text table, and store the key check, all in one turn. Files follow, in `sealFiles`. False when the
+   * inbox is sealed already, which a seal that overlapped this one and passed its await first can make it. */
+  async seal(key: Uint8Array<ArrayBuffer>): Promise<boolean> {
+    if (this.mode !== 'plain') return false;
     const keys = await InboxKeys.derive(key);
     const check = await keyCheck(key);
-    if (this.mode !== 'plain') throw new Error('this inbox is sealed already');
+    if (this.mode !== 'plain') return false;
     // From here to the mode change there is no await, so no write lands in a plain row the seal has not read.
     const replaced: { collection: string; id: string }[] = [];
     for (const r of this.inner.rows()) {
@@ -209,6 +210,7 @@ export class SealedStorage implements Storage {
       this.sealing = undefined;
       throw e;
     }
+    return true;
   }
 
   /** Open a sealed inbox with its key. A wrong key returns false and changes nothing. */

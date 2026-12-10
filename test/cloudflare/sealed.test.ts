@@ -98,6 +98,30 @@ describe('a sealed hosted inbox', () => {
     assert.equal((await call(other, 'POST', '/v1/key/open', undefined, { key })).status, 401);
   });
 
+  it('seals once when two seals overlap, and the key of the one that answered 204 opens the inbox', async () => {
+    const rt = runtime();
+    const obj = rt.make();
+    const owner = await init(obj);
+    const keys = [newKey(), newKey()];
+    const answers = await Promise.all(keys.map((key) => call(obj, 'POST', '/v1/key', owner, { key })));
+    assert.deepEqual(answers.map((r) => r.status).sort(), [204, 409]);
+    const won = keys[answers.findIndex((r) => r.status === 204)]!;
+    const lost = keys[answers.findIndex((r) => r.status === 409)]!;
+    const woken = rt.make();
+    assert.equal((await call(woken, 'POST', '/v1/key/open', owner, { key: lost })).status, 403);
+    assert.equal((await call(woken, 'POST', '/v1/key/open', owner, { key: won })).status, 204);
+  });
+
+  it('answers 400 to a body of null or of the wrong type on both key routes', async () => {
+    const rt = runtime();
+    const obj = rt.make();
+    const owner = await init(obj);
+    for (const body of [null, 7, 'text', []]) assert.equal((await call(obj, 'POST', '/v1/key', owner, body)).status, 400, `POST /v1/key with ${JSON.stringify(body)}`);
+    const seal = await sealed();
+    const woken = seal.rt.make();
+    for (const body of [null, 7, 'text', []]) assert.equal((await call(woken, 'POST', '/v1/key/open', seal.owner, body)).status, 400, `POST /v1/key/open with ${JSON.stringify(body)}`);
+  });
+
   it('refuses the right key from a revoked token, or from no token, with 401', async () => {
     const { rt, obj, owner, key } = await sealed();
     const { id } = (await (await call(obj, 'POST', '/v1/pair', undefined, { name: 'old laptop' })).json()) as { id: string };
@@ -157,8 +181,15 @@ describe('a sealed hosted inbox', () => {
       options: [{ id: word('choice'), label: 'Yes' }], attachments: [{ src, name: `${word('filename')}.md` }],
     })).status, 201);
     assert.equal((await call(obj, 'POST', '/v1/templates', owner, { name: 'release', source: `root = Text("${word('template')}")` })).status < 300, true);
-    // The test can see a word in plain form: before the seal, storage holds the title as it came.
+    // An agent's answer webhook keeps the headers it gave.
+    const { id: agentPairing } = (await (await call(obj, 'POST', '/v1/pair', undefined, { name: 'agent laptop' })).json()) as { id: string };
+    assert.equal((await call(obj, 'POST', `/v1/cards/pair-${agentPairing}/answer`, owner, { values: { choice: 'approve' } })).status, 200);
+    const { token: agent } = (await (await call(obj, 'GET', `/v1/pair/${agentPairing}`)).json()) as { token: string };
+    const subscribed = await call(obj, 'POST', '/v1/cards', agent, { agent: 's1', kind: 'system', title: 'Subscribe', system: { type: 'subscribe', webhook: { url: 'https://example.com/hooks/abc', headers: { 'x-test': word('hookheader') } }, events: ['answer'] } });
+    assert.ok(subscribed.status < 300, `the subscribe card: ${subscribed.status}`);
+    // The test can see a word in plain form: before the seal, storage holds the title and the header as they came.
     assert.ok(dump(rt).includes(word('title')));
+    assert.ok(dump(rt).includes(word('hookheader')));
     const key = newKey();
     assert.equal((await call(obj, 'POST', '/v1/key', owner, { key })).status, 204);
     obj = rt.make();

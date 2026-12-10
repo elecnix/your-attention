@@ -114,8 +114,9 @@ interface FolderTicket {
  * Your own inbox has none, and reads as not sealed. */
 export interface SealControl {
   status(): { sealed: boolean; locked: boolean };
-  /** Seal every stored value under the key. The caller checked that the inbox is not sealed. */
-  seal(key: Uint8Array<ArrayBuffer>): Promise<void>;
+  /** Seal every stored value under the key, and false when the inbox is sealed already, as when another seal that
+   * overlapped this one finished first. */
+  seal(key: Uint8Array<ArrayBuffer>): Promise<boolean>;
   /** Open the inbox with its key, and false when the key is not this inbox's. */
   open(key: Uint8Array<ArrayBuffer>): Promise<boolean>;
 }
@@ -358,7 +359,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     // the PIN gate, which reads sealed rows, comes after.
     if (method === 'POST' && a === 'key' && b === 'open' && !c) {
       if (!options.seal?.status().sealed) return json({ error: 'this inbox is not sealed' }, 409);
-      const key = parseInboxKey((await readJson<{ key?: unknown }>(req, BODY_LIMIT.open)).key);
+      const key = parseInboxKey((await readJson<{ key?: unknown } | null>(req, BODY_LIMIT.open))?.key);
       if (!key) return json({ error: 'key must be 43 characters of base64url' }, 400);
       if (!(await options.seal.open(key))) return json({ error: 'this is not the key of this inbox' }, 403);
       return new Response(null, { status: 204 });
@@ -413,10 +414,10 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     if (method === 'POST' && a === 'key' && !b) {
       if (me.role !== 'owner') return json({ error: 'only the owner seals the inbox' }, 403);
       if (!options.seal) return json({ error: 'only a hosted inbox is sealed: your own inbox keeps its cards on your computer' }, 501);
-      const key = parseInboxKey((await readJson<{ key?: unknown }>(req, BODY_LIMIT.open)).key);
+      const key = parseInboxKey((await readJson<{ key?: unknown } | null>(req, BODY_LIMIT.open))?.key);
       if (!key) return json({ error: 'key must be 43 characters of base64url' }, 400);
       if (options.seal.status().sealed) return json({ error: 'this inbox is sealed already' }, 409);
-      await options.seal.seal(key);
+      if (!(await options.seal.seal(key))) return json({ error: 'this inbox is sealed already' }, 409);
       return new Response(null, { status: 204 });
     }
     return routeAuthed(req, url, me, gate);

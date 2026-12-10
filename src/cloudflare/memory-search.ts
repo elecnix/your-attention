@@ -8,9 +8,14 @@ const K1 = 1.2;
 const B = 0.75;
 
 /** The tokens of a text as unicode61 makes them: runs of letters, digits and private-use characters, folded to lower
- * case, with diacritics removed. */
+ * case, with the diacritics of Latin letters removed. Its default, remove_diacritics=1, leaves them on other scripts,
+ * so "й" stays apart from "и". */
 export function tokens(text: string): string[] {
-  return (text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().match(/[\p{L}\p{N}\p{Co}]+/gu) ?? []);
+  return (withoutLatinDiacritics(text).toLowerCase().match(/[\p{L}\p{N}\p{Co}]+/gu) ?? []);
+}
+
+function withoutLatinDiacritics(text: string): string {
+  return text.normalize('NFC').replace(/\p{Script=Latin}\p{M}*/gu, (letter) => letter.normalize('NFD').replace(/\p{M}/gu, ''));
 }
 
 interface Doc {
