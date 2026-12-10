@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, it } from 'node:test';
-import { asksToMerge, BYPASS_TAG, CARD_PROMPT, CARD_QUESTION, cardProse, cardText, checkCard, DEFAULTS, linksCheck, loadConfig, runChecks, runCommand, type ExampleConfig, type RunCommand } from '../../examples/triage-agent/checks.ts';
+import { asksToMerge, BYPASS_TAG, CARD_PROMPT, CARD_QUESTION, DECISION_PROMPT, DECISION_QUESTION, cardProse, cardText, checkCard, DEFAULTS, linksCheck, loadConfig, runChecks, runCommand, type ExampleConfig, type RunCommand } from '../../examples/triage-agent/checks.ts';
 import { TriageState } from '../../examples/triage-agent/state.ts';
 import { runCardHook } from '../../src/extensions/card-hook.ts';
 import type { Card } from '../../src/core/types.ts';
@@ -124,7 +124,7 @@ describe('the example triage agent checks a card', () => {
     assert.equal(ruling.verdict, 'return');
     assert.match(ruling.reason, /title, line 1: Cards\.FirstPerson: Write about this agent in the third person, not 'I'\. \("I"\)/);
     assert.match(ruling.reason, /Vale, advice:\n- text, line 1: Cards\.Hedges/);
-    assert.equal(classifier.calls().length, 1, 'a vale error does not stop the classifier');
+    assert.equal(classifier.calls().length, 2, 'a vale error does not stop the classifier, which reads a decision card twice');
   });
 
   it('drops a first-person finding in an option label, which speaks in the person\'s voice, and keeps it elsewhere', async () => {
@@ -533,6 +533,39 @@ describe('the example triage agent reads its local config', () => {
     const file = path.join(dir, 'bad.json');
     fs.writeFileSync(file, JSON.stringify({ vale: 'vale --config x' }));
     assert.throws(() => loadConfig(file), (e: Error) => e.message.includes(file) && /vale must be a list of strings/.test(e.message));
+  });
+
+  // Measured on cards the person answered with no comment: the prompt that knows both kinds passes fewer decision cards
+  // than the decision prompt does, and the decision prompt passes no lesson. Each card goes to the prompt for its kind.
+  /** A classifier that answers by the prompt it is given: `first` to the card prompt, `second` to the decision prompt. */
+  const byPrompt = (first: object, second: object): ReturnType<typeof stub> => stub('classifier', `const a = process.argv[process.argv.indexOf('-p') + 1].endsWith('decision-prompt.md') ? ${JSON.stringify(JSON.stringify(second))} : ${JSON.stringify(JSON.stringify(first))}; process.stdout.write(a); process.exit(0);`);
+  const gap = { verdict: 'MISSING_CONTEXT', rationale: 'Decision card. No goal.', clarifyingQuestions: ['[2] What is the goal?'] };
+
+  it('judges a decision card with the decision prompt, whatever the first prompt said of it', async () => {
+    const lenient = byPrompt(gap, { verdict: 'COMPLETE', rationale: 'The card states the goal.', clarifyingQuestions: [] });
+    assert.equal((await checkCard(card, config({ classifier: lenient.argv }), logger().log)).verdict, 'pass');
+    const calls = lenient.calls();
+    assert.deepEqual(calls.map((c) => c.argv[c.argv.indexOf('-p') + 1]), [CARD_PROMPT, DECISION_PROMPT]);
+    assert.deepEqual(calls.map((c) => c.argv[c.argv.indexOf('-q') + 1]), [CARD_QUESTION, DECISION_QUESTION]);
+    const strict = byPrompt({ verdict: 'COMPLETE', rationale: 'Decision card. Fine.', clarifyingQuestions: [] }, { verdict: 'MISSING_CONTEXT', rationale: 'No goal.', clarifyingQuestions: ['[2] What is the goal?'] });
+    const ruling = await checkCard(card, config({ classifier: strict.argv }), logger().log);
+    assert.equal(ruling.verdict, 'return');
+    assert.match(ruling.reason, /The card lacks context the person needs: No goal\./);
+  });
+
+  it('judges an information card with the first prompt alone', async () => {
+    for (const [first, verdict] of [[{ verdict: 'COMPLETE', rationale: 'Information card. A lesson.', clarifyingQuestions: [] }, 'pass'], [{ verdict: 'MISSING_CONTEXT', rationale: 'Information card. It never says what the run found.', clarifyingQuestions: ['[I] What did the run find?'] }, 'return']] as const) {
+      const classifier = byPrompt(first, gap);
+      assert.equal((await checkCard(card, config({ classifier: classifier.argv }), logger().log)).verdict, verdict);
+      assert.equal(classifier.calls().length, 1);
+    }
+  });
+
+  it('keeps the first answer when the decision prompt cannot answer', async () => {
+    const broken = stub('classifier', `if (process.argv[process.argv.indexOf('-p') + 1].endsWith('decision-prompt.md')) { process.stderr.write('HTTP 502'); process.exit(3); } process.stdout.write(${JSON.stringify(JSON.stringify(gap))}); process.exit(0);`);
+    const ruling = await checkCard(card, config({ classifier: broken.argv }), logger().log);
+    assert.equal(ruling.verdict, 'return');
+    assert.match(ruling.reason, /Decision card\. No goal\./);
   });
 
   it('asks the classifier the plain reader question, and puts nothing of the operator\'s in it', async () => {

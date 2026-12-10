@@ -27,6 +27,10 @@ import { TriageState } from './state.ts';
 export const VALE_INI = path.join(import.meta.dirname, 'vale', '.vale.ini');
 export const CARD_PROMPT = path.join(import.meta.dirname, 'card-prompt.md');
 export const CARD_QUESTION = 'Can the person do what this card asks of them from the card alone, without opening the agent\'s session, its code or its diff?';
+/** The prompt that judges a decision card, and the question that goes with it. The card prompt knows both kinds of card
+ * and finds the kind; on a decision card this prompt, which knows that kind alone, gives the verdict. */
+export const DECISION_PROMPT = path.join(import.meta.dirname, 'decision-prompt.md');
+export const DECISION_QUESTION = 'Can the person make the decision this card asks for from the card alone, without opening the agent\'s session, its code or its diff?';
 
 export interface PrVerdictConfig {
   /** The command and its first arguments. The check appends the pull request's URL and --json. */
@@ -406,14 +410,22 @@ export async function valeCheck(card: Card, cfg: ExampleConfig, run: RunCommand 
 interface Classification { verdict: string; rationale?: string; clarifyingQuestions?: string[] }
 
 export async function classifierCheck(card: Card, cfg: ExampleConfig, run: RunCommand = runCommand, signal?: AbortSignal): Promise<CheckReport> {
-  const result = await ask('classifier', [...cfg.classifier, '-p', CARD_PROMPT, '-q', CARD_QUESTION, '-'], cardText(card), cfg.classifierTimeoutMs, [0], (out) => {
+  const classify = (prompt: string, question: string): ReturnType<typeof ask<Classification>> => ask('classifier', [...cfg.classifier, '-p', prompt, '-q', question, '-'], cardText(card), cfg.classifierTimeoutMs, [0], (out) => {
     const c = JSON.parse(out) as Classification;
     if (c.verdict !== 'COMPLETE' && c.verdict !== 'MISSING_CONTEXT') return undefined;
     if (c.rationale !== undefined && typeof c.rationale !== 'string') return undefined;
     if (c.clarifyingQuestions !== undefined && !isStrings(c.clarifyingQuestions)) return undefined;
     return c;
   }, run, signal);
-  if ('skipped' in result) return { check: 'Card classifier', sections: [], skipped: result.skipped };
+  const first = await classify(CARD_PROMPT, CARD_QUESTION);
+  if ('skipped' in first) return { check: 'Card classifier', sections: [], skipped: first.skipped };
+  // The card prompt begins its rationale with the kind it found. Its verdict stands for an information card. A decision
+  // card goes to the decision prompt, and when that one cannot answer, the first answer is still a judgment of the card.
+  let result = first;
+  if (!/^\s*information card/i.test(first.rationale ?? '')) {
+    const second = await classify(DECISION_PROMPT, DECISION_QUESTION);
+    if (!('skipped' in second)) result = second;
+  }
   const questions = result.clarifyingQuestions ?? [];
   const detail = { classifier: { verdict: result.verdict, rationale: result.rationale ?? '', questions } };
   if (result.verdict === 'COMPLETE') return { check: 'Card classifier', sections: [], detail };
