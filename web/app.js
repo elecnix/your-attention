@@ -69,7 +69,7 @@ export function App() {
   const [auth, setAuth] = React.useState('checking');
   // A sealed hosted inbox (#510): whether it is, and whether the key this browser keeps failed to open it.
   const [sealed, setSealed] = React.useState(false);
-  const [wrongKey, setWrongKey] = React.useState(false);
+  const [sealedWhy, setSealedWhy] = React.useState('none');
   // The search field filters the queue in the browser, so it never asks the inbox for anything. Command+K (Control+K off a Mac) focuses it.
   const [query, setQuery] = React.useState('');
   const searchRef = React.useRef(null);
@@ -540,8 +540,8 @@ export function App() {
       return signIn().then(settleKey).then(({ sealed: isSealed, result }) => {
         stop();
         setSealed(isSealed);
-        setWrongKey(result === 'wrong');
-        if (isSealed && (result === 'none' || result === 'wrong')) { setAuth('sealed'); return; }
+        setSealedWhy(result);
+        if (isSealed && ['none', 'wrong', 'cut-short'].includes(result)) { setAuth('sealed'); return; }
         refreshRef.current();
         overSocket();
       });
@@ -678,7 +678,7 @@ export function App() {
       phone);
   }
   if (auth === 'locked') return h(PinUnlock, { onUnlocked: unlocked });
-  if (auth === 'sealed') return h(SealedInbox, { wrong: wrongKey, onOpened: unlocked });
+  if (auth === 'sealed') return h(SealedInbox, { why: sealedWhy, onOpened: unlocked });
   if (!state) return h('div', { className: 'done' }, 'Loading…');
 
   // The person's own hand-overs whose move the inbox's state has not carried back yet, so a read from before the move cannot

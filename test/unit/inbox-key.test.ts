@@ -1,10 +1,12 @@
 // The key of a sealed hosted inbox, as the page makes, reads, keeps and sends it (#510, #512).
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { addressWithKey, hashWithoutKey, inboxOpener, keyInHash, keyStore, newKey, retryLocked } from '../../web/inbox-key.js';
+import { addressWithKey, hasKeyParam, hashWithoutKey, isKey, inboxOpener, keyInHash, keyStore, newKey, retryLocked } from '../../web/inbox-key.js';
 
 const KEY = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
-const OTHER = 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz';
+const OTHER = `${'z'.repeat(42)}w`;
+/** 43 characters whose last one carries bits past the 32 bytes: the same bytes as KEY to a lax decoder, refused by the inbox. */
+const STRAY = `${KEY.slice(0, 42)}9`;
 
 /** A stand-in for window.fetch that answers each request with the status the test picks, and records what it saw. */
 function fakeFetch(answer: (url: string, init: RequestInit | undefined, n: number) => Response | Promise<Response>) {
@@ -40,6 +42,18 @@ describe('the inbox key', () => {
     assert.equal(keyInHash('#k=short'), null);
     assert.equal(keyInHash(`#kk=${KEY}`), null);
     assert.equal(keyInHash(''), null);
+  });
+
+  it('takes only canonical base64url: 43 characters whose last one carries no stray bits', () => {
+    assert.equal(isKey(KEY), true);
+    assert.equal(isKey(OTHER), true);
+    assert.equal(isKey(STRAY), false);
+    assert.equal(isKey(`${KEY}=`), false);
+    assert.equal(isKey(KEY.replace('A', '+')), false);
+    assert.equal(keyInHash(`#k=${STRAY}`), null);
+    assert.equal(hasKeyParam(`#k=${STRAY}`), true);
+    assert.equal(hasKeyParam('#token=t1'), false);
+    for (let i = 0; i < 200; i++) assert.equal(isKey(newKey()), true);
   });
 
   it('drops only the key from the part after the #', () => {

@@ -1,7 +1,7 @@
 // A sealed hosted inbox on the page (#510, #512): the key the address carries after the #, the screen of a browser that
 // has no key, the mark in the bar, and the one notice that says the saved address is the only way back in.
 import { BASE, Icon, h, inboxKey, keyOpener, store } from './env.js';
-import { addressWithKey, hashWithoutKey, keyInHash } from './inbox-key.js';
+import { addressWithKey, hasKeyParam, hashWithoutKey, keyInHash } from './inbox-key.js';
 import { copyText } from './copy.js';
 import { seal } from './sealed.js';
 
@@ -20,10 +20,13 @@ function dropKeyFromAddress() {
  * Open the inbox with the key, before the page reads anything that needs content. A key in the address seals an inbox
  * that is not sealed yet, which is how a new inbox gets its key, and opens one that is. It replaces the stored key only
  * once the inbox accepted it, and leaves the address only once stored. Without a key in the address, the stored one opens it.
- * Answers `{ sealed, result }`, where `result` is what the open answered, or `plain` for an inbox that is not sealed.
+ * Answers `{ sealed, result }`, where `result` is what the open answered, `cut-short` for a `k` in the address that is not
+ * a whole key, or `plain` for an inbox that is not sealed.
  */
 export async function settleKey() {
   const fromAddress = keyInHash(location.hash);
+  // A `k` that is not a whole key, from an address cut short, is never stored or sent, and the sealed screen says so.
+  const cutShort = !fromAddress && hasKeyParam(location.hash);
   const info = await fetch(`${BASE}v1/info`).then((r) => (r.ok ? r.json() : null), () => null);
   if (!info || typeof info.sealed !== 'boolean') return { sealed: false, result: 'plain' };
   if (!info.sealed && !fromAddress) return { sealed: false, result: 'plain' };
@@ -36,20 +39,26 @@ export async function settleKey() {
     // A key the inbox refused leaves the stored one in place, which may still open it.
     if (result !== 'wrong' || !inboxKey.get()) return { sealed: info.sealed, result };
   }
-  return { sealed: true, result: await keyOpener.open(inboxKey.get()) };
+  const result = await keyOpener.open(inboxKey.get());
+  return { sealed: true, result: result === 'none' && cutShort ? 'cut-short' : result };
 }
 
 /** The screen of a browser that is signed in to a sealed inbox and has no key that opens it. It shows nothing that
  * needs the inbox's content. The full address, pasted here or opened from a bookmark or a QR code, opens it. */
-export function SealedInbox({ wrong, onOpened }) {
+export function SealedInbox({ why, onOpened }) {
   const [text, setText] = React.useState('');
   const [error, setError] = React.useState(null);
   const [busy, setBusy] = React.useState(false);
   const submit = (e) => {
     e.preventDefault();
-    const at = text.indexOf('#');
-    const key = at < 0 ? null : keyInHash(text.slice(at).trim());
-    if (!key) { setError('That address has no key. The full address ends with #k= and 43 more characters.'); return; }
+    const hash = text.indexOf('#') < 0 ? '' : text.slice(text.indexOf('#')).trim();
+    const key = keyInHash(hash);
+    if (!key) {
+      setError(hasKeyParam(hash)
+        ? 'The key in that address is not whole: it should be 43 characters after #k=. Copy the address again from where you saved it.'
+        : 'That address has no key. The full address ends with #k= and 43 more characters.');
+      return;
+    }
     setBusy(true);
     setError(null);
     keyOpener.open(key).then((result) => {
@@ -59,8 +68,10 @@ export function SealedInbox({ wrong, onOpened }) {
   };
   return h('div', { className: 'signin sealed-screen' },
     h('h2', null, h(Icon, { name: 'lock', tip: 'Sealed' }), ' This inbox is sealed'),
-    h('p', null, wrong
+    h('p', null, why === 'wrong'
       ? 'The key this browser keeps does not open this inbox. The inbox stores your cards encrypted, and only the key in its full address opens them.'
+      : why === 'cut-short'
+      ? 'The key in this address is not whole: it should be 43 characters after #k=. The inbox stores your cards encrypted, and only the whole key opens them.'
       : 'The inbox stores your cards encrypted, and this browser has no key to open them. The key is the part of the inbox\'s full address after #k=.'),
     h('p', null, 'On a device that has the inbox open, tap the phone button at the top and scan its QR code, or open your saved address here. You can also paste the full address below.'),
     h('form', { className: 'code-signin', onSubmit: submit },

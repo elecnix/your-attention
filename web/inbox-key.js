@@ -4,7 +4,9 @@
 // session's public key when the page approves a pairing. Nothing here logs it or puts it in a path or a query.
 // Every function takes its inputs as arguments, so a unit test runs them without a browser.
 
-const KEY = /^[A-Za-z0-9_-]{43}$/;
+// 43 characters of base64url carry 258 bits, and 32 bytes fill 256 of them: the last character's two low bits are zero,
+// so only every fourth letter of the alphabet may end a key. The inbox refuses any other ending, so the page does too.
+const KEY = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 const PARAM = /(^#|&)k=([^&]*)/;
 
 /** A new inbox key: 32 random bytes, as 43 characters of base64url. */
@@ -15,11 +17,17 @@ export function newKey(random = (n) => crypto.getRandomValues(new Uint8Array(n))
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+/** Whether `text` is an inbox key: 32 bytes as canonical base64url, without padding. */
+export const isKey = (text) => KEY.test(String(text));
+
 /** The key in the part of an address after the #, or null when it has none of the right shape. */
 export function keyInHash(hash) {
   const m = PARAM.exec(String(hash || ''));
-  return m && KEY.test(m[2]) ? m[2] : null;
+  return m && isKey(m[2]) ? m[2] : null;
 }
+
+/** Whether the part of an address after the # has a `k` at all, of any shape. */
+export const hasKeyParam = (hash) => PARAM.test(String(hash || ''));
 
 /** The part of an address after the #, without the key and with every other parameter as it was. */
 export function hashWithoutKey(hash) {

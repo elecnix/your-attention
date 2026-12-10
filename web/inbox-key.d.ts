@@ -4,7 +4,9 @@ export interface InboxOpener {
   seal(key: string): Promise<OpenResult>;
 }
 export function newKey(random?: (n: number) => Uint8Array): string;
+export function isKey(text: string): boolean;
 export function keyInHash(hash: string): string | null;
+export function hasKeyParam(hash: string): boolean;
 export function hashWithoutKey(hash: string): string;
 export function addressWithKey(address: string, key: string | null): string;
 export function keyStore(storage: Storage, base: string): { get(): string | null; set(key: string): boolean };
