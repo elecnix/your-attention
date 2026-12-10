@@ -332,6 +332,23 @@ export interface CheckReport {
 /** The most findings one section lists, so the whole notice fits what the inbox keeps. */
 const MAX_LINES = 12;
 
+/** True for a card that asks the person to merge: one of its options, or of a question's options, has a label that starts
+ * with "merge", as "Merged" and "Merge it" do. */
+export function asksToMerge(card: Card): boolean {
+  const labels = [...(card.options ?? []), ...(card.questions ?? []).flatMap((q) => q.options ?? [])].map((o) => o.label);
+  return labels.some((l) => /^\s*merge/i.test(l));
+}
+
+/** The last line of a pull-request finding that only advises because the card does not ask to merge. */
+export const NOT_A_MERGE_CARD = 'This card offers no option to merge, so this is advice.';
+
+/** The level of a pull-request finding on this card. A finding about readiness to merge blocks only a card that asks the
+ * person to merge. A hold card, or a card that asks for a step, names a pull request without calling it ready, so the
+ * same finding reaches its agent as advice. */
+function mergeLevel(card: Card, level: Level, lines: string[]): [Level, string[]] {
+  return level === 'block' && lines.length > 0 && !asksToMerge(card) ? ['advise', [...lines, NOT_A_MERGE_CARD]] : [level, lines];
+}
+
 function section(check: CheckName, level: Level, lines: string[]): Section[] {
   if (level === 'ignore' || !lines.length) return [];
   const shown = lines.length > MAX_LINES ? [...lines.slice(0, MAX_LINES), `- and ${lines.length - MAX_LINES} more`] : lines;
@@ -417,7 +434,7 @@ export async function prVerdictCheck(card: Card, cfg: ExampleConfig, run: RunCom
     `The PR-verdict command answered ${result.verdict} for ${pr}, not ${acceptVerdicts.join(' or ')}. Its confidence that the pull request merges as it stands is ${confidence === undefined ? 'unknown' : `${Math.round(confidence * 100)} in 100`}.`,
     ...(result.items ?? []).filter((i) => i.direction === 'toward_pushback').map((i) => `- ${i.action ?? i.text ?? ''}${i.effect_label ? ` (${i.effect_label})` : ''}`),
   ];
-  return { check: 'PR verdict', sections: section('PR verdict', level, lines), detail };
+  return { check: 'PR verdict', sections: section('PR verdict', ...mergeLevel(card, level, lines)), detail };
 }
 
 export async function prStatusCheck(card: Card, cfg: ExampleConfig, run: RunCommand = runCommand, signal?: AbortSignal): Promise<CheckReport> {
@@ -465,7 +482,7 @@ export async function prStatusCheck(card: Card, cfg: ExampleConfig, run: RunComm
   if (seen.length) detail['prStatus'] = seen;
   return {
     check,
-    sections: [...section(check, cfg.policy.prStatusBroken, blocking), ...section(check, cfg.policy.prStatusChangesRequested, advice)],
+    sections: [...section(check, ...mergeLevel(card, cfg.policy.prStatusBroken, blocking)), ...section(check, cfg.policy.prStatusChangesRequested, advice)],
     ...(unread.length ? { skipped: `PR status ${unread.join('; ')}` } : {}),
     ...(seen.length ? { detail } : {}),
   };

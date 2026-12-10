@@ -23,6 +23,16 @@ const card: Card = {
   ],
 };
 
+/** A card that asks the person to merge a pull request: the two pull-request checks block only such a card. */
+const mergeCard: Card = {
+  ...card,
+  title: 'Merge the retry of the nightly export',
+  options: [
+    { label: 'Merged', description: 'This agent deletes the branch.', recommended: true },
+    { label: 'Hold', description: 'This agent leaves the pull request open.' },
+  ],
+};
+
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-triage-example-'));
 let n = 0;
 /** A command that records its arguments and stdin in `<name>.calls`, then runs `body`. */
@@ -196,7 +206,7 @@ describe('the example triage agent stops', () => {
 });
 
 describe('the example triage agent asks a PR-verdict command about a pull request card', () => {
-  const pr: Card = { ...card, tags: { pr: 'acme/api#42' } };
+  const pr: Card = { ...mergeCard, tags: { pr: 'acme/api#42' } };
   const accept = { verdict: 'ACCEPT', confidence_accept: 0.81, items: [{ direction: 'toward_accept', effect: 0.2, effect_label: 'strong', text: 'Tests cover the change.', action: null }] };
   const pushback = {
     verdict: 'PUSHBACK', confidence_accept: 0.34,
@@ -212,6 +222,21 @@ describe('the example triage agent asks a PR-verdict command about a pull reques
     const { log, lines } = logger();
     assert.equal((await checkCard(pr, config({}), log)).verdict, 'pass');
     assert.match(lines.join('\n'), /PR verdict is off: the local config names no command/);
+  });
+
+  // Agents rated the returns these two checks gave to cards with no merge option, and agreed with none of them: a hold
+  // card or a card that asks for a step names a pull request without calling it ready.
+  it('only advises, on a card that names a pull request and offers no merge option', async () => {
+    const verdict = stub('verdict', print(pushback));
+    const ruling = await checkCard({ ...card, tags: { pr: 'acme/api#42' } }, config(withVerdict(verdict.argv)), logger().log);
+    assert.equal(ruling.verdict, 'pass');
+    assert.match(ruling.advice ?? '', /PR verdict, advice:[\s\S]*34 in 100[\s\S]*This card offers no option to merge, so this is advice\./);
+  });
+
+  it('reads a merge option in a question, and in any letter case', async () => {
+    const verdict = stub('verdict', print(pushback));
+    const asked: Card = { ...card, options: undefined, questions: [{ question: 'Merge acme/api#42?', options: [{ label: 'merge it' }, { label: 'Wait' }] }], tags: { pr: 'acme/api#42' } };
+    assert.equal((await checkCard(asked, config(withVerdict(verdict.argv)), logger().log)).verdict, 'return');
   });
 
   it('skips the check on a card without a pr tag, and never runs the command', async () => {
@@ -277,7 +302,7 @@ describe('the example triage agent asks a PR-verdict command about a pull reques
 });
 
 describe('the example triage agent re-checks a pull request as it stands now', () => {
-  const prCard: Card = { ...card, pullRequests: { owner: 'acme', repo: 'api', number: 42 } };
+  const prCard: Card = { ...mergeCard, pullRequests: { owner: 'acme', repo: 'api', number: 42 } };
   const withStatus = (over: Partial<NonNullable<ExampleConfig['prStatus']>> = {}): Partial<ExampleConfig> => ({ prStatus: { gh: ['gh'], timeoutMs: 5_000, ...over } });
   interface FakeGh { run: RunCommand; calls: string[][] }
   type Answer = { code?: number; stdout?: string; stderr?: string };
@@ -305,6 +330,13 @@ describe('the example triage agent re-checks a pull request as it stands now', (
     assert.ok(monitor.includes('--once'));
   });
 
+  it('only advises of a conflict on a card that offers no merge option', async () => {
+    const gh = fakeGh({ stdout: events({ type: 'conflict', message: 'Merge conflicts detected on acme/api#42' }) });
+    const ruling = await checkCard({ ...card, pullRequests: { owner: 'acme', repo: 'api', number: 42 } }, config(withStatus()), logger().log, { run: gh.run });
+    assert.equal(ruling.verdict, 'pass');
+    assert.match(ruling.advice ?? '', /PR status, advice:[\s\S]*has a merge conflict[\s\S]*This card offers no option to merge, so this is advice\./);
+  });
+
   it('blocks on a failing check the ruleset requires, and only advises on one it does not', async () => {
     // The pull request reports the unrequired check first, and the notice still puts the block before the advice.
     const gh = fakeGh(
@@ -330,7 +362,7 @@ describe('the example triage agent re-checks a pull request as it stands now', (
 
   it('reads the pr tag as well, when the card has no pullRequests field', async () => {
     const gh = fakeGh({ stdout: events({ type: 'conflict' }) });
-    assert.equal((await checkCard({ ...card, tags: { pr: 'acme/api#42' } }, config(withStatus()), logger().log, { run: gh.run })).verdict, 'return');
+    assert.equal((await checkCard({ ...mergeCard, tags: { pr: 'acme/api#42' } }, config(withStatus()), logger().log, { run: gh.run })).verdict, 'return');
   });
 
   it('skips a card that names no pull request, without running a command', async () => {
