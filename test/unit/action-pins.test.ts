@@ -28,8 +28,15 @@ function actionFiles(): [string, string][] {
 
 describe('actions/cache', () => {
   it('is pinned to a commit of a release that runs on Node.js 24, everywhere', () => {
-    const uses = actionFiles().flatMap(([file, text]) =>
-      [...text.matchAll(/^\s*(?:-\s+)?uses: actions\/cache(?:\/\w+)?@(\S+)(.*)$/gm)].map((m) => ({ file, ref: m[1]!, rest: m[2]! })));
+    // Any spacing after `uses:`, and a ref in quotes or without them, as YAML allows.
+    const USE = /^\s*(?:-\s+)?uses:\s+(['"]?)actions\/cache(?:\/\w+)?@([^\s'"]+)\1(.*)$/;
+    const uses = actionFiles().flatMap(([file, text]) => text.split(/\r?\n/).flatMap((line) => {
+      if (/^\s*#/.test(line) || !line.includes('actions/cache@')) return [];
+      const m = USE.exec(line);
+      // A line that names the action and escapes the pattern would escape every check below, so it fails here.
+      assert.ok(m, `${file} names actions/cache in a line this test cannot read: ${line.trim()}`);
+      return [{ file, ref: m[2]!, rest: m[3]! }];
+    }));
     assert.ok(uses.length > 0, 'no workflow uses actions/cache, so this test reads nothing');
     for (const { file, ref, rest } of uses) {
       assert.match(ref, /^[0-9a-f]{40}$/, `${file} uses actions/cache@${ref}, which is not a commit`);
