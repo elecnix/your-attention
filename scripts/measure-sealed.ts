@@ -17,7 +17,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { cpuLimit, createNamespace, deleteNamespace, deleteWorker, plan, putInvite, sweep, type Account } from './measure-sealed-cf.ts';
-import { assertGeneratedConfig, CARDS, STAGING_PREFIX, joinCpu, parseTail, productionNames, readJsonc, redact, stagingConfig, summarize, tailArgs, verdict, type Sample } from './measure-sealed-lib.ts';
+import { assertGeneratedConfig, CARDS, STAGING_PREFIX, joinCpu, parseTail, productionNames, readJsonc, redact, stagingConfig, summarize, tailArgs, verdict, withCpu, type Sample } from './measure-sealed-lib.ts';
 import { createInbox, Inbox, measure, seed, type Deps, type Options } from './measure-sealed-run.ts';
 import { readPublicKey, seal } from './measure-sealed-box.ts';
 import { holder, stream } from './measure-sealed-holder.ts';
@@ -101,17 +101,7 @@ async function run(): Promise<void> {
   // Only what the judge reads: method, path without its query, the measure id, and whether the request upgrades to a socket.
   fs.writeFileSync(`${reduced}/requests.json`, JSON.stringify(parseTailRequests(fs.readFileSync(tailLog, 'utf8'))));
   const cpu = joinCpu(parseTail(fs.readFileSync(tailLog, 'utf8')));
-  const samples: Sample[] = [];
-  for (const inbox of [sealed, plain]) {
-    for (const [id, sample] of inbox.ids) {
-      const c = cpu.get(id);
-      const open = sample.openRequest ? cpu.get(sample.openRequest) : undefined;
-      // The open before a sealed operation counts with it. A missing figure for either leaves the sample without one.
-      // parseTail keeps only events that carry a numeric cpuTime, so an entry here always has a figure.
-      const cpuMs = c && (sample.openRequest === undefined || open) ? c.cpuMs + (open?.cpuMs ?? 0) : undefined;
-      samples.push({ ...sample, cpuMs, killed: (c?.killed ?? false) || (open?.killed ?? false) });
-    }
-  }
+  const samples: Sample[] = withCpu([...sealed.ids, ...plain.ids], cpu);
   const acct = account();
   const result = verdict(samples);
   summary(summarize({
