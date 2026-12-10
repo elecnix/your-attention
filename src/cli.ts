@@ -17,6 +17,8 @@ import { browserAddress, reachableAddress, selfAddress } from './node/addresses.
 import { choosePin, httpPinApi, offerPin, terminal } from './node/pin-prompt.ts';
 import { NOTICE, askYesNo, queryUsage, summarize } from './node/telemetry.ts';
 import { keepEvent, unackedNotice, watchLine } from './watch.ts';
+import { versionLine } from './core/version.ts';
+import { nodeBuild } from './node/build.ts';
 import { commandHelp, commandUsage, helpText, parseCommand, usageError } from './cli-usage.ts';
 import { expiryLine, parseQrStyle, qrPrint, QR_STYLES, type QrPrint, type QrStyle } from './qr.ts';
 
@@ -581,6 +583,11 @@ switch (command) {
       const line = url && token ? `${url}, with YOUR_ATTENTION_TOKEN, before the files above` : `${url ? 'YOUR_ATTENTION_URL' : 'YOUR_ATTENTION_TOKEN'} is set alone, so agents ignore it`;
       console.log(`\n${section('Environment', [['agents use', line]])}`);
     }
+    break;
+  }
+  case 'version': {
+    parseCommand(command, { args: rest, options: {} });
+    console.log(versionLine(nodeBuild()));
     break;
   }
   case 'footer': {
@@ -1200,6 +1207,11 @@ switch (command) {
   }
   default: {
     if (command === undefined || command === '--help' || command === '-h') { console.log(HELP); break; }
+    if (command === '--version') {
+      if (rest.length) usageError('version', `unexpected argument ${rest[0]}`);
+      console.log(versionLine(nodeBuild()));
+      break;
+    }
     if (command === 'help') {
       const [name, extra] = rest;
       if (name === undefined) { console.log(HELP); break; }
