@@ -209,7 +209,7 @@ export class InboxObject {
     // attaches the sockets, so a socket never stays on an inbox that another open replaced.
     const opened = await this.vault.open(key);
     if (opened !== 'opened') return opened === 'open';
-    this.ctx.storage.sql.exec("DELETE FROM seal WHERE k = 'told'");
+    this.ctx.storage.sql.exec("DELETE FROM seal WHERE k IN ('told', 'retry')");
     this.inbox = this.makeInbox();
     this.handle = this.makeHandler();
     for (const ws of this.ctx.getWebSockets()) if (ws.readyState === SOCKET_OPEN && !this.sockets.has(ws)) this.attach(ws, true);
@@ -367,25 +367,42 @@ export class InboxObject {
 
   /** A locked inbox's alarm: the next purge, and the moment content work comes due while the sockets have not been
    * told, which waits for the next open. It is never armed for now or for a moment past, so a deadline it cannot
-   * finish never wakes the object at once again. A deadline that had already passed when the last run started did not
-   * clear, whether a purge or the tell, so it waits ALARM_RETRY_MS, as an awake inbox's does, and not the floor. A
-   * request measures from that run and keeps its retry, so asking again cannot pull the retry back to the floor. */
-  private async scheduleLocked(runAt?: number): Promise<void> {
+   * finish never wakes the object at once again. A deadline before now did not clear, whether a purge or the tell, so
+   * it waits ALARM_RETRY_MS, as an awake inbox's does, and not the floor. The moment it waits for is kept in the seal
+   * record, so an eviction does not lose it and a request cannot push it out. */
+  private async scheduleLocked(): Promise<void> {
     // An open that landed during the alarm leaves the awake path to arm the next run.
-    if (!this.vault.locked) return this.schedule(runAt);
+    if (!this.vault.locked) return this.schedule();
     const now = Date.now();
     const times = this.vault.tolerate(() => this.inbox.deadlines()).filter((d) => d.kind === 'purge').map((d) => d.at);
     const work = Number(this.sealNote('work'));
     if (Number.isFinite(work) && this.sealNote('told') === undefined) times.push(work);
-    if (!times.length) return;
-    // A request measures from the last run this object remembers. One that wakes a hibernated object remembers none,
-    // and a time before its own clock is then a deadline an earlier run could not clear, so it waits the same retry.
-    const since = runAt ?? this.lastAlarmRun ?? now;
-    const stuck = times.filter((t) => t < since);
-    const later = times.filter((t) => t >= since);
-    if (runAt !== undefined) this.retryAt = stuck.length ? now + ALARM_RETRY_MS : undefined;
-    const candidates = stuck.length ? [...later, this.retryAt ?? now + ALARM_RETRY_MS] : later;
+    if (!times.length) return this.forgetRetry();
+    const past = times.filter((t) => t < now);
+    let retry = this.retryMoment();
+    if (!past.length) this.forgetRetry();
+    // A retry that has arrived stays where it is: the platform runs that alarm now, and a request at this instant does
+    // not push it out by a minute.
+    else if (retry === undefined || retry < now) {
+      retry = now + ALARM_RETRY_MS;
+      this.noteRetry(retry);
+    }
+    const candidates = [...times.filter((t) => t >= now), ...(past.length ? [retry!] : [])];
     await this.ctx.storage.setAlarm(Math.max(Math.min(...candidates), (this.lastAlarmRun ?? -Infinity) + ALARM_FLOOR_MS, now));
+  }
+
+  /** The moment a stuck deadline waits for, which the seal record keeps across an eviction. */
+  private retryMoment(): number | undefined {
+    const at = Number(this.sealNote('retry'));
+    return Number.isFinite(at) ? at : undefined;
+  }
+
+  private noteRetry(at: number): void {
+    this.ctx.storage.sql.exec("INSERT INTO seal (k, v) VALUES ('retry', ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", String(at));
+  }
+
+  private forgetRetry(): void {
+    this.ctx.storage.sql.exec("DELETE FROM seal WHERE k = 'retry'");
   }
 
   /** The purge of a locked inbox. Its record deletes run before its first await, so they all run inside `tolerate`; the
@@ -590,7 +607,7 @@ export class InboxObject {
         await this.stage('purge', () => this.lockedPurge());
         await this.stage('tell', () => this.tellLocked(runAt));
       } finally {
-        await this.scheduleLocked(runAt);
+        await this.scheduleLocked();
       }
       return;
     }

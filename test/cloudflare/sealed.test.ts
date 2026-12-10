@@ -34,7 +34,8 @@ const READABLE: Record<string, string[]> = {
   'summaries readable': ['items', 'dropped'],
   'summaries item': ['id', 'agent', 'priority', 'createdAt', 'updatedAt', 'answer'],
   live: ['id', 'agent', 'token', 'to', 'pending', 'unread', 'waiting', 'revoke', 'returned', 'notice', 'left', 'triage', 'expiry'],
-  seal: ['check', 'files', 'work', 'told'],
+  seal: ['check', 'files', 'work', 'told', 'retry'],
+  meta: ['dialog-marked', 'live-clock', 'live-index', 'priority-tag-removed', 'summaries', 'telemetry', 'uploaded-bytes'],
   envelope: ['sealed', 'readable'],
 };
 
@@ -42,14 +43,15 @@ const READABLE: Record<string, string[]> = {
 function readableFields(rt: ReturnType<typeof runtime>): Record<string, Set<string>> {
   const seen: Record<string, Set<string>> = {};
   const add = (place: string, keys: string[]) => { for (const k of keys) (seen[place] ??= new Set()).add(k); };
-  for (const r of rt.db.prepare("SELECT collection, value FROM docs WHERE collection != 'meta'").all() as { collection: string; value: string }[]) {
+  for (const r of rt.db.prepare('SELECT collection, id, value FROM docs').all() as { collection: string; id: string; value: string }[]) {
     const v = JSON.parse(r.value) as Record<string, unknown>;
     if (typeof v['sealed'] === 'string') {
       add('envelope', Object.keys(v));
       const shown = v['readable'] as Record<string, unknown> | undefined;
       if (shown) add(`${r.collection} readable`, Object.keys(shown));
       if (r.collection === 'summaries') for (const item of (shown?.['items'] ?? []) as object[]) add('summaries item', Object.keys(item));
-    } else add(r.collection, Object.keys(v));
+    } else if (r.collection === 'meta') add('meta', [r.id]);
+    else add(r.collection, Object.keys(v));
   }
   add('seal', (rt.db.prepare('SELECT k FROM seal').all() as { k: string }[]).map((r) => r.k));
   return seen;
@@ -370,6 +372,26 @@ describe('a sealed hosted inbox', () => {
     assert.equal(rt.db.prepare("SELECT v FROM seal WHERE k = 'told'").all().length, 0);
   });
 
+  it('keeps the same retry while a locked client keeps asking', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
+    const faults: Fault[] = [];
+    const { rt, obj: first, owner } = await sealed({}, { faults });
+    await call(first, 'POST', '/v1/cards', owner, { id: 'old', agent: 's1', title: 'cleared long ago', options: [{ id: 'o1', label: 'Yes' }] });
+    await call(first, 'POST', '/v1/cards/old/answer', owner, { values: { choice: 'o1' } });
+    assert.equal((await call(first, 'POST', '/v1/archive', owner)).status, 200);
+    t.mock.timers.setTime(1_000_000_000 + PURGE_AFTER_MS + 1);
+    faults.push({ sql: /^DELETE FROM docs WHERE collection = \? AND id = \?/, bound: ['cleared', 'old'] });
+    await rt.make().alarm();
+    const armed = rt.alarm();
+    assert.ok(armed !== undefined && armed >= Date.now() + 60_000);
+    // Two requests, half a minute apart, each on an object that was evicted since the last one: the retry stays put.
+    for (const step of [30_000, 30_000]) {
+      t.mock.timers.setTime(Date.now() + step);
+      assert.equal((await call(rt.make(), 'GET', '/v1/info')).status, 200);
+      assert.ok(rt.alarm()! <= armed, 'a request pushed the retry later');
+    }
+  });
+
   it('opens no row to open the inbox, and only the rows of a card it closes for an expiry that passed', async (t) => {
     t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
     const { rt, obj: first, owner, key } = await sealed();
@@ -447,12 +469,13 @@ describe('a sealed hosted inbox', () => {
     assert.deepEqual(['pairingname', 'pairinghost'].filter((f) => all.includes(word(f))), ['pairingname', 'pairinghost'], 'a token row and a pairing row are readable by design');
     // Every readable field is one SPEC.md lists, and each place it lists shows up.
     const shownFields = readableFields(rt);
+    console.log('METAIDS', JSON.stringify([...(shownFields['meta'] ?? [])].sort()));
     for (const [place, keys] of Object.entries(shownFields)) {
       assert.ok(READABLE[place], `storage holds readable rows in ${place}, which SPEC.md does not list`);
       const unlisted = [...keys].filter((k) => !READABLE[place]!.includes(k));
       assert.deepEqual(unlisted, [], `readable fields of ${place} that SPEC.md does not list`);
     }
-    assert.deepEqual(Object.keys(shownFields).sort(), ['answers readable', 'cards readable', 'envelope', 'live', 'pairings', 'seal', 'summaries item', 'summaries readable', 'tokens']);
+    assert.deepEqual(Object.keys(shownFields).sort(), ['answers readable', 'cards readable', 'envelope', 'live', 'meta', 'pairings', 'seal', 'summaries item', 'summaries readable', 'tokens']);
     assert.ok(!all.includes(key), 'storage holds the key');
     // The push signing key is the private half the inbox made: no JWK field of it rests in plain form.
     assert.ok(!/"d":"/.test(all), 'storage holds a private key in plain form');

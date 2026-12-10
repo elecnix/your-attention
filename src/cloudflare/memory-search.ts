@@ -9,10 +9,10 @@ const B = 0.75;
 
 /** The tokens of a text as unicode61 makes them: runs of letters, digits and private-use characters, folded to lower
  * case, with the diacritics of Latin letters removed. Its default, remove_diacritics=1, leaves them on other scripts,
- * so "й" stays apart from "и". Case folding ends a Greek word with σ, where lowercasing ends it with ς, so the final
- * sigma folds too. */
+ * so "й" stays apart from "и". Lowercasing is not the fold: unicode61 ends a Greek word with σ where lowercasing ends it
+ * with ς, and folds µ and ſ to μ and s where lowercasing leaves them, so those three fold here as well. */
 export function tokens(text: string): string[] {
-  return (withoutLatinDiacritics(text).toLowerCase().replace(/ς/g, 'σ').match(/[\p{L}\p{N}\p{Co}]+/gu) ?? []);
+  return (withoutLatinDiacritics(text).toLowerCase().replace(/ς/g, 'σ').replace(/µ/g, 'μ').replace(/ſ/g, 's').match(/[\p{L}\p{N}\p{Co}]+/gu) ?? []);
 }
 
 function withoutLatinDiacritics(text: string): string {

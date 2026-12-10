@@ -609,14 +609,23 @@ export class SealedBlobs implements BlobStore {
     do {
       const page = await this.bucket.list({ prefix: `${this.prefix}/`, ...(cursor ? { cursor } : {}) });
       for (const o of page.objects) {
-        const obj = await this.bucket.get(o.key);
+        let obj = await this.bucket.get(o.key);
         if (!obj) continue;
-        const type = obj.httpMetadata?.contentType ?? 'application/octet-stream';
+        let type = obj.httpMetadata?.contentType ?? 'application/octet-stream';
         if (type === SEALED_FILE_TYPE) continue;
-        const bytes = new Uint8Array(await obj.arrayBuffer());
-        // The seal takes a moment, and a delete of this file can land in it. The conditional write leaves the file gone
-        // instead of putting it back.
-        await this.bucket.put(o.key, await this.sealFile(o.key, bytes, type), { httpMetadata: { contentType: SEALED_FILE_TYPE }, ...(obj.etag ? { onlyIf: { etagMatches: obj.etag } } : {}) });
+        let bytes = new Uint8Array(await obj.arrayBuffer());
+        // The seal takes a moment, and a delete or an upload can land in it. A conditional write leaves a deleted file
+        // gone, and a write that failed its condition means the bytes changed, so this reads them again and seals those.
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const written = await this.bucket.put(o.key, await this.sealFile(o.key, bytes, type), { httpMetadata: { contentType: SEALED_FILE_TYPE }, ...(obj.etag ? { onlyIf: { etagMatches: obj.etag } } : {}) });
+          if (written !== null) break;
+          const again = await this.bucket.get(o.key);
+          if (!again) break;
+          if ((again.httpMetadata?.contentType ?? 'application/octet-stream') === SEALED_FILE_TYPE) break;
+          obj = again;
+          type = again.httpMetadata?.contentType ?? 'application/octet-stream';
+          bytes = new Uint8Array(await again.arrayBuffer());
+        }
       }
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor);
