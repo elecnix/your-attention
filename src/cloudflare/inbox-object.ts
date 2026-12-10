@@ -374,9 +374,11 @@ export class InboxObject {
     const work = Number(this.sealNote('work'));
     if (Number.isFinite(work) && this.sealNote('told') === undefined) times.push(work);
     if (!times.length) return;
-    const since = runAt ?? (this.retryAt === undefined ? undefined : this.lastAlarmRun);
-    const stuck = since === undefined ? [] : times.filter((t) => t < since);
-    const later = times.filter((t) => since === undefined || t >= since);
+    // A request measures from the last run this object remembers. One that wakes a hibernated object remembers none,
+    // and a time before its own clock is then a deadline an earlier run could not clear, so it waits the same retry.
+    const since = runAt ?? this.lastAlarmRun ?? now;
+    const stuck = times.filter((t) => t < since);
+    const later = times.filter((t) => t >= since);
     if (runAt !== undefined) this.retryAt = stuck.length ? now + ALARM_RETRY_MS : undefined;
     const candidates = stuck.length ? [...later, this.retryAt ?? now + ALARM_RETRY_MS] : later;
     await this.ctx.storage.setAlarm(Math.max(Math.min(...candidates), (this.lastAlarmRun ?? -Infinity) + ALARM_FLOOR_MS, now));

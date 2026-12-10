@@ -326,6 +326,25 @@ describe('a sealed hosted inbox', () => {
     assert.equal(rt.alarm(), armed);
   });
 
+  it('keeps a locked purge retry across an eviction, so a wake after it still waits a minute', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
+    const faults: Fault[] = [];
+    const { rt, obj: first, owner } = await sealed({}, { faults });
+    await call(first, 'POST', '/v1/cards', owner, { id: 'old', agent: 's1', title: 'cleared long ago', options: [{ id: 'o1', label: 'Yes' }] });
+    await call(first, 'POST', '/v1/cards/old/answer', owner, { values: { choice: 'o1' } });
+    assert.equal((await call(first, 'POST', '/v1/archive', owner)).status, 200);
+    t.mock.timers.setTime(1_000_000_000 + PURGE_AFTER_MS + 1);
+    let obj = rt.make();
+    faults.push({ sql: /^DELETE FROM docs WHERE collection = \? AND id = \?/, bound: ['cleared', 'old'] });
+    await obj.alarm();
+    assert.ok(rt.alarm() !== undefined && rt.alarm()! >= Date.now() + 60_000);
+    // The object hibernates between the failed run and the request, so nothing of that run is in memory any more.
+    obj = rt.make();
+    assert.equal((await call(obj, 'GET', '/v1/info')).status, 200);
+    const at = rt.alarm();
+    assert.ok(at !== undefined && at >= Date.now() + 60_000, `the woken request left the next alarm ${at === undefined ? 'unset' : `${(at - Date.now()) / 1000} s away`}`);
+  });
+
   it('opens no row to open the inbox, and only the rows of a card it closes for an expiry that passed', async (t) => {
     t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
     const { rt, obj: first, owner, key } = await sealed();
