@@ -77,6 +77,7 @@ for (const size of SIZES) {
       const dialog = page.getByRole('dialog', { name: 'Open this inbox on your phone' });
       await expect(dialog.locator('.qr-address')).toContainText(`&k=${KEY}`);
       await expect(dialog.locator('svg[role=img]')).toBeVisible();
+      await expect(dialog).toContainText('The typed code signs the phone in without the key');
       await page.screenshot({ path: test.info().outputPath(`phone-dialog-${size.name}.png`) });
       keyStaysOut(stub, KEY);
     });

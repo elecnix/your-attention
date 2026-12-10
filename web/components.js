@@ -2083,6 +2083,8 @@ export function PhoneLink() {
       qr && qr.short && h('div', { className: 'signin-code-row' },
         h('span', { className: 'muted', id: 'signin-code-label' }, 'Or type this code on the phone\'s sign-in page:'),
         h('strong', { className: 'signin-code', 'aria-labelledby': 'signin-code-label' }, groupCode(qr.short))),
+      // The short code signs a phone in, and holds no key: a phone that types it then asks for the full address.
+      qr && qr.short && inboxKey.get() && h('p', { className: 'muted' }, 'The typed code signs the phone in without the key of this sealed inbox, so the phone then asks for the full address. The QR code and the link include the key.'),
       h('p', { className: 'qr-address', 'aria-label': signsIn ? 'The sign-in link' : 'The inbox address' }, link),
       local && network.length > 1 && h('p', { className: 'muted' }, 'Your phone must be on the same network. If its camera cannot open the name, try ', h('code', null, network[1] + location.pathname), '.'),
       local && !network.length && h('p', { className: 'note warn' }, 'This address names this computer, so a phone cannot open it. Open this page at the computer\'s network address instead, such as ', h('code', null, 'http://<name>.local:4815'), ', or use a cloud inbox.'),

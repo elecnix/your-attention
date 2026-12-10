@@ -16,7 +16,7 @@ import { IS_MAC, bindCardStepKeys, bindSkipKey, inField } from './shortcuts.js';
 import { Anchors, clearRemarks, readRemarks } from './remarks.js';
 import { settingsWrites } from './settings-writes.js';
 import { answerOpen } from './otp-device.js';
-import { SaveAddress, SealedInbox, SealedMark, pairingKey, settleKey } from './sealed-inbox.js';
+import { SaveAddress, SealedInbox, SealedMark, pairingKey, reopenIfLocked, settleKey } from './sealed-inbox.js';
 
 const { React, createRoot } = window.__OpenUI;
 
@@ -522,6 +522,9 @@ export function App() {
       ws.onmessage = (m) => { try { const ev = JSON.parse(m.data); onEvent(ev.type, ev); } catch {} };
       ws.onclose = async () => {
         clearInterval(ping);
+        if (closed) return;
+        // A sealed inbox that fell asleep closes its sockets: the page reads whether it is locked, and opens it first.
+        await reopenIfLocked();
         if (closed) return;
         refreshRef.current();
         if (opened) { retry = setTimeout(overSocket, 1000); return; }

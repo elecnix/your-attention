@@ -115,3 +115,9 @@ export async function pairingKey(card, values) {
   if (!whole || !whole.publicKey) return {};
   return { key: await seal(whole.publicKey, key) };
 }
+
+/** After a stream or socket of the inbox closes: read GET /v1/info, and open a sealed inbox that says it is locked. */
+export async function reopenIfLocked() {
+  const info = await fetch(`${BASE}v1/info`).then((r) => (r.ok ? r.json() : null), () => null);
+  if (info && info.sealed === true && info.locked === true) await keyOpener.open(inboxKey.get());
+}
