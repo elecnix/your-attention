@@ -950,10 +950,12 @@ export function App() {
       h(Icon, { name: icon, tip, cls: `s ${s}`, color }));
   };
   // A group heading is a button: a triangle at the left of its name opens or collapses the group, and a collapsed
-  // group keeps its heading and its count while its cards hide.
+  // group keeps its heading and its count while its cards hide. A collapsed group that holds a card new since the page
+  // opened shows the card's own new label once on its heading, never a count of new cards.
   const group = (title, items, empty, cls, action, collapseId, key = title, note) => {
     const shut = !!collapseId && collapsedGroups.has(collapseId);
     if (terms.length && !items.length) return null;
+    const hidesNew = shut && items.some((c) => fresh[c.id]);
     return h(React.Fragment, { key },
       // A group heading folds like the Agents section above it, so both share the fold-heading rules; the level tells
       // the section apart from the groups of cards it holds.
@@ -961,7 +963,8 @@ export function App() {
         collapseId
           ? h('button', { type: 'button', className: 'fold', 'aria-expanded': !shut, onClick: () => toggleGroup(collapseId) },
             h('span', { className: 'fold-tri', 'aria-hidden': 'true' }, '▸'),
-            h('span', { className: 'fold-name' }, title, shut && items.length > 0 && ` (${items.length})`))
+            h('span', { className: 'fold-name' }, title, shut && items.length > 0 && ` (${items.length})`),
+            hidesNew && h('span', { className: 'new' }, 'new'))
           : title,
         action),
       note && h('p', { className: 'note ok agent-sent', role: 'status' }, note),

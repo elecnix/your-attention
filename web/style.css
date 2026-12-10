@@ -83,6 +83,9 @@
   .queue .fold-heading .fold-tri { font-size: calc(10px * var(--text-scale)); transform: rotate(90deg); transition: transform .18s ease; }
   .queue .fold-heading .fold[aria-expanded="false"] .fold-tri { transform: rotate(0deg); }
   @media (prefers-reduced-motion: reduce) { .queue .fold-heading .fold-tri { transition: none; } }
+  /* A collapsed group's new label reads as the one on a card: the heading's capitals stay off it, and the button's gap
+     already gives most of its margin. */
+  .queue .fold-heading .fold .new { margin-left: 1px; text-transform: none; }
   .icon-btn { margin-left: auto; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; }
   .icon-btn:hover, .icon-btn:focus-visible { color: var(--ink); border-color: var(--line); }
   .icon-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
