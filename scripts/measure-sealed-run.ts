@@ -61,6 +61,7 @@ export class Inbox {
     }
     return { status: res.status, wallMs, json };
   }
+  endpoint(): { url: string; token: string } { return { url: this.url, token: this.token }; }
   say(line: string): void { this.d.log(redact(line, this.secrets)); }
 }
 
@@ -97,7 +98,7 @@ export async function seed(inbox: Inbox, d: Deps, n: number): Promise<void> {
 
 /** Waits past the platform's idle eviction, and for a sealed inbox proves the object is locked. A run that never sees
  * `"locked": true` throws, since every number after it would belong to an object that was still awake. */
-async function lock(inbox: Inbox, d: Deps, sealed: boolean, idleMs: number): Promise<void> {
+export async function lock(inbox: Inbox, d: Deps, sealed: boolean, idleMs: number): Promise<void> {
   await d.sleep(idleMs);
   if (!sealed) return;
   for (let attempt = 0; attempt < 3; attempt++) {

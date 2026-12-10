@@ -11,7 +11,10 @@ import fs from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { cpuLimit, createNamespace, deleteNamespace, deleteWorker, plan, putInvite, type Account } from './measure-sealed-cf.ts';
 import { assertGeneratedConfig, CARDS, joinCpu, parseTail, productionNames, readJsonc, redact, stagingConfig, summarize, tailArgs, verdict, type Sample } from './measure-sealed-lib.ts';
-import { createInbox, measure, seed, type Deps, type Options } from './measure-sealed-run.ts';
+import { createInbox, lock, measure, seed, type Deps, type Inbox, type Options } from './measure-sealed-run.ts';
+import { clientHandlesFrame, judgeSocket, notRun, parseTailRequests, runSocketChecks, socketTable, type SocketFacts, type World } from './measure-sealed-socket.ts';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const env = (name: string): string => {
   const v = process.env[name];
@@ -70,6 +73,16 @@ async function run(): Promise<void> {
   d.log('sealed one inbox of 2,000 cards');
   await Promise.all([measure(sealed, d, o, true), measure(plain, d, o, false)]);
 
+  // Criteria 15 and 16 need the shared client of the measured ref, which handles the locked frame only on a ref that has it.
+  const clientSource = fs.readFileSync('src/client.ts', 'utf8');
+  const frames = clientHandlesFrame(clientSource);
+  let facts: SocketFacts[] = [];
+  if (frames) {
+    const { Client } = (await import(pathToFileURL(path.resolve('src/client.ts')).href)) as { Client: new (c: { url: string; token: string; key: string }) => { stream(agent: string, on: (e: any) => void, signal: AbortSignal, transport: string, opts: object): Promise<void> } };
+    await sealed.call('POST', '/v1/key/open', { key: s.key });
+    facts = await runSocketChecks(socketWorld(d, sealed, o, Client));
+  }
+
   await delay(15000);
   tail.kill();
   const cpu = joinCpu(parseTail(fs.readFileSync(tailLog, 'utf8')));
@@ -86,7 +99,47 @@ async function run(): Promise<void> {
     samples, source: 'wrangler tail, the cpuTime of each invocation event', plan: await plan(acct), cpuLimitMs: await cpuLimit(acct, s.name), cards: CARDS,
     deleted: s.deleted, commit: process.env['GITHUB_SHA_MEASURED'] ?? '', toolCommit: process.env['GITHUB_SHA'] ?? '', ref: process.env['MEASURE_REF'] ?? '', verdict: result,
   }));
-  if (!result.pass) { console.log(`::error::${result.reasons.join('; ')}`); process.exitCode = 1; }
+  const requests = parseTailRequests(fs.readFileSync(tailLog, 'utf8'));
+  const socketResults = frames ? judgeSocket(facts, requests) : notRun("not run: the ref's client does not handle the frame");
+  const sockets = socketTable(socketResults, process.env['GITHUB_SHA_MEASURED'] ?? 'unknown', process.env['GITHUB_SHA_MEASURED'] ?? 'unknown');
+  summary(sockets);
+  const socketFailed = socketResults.some((r) => r.status === 'fail');
+  if (socketFailed) console.log(`::error::${socketResults.filter((r) => r.status === 'fail').map((r) => `${r.name}: ${r.why}`).join('; ')}`);
+  if (!result.pass || socketFailed) { console.log(`::error::${result.reasons.join('; ')}`); process.exitCode = 1; }
+}
+
+/** The real world of the socket checks: the sealed inbox, a raw observer socket, and the shared client of the ref. */
+function socketWorld(d: Deps, inbox: Inbox, o: Options, Client: new (c: { url: string; token: string; key: string }) => { stream(agent: string, on: (e: any) => void, signal: AbortSignal, transport: string, opts: object): Promise<void> }): World {
+  const { url, token } = inbox.endpoint();
+  return {
+    now: () => Date.now(),
+    sleep: d.sleep,
+    lock: () => lock(inbox, d, true, 15000),
+    open: async () => { await inbox.call('POST', '/v1/key/open', { key: o.key }); },
+    info: async () => ({ locked: (await inbox.call('GET', '/v1/info')).json?.locked === true }),
+    postCard: async (id, agent, expiresAt) => { await inbox.call('POST', '/v1/cards', { id, agent, title: `Socket check ${id}`, text: 'generated', ...(expiresAt === undefined ? {} : { expiresAt }) }); },
+    answer: async (id) => { await inbox.call('POST', `/v1/cards/${id}/answer`, { comment: 'generated answer' }); },
+    card: async (id) => {
+      const j = (await inbox.call('GET', `/v1/cards/${id}`)).json;
+      const c = j?.card ?? j;
+      return c ? { closedAt: c.closed?.at, expiresAt: c.expiresAt } : undefined;
+    },
+    observer: async () => {
+      let n = 0;
+      const ws = new WebSocket(`${url.replace(/^http/, 'ws')}/v1/ws?agent=${encodeURIComponent('measure:observer')}`);
+      await new Promise<void>((resolve, reject) => { ws.addEventListener('open', () => { ws.send(JSON.stringify({ type: 'auth', token })); resolve(); }); ws.addEventListener('error', () => reject(new Error('the observer socket did not open'))); });
+      ws.addEventListener('message', (m) => { try { if (JSON.parse(String(m.data))?.type === 'locked') n++; } catch { /* not a frame */ } });
+      return { lockedFrames: () => n, close: () => ws.close() };
+    },
+    attachClient: (onEvent) => {
+      const stop = new AbortController();
+      let ended = false;
+      let step = 0;
+      const client = new Client({ url, token, key: o.key });
+      client.stream('measure:sock', onEvent, stop.signal, 'auto', { origin: () => ({ name: `measure-${step}` }), originEveryMs: 500 }).then(() => { ended = !stop.signal.aborted; }, () => { ended = !stop.signal.aborted; });
+      return { changeOrigin: () => { step++; }, ended: () => ended, stop: () => stop.abort() };
+    },
+  };
 }
 
 async function teardown(): Promise<void> {
