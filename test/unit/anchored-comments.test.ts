@@ -291,17 +291,19 @@ describe('the line the agent reads', () => {
   });
 
   it('names every part of the anchor', () => {
-    const line = (where: AnchoredComment['where']) => remarkLine({ quote: 'x', text: 't', where });
-    assert.equal(line({ field: 'title' }), 'Comment on the title, on "x": t');
-    assert.equal(line({ field: 'text', kind: 'paragraph' }), 'Comment on the text, on "x": t');
-    assert.equal(line({ field: 'recommendation', kind: 'list' }), 'Comment on the recommendation, in a list, on "x": t');
-    assert.equal(line({ field: 'body', under: 'Plan', kind: 'heading' }), 'Comment on the body, under "Plan", in a heading, on "x": t');
-    assert.equal(line({ field: 'body', kind: 'code' }), 'Comment on the body, in a code block, on "x": t');
-    assert.equal(line({ field: 'body', kind: 'table' }), 'Comment on the body, in a table, on "x": t');
-    assert.equal(line({ field: 'body', kind: 'table', column: 'Owner' }), 'Comment on the body, table, column "Owner", on "x": t');
-    assert.equal(line({ field: 'body', kind: 'table', row: 1, column: 'Step', rowEnd: 2, columnEnd: 'Owner' }),
-      'Comment on the body, table rows 1 to 2, columns "Step" to "Owner", on "x": t');
-    assert.equal(line({ field: 'q2' }), 'Comment on field [q2], on "x": t');
+    // Each place, and the words the line gives it before the quote.
+    const places: [NonNullable<AnchoredComment['where']>, string][] = [
+      [{ field: 'title' }, 'the title'],
+      [{ field: 'text', kind: 'paragraph' }, 'the text'],
+      [{ field: 'recommendation', kind: 'list' }, 'the recommendation, in a list'],
+      [{ field: 'body', under: 'Plan', kind: 'heading' }, 'the body, under "Plan", in a heading'],
+      [{ field: 'body', kind: 'code' }, 'the body, in a code block'],
+      [{ field: 'body', kind: 'table' }, 'the body, in a table'],
+      [{ field: 'body', kind: 'table', column: 'Owner' }, 'the body, table, column "Owner"'],
+      [{ field: 'body', kind: 'table', row: 1, column: 'Step', rowEnd: 2, columnEnd: 'Owner' }, 'the body, table rows 1 to 2, columns "Step" to "Owner"'],
+      [{ field: 'q2' }, 'field [q2]'],
+    ];
+    for (const [where, words] of places) assert.equal(remarkLine({ quote: 'x', text: 't', where }), `Comment on ${words}, on "x": t`);
   });
 
   it('reads as it does today for a remark without an anchor', () => {
