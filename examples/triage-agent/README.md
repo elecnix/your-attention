@@ -76,7 +76,7 @@ You don't need a config file. With `--config FILE`, the agent reads FILE. Withou
 | `prVerdict.timeoutMs` | `300000` | how long the PR-verdict command may run, since it calls GitHub |
 | `prStatus` | on | the one-off gh monitor check on the pull requests the card names, or `false` to turn it off |
 | `prStatus.gh` | `["gh"]` | the gh program, then any flags before its own, such as `["/opt/homebrew/bin/gh"]` |
-| `prStatus.timeoutMs` | `30000` | how long the whole check may take, its gh calls together: two, or three on a card with a merge option |
+| `prStatus.timeoutMs` | `30000` | how long the whole check may take, every gh call together: up to two for each pull request, or three on a card with a merge option |
 | `policy.valeErrors` | `block` | what a vale error does: `block`, `advise` or `ignore` |
 | `policy.valeWarnings` | `advise` | what a vale warning does |
 | `policy.classifierMissingContext` | `block` | what a `MISSING_CONTEXT` answer does |
