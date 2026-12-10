@@ -362,17 +362,15 @@ function BodyImage(args) {
   // A name that is no attachment and no address would draw a broken picture: show its description instead.
   return typeof src === 'string' && src && !/^(https?:|data:|blob:)/i.test(src) ? h('p', { className: 'muted body-image-missing' }, String(alt ?? '')) : h(PlainImage, args);
 }
+// A picture is drawn as a plain image, as OpenUI draws an address, so the click that opens the viewer is CardBody's own and
+// a picture inside a control, such as an option card's, keeps that control's click.
 function AttachedImage({ card, file, alt, width }) {
-  const [open, setOpen] = React.useState(false);
-  const button = React.useRef(null);
   // Before the first paint, so the gallery never shows the picture the body draws.
   React.useLayoutEffect(() => markDrawn(card, fileKey(file)), [card, file.id, file.url, file.name]);
   const px = Number(width) > 0 ? Math.round(Number(width)) : undefined;
   const title = alt || file.name;
   return h('span', { className: 'body-image' },
-    h('button', { ref: button, type: 'button', className: 'image-open', title, 'aria-label': `Open ${title} full screen`, onClick: (e) => { e.stopPropagation(); setOpen(true); } },
-      h('img', { src: fileUrl(file), alt: title, ...(px ? { style: { width: `${px}px` } } : {}) })),
-    open ? h(ZoomedImage, { src: fileUrl(file), alt: title, returnFocus: button, onClosed: () => setOpen(false) }) : null);
+    h('img', { src: fileUrl(file), alt: title, title, ...(px ? { style: { width: `${px}px` } } : {}) }));
 }
 
 const library = extendLibrary(openuiChatLibrary, {
