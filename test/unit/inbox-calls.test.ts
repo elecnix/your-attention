@@ -56,31 +56,25 @@ function unguardedSockets(text: string): number[] {
 
 const clients = sources('src').filter((f) => !NOT_A_CLIENT.some((p) => f.startsWith(p)) && !PROXIES.includes(f));
 
+/** Each place in the client sources where `find` reports a line, as `file:line`. */
+const across = (find: (text: string) => number[]): string[] =>
+  clients.flatMap((f) => find(fs.readFileSync(path.join(ROOT, f), 'utf8')).map((line) => `${f}:${line}`));
+
+/** The lines of each bare `fetch(` in `text`, not `opener.fetch(`, that sends a token. */
+const bareCalls = (text: string): number[] =>
+  calls(text, /(?<![.\w])fetch\(/g).filter((c) => /authorization|Bearer/.test(c.call)).map((c) => c.line);
+
 test('every call that signs in to the inbox goes through the opener, so a locked inbox opens', () => {
-  const bare: string[] = [];
-  for (const f of clients) {
-    const text = fs.readFileSync(path.join(ROOT, f), 'utf8');
-    // A bare `fetch(`, not `opener.fetch(` or `this.opener.fetch(`.
-    for (const { line, call } of calls(text, /(?<![.\w])fetch\(/g)) {
-      if (/authorization|Bearer/.test(call)) bare.push(`${f}:${line}`);
-    }
-  }
-  assert.deepEqual(bare, [], 'call the inbox with inboxFetch, or with an InboxOpener, which opens a sealed inbox on 428');
+  assert.deepEqual(across(bareCalls), [], 'call the inbox with inboxFetch, or with an InboxOpener, which opens a sealed inbox on 428');
 });
 
 test('every socket a client opens to the inbox first opens a locked inbox, since its upgrade gets 428', () => {
-  const unguarded: string[] = [];
-  for (const f of clients) {
-    const text = fs.readFileSync(path.join(ROOT, f), 'utf8');
-    for (const line of unguardedSockets(text)) unguarded.push(`${f}:${line}`);
-  }
-  assert.deepEqual(unguarded, [], 'call InboxOpener.openIfLocked before the socket connects');
+  assert.deepEqual(across(unguardedSockets), [], 'call InboxOpener.openIfLocked before the socket connects');
 });
 
 test('the check finds a bare call, so an empty list above means something', () => {
   const sample = "const r = await fetch(`${url}/v1/state`, {\n  headers: { authorization: `Bearer ${t}` },\n});\nawait this.opener.fetch(url, '/v1/x', { headers: { authorization: 'b' } });";
-  const hits = calls(sample, /(?<![.\w])fetch\(/g).filter((c) => /authorization/.test(c.call));
-  assert.deepEqual(hits.map((h) => h.line), [1]);
+  assert.deepEqual(bareCalls(sample), [1]);
 });
 
 test('the socket check refuses a guard far above, or one that an earlier socket already used', () => {

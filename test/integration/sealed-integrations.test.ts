@@ -10,6 +10,8 @@ import { Client as McpClient } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import yourAttention from '../../src/integrations/pi/extension.ts';
 import { check } from '../../scripts/secret-files.ts';
+import { filesHolding } from '../files-holding.ts';
+import { opencodeClient } from '../opencode-client.ts';
 import { setHome } from '../home-env.ts';
 import { sealedStub, type SealedStub } from '../sealed-stub.ts';
 import { ROOT, start, until, type Harness } from './harness.ts';
@@ -32,19 +34,9 @@ after(async () => {
   fs.rmSync(home, { recursive: true, force: true });
 });
 
-/** Every file the session's home holds but the pairing, as text, which is where a log line with the key would be. */
-const homeText = (): string => {
-  const out: string[] = [];
-  const walk = (dir: string): void => {
-    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, e.name);
-      if (e.isDirectory()) walk(full);
-      else if (e.isFile() && full !== path.join(home, 'client.json')) out.push(fs.readFileSync(full).toString('latin1'));
-    }
-  };
-  walk(home);
-  return out.join('\n');
-};
+/** The files of the session's home that hold the key, but the pairing, which is where the key belongs: a log line with
+ * the key would put its file here. */
+const filesWithKey = (): string[] => filesHolding(home, KEY).filter((f) => f !== path.join(home, 'client.json'));
 
 test('the Claude Code channel posts to a locked inbox and gets the answer through a lock, and never writes the key', async () => {
   const session = 'sealed-cc-session';
@@ -81,7 +73,7 @@ test('the Claude Code channel posts to a locked inbox and gets the answer throug
     await mcp.close();
   }
   assert.equal(stderr.includes(KEY), false, 'the channel stderr holds no key');
-  assert.equal(homeText().includes(KEY), false, 'no log in the home holds the key');
+  assert.deepEqual(filesWithKey(), [], 'no log in the home holds the key');
   assert.deepEqual(check(home).stale, [], 'check:secrets passes the home');
 });
 
@@ -121,7 +113,7 @@ test('the pi extension posts to a locked inbox and gets the answer through a loc
     }
     restore();
   }
-  assert.equal(homeText().includes(KEY), false, 'no log in the home holds the key');
+  assert.deepEqual(filesWithKey(), [], 'no log in the home holds the key');
   assert.deepEqual(check(home).stale, [], 'check:secrets passes the home');
 });
 
@@ -133,16 +125,7 @@ test('the OpenCode plugin posts to a locked inbox and gets the answer through a 
   delete process.env['YOUR_ATTENTION_URL'];
   delete process.env['YOUR_ATTENTION_TOKEN'];
   delete process.env['HERDR_PANE_ID'];
-  const prompts: { id: string; text: string }[] = [];
-  const client = {
-    session: {
-      promptAsync: async ({ path: p, body }: { path: { id: string }; body: { parts: { text: string }[] } }) => {
-        prompts.push({ id: p.id, text: body.parts.map((x) => x.text).join('') });
-        return { response: { status: 204 } };
-      },
-      get: async ({ path: p }: { path: { id: string } }) => ({ data: { id: p.id, title: 'Sealed' } }),
-    },
-  };
+  const { client, prompts } = opencodeClient('Sealed');
   const ctx = { sessionID: 'ses_sealed', messageID: 'm1', agent: 'build', directory: '/repo', worktree: '/repo', abort: new AbortController().signal, metadata: () => {}, ask: async () => {} };
   let hooks: Awaited<ReturnType<ReturnType<typeof createPlugin>>> | undefined;
   try {
@@ -164,6 +147,6 @@ test('the OpenCode plugin posts to a locked inbox and gets the answer through a 
     }
     restore();
   }
-  assert.equal(homeText().includes(KEY), false, 'no log in the home holds the key');
+  assert.deepEqual(filesWithKey(), [], 'no log in the home holds the key');
   assert.deepEqual(check(home).stale, [], 'check:secrets passes the home');
 });
