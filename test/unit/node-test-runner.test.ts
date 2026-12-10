@@ -72,8 +72,9 @@ describe('the test runner', () => {
     const result = nestedNode([runner, '--test-reporter=tap', '--test-force-exit', '--test-timeout=1000', '--', 'test/fixtures/harness/never-ends.fixture.ts'], 30_000);
     assert.equal(result.signal, null, `the runner did not end within 30 seconds, so it was killed. It printed: ${result.stdout}${result.stderr}`);
     assert.equal(result.status, 1, result.stderr);
-    // Node 26 names the test that timed out. Node 22 times out the whole file and names the file, with the platform's separator.
-    assert.match(result.stdout, /^not ok 1 - (waits on an answer that never comes|test[\\/]fixtures[\\/]harness[\\/]never-ends\.fixture\.ts)\r?$/m);
+    // Node 26 names the test that timed out. Node 22 times out the whole file and names the file by its path, which on
+    // Windows TAP writes with each backslash doubled.
+    assert.match(result.stdout, /^not ok 1 - (waits on an answer that never comes|test[\\/]+fixtures[\\/]+harness[\\/]+never-ends\.fixture\.ts)\r?$/m);
     assert.match(result.stdout, /test timed out after 1000ms/);
   });
 
