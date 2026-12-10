@@ -173,12 +173,13 @@ const ALLOWED_RUN: RegExp[] = [
 
 /** The actions a token job may use. Any other `uses:` step could run the downloaded bundle with the token in its environment. */
 const ALLOWED_USES = /^actions\/(checkout|setup-node|download-artifact|upload-artifact)@[0-9a-f]{40}$/;
-const usesOf = (block: string): string[] => [...block.matchAll(/^\s+- uses: (\S+)/gm)].map((m) => m[1]!);
+const usesOf = (block: string): string[] => [...block.matchAll(/^\s+(?:- )?uses: (\S+)/gm)].map((m) => m[1]!);
 
 describe('the token', () => {
   it('lets a token job use only the checkout, node setup and artifact actions, each pinned to a commit', () => {
     for (const n of TOKEN_JOBS) for (const u of usesOf(job(n))) assert.match(u, ALLOWED_USES, n);
     for (const bad of ['actions/github-script@' + 'a'.repeat(40), 'actions/checkout@v5', 'someone/action@' + 'a'.repeat(40)]) assert.doesNotMatch(bad, ALLOWED_USES, bad);
+    assert.deepEqual(usesOf('      - name: x\n        uses: evil/action@' + 'a'.repeat(40) + '\n'), ['evil/action@' + 'a'.repeat(40)], 'a uses: under a name: is read');
     assert.ok(usesOf(job('measure')).length >= 2, 'the pattern finds the steps it checks');
   });
   it('lets a token job run only the install, the measuring script, wrangler and the credential check', () => {

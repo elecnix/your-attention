@@ -105,6 +105,20 @@ describe('measuring a sealed inbox', () => {
     const open = w.seen.slice(0, timed).filter((r) => r.path.endsWith('/v1/key/open')).at(-1)!;
     assert.ok(open.at - proof.at >= options.idleMs!, `the open came ${open.at - proof.at} ms after the proof`);
   });
+  it('waits the idle time before every sealed operation, not only the first', async () => {
+    const { w, sealed } = await run();
+    let checked = 0;
+    for (const [id, x] of sealed.ids) {
+      if (!x.openRequest) continue;
+      const open = w.seen.findIndex((r) => r.id === x.openRequest);
+      const timed = w.seen.findIndex((r) => r.id === id);
+      const proof = w.seen.slice(0, open).filter((r) => r.path.endsWith('/v1/info')).at(-1);
+      assert.ok(proof && open > 0 && timed > open, `${x.op} ${x.rep}: a proof, then the open, then the request`);
+      assert.ok(w.seen[open]!.at - proof.at >= options.idleMs!, `${x.op} ${x.rep}: the open came ${w.seen[open]!.at - proof.at} ms after its proof`);
+      checked++;
+    }
+    assert.ok(checked >= 6, `${checked} sealed operations were checked`);
+  });
   it('fails closed when the inbox never says it is locked', async () => {
     const w = world({ evicts: false });
     const sealed = await createInbox(w.deps, options, 'sealed');

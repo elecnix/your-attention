@@ -107,6 +107,22 @@ export interface Sample { op: string; sealed: boolean; rep: number; status: numb
 const median = (xs: number[]): number => { const s = [...xs].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m]! : (s[m - 1]! + s[m]!) / 2; };
 const ofOp = (samples: Sample[], op: string, sealed: boolean): Sample[] => samples.filter((s) => s.op === op && s.sealed === sealed);
 
+/**
+ * The samples with the CPU the tail recorded. A sealed operation's figure is its own CPU plus that of the POST /v1/key/open
+ * that came before it, since a person's first request after a lock pays for both. A missing figure for either leaves the
+ * sample without one, and the verdict fails it.
+ */
+export function withCpu(entries: Iterable<[string, Sample]>, cpu: Map<string, { cpuMs: number; killed: boolean }>): Sample[] {
+  const out: Sample[] = [];
+  for (const [id, sample] of entries) {
+    const c = cpu.get(id);
+    const open = sample.openRequest ? cpu.get(sample.openRequest) : undefined;
+    const cpuMs = c && (sample.openRequest === undefined || open) ? c.cpuMs + (open?.cpuMs ?? 0) : undefined;
+    out.push({ ...sample, cpuMs, killed: (c?.killed ?? false) || (open?.killed ?? false) });
+  }
+  return out;
+}
+
 export function verdict(samples: Sample[]): { pass: boolean; reasons: string[]; extraMs?: number } {
   const reasons: string[] = [];
   for (const s of samples) {

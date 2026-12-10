@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { describe, it } from 'node:test';
 import {
-  BUDGET_EXTRA_MS, cardBody, joinCpu, parseTail, productionNames, redact, stagingConfig, summarize, verdict,
+  BUDGET_EXTRA_MS, cardBody, joinCpu, parseTail, productionNames, redact, stagingConfig, summarize, verdict, withCpu,
   tailArgs, type Sample,
 } from '../../scripts/measure-sealed-lib.ts';
 
@@ -87,6 +87,29 @@ const sample = (op: string, sealed: boolean, rep: number, over: Partial<Sample> 
 /** A sealed and an unsealed sample of each operation the budget covers, with the sealed CPU and the baseline given. */
 const pairs = (sealed: Record<string, number>, plain = 10): Sample[] => ['state', 'post', 'answer'].flatMap((op) => [sample(op, true, 0, { cpuMs: sealed[op] ?? 30 }), sample(op, false, 0, { cpuMs: plain })]);
 
+describe('the CPU of a sealed operation', () => {
+  const cpu = (o: Record<string, number>) => new Map(Object.entries(o).map(([k, v]) => [k, { cpuMs: v, killed: false }]));
+  const entries = (sealedOp: number): [string, Sample][] => [['s-open', sample('open', true, 0)], ['s-state', sample('state', true, 0, { openRequest: 's-open' })], ['p-state', sample('state', false, 0)]];
+  it('adds the CPU of the open before it, so the open counts toward the budget', () => {
+    const out = withCpu(entries(0), cpu({ 's-open': 90, 's-state': 30, 'p-state': 10 }));
+    assert.equal(out.find((x) => x.sealed && x.op === 'state')!.cpuMs, 120);
+    assert.equal(out.find((x) => !x.sealed)!.cpuMs, 10);
+    assert.equal(verdict([...out.filter((x) => x.op === 'state'), ...pairs({}).filter((x) => x.op !== 'state')]).pass, false, '110 over the baseline of 10');
+    const small = withCpu(entries(0), cpu({ 's-open': 20, 's-state': 30, 'p-state': 10 }));
+    assert.equal(verdict([...small.filter((x) => x.op === 'state'), ...pairs({}).filter((x) => x.op !== 'state')]).pass, true, '50 over');
+  });
+  it('leaves a sample without a figure when the open has none, so the verdict fails it', () => {
+    const out = withCpu(entries(0), cpu({ 's-state': 30, 'p-state': 10 }));
+    assert.equal(out.find((x) => x.sealed && x.op === 'state')!.cpuMs, undefined);
+    assert.equal(withCpu(entries(0), cpu({ 's-open': 5, 'p-state': 10 })).find((x) => x.sealed && x.op === 'state')!.cpuMs, undefined);
+  });
+  it('marks a sample killed when its open was killed', () => {
+    const m = cpu({ 's-open': 5, 's-state': 30, 'p-state': 10 });
+    m.set('s-open', { cpuMs: 5, killed: true });
+    assert.equal(withCpu(entries(0), m).find((x) => x.sealed && x.op === 'state')!.killed, true);
+  });
+});
+
 describe('the verdict', () => {
   const ok = pairs({});
   it('passes when the first state read, post and answer each cost at most 100 ms more than the baseline, the open counted in', () => {
@@ -120,7 +143,9 @@ describe('the verdict', () => {
   });
   it('lets a 428 count as a wrong lock and fails it', () => {
     for (const status of [301, 401, 403, 404]) assert.equal(verdict([...ok, sample('post', true, 0, { status })]).pass, false, String(status));
-    assert.match(verdict([...ok, sample('post', true, 0, { status: 428 })]).reasons.join(' '), /428/);
+    const wrong = verdict([...ok, sample('post', true, 0, { status: 428 })]);
+    assert.equal(wrong.pass, false);
+    assert.match(wrong.reasons.join(' '), /428/);
   });
 });
 
