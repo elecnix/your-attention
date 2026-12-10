@@ -112,7 +112,8 @@ export function verdict(samples: Sample[]): { pass: boolean; reasons: string[]; 
   for (const s of samples) {
     const who = `${s.op} (${s.sealed ? 'sealed' : 'not sealed'}, run ${s.rep})`;
     if (s.killed) reasons.push(`the platform ended ${who}`);
-    if (s.status >= 500) reasons.push(`${who} answered ${s.status}`);
+    // Every operation answers 2xx. A rejection such as 401 costs little CPU, so it would pass the budget unless it fails here.
+    if (s.status >= 300 && s.status !== 428) reasons.push(`${who} answered ${s.status}`);
     // A request that still met a locked inbox after its open means the lock was not what the run assumed.
     if (s.status === 428) reasons.push(`${who} answered 428 after the inbox was opened`);
     if (s.cpuMs === undefined) reasons.push(`${who} has no CPU figure, so the run measured nothing for it`);
