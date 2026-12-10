@@ -714,6 +714,7 @@ describe('the example triage agent checks that every reference renders as a link
     assert.deepEqual(links({ ...about, text: 'The export fix is ready.' }), ['text: the card is about acme/api#42, and nothing on it opens that pull request. Add [acme/api#42](https://github.com/acme/api/pull/42).']);
     assert.deepEqual(links({ pullRequests: { owner: 'acme', repo: 'api', number: 42 }, text: 'The export fix is ready.' }).length, 1);
     for (const text of ['Merge [acme/api#42](https://github.com/acme/api/pull/42).', 'See [the fix](https://github.com/acme/api/pull/42/files).', 'Read https://github.com/acme/api/pull/42 first.']) assert.deepEqual(links({ ...about, text }), [], text);
+    assert.equal(links({ ...about, text: 'Open it:\n\n```\nhttps://github.com/acme/api/pull/42\n```' }).length, 1, 'an address in a fenced block is code, not a link');
     // A bare reference already has its own finding, with the same fix: one line, not two.
     assert.equal(links({ ...about, text: 'Merge acme/api#42 once CI passes.' }).length, 1);
     assert.deepEqual(links({ ...about, text: 'About [another](https://github.com/acme/api/pull/421).' }).length, 1, 'pull 421 is not pull 42');

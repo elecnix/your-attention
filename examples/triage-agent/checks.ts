@@ -528,13 +528,13 @@ function linkFields(card: Card): Field[] {
 
 /** What one field draws, as the page's renderer draws it: its plain text, its inline code spans, and each Markdown
  * link the page turns back into its label alone. A fenced block draws as code on purpose, so it is left out. */
-interface Drawn { plain: string[]; code: string[]; dead: { label: string; target: string }[] }
-type Node = { type: string; children: unknown[] };
+interface Drawn { plain: string[]; code: string[]; dead: { label: string; target: string }[]; links: string[] }
+type Node = { type: string; href?: string; children: unknown[] };
 
 function drawn(text: string): Drawn {
-  const out: Drawn = { plain: [], code: [], dead: [] };
+  const out: Drawn = { plain: [], code: [], dead: [], links: [] };
   // The page's h takes a type, props and children and builds an element. The check records the tree instead.
-  const h = (type: string, _props: Record<string, unknown> | null, ...children: unknown[]): Node => ({ type, children });
+  const h = (type: string, props: Record<string, unknown> | null, ...children: unknown[]): Node => ({ type, ...(typeof props?.['href'] === 'string' ? { href: props['href'] } : {}), children });
   const walk = (nodes: unknown[]): void => {
     let run = '';
     const flush = (): void => { if (run) out.plain.push(run); run = ''; };
@@ -543,11 +543,11 @@ function drawn(text: string): Drawn {
       // An inline run arrives as its own list of children, as React flattens it.
       if (Array.isArray(node)) { flush(); walk(node); continue; }
       if (!node || typeof node !== 'object') continue;
-      const { type, children } = node as Node;
+      const { type, href, children } = node as Node;
       flush();
       if (type === 'pre') continue;
       if (type === 'code') { out.code.push(children.filter((c): c is string => typeof c === 'string').join('')); continue; }
-      if (type === 'a') continue;
+      if (type === 'a') { if (href) out.links.push(href); continue; }
       walk(children);
     }
     flush();
@@ -646,7 +646,8 @@ export function linksCheck(card: Card, cfg: ExampleConfig): CheckReport {
   // reference that shows as plain text already has its finding above, with the same fix.
   for (const pr of cardPullRequests(card, { tag: true })) {
     const [ref, address] = [prRef(pr), prAddress(pr)];
-    const opens = fields.some((f) => new RegExp(`${address.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\d)`).test(f.text));
+    // Only a link the page draws opens anything: an address in a fenced block, or in a field that draws no Markdown, does not.
+    const opens = fields.some((f) => f.markdown && drawn(f.text).links.some((href) => href.startsWith(address) && !/^\d/.test(href.slice(address.length))));
     if (!opens && !lines.some((l) => l.split(ref).slice(1).some((rest) => !/^\d/.test(rest)))) lines.push(`text: the card is about ${ref}, and nothing on it opens that pull request. Add [${ref}](${address}).`);
   }
   return { check: 'Links', sections: section('Links', cfg.policy.linksNotClickable, lines) };
