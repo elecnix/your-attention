@@ -72,9 +72,15 @@ for (const size of SIZES) {
       expect(stub.sealed).toBe(true);
       await inbox.agent.post({ id: 'c1', agent: 's-seal', title: 'Ship it?', text: 'The build is green.', priority: 'now' });
       await expect(page.locator('.card-title')).toHaveText('Ship it?');
-      stub.lock();
+      // The inbox locks with no frame, so the page meets the lock only when it loads again.
+      stub.lock({ frame: false });
+      const opensBefore = stub.keyCalls.length;
+      await page.evaluate(() => { (window as { loadedBefore?: boolean }).loadedBefore = true; });
       await page.goto(`${inbox.server.url}/`);
+      // A new document: the marker of the old one is gone, so the stored key, not the old page, opened the inbox.
+      expect(await page.evaluate(() => (window as { loadedBefore?: boolean }).loadedBefore)).toBeUndefined();
       await expect(page.locator('.card-title')).toHaveText('Ship it?');
+      expect(stub.keyCalls.length).toBeGreaterThan(opensBefore);
       // The bare address gets the key back, beside the card the page opened.
       await expect.poll(() => new URL(page.url()).hash).toMatch(new RegExp(`(^#|&)k=${KEY}$`));
       expect(stub.locked).toBe(false);
