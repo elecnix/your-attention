@@ -12,12 +12,12 @@ import { after, describe, it } from 'node:test';
 import { newSealKeys, openSealed } from '../../src/core/sealed.ts';
 import { ageSource, isInside } from '../../src/secrets/age-source.ts';
 import { envelopePath, identityPath, writeEnvelope, writeRecovery } from '../../src/secrets/identity.ts';
-import { encryptTo, encryptWithPassphrase, has, makeAgeKey, scriptTakesStdin, standInPlugin, stubAge, writeGuardedIdentity } from '../age-fixtures.ts';
+import { encryptTo, encryptWithPassphrase, has, makeAgeKey, NO_PASSPHRASE, standInPlugin, stubAge, stubBatchpassAge, writeGuardedIdentity } from '../age-fixtures.ts';
+import { PASSPHRASE_NEEDS } from '../../src/secrets/age.ts';
 
 const POSIX = process.platform !== 'win32';
 const NO_AGE = !POSIX ? 'the age source needs a POSIX terminal' : has('age') && has('age-keygen') ? false : 'age or age-keygen is missing';
 const PASS = 'made up passphrase for a test';
-const NO_PASSPHRASE = scriptTakesStdin() ? false : "this computer's script cannot be handed a passphrase from a pipe";
 
 /** Every folder the tests make, removed after the last one. */
 const made: string[] = [];
@@ -84,6 +84,30 @@ describe('the age source', { skip: NO_AGE }, () => {
     assert.deepEqual(await ageSource({ home, settings: { dirs: [home] }, plugin }).detect(), { status: 'ready' });
   });
 
+  it('is off for want of age-plugin-batchpass only when one of its folders has a kept passphrase', async () => {
+    const home = scratch('ya-age-home-');
+    const keys = scratch('ya-age-keys-');
+    const device = makeAgeKey(keys);
+    const plugin = standInPlugin(keys, device.recipient);
+    writeGuardedIdentity(home, device.recipient);
+    const bin = scratch('ya-age-bin-');
+    const env = { ...process.env, PATH: [bin, '/usr/bin', '/bin'].join(path.delimiter) };
+    const withoutPlugin = stubBatchpassAge(bin, '', PASS, { plugin: false });
+    const old = stubBatchpassAge(scratch('ya-age-old-'), '', PASS, { version: '1.1.1' });
+    const dir = scratch('ya-age-dir-');
+    // A vault whose files are all encrypted to a recipient opens with the identity, and needs no plugin.
+    assert.deepEqual(await ageSource({ home, settings: { dirs: [dir] }, age: withoutPlugin, plugin, env }).detect(), { status: 'ready' });
+    assert.deepEqual(await ageSource({ home, settings: { dirs: [dir] }, age: old, plugin, env }).detect(), { status: 'ready' });
+    // A folder whose passphrase `secret age passphrase` kept has files that open only through the plugin.
+    fs.mkdirSync(path.dirname(envelopePath(home, dir)), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(envelopePath(home, dir), 'stands in for an envelope', { mode: 0o600 });
+    assert.deepEqual(await ageSource({ home, settings: { dirs: [dir] }, age: withoutPlugin, plugin, env }).detect(), { status: 'off', reason: PASSPHRASE_NEEDS });
+    assert.deepEqual(await ageSource({ home, settings: { dirs: [dir] }, age: old, plugin, env }).detect(), { status: 'off', reason: PASSPHRASE_NEEDS });
+    const recent = stubBatchpassAge(scratch('ya-age-recent-'), '', PASS);
+    const withPlugin = { ...env, PATH: [path.dirname(recent), env.PATH].join(path.delimiter) };
+    assert.deepEqual(await ageSource({ home, settings: { dirs: [dir] }, age: recent, plugin, env: withPlugin }).detect(), { status: 'ready' });
+  });
+
   it('looks up a file by its name, and releases it through the Secure Enclave key', async () => {
     const { home, keys, device } = homeWithIdentity();
     const dir = scratch('ya-age-dir-');
@@ -131,7 +155,8 @@ describe('the age source', { skip: NO_AGE }, () => {
     assert.equal(envelope, envelopePath(home, dir));
     assert.ok(!fs.readFileSync(envelope).includes(PASS), 'the envelope holds the passphrase encrypted');
     // Two stanzas, one for the Secure Enclave key and one for the recovery key, and the recovery key opens it.
-    assert.equal((fs.readFileSync(envelope, 'latin1').match(/^-> X25519 /gm) ?? []).length, 2);
+    // age 1.4's age-keygen makes a post-quantum key by default, whose stanza is mlkem768x25519 rather than X25519.
+    assert.equal((fs.readFileSync(envelope, 'latin1').match(/^-> (X25519|mlkem768x25519) /gm) ?? []).length, 2);
     const opened = spawnSync('age', ['-d', '-i', recovery.file, envelope], { encoding: 'utf8' });
     assert.equal(opened.status, 0, opened.stderr);
     assert.equal(opened.stdout, PASS);

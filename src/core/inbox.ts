@@ -15,7 +15,7 @@ import { GRANT_MAX_MS, type AccessGrant, type SecretQuery, type SecretSources, t
 import { endReason, endSecret, initialCeiling, isGrantValue, MAX_RETENTION_MS, newSecretId, noteOpened, sameSealed, secretInfo, secretLive, TOMBSTONE_MS } from './secret-records.ts';
 import { MAX_DIAGRAMS, bodyProblemsMessage, checkDiagrams, diagramMessage, findDiagrams, requireChecked, type CheckedDiagrams, type DiagramCheck } from './diagrams.ts';
 import { BUILTIN_WIDGETS, distinctWidgets, expandWidgets, fill, placementMessage, placementsIn, respond, type WidgetSource } from './widgets.ts';
-import { WAITING_STATES, cardState, recipient } from './card-state.ts';
+import { WAITING_STATES, cardState, isWaiting, recipient } from './card-state.ts';
 import { LiveIndexStorage, revokedUnannounced, type LiveCard } from './live.ts';
 import { PinLock } from './pin.ts';
 import { PasskeyLock } from './passkey.ts';
@@ -86,6 +86,9 @@ export interface SearchFilters {
   cursor?: string;
   /** Keep only cards whose agent gave feedback on a triage pushback: any feedback, or one verdict. */
   triageFeedback?: 'any' | FeedbackVerdict;
+  /** Keep only the cards `openCards` counts for an agent: a state in `WAITING_STATES`, and no system card. The agent
+   * then matches by its id alone, and a caller that is not the owner sees only the cards its own token posted. */
+  waiting?: boolean;
 }
 
 /** One card triage pushed back on, as the owner's export prints it: what triage said, what the agent answered, and how
@@ -489,10 +492,12 @@ export const MAX_TAG_VALUES = 15;
 export const PAIRING_KEEP_MS = 24 * 60 * 60 * 1000;
 /** How long a cleared card, or a card nobody answered, stays after its last change before the purge deletes it. */
 export const PURGE_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
-/** The moment a purge pass filled its batch and left more to delete, kept in `meta` so a hibernated object reads it
- * back. A pass that fills its batch keeps it at once, so a drain keeps going; one that frees nothing leaves the old
- * moment, so the platform retries on a slow clock instead of waking every 50 ms. */
+/** When the purge next has work, kept in `meta` so a hibernated object reads it back. A pass that fills its batch keeps
+ * it at once, so a drain keeps going. A pass that starts on a full inbox sets it ROOM_RETRY_MS ahead first, so a pass
+ * that throws, or one that leaves the storage full, asks for room again on a slow clock rather than at every call. */
 const PURGE_CONTINUE = 'purge-continue';
+/** How long a full inbox waits for room after a pass started, while that pass left the storage full. */
+export const ROOM_RETRY_MS = 60_000;
 /** Why an alarm is armed: the sweep or purge work that waits for it, and `socket`, which the Durable Object adds for a
  * connection that stops answering heartbeats. */
 export type DeadlineKind = 'start' | 'presence' | 'pairing' | 'triage' | 'expiry' | 'purge' | 'room' | 'closes' | 'outbox' | 'sent' | 'open' | 'secret' | 'socket';
@@ -822,9 +827,9 @@ export class Inbox {
 
   // ---- tokens and pairing ----
 
-  /** When the purge next has work. It is due at a card's 30 days, or at once while the storage lacks room. `now` is
-   * the first ask and every pass that filled its batch; a pass that freed nothing leaves the last of those in `meta`,
-   * so the retry comes on a slow clock and a hibernated object reads the same moment back. */
+  /** When the purge next has work. It is due at a card's 30 days, or while the storage lacks room, at once until a pass
+   * starts: that pass leaves its next moment in `meta`, at once when it filled its batch and ROOM_RETRY_MS later
+   * otherwise, so a hibernated object reads the same moment back. */
   private purgeDeadline(since: number): Deadline {
     const now = this.now();
     const due = since + PURGE_AFTER_MS;
@@ -4446,7 +4451,7 @@ export class Inbox {
       .map((l) => ({ card: this.store.get<Card>('cards', l.id), answer: this.store.get<Answer>('answers', l.id) }))
       .filter((row): row is { card: Card; answer: Answer | undefined } => !!row.card)
       .map(({ card, answer }) => ({ card, answer, state: this.shownState(card, presence, answer) }))
-      .filter(({ state }) => WAITING_STATES.has(state))
+      .filter(({ card, answer, state }) => this.stillWaits(card, answer, state))
       .sort((a, b) => a.card.createdAt - b.card.createdAt || (a.card.id < b.card.id ? -1 : 1));
     return {
       at: this.now(),
@@ -4457,9 +4462,14 @@ export class Inbox {
     };
   }
 
+  /** Whether a card counts in the open list: the one rule behind `openCards` and the `waiting` filter of a search. */
+  private stillWaits(card: Card, answer: Answer | undefined, shown: CardState): boolean {
+    return isWaiting(card, answer) && WAITING_STATES.has(shown);
+  }
+
   /** Cards that match the words and the filters, best match first, and newest change first when no words are given.
    * An empty query, or `*`, lists every card the filters match. `nextCursor` continues a longer list. */
-  search(query: string, filters: SearchFilters = {}): SearchPage {
+  search(query: string, filters: SearchFilters = {}, caller?: Caller): SearchPage {
     const words = String(query ?? '').trim();
     // No words list every card, so an agent can ask for the open cards without inventing a word for them.
     const text = /^\*+$/.test(words) ? '' : words;
@@ -4469,7 +4479,9 @@ export class Inbox {
     const found = text
       ? this.store.search(text, Number.MAX_SAFE_INTEGER).map((h) => this.store.get<Card>('cards', h.card)).filter((c): c is Card => !!c)
       : this.store.list<Card>('cards').sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : -1));
-    const cards = named && !found.some((c) => c.id === named.id) ? [named, ...found] : found;
+    const all = named && !found.some((c) => c.id === named.id) ? [named, ...found] : found;
+    // The waiting lookup answers one credential's own cards, as the open-card list does. Other searches span every session.
+    const cards = filters.waiting && caller?.role === 'agent' ? all.filter((c) => c.token === caller.token) : all;
     return this.pageOf(cards, filters, 20);
   }
 
@@ -4484,6 +4496,7 @@ export class Inbox {
   private pageOf(cards: Card[], filters: SearchFilters, defaultLimit?: number): SearchPage {
     if (filters.state !== undefined && !CARD_STATES.has(filters.state)) throw new InboxError(400, `state must be one of ${[...CARD_STATES].join(', ')}`);
     checkFeedbackFilter(filters.triageFeedback);
+    if (filters.waiting && filters.state !== undefined) throw new InboxError(400, 'waiting and state cannot go together: waiting already names the states an agent still waits on');
     const offset = readCursor(filters.cursor);
     const asked = filters.limit ?? defaultLimit;
     if (asked !== undefined && (!Number.isInteger(asked) || asked < 1)) throw new InboxError(400, 'limit must be a whole number of results');
@@ -4506,7 +4519,9 @@ export class Inbox {
   /** Whether a card passes every filter given. A search and the cards listing filter the same way. */
   private matchesFilters(card: Card, answer: Answer | undefined, f: SearchFilters, levels = this.priorities()): boolean {
     if (f.answered && !answer) return false;
-    if (f.state !== undefined && this.shownState(card, this.store.get<Presence>('presence', card.agent), answer) !== f.state) return false;
+    const shown = this.shownState(card, this.store.get<Presence>('presence', card.agent), answer);
+    if (f.state !== undefined && shown !== f.state) return false;
+    if (f.waiting && !this.stillWaits(card, answer, shown)) return false;
     for (const tag of f.tags ?? []) {
       // The priority key is the inbox's, and reads the level the queue shows rather than a tag, so a card can never carry
       // a level of its own beside the one it was posted with.
@@ -4521,7 +4536,7 @@ export class Inbox {
       if (at >= 0 && card.tags[key] !== tag.slice(at + 1)) return false;
     }
     // A session name is what the person sees on the card, and the agent id is what the client knows.
-    if (f.agent !== undefined && card.agent !== f.agent && ![card.origin?.name, card.origin?.handle].some((v) => (v ?? '').toLowerCase().includes(f.agent!.toLowerCase()))) return false;
+    if (f.agent !== undefined && card.agent !== f.agent && (f.waiting || ![card.origin?.name, card.origin?.handle].some((v) => (v ?? '').toLowerCase().includes(f.agent!.toLowerCase())))) return false;
     if (f.since !== undefined || f.before !== undefined) {
       const inside = (t: number): boolean => (f.since === undefined || t >= f.since) && (f.before === undefined || t <= f.before);
       if (!inside(card.createdAt) && !inside(card.updatedAt)) return false;
@@ -5251,6 +5266,8 @@ export class Inbox {
    * others while the storage is past its headroom, at most PURGE_BATCH a pass. It removes what `reset` removes for each. */
   async purge(): Promise<{ removed: number }> {
     const now = this.now();
+    // Set before any work, so a pass that throws leaves a retry, and room is never due now at every call.
+    if (this.needsRoom()) this.store.put('meta', PURGE_CONTINUE, { at: now + ROOM_RETRY_MS });
     const files: string[] = [];
     const queue = this.purgeQueue();
     let removed = 0;
@@ -5266,11 +5283,11 @@ export class Inbox {
       files.push(...this.drop(card));
       removed++;
     }
-    // A pass that filled its batch leaves more to delete, due at once; one that finished deletes the moment, so a
-    // later pass that frees nothing waits a minute rather than waking every 50 ms.
+    // A pass that filled its batch leaves more to delete, due at once. One that left the storage full keeps the retry it
+    // set as it started, and one that finished deletes the moment.
     const earlier = this.store.get<{ at: number }>('meta', PURGE_CONTINUE);
     if (removed >= PURGE_BATCH) this.store.put('meta', PURGE_CONTINUE, { at: now });
-    else if (earlier) this.store.delete('meta', PURGE_CONTINUE);
+    else if (earlier && !this.needsRoom()) this.store.delete('meta', PURGE_CONTINUE);
     // Every record goes before the first await, so no request sees half a batch.
     if (removed) this.emit({ type: 'change', card: '' });
     // The records are gone already, so a failed delete must not stop the alarm that called this. R2 deletes the file

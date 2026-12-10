@@ -25,7 +25,7 @@ import { agentHandle } from './agent-handle.ts';
 import { CardAsks } from '../card-asks.ts';
 import { envRequireCard, holdsCard, minuteMs, NO_CARD, ruleFromView } from '../require-card.ts';
 import { fileStore, stretchFile } from './card-stretch.ts';
-import { channelEnabled, harnessArgs } from './channel-flag.ts';
+import { channelEnabled, channelOffNote, harnessArgs } from './channel-flag.ts';
 import { boxState, runHerdr } from '../herdr/approve.ts';
 import { herdrPlace, workspaceWatch } from '../herdr/place.ts';
 import { cardTools } from '../tools.ts';
@@ -69,6 +69,8 @@ const reported = () => {
 // Claude Code discards every channel notification of a session started without one of its two channels options, so
 // the inbox shows that this session cannot receive an answer. An unreadable command line claims nothing.
 const channelOff = channelEnabled(harnessArgs(process.ppid)) === false;
+/** The sentence a post ends with in a session whose channel is off, which says whether an answer can still reach it. */
+const channelOffSentence = channelOffNote(process.env['CLAUDE_PLUGIN_ROOT'], Boolean(pane));
 /** How long a pushed answer waits in the transcript before the channel sends it again. */
 const retryMs = Number(process.env['YOUR_ATTENTION_CHANNEL_RETRY_MS']);
 const RETRY_MS = retryMs > 0 ? retryMs : 60_000;/** A client that never asks for a tool still gets its answers, so a push waits for registration at most this long. */
@@ -126,7 +128,9 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
       const delivery = await grantDelivery();
       return delivery.state === 'environment' ? undefined : delivery.text;
     };
-    const answer = text(await runTool({ inbox: need(), secrets, agent, origin: place, arrival: 'as a channel event', deliverGrants: deliver, asked: () => answeringAsk }, req.params.name, args));
+    const arrival = channelOff ? 'on the card in the inbox' : 'as a channel event';
+    const reply = await runTool({ inbox: need(), secrets, agent, origin: place, arrival, deliverGrants: deliver, asked: () => answeringAsk }, req.params.name, args);
+    const answer = text(channelOff && req.params.name === 'card_post' ? `${reply} ${channelOffSentence}` : reply);
     // A card that asks for a secret opens the socket too, so the hook can refuse a command that reads the name before
     // the person answers. A failure is logged and does not fail the post.
     // The open is awaited: the person answers, and the session's next command reads the name, so a command that arrives
