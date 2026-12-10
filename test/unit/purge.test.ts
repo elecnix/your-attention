@@ -21,6 +21,15 @@ function setup() {
   return { inbox, clock, store, blobs };
 }
 
+/** A store that holds one large answered card on show, which the purge never deletes, and the inbox that wrote it. */
+async function answeredOnShow() {
+  const { store, clock, blobs } = setup();
+  const filler = new Inbox(store, clock.now, blobs);
+  filler.postCard(agent, { id: 'answered', agent: 's1', title: 'q', text: 'x'.repeat(10_000) });
+  await filler.answer('answered', {});
+  return { store, clock, blobs, filler };
+}
+
 const exists = (inbox: Inbox, id: string): boolean => { try { inbox.getCard(id); return true; } catch { return false; } };
 
 describe('the purge of old cards', () => {
@@ -136,10 +145,7 @@ describe('the purge of old cards', () => {
   });
 
   it('asks for room at once only until a pass starts, so a pass that throws waits for its retry', async () => {
-    const { store, clock, blobs } = setup();
-    const filler = new Inbox(store, clock.now, blobs);
-    filler.postCard(agent, { id: 'answered', agent: 's1', title: 'q', text: 'x'.repeat(10_000) });
-    await filler.answer('answered', {});
+    const { store, clock, blobs, filler } = await answeredOnShow();
     filler.postCard(agent, { id: 'waiting', agent: 's1', title: 'q' });
     const inbox = new Inbox(store, clock.now, blobs, { storageLimitBytes: store.bytes() });
     assert.equal(inbox.nextDeadline(), clock.now(), 'a full inbox asks for room at once');
@@ -156,10 +162,7 @@ describe('the purge of old cards', () => {
   });
 
   it('keeps an answered card on show even when the storage limit is near', async () => {
-    const { store, clock, blobs } = setup();
-    const filler = new Inbox(store, clock.now, blobs);
-    filler.postCard(agent, { id: 'answered', agent: 's1', title: 'q', text: 'x'.repeat(10_000) });
-    await filler.answer('answered', {});
+    const { store, clock, blobs } = await answeredOnShow();
     const inbox = new Inbox(store, clock.now, blobs, { storageLimitBytes: store.bytes() });
     assert.equal(inbox.nextDeadline(), undefined);
     assert.deepEqual(await inbox.purge(), { removed: 0 });
