@@ -211,6 +211,20 @@ describe('a remark keeps its whole quote', () => {
     assert.equal(saved?.suffix, ' after the real end');
   });
 
+  it('never cuts through a character that takes two code units, such as an emoji', async () => {
+    // The 1,000th code unit is the first half of an emoji, and the 1,000th from the end is the second half of another.
+    const quote = `${'a'.repeat(999)}😀${'b'.repeat(3000)}😀${'c'.repeat(999)}`;
+    const saved = await stored({ quote, text: 'Emoji at both cuts.' });
+    assert.deepEqual(cutQuote(quote), { quote: saved?.quote, quoteEnd: saved?.quoteEnd, omitted: saved?.omitted });
+    assert.equal(saved?.quote, 'a'.repeat(999));
+    assert.equal(saved?.quoteEnd, 'c'.repeat(999));
+    assert.equal(saved!.quote.length + saved!.omitted! + saved!.quoteEnd!.length, quote.length);
+    // The agent's line cuts its own two ends the same way.
+    const shown = remarkLine({ quote: `${'a'.repeat(119)}😀${'b'.repeat(400)}`, text: 't' });
+    // No half of a surrogate pair stands alone in it.
+    assert.doesNotMatch(shown, /[\uD800-\uDFFF]/u);
+  });
+
   it('cuts on the page the same way the inbox cuts', () => {
     const quote = `A${paragraph(4998)}Z`;
     assert.deepEqual(cutQuote(quote), { quote: quote.slice(0, 1000), quoteEnd: quote.slice(-1000), omitted: 3000 });
@@ -255,6 +269,9 @@ describe('a remark says where on the card it is', () => {
     assert.deepEqual(saved?.where, where);
     const span = { field: 'body', kind: 'table', row: 1, column: 'Step', rowEnd: 2, columnEnd: 'Owner' } as const;
     assert.deepEqual((await stored({ quote: 'Back up | Ana\nMigrate | Bilal', where: span, text: 'Both.' }))?.where, span);
+    // A selection from the header row down into the rows below it has an end row and no start row.
+    const fromHeader = { field: 'body', kind: 'table', column: 'Status', rowEnd: 1, columnEnd: 'Step' } as const;
+    assert.deepEqual((await stored({ quote: 'Status\nBack up', where: fromHeader, text: 'From the header.' }))?.where, fromHeader);
     for (const kind of ['paragraph', 'heading', 'list', 'code'] as const) {
       assert.deepEqual((await stored({ quote: 'step', where: { field: 'text', kind }, text: 'x' }))?.where, { field: 'text', kind });
     }
@@ -272,6 +289,7 @@ describe('a remark says where on the card it is', () => {
     await bad({ field: 'body', kind: 'table', column: 'c'.repeat(121) }, /comment 1: where\.column/);
     await bad({ field: 'body', kind: 'table', row: 0 }, /comment 1: where\.row/);
     await bad({ field: 'body', kind: 'table', row: 2, rowEnd: 2 }, /comment 1: where\.rowEnd/);
+    await bad({ field: 'body', kind: 'table', rowEnd: 0 }, /comment 1: where\.rowEnd/);
     await bad({ field: 'body', kind: 'paragraph', row: 2 }, /comment 1: where\.row/);
     await bad({ kind: 'table' }, /comment 1: where\.field/);
     await bad({ field: 'f'.repeat(65) }, /comment 1: where\.field/);
@@ -302,6 +320,7 @@ describe('the line the agent reads', () => {
       [{ field: 'body', kind: 'table', column: 'Owner' }, 'the body, table, column "Owner"'],
       [{ field: 'body', kind: 'table', row: 1, column: 'Step', rowEnd: 2, columnEnd: 'Owner' }, 'the body, table rows 1 to 2, columns "Step" to "Owner"'],
       [{ field: 'q2' }, 'field [q2]'],
+      [{ field: 'body', kind: 'table', column: 'Step', rowEnd: 2, columnEnd: 'Owner' }, 'the body, table header to row 2, columns "Step" to "Owner"'],
     ];
     for (const [where, words] of places) assert.equal(remarkLine({ quote: 'x', text: 't', where }), `Comment on ${words}, on "x": t`);
   });

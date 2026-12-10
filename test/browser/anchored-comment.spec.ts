@@ -720,6 +720,15 @@ test('a remark on table cells keeps the cells apart and says which table, row an
   await expect(note).toContainText('Comment on the text, under "Staging", table row 1, columns "Owner" to "Status", on "');
 });
 
+test('a remark from a table header into the rows below it says the row it ends in', async ({ page }) => {
+  const card = await openCard(page, TWO_TABLES);
+  await remarkOn(page, PRODUCTION, 'StatusBack up', 'Header and first row.');
+  await page.getByRole('button', { name: 'Send answer' }).click();
+  await expect.poll(() => sentPlaces(card.id)).toEqual([
+    { quote: 'Status\nBack up', where: { field: 'text', under: 'Production', kind: 'table', column: 'Status', rowEnd: 1, columnEnd: 'Step' } },
+  ]);
+});
+
 test('a remark over two paragraphs keeps the line between them, and finds its words after a revision', async ({ page }) => {
   const card = await openCard(page, TWO_PARAGRAPHS);
   await remarkOn(page, '.focus-card .card-text', 'database.Then we migrate', 'Not in that order.');

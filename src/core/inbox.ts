@@ -5688,14 +5688,29 @@ function quoteParts(o: Record<string, unknown>, at: string): Pick<AnchoredCommen
   if (!hasEnd) {
     if (omitted !== undefined) throw new InboxError(400, `${at}: omitted counts the characters between quote and quoteEnd, so it comes only with quoteEnd`);
     if (quote.length <= MAX_ANCHORED_QUOTE_CHARS) return { quote };
-    return { quote: quote.slice(0, QUOTE_SIDE_CHARS), quoteEnd: quote.slice(-QUOTE_SIDE_CHARS), omitted: quote.length - 2 * QUOTE_SIDE_CHARS };
+    const head = headOf(quote, QUOTE_SIDE_CHARS);
+    const tail = tailOf(quote, QUOTE_SIDE_CHARS);
+    return { quote: head, quoteEnd: tail, omitted: quote.length - head.length - tail.length };
   }
   if (typeof omitted !== 'number' || !Number.isSafeInteger(omitted) || omitted < 1) throw new InboxError(400, `${at}: omitted must be the number of characters between quote and quoteEnd, at least 1`);
   const end = plainLines(String(o['quoteEnd'] ?? '')).trimEnd();
   if (!end) throw new InboxError(400, `${at}: quoteEnd is the end of a cut quote, and it cannot be empty`);
-  const head = quote.slice(0, QUOTE_SIDE_CHARS);
-  const tail = end.slice(-QUOTE_SIDE_CHARS);
+  const head = headOf(quote, QUOTE_SIDE_CHARS);
+  const tail = tailOf(end, QUOTE_SIDE_CHARS);
   return { quote: head, quoteEnd: tail, omitted: omitted + (quote.length - head.length) + (end.length - tail.length) };
+}
+
+/** The first `n` code units of a text, or one fewer where the last would be the first half of a surrogate pair, so a cut
+ * never splits a character such as an emoji. web/answers.js cuts the same way. */
+function headOf(text: string, n: number): string {
+  const c = text.charCodeAt(n - 1);
+  return text.slice(0, text.length > n && c >= 0xd800 && c <= 0xdbff ? n - 1 : n);
+}
+
+/** The last `n` code units of a text, or one fewer where the first would be the second half of a surrogate pair. */
+function tailOf(text: string, n: number): string {
+  const c = text.charCodeAt(text.length - n);
+  return text.length > n && c >= 0xdc00 && c <= 0xdfff ? text.slice(1 - n) : text.slice(-n);
 }
 
 /** Where on the card a remark is, as the page read it. Every key is checked, so the agent's line names only what the page
@@ -5733,7 +5748,8 @@ function remarkPlace(v: unknown, at: string): RemarkPlace {
   for (const [key, value] of [['row', first], ['column', column], ['rowEnd', last], ['columnEnd', columnEnd]] as const) {
     if (value !== undefined && kind !== 'table') throw new InboxError(400, `${at}.${key} comes only with kind table`);
   }
-  if (last !== undefined && (first === undefined || last <= first)) throw new InboxError(400, `${at}.rowEnd must follow row, past it`);
+  // A selection that starts in the header row has no row, and may still end in a row below it.
+  if (last !== undefined && first !== undefined && last <= first) throw new InboxError(400, `${at}.rowEnd must be past row`);
   if (columnEnd !== undefined && (column === undefined || columnEnd === column)) throw new InboxError(400, `${at}.columnEnd must follow column, and differ from it`);
   if (first !== undefined) place.row = first;
   if (column) place.column = column;

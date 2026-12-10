@@ -495,11 +495,19 @@ const QUOTE_SIDE = 1000;
 const SHOWN_WHOLE = 300;
 const SHOWN_SIDE = 120;
 
+/** The first `n` code units of a text, or one fewer where the last would be the first half of a surrogate pair, so a cut
+ * never splits a character such as an emoji. */
+const headOf = (text, n) => { const c = text.charCodeAt(n - 1); return text.slice(0, text.length > n && c >= 0xd800 && c <= 0xdbff ? n - 1 : n); };
+/** The last `n` code units of a text, or one fewer where the first would be the second half of a surrogate pair. */
+const tailOf = (text, n) => { const c = text.charCodeAt(text.length - n); return text.length > n && c >= 0xdc00 && c <= 0xdfff ? text.slice(1 - n) : text.slice(-n); };
+
 /** A selection as a remark keeps it: whole up to MAX_QUOTE characters, or else its two ends and how many characters lie
  * between them, so the three add up to the selection's length. */
 export function cutQuote(quote) {
   if (quote.length <= MAX_QUOTE) return { quote };
-  return { quote: quote.slice(0, QUOTE_SIDE), quoteEnd: quote.slice(-QUOTE_SIDE), omitted: quote.length - 2 * QUOTE_SIDE };
+  const head = headOf(quote, QUOTE_SIDE);
+  const tail = tailOf(quote, QUOTE_SIDE);
+  return { quote: head, quoteEnd: tail, omitted: quote.length - head.length - tail.length };
 }
 
 /** A remark's quote as the agent and the person read it: whole when it is short, and otherwise its first and last
@@ -507,8 +515,8 @@ export function cutQuote(quote) {
 export function shownQuote(c) {
   const total = c.quote.length + (c.omitted || 0) + (c.quoteEnd ? c.quoteEnd.length : 0);
   if (!c.quoteEnd && total <= SHOWN_WHOLE) return c.quote;
-  const head = c.quote.slice(0, SHOWN_SIDE);
-  const tail = (c.quoteEnd || c.quote).slice(-SHOWN_SIDE);
+  const head = headOf(c.quote, SHOWN_SIDE);
+  const tail = tailOf(c.quoteEnd || c.quote, SHOWN_SIDE);
   return `${head} [… ${(total - head.length - tail.length).toLocaleString('en-US')} characters …] ${tail}`;
 }
 
@@ -531,7 +539,9 @@ export function placeWords(where) {
   const parts = [FIELD_WORDS[where.field] || `field [${where.field}]`];
   if (where.under) parts.push(`under "${where.under}"`);
   if (where.kind === 'table') {
-    const rows = where.row === undefined ? '' : where.rowEnd === undefined ? ` row ${where.row}` : ` rows ${where.row} to ${where.rowEnd}`;
+    // A selection that starts in the header row has no row of its own, and may end in one below it.
+    const rows = where.row === undefined ? (where.rowEnd === undefined ? '' : ` header to row ${where.rowEnd}`)
+      : where.rowEnd === undefined ? ` row ${where.row}` : ` rows ${where.row} to ${where.rowEnd}`;
     const columns = where.column === undefined ? '' : where.columnEnd === undefined ? `column "${where.column}"` : `columns "${where.column}" to "${where.columnEnd}"`;
     if (!rows && !columns) parts.push('in a table');
     else parts.push(`table${rows}`, ...(columns ? [columns] : []));

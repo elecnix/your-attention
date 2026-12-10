@@ -232,7 +232,8 @@ function placeOfSelection(startNode, endNode) {
     const endCell = endNode.parentElement?.closest(CELL);
     if (endCell && endCell !== cell && endCell.closest('table') === cell.closest('table')) {
       const end = cellPlace(endCell);
-      if (where.row !== undefined && end.row !== undefined && end.row > where.row) where.rowEnd = end.row;
+      // A selection that starts in the header row ends in a body row past it.
+      if (end.row !== undefined && (where.row === undefined || end.row > where.row)) where.rowEnd = end.row;
       if (where.column !== undefined && end.column !== undefined && end.column !== where.column) where.columnEnd = end.column;
     }
   } else if (el.closest('pre')) where.kind = 'code';
