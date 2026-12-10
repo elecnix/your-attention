@@ -38,6 +38,15 @@ async function load(): Promise<Mermaid> {
   return mermaid;
 }
 
+/** The diagram type mermaid detects, such as sequence, so a crash that a later mermaid brings names the parser it hit. */
+function diagramType(mermaid: Mermaid, source: string): string {
+  try {
+    return mermaid.detectType(source);
+  } catch {
+    return 'undetected';
+  }
+}
+
 async function parse(source: string): Promise<string | undefined> {
   const mermaid = await (loading ??= load());
   // The page refuses to draw a diagram over maxTextSize, and the parser does not check it.
@@ -49,7 +58,7 @@ async function parse(source: string): Promise<string | undefined> {
   } catch (e) {
     const fault = mermaidFault(e);
     // A crash lets the diagram through: the page draws it, and a page that cannot sends the card back to its agent.
-    if (fault === undefined) log(`mermaid ${MERMAID_VERSION} crashed on a diagram of ${source.length} characters, which goes to the page unchecked:`, `${(e as Error).name}: ${(e as Error).message}`);
+    if (fault === undefined) log(`mermaid ${MERMAID_VERSION} crashed on a ${diagramType(mermaid, source)} diagram of ${source.length} characters, which goes to the page unchecked:`, `${(e as Error).name}: ${(e as Error).message}`);
     return fault;
   }
 }

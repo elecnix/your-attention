@@ -134,14 +134,14 @@ describe('a crash inside mermaid', () => {
     assert.match((await checkMermaid('sequenceDiagram\n  participant X\n  X->>: hi')) ?? '', /Parse error on line 3/);
   });
 
-  it('writes the crash to the mermaid-check log, with the mermaid version', async () => {
+  it('writes the crash to the mermaid-check log, with the mermaid version, the diagram type and the error', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-mermaid-'));
     const before = process.env['YOUR_ATTENTION_HOME'];
     process.env['YOUR_ATTENTION_HOME'] = home;
     try {
       assert.equal(await checkMermaid('sequenceDiagram\nbox Log\nparticipant L\nend\nL->>L: logged'), undefined);
       const line = fs.readFileSync(path.join(home, 'mermaid-check.log'), 'utf8');
-      assert.match(line, new RegExp(`mermaid ${MERMAID_VERSION.replace(/\./g, '\\.')} crashed .*ReferenceError: window is not defined`));
+      assert.match(line, new RegExp(`mermaid ${MERMAID_VERSION.replace(/\./g, '\\.')} crashed on a sequence diagram .*ReferenceError: window is not defined`));
     } finally {
       if (before === undefined) delete process.env['YOUR_ATTENTION_HOME'];
       else process.env['YOUR_ATTENTION_HOME'] = before;
