@@ -88,6 +88,35 @@ test('a message the lock refused goes again once the client opens the inbox', as
   h.track(ctl, false);
 });
 
+test('a message survives a frame between it and the locked frame, and goes again after the open', async () => {
+  // The stand-in sends one frame of its own between the client's message and the locked frame that answers it.
+  const noisy = await sealedStub({ key: KEY, upstream: h.server.url, unrelatedBeforeLock: true });
+  const ctl = new AbortController();
+  try {
+    await new Client({ url: noisy.url, token: h.agentToken, key: KEY }).list();
+    const c = new Client({ url: noisy.url, token: h.agentToken, key: KEY });
+    let cwd = '/repo/one';
+    const events: AgentEvent[] = [];
+    void c.stream('sealed-kept', (e) => { events.push(e); }, ctl.signal, 'auto', { origin: () => ({ cwd }), originEveryMs: 50 });
+    await until(() => events.find((e) => e.type === 'hello'), 10_000, 'the first connection');
+    const mark = noisy.calls.length;
+    noisy.lock();
+    cwd = '/repo/two';
+    const after = (): string[] => noisy.calls.slice(mark).map((x) => `${x.method} ${x.route}`);
+    await until(() => {
+      const seen = after();
+      const sent = seen.indexOf('WS origin');
+      const unrelated = seen.indexOf('UNRELATED /v1/ws', sent);
+      const lockedFrame = seen.indexOf('LOCKED /v1/ws', unrelated);
+      const opened = seen.indexOf('POST /v1/key/open', lockedFrame);
+      return sent >= 0 && unrelated > sent && lockedFrame > unrelated && opened > lockedFrame && seen.indexOf('WS origin', opened) > opened || undefined;
+    }, 10_000, () => `origin, an unrelated frame, locked, open, origin again; saw ${after().join(', ')}`);
+  } finally {
+    ctl.abort();
+    await noisy.close();
+  }
+});
+
 test('a locked frame that meets a key the inbox refuses ends the stream with the sentence that says so', async () => {
   const wrong = 'B'.repeat(42) + 'A';
   // Another client opens the inbox, so this one connects without opening it, and meets the lock on its socket.

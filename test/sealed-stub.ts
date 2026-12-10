@@ -25,7 +25,7 @@ export interface SealedStub {
   close(): Promise<void>;
 }
 
-export async function sealedStub(opts: { key: string; sealed?: boolean; relockAfterOpen?: boolean; other428?: boolean; upstream?: string; id?: string; infoDelayMs?: number }): Promise<SealedStub> {
+export async function sealedStub(opts: { key: string; sealed?: boolean; relockAfterOpen?: boolean; other428?: boolean; upstream?: string; id?: string; infoDelayMs?: number; unrelatedBeforeLock?: boolean }): Promise<SealedStub> {
   const sealed = opts.sealed ?? true;
   const sockets = new Set<net.Socket>();
   const streams = new Set<http.ServerResponse>();
@@ -167,7 +167,12 @@ export async function sealedStub(opts: { key: string; sealed?: boolean; relockAf
         const text = String(d);
         const type = typeOf(text);
         stub.calls.push({ method: 'WS', route: type });
-        if (stub.locked && type !== 'ping') { locked(client); return; }
+        if (stub.locked && type !== 'ping') {
+          // A frame of the server's own, which says nothing about the message the client just sent.
+          if (opts.unrelatedBeforeLock) { client.send('{"type":"presence","agent":"stub","origin":{"name":"elsewhere"}}'); stub.calls.push({ method: 'UNRELATED', route: '/v1/ws' }); }
+          locked(client);
+          return;
+        }
         if (up.readyState === WebSocket.OPEN) up.send(text); else early.push(text);
       });
       const end = (): void => { relays.delete(relay); up.terminate(); client.terminate(); };

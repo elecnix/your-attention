@@ -774,8 +774,9 @@ export class Client {
           });
           return;
         }
-        // A pong or a beat comes without waking the inbox, so neither shows that the last message went through.
-        if (ev?.type !== 'pong' && ev?.type !== 'beat') last = undefined;
+        // The last message stays until a newer one replaces it, rather than ending with any frame. Auth and origin do
+        // the same thing when they arrive twice, so a message sent again after a later lock is harmless, while a frame
+        // between the message and the locked frame would otherwise lose it.
         // A beat only says the stream is alive, as it does over the event stream and the long-poll, so it never reaches
         // the caller as an agent event.
         if (ev && typeof ev === 'object' && ev.type !== 'pong' && ev.type !== 'error' && ev.type !== 'beat') deliver(ev as AgentEvent).catch(() => ws.close());
