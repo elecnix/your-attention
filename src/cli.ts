@@ -9,7 +9,7 @@ import { herdrPlace } from './integrations/herdr/place.ts';
 import { parseTagsFlag } from './integrations/tags.ts';
 import { base32Encode, keyChecksum, readKey, verifyTotp } from './core/otp.ts';
 import { sealValue } from './core/sealed.ts';
-import { inboxFetch, isInboxKey, keyAddress, KeyMissing, login, pairWithInbox } from './inbox-key.ts';
+import { inboxFetch, isInboxKey, keyAddress, KeyMissing, KeyRefused, login, pairWithInbox, StillLocked } from './inbox-key.ts';
 import type { Option, Priority, PublicSubscription } from './core/types.ts';
 import type { ReassignInbox } from './integrations/bellwether/watch.ts';
 import { homeDir, readHome, writePrivate } from './node/home.ts';
@@ -28,6 +28,14 @@ const HELP = helpText(homeDir());
 const SERVE_OPTIONS = { port: { type: 'string', default: '4815' }, host: { type: 'string', default: '::' }, 'no-mdns': { type: 'boolean', default: false }, relay: { type: 'string' }, 'relay-key-env': { type: 'string', default: 'YOUR_ATTENTION_RELAY_KEY' } } as const;
 
 const [command, ...rest] = process.argv.slice(2);
+
+// A sealed inbox that this machine cannot open is one sentence the person acts on, never a stack. Any other failure
+// keeps the report Node prints for it.
+process.on('uncaughtException', (e) => {
+  if (e instanceof KeyMissing || e instanceof KeyRefused || e instanceof StillLocked) console.error(e.message);
+  else console.error(e);
+  process.exit(1);
+});
 
 function fail(message: string): never {
   console.error(message);

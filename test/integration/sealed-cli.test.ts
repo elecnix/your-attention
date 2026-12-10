@@ -49,7 +49,7 @@ test('login keeps the key beside the token, and the machine then posts to a lock
     stub.lock();
     const refused = await m.run('post', '--agent', 'cli-a', '--title', 'Before the key?');
     assert.notEqual(refused.code, 0);
-    assert.match(refused.stderr, new RegExp(KEY_MISSING.replace(/[.*+?^${}()|[\]\\`]/g, '\\$&')));
+    assert.equal(refused.stderr.trim(), KEY_MISSING, 'one sentence, no stack');
     const r = await m.run('login', `${stub.url}/#k=${KEY}`);
     assert.equal(r.code, 0, r.stderr);
     assert.equal(r.stdout.includes(KEY), false);
