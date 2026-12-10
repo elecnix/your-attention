@@ -337,8 +337,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     if (method === 'GET' && a === 'info') return json({ name: 'your-attention', ...inbox.build, kind: inbox.kind, protocol: PROTOCOL_VERSION, id: inbox.id(), pair: '/v1/pair', checks: inbox.checks(), ...(options.seal?.status() ?? { sealed: false, locked: false }) });
     if (method === 'POST' && a === 'pair' && !b) {
       if (inbox.storageFull()) return json({ error: 'this inbox is full' }, 507);
-      const body = await readJson<{ name?: string; role?: Role; hosts?: unknown; machines?: unknown }>(req, BODY_LIMIT.open);
-      const p = inbox.requestPairing(String(body.name ?? ''), body.role ?? 'agent', body.hosts, body.machines);
+      const body = await readJson<{ name?: string; role?: Role; hosts?: unknown; machines?: unknown; publicKey?: unknown }>(req, BODY_LIMIT.open);
+      const p = inbox.requestPairing(String(body.name ?? ''), body.role ?? 'agent', body.hosts, body.machines, body.publicKey);
       return json({ id: p.id, code: p.code }, 201);
     }
     if (method === 'GET' && a === 'pair' && b) return json(inbox.collectPairing(b));
@@ -859,7 +859,10 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
         const card = inbox.getCard(b);
         if (me.role !== 'owner' && card.token !== me.token) throw new InboxError(403, 'another client owns this card');
         const detail = inbox.cardDetail(b, me.role === 'owner');
-        return json(me.role === 'owner' && servesFiles(card) ? { ...detail, card: { ...detail.card, localFiles: true } } : detail);
+        // A pending pairing card carries the session's public key, which the owner's client seals the inbox key to.
+        const publicKey = me.role === 'owner' ? inbox.pairingPublicKey(b) : undefined;
+        const shown = publicKey ? { ...detail, card: { ...detail.card, publicKey } } : detail;
+        return json(me.role === 'owner' && servesFiles(card) ? { ...shown, card: { ...shown.card, localFiles: true } } : shown);
       }
       if (method === 'GET' && c === 'file') {
         owner();
@@ -892,6 +895,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
             version: body['version'] as number | undefined,
             by: me,
             revokeSecrets: body['revokeSecrets'] as string[] | undefined,
+            pairingKey: body['key'],
           });
           // The owner's answer types each approval it turned on into its pane before it returns, and carries how each went.
           return json(saved);

@@ -79,6 +79,16 @@ describe('a sealed hosted inbox', () => {
     assert.equal(detail.answer?.values?.choice, 'o1');
   });
 
+  it('answers a pairing request with 428 while locked, since its card is sealed, and pairs once a client opens it', async () => {
+    const { rt, owner, key } = await sealed();
+    const obj = rt.make();
+    const refused = await call(obj, 'POST', '/v1/pair', undefined, { name: 'new laptop' });
+    assert.equal(refused.status, 428);
+    assert.equal(((await refused.json()) as { need?: string }).need, 'key');
+    assert.equal((await call(obj, 'POST', '/v1/key/open', owner, { key })).status, 204);
+    assert.equal((await call(obj, 'POST', '/v1/pair', undefined, { name: 'new laptop' })).status, 201);
+  });
+
   it('answers 409 to an open of an inbox that is not sealed, and needs a token to open one', async () => {
     const rt = runtime();
     const obj = rt.make();
@@ -143,7 +153,7 @@ describe('a sealed hosted inbox', () => {
     assert.equal((await call(obj, 'POST', '/v1/cards/c1/answer', owner, { values: { choice: word('choice') }, comment: word('comment'), comments: [{ quote: word('text'), text: word('remark') }] })).status, 200);
     assert.ok((await call(obj, 'POST', '/v1/widgets', owner, { name: 'gauge', source: `root = Text("${word('widget')}")` })).status < 300);
     await call(obj, 'POST', '/v1/guidance', owner, { replace_all_with: word('guidance'), message: 'new guidance' });
-    await call(obj, 'POST', '/v1/webhooks', owner, { hook: 'answer', url: `https://${word('hookurl')}.example/hook` });
+    await call(obj, 'POST', '/v1/webhooks', owner, { hook: 'answer.saved', url: `https://${word('hookurl')}.example/hook` });
     const vapid = ((await (await call(obj, 'GET', '/v1/push', owner)).json()) as { publicKey: string }).publicKey;
     assert.ok(vapid);
     const all = dump(rt);
@@ -166,7 +176,7 @@ describe('a sealed hosted inbox', () => {
     // Content work a locked inbox cannot do: a card whose expiry passes while it is locked.
     await call(first, 'POST', '/v1/cards', owner, { id: 'due', agent: 's1', title: 'expires', options: [{ id: 'o1', label: 'Yes' }], expiresAt: Date.now() + 60_000 });
     // Content work that a locked inbox cannot do: an answer webhook that keeps failing.
-    await call(first, 'POST', '/v1/webhooks', owner, { hook: 'answer', url: 'https://hook.example/answer' });
+    await call(first, 'POST', '/v1/webhooks', owner, { hook: 'answer.saved', url: 'https://hook.example/answer' });
     assert.equal(rt.blobs.size, 1);
     t.mock.timers.setTime(1_000_000_000 + PURGE_AFTER_MS + 60_000);
     const obj = rt.make();

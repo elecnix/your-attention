@@ -943,9 +943,13 @@ export class Inbox {
 
   /** A client asks to pair. The person sees a system card with the code. A spawner names the hosts it asks to serve,
    * and the card shows each one. */
-  requestPairing(name: string, role: Role, hosts?: unknown, machines?: unknown): Pairing {
+  requestPairing(name: string, role: Role, hosts?: unknown, machines?: unknown, publicKey?: unknown): Pairing {
     const clean = String(name || '').trim().slice(0, 80);
     if (!clean) throw new InboxError(400, 'name is required');
+    if (publicKey !== undefined) {
+      if (!publicKey || typeof publicKey !== 'object' || Array.isArray(publicKey)) throw new InboxError(400, 'publicKey must be the JSON Web Key that newSealKeys makes');
+      checkPublicKey('a pairing request', JSON.stringify(publicKey));
+    }
     if (role !== 'agent' && role !== 'owner' && role !== 'extension' && role !== 'spawner') throw new InboxError(400, 'role must be agent, owner, extension or spawner');
     if (role !== 'spawner' && (hosts !== undefined || machines !== undefined)) throw new InboxError(400, 'only a spawner pairs with hosts and machines');
     let served: string[] | undefined;
@@ -956,7 +960,7 @@ export class Inbox {
     }
     const pending = this.store.list<Pairing>('pairings').filter((p) => p.status === 'pending');
     if (pending.length >= MAX_PENDING_PAIRINGS) throw new InboxError(429, 'too many pairing requests are waiting');
-    const pairing: Pairing = { id: randomId(8), name: clean, role, code: pairingCode(), status: 'pending', createdAt: this.now(), ...(served ? { hosts: served } : {}), ...(ids?.length ? { machines: ids } : {}) };
+    const pairing: Pairing = { id: randomId(8), name: clean, role, code: pairingCode(), status: 'pending', createdAt: this.now(), ...(served ? { hosts: served } : {}), ...(ids?.length ? { machines: ids } : {}), ...(publicKey !== undefined ? { publicKey: publicKey as JsonWebKey } : {}) };
     // The request shows as a card, so it needs room before it counts as waiting.
     this.makeRoom(`pair-${pairing.id}`);
     this.store.put('pairings', pairing.id, pairing);
@@ -977,17 +981,35 @@ export class Inbox {
     return pairing;
   }
 
-  /** The client collects its token. The secret is returned once. */
-  collectPairing(id: string): { status: Pairing['status']; token?: string } {
+  /** The client collects its token, and the inbox key the approval sealed to it when there is one. Both are returned
+   * once. */
+  collectPairing(id: string): { status: Pairing['status']; token?: string; key?: Sealed } {
     const p = this.store.get<Pairing>('pairings', id);
     if (!p) throw new InboxError(404, 'unknown pairing');
     if (p.status !== 'approved' || !p.secret) return { status: p.status };
-    const { secret, ...rest } = p;
+    const { secret, key, ...rest } = p;
     this.store.put('pairings', id, rest);
-    return { status: p.status, token: secret };
+    return { status: p.status, token: secret, ...(key ? { key } : {}) };
   }
 
-  private async resolvePairing(card: Card, answer: Answer): Promise<void> {
+  /** The public key a pending pairing sent, which the owner's client seals the inbox key to. */
+  pairingPublicKey(cardId: string): JsonWebKey | undefined {
+    if (!cardId.startsWith('pair-')) return undefined;
+    const p = this.store.get<Pairing>('pairings', cardId.slice('pair-'.length));
+    return p?.status === 'pending' ? p.publicKey : undefined;
+  }
+
+  /** Check the sealed inbox key an approval carries: only on a pending pairing card whose session sent a public key, and
+   * only with approve. */
+  private checkPairingKey(card: Card, key: unknown, values: Record<string, unknown> | undefined): Sealed {
+    const p = card.kind === 'system' && card.id.startsWith('pair-') ? this.store.get<Pairing>('pairings', card.id.slice('pair-'.length)) : undefined;
+    if (!p || p.status !== 'pending' || !p.publicKey) throw new InboxError(400, 'key goes only with the approval of a pending pairing whose session sent a public key');
+    if ([values?.['choice']].flat()[0] !== 'approve') throw new InboxError(400, 'key goes only with the choice approve');
+    if (!isSealed(key)) throw new InboxError(400, 'key must be the inbox key sealed to the pairing\'s public key with sealValue');
+    return key;
+  }
+
+  private async resolvePairing(card: Card, answer: Answer, key?: Sealed): Promise<void> {
     const id = card.id.slice('pair-'.length);
     const p = this.store.get<Pairing>('pairings', id);
     if (!p || p.status !== 'pending') return;
@@ -997,7 +1019,8 @@ export class Inbox {
       this.store.put<Pairing>('pairings', id, { ...p, status: 'approved' });
       // The person approved this client on an unlocked page, and its token stays on that machine.
       const { secret } = await this.createToken(p.name, p.role, { pinExempt: p.role === 'owner', hosts: p.hosts, ...(p.machines?.length ? { machines: p.machines } : {}) });
-      this.store.put<Pairing>('pairings', id, { ...p, status: 'approved', secret });
+      // The sealed inbox key lands with the token, so no collect ever reads one without the other.
+      this.store.put<Pairing>('pairings', id, { ...p, status: 'approved', secret, ...(key ? { key } : {}) });
       this.closeAs(card, 'resolved', `Paired ${p.name}.`);
     } else {
       this.store.put<Pairing>('pairings', id, { ...p, status: 'denied' });
@@ -3307,8 +3330,10 @@ export class Inbox {
 
   // ---- answers ----
 
-  async answer(id: string, input: { values?: Record<string, unknown>; comment?: string; comments?: AnchoredComment[]; delivery?: Delivery; version?: number; images?: (NewAttachment & { field?: string })[]; by?: Caller; revokeSecrets?: string[] }): Promise<Answer> {
+  async answer(id: string, input: { values?: Record<string, unknown>; comment?: string; comments?: AnchoredComment[]; delivery?: Delivery; version?: number; images?: (NewAttachment & { field?: string })[]; by?: Caller; revokeSecrets?: string[]; pairingKey?: unknown }): Promise<Answer> {
     const posted = this.getCard(id);
+    // The inbox key sealed to a pairing session goes to its record, never into the answer, a remark, the history or a webhook.
+    const pairingKey = input.pairingKey === undefined ? undefined : this.checkPairingKey(posted, input.pairingKey, input.values);
     // The version the person read decides the IDs the agent gets back with each value, so it must be one the card had.
     const version = Number(input.version ?? posted.version);
     if (!Number.isInteger(version) || version < 1 || version > posted.version) throw new InboxError(400, `version must be a version the card had, from 1 to ${posted.version}`);
@@ -3479,7 +3504,7 @@ export class Inbox {
     // The sentences the person approved go into their panes before the agent reads this answer, so the answer the agent
     // reads carries what became of each one. A late answer types nothing, as the inbox drops its approvals.
     if (card.kind !== 'system' && input.by) await this.sendApprovals(input.by, id);
-    if (card.kind === 'system' && card.id.startsWith('pair-')) await this.resolvePairing(card, answer);
+    if (card.kind === 'system' && card.id.startsWith('pair-')) await this.resolvePairing(card, answer, pairingKey);
     else if (card.kind === 'system' && card.requireCard) this.resolveRequireCard(card, answer);
     else if (card.kind === 'system' && card.broadcast) this.resolveBroadcast(card, answer);
     else if (card.kind === 'system' && card.id.startsWith('priorities-')) this.resolvePriorityProposal(card, answer);
