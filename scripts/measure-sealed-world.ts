@@ -10,7 +10,9 @@ export type ClientClass = new (c: { url: string; token: string; key: string }) =
 
 /** The Client of the checked-out ref, from the path of its source. */
 export async function loadClient(file: string): Promise<ClientClass> {
-  return ((await import(pathToFileURL(path.resolve(file)).href)) as { Client: ClientClass }).Client;
+  const Client = ((await import(pathToFileURL(path.resolve(file)).href)) as { Client?: ClientClass }).Client;
+  if (typeof Client !== 'function') throw new Error(`${file} exports no Client class`);
+  return Client;
 }
 
 /** The real world of the socket checks: the sealed inbox, a raw observer socket, and the shared client of the ref. */

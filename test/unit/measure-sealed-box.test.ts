@@ -7,6 +7,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { newPair, open, readPublicKey, seal, type Box } from '../../scripts/measure-sealed-box.ts';
 import { BOX, holder, plain, PUBLIC, stream } from '../../scripts/measure-sealed-holder.ts';
+import { loadClient } from '../../scripts/measure-sealed-world.ts';
 
 const box: Box = { url: 'https://your-attention-measure-12.sub.workers.dev/i/0123456789abcdef0123456789abcdef', token: 'owner-token-value', key: 'k'.repeat(43) };
 const dir = (): string => fs.mkdtempSync(path.join(os.tmpdir(), 'box-test-'));
@@ -90,5 +91,18 @@ describe('the holder', { skip: process.platform === 'win32' }, () => {
     assert.equal(plain('::add-mask::x'), '> ::add-mask::x');
     assert.equal(plain('  ::error::x'), '  > ::error::x');
     assert.equal(plain('a :: b'), 'a :: b');
+  });
+});
+
+describe('loadClient', () => {
+  it('names the file when the ref exports no Client class', async () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'client-test-'));
+    const file = path.join(d, 'client.ts');
+    fs.writeFileSync(file, 'export const other = 1;\n');
+    await assert.rejects(loadClient(file), /exports no Client class/);
+    // A module loads once per address, so the second case uses a file of its own.
+    const good = path.join(d, 'client-ok.ts');
+    fs.writeFileSync(good, 'export class Client {}\n');
+    assert.equal(typeof (await loadClient(good)), 'function');
   });
 });

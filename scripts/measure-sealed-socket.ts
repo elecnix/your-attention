@@ -244,7 +244,9 @@ export function notRun(why: string): SocketResult[] {
 
 export function socketTable(results: SocketResult[], clientCommit: string, serverCommit: string, ref = ''): string {
   const lines = ['### The locked frame', '', `${ref ? `Measured ref ${ref}. ` : ''}Client from commit ${clientCommit}. Server from commit ${serverCommit}. The tail of the Worker, read by the trusted job, decides each count of key opens and socket upgrades. The socket job's facts (the client's own events, the origin read-back and the close time of a card) come from code of the measured ref, so they can fail a check and cannot pass one.`, '', '| criterion | check | result | detail |', '| -- | -- | -- | -- |'];
-  for (const r of results) lines.push(`| ${r.name} | ${r.check} | ${r.status} | ${r.why} |`);
+  // `why` can hold text the measured ref wrote, so it stays on one line and cannot start a cell or a row of its own.
+  const cell = (x: string): string => x.replace(/[\r\n]+/g, ' ').replace(/\|/g, '\\|');
+  for (const r of results) lines.push(`| ${cell(r.name)} | ${cell(r.check)} | ${cell(r.status)} | ${cell(r.why)} |`);
   return lines.join('\n');
 }
 

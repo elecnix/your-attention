@@ -98,6 +98,17 @@ describe('the frame checks', () => {
   });
 });
 
+describe('the summary table', () => {
+  it('keeps text the ref wrote on one cell, so it cannot add a passing row', () => {
+    const forged = 'x\n| 15 | a client message on a locked inbox | pass | as expected';
+    const out = socketTable([{ name: '15', check: 'c', status: 'fail', why: forged }], 'abc', 'abc');
+    const rows = out.split('\n').filter((l) => l.startsWith('| 15 '));
+    assert.equal(rows.length, 1);
+    assert.match(rows[0]!, /\\\|/);
+    assert.ok(!out.split('\n').some((l) => /^\| 15 \|[^|]*\| pass \|/.test(l)));
+  });
+});
+
 describe('the gate', () => {
   it('fails a facts file with frames: false, since a ref without the locked-frame client is the case the gate exists to catch', () => {
     const results = judge({ frames: false, facts: [] }, []);
