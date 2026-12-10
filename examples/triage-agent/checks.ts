@@ -421,8 +421,9 @@ export async function classifierCheck(card: Card, cfg: ExampleConfig, run: RunCo
   if ('skipped' in first) return { check: 'Card classifier', sections: [], skipped: first.skipped };
   // The card prompt begins its rationale with the kind it found. Its verdict stands for an information card. A decision
   // card goes to the decision prompt, and when that one cannot answer, the first answer is still a judgment of the card.
+  // A rationale that names no kind at its start keeps the first verdict too, since the card prompt judges both kinds.
   let result = first;
-  if (!/^\s*information card/i.test(first.rationale ?? '')) {
+  if (/^\W*decision[\s-]+card/i.test(first.rationale ?? '')) {
     const second = await classify(DECISION_PROMPT, DECISION_QUESTION);
     if (!('skipped' in second)) result = second;
   }

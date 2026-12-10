@@ -124,7 +124,7 @@ describe('the example triage agent checks a card', () => {
     assert.equal(ruling.verdict, 'return');
     assert.match(ruling.reason, /title, line 1: Cards\.FirstPerson: Write about this agent in the third person, not 'I'\. \("I"\)/);
     assert.match(ruling.reason, /Vale, advice:\n- text, line 1: Cards\.Hedges/);
-    assert.equal(classifier.calls().length, 2, 'a vale error does not stop the classifier, which reads a decision card twice');
+    assert.equal(classifier.calls().length, 1, 'a vale error does not stop the classifier');
   });
 
   it('drops a first-person finding in an option label, which speaks in the person\'s voice, and keeps it elsewhere', async () => {
@@ -556,6 +556,23 @@ describe('the example triage agent reads its local config', () => {
   it('asks the inbox to wait for both classifier runs', () => {
     assert.equal(hookTimeoutMs({ ...DEFAULTS, classifierTimeoutMs: 150_000 }), 310_000);
     assert.equal(hookTimeoutMs({ ...DEFAULTS, classifierTimeoutMs: 1_000, valeTimeoutMs: 30_000, prStatus: false }), 40_000);
+  });
+
+  it('keeps the first verdict when the rationale names no kind at its start', async () => {
+    for (const rationale of ['The card states the goal.', 'Information-card. A lesson.', '']) {
+      const classifier = byPrompt({ verdict: 'COMPLETE', rationale, clarifyingQuestions: [] }, gap);
+      const result = await checkCard(card, config({ classifier: classifier.argv }), logger().log);
+      assert.equal(result.verdict, 'pass', rationale);
+      assert.equal(classifier.calls().length, 1, rationale);
+    }
+  });
+
+  it('reads the kind through a hyphen or leading markup', async () => {
+    for (const rationale of ['**Decision card.** Fine.', 'Decision-card. Fine.']) {
+      const classifier = byPrompt({ verdict: 'COMPLETE', rationale, clarifyingQuestions: [] }, gap);
+      await checkCard(card, config({ classifier: classifier.argv }), logger().log);
+      assert.equal(classifier.calls().length, 2, rationale);
+    }
   });
 
   it('judges an information card with the first prompt alone', async () => {
