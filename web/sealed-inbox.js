@@ -10,16 +10,24 @@ const { React } = window.__OpenUI;
 /** The inbox's address, with this browser's key after the # when it holds one. */
 export const keyedAddress = (address = location.origin + location.pathname) => addressWithKey(address, inboxKey.get());
 
-/** Drop the key from the address bar's history entry. Called only once the key is stored. */
-function dropKeyFromAddress() {
-  const hash = hashWithoutKey(location.hash);
-  if (hash !== location.hash) history.replaceState(history.state, '', location.pathname + location.search + hash);
+/** Keep this browser's key after the # of the address bar, so a bookmark made from it holds the key. A browser that holds
+ * the key and opens the address without it puts the key back. The key alone opens nothing without a sign-in. */
+export function keepKeyInAddress() {
+  const key = inboxKey.get();
+  if (!key || keyInHash(location.hash) === key) return;
+  history.replaceState(history.state, '', location.pathname + location.search + addressWithKey(hashWithoutKey(location.hash), key));
 }
+
+/** Whether the inbox holds no card yet, as the state reads it. Only such an inbox gets sealed from an address: an
+ * inbox with cards moves to a key through its own button (#514), never by itself. */
+const holdsNoCard = () => fetch(`${BASE}v1/state`).then((r) => (r.ok ? r.json() : null), () => null)
+  .then((st) => !!st && Array.isArray(st.cards) && st.cards.length === 0);
 
 /**
  * Open the inbox with the key, before the page reads anything that needs content. A key in the address seals an inbox
- * that is not sealed yet, which is how a new inbox gets its key, and opens one that is. It replaces the stored key only
- * once the inbox accepted it, and leaves the address only once stored. Without a key in the address, the stored one opens it.
+ * that is not sealed yet and holds no card, which is how a new inbox gets its key, and opens one that is sealed. It
+ * replaces the stored key only once the inbox accepted it. Without a key in the address, the stored one opens it, and
+ * the address gets the key back.
  * Answers `{ sealed, result }`, where `result` is what the open answered, `cut-short` for a `k` in the address that is not
  * a whole key, or `plain` for an inbox that is not sealed.
  */
@@ -30,16 +38,18 @@ export async function settleKey() {
   const info = await fetch(`${BASE}v1/info`).then((r) => (r.ok ? r.json() : null), () => null);
   if (!info || typeof info.sealed !== 'boolean') return { sealed: false, result: 'plain' };
   if (!info.sealed && !fromAddress) return { sealed: false, result: 'plain' };
+  if (!info.sealed && !(await holdsNoCard())) return { sealed: false, result: 'plain' };
   if (fromAddress) {
     const result = info.sealed ? await keyOpener.open(fromAddress) : await keyOpener.seal(fromAddress);
     if (result === 'open') {
-      if (inboxKey.set(fromAddress)) dropKeyFromAddress();
+      inboxKey.set(fromAddress);
       return { sealed: true, result };
     }
     // A key the inbox refused leaves the stored one in place, which may still open it.
     if (result !== 'wrong' || !inboxKey.get()) return { sealed: info.sealed, result };
   }
   const result = await keyOpener.open(inboxKey.get());
+  if (result === 'open') keepKeyInAddress();
   return { sealed: true, result: result === 'none' && cutShort ? 'cut-short' : result };
 }
 

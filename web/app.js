@@ -1,6 +1,7 @@
 // The built-in front-end. It is one client of the protocol among others:
 // it reads GET /v1/state, listens on the page WebSocket or GET /v1/events, and posts answers.
-import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api, h, notify, report, store, time, unlockToken, withUnlock } from './env.js';
+import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api, h, inboxKey, notify, report, store, time, unlockToken, withUnlock } from './env.js';
+import { addressWithKey } from './inbox-key.js';
 import { PasskeyForm, PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
 import { ImageZoomHost, ResumeSetting, StartLine, OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardHeader, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState, waitingAnswer } from './components.js';
@@ -456,7 +457,7 @@ export function App() {
       if (!m) return Promise.resolve();
       const body = m[1] === 'token' ? { token: decodeURIComponent(m[2]) } : { code: decodeURIComponent(m[2]) };
       return fetch(BASE + 'v1/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: J(body) })
-        .then(() => history.replaceState(history.state, '', location.pathname + location.hash.replace(/(^#|&)(token|signin)=[^&]*/, '$1').replace(/^#&?$/, '')));
+        .then(() => history.replaceState(history.state, '', location.pathname + location.hash.replace(/(^#|&)(token|signin)=[^&]*/, '$1').replace(/^#&?$/, '').replace(/^#&/, '#')));
     };
     let ws;
     let ping;
@@ -735,7 +736,7 @@ export function App() {
     reportedFocus.current = current ? current.id : null;
     report({ focus: reportedFocus.current, active: true });
   }
-  if (current && cardInAddress() !== current.id && !/(?:token|signin|k)=/.test(location.hash)) history.replaceState({ card: current.id }, '', cardAddress(current.id));
+  if (current && cardInAddress() !== current.id && !/(?:token|signin)=/.test(location.hash)) history.replaceState({ card: current.id }, '', cardAddress(current.id));
 
   // Focus mode. Turning it on keeps this card on screen, alone, and each card the person moves on to fills the screen the
   // same way. Turning it off gives the page back as the person left it, with one notification for the cards that arrived
@@ -1317,7 +1318,8 @@ const cardInAddress = () => {
   const m = /(?:^#|&)card=([^&]+)/.exec(location.hash);
   try { return m ? decodeURIComponent(m[1]) : null; } catch { return null; }
 };
-const cardAddress = (id) => `${location.pathname}#card=${encodeURIComponent(id)}`;
+// A sealed inbox's key stays after the #, beside the card, so the address bar always holds it.
+const cardAddress = (id) => addressWithKey(`${location.pathname}#card=${encodeURIComponent(id)}`, inboxKey.get());
 
 const QUEUE_WIDTH = 290;
 const clampWidth = (w) => Math.round(Math.min(Math.max(w, 200), Math.max(200, window.innerWidth - 360)));

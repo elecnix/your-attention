@@ -36,7 +36,7 @@ for (const size of SIZES) {
   test.describe(`on a ${size.name}`, () => {
     test.use({ viewport: size.viewport, colorScheme: 'dark' });
 
-    test('a new inbox is sealed with the key the address carries, which leaves the address once stored', async ({ page }) => {
+    test('a new inbox is sealed with the key the address carries, which stays in the address after the sign-in leaves it', async ({ page }) => {
       const stub = sealedStub();
       await stub.install(page);
       const logs: string[] = [];
@@ -46,7 +46,8 @@ for (const size of SIZES) {
       expect(stub.keyCalls).toEqual([{ path: '/v1/key', key: KEY }]);
       expect(stub.sealed).toBe(true);
       expect(await stored(page)).toBe(KEY);
-      await expect.poll(() => new URL(page.url()).hash).toBe('');
+      // The sign-in token leaves the address, and the key stays, so a bookmark from the address bar holds it.
+      await expect.poll(() => new URL(page.url()).hash).toBe(`#k=${KEY}`);
       await expect(page.locator('.bar .sealed-mark')).toBeVisible();
       await expect(page.locator('.bar .sealed-mark')).toHaveAttribute('data-tip', /^Sealed: /);
       const notice = page.getByRole('region', { name: 'Save the address of this inbox' });
@@ -58,6 +59,7 @@ for (const size of SIZES) {
       await page.reload();
       await page.locator('.bar .pill.on').waitFor();
       await expect(notice).toBeHidden();
+      expect(new URL(page.url()).hash).toBe(`#k=${KEY}`);
       keyStaysOut(stub, KEY);
       expect(logs.join('\n')).not.toContain(KEY);
     });
@@ -65,12 +67,16 @@ for (const size of SIZES) {
     test('a reload opens the locked inbox with the stored key, and the phone dialog gives the address with the key', async ({ page }) => {
       const stub = sealedStub();
       await stub.install(page);
-      await inbox.agent.post({ id: 'c1', agent: 's-seal', title: 'Ship it?', text: 'The build is green.', priority: 'now' });
       await page.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}&k=${KEY}`);
+      await page.locator('.bar .pill.on').waitFor();
+      expect(stub.sealed).toBe(true);
+      await inbox.agent.post({ id: 'c1', agent: 's-seal', title: 'Ship it?', text: 'The build is green.', priority: 'now' });
       await expect(page.locator('.card-title')).toHaveText('Ship it?');
       stub.lock();
       await page.goto(`${inbox.server.url}/`);
       await expect(page.locator('.card-title')).toHaveText('Ship it?');
+      // The bare address gets the key back, beside the card the page opened.
+      await expect.poll(() => new URL(page.url()).hash).toMatch(new RegExp(`(^#|&)k=${KEY}$`));
       expect(stub.locked).toBe(false);
       expect(stub.keyCalls.at(-1)).toEqual({ path: '/v1/key/open', key: KEY });
       await page.getByRole('button', { name: 'Open this inbox on your phone' }).click();
@@ -109,6 +115,7 @@ for (const size of SIZES) {
       await other.getByRole('button', { name: 'Open' }).click();
       await expect(other.locator('.card-title')).toHaveText('Rename the table?');
       expect(await stored(other)).toBe(KEY);
+      await expect.poll(() => new URL(other.url()).hash).toMatch(new RegExp(`(^#|&)k=${KEY}$`));
       await bare.close();
       // With the full address, a new browser opens at once.
       const full = await freshContext(browser, size.viewport);
@@ -118,7 +125,8 @@ for (const size of SIZES) {
       await third.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}&k=${KEY}`);
       await expect(third.locator('.card-title')).toHaveText('Rename the table?');
       expect(await stored(third)).toBe(KEY);
-      await expect.poll(() => new URL(third.url()).hash).not.toMatch(/(^#|&)(k|token)=/);
+      await expect.poll(() => new URL(third.url()).hash).toMatch(new RegExp(`(^#|&)k=${KEY}$`));
+      expect(new URL(third.url()).hash).not.toContain('token=');
       await full.close();
       keyStaysOut(stub, KEY);
     });
@@ -127,14 +135,18 @@ for (const size of SIZES) {
       const stub = sealedStub();
       await stub.install(page);
       const heard = inbox.listen('s-lock');
-      await inbox.agent.post({ id: 'c3', agent: 's-lock', title: 'Which port?', text: 'For the dev server.', priority: 'now' });
       await page.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}&k=${KEY}`);
+      await page.locator('.bar .pill.on').waitFor();
+      expect(stub.sealed).toBe(true);
+      await inbox.agent.post({ id: 'c3', agent: 's-lock', title: 'Which port?', text: 'For the dev server.', priority: 'now' });
       await expect(page.locator('.card-title')).toHaveText('Which port?');
       await page.locator('textarea').first().fill('Use 4816, the');
+      const opensBefore = stub.keyCalls.length;
       stub.lock();
       // The socket closed as locked: the page opens the inbox again and reconnects, with no error on screen.
       await expect.poll(() => stub.locked).toBe(false);
       await expect(page.locator('.bar .pill.on')).toBeVisible();
+      expect(stub.keyCalls.length).toBeGreaterThan(opensBefore);
       await expect(page.locator('textarea').first()).toHaveValue('Use 4816, the');
       await page.locator('textarea').first().pressSequentially(' one after 4815.');
       stub.lock();
@@ -149,6 +161,19 @@ for (const size of SIZES) {
 }
 
 test.use({ colorScheme: 'dark' });
+
+test('an address with a key never seals an inbox that holds cards already', async ({ page }) => {
+  const stub = sealedStub();
+  await stub.install(page);
+  await inbox.agent.post({ id: 'old', agent: 's-old', title: 'An older question', text: 'From before the seal.', priority: 'now' });
+  await page.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}&k=${KEY}`);
+  await expect(page.locator('.card-title')).toHaveText('An older question');
+  expect(stub.keyCalls).toEqual([]);
+  expect(stub.sealed).toBe(false);
+  expect(await stored(page)).toBe(null);
+  await expect(page.locator('.bar .sealed-mark')).toHaveCount(0);
+  keyStaysOut(stub, KEY);
+});
 
 test('approving a pairing hands the client the inbox key, sealed to the public key it sent', async ({ page }) => {
   const stub = sealedStub();

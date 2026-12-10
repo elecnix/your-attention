@@ -34,40 +34,26 @@ describe('the inbox key', () => {
     assert.equal(newKey(() => new Uint8Array(32).map((_, i) => i)), KEY);
   });
 
+  /** Each case as [input, what the function answers]. */
+  const answers = <T, R>(fn: (x: T) => R, cases: [T, R][]) => { for (const [input, want] of cases) assert.equal(fn(input), want, String(input)); };
+
   it('reads the key after the # of an address, beside a sign-in token or a card', () => {
-    assert.equal(keyInHash(`#k=${KEY}`), KEY);
-    assert.equal(keyInHash(`#token=t1.x&k=${KEY}`), KEY);
-    assert.equal(keyInHash(`#&k=${KEY}&card=c1`), KEY);
-    assert.equal(keyInHash('#token=t1.x'), null);
-    assert.equal(keyInHash('#k=short'), null);
-    assert.equal(keyInHash(`#kk=${KEY}`), null);
-    assert.equal(keyInHash(''), null);
+    answers(keyInHash, [[`#k=${KEY}`, KEY], [`#token=t1.x&k=${KEY}`, KEY], [`#&k=${KEY}&card=c1`, KEY], ['#token=t1.x', null], ['#k=short', null], [`#kk=${KEY}`, null], ['', null]]);
   });
 
   it('takes only canonical base64url: 43 characters whose last one carries no stray bits', () => {
-    assert.equal(isKey(KEY), true);
-    assert.equal(isKey(OTHER), true);
-    assert.equal(isKey(STRAY), false);
-    assert.equal(isKey(`${KEY}=`), false);
-    assert.equal(isKey(KEY.replace('A', '+')), false);
-    assert.equal(keyInHash(`#k=${STRAY}`), null);
-    assert.equal(hasKeyParam(`#k=${STRAY}`), true);
-    assert.equal(hasKeyParam('#token=t1'), false);
+    answers(isKey, [[KEY, true], [OTHER, true], [STRAY, false], [`${KEY}=`, false], [KEY.replace('A', '+'), false]]);
+    answers(keyInHash, [[`#k=${STRAY}`, null]]);
+    answers(hasKeyParam, [[`#k=${STRAY}`, true], ['#token=t1', false]]);
     for (let i = 0; i < 200; i++) assert.equal(isKey(newKey()), true);
   });
 
   it('drops only the key from the part after the #', () => {
-    assert.equal(hashWithoutKey(`#k=${KEY}`), '');
-    assert.equal(hashWithoutKey(`#&k=${KEY}`), '');
-    assert.equal(hashWithoutKey(`#token=t1.x&k=${KEY}`), '#token=t1.x');
-    assert.equal(hashWithoutKey(`#k=${KEY}&card=c1`), '#card=c1');
-    assert.equal(hashWithoutKey('#card=c1'), '#card=c1');
+    answers(hashWithoutKey, [[`#k=${KEY}`, ''], [`#&k=${KEY}`, ''], [`#token=t1.x&k=${KEY}`, '#token=t1.x'], [`#k=${KEY}&card=c1`, '#card=c1'], ['#card=c1', '#card=c1']]);
   });
 
   it('puts the key after the # of an address, never in its path or query', () => {
-    assert.equal(addressWithKey('https://h/i/abc/', KEY), `https://h/i/abc/#k=${KEY}`);
-    assert.equal(addressWithKey('https://h/i/abc/#signin=code1', KEY), `https://h/i/abc/#signin=code1&k=${KEY}`);
-    assert.equal(addressWithKey('https://h/i/abc/?x=1', KEY), `https://h/i/abc/?x=1#k=${KEY}`);
+    answers((a: string) => addressWithKey(a, KEY), [['https://h/i/abc/', `https://h/i/abc/#k=${KEY}`], ['https://h/i/abc/#signin=code1', `https://h/i/abc/#signin=code1&k=${KEY}`], ['https://h/i/abc/?x=1', `https://h/i/abc/?x=1#k=${KEY}`]]);
     assert.equal(addressWithKey('https://h/i/abc/', null), 'https://h/i/abc/');
     const url = new URL(addressWithKey('https://h/i/abc/?x=1#signin=c', KEY));
     assert.ok(!url.pathname.includes(KEY) && !url.search.includes(KEY));
