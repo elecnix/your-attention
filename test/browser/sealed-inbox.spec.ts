@@ -142,14 +142,22 @@ for (const size of SIZES) {
       await expect(page.locator('.card-title')).toHaveText('Which port?');
       await page.locator('textarea').first().fill('Use 4816, the');
       const opensBefore = stub.keyCalls.length;
+      const socketsBefore = stub.sockets;
       stub.lock();
-      // The socket closed as locked: the page opens the inbox again and reconnects, with no error on screen.
+      // The inbox keeps the socket and sends the locked frame: the page opens the inbox, with no reconnect and no error.
       await expect.poll(() => stub.locked).toBe(false);
       await expect(page.locator('.bar .pill.on')).toBeVisible();
+      expect(stub.sockets).toBe(socketsBefore);
       expect(stub.keyCalls.length).toBeGreaterThan(opensBefore);
       await expect(page.locator('textarea').first()).toHaveValue('Use 4816, the');
-      await page.locator('textarea').first().pressSequentially(' one after 4815.');
+      // A lock between two keystrokes, with its frame, changes nothing the person sees.
+      const typing = page.locator('textarea').first().pressSequentially(' one after 4815.', { delay: 40 });
+      await page.waitForTimeout(150);
       stub.lock();
+      await typing;
+      await expect.poll(() => stub.locked).toBe(false);
+      // A lock with no frame: the answer meets it as a 428, and the page opens the inbox and sends the answer again.
+      stub.lock({ frame: false });
       await page.getByRole('button', { name: 'Send answer' }).click();
       await expect.poll(() => heard.events.find((e) => e.type === 'answer')).toBeTruthy();
       const ev = heard.events.find((e) => e.type === 'answer');

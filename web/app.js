@@ -17,7 +17,7 @@ import { IS_MAC, bindCardStepKeys, bindSkipKey, inField } from './shortcuts.js';
 import { Anchors, clearRemarks, readRemarks } from './remarks.js';
 import { settingsWrites } from './settings-writes.js';
 import { answerOpen } from './otp-device.js';
-import { SaveAddress, SealedInbox, SealedMark, pairingKey, reopenIfLocked, settleKey } from './sealed-inbox.js';
+import { SaveAddress, SealedInbox, SealedMark, openLocked, pairingKey, reopenIfLocked, settleKey } from './sealed-inbox.js';
 
 const { React, createRoot } = window.__OpenUI;
 
@@ -467,6 +467,10 @@ export function App() {
       if (type === 'beat' || type === 'pong') { last = Date.now(); setUp(true); }
       if (type === 'change' || type === 'presence') refreshSoonRef.current();
       if (type === 'code') setCodeReady(true);
+      // A sealed inbox that woke without its key keeps the socket and says so with one frame. The page opens it at once,
+      // with nothing on screen, and reads the state, which then answers; without a key that opens it, the state read
+      // shows the sealed screen.
+      if (type === 'locked') openLocked().then(() => refreshRef.current());
       // The inbox asks this browser for the opening secret that seals its keys, for one mint. It computes the code
       // itself and drops the secret before it answers, so the answer holds no word the person reads.
       if (type === 'otp.open' && event) answerOpen(event, BASE);

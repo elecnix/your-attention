@@ -126,6 +126,10 @@ export async function pairingKey(card, values) {
   return { key: await seal(whole.publicKey, key) };
 }
 
+/** On the socket's `{"type":"locked"}` frame: the inbox woke without its key and keeps the socket, so the page opens it.
+ * The answer is what the open answered. */
+export const openLocked = () => keyOpener.open(inboxKey.get());
+
 /** After a stream or socket of the inbox closes: read GET /v1/info, and open a sealed inbox that says it is locked. */
 export async function reopenIfLocked() {
   const info = await fetch(`${BASE}v1/info`).then((r) => (r.ok ? r.json() : null), () => null);

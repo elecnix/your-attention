@@ -4,7 +4,8 @@
 //
 //   POST /v1/key {"key"}       owner, on an inbox that is not sealed: seals it and answers 204. A sealed inbox answers 409.
 //   POST /v1/key/open {"key"}  any role: 204, or 403 for a key that is not this inbox's.
-//   locked                     a route that needs content answers 428 {"need":"key"}; a page socket closes.
+//   locked                     a route that needs content answers 428 {"need":"key"}. A page socket stays open, and the
+//                              inbox sends it {"type":"locked"} once.
 //   GET /v1/info               gains "sealed" and "locked".
 import type { BrowserContext, Page, Request, WebSocketRoute } from '@playwright/test';
 
@@ -25,8 +26,11 @@ export interface SealedStub {
   answers: { card: string; body: Record<string, unknown> }[];
   /** Route a page or a browser context through the stand-in. */
   install(target: Page | BrowserContext): Promise<void>;
-  /** The inbox falls asleep: it forgets the key and closes every page socket. */
-  lock(): void;
+  /** How many page sockets the pages opened, so a spec sees that a lock reconnects nothing. */
+  sockets: number;
+  /** The inbox falls asleep and wakes without its key: it keeps every page socket and sends each one the locked frame.
+   * With `frame: false` it sends none, so the page meets the lock only on its next call, as a 428. */
+  lock(opts?: { frame?: boolean }): void;
 }
 
 export function sealedStub(opts: { sealed?: boolean; key?: string } = {}): SealedStub {
@@ -38,6 +42,7 @@ export function sealedStub(opts: { sealed?: boolean; key?: string } = {}): Seale
     keyCalls: [],
     requests: [],
     answers: [],
+    sockets: 0,
     async install(target) {
       target.on('request', (r: Request) => { stub.requests.push({ url: r.url(), body: r.postData() }); });
       await target.route(/\/v1\//, async (route) => {
@@ -75,17 +80,16 @@ export function sealedStub(opts: { sealed?: boolean; key?: string } = {}): Seale
         return route.continue();
       });
       await target.routeWebSocket(/\/v1\/ws/, (ws) => {
-        if (stub.sealed && stub.locked) { ws.close({ code: 1008, reason: 'locked' }); return; }
+        stub.sockets++;
         ws.connectToServer();
         sockets.add(ws);
         ws.onClose(() => sockets.delete(ws));
       });
     },
-    lock() {
+    lock(opts = {}) {
       if (!stub.sealed) return;
       stub.locked = true;
-      for (const ws of sockets) void ws.close({ code: 1008, reason: 'locked' });
-      sockets.clear();
+      if (opts.frame !== false) for (const ws of sockets) ws.send(JSON.stringify({ type: 'locked' }));
     },
   };
   return stub;
