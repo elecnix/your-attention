@@ -135,3 +135,14 @@ describe('the deadline of a typed value\'s record', () => {
     }
   });
 });
+
+describe('a revision of a card that asks for a secret', () => {
+  it('keeps the max age the card was posted with when the revision leaves it out', async () => {
+    const s = setup();
+    await runTool(s.ctx, 'card_post', { id: 'r1', title: 'Key?', body: `root = Card([field])\nfield = widget secret ${JSON.stringify({ name: NAME })}` });
+    assert.equal(s.inbox.getCard('r1').secretMaxAge, SECRET_MAX_AGE_MS);
+    const { body } = s.inbox.getCard('r1');
+    s.inbox.postCard(agent, { id: 'r1', agent: AGENT, title: 'Key, again?', body } as NewCard);
+    assert.equal(s.inbox.getCard('r1').secretMaxAge, SECRET_MAX_AGE_MS);
+  });
+});

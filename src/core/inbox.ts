@@ -1207,8 +1207,9 @@ export class Inbox {
       status: input.status ?? before?.status,
       expiresAt: input.expiresAt,
       rating: input.rating,
-      // The inbox holds a typed value's record to the same 24 hours it holds any grant to.
-      secretMaxAge: input.secretMaxAge === undefined ? undefined : Math.min(input.secretMaxAge, GRANT_MAX_MS),
+      // The inbox holds a typed value's record to the same 24 hours it holds any grant to. A revision that leaves it out
+      // keeps the card's, since the session that holds the key set it.
+      secretMaxAge: input.secretMaxAge === undefined ? before?.secretMaxAge : Math.min(input.secretMaxAge, GRANT_MAX_MS),
       triage: before?.triage,
       pushback: before?.pushback,
       history: history.length ? history : undefined,
