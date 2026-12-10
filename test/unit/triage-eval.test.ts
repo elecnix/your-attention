@@ -13,7 +13,8 @@ import type { Card } from '../../src/core/types.ts';
 const base = { agent: 's1', kind: 'ask' as const, priority: 'soon' as const, deliver: 'stream' as const, version: 1, createdAt: 1, updatedAt: 1, replies: [] };
 const cards: Card[] = [
   { ...base, id: 'a', title: 'I think we retry' },
-  { ...base, id: 'b', title: 'Bump the TTL?', tags: { pr: 'acme/api#7' } },
+  // A card with a merge option: the pull-request checks block no other kind.
+  { ...base, id: 'b', title: 'Bump the TTL?', tags: { pr: 'acme/api#7' }, options: [{ label: 'Merged', description: 'This agent deletes the branch.' }, { label: 'Hold', description: 'This agent waits.' }] },
   { ...base, id: 'c', title: 'Merge the export fix?', tags: { pr: 'acme/api#8' } },
 ];
 
