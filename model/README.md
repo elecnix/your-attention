@@ -29,7 +29,7 @@ The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 G
 | Spec | Models | Invariants |
 | --- | --- | --- |
 | `Answer.tla` | the inbox handing an answer to the agent that posted the card, and the live index the flush reads | `NeverStranded`, `NoSilentDrop`, `NoStrangerGetsIt`, `NoHistoryScan`, `LiveIndexCarriesTheAnswer` |
-| `Sealed.tla` | the sealed secret Bellwether carries from the inbox to a child | `OnlyGranteeHolds`, `RecordCarriesNoValue`, `ExpiryTakesNoGrant`, `DeclineReachesChild`, `ValueOutOfTranscript`, `RevokeStopsRead`, `RevokeStopsNextRead`, `ExpiryEndsAvailability` |
+| `Sealed.tla` | the sealed secret Bellwether carries from the inbox to a child, and the stored values of a sealed hosted inbox with its key | `OnlyGranteeHolds`, `RecordCarriesNoValue`, `ExpiryTakesNoGrant`, `DeclineReachesChild`, `ValueOutOfTranscript`, `RevokeStopsRead`, `RevokeStopsNextRead`, `ExpiryEndsAvailability`, `StoreHoldsNoPlain`, `KeyNeverStored`, `KeyGoneMeansPlainGone`, `MemoryAgreesWithStorage`, `AnswerOnlyStored` |
 | `SecretGrant.tla` | the record of a granted secret, from its grant to a revoke, a forget, a deadline and a hand-on | `ValueOnlyAgent`, `ValueOnlyGrantee`, `RevokedStopsRead`, `ExpiredNoHandOn`, `DeadHasNoCiphertext`, `WrongAgentNoValue`, `PlaintextNeverStored` |
 | `SameName.tla` | one variable name, two cards that asked for it, and the one slot a command's environment gives that name | `WaitingCardHidesTheName`, `OlderAnswerTakesNoNameBack`, `OlderDecisionLeavesNewer`, `UnreadableLeavesNoOlder`, `OlderAnswerCannotReArm` |
 | `Free.tla` | one parent freeing one child | `FreeEndsEvents`, `FreeEndsReports`, `FreeEndsActs`, `FreeEndsReading` |
@@ -87,6 +87,11 @@ The reading column uses three answers. **Holds in the code** means the shipped c
 | `RevokeStopsRead` | Sealed | **Breaks**, 85 states | **The code breaches it** where the relay is down: `secret_revoke` discards its failure, and the file waits for its ceiling. With the relay up the window is one parent turn, which no inbox can close. |
 | `RevokeStopsNextRead` | Sealed | **Breaks**, 90 states | **The code breaches it** as merged. The adapter writes a grant already in its hand after the revoke ran. |
 | `ExpiryEndsAvailability` | Sealed | **Breaks**, 141 states | **The code breaches it**, narrowly. The ceiling is a timer in a process. A restarted adapter deletes the file, and one that never returns leaves it. |
+| `StoreHoldsNoPlain` | Sealed | **Holds**, 4,640 states | **Holds in the code** at `019db25` (#511): `SealedStorage.seal` stores each row sealed and deletes its plain copy in one turn, and every later write reaches storage only through `flush`. `SealedPlainWrite-StoreHoldsNoPlain` breaks in 31 states when a write lands as it came. |
+| `KeyNeverStored` | Sealed | **Holds**, 4,640 states | **Holds in the code** at `019db25`: the `seal` table keeps an HMAC check of K, never K. `SealedKeyStored-KeyNeverStored` breaks in 14 states when K is written beside its check. |
+| `KeyGoneMeansPlainGone` | Sealed | **Holds**, 4,640 states | **Holds in the code** at `019db25`: `lock` drops the derived keys with every opened row, and a woken object starts locked with none. |
+| `MemoryAgreesWithStorage` | Sealed | **Holds**, 4,640 states | **Holds in the code** at `019db25`: a failed `flush` calls `lock`, so the next open reads storage. `SealedKeepOnFail-MemoryAgreesWithStorage` breaks in 63 states when the rows stay in memory. |
+| `AnswerOnlyStored` | Sealed | **Holds**, 4,640 states | **Holds in the code** at `019db25`: the object awaits `stored()` before it answers, and a socket frame waits in `whenStored`. `SealedAnswerEarly-AnswerOnlyStored` breaks in 63 states when the answer goes first. |
 | `FreeEndsEvents` | Free | **Holds**, 16 states | **Holds in the code.** `forget` drops the watcher's state and every unread event. |
 | `FreeEndsReports` | Free | **Holds**, 16 states | **Holds in the code.** The child left the registry, so the daemon refuses the report. |
 | `FreeEndsActs` | Free | **Holds**, 16 states | **The model cannot decide.** The parent's own tool refuses; the wire behind it doesn't check, and a process of the same user can ask. |
@@ -559,6 +564,15 @@ Each row is one file, named without `.cfg`, as `run-all.sh` prints it.
 | `SealedPlainForward-RecordCarriesNoValue` | **Breaks**, 23 states |
 | `Sealed-RecordCarriesNoValue` | **Holds**, 26 states |
 | `SealedRelayDown-RevokeStopsRead` | **Breaks**, 73 states |
+| `Sealed-StoreHoldsNoPlain` | **Holds**, 4,640 states |
+| `Sealed-KeyNeverStored` | **Holds**, 4,640 states |
+| `Sealed-KeyGoneMeansPlainGone` | **Holds**, 4,640 states |
+| `Sealed-MemoryAgreesWithStorage` | **Holds**, 4,640 states |
+| `Sealed-AnswerOnlyStored` | **Holds**, 4,640 states |
+| `SealedPlainWrite-StoreHoldsNoPlain` | **Breaks**, 31 states |
+| `SealedKeyStored-KeyNeverStored` | **Breaks**, 14 states |
+| `SealedKeepOnFail-MemoryAgreesWithStorage` | **Breaks**, 63 states |
+| `SealedAnswerEarly-AnswerOnlyStored` | **Breaks**, 63 states |
 | `SealedReplay-DeclineReachesChild` | **Holds**, 310 states |
 | `Sealed-RevokeStopsNextRead` | **Breaks**, 90 states |
 | `Sealed-RevokeStopsRead` | **Breaks**, 85 states |
