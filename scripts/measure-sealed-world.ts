@@ -20,6 +20,8 @@ export function socketWorld(d: Deps, inbox: Inbox, o: Options, Client: ClientCla
     now: () => Date.now(),
     sleep: d.sleep,
     lock: () => lock(inbox, d, true, idleMs),
+    mark: async (id) => { await inbox.call('GET', '/v1/info', undefined, undefined, id); },
+    originSeen: async (name) => { const j = (await inbox.call('GET', `/v1/agents?q=${encodeURIComponent(name)}`)).json; return Array.isArray(j) ? j.length > 0 : Array.isArray(j?.agents) && j.agents.length > 0; },
     open: async () => { await inbox.call('POST', '/v1/key/open', { key: o.key }); },
     info: async () => ({ locked: (await inbox.call('GET', '/v1/info')).json?.locked === true }),
     postCard: async (id, agent, expiresAt) => { await inbox.call('POST', '/v1/cards', { id, agent, title: `Socket check ${id}`, text: 'generated', ...(expiresAt === undefined ? {} : { expiresAt }) }); },
@@ -41,8 +43,8 @@ export function socketWorld(d: Deps, inbox: Inbox, o: Options, Client: ClientCla
       let ended = false;
       let step = 0;
       const client = new Client({ url, token, key: o.key });
-      client.stream('measure:sock', onEvent, stop.signal, 'auto', { origin: () => ({ name: `measure-${step}` }), originEveryMs: 500 }).then(() => { ended = !stop.signal.aborted; }, () => { ended = !stop.signal.aborted; });
-      return { changeOrigin: () => { step++; }, ended: () => ended, stop: () => stop.abort() };
+      client.stream('measure:sock', onEvent, stop.signal, 'auto', { origin: () => ({ name: `measure-origin-${step}` }), originEveryMs: 500 }).then(() => { ended = !stop.signal.aborted; }, () => { ended = !stop.signal.aborted; });
+      return { changeOrigin: () => { step++; return `measure-origin-${step}`; }, ended: () => ended, stop: () => stop.abort() };
     },
   };
 }

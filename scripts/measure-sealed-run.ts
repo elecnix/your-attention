@@ -42,8 +42,8 @@ export class Inbox {
     this.name = name;
     this.secrets = [...secrets, token];
   }
-  async call(method: string, path: string, body?: unknown, record?: { op: string; sealed: boolean; rep: number }): Promise<Reply> {
-    const id = `${this.name}-${++this.seq}`;
+  async call(method: string, path: string, body?: unknown, record?: { op: string; sealed: boolean; rep: number }, idOverride?: string): Promise<Reply> {
+    const id = idOverride ?? `${this.name}-${++this.seq}`;
     const t0 = this.d.now();
     const res = await this.d.fetch(`${this.url}${path}`, {
       method,

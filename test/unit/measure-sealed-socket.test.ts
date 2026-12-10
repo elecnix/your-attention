@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { clientHandlesFrame, judgeSocket, notRun, parseTailRequests, runSocketChecks, socketTable, type TailRequest, type World } from '../../scripts/measure-sealed-socket.ts';
 
-function fake(opts: { clientOpens?: boolean; framesPerLock?: number } = {}) {
+function fake(opts: { clientOpens?: boolean; originLost?: boolean } = {}) {
   let clock = 1_000_000;
   let locked = false;
   const cards = new Map<string, { expiresAt?: number; closedAt?: number }>();
@@ -13,11 +13,13 @@ function fake(opts: { clientOpens?: boolean; framesPerLock?: number } = {}) {
   const delivered: ((c: string) => void)[] = [];
   let clients = 0;
   let told = false;
+  const origins: string[] = [];
+  let step = 0;
   const expire = (): void => {
     for (const c of cards.values()) {
       if (c.expiresAt !== undefined && c.expiresAt <= clock && c.closedAt === undefined) {
         if (locked) {
-          if (!told) { told = true; for (const o of observers) if (!o.closed) o.frames++; if (clients > 0 && opts.clientOpens !== false) { tail.push({ method: 'POST', path: '/i/x/v1/key/open', at: clock, upgrade: false }); locked = false; told = false; } }
+          if (!told) { told = true; for (const o of observers) if (!o.closed) o.frames++; if (clients > 0 && opts.clientOpens !== false) { tail.push({ method: 'POST', path: '/i/x/v1/key/open', upgrade: false }); locked = false; told = false; } }
         } else c.closedAt = c.expiresAt;
       }
     }
@@ -29,6 +31,8 @@ function fake(opts: { clientOpens?: boolean; framesPerLock?: number } = {}) {
     lock: async () => { await w.sleep(30_000); locked = true; },
     open: async () => { open(); },
     info: async () => ({ locked }),
+    mark: async (id) => { tail.push({ method: 'GET', path: '/i/x/v1/info', id, upgrade: false }); },
+    originSeen: async (name) => origins.includes(name),
     postCard: async (id, _a, expiresAt) => { cards.set(id, { ...(expiresAt === undefined ? {} : { expiresAt }) }); },
     answer: async (id) => { for (const d of delivered) d(id); },
     card: async (id) => cards.get(id),
@@ -37,7 +41,7 @@ function fake(opts: { clientOpens?: boolean; framesPerLock?: number } = {}) {
       clients++;
       delivered.push((c) => onEvent({ type: 'answer', card: c }));
       return {
-        changeOrigin: () => { if (locked && opts.clientOpens !== false) { tail.push({ method: 'POST', path: '/i/x/v1/key/open', at: clock, upgrade: false }); open(); } },
+        changeOrigin: () => { step++; const name = `measure-origin-${step}`; if (locked && opts.clientOpens !== false) { tail.push({ method: 'POST', path: '/i/x/v1/key/open', upgrade: false }); open(); if (opts.originLost !== true) origins.push(name); } return name; },
         ended: () => false,
         stop: () => { clients--; },
       };
@@ -64,10 +68,23 @@ describe('the frame checks', () => {
   it('fail when the tail shows no open, or a socket that reconnected', async () => {
     const f = fake();
     const facts = await runSocketChecks(f.w);
-    assert.match(judgeSocket(facts, []).map((r) => r.why).join(' '), /shows 0 POST \/v1\/key\/open/);
-    const w = facts[0]!.window;
-    const reconnect: TailRequest = { method: 'GET', path: '/i/x/v1/ws', at: w.from + 1, upgrade: true };
-    assert.match(judgeSocket(facts, [...f.tail, reconnect])[0]!.why, /1 socket upgrades/);
+    assert.match(judgeSocket(facts, []).map((r) => r.why).join(' '), /lacks the marker requests/);
+    assert.match(judgeSocket(facts, f.tail.filter((r) => r.method !== 'POST')).map((r) => r.why).join(' '), /shows 0 POST \/v1\/key\/open/);
+    const at = f.tail.findIndex((r) => r.id === facts[0]!.window.start);
+    const reconnect: TailRequest = { method: 'GET', path: '/i/x/v1/ws', upgrade: true };
+    assert.match(judgeSocket(facts, [...f.tail.slice(0, at + 1), reconnect, ...f.tail.slice(at + 1)])[0]!.why, /1 socket upgrades/);
+  });
+  it('fail when the origin the client reported is not shown after the open', async () => {
+    const f = fake({ originLost: true });
+    const results = judgeSocket(await runSocketChecks(f.w), f.tail);
+    assert.equal(results[0]!.status, 'fail');
+    assert.match(results[0]!.why, /repeated message did not arrive/);
+  });
+  it('count by the order of the tail, so a clock that disagrees changes nothing', async () => {
+    const f = fake();
+    const facts = await runSocketChecks(f.w);
+    assert.equal(JSON.stringify(f.tail).includes('"at"'), false);
+    assert.deepEqual(judgeSocket(facts, f.tail).map((r) => r.status), ['pass', 'pass', 'pass']);
   });
   it('fail when the frame comes twice for two expiries', async () => {
     const f = fake();
@@ -91,6 +108,6 @@ describe('what the ref\'s client does', () => {
   });
   it('reads requests from tail events', () => {
     const line = JSON.stringify({ eventTimestamp: 5, event: { request: { url: 'https://x.workers.dev/i/a/v1/key/open', method: 'POST', headers: { Upgrade: 'websocket' } } } });
-    assert.deepEqual(parseTailRequests(`${line}\nnot json`), [{ method: 'POST', path: '/i/a/v1/key/open', at: 5, upgrade: true }]);
+    assert.deepEqual(parseTailRequests(`${line}\nnot json`), [{ method: 'POST', path: '/i/a/v1/key/open', upgrade: true }]);
   });
 });
