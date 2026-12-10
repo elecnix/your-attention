@@ -1,0 +1,76 @@
+name: measure-sealed
+
+# Run by hand from the Actions tab, to measure a ref before it merges (#534). It deploys the Worker of that ref under a
+# name of its own, your-attention-measure-<run>, with its own Durable Object namespace and its own KV namespace, and
+# deletes both at the end, also when a step failed. It never names, binds or routes to the production Worker, so it
+# shares nothing with deploy-cloudflare.yml. It needs, in the "cloudflare" environment:
+#   secret    CLOUDFLARE_MEASURE_TOKEN: Workers Scripts Write, Workers Tail Read, Workers KV Storage Write and Account
+#             Analytics Read, used by this workflow only
+#   secret    CLOUDFLARE_ACCOUNT_ID
+#   variable  WORKERS_SUBDOMAIN, the account's workers.dev subdomain
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: The branch, tag or commit to measure
+        type: string
+        required: true
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: measure-sealed
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    environment: cloudflare
+    timeout-minutes: 60
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_MEASURE_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      WORKERS_SUBDOMAIN: ${{ vars.WORKERS_SUBDOMAIN }}
+      MEASURE_REF: ${{ inputs.ref }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: name the commit measured
+        run: echo "GITHUB_SHA_MEASURED=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - name: check the credentials
+        run: |
+          missing=""
+          [ -n "$CLOUDFLARE_API_TOKEN" ] || missing="$missing CLOUDFLARE_MEASURE_TOKEN"
+          [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || missing="$missing CLOUDFLARE_ACCOUNT_ID"
+          [ -n "$WORKERS_SUBDOMAIN" ] || missing="$missing WORKERS_SUBDOMAIN"
+          if [ -n "$missing" ]; then echo "::error::the cloudflare environment lacks:$missing"; exit 1; fi
+      - name: prepare the staging resources
+        run: node scripts/measure-sealed.ts prepare
+      - name: build and deploy the staging Worker
+        run: |
+          node scripts/measure-sealed.ts check
+          npm run cloudflare:build
+          if ! npx wrangler deploy -c wrangler.measure.jsonc --var MODE:hosted --var "COMMIT:${GITHUB_SHA_MEASURED}" > deploy.log 2>&1; then
+            tail -30 deploy.log
+            exit 1
+          fi
+          grep -E "Uploaded|Deployed|Current Version" deploy.log || true
+      - name: set the inbox address key of the staging Worker
+        run: |
+          node scripts/measure-sealed.ts check
+          node scripts/measure-sealed.ts secret | npx wrangler secret put INBOX_ID_SECRET -c wrangler.measure.jsonc
+      - name: measure
+        run: node scripts/measure-sealed.ts run
+      - name: delete the staging resources
+        if: always()
+        run: node scripts/measure-sealed.ts teardown

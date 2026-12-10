@@ -1,0 +1,80 @@
+// The Cloudflare calls of the staging measurement (#534): make and delete its KV namespace and its Worker, and read the
+// plan and the CPU limit the deploy got. Each takes `fetch`, so a unit test answers for the API. Every delete refuses a
+// name that does not start with your-attention-measure-, and a name that is not found counts as already deleted.
+import { assertStagingName } from './measure-sealed-lib.ts';
+
+export interface Account { fetch: typeof fetch; accountId: string; token: string }
+
+const API = 'https://api.cloudflare.com/client/v4';
+
+async function api(a: Account, method: string, path: string, body?: string, type = 'application/json'): Promise<{ status: number; json: any }> {
+  const res = await a.fetch(`${API}/accounts/${a.accountId}${path}`, {
+    method,
+    headers: { authorization: `Bearer ${a.token}`, ...(body === undefined ? {} : { 'content-type': type }) },
+    ...(body === undefined ? {} : { body }),
+  });
+  const text = await res.text();
+  let json: any;
+  try { json = JSON.parse(text); } catch { json = undefined; }
+  return { status: res.status, json };
+}
+
+const fail = (what: string, r: { status: number; json: any }): never => {
+  // The message holds the status and Cloudflare's own error text, never a request header.
+  const why = (r.json?.errors ?? []).map((e: { message?: string }) => e.message).join('; ');
+  throw new Error(`${what} answered ${r.status}${why ? `: ${why}` : ''}`);
+};
+
+export async function createNamespace(a: Account, title: string): Promise<string> {
+  assertStagingName(title);
+  const r = await api(a, 'POST', '/storage/kv/namespaces', JSON.stringify({ title }));
+  const id = r.json?.result?.id;
+  if (r.status !== 200 || typeof id !== 'string') fail('creating the KV namespace', r);
+  return id;
+}
+
+/** One invite code that lets five inboxes be created, within the hour. */
+export async function putInvite(a: Account, namespaceId: string, code: string, now: number): Promise<void> {
+  const r = await api(a, 'PUT', `/storage/kv/namespaces/${namespaceId}/values/${encodeURIComponent(`invite:${code}`)}`, `5 ${new Date(now + 3600_000).toISOString()}`, 'text/plain');
+  if (r.status !== 200) fail('writing the invite code', r);
+}
+
+/** Deletes a namespace this run made, found by its title, and says what happened. */
+export async function deleteNamespace(a: Account, title: string): Promise<string> {
+  assertStagingName(title);
+  const list = await api(a, 'GET', `/storage/kv/namespaces?per_page=100&order=title&direction=asc`);
+  if (list.status !== 200) fail('listing KV namespaces', list);
+  const found = (list.json.result as { id: string; title: string }[]).filter((n) => n.title === title);
+  if (!found.length) return `no KV namespace ${title}, already gone`;
+  for (const n of found) {
+    const r = await api(a, 'DELETE', `/storage/kv/namespaces/${n.id}`);
+    if (r.status !== 200 && r.status !== 404) fail('deleting the KV namespace', r);
+  }
+  return `the KV namespace ${title}`;
+}
+
+/** Deletes the Worker, which takes its Durable Object namespace and their storage with it. */
+export async function deleteWorker(a: Account, name: string): Promise<string> {
+  assertStagingName(name);
+  const r = await api(a, 'DELETE', `/workers/scripts/${encodeURIComponent(name)}?force=true`);
+  if (r.status === 404) return `no Worker ${name}, already gone`;
+  if (r.status !== 200) fail('deleting the Worker', r);
+  const check = await api(a, 'GET', `/workers/scripts/${encodeURIComponent(name)}/settings`);
+  if (check.status !== 404) throw new Error(`the Worker ${name} still answers after its delete`);
+  return `the Worker ${name} with its Durable Objects`;
+}
+
+/** The CPU limit of the deployed script, or undefined when the settings do not carry one. */
+export async function cpuLimit(a: Account, name: string): Promise<number | undefined> {
+  assertStagingName(name);
+  const r = await api(a, 'GET', `/workers/scripts/${encodeURIComponent(name)}/settings`);
+  const ms = r.json?.result?.limits?.cpu_ms;
+  return r.status === 200 && typeof ms === 'number' ? ms : undefined;
+}
+
+/** The Workers plan of the account, as its subscription names it, or a sentence that says it could not be read. */
+export async function plan(a: Account): Promise<string> {
+  const r = await api(a, 'GET', '/subscriptions');
+  const names = r.status === 200 ? ((r.json?.result ?? []) as { rate_plan?: { public_name?: string } }[]).map((s) => s.rate_plan?.public_name ?? '').filter((n) => /worker/i.test(n)) : [];
+  return names.length ? names.join(', ') : 'not readable with this token (the deploy ran in the account that production uses)';
+}

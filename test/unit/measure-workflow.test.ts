@@ -1,0 +1,77 @@
+// measure-sealed.yml deploys a Worker to the production account for a measurement (#534). These tests keep it from
+// touching production, from running on its own, and from leaving its resources behind.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { describe, it } from 'node:test';
+import { assertGeneratedConfig, productionNames, readJsonc } from '../../scripts/measure-sealed-lib.ts';
+import { commands, workflowJobs } from './workflow.ts';
+
+const WORKFLOW = fs.readFileSync(new URL('../../.github/workflows/measure-sealed.yml', import.meta.url), 'utf8');
+const WRANGLER = fs.readFileSync(new URL('../../wrangler.jsonc', import.meta.url), 'utf8');
+const job = (): string => workflowJobs(WORKFLOW).get('measure')!;
+const triggers = (): string => WORKFLOW.slice(WORKFLOW.indexOf('\non:\n'), WORKFLOW.indexOf('\npermissions:'));
+
+describe('the triggers', () => {
+  it('is workflow_dispatch alone, with a ref input', () => {
+    assert.match(triggers(), /workflow_dispatch:/);
+    assert.match(triggers(), /\n {6}ref:\n/);
+    assert.doesNotMatch(triggers(), /\b(push|pull_request|pull_request_target|schedule|workflow_run|workflow_call)\b/);
+  });
+  it('cancels a run it replaces, and runs in the cloudflare environment', () => {
+    assert.match(WORKFLOW, /concurrency:\n {2}group: measure-sealed\n {2}cancel-in-progress: true/);
+    assert.match(job(), /environment: cloudflare/);
+  });
+  it('only reads the repository', () => {
+    assert.match(WORKFLOW, /permissions:\n {2}contents: read\n/);
+  });
+});
+
+describe('production', () => {
+  const names = productionNames(readJsonc(WRANGLER));
+  it('knows the names it must keep away from', () => {
+    for (const n of ['app', 'your-attention-files', 'your_attention_usage', 'REPLACE_WITH_KV_NAMESPACE_ID']) assert.ok(names.includes(n), n);
+  });
+  it('is never named, or reached through its secrets, in any step of the job', () => {
+    const run = commands(job());
+    for (const n of names.filter((x) => x !== 'REPLACE_WITH_KV_NAMESPACE_ID')) assert.ok(!new RegExp(`(^|[^\\w-])${n}([^\\w-]|$)`).test(run), `the job names ${n}`);
+    for (const secret of ['secrets.CLOUDFLARE_API_TOKEN', 'secrets.INBOX_ID_SECRET', 'secrets.OWNER_TOKEN', 'vars.KV_NAMESPACE_ID', 'wrangler.jsonc']) assert.ok(!run.includes(secret), `the job uses ${secret}`);
+  });
+  it('gives wrangler the generated file, in every call that deploys or sets a secret', () => {
+    const run = commands(job());
+    for (const m of run.matchAll(/wrangler (deploy|secret put|delete)[^\n]*/g)) assert.match(m[0], /-c wrangler\.measure\.jsonc/, m[0]);
+    assert.doesNotMatch(run, /sed -i/);
+  });
+  it('checks the generated file before each wrangler call', () => {
+    const run = commands(job());
+    assert.ok(run.indexOf('measure-sealed.ts check') < run.indexOf('wrangler deploy'));
+    assert.ok(run.lastIndexOf('measure-sealed.ts check') < run.indexOf('wrangler secret put'));
+  });
+  it('uses the measurement\'s own token and no other', () => {
+    assert.match(job(), /CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.CLOUDFLARE_MEASURE_TOKEN \}\}/);
+    assert.equal([...job().matchAll(/secrets\.(\w+)/g)].map((m) => m[1]).filter((n, i, a) => a.indexOf(n) === i).sort().join(), 'CLOUDFLARE_ACCOUNT_ID,CLOUDFLARE_MEASURE_TOKEN');
+  });
+});
+
+describe('the generated file', () => {
+  const prod = productionNames(readJsonc(WRANGLER));
+  const good = JSON.stringify({ name: 'your-attention-measure-12', kv_namespaces: [{ binding: 'INVITES', id: 'x' }] });
+  it('passes when it names a staging Worker', () => assertGeneratedConfig(good, prod));
+  it('refuses the production name, a name off the pattern, and a bucket or route', () => {
+    for (const bad of [{ name: 'app' }, { name: 'your-attention-measure-' }, { name: 'your-attention-measure-1', r2_buckets: [] }, { name: 'your-attention-measure-1', routes: ['x'] }, { name: 'your-attention-measure-1', x: 'your-attention-files' }]) {
+      assert.throws(() => assertGeneratedConfig(JSON.stringify(bad), prod), /refusing|names|binds/, JSON.stringify(bad));
+    }
+  });
+});
+
+describe('the end of the run', () => {
+  it('deletes what it made in a step that runs after a failure, as the last step', () => {
+    const steps = job().split(/\n {6}- /);
+    const last = steps[steps.length - 1]!;
+    assert.match(last, /if: always\(\)/);
+    assert.match(last, /measure-sealed\.ts teardown/);
+  });
+  it('prints a token or key nowhere', () => {
+    assert.doesNotMatch(commands(job()), /echo[^\n]*(TOKEN|SECRET|KEY)/);
+    assert.doesNotMatch(commands(job()), /set -x|--debug/);
+  });
+});
