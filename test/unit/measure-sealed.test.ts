@@ -64,6 +64,16 @@ describe('the measured commit', () => {
   });
 });
 
+describe('the run', () => {
+  it('ends the tail in a finally, so a failed measurement leaves no process streaming', () => {
+    const src = fs.readFileSync(new URL('../../scripts/measure-sealed.ts', import.meta.url), 'utf8');
+    const from = src.indexOf('async function run()');
+    const run = src.slice(from, src.indexOf('\n}\n', from));
+    assert.match(run, /try \{[\s\S]*await Promise\.all\(\[measure\([\s\S]*\} finally \{\s*stopTail\(\);\s*\}/);
+    assert.equal([...run.matchAll(/stopTail\(\)/g)].length, 1);
+  });
+});
+
 describe('the tail', () => {
   const event = (id: string, cpu: number, outcome = 'ok') => JSON.stringify({ outcome, cpuTime: cpu, wallTime: cpu + 3, event: { request: { url: 'https://x/i/a/v1/state', headers: { 'X-Measure-Id': id } } } });
   it('reads one event per line, whatever the case of the header, and skips a line that is no event', () => {

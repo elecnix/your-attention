@@ -83,19 +83,25 @@ async function run(): Promise<void> {
   // never to the log, since an event can hold a request address.
   const tailLog = TAIL_LOG();
 
-  const sealed = await createInbox(d, o, 'sealed');
-  const plain = await createInbox(d, o, 'plain');
-  await Promise.all([seed(sealed, d, CARDS), seed(plain, d, CARDS)]);
-  const sealedRes = await sealed.call('POST', '/v1/key', { key: s.key });
-  if (sealedRes.status !== 204) throw new Error(`sealing the inbox answered ${sealedRes.status}`);
-  d.log('sealed one inbox of 2,000 cards');
-  await Promise.all([measure(sealed, d, o, true), measure(plain, d, o, false)]);
+  // A failed measurement still ends the tail, so no process keeps streaming into the rest of the job.
+  let sealed!: Inbox;
+  let plain!: Inbox;
+  try {
+    sealed = await createInbox(d, o, 'sealed');
+    plain = await createInbox(d, o, 'plain');
+    await Promise.all([seed(sealed, d, CARDS), seed(plain, d, CARDS)]);
+    const sealedRes = await sealed.call('POST', '/v1/key', { key: s.key });
+    if (sealedRes.status !== 204) throw new Error(`sealing the inbox answered ${sealedRes.status}`);
+    d.log('sealed one inbox of 2,000 cards');
+    await Promise.all([measure(sealed, d, o, true), measure(plain, d, o, false)]);
 
-  // The socket job runs while the timing does. The tail stays up until its last marker request shows, or the wait ends.
-  const sawSocket = await waitForMarker(tailLog, 'socket-done', SOCKET_WAIT_MS);
-  summary(sawSocket ? 'The socket job reported that it ended.' : `The socket job's last marker request did not reach the tail within ${SOCKET_WAIT_MS / 60000} minutes, so its checks fail or read as not run.`);
-  await delay(15000);
-  stopTail();
+    // The socket job runs while the timing does. The tail stays up until its last marker request shows, or the wait ends.
+    const sawSocket = await waitForMarker(tailLog, 'socket-done', SOCKET_WAIT_MS);
+    summary(sawSocket ? 'The socket job reported that it ended.' : `The socket job's last marker request did not reach the tail within ${SOCKET_WAIT_MS / 60000} minutes, so its checks fail or read as not run.`);
+    await delay(15000);
+  } finally {
+    stopTail();
+  }
   const reduced = `${env('RUNNER_TEMP')}/tail-out`;
   fs.mkdirSync(reduced, { recursive: true });
   // Only what the judge reads: method, path without its query, the measure id, and whether the request upgrades to a socket.
