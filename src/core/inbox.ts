@@ -5667,8 +5667,8 @@ function anchoredComments(v: unknown): AnchoredComment[] | undefined {
     // The words around the quote tell two places with the same words apart. Each side keeps the characters nearest the
     // quote, and the space or line break at its edge, which is part of the context.
     const context = (v: unknown) => (typeof v === 'string' ? plainLines(v) : '');
-    const prefix = context(o['prefix']).slice(-MAX_ANCHORED_CONTEXT_CHARS);
-    const suffix = context(o['suffix']).slice(0, MAX_ANCHORED_CONTEXT_CHARS);
+    const prefix = tailOf(context(o['prefix']), MAX_ANCHORED_CONTEXT_CHARS);
+    const suffix = headOf(context(o['suffix']), MAX_ANCHORED_CONTEXT_CHARS);
     const where = o['where'] === undefined ? undefined : remarkPlace(o['where'], `${at}: where`);
     return { ...cut, ...(prefix ? { prefix } : {}), ...(suffix ? { suffix } : {}), ...(where ? { where } : {}), text };
   });

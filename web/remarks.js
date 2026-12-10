@@ -4,7 +4,7 @@
 // handles stay in charge, and the icon sits below them, so a thumb never fights a handle.
 import { h, store } from './env.js';
 import { markAt, nestedMarks } from './mark-pick.js';
-import { cutQuote, shownQuote } from './answers.js';
+import { cutQuote, headOf, shownQuote, tailOf } from './answers.js';
 
 const { React } = window.__OpenUI;
 
@@ -198,7 +198,7 @@ function cardText(box) {
 }
 
 /** An element's words on one line, as a heading or a column name reads in a remark's place. */
-const lineOf = (el) => (el ? (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, MAX_PLACE_TEXT) : '');
+const lineOf = (el) => (el ? headOf((el.textContent || '').replace(/\s+/g, ' ').trim(), MAX_PLACE_TEXT) : '');
 
 /** A table cell's row, counted from 1 below the header, and the header text of its column. A cell of the header row has
  * no row. */
@@ -268,7 +268,8 @@ function selectionOf(box, range) {
   const where = placeOfSelection(at[first][0], at[last][0]);
   return {
     ...cutQuote(text.slice(first, last + 1)),
-    ...context({ prefix: text.slice(from, first), suffix: text.slice(last + 1, to) }),
+    // A cut at either far edge keeps no half of a surrogate pair, as a quote's cut keeps none.
+    ...context({ prefix: tailOf(text.slice(from, first), MAX_CONTEXT), suffix: headOf(text.slice(last + 1, to), MAX_CONTEXT) }),
     ...(where ? { where } : {}),
   };
 }

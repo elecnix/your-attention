@@ -17,6 +17,10 @@ export function parseSource(source: string | undefined): Record<string, { call: 
 /** The picks the card still offers, by option id. */
 export function answerValues(card: Card, values: Record<string, unknown>): Record<string, unknown>;
 /** The answer text for a card's questions: a line per question with its answer, and an indented line per comment. */
+/** The first `n` code units of a text, or one fewer where the cut would split a surrogate pair. */
+export function headOf(text: string, n: number): string;
+/** The last `n` code units of a text, or one fewer where the cut would split a surrogate pair. */
+export function tailOf(text: string, n: number): string;
 /** The longest quote a remark keeps whole. */
 export const MAX_QUOTE: number;
 /** A selection as a remark keeps it: whole up to MAX_QUOTE characters, or its two ends and the count between them. */

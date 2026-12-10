@@ -225,6 +225,13 @@ describe('a remark keeps its whole quote', () => {
     assert.doesNotMatch(shown, /[\uD800-\uDFFF]/u);
   });
 
+  it('keeps no half of an emoji at the edge of the context it cuts', async () => {
+    // The 32nd code unit from the quote is the second half of an emoji on each side.
+    const saved = await stored({ quote: 'Friday', prefix: `😀${'p'.repeat(31)}`, suffix: `${'s'.repeat(31)}😀`, text: 'Emoji at the edge.' });
+    assert.equal(saved?.prefix, 'p'.repeat(31));
+    assert.equal(saved?.suffix, 's'.repeat(31));
+  });
+
   it('cuts on the page the same way the inbox cuts', () => {
     const quote = `A${paragraph(4998)}Z`;
     assert.deepEqual(cutQuote(quote), { quote: quote.slice(0, 1000), quoteEnd: quote.slice(-1000), omitted: 3000 });
@@ -326,6 +333,7 @@ describe('the line the agent reads', () => {
       // A kind the inbox would refuse, read from an older record, adds no words rather than an inherited member.
       [{ field: 'body', kind: 'toString' as never }, 'the body'],
       [{ field: 'body', kind: 'table', column: 'Owner', rowEnd: 1 }, 'the body, table header to row 1, column "Owner"'],
+      [{ field: 'body', kind: 'table', column: 'Status', columnEnd: 'Owner' }, 'the body, table, columns "Status" to "Owner"'],
       [{ field: 'body', kind: 'table', column: 'Step', rowEnd: 2, columnEnd: 'Owner' }, 'the body, table header to row 2, columns "Step" to "Owner"'],
     ];
     for (const [where, words] of places) assert.equal(remarkLine({ quote: 'x', text: 't', where }), `Comment on ${words}, on "x": t`);
