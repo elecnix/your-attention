@@ -216,6 +216,7 @@ test.describe('on a phone', () => {
     expect(Math.abs(mid(prio) - mid(group!))).toBeLessThan(group!.height / 2);
     expect(Math.abs(mid(dot) - mid(group!))).toBeLessThan(group!.height / 2);
     expect(prio.x).toBeLessThan(group!.x);
+    expect(dot.x + dot.width).toBeLessThanOrEqual(group!.x);
     expect(pill.y).toBeGreaterThanOrEqual(group!.y + group!.height - 1);
     expect(age.y).toBeGreaterThanOrEqual(group!.y + group!.height - 1);
     expect(age.x).toBeGreaterThan(pill.x);

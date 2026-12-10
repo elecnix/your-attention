@@ -114,7 +114,7 @@ export function cardOrigin(card, presence = {}, chip = '') {
   // A pi name that starts with its handle keeps the part the handle left out, since either the chip or this line names
   // the handle already.
   const named = name && !said(name) && handle && name.toLowerCase().startsWith(handle.toLowerCase())
-    ? name.slice(handle.length).replace(/^[\s:·—-]+/, '').trim() : rest(name);
+    ? rest(name.slice(handle.length).replace(/^[\s:·—-]+/, '').trim()) : rest(name);
   const where = [rest(handle), named, rest(String(o.harness || '').trim()), rest(String(o.host || '').trim())].filter(Boolean);
   const workspace = String(o.herdrWorkspace || '').trim();
   const tab = String(o.herdrTab || '').trim();
