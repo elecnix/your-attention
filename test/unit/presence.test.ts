@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { Answer, CardState, Presence } from '../../src/core/types.ts';
+import { agentList } from '../../web/agents.js';
 import { presenceOf, waitingAnswer, type InboxState } from '../../web/queue.js';
 
 const state = (presence: Record<string, Presence>, states: Record<string, CardState> = {}): InboxState => ({ cards: [], answers: {}, states, presence });
@@ -18,6 +19,17 @@ describe('the agent pill of a card', () => {
     assert.equal(pill?.[0], 'off');
     assert.match(pill?.[1] ?? '', /Channel off/);
     assert.match(pill?.[1] ?? '', /channels option naming this plugin/);
+  });
+
+  it('reads one connected session that drops channel notifications the same way on its card and in the Agents section', () => {
+    // A session online and mute is neither listening nor offline, so neither place may read it as either.
+    const muted = state({ 'claude:s1': { agent: 'claude:s1', online: true, lastSeen: 1, channelOff: true } });
+    const pill = presenceOf(card, muted);
+    assert.deepEqual(pill, ['off', 'Channel off: this session started without a channels option naming this plugin, so answers cannot reach it']);
+    const [row] = agentList(muted, 1);
+    assert.equal(row?.online, true, 'the session is connected, so the Agents section never lists it as offline');
+    assert.equal(row?.status, 'online');
+    assert.equal(row?.label, 'Connected, but its session drops channel notifications');
   });
 
   it('says Open as a consultation while only a consultation of the session is connected, which never takes the answer', () => {

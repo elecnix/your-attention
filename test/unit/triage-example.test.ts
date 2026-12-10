@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, it } from 'node:test';
-import { BYPASS_TAG, CARD_PROMPT, CARD_QUESTION, cardProse, cardText, checkCard, DEFAULTS, linksCheck, loadConfig, runChecks, runCommand, type ExampleConfig, type RunCommand } from '../../examples/triage-agent/checks.ts';
+import { asksToMerge, BYPASS_TAG, CARD_PROMPT, CARD_QUESTION, cardProse, cardText, checkCard, DEFAULTS, linksCheck, loadConfig, runChecks, runCommand, type ExampleConfig, type RunCommand } from '../../examples/triage-agent/checks.ts';
 import { TriageState } from '../../examples/triage-agent/state.ts';
 import { runCardHook } from '../../src/extensions/card-hook.ts';
 import type { Card } from '../../src/core/types.ts';
@@ -20,6 +20,16 @@ const card: Card = {
   options: [
     { label: 'Retry once', description: 'This agent adds the retry and opens a pull request.', recommended: true },
     { label: 'Keep paging', description: 'This agent closes the branch.' },
+  ],
+};
+
+/** A card that asks the person to merge a pull request: the two pull-request checks block only such a card. */
+const mergeCard: Card = {
+  ...card,
+  title: 'Merge the retry of the nightly export',
+  options: [
+    { label: 'Merged', description: 'This agent deletes the branch.', recommended: true },
+    { label: 'Hold', description: 'This agent leaves the pull request open.' },
   ],
 };
 
@@ -196,7 +206,7 @@ describe('the example triage agent stops', () => {
 });
 
 describe('the example triage agent asks a PR-verdict command about a pull request card', () => {
-  const pr: Card = { ...card, tags: { pr: 'acme/api#42' } };
+  const pr: Card = { ...mergeCard, tags: { pr: 'acme/api#42' } };
   const accept = { verdict: 'ACCEPT', confidence_accept: 0.81, items: [{ direction: 'toward_accept', effect: 0.2, effect_label: 'strong', text: 'Tests cover the change.', action: null }] };
   const pushback = {
     verdict: 'PUSHBACK', confidence_accept: 0.34,
@@ -212,6 +222,27 @@ describe('the example triage agent asks a PR-verdict command about a pull reques
     const { log, lines } = logger();
     assert.equal((await checkCard(pr, config({}), log)).verdict, 'pass');
     assert.match(lines.join('\n'), /PR verdict is off: the local config names no command/);
+  });
+
+  // Agents rated the returns these two checks gave to cards with no merge option, and agreed with none of them: a hold
+  // card or a card that asks for a step names a pull request without calling it ready.
+  it('only advises, on a card that names a pull request and offers no merge option', async () => {
+    const verdict = stub('verdict', print(pushback));
+    const ruling = await checkCard({ ...card, tags: { pr: 'acme/api#42' } }, config(withVerdict(verdict.argv)), logger().log);
+    assert.equal(ruling.verdict, 'pass');
+    assert.match(ruling.advice ?? '', /PR verdict, advice:[\s\S]*34 in 100[\s\S]*This card offers no option to merge, so this is advice\./);
+  });
+
+  it('reads a merge option in a question, and in any letter case', async () => {
+    const verdict = stub('verdict', print(pushback));
+    const asked: Card = { ...card, options: undefined, questions: [{ question: 'Merge acme/api#42?', options: [{ label: 'merge it' }, { label: 'Wait' }] }], tags: { pr: 'acme/api#42' } };
+    assert.equal((await checkCard(asked, config(withVerdict(verdict.argv)), logger().log)).verdict, 'return');
+  });
+
+  it('knows a merge card by the word merge in an option or in a question, and no other card', () => {
+    const opts = (...labels: string[]): Card => ({ ...card, options: labels.map((label) => ({ label })) });
+    for (const c of [opts('Merged', 'Hold'), opts('Yes, merge it', 'No'), opts('merge with a reservation'), ...['Merge this pull request?', 'Is #123 ready to be merged?'].map((question): Card => ({ ...card, options: undefined, questions: [{ question, options: [{ label: 'Yes' }, { label: 'No' }] }] }))]) assert.ok(asksToMerge(c), JSON.stringify(c.options ?? c.questions));
+    for (const c of [card, opts('Hold', 'Close it'), opts('Run the emergency step'), { ...card, title: 'Merge freeze: hold the release?' }]) assert.ok(!asksToMerge(c), c.title);
   });
 
   it('skips the check on a card without a pr tag, and never runs the command', async () => {
@@ -277,7 +308,7 @@ describe('the example triage agent asks a PR-verdict command about a pull reques
 });
 
 describe('the example triage agent re-checks a pull request as it stands now', () => {
-  const prCard: Card = { ...card, pullRequests: { owner: 'acme', repo: 'api', number: 42 } };
+  const prCard: Card = { ...mergeCard, pullRequests: { owner: 'acme', repo: 'api', number: 42 } };
   const withStatus = (over: Partial<NonNullable<ExampleConfig['prStatus']>> = {}): Partial<ExampleConfig> => ({ prStatus: { gh: ['gh'], timeoutMs: 5_000, ...over } });
   interface FakeGh { run: RunCommand; calls: string[][] }
   type Answer = { code?: number; stdout?: string; stderr?: string };
@@ -305,6 +336,13 @@ describe('the example triage agent re-checks a pull request as it stands now', (
     assert.ok(monitor.includes('--once'));
   });
 
+  it('only advises of a conflict on a card that offers no merge option', async () => {
+    const gh = fakeGh({ stdout: events({ type: 'conflict', message: 'Merge conflicts detected on acme/api#42' }) });
+    const ruling = await checkCard({ ...card, pullRequests: { owner: 'acme', repo: 'api', number: 42 } }, config(withStatus()), logger().log, { run: gh.run });
+    assert.equal(ruling.verdict, 'pass');
+    assert.match(ruling.advice ?? '', /PR status, advice:[\s\S]*has a merge conflict[\s\S]*This card offers no option to merge, so this is advice\./);
+  });
+
   it('blocks on a failing check the ruleset requires, and only advises on one it does not', async () => {
     // The pull request reports the unrequired check first, and the notice still puts the block before the advice.
     const gh = fakeGh(
@@ -330,7 +368,7 @@ describe('the example triage agent re-checks a pull request as it stands now', (
 
   it('reads the pr tag as well, when the card has no pullRequests field', async () => {
     const gh = fakeGh({ stdout: events({ type: 'conflict' }) });
-    assert.equal((await checkCard({ ...card, tags: { pr: 'acme/api#42' } }, config(withStatus()), logger().log, { run: gh.run })).verdict, 'return');
+    assert.equal((await checkCard({ ...mergeCard, tags: { pr: 'acme/api#42' } }, config(withStatus()), logger().log, { run: gh.run })).verdict, 'return');
   });
 
   it('skips a card that names no pull request, without running a command', async () => {
@@ -514,6 +552,23 @@ describe('the example triage agent reads its local config', () => {
     // The steps run from 1 to 7 with no gap, and every step a sentence names exists.
     assert.deepEqual([...fence.matchAll(/^(\d+)\. /gm)].map((m) => Number(m[1])), [1, 2, 3, 4, 5, 6, 7]);
     for (const m of fence.matchAll(/step (\d+)/g)) assert.ok(Number(m[1]) <= 7, m[0]);
+  });
+
+  // Agents rated 465 pushbacks, and most of the ones they disputed were lessons, reports and slides judged as decisions.
+  // The prompt now names what a card asks of the person before it picks the checks, and reads a form in the body.
+  it('tells the classifier to find what the card asks before it applies the decision steps', () => {
+    const fence = /```text\n([\s\S]*?)\n```/.exec(fs.readFileSync(CARD_PROMPT, 'utf8'))?.[1] ?? '';
+    assert.match(CARD_QUESTION, /^Can the person do what this card asks of them from the card alone/);
+    assert.ok(fence.includes('First, decide what the card asks of the person.'), 'the kind of card comes first');
+    assert.ok(fence.includes('- A decision card asks the person to choose between courses of action'), 'a decision card is defined');
+    assert.ok(fence.includes('- An information card tells the person something: a lesson, a report, a status'), 'an information card is defined');
+    assert.ok(fence.includes('Judge an information card on that alone, skip steps 1 to 6'), 'an information card skips the decision steps');
+    assert.ok(fence.includes('a quiz with a marked answer is no quiz'), 'a quiz needs no recommended answer');
+    assert.ok(fence.includes('A section "Body (OpenUI)" is the source of a form the page draws, and it is part of the card'), 'a form in the body counts as questions and options');
+    assert.ok(fence.includes('never ask for a fact the card says nobody has'), 'evidence the card says does not exist is not asked for');
+    assert.ok(fence.includes('A link to another card, a pull request, a ticket or a page is not such a reference'), 'a link is not a session reference');
+    assert.ok(fence.includes('begins with the kind of card you found'), 'the rationale names the kind, so the rulings log shows it');
+    assert.ok(fence.includes('On an information card, which has no steps, start each question with "[I]"'), 'a question on an information card has its own tag');
   });
 });
 
