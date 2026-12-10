@@ -82,6 +82,43 @@ test('one caller\'s abort does not fail another caller that shares its open', ()
   assert.equal(stub.locked, false);
 }));
 
+test('a signal aborted before the open starts no open, and leaves no rejection unhandled', () => withStub(async (stub) => {
+  const unhandled: unknown[] = [];
+  const note = (e: unknown): void => { unhandled.push(e); };
+  process.on('unhandledRejection', note);
+  try {
+    // A wrong key makes the open fail, which is the failure that would go unhandled.
+    const wrong = new InboxOpener('agent-token', 'A'.repeat(43));
+    const gone = new AbortController();
+    gone.abort();
+    await assert.rejects(wrong.open(stub.url, gone.signal), { name: 'AbortError' });
+    await new Promise((r) => setTimeout(r, 300));
+    assert.deepEqual(unhandled, []);
+    assert.equal(stub.calls.filter((c) => c.route === '/v1/key/open').length, 0, 'no open for a caller that already left');
+  } finally {
+    process.off('unhandledRejection', note);
+  }
+}));
+
+test('the last caller leaves while the open fails, and the failure goes nowhere unhandled', () => withStub(async (stub) => {
+  const unhandled: unknown[] = [];
+  const note = (e: unknown): void => { unhandled.push(e); };
+  process.on('unhandledRejection', note);
+  try {
+    const wrong = new InboxOpener('agent-token', 'A'.repeat(43));
+    const gone = new AbortController();
+    const a = wrong.open(stub.url, gone.signal);
+    gone.abort();
+    await assert.rejects(a, { name: 'AbortError' });
+    for (let i = 0; i < 100 && !stub.calls.some((c) => c.route === '/v1/key/open'); i++) await new Promise((r) => setTimeout(r, 20));
+    assert.ok(stub.calls.some((c) => c.route === '/v1/key/open'), 'the open started before the abort');
+    await new Promise((r) => setTimeout(r, 300));
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off('unhandledRejection', note);
+  }
+}));
+
 test('an inbox that stays locked after the open ends the request, never a loop', () => withStub(async (stub, opener) => {
   await assert.rejects(opener.fetch(stub.url, '/v1/cards', { method: 'GET' }), StillLocked);
   assert.equal(stub.calls.filter((c) => c.route === '/v1/cards').length, 2);

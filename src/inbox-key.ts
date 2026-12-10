@@ -148,6 +148,8 @@ export class InboxOpener {
   open(url: string, signal?: AbortSignal): Promise<void> {
     const key = this.#key;
     if (key === undefined) return Promise.reject(new KeyMissing());
+    // A caller that has already left starts nothing.
+    if (signal?.aborted) return Promise.reject(signal.reason);
     let pending = this.#opening.get(url);
     if (!pending) {
       pending = (async () => {
@@ -164,6 +166,9 @@ export class InboxOpener {
         if (res.status === 401) throw new Error(`The inbox at ${url} refused this machine's token, so pair again with \`your-attention pair ${url}\`.`);
         if (!res.ok) throw new Error(`POST /v1/key/open: ${res.status}`);
       })().finally(() => this.#opening.delete(url));
+      // Every caller may stop waiting before the open ends, so the shared open has a handler of its own: its failure
+      // reaches each caller still waiting, and never goes unhandled.
+      pending.catch(() => {});
       this.#opening.set(url, pending);
     }
     return signal ? untilAborted(pending, signal) : pending;
