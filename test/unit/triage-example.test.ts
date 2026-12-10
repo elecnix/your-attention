@@ -23,6 +23,10 @@ const card: Card = {
   ],
 };
 
+/** What a card about acme/api#42 carries: the pull request, as a tag or as the stored field, and a link that opens it. */
+const linked = { text: `${card.text} The change is [acme/api#42](https://github.com/acme/api/pull/42).` };
+const aboutPr = { tag: { ...linked, tags: { pr: 'acme/api#42' } }, field: { ...linked, pullRequests: { owner: 'acme', repo: 'api', number: 42 } } };
+
 /** A card that asks the person to merge a pull request: the two pull-request checks block only such a card. */
 const mergeCard: Card = {
   ...card,
@@ -206,7 +210,7 @@ describe('the example triage agent stops', () => {
 });
 
 describe('the example triage agent asks a PR-verdict command about a pull request card', () => {
-  const pr: Card = { ...mergeCard, tags: { pr: 'acme/api#42' } };
+  const pr: Card = { ...mergeCard, ...aboutPr.tag };
   const accept = { verdict: 'ACCEPT', confidence_accept: 0.81, items: [{ direction: 'toward_accept', effect: 0.2, effect_label: 'strong', text: 'Tests cover the change.', action: null }] };
   const pushback = {
     verdict: 'PUSHBACK', confidence_accept: 0.34,
@@ -228,14 +232,14 @@ describe('the example triage agent asks a PR-verdict command about a pull reques
   // card or a card that asks for a step names a pull request without calling it ready.
   it('only advises, on a card that names a pull request and offers no merge option', async () => {
     const verdict = stub('verdict', print(pushback));
-    const ruling = await checkCard({ ...card, tags: { pr: 'acme/api#42' } }, config(withVerdict(verdict.argv)), logger().log);
+    const ruling = await checkCard({ ...card, ...aboutPr.tag }, config(withVerdict(verdict.argv)), logger().log);
     assert.equal(ruling.verdict, 'pass');
     assert.match(ruling.advice ?? '', /PR verdict, advice:[\s\S]*34 in 100[\s\S]*This card offers no option to merge, so this is advice\./);
   });
 
   it('reads a merge option in a question, and in any letter case', async () => {
     const verdict = stub('verdict', print(pushback));
-    const asked: Card = { ...card, options: undefined, questions: [{ question: 'Merge acme/api#42?', options: [{ label: 'merge it' }, { label: 'Wait' }] }], tags: { pr: 'acme/api#42' } };
+    const asked: Card = { ...card, options: undefined, questions: [{ question: 'Merge acme/api#42?', options: [{ label: 'merge it' }, { label: 'Wait' }] }], ...aboutPr.tag };
     assert.equal((await checkCard(asked, config(withVerdict(verdict.argv)), logger().log)).verdict, 'return');
   });
 
@@ -308,18 +312,18 @@ describe('the example triage agent asks a PR-verdict command about a pull reques
 });
 
 describe('the example triage agent re-checks a pull request as it stands now', () => {
-  const prCard: Card = { ...mergeCard, pullRequests: { owner: 'acme', repo: 'api', number: 42 } };
+  const prCard: Card = { ...mergeCard, ...aboutPr.field };
   const withStatus = (over: Partial<NonNullable<ExampleConfig['prStatus']>> = {}): Partial<ExampleConfig> => ({ prStatus: { gh: ['gh'], timeoutMs: 5_000, ...over } });
   interface FakeGh { run: RunCommand; calls: string[][] }
   type Answer = { code?: number; stdout?: string; stderr?: string };
   /** A runner that answers gh monitor's one-off check and gh pr checks with what the test gives, and records each call. */
-  const fakeGh = (monitor: Answer, required: Answer = { stdout: '[]' }): FakeGh => {
+  const fakeGh = (monitor: Answer, required: Answer = { stdout: '[]' }, running: Answer = { stdout: '[]' }): FakeGh => {
     const calls: string[][] = [];
     return {
       calls,
       run: async (argv) => {
         calls.push(argv);
-        const a = argv[1] === 'monitor' ? monitor : required;
+        const a = argv[1] === 'monitor' ? monitor : argv.includes('--required') ? required : running;
         return { code: a.code ?? 0, stdout: a.stdout ?? '', stderr: a.stderr ?? '' };
       },
     };
@@ -336,9 +340,38 @@ describe('the example triage agent re-checks a pull request as it stands now', (
     assert.ok(monitor.includes('--once'));
   });
 
+  // The person answered merge cards that had checks running with "CI is not done. Only send a card when the PR is green",
+  // and merged 44 in 100 of them against 58 in 100 of the cards whose checks had all passed.
+  it('returns a merge card while its pull request still runs checks, and names them', async () => {
+    const checks = JSON.stringify([{ name: 'unit', bucket: 'pending' }, { name: 'lint', bucket: 'pass' }, { name: 'e2e', bucket: 'pending' }, { name: 'docs', bucket: 'skipping' }]);
+    // gh pr checks exits 8 while a check is pending, and still prints the list.
+    const gh = fakeGh({ stdout: '' }, { stdout: '[]' }, { code: 8, stdout: checks });
+    const ruling = await checkCard(prCard, config(withStatus()), logger().log, { run: gh.run });
+    assert.equal(ruling.verdict, 'return');
+    assert.match(ruling.reason, /PR status, must fix:[\s\S]*acme\/api#42 still runs 2 checks: unit, e2e\. Post this card again when they finish/);
+  });
+
+  it('asks which checks run only for a merge card, and passes one whose checks have all finished', async () => {
+    const done = fakeGh({ stdout: '' }, { stdout: '[]' }, { stdout: JSON.stringify([{ name: 'unit', bucket: 'pass' }, { name: 'old', bucket: 'fail' }]) });
+    assert.equal((await checkCard(prCard, config(withStatus()), logger().log, { run: done.run })).verdict, 'pass');
+    const hold = fakeGh({ stdout: '' }, { stdout: '[]' }, { code: 8, stdout: JSON.stringify([{ name: 'unit', bucket: 'pending' }]) });
+    assert.equal((await checkCard({ ...card, ...aboutPr.field }, config(withStatus()), logger().log, { run: hold.run })).verdict, 'pass');
+    assert.ok(!hold.calls.some((c) => c.includes('checks')), 'a card that does not ask to merge costs no second call');
+  });
+
+  it('follows the policy for running checks, and finds nothing when gh cannot list them', async () => {
+    const running = { code: 8, stdout: JSON.stringify([{ name: 'unit', bucket: 'pending' }]) };
+    const advised = await checkCard(prCard, config({ ...withStatus(), policy: { ...DEFAULTS.policy, prStatusRunning: 'advise' } }), logger().log, { run: fakeGh({ stdout: '' }, { stdout: '[]' }, running).run });
+    assert.equal(advised.verdict, 'pass');
+    assert.match(advised.advice ?? '', /PR status, advice:[\s\S]*still runs 1 check: unit/);
+    for (const broken of [{ code: 1, stderr: 'no checks reported on the branch' }, { code: 1, stderr: 'HTTP 502' }, { stdout: 'not json' }]) {
+      assert.equal((await checkCard(prCard, config(withStatus()), logger().log, { run: fakeGh({ stdout: '' }, { stdout: '[]' }, broken).run })).verdict, 'pass', JSON.stringify(broken));
+    }
+  });
+
   it('only advises of a conflict on a card that offers no merge option', async () => {
     const gh = fakeGh({ stdout: events({ type: 'conflict', message: 'Merge conflicts detected on acme/api#42' }) });
-    const ruling = await checkCard({ ...card, pullRequests: { owner: 'acme', repo: 'api', number: 42 } }, config(withStatus()), logger().log, { run: gh.run });
+    const ruling = await checkCard({ ...card, ...aboutPr.field }, config(withStatus()), logger().log, { run: gh.run });
     assert.equal(ruling.verdict, 'pass');
     assert.match(ruling.advice ?? '', /PR status, advice:[\s\S]*has a merge conflict[\s\S]*This card offers no option to merge, so this is advice\./);
   });
@@ -368,7 +401,7 @@ describe('the example triage agent re-checks a pull request as it stands now', (
 
   it('reads the pr tag as well, when the card has no pullRequests field', async () => {
     const gh = fakeGh({ stdout: events({ type: 'conflict' }) });
-    assert.equal((await checkCard({ ...mergeCard, tags: { pr: 'acme/api#42' } }, config(withStatus()), logger().log, { run: gh.run })).verdict, 'return');
+    assert.equal((await checkCard({ ...mergeCard, ...aboutPr.tag }, config(withStatus()), logger().log, { run: gh.run })).verdict, 'return');
   });
 
   it('skips a card that names no pull request, without running a command', async () => {
@@ -450,7 +483,7 @@ describe('the example triage agent reads its local config', () => {
     const file = path.join(dir, 'policy.json');
     fs.writeFileSync(file, JSON.stringify({ policy: { classifierMissingContext: 'advise', linksNotClickable: 'advise', prVerdictBlockBelow: 0.3 }, maxReturns: 5 }));
     const cfg = loadConfig(file);
-    assert.deepEqual(cfg.policy, { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'advise', linksNotClickable: 'advise', prVerdictBlockBelow: 0.3, prStatusBroken: 'block', prStatusChangesRequested: 'advise' });
+    assert.deepEqual(cfg.policy, { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'advise', linksNotClickable: 'advise', prVerdictBlockBelow: 0.3, prStatusBroken: 'block', prStatusRunning: 'block', prStatusChangesRequested: 'advise' });
     assert.equal(cfg.maxReturns, 5);
   });
 
@@ -665,14 +698,27 @@ describe('the example triage agent checks that every reference renders as a link
     assert.match(lines[0] ?? '', /\/run\/17/);
   });
 
-  it('leaves the pr tag alone, since it holds a pull-request reference by design', () => {
-    assert.deepEqual(links({ tags: { pr: 'acme/api#42' } }), []);
+  it('never calls the pr tag itself plain text, since it holds a pull-request reference by design', () => {
+    assert.deepEqual(links({ ...linked, tags: { pr: 'acme/api#42' } }), []);
   });
 
   it('leaves a reference that is already a link, or inside a link, alone', () => {
     const text = `See [${pr}](https://github.com/PrizmalAi/PrizmalSwitch/pull/3750), [the run](https://ci.test/each#12) and [[c9]].`;
     assert.deepEqual(links({ text }), []);
     assert.deepEqual(links({ text: 'A bare https://ci.test/run and [it](mailto:me@example.test).' }), []);
+  });
+
+  // The person wrote it as a standing rule in his answers: a card about a pull request carries a link he can click.
+  it('asks for a link to the pull request a card is about, when no field links it', () => {
+    const about = { tags: { pr: 'acme/api#42' } };
+    assert.deepEqual(links({ ...about, text: 'The export fix is ready.' }), ['text: the card is about acme/api#42, and nothing on it opens that pull request. Add [acme/api#42](https://github.com/acme/api/pull/42).']);
+    assert.deepEqual(links({ pullRequests: { owner: 'acme', repo: 'api', number: 42 }, text: 'The export fix is ready.' }).length, 1);
+    for (const text of ['Merge [acme/api#42](https://github.com/acme/api/pull/42).', 'See [the fix](https://github.com/acme/api/pull/42/files).', 'Read https://github.com/acme/api/pull/42 first.', 'See [it](http://www.github.com/Acme/API/pull/42).']) assert.deepEqual(links({ ...about, text }), [], text);
+    assert.equal(links({ ...about, text: 'Open it:\n\n```\nhttps://github.com/acme/api/pull/42\n```' }).length, 1, 'an address in a fenced block is code, not a link');
+    // A bare reference already has its own finding, with the same fix: one line, not two.
+    assert.equal(links({ ...about, text: 'Merge acme/api#42 once CI passes.' }).length, 1);
+    assert.deepEqual(links({ ...about, text: 'About [another](https://github.com/acme/api/pull/421).' }).length, 1, 'pull 421 is not pull 42');
+    assert.equal(links({ ...about, text: 'Merge acme/api#421 once CI passes.' }).length, 2, 'the finding for pull 421 does not stand in for pull 42');
   });
 
   it('follows the policy: a card goes back for Links, then passes with the finding as advice, or ignores it', async () => {
@@ -805,7 +851,7 @@ describe('the example triage agent logs every ruling as one JSON line', () => {
 
   it('writes one parseable line for a ruling, with the card, each check, the verdict, the return count and the time', async () => {
     const file = logPath();
-    const ruling = await checkCard({ ...card, tags: { pr: 'acme/api#42' } }, config({ classifier: blocked(), logFile: file }), logger().log);
+    const ruling = await checkCard({ ...card, ...aboutPr.tag }, config({ classifier: blocked(), logFile: file }), logger().log);
     assert.equal(ruling.verdict, 'return');
     const lines = readLines(file);
     assert.equal(lines.length, 1);
