@@ -4,6 +4,15 @@
 // imports these, so the stand-ins live in one place.
 import { DatabaseSync } from 'node:sqlite';
 
+/** The `sql` of a Durable Object's storage, over a SQLite database in memory. */
+export function sqlOn(db: DatabaseSync = new DatabaseSync(':memory:')) {
+  return { exec: (q: string, ...b: unknown[]) => {
+    const stmt = db.prepare(q);
+    const rows = /^\s*select/i.test(q) ? stmt.all(...(b as never[])) as Record<string, unknown>[] : (stmt.run(...(b as never[])), []);
+    return { toArray: () => rows };
+  } };
+}
+
 export class FakeSocket {
   sent: string[] = [];
   attachment: unknown;

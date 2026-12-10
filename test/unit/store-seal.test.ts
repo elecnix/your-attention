@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { InboxKeys, encodeKey, keyCheck, parseInboxKey, sameCheck, valuePlace } from '../../src/core/store-seal.ts';
+import { same } from '../../src/core/crypto.ts';
+import { InboxKeys, encodeKey, keyCheck, parseInboxKey, valuePlace } from '../../src/core/store-seal.ts';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -65,8 +66,8 @@ test('a file seals under its own key, so a stored value does not open as a file'
 test('the key check tells the right key from a wrong one, and a row id names nothing', async () => {
   const k = newKey();
   const check = await keyCheck(k);
-  assert.equal(sameCheck(check, await keyCheck(k)), true);
-  assert.equal(sameCheck(check, await keyCheck(newKey())), false);
+  assert.equal(same(check, await keyCheck(k)), true);
+  assert.equal(same(check, await keyCheck(newKey())), false);
   assert.ok(!check.includes(encodeKey(k)));
   const keys = await InboxKeys.derive(k);
   const id = await keys.rowId('templates', 'release notes');

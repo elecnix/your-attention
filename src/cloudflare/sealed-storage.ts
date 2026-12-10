@@ -11,8 +11,10 @@
 // them, which is what happens when a write fails, and the object rebuilds both from storage at the next open.
 import type { Answer, Card } from '../core/types.ts';
 import type { BlobStore, Collection, SearchHit, Storage } from '../core/storage.ts';
+import { rowsOf } from '../core/storage.ts';
 import type { CardSummary } from '../core/summary.ts';
-import { InboxKeys, KeyNeeded, fromBase64, keyCheck, sameCheck, toBase64, valuePlace } from '../core/store-seal.ts';
+import { same } from '../core/crypto.ts';
+import { InboxKeys, KeyNeeded, fromBase64, keyCheck, toBase64, valuePlace } from '../core/store-seal.ts';
 import { MemorySearch } from './memory-search.ts';
 import { DurableSqlStorage, type BucketLike, type SqlLike } from './storage.ts';
 
@@ -213,7 +215,7 @@ export class SealedStorage implements Storage {
   async open(key: Uint8Array<ArrayBuffer>): Promise<boolean> {
     const stored = this.check();
     if (stored === undefined) return false;
-    if (!sameCheck(stored, await keyCheck(key))) return false;
+    if (!same(stored, await keyCheck(key))) return false;
     if (this.mode === 'open') return true;
     this.opening ??= this.load(key);
     const opening = this.opening;
@@ -368,9 +370,7 @@ export class SealedStorage implements Storage {
   // ---- Storage ----
 
   private table(collection: string): Map<string, string> {
-    let t = this.rows.get(collection);
-    if (!t) this.rows.set(collection, (t = new Map()));
-    return t;
+    return rowsOf(this.rows, collection);
   }
 
   private plain(collection: Collection, id?: string): boolean {

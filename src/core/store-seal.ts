@@ -8,6 +8,8 @@
 // ciphertext and its tag. The associated data binds the value to its place, so a value moved to another row, another
 // collection or another inbox does not open. Nothing here logs, and no error message carries the key or a value.
 
+import { hex } from './crypto.ts';
+
 const enc = new TextEncoder();
 
 /** A route that needs content, on an inbox that has no key in memory. The HTTP layer answers it with 428. */
@@ -48,21 +50,12 @@ export function fromBase64(text: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-const hex = (bytes: ArrayBuffer): string => [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, '0')).join('');
-
 /** The check value the inbox stores to refuse a wrong key: HMAC-SHA-256 of a fixed label under K, in hex. */
 export async function keyCheck(key: Uint8Array<ArrayBuffer>): Promise<string> {
   const mac = await crypto.subtle.importKey('raw', key, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return hex(await crypto.subtle.sign('HMAC', mac, enc.encode(CHECK_LABEL)));
 }
 
-/** Whether two check values are equal, in time that does not depend on where they differ. */
-export function sameCheck(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let d = 0;
-  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return d === 0;
-}
 
 async function derive(key: Uint8Array<ArrayBuffer>, label: string, alg: { name: 'AES-GCM'; length: 256 } | { name: 'HMAC'; hash: 'SHA-256' }, usages: ('encrypt' | 'decrypt' | 'sign')[]): Promise<CryptoKey> {
   const base = await crypto.subtle.importKey('raw', key, 'HKDF', false, ['deriveKey']);

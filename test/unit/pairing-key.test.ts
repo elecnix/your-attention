@@ -3,23 +3,16 @@
 // in the answer, a remark, the history or a webhook payload.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { createHandler } from '../../src/core/http.ts';
 import { Inbox } from '../../src/core/inbox.ts';
 import { MemoryStorage } from '../../src/core/storage.ts';
 import { newSealKeys, openSealed, sealValue } from '../../src/core/sealed.ts';
+import { httpInbox } from './fixture.ts';
 
 async function setup() {
   const store = new MemoryStorage();
   const posts: string[] = [];
   const inbox = new Inbox(store, Date.now, undefined, { fetch: async (_url, init) => { posts.push(String(init?.body ?? '')); return new Response('ok'); } });
-  const handle = createHandler(inbox, { heartbeatMs: 50 });
-  const owner = (await inbox.createToken('page', 'owner')).secret;
-  const call = async (method: string, path: string, opts: { token?: string; body?: unknown } = {}) =>
-    handle(new Request(`http://inbox.test${path}`, {
-      method,
-      headers: opts.token ? { authorization: `Bearer ${opts.token}` } : {},
-      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
-    }));
+  const { call, owner } = await httpInbox(inbox);
   return { store, inbox, call, owner, posts };
 }
 

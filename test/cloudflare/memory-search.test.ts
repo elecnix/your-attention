@@ -1,17 +1,12 @@
 // The search a sealed inbox runs in memory finds and ranks what the full-text table found and ranked.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DatabaseSync } from 'node:sqlite';
 import { DurableSqlStorage } from '../../src/cloudflare/storage.ts';
 import { MemorySearch } from '../../src/cloudflare/memory-search.ts';
+import { sqlOn } from './object-harness.ts';
 
 function table(): DurableSqlStorage {
-  const db = new DatabaseSync(':memory:');
-  return new DurableSqlStorage({ exec: (q: string, ...b: unknown[]) => {
-    const stmt = db.prepare(q);
-    const rows = /^\s*select/i.test(q) ? stmt.all(...(b as never[])) as Record<string, unknown>[] : (stmt.run(...(b as never[])), []);
-    return { toArray: () => rows };
-  } });
+  return new DurableSqlStorage(sqlOn());
 }
 
 const fixture: [string, string][] = [

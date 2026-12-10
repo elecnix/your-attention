@@ -144,7 +144,7 @@ Each sealed value is AES-256-GCM under a key that HKDF-SHA-256 derives from `K` 
 
 The inbox writes each change sealed to storage before it answers the request, and a socket frame about that change waits for the same write ([DP32](PRINCIPLES.md#dp32-all-state-is-in-storage-and-memory-is-a-cache)).
 
-A locked inbox reads token hashes and roles, the inbox id, pairing records, sign-in codes, usage counts and the purge's own records, so none of them is sealed. Of each card it keeps the id, agent id, priority, times, expiry and the ids of its files readable, beside the sealed value. Everything else is sealed: a card's title, text, body, tags, origin and attachment names, an answer's values, comment and remarks, the summaries, templates, widgets, guidance, messages, an agent's presence, webhooks and the push signing key.
+A locked inbox reads the token rows, the inbox id, pairing records, sign-in codes, usage counts and the purge's own records, so none of them is sealed. So a dump of storage shows each token's name, role, hosts and machines, and each pairing's name, role, hosts and machines, beside the hashes. Of each card it keeps the id, agent id, priority, times, expiry and the ids of its files readable, beside the sealed value. Everything else is sealed: a card's title, text, body, tags, origin and attachment names, an answer's values, comment and remarks, the summaries, templates, widgets, guidance, messages, an agent's presence, webhooks and the push signing key.
 
 A sealed inbox has no full-text table. `GET /v1/search` reads the opened cards in memory and ranks them as the table did.
 

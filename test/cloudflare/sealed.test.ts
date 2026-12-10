@@ -98,6 +98,20 @@ describe('a sealed hosted inbox', () => {
     assert.equal((await call(other, 'POST', '/v1/key/open', undefined, { key })).status, 401);
   });
 
+  it('refuses the right key from a revoked token, or from no token, with 401', async () => {
+    const { rt, obj, owner, key } = await sealed();
+    const { id } = (await (await call(obj, 'POST', '/v1/pair', undefined, { name: 'old laptop' })).json()) as { id: string };
+    assert.equal((await call(obj, 'POST', `/v1/cards/pair-${id}/answer`, owner, { values: { choice: 'approve' } })).status, 200);
+    const { token } = (await (await call(obj, 'GET', `/v1/pair/${id}`)).json()) as { token: string };
+    const tokenId = token.split('.')[0]!;
+    assert.equal((await call(obj, 'DELETE', `/v1/tokens/${tokenId}`, owner)).status, 200);
+    const woken = rt.make();
+    assert.equal((await call(woken, 'POST', '/v1/key/open', token, { key })).status, 401);
+    assert.equal((await call(woken, 'POST', '/v1/key/open', undefined, { key })).status, 401);
+    assert.equal((await info(woken)).locked, true);
+    assert.equal((await call(woken, 'POST', '/v1/key/open', owner, { key })).status, 204);
+  });
+
   it('serves no socket while locked, and closes each socket it held when it wakes without the key', async () => {
     const { rt, obj, owner, key } = await sealed();
     assert.equal((await openSocket(obj, 'agent=s1', owner)).status, 200);
@@ -156,9 +170,13 @@ describe('a sealed hosted inbox', () => {
     await call(obj, 'POST', '/v1/webhooks', owner, { hook: 'answer.saved', url: `https://${word('hookurl')}.example/hook` });
     const vapid = ((await (await call(obj, 'GET', '/v1/push', owner)).json()) as { publicKey: string }).publicKey;
     assert.ok(vapid);
+    // A token's name and a pairing's name, hosts and machines stay readable, since sign-in reads them while locked.
+    const { id: pairing } = (await (await call(obj, 'POST', '/v1/pair', undefined, { name: word('pairingname'), role: 'spawner', hosts: [word('pairinghost')] })).json()) as { id: string };
+    assert.equal((await call(obj, 'POST', `/v1/cards/pair-${pairing}/answer`, owner, { values: { choice: 'approve' } })).status, 200);
     const all = dump(rt);
     const shown = fields.filter((f) => all.includes(word(f)));
     assert.deepEqual(shown, [], `storage holds these in plain form: ${shown.join(', ')}`);
+    assert.deepEqual(['pairingname', 'pairinghost'].filter((f) => all.includes(word(f))), ['pairingname', 'pairinghost'], 'a token row and a pairing row are readable by design');
     assert.ok(!all.includes(key), 'storage holds the key');
     // The push signing key is the private half the inbox made: no JWK field of it rests in plain form.
     assert.ok(!/"d":"/.test(all), 'storage holds a private key in plain form');
