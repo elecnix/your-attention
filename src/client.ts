@@ -357,7 +357,9 @@ export class Client {
       // Mermaid loads on the first diagram, and the OpenUI parser on the first body.
       const diagrams = findDiagrams(fields);
       if (!checks.diagrams && diagrams.length) await checkDiagrams(diagrams, (await import('./adapters/mermaid.ts')).checkMermaid);
-      const problems = !checks.body && fields.body !== undefined ? (await import('./adapters/openui-body.ts')).bodyErrors(fields.body, fields.attachments?.map((a) => (typeof a === 'string' ? { name: a, type: 'image/*' } : a))) : [];
+      // A reply the inbox did not shape as a list is read as no list, so the Image name check waits for one that it did.
+      const attached = Array.isArray(fields.attachments) ? fields.attachments.map((a) => (typeof a === 'string' ? { name: a, type: 'image/*' } : a)) : undefined;
+      const problems = !checks.body && fields.body !== undefined ? (await import('./adapters/openui-body.ts')).bodyErrors(fields.body, attached) : [];
       if (problems.length) throw new InboxError(400, bodyProblemsMessage(problems));
     } catch (e) {
       if (e instanceof InboxError) throw new Error(`${route}: ${e.status} ${e.message}`);
