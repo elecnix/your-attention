@@ -1,6 +1,8 @@
 // An Image in a card body draws an attachment of the card where it sits: uncropped, at its own size, never wider than
 // the column, and with an optional width in pixels. A click opens the same full-screen viewer an attachment opens, the
 // gallery drops the attachment the body already draws, and a picture given by address draws as it did before.
+import fs from 'node:fs';
+import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { startInbox, type TestInbox } from './inbox.ts';
 
@@ -24,6 +26,13 @@ async function picture(page: Page, width: number, height: number): Promise<strin
 }
 
 const box = async (locator: ReturnType<Page['locator']>) => (await locator.boundingBox())!;
+
+/** The card's top, as it draws, for the picture a pull request shows of the change. */
+async function shot(page: Page, name: string): Promise<void> {
+  const dir = path.join('test-results', 'body-image');
+  fs.mkdirSync(dir, { recursive: true });
+  await page.locator('.focus-card').first().screenshot({ path: path.join(dir, `${name}.png`) });
+}
 
 test('an Image draws its attachment uncropped at its own size, and a width sets it', async ({ page }) => {
   const src = await picture(page, 640, 400);
@@ -57,6 +66,17 @@ test('an Image draws its attachment uncropped at its own size, and a width sets 
   // Uncapped in height: the gallery would set 140, and the body leaves the picture its own ratio.
   await expect(images.nth(0)).toHaveCSS('object-fit', 'fill');
   await expect(images.nth(0)).not.toHaveCSS('height', '140px');
+  // The pictures a pull request shows, in the dark theme.
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await shot(page, 'laptop-body');
+  // The same pictures before an Image could draw them: the gallery alone, cropped to fill its box.
+  await inbox.agent.post({ id: 'before', agent: 's-draw', title: 'Pictures before the change', priority: 'now', attachments: [
+    { src, name: 'repo-qr.png', alt: 'QR code for the repository' },
+    { src, name: 'wide.png', alt: 'The whole screenshot' },
+  ] });
+  await inbox.openCard(page, 'Pictures before the change');
+  await expect(page.locator('.gallery img').first()).toHaveCSS('height', '140px');
+  await shot(page, 'laptop-gallery');
 });
 
 test('a click opens the attachment full screen, and Escape gives the card back', async ({ page }) => {
@@ -122,4 +142,8 @@ test('at 390 pixels in the dark theme every picture fits the card, and nothing s
   expect(scrolls[0]).toBeLessThanOrEqual(0);
   const page_ = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(page_).toBeLessThanOrEqual(0);
+  await shot(page, 'phone-body');
+  await inbox.agent.post({ id: 'phone-before', agent: 's-phone', title: 'Pictures before the change', priority: 'now', attachments: [{ src, name: 'wide.png' }] });
+  await inbox.openCard(page, 'Pictures before the change');
+  await shot(page, 'phone-gallery');
 });
