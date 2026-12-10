@@ -128,6 +128,23 @@ test('an Image of an address draws as it did, and no gallery appears for it', as
   await expect(img).toHaveAttribute('alt', 'The inbox icon');
 });
 
+test('a revision that swaps an attachment for an address draws, and one that swaps back draws again', async ({ page }) => {
+  const src = await picture(page, 200, 150);
+  await inbox.agent.post({ id: 'swap', agent: 's-swap', title: 'A picture that changes form', priority: 'now',
+    body: 'root = Card([a])\na = Image("A picture", "repo-qr.png")',
+    attachments: [{ src, name: 'repo-qr.png' }] });
+  await inbox.openCard(page, 'A picture that changes form');
+  await expect(page.locator('.body-image img')).toHaveCount(1);
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const address = `${inbox.server.url}/icon-192.png`;
+  await inbox.agent.patch('swap', [{ old: '"repo-qr.png"', new: JSON.stringify(address) }]);
+  await expect(page.locator('.card-body img')).toHaveAttribute('src', address);
+  await inbox.agent.patch('swap', [{ old: JSON.stringify(address), new: '"repo-qr.png"' }]);
+  await expect(page.locator('.body-image img')).toHaveCount(1);
+  expect(errors).toEqual([]);
+});
+
 test('a cleared card shows the picture its body drew, because the cleared view draws no body', async ({ page }) => {
   const src = await picture(page, 300, 200);
   await inbox.agent.post({ id: 'gone', agent: 's-gone', title: 'Cleared with a picture', priority: 'now',

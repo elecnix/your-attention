@@ -44,8 +44,10 @@ export function bodyImages(parsed) {
  * type, and an attachment whose type is unknown, which its address has not answered yet, counts as a picture. A picture is
  * also an http(s) address, or an inline data: image, which a body stored before this check may hold. */
 export function imageFaults(parsed, files) {
-  const pictures = files.filter((f) => isPictureType(f.type));
-  const shown = files.filter((f) => /^image\//.test(String(f.type ?? '')));
+  // Without the card's attachments, as an inbox that predates the preview list sends, alt and width are still checked.
+  const listed = Array.isArray(files);
+  const pictures = listed ? files.filter((f) => isPictureType(f.type)) : [];
+  const shown = listed ? files.filter((f) => /^image\//.test(String(f.type ?? ''))) : [];
   const have = shown.length ? `The card has these pictures: ${shown.map((f) => f.name).join(', ')}.` : 'The card has no attachments that are pictures.';
   const errors = [];
   for (const { statement, alt, src, width } of bodyImages(parsed)) {
@@ -53,7 +55,7 @@ export function imageFaults(parsed, files) {
     if (typeof alt !== 'string' || !alt.trim()) errors.push(`${at}: an Image needs alt text, the sentence a person who cannot see the picture reads. Write it first: Image("QR code for the repository", "repo-qr.png").`);
     if (typeof src !== 'string' || !src) {
       errors.push(`${at}: this Image names no picture, so it draws an empty box. Give the name of an attachment as its second argument, or an https address. ${have}`);
-    } else {
+    } else if (listed) {
       const named = files.filter((f) => f.name === src);
       const picture = named.filter((f) => isPictureType(f.type));
       if (picture.length > 1) errors.push(`${at}: the Image names \`${src}\`, and the card has ${picture.length} pictures with that name, so the body names no one file. Rename all but one of them.`);

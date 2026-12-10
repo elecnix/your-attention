@@ -15,7 +15,7 @@ const read = (body: string): Parsed => (parser ??= createParser(LIBRARY as Param
 export function bodyErrors(body: string, attachments?: { name: string; type: string }[]): string[] {
   const parsed = read(body);
   const faults = bodyFaults(body, parsed);
-  return attachments && !faults.length ? imageFaults(parsed, attachments) : faults;
+  return faults.length ? faults : imageFaults(parsed, attachments);
 }
 
 /** What the page draws for a body it can't draw whole, which an inbox stored before it checked bodies. */

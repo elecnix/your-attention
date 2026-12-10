@@ -360,7 +360,7 @@ function BodyImage(args) {
   const file = card && typeof src === 'string' ? card.files.find((f) => f.name === src && isImage(f.type)) : undefined;
   if (file) return h(AttachedImage, { card: card.id, file, alt: String(alt ?? ''), width });
   // A name that is no attachment and no address would draw a broken picture: show its description instead.
-  return typeof src === 'string' && src && !/^(https?:|data:|blob:)/i.test(src) ? h('p', { className: 'muted body-image-missing' }, String(alt ?? '')) : PlainImage(args);
+  return typeof src === 'string' && src && !/^(https?:|data:|blob:)/i.test(src) ? h('p', { className: 'muted body-image-missing' }, String(alt ?? '')) : h(PlainImage, args);
 }
 function AttachedImage({ card, file, alt, width }) {
   const [open, setOpen] = React.useState(false);

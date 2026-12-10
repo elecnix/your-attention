@@ -73,6 +73,13 @@ describe('the Image component check', () => {
     assert.match(bodyErrors(body('Image("   ", "repo-qr.png")'), FILES).join('\n'), /`pic`.*alt/);
   });
 
+  it('checks the alt and the width of an Image even when no list of attachments comes', () => {
+    // An inbox that predates the preview list sends none, and these rules need none.
+    assert.match(bodyErrors(body('Image("", "https://example.com/chart.png")')).join('\n'), /alt text/);
+    assert.match(bodyErrors(body('Image("QR", "https://example.com/chart.png", 0)')).join('\n'), /width/);
+    assert.deepEqual(bodyErrors(body('Image("QR", "https://example.com/chart.png", 240)')), []);
+  });
+
   it('refuses a width that is not a positive number of pixels', () => {
     assert.match(bodyErrors(body('Image("QR", "repo-qr.png", 0)'), FILES).join('\n'), /`pic`.*width/);
     assert.match(bodyErrors(body('Image("QR", "repo-qr.png", -5)'), FILES).join('\n'), /`pic`.*width/);
