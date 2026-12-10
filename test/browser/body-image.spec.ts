@@ -29,7 +29,7 @@ const box = async (locator: ReturnType<Page['locator']>) => (await locator.bound
 
 /** Waits until every picture of the body has decoded, so its box is the picture's own and not an empty one. */
 async function loaded(page: Page): Promise<void> {
-  await page.waitForFunction(() => [...document.querySelectorAll('.body-image img')].every((i) => i.complete && i.naturalWidth > 0));
+  await page.waitForFunction(() => [...document.querySelectorAll<HTMLImageElement>('.body-image img')].every((i) => i.complete && i.naturalWidth > 0));
 }
 
 /** The card's top, as it draws, for the picture a pull request shows of the change. */
