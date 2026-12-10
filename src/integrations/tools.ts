@@ -192,6 +192,15 @@ export const cardTools: CardTool[] = [
     },
   },
   {
+    name: 'secret_revoke',
+    description: 'End this session\'s hold on a secret a card gave it, such as an API key, once the work that needed it is done. Commands you run afterwards no longer get the variable, and the person\'s list of secrets shows that you gave it back. A secret otherwise stays with this session until the session ends or the max age passes, which is 8 hours unless YOUR_ATTENTION_SECRET_MAX_AGE says otherwise. Post a new card to get it again.',
+    schema: {
+      type: 'object',
+      properties: { name: { type: 'string', description: 'The variable name, such as OPENROUTER_API_KEY.' } },
+      required: ['name'],
+    },
+  },
+  {
     name: 'card_triage_feedback',
     description: 'Say whether triage was right to push back on one of your cards. Use it after a triage extension sent your card back or passed it with advice, and say what you thought of its reason or advice: agree, disagree, or partly, with a comment and, for a reason that lists several findings, a verdict on each. The person reads it on the card and mines it to tune the triage gate, so a pushback you thought wrong is worth reporting most. It answers the latest pushback on the card, and a second call replaces the first. It does not revise the card: do that with card_patch or card_post.',
     schema: {

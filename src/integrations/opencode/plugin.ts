@@ -11,7 +11,7 @@ import type { AgentEvent, Origin } from '../../core/types.ts';
 import { herdrPlace, workspaceWatch } from '../herdr/place.ts';
 import { runTool } from '../run-tool.ts';
 import { saveAnswerImages } from '../images.ts';
-import { SecretRequests } from '../secrets.ts';
+import { SecretRequests, secretMaxAge } from '../secrets.ts';
 import { sealKeyDir } from '../seal-keys.ts';
 import { cardTools } from '../tools.ts';
 
@@ -99,7 +99,7 @@ export function createPlugin(z: unknown) {
       return inbox;
     };
     // Each card's seal key also waits on disk, so an answer that reaches a session after OpenCode restarted still opens.
-    const secrets = new SecretRequests(Date.now, { keyDir: sealKeyDir() });
+    const secrets = new SecretRequests(Date.now, { keyDir: sealKeyDir(), maxAgeMs: secretMaxAge() });
     // The sessions this process follows, each with its answer stream, and the answers sent but not yet read.
     const followed = new Map<string, AbortController>();
     /** This plugin's life: dispose aborts the wait for an inbox along with the streams, so a reload leaves no timer. */

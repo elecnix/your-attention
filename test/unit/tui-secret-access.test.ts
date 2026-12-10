@@ -70,7 +70,8 @@ describe('a secret_access field in the terminal', () => {
     key('down'); // past the unavailable candidate, to the one on desktop
     key('space');
     assert.match(text(), /OPENAI_API_KEY access ends at most after/);
-    assert.match(text(), /15 minutes without use/);
+    assert.match(text(), /Use never moves the end later/);
+    assert.doesNotMatch(text(), /without use/, 'a grant has no idle window');
     focus('ceiling:OPENAI_API_KEY');
     key('right'); // from 1 hour to 4 hours
     const before = Date.now();

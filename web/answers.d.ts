@@ -52,7 +52,6 @@ export interface AccessCandidate { id: string; label: string; source: string; in
 /** What the person chose on a secret_access field: a candidate key, `decline`, or `type` with the value to seal. */
 export interface AccessChoice { pick?: string; ceiling?: number; value?: string }
 /** The idle window of a grant, which each use restarts. */
-export const GRANT_IDLE_MS: number;
 /** The ceilings a card offers, from 30 minutes to 24 hours. */
 export const CEILINGS: { ms: number; label: string }[];
 /** The ceiling a field starts with: one hour. */

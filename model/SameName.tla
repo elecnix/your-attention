@@ -24,7 +24,7 @@
 \* What the model leaves out. `SecretGrant.tla` covers the record the inbox keeps, the hand-on to
 \* another session and the ciphertext, so neither appears here: a value is a tag, and the question is
 \* which card's value a command reads. A grant's life is one deadline, `Life` steps after the answer,
-\* rather than the idle window and the ceiling that `take` restarts, because what matters here is only
+\* which is the ceiling `take` never moves, since a grant has no idle window, and what matters here is only
 \* that a value ends. The store keeps its entry after a revoke and after a deadline: `end` deletes it,
 \* `take` and `sweep` delete a dead one when they meet it, and `hold` asks `alive` either way, so the
 \* model reads both as `HeldLive`.

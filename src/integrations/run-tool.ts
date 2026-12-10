@@ -133,7 +133,8 @@ export async function runTool(ctx: ToolContext, name: string, args: Record<strin
           : 'a card needs something the person can read: give text, a body, questions, options, html, an attachment, or approvals');
       }
       const sealing = await ctx.secrets.prepare(card.body, (q) => inbox.secretLookup(q));
-      const posted = await inbox.post({ ...card, body: sealing.body });
+      // A card that asks for a sealed value states how long the session keeps it, so the inbox's record ends with the grant.
+      const posted = await inbox.post({ ...card, body: sealing.body, ...(sealing.count ? { secretMaxAge: ctx.secrets.maxAgeMs } : {}) });
       await sealing.keep(posted.id, posted.createdAt, ctx.agent);
       const inherited = posted.inheritedTags ?? [];
       const tags = inherited.length ? `It took the default tags ${inherited.join(', ')}.` : 'It took no default tags.';
@@ -251,6 +252,15 @@ export async function runTool(ctx: ToolContext, name: string, args: Record<strin
       // A card the agent takes back asks for nothing more, so a command that reads its name stops waiting on it.
       ctx.secrets.forgetCard(String(args['card_id']));
       return 'Closed.';
+    case 'secret_revoke': {
+      const name = String(args['name'] ?? '');
+      const held = ctx.secrets.revokeName(agent, name);
+      // The inbox's record of the value ends too, so the person's list shows the agent gave it back.
+      const live = (await inbox.secrets(agent)).secrets.filter((r) => r.name === name && r.state === 'live');
+      for (const r of live) await inbox.forgetSecret(r.id, agent);
+      if (!held && !live.length) return `This session holds no ${name}, so there was nothing to revoke.`;
+      return `${name} is revoked: commands of this session no longer get it${live.length ? ', and the inbox\'s record of it ended' : ''}. Post a new card if you need it again.`;
+    }
     case 'card_triage_feedback': {
       const findings = Array.isArray(args['findings']) ? (args['findings'] as FeedbackFinding[]) : undefined;
       const comment = str(args['comment']);

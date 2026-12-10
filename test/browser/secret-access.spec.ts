@@ -39,7 +39,8 @@ test('a grant posts the picked candidate, and the ceiling the person sets reache
   await openCard(page);
   const ai = field(page, 'OPENAI_API_KEY');
   await ai.getByRole('group', { name: 'OPENAI_API_KEY on desktop' }).getByLabel(/OpenAI key, personal/).check();
-  await expect(ai.getByText(/after 15 minutes without use/)).toBeVisible();
+  await expect(ai.getByText(/Use never moves the end later/)).toBeVisible();
+  await expect(ai.getByText(/without use/)).toHaveCount(0);
   const ceiling = ai.getByLabel('OPENAI_API_KEY access ends at most after');
   await expect(ceiling).toHaveValue(String(3600_000));
   await ceiling.selectOption({ label: '4 hours' });

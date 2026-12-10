@@ -229,7 +229,7 @@ describe('the integration side of the secret widget', () => {
     return { post: async (c: NewCard) => inbox.postCard(agent, c) } as unknown as Client;
   }
 
-  it('fills the public key in card_post, and opens the answer into a grant of one hour, never a file', async () => {
+  it('fills the public key in card_post, and opens the answer into a grant of the session\'s 8-hour max age, never a file', async () => {
     const inbox = new Inbox(new MemoryStorage());
     let now = Date.UTC(2026, 10, 27, 12, 0);
     const secrets = new SecretRequests(() => now);
@@ -243,12 +243,12 @@ describe('the integration side of the secret widget', () => {
     const text = await secrets.receive(card, answer);
     assert.doesNotMatch(text, /demo-value-not-real/);
     assert.doesNotMatch(text, new RegExp(home.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'the model gets no path');
-    assert.match(text, /DEMO_KEY is available to this session until 2026-11-27 13:00 UTC/);
+    assert.match(text, /DEMO_KEY is available to this session until 2026-11-27 20:00 UTC/);
     assert.match(text, /gets it as \$DEMO_KEY/);
     assert.equal(fs.existsSync(path.join(home, 'secrets')), false);
     assert.deepEqual(secrets.env('s1'), { DEMO_KEY: 'demo-value-not-real' });
-    now += 61 * 60_000;
-    assert.deepEqual(secrets.env('s1'), {}, 'the hour has passed');
+    now += 8 * 60 * 60_000;
+    assert.deepEqual(secrets.env('s1'), {}, 'the max age has passed');
     const empty = await inbox.answer('k1', { values: {}, comment: 'Not now.' });
     assert.match(await secrets.receive(card, empty), /did not send DEMO_KEY/);
   });

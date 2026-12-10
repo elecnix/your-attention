@@ -38,7 +38,8 @@ describe('a secret_access grant in the session', () => {
   it('tells the model the name, the case id and both deadlines, and never the value or a path', async () => {
     const { text } = await received('c1', T0 + 60 * MIN);
     assert.match(text, /DATABASE_URL is available to this session until 2026-11-27 13:00 UTC/);
-    assert.match(text, /after 15 min unused \(case case-c1\)/);
+    assert.match(text, /or until the session ends or the grant is revoked \(case case-c1\)/);
+    assert.doesNotMatch(text, /unused/, 'a pause never ends the grant, so the line promises no idle end');
     assert.match(text, /\$DATABASE_URL/);
     assert.doesNotMatch(text, /not-a-real-password/);
     assert.doesNotMatch(text, /\//, 'no path');
@@ -71,17 +72,15 @@ describe('a secret_access grant in the session', () => {
     assert.match(text, /Check with `echo \$\{DATABASE_URL:\+set\}` before relying on it, and tell the person/);
   });
 
-  it('ends on the idle window when nothing uses it, and a use restarts that window', async () => {
+  it('outlives a long pause without use, up to the ceiling the person chose', async () => {
     let now = T0;
     const secrets = new SecretRequests(() => now);
     const { card, answer } = await granted(secrets, 'c2', T0 + 4 * 60 * MIN);
     await secrets.receive(card, answer);
-    now += 14 * MIN;
-    assert.deepEqual(secrets.env('pi:s1'), { DATABASE_URL: VALUE }, 'used at 14 minutes');
-    now += 14 * MIN;
-    assert.deepEqual(secrets.env('pi:s1'), { DATABASE_URL: VALUE }, 'the use restarted the window');
-    now += 15 * MIN;
-    assert.deepEqual(secrets.env('pi:s1'), {}, '15 minutes unused');
+    now += 3 * 60 * MIN;
+    assert.deepEqual(secrets.env('pi:s1'), { DATABASE_URL: VALUE }, 'three hours unused, and still held');
+    now += 60 * MIN;
+    assert.deepEqual(secrets.env('pi:s1'), {}, 'ended at the ceiling');
   });
 
   it('ends at the ceiling from the card, however often it is used', async () => {

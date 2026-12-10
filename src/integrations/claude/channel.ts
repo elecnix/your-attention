@@ -16,7 +16,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { Client, describeAdvice, describeAnswer, describeHandedOver, describeOpenCards, describeReassigned, describeReturned, describeSentCard, loadConfig, NO_INBOX, waitForConfig } from '../../client.ts';
 import { sealedFields } from '../../core/sealed.ts';
 import { saveAnswerImages } from '../images.ts';
-import { SecretRequests, type GrantDelivery } from '../secrets.ts';
+import { SecretRequests, type GrantDelivery, secretMaxAge } from '../secrets.ts';
 import { claudeDelivery, readPluginCarrier } from './carrier.ts';
 import { serveSecrets } from './secret-socket.ts';
 import { runTool } from '../run-tool.ts';
@@ -47,7 +47,7 @@ const agent = `claude:${session}`;
 const pane = process.env['HERDR_PANE_ID'];
 // Each card's seal key also waits on disk, so an answer that reaches a channel of this session started after this one, by a
 // reboot, a resume or a plugin restart, still opens.
-const secrets = new SecretRequests(Date.now, { keyDir: sealKeyDir() });
+const secrets = new SecretRequests(Date.now, { keyDir: sealKeyDir(), maxAgeMs: secretMaxAge() });
 /** The plugin Claude Code started this channel from, as its own files on disk read: Claude Code exports its root to an
  * MCP server of the plugin. It is read once, because a plugin update moves the files and restarts the sessions that load
  * them, so this session keeps what it loaded. Undefined when the channel runs outside a plugin, or the folder is gone. */
