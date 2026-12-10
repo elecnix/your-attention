@@ -281,7 +281,7 @@ export async function runTool(ctx: ToolContext, name: string, args: Record<strin
         if (!Number.isSafeInteger(value)) throw new Error(`${name} must be an ISO date or epoch milliseconds, and ${String(raw)} is neither`);
         return value;
       };
-      const filtered = ['state', 'waiting', 'tags', 'agent', 'since', 'before', 'links', 'triage_feedback'].some((k) => args[k] !== undefined);
+      const filtered = ['state', 'tags', 'agent', 'since', 'before', 'links', 'triage_feedback'].some((k) => args[k] !== undefined) || args['waiting'] === true;
       const page = await inbox.search(String(args['query'] ?? ''), {
         // Words alone keep the tool's own default of answered cards. A filter picks the cards itself, so it lifts it.
         answered: args['include_open'] === true || filtered ? undefined : true,

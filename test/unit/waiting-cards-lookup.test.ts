@@ -58,7 +58,7 @@ describe('the waiting filter', () => {
   it('is a card_search argument', async () => {
     const t = await setup();
     await t.post(t.agentA, 'c1', 'child');
-    const client = { search: async (q: string, o: object) => (await t.call('GET', `/v1/search?q=${q}&format=page&waiting=1&agent=${(o as { agent: string }).agent}`, { token: t.agentA })).json() };
+    const client = { search: async (q: string, o: { agent: string; waiting?: boolean }) => (await t.call('GET', `/v1/search?q=${q}&format=page${o.waiting ? '&waiting=1' : ''}&agent=${o.agent}`, { token: t.agentA })).json() };
     const ctx = { inbox: client as never, secrets: new SecretRequests(), agent: 'parent', origin: async () => undefined, arrival: 'as a channel event' };
     const out = JSON.parse(await runTool(ctx, 'card_search', { waiting: true, agent: 'child' })) as { results: { id: string }[] };
     assert.deepEqual(out.results.map((r) => r.id), ['c1']);

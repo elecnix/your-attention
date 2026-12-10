@@ -242,7 +242,7 @@ export const cardTools: CardTool[] = [
         state: { type: 'string', enum: ['open', 'answered', 'delivered', 'read', 'closed', 'orphaned', 'in-triage', 'held'], description: 'Only cards in this state. With it, include_open changes nothing.' },
         waiting: { type: 'boolean', description: 'Only the cards this session\'s credential posted that their agent still waits on: in-triage, held, open, orphaned, answered or delivered, never a read or closed card. With agent, it matches that agent id exactly. Use it before you retire a child session, with the child\'s agent id, since the person may still owe it an answer.' },
         tags: { type: 'array', items: { type: 'string' }, description: 'Only cards that carry every tag here, as a key alone ("repo") or a key and value ("repo=acme/api"). The key priority is the inbox\'s own: priority=soon keeps the cards at that level, which is the level the queue shows, and a value that is no level of this inbox is refused with the levels it has.' },
-        agent: { type: 'string', description: 'Only cards this agent posted, by its agent id or its session name.' },
+        agent: { type: 'string', description: 'Only cards this agent posted, by its agent id or its session name. With waiting, only the agent id matches.' },
         since: { type: 'string', description: 'Only cards posted or updated at or after this time: an ISO date or date-time, or epoch milliseconds.' },
         before: { type: 'string', description: 'Only cards posted or updated at or before this time: an ISO date or date-time, or epoch milliseconds.' },
         links: { type: 'string', description: 'Only cards whose text links this card id or URL, such as a pull request address.' },
