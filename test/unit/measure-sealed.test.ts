@@ -155,7 +155,7 @@ describe('the tail', () => {
   });
   it('writes its output to a file and drops its errors, never to the job log', () => {
     const src = fs.readFileSync(new URL('../../scripts/measure-sealed.ts', import.meta.url), 'utf8');
-    assert.match(src, /stdio: \['ignore', fs\.openSync\(tailLog, 'w'\), 'ignore'\]/);
-    assert.doesNotMatch(src, /console\.log\([^)]*(tailLog|readFileSync\(tailLog)/);
+    assert.match(src, /stdio: \['ignore', fs\.openSync\(TAIL_LOG\(\), 'w'\), 'ignore'\]/);
+    assert.doesNotMatch(src, /console\.log\([^)]*(tailLog|TAIL_LOG|readFileSync\(tailLog)/);
   });
 });
