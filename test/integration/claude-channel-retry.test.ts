@@ -284,6 +284,13 @@ child.on('exit', (code) => process.exit(code ?? 0));
       assert.equal((await presenceOf('startup-session-4'))?.channelOff, undefined, 'the allowlisted --channels form names this plugin too');
       assert.equal((await presenceOf('startup-session-5'))?.channelOff, undefined, 'the harness is found above the plugin runner');
       assert.equal((await presenceOf('startup-session-6'))?.channelOff, undefined, 'the raw runner line is read when the option scan keeps only node');
+      // The post's reply tells the agent the answer will not reach it, and how to start a session that hears it.
+      const replyOf = async (mcp: McpClient, id: string): Promise<string> =>
+        ((await mcp.callTool({ name: 'card_post', arguments: { id, title: 'Ship it?', options: ['Yes'] } })).content as { text: string }[])[0]?.text ?? '';
+      const off = await replyOf(without, 'channel-off-reply');
+      assert.doesNotMatch(off, /as a channel event/, 'a session that drops channel events is not promised one');
+      assert.match(off, /This session started without a channels option for this plugin, so answers will not arrive here\. Start Claude Code with --dangerously-load-development-channels=server:your-attention to receive them\.$/);
+      assert.doesNotMatch(await replyOf(flagged, 'channel-on-reply'), /without a channels option/);
     } finally {
       await without.close();
       await flagged.close();
