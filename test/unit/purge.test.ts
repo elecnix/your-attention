@@ -1,7 +1,7 @@
 // The purge: cleared cards and unanswered cards go 30 days after their last change, or sooner to keep room in storage.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { Inbox, InboxError, PURGE_AFTER_MS, PURGE_BATCH, STORAGE_HEADROOM, type Caller } from '../../src/core/inbox.ts';
+import { Inbox, InboxError, PURGE_AFTER_MS, PURGE_BATCH, ROOM_RETRY_MS, STORAGE_HEADROOM, type Caller } from '../../src/core/inbox.ts';
 import { MemoryBlobs, MemoryStorage, type Collection } from '../../src/core/storage.ts';
 import type { Card } from '../../src/core/types.ts';
 
@@ -133,6 +133,26 @@ describe('the purge of old cards', () => {
     for (let i = 0; i < 10; i++) assert.equal(exists(inbox, `c${i}`), i >= removed, `c${i}`);
     assert.equal(exists(inbox, 'answered'), true);
     assert.ok((inbox.nextDeadline() ?? 0) > clock.now(), 'with the headroom back, nothing is due');
+  });
+
+  it('asks for room at once only until a pass starts, so a pass that throws waits for its retry', async () => {
+    const { store, clock, blobs } = setup();
+    const filler = new Inbox(store, clock.now, blobs);
+    filler.postCard(agent, { id: 'answered', agent: 's1', title: 'q', text: 'x'.repeat(10_000) });
+    await filler.answer('answered', {});
+    filler.postCard(agent, { id: 'waiting', agent: 's1', title: 'q' });
+    const inbox = new Inbox(store, clock.now, blobs, { storageLimitBytes: store.bytes() });
+    assert.equal(inbox.nextDeadline(), clock.now(), 'a full inbox asks for room at once');
+    // A pass that throws before it frees anything, as one that meets a card it cannot read.
+    const get = store.get.bind(store);
+    store.get = <T>(c: Collection, id: string): T | undefined => { if (c === 'cards') throw new Error('unreadable'); return get<T>(c, id); };
+    await assert.rejects(inbox.purge(), /unreadable/);
+    store.get = get;
+    clock.advance(1000);
+    assert.equal(inbox.nextDeadline(), clock.now() - 1000 + ROOM_RETRY_MS, 'the next ask waits for the retry, never now');
+    assert.equal(new Inbox(store, clock.now, blobs, { storageLimitBytes: store.bytes() }).nextDeadline(), clock.now() - 1000 + ROOM_RETRY_MS, 'a hibernated object reads the same retry');
+    clock.advance(ROOM_RETRY_MS);
+    assert.deepEqual(await inbox.purge(), { removed: 1 }, 'the retry frees the room');
   });
 
   it('keeps an answered card on show even when the storage limit is near', async () => {
