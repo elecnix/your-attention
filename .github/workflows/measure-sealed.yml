@@ -77,6 +77,9 @@ jobs:
   # deploys the bundle that `build` made. The artifact is data: no step here runs a script, an install or a build of it.
   measure:
     needs: build
+    # The token jobs run this workflow's own commit, so only the default branch may start them: a dispatch from any other
+    # branch would run that branch's scripts with the token. The ref to measure is the `ref` input.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: cloudflare
     timeout-minutes: 60
@@ -152,7 +155,7 @@ jobs:
   # the run id, so it holds no state of that job, and it checks out only this workflow's own commit.
   finish:
     needs: [build, measure]
-    if: always()
+    if: always() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: cloudflare
     timeout-minutes: 10

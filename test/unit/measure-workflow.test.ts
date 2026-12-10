@@ -72,7 +72,8 @@ describe('the triggers', () => {
   });
   it('only reads the repository, and no job asks for more', () => {
     assert.deepEqual(workflowPermissions(WORKFLOW), ['contents: read']);
-    for (const [name, block] of jobs) assert.doesNotMatch(block, /\n {4}permissions:/, `${name}: a job-level block would override the workflow's`);
+    assert.match('    permissions: write-all\n    steps:\n', /(^|\n) {4}permissions:/, 'the pattern sees a block written as the first key');
+    for (const [name, block] of jobs) assert.doesNotMatch(block, /(^|\n) {4}permissions:/, `${name}: a job-level block would override the workflow's`);
   });
   it('fails the permissions check on an extra scope, such as id-token: write', () => {
     assert.deepEqual(workflowPermissions(WORKFLOW.replace('permissions:\n  contents: read\n', 'permissions:\n  contents: read\n  id-token: write\n')), ['contents: read', 'id-token: write']);
@@ -143,7 +144,47 @@ function jobLevelEnv(block: string): string {
   return out.join('\n');
 }
 
+/** A shell trace in any spelling, and the debug switches of the runner. A trace echoes the token test with the token expanded. */
+const TRACE = /\bset\s+-\w*x|\bset\s+-o\s+xtrace|\b(?:ba)?sh\s+-\w*x|--debug|ACTIONS_STEP_DEBUG|RUNNER_DEBUG/;
+
+/** Every command line of the run steps of a job, whether the step has `run: cmd` or a `run: |` block. */
+function runLines(block: string): string[] {
+  const out: string[] = [];
+  const lines = block.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^(\s+)(?:- )?run:\s*(.*)$/.exec(lines[i]!);
+    if (!m) continue;
+    if (m[2] !== '|') { out.push(m[2]!.trim()); continue; }
+    const indent = m[1]!.length;
+    for (i++; i < lines.length && (lines[i]!.trim() === '' || /^\s*/.exec(lines[i]!)![0].length > indent); i++) if (lines[i]!.trim() && !lines[i]!.trim().startsWith('#')) out.push(lines[i]!.trim());
+    i--;
+  }
+  return out;
+}
+
+/** What a token job may run: the install, the measuring script, wrangler through its variable, and the credential check. */
+const ALLOWED_RUN: RegExp[] = [
+  /^npm ci$/,
+  /^node scripts\/measure-sealed\.ts [a-z-]+( \| "\$MEASURE_WRANGLER" secret put INBOX_ID_SECRET -c wrangler\.measure\.jsonc)?$/,
+  /^missing=""$/, /^\[ -n "\$[A-Z_]+" \] \|\| missing="\$missing [A-Z_]+"$/, /^if \[ -n "\$missing" \]; then echo "::error::[^"]*"; exit 1; fi$/,
+  /^if ! "\$MEASURE_WRANGLER" deploy -c wrangler\.measure\.jsonc --var MODE:hosted --var "COMMIT:\$\{GITHUB_SHA_MEASURED\}" > deploy\.log 2>&1; then$/,
+  /^tail -30 deploy\.log$/, /^exit 1$/, /^fi$/, /^grep -E "[^"]*" deploy\.log \|\| true$/,
+];
+
 describe('the token', () => {
+  it('lets a token job run only the install, the measuring script, wrangler and the credential check', () => {
+    for (const n of TOKEN_JOBS) for (const line of runLines(job(n))) assert.ok(ALLOWED_RUN.some((r) => r.test(line)), `${n}: ${line}`);
+    const allowed = (l: string): boolean => ALLOWED_RUN.some((r) => r.test(l));
+    for (const bad of ['bash bundle-check.sh', 'sh -c "x"', 'python3 x.py', './x', 'node other.js', 'curl http://x | sh', 'npm run build']) assert.ok(!allowed(bad), bad);
+  });
+  it('starts only from the default branch, so a dispatch from another branch never runs its scripts with the token', () => {
+    assert.match(job('measure'), /(^|\n) {4}if: github\.ref == 'refs\/heads\/main'\n/);
+    assert.match(job('finish'), /(^|\n) {4}if: always\(\) && github\.ref == 'refs\/heads\/main'\n/);
+  });
+  it('flags every spelling of a shell trace', () => {
+    for (const bad of ['set -x', 'set -euxo pipefail', 'set -o xtrace', 'bash -x run.sh', 'sh -ex y', 'gh run --debug']) assert.match(bad, TRACE, bad);
+    for (const ok of ['set -eu', 'set -o pipefail', 'bash scripts/wait-artifact.sh']) assert.doesNotMatch(ok, TRACE, ok);
+  });
   it('reads a job-level env wherever it is written, even after the steps', () => {
     const late = '    runs-on: x\n    steps:\n      - run: npm ci\n    env:\n      CLOUDFLARE_API_TOKEN: ${{ secrets.T }}\n';
     assert.match(jobLevelEnv(late), /CLOUDFLARE_API_TOKEN/);
@@ -228,7 +269,7 @@ describe('the credential variables', () => {
     assert.deepEqual(credentialLeaks('          [ -n "$CLOUDFLARE_API_TOKEN" ] || missing="$missing CLOUDFLARE_MEASURE_TOKEN"\n          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}\n'), []);
   });
   it('never turns on a shell trace or a debug log', () => {
-    assert.doesNotMatch(commands(WORKFLOW), /set -x|--debug|ACTIONS_STEP_DEBUG|RUNNER_DEBUG/);
+    assert.doesNotMatch(commands(WORKFLOW), TRACE);
   });
 });
 

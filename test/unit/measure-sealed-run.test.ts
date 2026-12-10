@@ -73,8 +73,12 @@ describe('measuring a sealed inbox', () => {
     const { sealed, w } = await run();
     const withOpen = [...sealed.ids.values()].filter((x) => x.op !== 'open');
     assert.ok(withOpen.length > 0 && withOpen.every((x) => x.openRequest), 'each sealed operation names its open');
-    const ids = new Set(w.seen.map((r) => r.id));
-    assert.ok(withOpen.every((x) => ids.has(x.openRequest!)), 'and the open was sent with that id');
+    for (const [id, x] of [...sealed.ids.entries()].filter(([, v]) => v.op !== 'open')) {
+      const open = w.seen.findIndex((r) => r.id === x.openRequest);
+      const timed = w.seen.findIndex((r) => r.id === id);
+      assert.ok(open >= 0 && w.seen[open]!.method === 'POST' && w.seen[open]!.path.endsWith('/v1/key/open'), `${x.op}: the named request is an open`);
+      assert.ok(timed > open, `${x.op}: the open comes before the timed request`);
+    }
     assert.ok([...sealed.ids.values()].filter((x) => x.op === 'open').every((x) => !x.openRequest));
   });
   it('sends the owner token of its inbox with every request except the one that makes it', async () => {
