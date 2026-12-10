@@ -1,5 +1,6 @@
 // Checks a Mermaid diagram with mermaid's own parser, the version the page draws with.
-// Both builds use it: your own inbox in Node, and the hosted inbox in its Durable Object.
+// It runs in Node only: your own inbox checks with it, and for a hosted inbox the posting client does. The Worker never
+// imports it, so neither mermaid nor the Node logger below reaches the Durable Object's bundle.
 // It loads mermaid on the first diagram, so an inbox that never sees one never pays for it.
 import type { DiagramCheck } from '../core/diagrams.ts';
 import { createLog } from '../log.ts';
