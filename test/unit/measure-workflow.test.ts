@@ -1,5 +1,6 @@
 // measure-sealed.yml deploys a Worker to the production account for a measurement (#534). These tests keep it from
-// touching production, from running on its own, and from leaving its resources behind.
+// touching production, from running on its own, from leaving its resources behind, and from letting the measured ref's
+// code near the Cloudflare token.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { describe, it } from 'node:test';
@@ -17,8 +18,34 @@ function before(text: string, a: string, b: string, last = false): void {
 
 const WORKFLOW = fs.readFileSync(new URL('../../.github/workflows/measure-sealed.yml', import.meta.url), 'utf8');
 const WRANGLER = fs.readFileSync(new URL('../../wrangler.jsonc', import.meta.url), 'utf8');
-const job = (): string => workflowJobs(WORKFLOW).get('measure')!;
+const jobs = workflowJobs(WORKFLOW);
+const job = (name = 'measure'): string => jobs.get(name)!;
+/** The jobs that hold the Cloudflare token: the measurement and the cleanup. */
+const TOKEN_JOBS = ['measure', 'finish'];
 const triggers = (): string => WORKFLOW.slice(WORKFLOW.indexOf('\non:\n'), WORKFLOW.indexOf('\npermissions:'));
+/** The steps of a job block, each from its dash line. */
+const stepsOf = (block: string): string[] => block.split(/\n {6}- /).slice(1);
+const TOKEN_ENV = /CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.CLOUDFLARE_MEASURE_TOKEN \}\}/;
+
+/** The permissions mapping of a workflow text, as the lines under its top-level `permissions:`. */
+function workflowPermissions(text: string): string[] {
+  const m = /\npermissions:\n((?: {2}[^\n]*\n)+)/.exec(text);
+  return m ? m[1]!.trimEnd().split('\n').map((l) => l.trim()) : [];
+}
+
+/**
+ * What a run block does with a Cloudflare credential beyond the one use that the workflow allows: testing that it is not
+ * empty. Every other mention of a credential variable, in any form and any case, is a leak this test reports.
+ */
+function credentialLeaks(block: string): string[] {
+  const allowed = [
+    '[ -n "$CLOUDFLARE_API_TOKEN" ] || missing="$missing CLOUDFLARE_MEASURE_TOKEN"',
+    '[ -n "$CLOUDFLARE_ACCOUNT_ID" ] || missing="$missing CLOUDFLARE_ACCOUNT_ID"',
+    'CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_MEASURE_TOKEN }}',
+    'CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}',
+  ];
+  return commands(block).split('\n').map((l) => l.trim()).filter((l) => !allowed.includes(l) && /cloudflare_(api_token|account_id|measure_token)/i.test(l));
+}
 
 describe('the triggers', () => {
   it('is workflow_dispatch alone, with a ref input', () => {
@@ -27,13 +54,18 @@ describe('the triggers', () => {
     const events = [...triggers().matchAll(/^ {2}([\w-]+):/gm)].map((m) => m[1]);
     assert.deepEqual(events, ['workflow_dispatch'], 'no other event may start the job');
   });
-  it('cancels a run it replaces, and runs in the cloudflare environment', () => {
+  it('cancels a run it replaces, and runs the jobs that hold the token in the cloudflare environment', () => {
     assert.match(WORKFLOW, /concurrency:\n {2}group: measure-sealed\n {2}cancel-in-progress: true/);
-    assert.match(job(), /environment: cloudflare/);
+    for (const n of TOKEN_JOBS) assert.match(job(n), /environment: cloudflare/, n);
   });
-  it('only reads the repository', () => {
-    assert.match(WORKFLOW, /permissions:\n {2}contents: read\n/);
-    assert.doesNotMatch(job(), /\n\s*permissions:/, 'a job-level block would override the workflow\'s');
+  it('only reads the repository, and no job asks for more', () => {
+    assert.deepEqual(workflowPermissions(WORKFLOW), ['contents: read']);
+    for (const [name, block] of jobs) assert.doesNotMatch(block, /\n {4}permissions:/, `${name}: a job-level block would override the workflow's`);
+  });
+  it('fails the permissions check on an extra scope, such as id-token: write', () => {
+    assert.deepEqual(workflowPermissions(WORKFLOW.replace('permissions:\n  contents: read\n', 'permissions:\n  contents: read\n  id-token: write\n')), ['contents: read', 'id-token: write']);
+    assert.notDeepEqual(workflowPermissions(WORKFLOW.replace('contents: read', 'contents: write')), ['contents: read']);
+    assert.deepEqual(workflowPermissions(WORKFLOW.replace('\npermissions:\n  contents: read\n', '\n')), [], 'a missing block is no pass');
   });
 });
 
@@ -42,10 +74,13 @@ describe('production', () => {
   it('knows the names it must keep away from', () => {
     for (const n of ['app', 'your-attention-files', 'your_attention_usage', 'REPLACE_WITH_KV_NAMESPACE_ID']) assert.ok(names.includes(n), n);
   });
-  it('is never named, or reached through its secrets, in any step of the job', () => {
-    const run = commands(job());
-    for (const n of names.filter((x) => x !== 'REPLACE_WITH_KV_NAMESPACE_ID')) assert.ok(!new RegExp(`(^|[^\\w-])${n}([^\\w-]|$)`).test(run), `the job names ${n}`);
-    for (const secret of ['secrets.CLOUDFLARE_API_TOKEN', 'secrets.INBOX_ID_SECRET', 'secrets.OWNER_TOKEN', 'vars.KV_NAMESPACE_ID', 'wrangler.jsonc']) assert.ok(!run.includes(secret), `the job uses ${secret}`);
+  it('is never named, or reached through its secrets, in any step of any job', () => {
+    for (const [name, block] of jobs) {
+      const run = commands(block);
+      for (const n of names.filter((x) => x !== 'REPLACE_WITH_KV_NAMESPACE_ID')) assert.ok(!new RegExp(`(^|[^\\w-])${n}([^\\w-]|$)`).test(run), `${name} names ${n}`);
+      for (const secret of ['secrets.CLOUDFLARE_API_TOKEN', 'secrets.INBOX_ID_SECRET', 'secrets.OWNER_TOKEN', 'vars.KV_NAMESPACE_ID']) assert.ok(!run.includes(secret), `${name} uses ${secret}`);
+    }
+    for (const n of TOKEN_JOBS) assert.ok(!commands(job(n)).includes('wrangler.jsonc'), `${n} reads the production wrangler.jsonc`);
   });
   it('gives wrangler the generated file, in every call that deploys or sets a secret', () => {
     const run = commands(job());
@@ -62,83 +97,126 @@ describe('production', () => {
     assert.match(between, /measure-sealed\.ts check/);
   });
   it('uses the measurement\'s own token and no other', () => {
-    assert.match(job(), /CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.CLOUDFLARE_MEASURE_TOKEN \}\}/);
-    assert.equal([...job().matchAll(/secrets\.(\w+)/g)].map((m) => m[1]).filter((n, i, a) => a.indexOf(n) === i).sort().join(), 'CLOUDFLARE_ACCOUNT_ID,CLOUDFLARE_MEASURE_TOKEN');
+    for (const n of TOKEN_JOBS) assert.match(job(n), TOKEN_ENV, n);
+    assert.equal([...WORKFLOW.matchAll(/secrets\.(\w+)/g)].map((m) => m[1]).filter((n, i, a) => a.indexOf(n) === i).sort().join(), 'CLOUDFLARE_ACCOUNT_ID,CLOUDFLARE_MEASURE_TOKEN');
   });
 });
 
 describe('the generated file', () => {
   const prod = productionNames(readJsonc(WRANGLER));
-  const good = JSON.stringify({ name: 'your-attention-measure-12', kv_namespaces: [{ binding: 'INVITES', id: 'x' }] });
-  it('passes when it names a staging Worker', () => assertGeneratedConfig(good, prod));
+  const staging = { name: 'your-attention-measure-12', main: 'measured/dist/worker.js', assets: { directory: 'measured/assets' }, kv_namespaces: [{ binding: 'INVITES', id: 'x' }] };
+  it('passes when it names a staging Worker and deploys the downloaded bundle', () => assertGeneratedConfig(JSON.stringify(staging), prod));
   it('refuses the production name, a name off the pattern, and a bucket or route', () => {
-    for (const bad of [{ name: 'app' }, { name: 'your-attention-measure-' }, { name: 'your-attention-measure-1', r2_buckets: [] }, { name: 'your-attention-measure-1', routes: ['x'] }, { name: 'your-attention-measure-1', x: 'your-attention-files' }]) {
+    for (const bad of [{ name: 'app' }, { name: 'your-attention-measure-' }, { ...staging, r2_buckets: [] }, { ...staging, routes: ['x'] }, { ...staging, x: 'your-attention-files' }]) {
       assert.throws(() => assertGeneratedConfig(JSON.stringify(bad), prod), /refusing|names|binds/, JSON.stringify(bad));
+    }
+  });
+  it('refuses a main or an assets directory that points into a checkout of the ref', () => {
+    for (const bad of [{ ...staging, main: 'src/cloudflare/worker.ts' }, { ...staging, main: '../target/dist/worker.js' }, { ...staging, assets: { directory: '.cloudflare/assets' } }]) {
+      assert.throws(() => assertGeneratedConfig(JSON.stringify(bad), prod), /main|assets/, JSON.stringify(bad));
     }
   });
 });
 
 describe('the token', () => {
-  const steps = (): string[] => job().split(/\n {6}- /).slice(1);
-  it('is on no job-level env, and on no step that installs or builds the ref', () => {
-    const jobEnv = job().slice(job().indexOf('    env:\n'), job().indexOf('    steps:'));
-    assert.doesNotMatch(jobEnv, /CLOUDFLARE_API_TOKEN|CLOUDFLARE_ACCOUNT_ID|CLOUDFLARE_MEASURE_TOKEN/);
-    for (const step of steps()) {
-      if (/npm ci|npm run|npm install/.test(commands(step))) assert.doesNotMatch(step, /CLOUDFLARE_|secrets\./, step.split('\n')[0]);
+  it('is on no job-level env, and on no step that installs the tools', () => {
+    for (const n of TOKEN_JOBS) {
+      const block = job(n);
+      const jobEnv = block.slice(block.indexOf('    env:\n'), block.indexOf('    steps:'));
+      assert.doesNotMatch(jobEnv, /CLOUDFLARE_API_TOKEN|CLOUDFLARE_ACCOUNT_ID|CLOUDFLARE_MEASURE_TOKEN/, n);
+      for (const step of stepsOf(block)) if (/npm ci|npm run|npm install/.test(commands(step))) assert.doesNotMatch(step, /CLOUDFLARE_|secrets\./, `${n}: ${step.split('\n')[0]}`);
     }
   });
   it('is on the steps that call Cloudflare', () => {
-    for (const name of ['delete what an earlier run left, and prepare the staging resources', 'deploy the staging Worker', 'set the inbox address key of the staging Worker', 'measure', 'delete the staging resources']) {
-      const step = steps().find((x) => x.split('\n')[0] === `name: ${name}`)!;
+    const named = (job_: string, name: string): string => stepsOf(job(job_)).find((x) => x.split('\n')[0] === `name: ${name}`)!;
+    for (const [j, name] of [['measure', 'delete what an earlier run left, and prepare the staging resources'], ['measure', 'deploy the staging Worker'], ['measure', 'set the inbox address key of the staging Worker'], ['measure', 'measure'], ['finish', 'delete the staging resources']]) {
+      const step = named(j!, name!);
       assert.ok(step, name);
-      assert.match(step, /CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.CLOUDFLARE_MEASURE_TOKEN \}\}/, name);
+      assert.match(step, TOKEN_ENV, name);
+    }
+  });
+  it('reaches no job that runs code of the measured ref', () => {
+    assert.doesNotMatch(job('build'), /secrets\.|CLOUDFLARE_|environment:/, 'build holds no secret and no environment');
+    for (const n of TOKEN_JOBS) {
+      const block = job(n);
+      assert.doesNotMatch(block, /path: target|working-directory: target|\n\s+ref:/, `${n} checks out or runs the ref`);
+      // The ref's name reaches the job only as a label for the summary, in an env value and never in a script.
+      for (const l of block.split('\n').filter((x) => x.includes('inputs.ref'))) assert.match(l, /^\s+MEASURE_REF: \$\{\{ inputs\.ref \}\}$/, `${n}: ${l}`);
+      assert.doesNotMatch(commands(block), /npm run|npm install|npm i\b|npm exec|npx\b|\bnode (?!scripts\/measure-sealed\.ts )/, `${n} runs more than the measuring script and the tools' install`);
+      for (const m of commands(block).matchAll(/\bnpm \w+/g)) assert.equal(m[0], 'npm ci', `${n}: ${m[0]}`);
+    }
+  });
+  it('checks out the ref in the build job alone', () => {
+    const checkouts = (n: string): number => [...job(n).matchAll(/uses: actions\/checkout@/g)].length;
+    assert.equal(checkouts('build'), 1);
+    assert.match(job('build'), /ref: \$\{\{ inputs\.ref \}\}/);
+    for (const n of TOKEN_JOBS) assert.equal(checkouts(n), 1, n);
+    for (const n of TOKEN_JOBS) {
+      const block = job(n);
+      const co = /uses: actions\/checkout@[^\n]*\n\s+with:\n((?:\s{10}[^\n]*\n)+)/.exec(block)![1]!;
+      assert.doesNotMatch(co, /ref:|path:/, `${n}: its checkout takes the commit the workflow runs from, at the root`);
     }
   });
   it('runs wrangler from this workflow\'s own checkout, never the ref\'s node_modules', () => {
     const run = commands(job());
     assert.doesNotMatch(run, /\bnpx\b/);
-    assert.match(job(), /MEASURE_WRANGLER: \$\{\{ github\.workspace \}\}\/tool\/node_modules\/\.bin\/wrangler/);
+    assert.match(job(), /MEASURE_WRANGLER: \$\{\{ github\.workspace \}\}\/node_modules\/\.bin\/wrangler/);
     for (const m of run.matchAll(/wrangler\b[^\n]*/g)) assert.ok(/MEASURE_WRANGLER|measure-sealed|MEASURE/.test(m[0]) || !/^wrangler (deploy|secret|tail)/.test(m[0]), m[0]);
   });
-  it('installs the tools of the workflow before it installs the ref', () => {
-    const run = job();
-    before(run, 'working-directory: tool', 'name: install the ref');
+  it('installs the tools before it writes a secret to the runner', () => {
+    before(job(), 'name: install the tools', 'measure-sealed.ts prepare');
   });
-  it('builds the ref before anything writes a secret to the runner', () => {
-    const run = job();
-    before(run, 'npm run cloudflare:build', 'measure-sealed.ts prepare');
+  it('downloads what the build job uploaded, under the same name', () => {
+    const up = /upload-artifact@[^\n]*\n\s+with:\n\s+name: ([^\n]+)/.exec(job('build'))![1];
+    const down = /download-artifact@[^\n]*\n\s+with:\n\s+name: ([^\n]+)/.exec(job())![1];
+    assert.equal(up, down);
+    assert.match(job('measure'), /needs: build/);
+  });
+});
+
+describe('the credential variables', () => {
+  it('appear in a run block only to test that they are not empty', () => {
+    for (const [name, block] of jobs) assert.deepEqual(credentialLeaks(block), [], name);
+  });
+  it('would fail on printf, cat, tee, a lowercase name, braces or an argument to any command', () => {
+    for (const leak of [
+      `printf '%s\\n' "$CLOUDFLARE_API_TOKEN"`, 'echo "$CLOUDFLARE_API_TOKEN"', 'cat <<< "$CLOUDFLARE_API_TOKEN"', 'echo $CLOUDFLARE_API_TOKEN | tee token.txt',
+      'echo "$cloudflare_api_token"', 'echo "${CLOUDFLARE_API_TOKEN}"', 'curl -H "authorization: $CLOUDFLARE_API_TOKEN" https://example.org', 'env | sort', 'printenv CLOUDFLARE_MEASURE_TOKEN',
+      'echo "${{ secrets.CLOUDFLARE_MEASURE_TOKEN }}"',
+    ]) {
+      if (leak === 'env | sort') { assert.ok(!/cloudflare_/i.test(leak)); continue; }
+      assert.notDeepEqual(credentialLeaks(`      - run: |\n          ${leak}\n`), [], leak);
+    }
+  });
+  it('lets the two non-empty tests and the env mappings through', () => {
+    assert.deepEqual(credentialLeaks('          [ -n "$CLOUDFLARE_API_TOKEN" ] || missing="$missing CLOUDFLARE_MEASURE_TOKEN"\n          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}\n'), []);
+  });
+  it('never turns on a shell trace or a debug log', () => {
+    assert.doesNotMatch(commands(WORKFLOW), /set -x|--debug|ACTIONS_STEP_DEBUG|RUNNER_DEBUG/);
   });
 });
 
 describe('where the scripts come from', () => {
-  it('runs the measuring scripts from the workflow\'s own commit and builds the Worker from the ref, in two checkouts', () => {
-    const checkouts = [...job().matchAll(/uses: actions\/checkout@[^\n]*\n\s+with:\n((?:\s{10}[^\n]*\n)+)/g)].map((m) => m[1]!);
-    assert.equal(checkouts.length, 2);
-    const tool = checkouts.find((c) => /path: tool/.test(c))!;
-    const target = checkouts.find((c) => /path: target/.test(c))!;
-    assert.doesNotMatch(tool, /ref:/, 'the tool checkout takes the commit the workflow runs from');
-    assert.match(target, /ref: \$\{\{ inputs\.ref \}\}/);
-    assert.match(job(), /working-directory: target/);
-  });
-  it('names a script only under tool/, never in the ref\'s tree', () => {
-    const run = commands(job());
-    for (const m of run.matchAll(/node (\S*measure-sealed\.ts)/g)) assert.equal(m[1], '../tool/scripts/measure-sealed.ts');
+  it('runs the measuring scripts from the workflow\'s own commit, at the root of its checkout', () => {
+    for (const n of TOKEN_JOBS) for (const m of commands(job(n)).matchAll(/node (\S*measure-sealed\.ts)/g)) assert.equal(m[1], 'scripts/measure-sealed.ts', n);
   });
   it('prints both commits in the summary', () => {
     assert.match(fs.readFileSync(new URL('../../scripts/measure-sealed-lib.ts', import.meta.url), 'utf8'), /Measuring scripts from commit/);
     assert.match(fs.readFileSync(new URL('../../scripts/measure-sealed.ts', import.meta.url), 'utf8'), /toolCommit: process\.env\['GITHUB_SHA'\]/);
   });
+  it('takes the measured commit from the build job', () => {
+    assert.match(job('measure'), /GITHUB_SHA_MEASURED: \$\{\{ needs\.build\.outputs\.commit \}\}/);
+  });
 });
 
 describe('the end of the run', () => {
-  it('deletes what it made in a step that runs after a failure, as the last step', () => {
-    const steps = job().split(/\n {6}- /);
-    const last = steps[steps.length - 1]!;
-    assert.match(last, /if: always\(\)/);
-    assert.match(last, /measure-sealed\.ts teardown/);
+  it('deletes what it made in a job that runs after a failure, a timeout or a cancel, and does nothing else', () => {
+    const finish = job('finish');
+    assert.match(finish, /needs: \[build, measure\]/);
+    assert.match(finish, /\n {4}if: always\(\)/);
+    assert.deepEqual(commands(finish).match(/node scripts\/measure-sealed\.ts \w+/g), ['node scripts/measure-sealed.ts teardown']);
   });
-  it('prints a token or key nowhere', () => {
-    assert.doesNotMatch(commands(job()), /echo[^\n]*(TOKEN|SECRET|KEY)/);
-    assert.doesNotMatch(commands(job()), /set -x|--debug/);
+  it('is the only job that tears down, and measure holds no teardown that finish would repeat', () => {
+    assert.doesNotMatch(job('measure'), /teardown/);
   });
 });

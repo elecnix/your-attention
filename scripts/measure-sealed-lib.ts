@@ -30,17 +30,18 @@ export function productionNames(base: Json): string[] {
  * later change adds to wrangler.jsonc, such as a bucket or a route, is absent here until someone adds it on purpose.
  * No R2 bucket, so the cards carry no files, and no dataset, so a measured inbox writes no usage count.
  */
-export function stagingConfig(base: Json, o: { runId: string; kvNamespaceId: string }): Json {
+export function stagingConfig(base: Json, o: { runId: string; kvNamespaceId: string; main?: string; assetsDirectory?: string }): Json {
   if (!/^[a-z0-9]+$/.test(o.runId)) throw new Error('the run id must be letters and digits');
   if (!o.kvNamespaceId) throw new Error('the staging config needs the id of its own KV namespace');
   const name = `${STAGING_PREFIX}${o.runId}`;
   assertStagingName(name);
   const config: Json = {
     name,
-    main: base.main,
+    // The bundle that the build job made and uploaded, so this job deploys it and runs no build of the ref.
+    main: o.main ?? base.main,
     compatibility_date: base.compatibility_date,
     workers_dev: true,
-    assets: base.assets,
+    assets: o.assetsDirectory ? { ...base.assets, directory: o.assetsDirectory } : base.assets,
     durable_objects: { bindings: base.durable_objects.bindings, code_update_strategy: base.durable_objects.code_update_strategy },
     // A tag of its own, so the Worker has its own Durable Object namespace and storage.
     migrations: [{ tag: 'measure-v1', new_sqlite_classes: base.migrations.flatMap((m: Json) => m.new_sqlite_classes ?? []) }],
@@ -172,6 +173,9 @@ export function assertGeneratedConfig(text: string, production: string[]): void 
   const config = readJsonc(text);
   assertStagingName(String(config.name));
   for (const p of production) if (text.includes(`"${p}"`)) throw new Error(`wrangler.measure.jsonc names ${p}`);
+  // The deploy step publishes the downloaded bundle, never a path in a checkout of the ref.
+  if (!/^measured\/dist\/[\w.-]+\.js$/.test(String(config.main))) throw new Error(`wrangler.measure.jsonc main is ${String(config.main)}, not a bundle under measured/dist`);
+  if (config.assets?.directory !== 'measured/assets') throw new Error('wrangler.measure.jsonc takes its assets from somewhere other than measured/assets');
   if (config.r2_buckets || config.routes || config.route || config.analytics_engine_datasets) throw new Error('wrangler.measure.jsonc binds a resource the measurement never makes');
 }
 

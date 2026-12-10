@@ -27,6 +27,12 @@ describe('the staging configuration', () => {
       assert.ok(r.simple.limit >= 10000);
     }
   });
+  it('deploys the bundle and the assets the build job made, when it is given their paths', () => {
+    const c = stagingConfig(base, { runId: '4242', kvNamespaceId: 'abc123', main: 'measured/dist/worker.js', assetsDirectory: 'measured/assets' });
+    assert.equal(c.main, 'measured/dist/worker.js');
+    assert.equal(c.assets.directory, 'measured/assets');
+    assert.equal(c.assets.binding, base.assets.binding);
+  });
   it('refuses a run id that would build the production name', () => {
     assert.throws(() => stagingConfig(base, { runId: '', kvNamespaceId: 'x' }), /run id/);
     assert.throws(() => stagingConfig(base, { runId: '../app', kvNamespaceId: 'x' }), /run id/);
