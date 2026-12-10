@@ -1,17 +1,14 @@
 // `node --test` reports 0 tests and exits 0 when its pattern selects no file, so every test script goes through
 // scripts/node-test.ts, which fails on an empty selection.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { nestedNode } from '../nested-node.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const runner = path.join(ROOT, 'scripts', 'node-test.ts');
-// A test process passes NODE_TEST_CONTEXT to its children, which makes a nested `node --test` report to it instead of stdout.
-const env = { ...process.env, NODE_TEST_CONTEXT: undefined };
-const run = (...args: string[]) =>
-  spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', runner, ...args], { cwd: ROOT, encoding: 'utf8', env });
+const run = (...args: string[]) => nestedNode([runner, ...args]);
 
 describe('the test runner', () => {
   it('fails when a pattern selects no test file', () => {
@@ -72,11 +69,11 @@ describe('the test runner', () => {
 
   it('ends a test that never settles with its name, under the integration flags', () => {
     // The run is killed after 30 seconds, so a runner that the flags no longer end fails this test instead of holding the tier.
-    const result = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', runner, '--test-reporter=tap', '--test-force-exit', '--test-timeout=1000', '--', 'test/fixtures/harness/never-ends.fixture.ts'],
-      { cwd: ROOT, encoding: 'utf8', env, timeout: 30_000, killSignal: 'SIGKILL' });
+    const result = nestedNode([runner, '--test-reporter=tap', '--test-force-exit', '--test-timeout=1000', '--', 'test/fixtures/harness/never-ends.fixture.ts'], 30_000);
     assert.equal(result.signal, null, `the runner did not end within 30 seconds, so it was killed. It printed: ${result.stdout}${result.stderr}`);
     assert.equal(result.status, 1, result.stderr);
-    assert.match(result.stdout, /^not ok 1 - waits on an answer that never comes/m);
+    // Node 26 names the test that timed out. Node 22 times out the whole file and names the file.
+    assert.match(result.stdout, /^not ok 1 - (waits on an answer that never comes|test\/fixtures\/harness\/never-ends\.fixture\.ts)$/m);
     assert.match(result.stdout, /test timed out after 1000ms/);
   });
 
