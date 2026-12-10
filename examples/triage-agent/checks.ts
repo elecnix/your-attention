@@ -121,14 +121,15 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
   const strings = (name: string, v: unknown): string[] =>
     Array.isArray(v) && v.length > 0 && v.every((s) => typeof s === 'string') ? v : bad(`${name} must be a list of strings, such as ["vale"]`);
   // The inbox waits at most ten minutes for a verdict, and the agent keeps ten seconds of that to answer.
-  const ms = (name: string, v: unknown): number => typeof v !== 'number' || v <= 0 ? bad(`${name} must be a positive number of milliseconds`)
-    : v > 590_000 ? bad(`${name} must be at most 590000 ms, since the inbox waits at most 600000 ms for a verdict`) : v;
+  // The classifier may run twice on one card, so its limit is half of the others'.
+  const ms = (name: string, v: unknown, runs = 1): number => typeof v !== 'number' || v <= 0 ? bad(`${name} must be a positive number of milliseconds`)
+    : v > 590_000 / runs ? bad(`${name} must be at most ${590_000 / runs} ms, since the inbox waits at most 600000 ms for a verdict${runs > 1 ? ` and the check may run ${runs} times` : ''}`) : v;
   const level = (name: string, v: unknown): Level => v === 'block' || v === 'advise' || v === 'ignore' ? v : bad(`${name} must be block, advise or ignore`);
   const cfg: ExampleConfig = { ...DEFAULTS, policy: { ...DEFAULTS.policy } };
   if (raw['vale'] !== undefined) cfg.vale = strings('vale', raw['vale']);
   if (raw['classifier'] !== undefined) cfg.classifier = strings('classifier', raw['classifier']);
   if (raw['valeTimeoutMs'] !== undefined) cfg.valeTimeoutMs = ms('valeTimeoutMs', raw['valeTimeoutMs']);
-  if (raw['classifierTimeoutMs'] !== undefined) cfg.classifierTimeoutMs = ms('classifierTimeoutMs', raw['classifierTimeoutMs']);
+  if (raw['classifierTimeoutMs'] !== undefined) cfg.classifierTimeoutMs = ms('classifierTimeoutMs', raw['classifierTimeoutMs'], 2);
   const policy = (raw['policy'] ?? {}) as Record<string, unknown>;
   for (const k of ['valeErrors', 'valeWarnings', 'classifierMissingContext', 'linksNotClickable', 'prStatusBroken', 'prStatusRunning', 'prStatusChangesRequested'] as const) if (policy[k] !== undefined) cfg.policy[k] = level(`policy.${k}`, policy[k]);
   if (policy['prVerdictBlockBelow'] !== undefined) {

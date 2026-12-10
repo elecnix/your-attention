@@ -70,7 +70,7 @@ You don't need a config file. With `--config FILE`, the agent reads FILE. Withou
 | `vale` | `["vale"]` | the vale program, then any arguments of yours |
 | `classifier` | `["pr-context-classifier"]` | the classifier program, then any arguments of yours. The sample sets `["pr-context-classifier", "-m", "openai/gpt-oss-120b"]`: on a day of real cards, that model gave the same verdict more often between two runs than the classifier's default, `openai/gpt-oss-20b`, and it answered every card. |
 | `valeTimeoutMs` | `30000` | how long vale may run |
-| `classifierTimeoutMs` | `150000` | how long the classifier may run |
+| `classifierTimeoutMs` | `150000` | how long one classifier run may take, at most 295000 |
 | `prVerdict.command` | none, so the check is off | the PR-verdict program, then its first arguments |
 | `prVerdict.acceptVerdicts` | `["ACCEPT"]` | the verdicts that pass the card |
 | `prVerdict.timeoutMs` | `300000` | how long the PR-verdict command may run, since it calls GitHub |
@@ -94,7 +94,7 @@ You don't need a config file. With `--config FILE`, the agent reads FILE. Withou
 
 An earlier version had a classifier step that asked a card to explain its names, with the fields `knownNames` and `policy.classifierNames`. A config that still has them loads, and the agent logs one line saying it ignores them.
 
-Each command is a list, the program and then its arguments, and the agent runs it without a shell. The checks run at once, so the agent registers with the inbox for a wait of the longest timeout and ten seconds more, at most ten minutes. The classifier's timeout counts twice in that wait, because a decision card gets a second run. The ten minutes win over a longer sum: with a classifier timeout above 295 seconds, a decision card whose two runs are both slow gets its verdict after the inbox stopped waiting.
+Each command is a list, the program and then its arguments, and the agent runs it without a shell. The checks run at once, so the agent registers with the inbox for a wait of the longest timeout and ten seconds more, at most ten minutes. The classifier's timeout counts twice in that wait, because a decision card gets a second run. For the same reason the agent refuses a `classifierTimeoutMs` above 295000, half the limit of the other timeouts.
 
 ## The rulings log
 

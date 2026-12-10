@@ -519,8 +519,12 @@ describe('the example triage agent reads its local config', () => {
 
   it('refuses a check timeout the inbox would not wait for', () => {
     const file = path.join(dir, 'long-timeout.json');
-    fs.writeFileSync(file, JSON.stringify({ classifierTimeoutMs: 900_000 }));
-    assert.throws(() => loadConfig(file), /classifierTimeoutMs must be at most 590000/);
+    fs.writeFileSync(file, JSON.stringify({ classifierTimeoutMs: 295_001 }));
+    assert.throws(() => loadConfig(file), /classifierTimeoutMs must be at most 295000 ms.*may run 2 times/);
+    fs.writeFileSync(file, JSON.stringify({ classifierTimeoutMs: 295_000 }));
+    assert.equal(hookTimeoutMs(loadConfig(file)), 600_000);
+    fs.writeFileSync(file, JSON.stringify({ valeTimeoutMs: 590_001 }));
+    assert.throws(() => loadConfig(file), /valeTimeoutMs must be at most 590000 ms, since the inbox waits at most 600000 ms for a verdict$/);
   });
 
   it('refuses a policy level other than block, advise or ignore', () => {
