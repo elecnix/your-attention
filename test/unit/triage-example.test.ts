@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, it } from 'node:test';
-import { BYPASS_TAG, CARD_PROMPT, CARD_QUESTION, cardProse, cardText, checkCard, DEFAULTS, linksCheck, loadConfig, runChecks, runCommand, type ExampleConfig, type RunCommand } from '../../examples/triage-agent/checks.ts';
+import { asksToMerge, BYPASS_TAG, CARD_PROMPT, CARD_QUESTION, cardProse, cardText, checkCard, DEFAULTS, linksCheck, loadConfig, runChecks, runCommand, type ExampleConfig, type RunCommand } from '../../examples/triage-agent/checks.ts';
 import { TriageState } from '../../examples/triage-agent/state.ts';
 import { runCardHook } from '../../src/extensions/card-hook.ts';
 import type { Card } from '../../src/core/types.ts';
@@ -237,6 +237,12 @@ describe('the example triage agent asks a PR-verdict command about a pull reques
     const verdict = stub('verdict', print(pushback));
     const asked: Card = { ...card, options: undefined, questions: [{ question: 'Merge acme/api#42?', options: [{ label: 'merge it' }, { label: 'Wait' }] }], tags: { pr: 'acme/api#42' } };
     assert.equal((await checkCard(asked, config(withVerdict(verdict.argv)), logger().log)).verdict, 'return');
+  });
+
+  it('knows a merge card by the word merge in an option or in a question, and no other card', () => {
+    const opts = (...labels: string[]): Card => ({ ...card, options: labels.map((label) => ({ label })) });
+    for (const c of [opts('Merged', 'Hold'), opts('Yes, merge it', 'No'), opts('merge with a reservation'), { ...card, options: undefined, questions: [{ question: 'Merge this pull request?', options: [{ label: 'Yes' }, { label: 'No' }] }] }]) assert.ok(asksToMerge(c), JSON.stringify(c.options ?? c.questions));
+    for (const c of [card, opts('Hold', 'Close it'), opts('Run the emergency step'), { ...card, title: 'Merge freeze: hold the release?' }]) assert.ok(!asksToMerge(c), c.title);
   });
 
   it('skips the check on a card without a pr tag, and never runs the command', async () => {

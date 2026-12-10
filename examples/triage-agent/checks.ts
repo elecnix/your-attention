@@ -332,11 +332,12 @@ export interface CheckReport {
 /** The most findings one section lists, so the whole notice fits what the inbox keeps. */
 const MAX_LINES = 12;
 
-/** True for a card that asks the person to merge: one of its options, or of a question's options, has a label that starts
- * with "merge", as "Merged" and "Merge it" do. */
+/** True for a card that asks the person to merge: one of its options, or of a question's options, has the word "merge" or
+ * "merged" in its label, as "Merged", "Merge it" and "Yes, merge it" do, or one of its questions has the word "merge". */
 export function asksToMerge(card: Card): boolean {
-  const labels = [...(card.options ?? []), ...(card.questions ?? []).flatMap((q) => q.options ?? [])].map((o) => o.label);
-  return labels.some((l) => /^\s*merge/i.test(l));
+  const questions = card.questions ?? [];
+  const labels = [...(card.options ?? []), ...questions.flatMap((q) => q.options ?? [])].map((o) => o.label);
+  return labels.some((l) => /\bmerged?\b/i.test(l)) || questions.some((q) => /\bmerge\b/i.test(q.question));
 }
 
 /** The last line of a pull-request finding that only advises because the card does not ask to merge. */
