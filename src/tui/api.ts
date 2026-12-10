@@ -190,6 +190,10 @@ export class InboxApi {
         const event = parsed(String(d));
         const type = typeof event?.['type'] === 'string' ? event['type'] : undefined;
         if (type === 'beat' || type === 'pong') beat();
+        // A sealed inbox that locked keeps the socket and says so with this frame, when it holds a change it cannot read
+        // or a message it could not take. This client sends only pings, which a locked inbox answers, so opening the
+        // inbox is all the frame asks for. Without the key the socket waits, since the page may open the inbox.
+        else if (type === 'locked') { beat(); this.opener.open(this.url).catch(() => {}); }
         else if (type) { beat(); onEvent(type, event); }
       });
       ws.on('error', () => {});

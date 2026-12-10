@@ -1,9 +1,10 @@
-// The shared client against a sealed inbox: a real inbox behind the stand-in for the hosted lock, which answers 428 and
-// closes its streams while it is locked. A client with the key opens it and goes on; one without says how to get it.
+// The shared client against a sealed inbox: a real inbox behind the stand-in for the hosted lock, which answers 428
+// while it is locked, keeps its sockets, and answers a message on one with a locked frame. A client with the key opens
+// it and goes on; one without says how to get it.
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { Client } from '../../src/client.ts';
-import { KEY_MISSING, KeyMissing } from '../../src/inbox-key.ts';
+import { KEY_MISSING, KeyMissing, KeyRefused } from '../../src/inbox-key.ts';
 import type { AgentEvent } from '../../src/core/types.ts';
 import { sealedStub, type SealedStub } from '../sealed-stub.ts';
 import { start, until, type Harness } from './harness.ts';
@@ -47,18 +48,62 @@ test('a session that waits through a lock gets the answer the person gave meanwh
   h.track(ctl);
   void c.stream('sealed-wait', (e) => { events.push(e); }, ctl.signal);
   await until(() => events.find((e) => e.type === 'hello'), 10_000, 'the first connection');
-  // The inbox sleeps, which locks it and closes its streams. The person answers from the page, which opens it again
-  // with its own copy of the key; here the answer goes straight to the inbox behind the lock.
-  const opens = (): number => stub.calls.filter((x) => x.route === '/v1/key/open').length;
+  // The inbox sleeps, which locks it and keeps its socket. The answer reaches the inbox behind the lock, which cannot
+  // send it while locked: it sends the locked frame instead, and the client opens the inbox, which sends the answer.
+  const count = (method: string, route: string): number => stub.calls.filter((x) => x.method === method && x.route === route).length;
+  const upgrades = count('UPGRADE', '/v1/ws');
   stub.lock();
+  const before = count('POST', '/v1/key/open');
   const answered = await h.owner('POST', `/v1/cards/${card.id}/answer`, { values: {}, comment: 'the second one' });
   assert.equal(answered.status, 200, await answered.text());
-  stub.lock();
-  const before = opens();
   const answer = await until(() => events.find((e) => e.type === 'answer' && e.card.id === card.id), 15_000, 'the answer after the lock');
   assert.equal(answer.type === 'answer' && answer.answer.comment, 'the second one');
-  assert.ok(opens() > before, 'the next connection opened the inbox');
+  assert.ok(count('LOCKED', '/v1/ws') >= 1, 'the inbox said it was locked');
+  assert.ok(count('POST', '/v1/key/open') > before, 'the frame opened the inbox');
+  assert.equal(count('UPGRADE', '/v1/ws'), upgrades, 'the same socket carried the answer');
+  assert.equal(events.some((e) => (e as { type: string }).type === 'locked'), false, 'the frame is not an agent event');
   ctl.abort();
+  h.track(ctl, false);
+});
+
+test('a message the lock refused goes again once the client opens the inbox', async () => {
+  const c = new Client({ url: stub.url, token: h.agentToken, key: KEY });
+  let cwd = '/repo/one';
+  const ctl = new AbortController();
+  h.track(ctl);
+  const events: AgentEvent[] = [];
+  void c.stream('sealed-origin', (e) => { events.push(e); }, ctl.signal, 'auto', { origin: () => ({ cwd }), originEveryMs: 50 });
+  await until(() => events.find((e) => e.type === 'hello'), 10_000, 'the first connection');
+  const mark = stub.calls.length;
+  stub.lock();
+  cwd = '/repo/two';
+  const after = (): { method: string; route: string }[] => stub.calls.slice(mark);
+  await until(() => {
+    const seen = after().map((x) => `${x.method} ${x.route}`);
+    const refused = seen.indexOf('WS origin');
+    const opened = seen.indexOf('POST /v1/key/open', refused);
+    return refused >= 0 && seen[refused + 1] === 'LOCKED /v1/ws' && opened > refused && seen.indexOf('WS origin', opened) > opened || undefined;
+  }, 10_000, () => `origin, locked, open, origin again; saw ${after().map((x) => `${x.method} ${x.route}`).join(', ')}`);
+  ctl.abort();
+  h.track(ctl, false);
+});
+
+test('a locked frame that meets a key the inbox refuses ends the stream with the sentence that says so', async () => {
+  const wrong = 'B'.repeat(42) + 'A';
+  // Another client opens the inbox, so this one connects without opening it, and meets the lock on its socket.
+  await new Client({ url: stub.url, token: h.agentToken, key: KEY }).list();
+  const c = new Client({ url: stub.url, token: h.agentToken, key: wrong });
+  const card = await new Client({ url: stub.url, token: h.agentToken, key: KEY }).post({ agent: 'sealed-wrong', title: 'Wrong key?' });
+  const events: AgentEvent[] = [];
+  const ctl = new AbortController();
+  h.track(ctl);
+  const ended = c.stream('sealed-wrong', (e) => { events.push(e); }, ctl.signal).then(() => undefined, (e: unknown) => e);
+  await until(() => events.find((e) => e.type === 'hello'), 10_000, 'the first connection');
+  stub.lock();
+  await h.owner('POST', `/v1/cards/${card.id}/answer`, { values: {}, comment: 'held' });
+  const err = await ended;
+  assert.ok(err instanceof KeyRefused, String(err));
+  assert.equal(String((err as Error).message).includes(wrong), false);
   h.track(ctl, false);
 });
 

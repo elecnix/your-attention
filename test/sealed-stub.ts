@@ -5,14 +5,17 @@
 // 428 {"need":"key"} while it is locked, pairing included. It keeps pairings as the server part does: the public key
 // the request carries, the pairing card that shows it to the owner, and the sealed key an approval stores. `upstream` forwards an open inbox's requests to a real inbox, so a client
 // sees a whole inbox behind the lock. Without it, a route answers 200 with `{}`. `lock()` locks it again, as a sleep
-// does, and closes the sockets it carries.
+// does. It closes the event streams it carries and keeps every socket attached, as the server part does: a client's
+// message on a locked socket gets {"type":"locked"} back, and a frame of the inbox behind it waits until the inbox opens,
+// with one {"type":"locked"} sent on its own. Pings pass either way, since the inbox answers them without waking.
 import http from 'node:http';
 import net from 'node:net';
-import type { Duplex } from 'node:stream';
+import { WebSocket, WebSocketServer } from 'ws';
 
 export interface SealedStub {
   url: string;
-  /** Each request, in order. `body` is the text it carried. */
+  /** Each request, in order. `body` is the text it carried. A socket's frames show as `WS <type>` from the client and
+   * `LOCKED` for each locked frame the stub sent. */
   calls: { method: string; route: string; body?: string }[];
   locked: boolean;
   lock(): void;
@@ -37,15 +40,25 @@ export async function sealedStub(opts: { key: string; sealed?: boolean; relockAf
       stub.locked = true;
       for (const s of streams) s.destroy();
       streams.clear();
-      for (const s of upgraded) s.destroy();
-      upgraded.clear();
+      for (const r of relays) r.told = false;
     },
     close: async () => {
+      for (const r of relays) { r.client.terminate(); r.up.terminate(); }
       for (const s of sockets) s.destroy();
       await new Promise<void>((r) => server.close(() => r()));
     },
   };
-  const upgraded = new Set<Duplex>();
+  /** Each socket the stub carries: the client's end, the real inbox's end, the inbox's frames that wait for an open, and
+   * whether the stub told the client of them. */
+  const relays = new Set<{ client: WebSocket; up: WebSocket; held: string[]; told: boolean }>();
+  const wss = new WebSocketServer({ noServer: true });
+  const typeOf = (text: string): string => {
+    try { return String((JSON.parse(text) as { type?: unknown }).type ?? ''); } catch { return ''; }
+  };
+  const locked = (client: WebSocket): void => {
+    stub.calls.push({ method: 'LOCKED', route: '/v1/ws' });
+    client.send('{"type":"locked"}');
+  };
   const json = (res: http.ServerResponse, status: number, body?: unknown): void => {
     res.writeHead(status, body === undefined ? {} : { 'content-type': 'application/json' });
     res.end(body === undefined ? undefined : JSON.stringify(body));
@@ -65,6 +78,7 @@ export async function sealedStub(opts: { key: string; sealed?: boolean; relockAf
       const key = (JSON.parse(body || '{}') as { key?: unknown }).key;
       if (key !== opts.key) return json(res, 403, { error: 'that key is not this inbox\'s' });
       stub.locked = !!opts.relockAfterOpen;
+      if (!stub.locked) for (const r of relays) { for (const f of r.held.splice(0)) r.client.send(f); r.told = false; }
       return json(res, 204);
     }
     // While locked, only these two answer, as the server part does; every other route answers 428.
@@ -132,20 +146,34 @@ export async function sealedStub(opts: { key: string; sealed?: boolean; relockAf
       socket.end('HTTP/1.1 428 Precondition Required\r\ncontent-type: application/json\r\ncontent-length: 14\r\n\r\n{"need":"key"}');
       return;
     }
-    const target = new URL(opts.upstream);
-    const up = net.connect(Number(target.port), target.hostname, () => {
-      let head0 = `${req.method} ${req.url} HTTP/1.1\r\n`;
-      for (let i = 0; i < req.rawHeaders.length; i += 2) head0 += `${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}\r\n`;
-      up.write(`${head0}\r\n`);
-      if (head.length) up.write(head);
-      socket.pipe(up).pipe(socket);
+    wss.handleUpgrade(req, socket, head, (client) => {
+      const headers: Record<string, string> = {};
+      for (const k of ['authorization', 'cookie']) { const v = req.headers[k]; if (typeof v === 'string') headers[k] = v; }
+      const up = new WebSocket(`${opts.upstream!.replace(/^http/, 'ws')}${req.url ?? '/'}`, { headers });
+      const relay = { client, up, held: [] as string[], told: false };
+      relays.add(relay);
+      const early: string[] = [];
+      up.on('open', () => { for (const f of early.splice(0)) up.send(f); });
+      up.on('message', (d) => {
+        const text = String(d);
+        const type = typeOf(text);
+        if (!stub.locked || type === 'pong' || type === 'beat') { client.send(text); return; }
+        relay.held.push(text);
+        if (!relay.told) { relay.told = true; locked(client); }
+      });
+      client.on('message', (d) => {
+        const text = String(d);
+        const type = typeOf(text);
+        stub.calls.push({ method: 'WS', route: type });
+        if (stub.locked && type !== 'ping') { locked(client); return; }
+        if (up.readyState === WebSocket.OPEN) up.send(text); else early.push(text);
+      });
+      const end = (): void => { relays.delete(relay); up.terminate(); client.terminate(); };
+      client.on('close', end);
+      up.on('close', end);
+      client.on('error', end);
+      up.on('error', end);
     });
-    upgraded.add(socket);
-    const end = (): void => { up.destroy(); socket.destroy(); upgraded.delete(socket); };
-    socket.on('close', end);
-    up.on('close', end);
-    socket.on('error', end);
-    up.on('error', end);
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   stub.url = `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;

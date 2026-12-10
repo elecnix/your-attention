@@ -9,7 +9,7 @@ import { herdrPlace } from './integrations/herdr/place.ts';
 import { parseTagsFlag } from './integrations/tags.ts';
 import { base32Encode, keyChecksum, readKey, verifyTotp } from './core/otp.ts';
 import { sealValue } from './core/sealed.ts';
-import { inboxFetch, isInboxKey, keyAddress, KeyMissing, KeyRefused, login, loginAddress, pairWithInbox, printedAddress, StillLocked } from './inbox-key.ts';
+import { inboxFetch, isInboxKey, keyAddress, KeyMissing, KeyRefused, login, loginAddress, OPEN_SEALED, pairWithInbox, printedAddress, StillLocked } from './inbox-key.ts';
 import type { Option, Priority, PublicSubscription } from './core/types.ts';
 import type { ReassignInbox } from './integrations/bellwether/watch.ts';
 import { homeDir, readHome, writePrivate } from './node/home.ts';
@@ -294,7 +294,7 @@ function describePin(pin: { set: boolean; neverAsk: boolean; lockedUntil: number
 
 /** A one-time link that signs a browser in, so the owner token stays out of the address bar and the browser history.
  * It signs in to the inbox this machine runs, or else to the inbox this machine paired with, such as a cloud inbox. */
-async function signInLink(): Promise<{ link: string; own: string; key?: string; short?: string; expiresAt?: number }> {
+async function signInLink(): Promise<{ link: string; own: string; key?: string; sealed: boolean; short?: string; expiresAt?: number }> {
   const local = runningHere();
   const paired = local ? undefined : ownerPairing();
   const target = local ?? paired ?? fail('No inbox runs on this machine. Start one with `your-attention start`, or pair this machine with your inbox as owner: `your-attention pair <url> --role owner`.');
@@ -321,6 +321,8 @@ async function signInLink(): Promise<{ link: string; own: string; key?: string; 
     link,
     own,
     ...(key ? { key } : {}),
+    // Whether the inbox is sealed, from its info, which needs no token; the inbox this machine runs is not.
+    sealed: paired ? await fetch(`${target.url}/v1/info`, { signal: AbortSignal.timeout(5000) }).then((r) => r.json() as Promise<{ sealed?: unknown }>).then((i) => i.sealed === true, () => false) : false,
     // An inbox from before short codes answers without one, so the command prints the link alone.
     ...(typeof short === 'string' && short.length === 8 ? { short } : {}),
     ...(typeof expiresAt === 'number' ? { expiresAt } : {}),
@@ -787,8 +789,9 @@ switch (command) {
     if (values['with-key'] && !values.link) usageError(command, '--with-key puts the key in the printed link, so it goes with --link');
     const signIn = await signInLink();
     const { short } = signIn;
-    // This machine's browser gets the key with the address, so its page opens the inbox.
-    const own = signIn.key ? keyAddress(signIn.own, signIn.key) : signIn.own;
+    // The browser's launch leaves the key out, since the process list shows a child's arguments; the page uses the
+    // key it keeps, or asks for it.
+    const own = signIn.own;
     const link = values.link ? shownLink(signIn, values['with-key']) : signIn.link;
     if (values.link) {
       // The code above the link. On a pipe the link is in the message below already, so stderr carries only the reason.
@@ -805,6 +808,7 @@ switch (command) {
     // computer's `.local` name does not resolve.
     const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
     execFile(opener, [own]);
+    if (signIn.sealed) console.log(OPEN_SEALED);
     // A server.json written before the file recorded its host cannot say whether the page is a secure context. The
     // command says so, because a secret field is often why the person came. A machine that runs no inbox has no such
     // file, and the page it opened belongs to the inbox it paired with, so the note is for this file alone.

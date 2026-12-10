@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { KEY_LEFT_OUT, KEY_MISSING, LOGIN_ARGV } from '../../src/inbox-key.ts';
+import { KEY_LEFT_OUT, KEY_MISSING, LOGIN_ARGV, OPEN_SEALED } from '../../src/inbox-key.ts';
 import { InboxApi } from '../../src/tui/api.ts';
 import { sealedStub, type SealedStub } from '../sealed-stub.ts';
 import { ROOT, runCli, runCliWithInput, start, until, type Harness } from './harness.ts';
@@ -166,5 +166,61 @@ test('a pairing on a locked inbox waits for it to open, says so once, and pairs'
   } finally {
     await approver.close();
     m.done();
+  }
+});
+
+test('the terminal client keeps its socket through a lock, opens the inbox on the locked frame, and gets the change', async () => {
+  const api = new InboxApi({ url: stub.url, token: h.server.ownerToken, key: KEY });
+  const seen: { type: string; event?: Record<string, unknown> }[] = [];
+  const stop = api.live((type, event) => { seen.push({ type, ...(event ? { event } : {}) }); }, () => {}, { viewer: false, onOpen: () => {} });
+  try {
+    const count = (method: string): number => stub.calls.filter((x) => x.method === method && x.route.startsWith('/v1/ws')).length;
+    await until(() => count('UPGRADE') > 0 || undefined, 10_000, 'the socket');
+    await new Promise((r) => setTimeout(r, 300));
+    const upgrades = count('UPGRADE');
+    stub.lock();
+    const posted = await h.postAsAgent({ id: 'sealed-tui-1', agent: 'sealed-tui', title: 'Seen through the lock?' });
+    assert.equal(posted.status, 201);
+    await until(() => seen.find((s) => JSON.stringify(s.event ?? {}).includes('sealed-tui-1')), 10_000, () => `the change after the lock; saw ${seen.map((s) => s.type).join(', ')}`);
+    assert.ok(count('LOCKED') >= 1, 'the inbox said it was locked');
+    assert.equal(stub.locked, false, 'the frame opened the inbox');
+    assert.equal(count('UPGRADE'), upgrades, 'the same socket carried the change');
+    assert.equal(seen.some((s) => s.type === 'locked'), false, 'the frame is not a page event');
+  } finally {
+    stop();
+  }
+});
+
+test('open launches the browser without the key, and names the way to the key for a sealed inbox only', { skip: process.platform === 'win32' ? 'the launcher there is explorer, which a test cannot stand in for on PATH' : false }, async () => {
+  // A launcher on PATH that writes down its arguments, in place of the browser.
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-open-'));
+  const record = path.join(bin, 'args');
+  for (const name of ['xdg-open', 'open']) fs.writeFileSync(path.join(bin, name), `#!/bin/sh\nprintf '%s\\n' "$@" >> '${record}'\n`, { mode: 0o755 });
+  const plain = await sealedStub({ key: KEY, sealed: false, upstream: h.server.url });
+  const sealedMachine = machine({ 'owner.json': { url: stub.url, token: h.server.ownerToken, key: KEY } });
+  const plainMachine = machine({ 'owner.json': { url: plain.url, token: h.server.ownerToken } });
+  const open = (m: ReturnType<typeof machine>) => runCli({ ...m.env, PATH: `${bin}${path.delimiter}${process.env['PATH'] ?? ''}` }, 'open');
+  const launched = async (): Promise<string> => {
+    const text = await until(() => (fs.existsSync(record) ? fs.readFileSync(record, 'utf8') : undefined), 10_000, 'the launcher');
+    fs.rmSync(record);
+    return text;
+  };
+  try {
+    const s = await open(sealedMachine);
+    assert.equal(s.code, 0, s.stderr);
+    const args = await launched();
+    assert.match(args, /#signin=/);
+    assert.doesNotMatch(args, /k=/, 'the key stays out of the launcher\'s arguments');
+    assert.equal(s.stdout.split('\n').filter((l) => l === OPEN_SEALED).length, 1);
+    assert.equal(`${s.stdout}${s.stderr}`.includes(KEY), false);
+    const p = await open(plainMachine);
+    assert.equal(p.code, 0, p.stderr);
+    assert.match(await launched(), /#signin=/);
+    assert.equal(`${p.stdout}${p.stderr}`.includes(OPEN_SEALED), false, 'an inbox that is not sealed gets no such line');
+  } finally {
+    sealedMachine.done();
+    plainMachine.done();
+    await plain.close();
+    fs.rmSync(bin, { recursive: true, force: true });
   }
 });

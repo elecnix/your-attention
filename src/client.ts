@@ -727,15 +727,23 @@ export class Client {
     }
   }
 
-  /** Resolves when the socket closes: true if it opened first, false if it never did. */
-  /** `setOrigin` receives the function that sends a new origin over the open socket. */
+  /** Resolves when the socket closes: true if it opened first, false if it never did. It rejects with `KeyRefused` when a
+   * locked frame meets a key the inbox refuses. `setOrigin` receives the function that sends a new origin over the open
+   * socket. */
   private async overSocket(url: string, agent: string, deliver: (ev: AgentEvent) => Promise<void>, signal: AbortSignal, params: string, setOrigin: (send: ((o: Origin) => void) | undefined) => void = () => {}): Promise<boolean> {
     // The upgrade to a locked inbox gets 428 and never opens, so a locked inbox opens first. Without the key the stream
     // waits, since the page may open the inbox meanwhile. The event stream and the long-poll go through the opener,
     // which opens the inbox on their 428.
     if ((await this.opener.openIfLocked(url, signal)) === 'needs-key') throw new KeyMissing();
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       let opened = false;
+      let refused: KeyRefused | undefined;
+      // A sealed inbox that locked keeps the socket and answers a message with a locked frame, so the client keeps the
+      // last message it sent, opens the inbox on the frame, and sends that message again. A frame of the server's that
+      // follows shows the message went through. Origins only replace each other, so sending the latest one twice is
+      // harmless.
+      let last: string | undefined;
+      const sendKept = (text: string): void => { last = text; ws.send(text); };
       const ws = new WebSocket(`${url.replace(/^http/, 'ws')}/v1/ws?agent=${encodeURIComponent(agent)}&instance=${this.instance}${params}`);
       // An abort ends the stream now: a socket close waits for the far end's answer, and an idle inbox may not send
       // one for as long as the process lives, which would leave a stopped client unable to exit.
@@ -746,13 +754,26 @@ export class Client {
       let beat: ReturnType<typeof setInterval> | undefined;
       ws.addEventListener('open', () => {
         opened = true;
-        ws.send(JSON.stringify({ type: 'auth', token: this.token }));
+        sendKept(JSON.stringify({ type: 'auth', token: this.token }));
         beat = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.send('{"type":"ping"}'); }, 20_000);
-        setOrigin((origin) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'origin', origin })); });
+        setOrigin((origin) => { if (ws.readyState === WebSocket.OPEN) sendKept(JSON.stringify({ type: 'origin', origin })); });
       });
       ws.addEventListener('message', (m) => {
         let ev: { type?: string } | null;
         try { ev = JSON.parse(String(m.data)) as { type?: string } | null; } catch { return ws.close(); }
+        if (ev?.type === 'locked') {
+          // The inbox locked and could not take the last message, or holds content it cannot read: open it, then send
+          // that message again. Without the key the socket waits, since the page may open the inbox meanwhile.
+          const again = last;
+          this.opener.open(url, signal).then(() => {
+            if (again !== undefined && ws.readyState === WebSocket.OPEN) ws.send(again);
+          }, (e: unknown) => {
+            if (e instanceof KeyRefused) { refused = e; ws.close(); }
+          });
+          return;
+        }
+        // A pong or a beat comes without waking the inbox, so neither shows that the last message went through.
+        if (ev?.type !== 'pong' && ev?.type !== 'beat') last = undefined;
         // A beat only says the stream is alive, as it does over the event stream and the long-poll, so it never reaches
         // the caller as an agent event.
         if (ev && typeof ev === 'object' && ev.type !== 'pong' && ev.type !== 'error' && ev.type !== 'beat') deliver(ev as AgentEvent).catch(() => ws.close());
@@ -765,7 +786,8 @@ export class Client {
         setOrigin(undefined);
         signal.removeEventListener('abort', stop);
         ws.close();
-        resolve(opened);
+        if (refused) reject(refused);
+        else resolve(opened);
       };
       ws.addEventListener('close', done);
       // A socket that fails to connect fires error and may never fire close.

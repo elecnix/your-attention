@@ -67,6 +67,9 @@ export function parseKeyAddress(address: string): { url: string; key: string; to
 /** The address with the key in its fragment, beside the parameters the fragment already carries. */
 /** The refusal of an address whose key came as an argument. It names no key, so it prints as it is. */
 export const LOGIN_ARGV = 'An address with its key stays off the command line, where the process list and the shell history would keep it, so run `your-attention login` and paste the address at its prompt, or pipe the address to its standard input.';
+/** What `your-attention open` prints for a sealed inbox, whose key it leaves out of the browser's launch, since a child
+ * process's arguments are in the process list. */
+export const OPEN_SEALED = "If the browser asks for this inbox's key, paste the address that `your-attention login-url --with-key` prints.";
 /** What stderr says when a printed address leaves the key out. */
 export const KEY_LEFT_OUT = 'The address leaves out the key of this sealed inbox, because this output is not a terminal and a file or a log would keep it. Add --with-key to include it.';
 
