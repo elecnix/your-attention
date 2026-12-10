@@ -1,7 +1,7 @@
 // Whether the Claude Code session that started this channel turned channel notifications on.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { channelEnabled, harnessArgs, procArgs, psOptions } from '../../src/integrations/claude/channel-flag.ts';
+import { channelEnabled, channelOption, harnessArgs, procArgs, psOptions } from '../../src/integrations/claude/channel-flag.ts';
 
 const claude = (words: string[]): string[] => ['/usr/local/bin/claude', ...words];
 
@@ -161,5 +161,16 @@ describe('finding the harness above the channel server', () => {
 
   it('says nothing when it cannot read the direct parent', () => {
     assert.equal(harnessArgs(9, { args: () => undefined, words: () => undefined, ppid: () => undefined }), undefined);
+  });
+});
+
+describe('the option a session starts with so the channel hears answers', () => {
+  it('names the plugin and its marketplace when Claude Code started the channel from a plugin', () => {
+    assert.equal(channelOption('/home/me/.claude/plugins/cache/elecnix-plugins/your-attention/1.4.0'), '--dangerously-load-development-channels=plugin:your-attention@elecnix-plugins');
+  });
+
+  it('names the bare server outside a plugin, or when the plugin folder names no marketplace', () => {
+    assert.equal(channelOption(undefined), '--dangerously-load-development-channels=server:your-attention');
+    assert.equal(channelOption('/opt/your-attention'), '--dangerously-load-development-channels=server:your-attention');
   });
 });

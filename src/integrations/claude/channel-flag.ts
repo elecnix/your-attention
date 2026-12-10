@@ -116,6 +116,15 @@ export function parentArgs(pid: number): string[] | undefined {
   }
 }
 
+/** The option a session starts with so this channel hears answers. Claude Code caches a plugin at
+ * `plugins/cache/<marketplace>/<name>/<version>`, so a channel started from a plugin names that entry; outside a plugin, or
+ * from a folder that names no marketplace, it names the bare server. The development option loads either form, while
+ * `--channels` loads only a plugin that the machine's policy allowlists. */
+export function channelOption(pluginRoot: string | undefined): string {
+  const market = pluginRoot?.split(/[\\/]/).join('/').match(/\/plugins\/cache\/([^/]+)\/your-attention\//)?.[1];
+  return `${DEVELOPMENT_FLAG}=${market ? `plugin:your-attention@${market}` : 'server:your-attention'}`;
+}
+
 /** Whether an argument vector enables this channel, through either option and in either spelling: the value joined
  * with `=`, or every word the option takes up to the next one. `undefined` when there is no vector to read. */
 export function channelEnabled(argv: readonly string[] | undefined): boolean | undefined {
