@@ -74,7 +74,12 @@ export async function runSocketChecks(w: World): Promise<SocketFacts[]> {
     const problems: string[] = [];
     if (!opened) problems.push('the inbox is still locked after the client sent its message, so the client did not open it');
     // The resent message landed: the inbox shows the origin the client reported while the inbox was locked.
-    if (!(await w.originSeen(origin))) problems.push(`the inbox shows no session with the origin ${origin}, so the repeated message did not arrive`);
+    let seen = false;
+    for (let i = 0; i < 10 && !seen; i++) {
+      seen = await w.originSeen(origin);
+      if (!seen) await w.sleep(500);
+    }
+    if (!seen) problems.push(`the inbox shows no session with the origin ${origin}, so the repeated message did not arrive`);
     // The reply arrives on the same socket: a card answered after the open reaches the client's callback.
     await w.postCard('measure-socket-15', 'measure:sock');
     await w.answer('measure-socket-15');
@@ -185,8 +190,8 @@ export function notRun(why: string): SocketResult[] {
   return [{ name: '15', check: 'a client message on a locked inbox', status: 'not run', why }, { name: '16', check: 'an expiry while locked', status: 'not run', why }];
 }
 
-export function socketTable(results: SocketResult[], clientCommit: string, serverCommit: string): string {
-  const lines = ['### The locked frame', '', `Client from commit ${clientCommit}. Server from commit ${serverCommit}. Evidence: what the client's callbacks saw, plus the Worker's tail for requests the client made, since the frame never reaches a caller.`, '', '| criterion | check | result | detail |', '| -- | -- | -- | -- |'];
+export function socketTable(results: SocketResult[], clientCommit: string, serverCommit: string, ref = ''): string {
+  const lines = ['### The locked frame', '', `${ref ? `Measured ref ${ref}. ` : ''}Client from commit ${clientCommit}. Server from commit ${serverCommit}. Evidence: what the client's callbacks saw, plus the Worker's tail for requests the client made, since the frame never reaches a caller.`, '', '| criterion | check | result | detail |', '| -- | -- | -- | -- |'];
   for (const r of results) lines.push(`| ${r.name} | ${r.check} | ${r.status} | ${r.why} |`);
   return lines.join('\n');
 }

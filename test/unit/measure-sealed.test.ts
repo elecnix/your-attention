@@ -95,13 +95,13 @@ describe('the verdict', () => {
 
 describe('the summary', () => {
   const samples = [sample('open', true, 0, { cpuMs: 8 }), sample('state', true, 0, { cpuMs: 30 }), sample('state', false, 0, { cpuMs: 10 })];
-  const md = summarize({ samples, source: 'wrangler tail', plan: 'unread', cpuLimitMs: undefined, cards: 2000, deleted: ['the Worker', 'the KV namespace'], verdict: verdict(samples) });
+  const md = summarize({ samples, source: 'wrangler tail', plan: 'unread', cpuLimitMs: undefined, cards: 2000, swept: ['the Worker', 'the KV namespace'], verdict: verdict(samples) });
   it('has a table row for each operation and each kind of inbox, and says where the CPU came from', () => {
     assert.match(md, /\| state \| sealed \|/);
     assert.match(md, /\| state \| not sealed \|/);
     assert.match(md, /source: wrangler tail/);
     assert.match(md, /2,000 cards/);
-    assert.match(md, /Teardown deleted: the Worker, the KV namespace/);
+    assert.match(md, /Leftovers of earlier runs, deleted at the start: the Worker, the KV namespace/);
     assert.match(md, /\*\*(pass|fail)\*\*/i);
   });
   it('says the platform plan and the CPU limit were not readable when they were not', () => {

@@ -124,7 +124,7 @@ export function verdict(samples: Sample[]): { pass: boolean; reasons: string[]; 
   return { pass: reasons.length === 0, reasons, ...(extraMs === undefined ? {} : { extraMs }) };
 }
 
-export function summarize(o: { samples: Sample[]; source: string; plan: string; cpuLimitMs: number | undefined; cards: number; deleted: string[]; commit?: string; toolCommit?: string; ref?: string; verdict: ReturnType<typeof verdict> }): string {
+export function summarize(o: { samples: Sample[]; source: string; plan: string; cpuLimitMs: number | undefined; cards: number; swept: string[]; commit?: string; toolCommit?: string; ref?: string; verdict: ReturnType<typeof verdict> }): string {
   const lines = ['## Sealed inbox measurement', ''];
   if (o.ref || o.commit) lines.push(`Measured ref: ${o.ref ?? ''} at commit ${o.commit ?? 'unknown'}. Measuring scripts from commit ${o.toolCommit ?? 'unknown'}.`, '');
   lines.push(`Plan: ${o.plan}. limits.cpu_ms: ${o.cpuLimitMs === undefined ? 'not readable with this token, the first dispatch shows which the platform applies' : o.cpuLimitMs}.`, '');
@@ -144,7 +144,7 @@ export function summarize(o: { samples: Sample[]; source: string; plan: string; 
   lines.push(`Budget: no request ended by the platform or answered 5xx, and the first GET /v1/state after a lock at most ${BUDGET_EXTRA_MS} ms of CPU over the baseline.`);
   if (o.verdict.extraMs !== undefined) lines.push(`Extra CPU for that request: ${o.verdict.extraMs.toFixed(1)} ms.`);
   lines.push('', `Result: **${o.verdict.pass ? 'pass' : 'fail'}**${o.verdict.reasons.map((r) => `\n- ${r}`).join('')}`, '');
-  if (o.deleted.length) lines.push(`Teardown deleted: ${o.deleted.join(', ')}.`);
+  if (o.swept.length) lines.push(`Leftovers of earlier runs, deleted at the start: ${o.swept.join(', ')}.`);
   return lines.join('\n');
 }
 

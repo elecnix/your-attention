@@ -27,7 +27,7 @@ const CONFIG = 'wrangler.measure.jsonc';
 let held: string | undefined;
 const account = (): Account => ({ fetch, accountId: env('CLOUDFLARE_ACCOUNT_ID'), token: held ?? env('CLOUDFLARE_API_TOKEN') });
 const production = (): string[] => productionNames(readJsonc(fs.readFileSync('wrangler.jsonc', 'utf8')));
-const state = (): { runId: string; name: string; kv: string; invite: string; inboxIdSecret: string; key: string; deleted: string[] } => JSON.parse(fs.readFileSync(STATE(), 'utf8'));
+const state = (): { runId: string; name: string; kv: string; invite: string; inboxIdSecret: string; key: string; swept: string[] } => JSON.parse(fs.readFileSync(STATE(), 'utf8'));
 const summary = (md: string): void => { if (process.env['GITHUB_STEP_SUMMARY']) fs.appendFileSync(process.env['GITHUB_STEP_SUMMARY'], `${md}\n`); else console.log(md); };
 
 async function prepare(): Promise<void> {
@@ -42,7 +42,7 @@ async function prepare(): Promise<void> {
   const key = randomBytes(32).toString('base64url');
   for (const s of [invite, inboxIdSecret, key]) mask(s);
   // State first, so a failure after this point still has its namespace named for the teardown.
-  fs.writeFileSync(STATE(), JSON.stringify({ runId, name, kv, invite, inboxIdSecret, key, deleted: [] }), { mode: 0o600 });
+  fs.writeFileSync(STATE(), JSON.stringify({ runId, name, kv, invite, inboxIdSecret, key, swept: swept.deleted }), { mode: 0o600 });
   await putInvite(account(), kv, invite, Date.now());
   const config = stagingConfig(readJsonc(fs.readFileSync('wrangler.jsonc', 'utf8')), { runId, kvNamespaceId: kv });
   fs.writeFileSync(CONFIG, JSON.stringify(config, null, 2));
@@ -105,11 +105,11 @@ async function run(): Promise<void> {
   const result = verdict(samples);
   summary(summarize({
     samples, source: 'wrangler tail, the cpuTime of each invocation event', plan: await plan(acct), cpuLimitMs: await cpuLimit(acct, s.name), cards: CARDS,
-    deleted: s.deleted, commit: process.env['GITHUB_SHA_MEASURED'] ?? '', toolCommit: process.env['GITHUB_SHA'] ?? '', ref: process.env['MEASURE_REF'] ?? '', verdict: result,
+    swept: s.swept, commit: process.env['GITHUB_SHA_MEASURED'] ?? '', toolCommit: process.env['GITHUB_SHA'] ?? '', ref: process.env['MEASURE_REF'] ?? '', verdict: result,
   }));
   const requests = parseTailRequests(fs.readFileSync(tailLog, 'utf8'));
   const socketResults = frames ? judgeSocket(facts, requests) : notRun("not run: the ref's client does not handle the frame");
-  const sockets = socketTable(socketResults, process.env['GITHUB_SHA_MEASURED'] ?? 'unknown', process.env['GITHUB_SHA_MEASURED'] ?? 'unknown');
+  const sockets = socketTable(socketResults, process.env['GITHUB_SHA_MEASURED'] ?? 'unknown', process.env['GITHUB_SHA_MEASURED'] ?? 'unknown', process.env['MEASURE_REF'] ?? '');
   summary(sockets);
   const socketFailed = socketResults.some((r) => r.status === 'fail');
   if (socketFailed) console.log(`::error::${socketResults.filter((r) => r.status === 'fail').map((r) => `${r.name}: ${r.why}`).join('; ')}`);

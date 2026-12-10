@@ -6,6 +6,15 @@ import { describe, it } from 'node:test';
 import { assertGeneratedConfig, productionNames, readJsonc } from '../../scripts/measure-sealed-lib.ts';
 import { commands, workflowJobs } from './workflow.ts';
 
+/** Asserts both strings exist and the first comes before the second, so a removed one fails and does not pass as -1. */
+function before(text: string, a: string, b: string, last = false): void {
+  const i = last ? text.lastIndexOf(a) : text.indexOf(a);
+  const j = text.indexOf(b);
+  assert.ok(i >= 0, `missing: ${a}`);
+  assert.ok(j >= 0, `missing: ${b}`);
+  assert.ok(i < j, `${a} must come before ${b}`);
+}
+
 const WORKFLOW = fs.readFileSync(new URL('../../.github/workflows/measure-sealed.yml', import.meta.url), 'utf8');
 const WRANGLER = fs.readFileSync(new URL('../../wrangler.jsonc', import.meta.url), 'utf8');
 const job = (): string => workflowJobs(WORKFLOW).get('measure')!;
@@ -23,6 +32,7 @@ describe('the triggers', () => {
   });
   it('only reads the repository', () => {
     assert.match(WORKFLOW, /permissions:\n {2}contents: read\n/);
+    assert.doesNotMatch(job(), /\n\s*permissions:/, 'a job-level block would override the workflow\'s');
   });
 });
 
@@ -45,8 +55,8 @@ describe('production', () => {
   });
   it('checks the generated file before each wrangler call', () => {
     const run = commands(job());
-    assert.ok(run.indexOf('measure-sealed.ts check') < run.indexOf('MEASURE_WRANGLER" deploy'));
-    assert.ok(run.lastIndexOf('measure-sealed.ts check') < run.indexOf('MEASURE_WRANGLER" secret put'));
+    before(run, 'measure-sealed.ts check', 'MEASURE_WRANGLER" deploy');
+    before(run, 'measure-sealed.ts check', 'MEASURE_WRANGLER" secret put', true);
   });
   it('uses the measurement\'s own token and no other', () => {
     assert.match(job(), /CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.CLOUDFLARE_MEASURE_TOKEN \}\}/);
@@ -89,11 +99,11 @@ describe('the token', () => {
   });
   it('installs the tools of the workflow before it installs the ref', () => {
     const run = job();
-    assert.ok(run.indexOf('working-directory: tool') < run.indexOf('name: install the ref'));
+    before(run, 'working-directory: tool', 'name: install the ref');
   });
   it('builds the ref before anything writes a secret to the runner', () => {
     const run = job();
-    assert.ok(run.indexOf('npm run cloudflare:build') < run.indexOf('measure-sealed.ts prepare'));
+    before(run, 'npm run cloudflare:build', 'measure-sealed.ts prepare');
   });
 });
 
