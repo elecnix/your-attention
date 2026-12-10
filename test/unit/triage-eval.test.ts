@@ -14,8 +14,8 @@ const base = { agent: 's1', kind: 'ask' as const, priority: 'soon' as const, del
 const cards: Card[] = [
   { ...base, id: 'a', title: 'I think we retry' },
   // A card with a merge option: the pull-request checks block no other kind.
-  { ...base, id: 'b', title: 'Bump the TTL?', tags: { pr: 'acme/api#7' }, options: [{ label: 'Merged', description: 'This agent deletes the branch.' }, { label: 'Hold', description: 'This agent waits.' }] },
-  { ...base, id: 'c', title: 'Merge the export fix?', tags: { pr: 'acme/api#8' } },
+  { ...base, id: 'b', title: 'Bump the TTL?', text: `The change is [acme/api#7](https://github.com/acme/api/pull/7).`, tags: { pr: 'acme/api#7' }, options: [{ label: 'Merged', description: 'This agent deletes the branch.' }, { label: 'Hold', description: 'This agent waits.' }] },
+  { ...base, id: 'c', title: 'Merge the export fix?', text: `The change is [acme/api#8](https://github.com/acme/api/pull/8).`, tags: { pr: 'acme/api#8' } },
 ];
 
 /** Answers each command by its program name and the card it reads, the way the real commands would. */
@@ -71,7 +71,7 @@ describe('the triage eval', () => {
   });
 
   it('gives the quartiles of the PR-verdict confidences by nearest rank', async () => {
-    const four = ['10', '20', '30', '90'].map((c, i): Card => ({ ...base, id: `p${i}`, title: `PR ${i}`, tags: { pr: `acme/api#${c}` } }));
+    const four = ['10', '20', '30', '90'].map((c, i): Card => ({ ...base, id: `p${i}`, title: `PR ${i}`, text: `The change is [acme/api#${c}](https://github.com/acme/api/pull/${c}).`, tags: { pr: `acme/api#${c}` } }));
     const at: RunCommand = async (argv) => {
       if (argv[0] !== 'verdict') return { code: 0, stdout: JSON.stringify(argv[0] === 'vale' ? { 'stdin.md': [] } : { verdict: 'COMPLETE' }), stderr: '' };
       const n = Number(argv.find((a) => a.includes('/pull/'))?.split('/').pop());

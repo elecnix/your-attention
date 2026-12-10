@@ -139,6 +139,23 @@ export async function readPullRequestStatus(pr: PullRequest, opts: GhOptions = {
 
 const FAILING_BUCKETS = new Set(['fail', 'cancel']);
 
+/** The checks of the pull request that have not finished, by name. gh pr checks exits 8 while one is pending and still
+ * prints its list, so the list is read whatever the exit code. A pull request with no checks runs none. */
+export async function runningChecks(pr: PullRequest, opts: GhOptions = {}): Promise<string[]> {
+  const res = await (opts.run ?? ghRun)([...(opts.gh ?? ['gh']), 'pr', 'checks', prAddress(pr), '--json', 'name,bucket'], opts.signal);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(res.stdout);
+  } catch {
+    if (/no checks reported/i.test(`${res.stderr}\n${res.stdout}`)) return [];
+    const why = (res.stderr.trim() || res.stdout.trim()).slice(0, 300);
+    throw new Error(`gh pr checks exited with ${res.code === null ? 'a signal' : res.code}${why ? `: ${why}` : ''}`);
+  }
+  if (!Array.isArray(parsed)) throw new Error('gh pr checks printed what is not a list of checks');
+  const names = parsed.flatMap((c) => (c && typeof c === 'object' && typeof (c as { name?: unknown }).name === 'string' && (c as { bucket?: unknown }).bucket === 'pending' ? [(c as { name: string }).name] : []));
+  return [...new Set(names)];
+}
+
 /** The failing checks that the pull request requires, among `names`. A failing check that the ruleset does not require
  * blocks no merge, so it is not the card's problem. A repository with no required checks answers none, and gh prints
  * that on stderr as its exit code 1. */
