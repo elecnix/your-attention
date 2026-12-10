@@ -602,9 +602,11 @@ export class SealedBlobs implements BlobStore {
     return this.store.openKeys().sealFile(at, plain);
   }
 
-  /** Seal each file the inbox stored before it was sealed, one at a time, then mark the files done. */
+  /** Seal each file the inbox stored before it was sealed, one at a time, then mark the files done, but only when every
+   * file is sealed or gone: one that keeps changing stays pending, and the next open seals it. */
   async sealExisting(): Promise<void> {
     if (!this.store.filesPending() || !this.bucket.list) return;
+    let complete = true;
     let cursor: string | undefined;
     do {
       const page = await this.bucket.list({ prefix: `${this.prefix}/`, ...(cursor ? { cursor } : {}) });
@@ -616,19 +618,22 @@ export class SealedBlobs implements BlobStore {
         let bytes = new Uint8Array(await obj.arrayBuffer());
         // The seal takes a moment, and a delete or an upload can land in it. A conditional write leaves a deleted file
         // gone, and a write that failed its condition means the bytes changed, so this reads them again and seals those.
-        for (let attempt = 0; attempt < 3; attempt++) {
+        let settled = false;
+        for (let attempt = 0; attempt < 3 && !settled; attempt++) {
           const written = await this.bucket.put(o.key, await this.sealFile(o.key, bytes, type), { httpMetadata: { contentType: SEALED_FILE_TYPE }, ...(obj.etag ? { onlyIf: { etagMatches: obj.etag } } : {}) });
-          if (written !== null) break;
+          if (written !== null) { settled = true; break; }
           const again = await this.bucket.get(o.key);
-          if (!again) break;
-          if ((again.httpMetadata?.contentType ?? 'application/octet-stream') === SEALED_FILE_TYPE) break;
+          // A file that is gone has nothing left to seal.
+          if (!again) { settled = true; break; }
+          if ((again.httpMetadata?.contentType ?? 'application/octet-stream') === SEALED_FILE_TYPE) { settled = true; break; }
           obj = again;
           type = again.httpMetadata?.contentType ?? 'application/octet-stream';
           bytes = new Uint8Array(await again.arrayBuffer());
         }
+        if (!settled) complete = false;
       }
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor);
-    this.store.filesDone();
+    if (complete) this.store.filesDone();
   }
 }

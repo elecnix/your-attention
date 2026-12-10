@@ -35,7 +35,7 @@ const READABLE: Record<string, string[]> = {
   'summaries item': ['id', 'agent', 'priority', 'createdAt', 'updatedAt', 'answer'],
   live: ['id', 'agent', 'token', 'to', 'pending', 'unread', 'waiting', 'revoke', 'returned', 'notice', 'left', 'triage', 'expiry'],
   seal: ['check', 'files', 'work', 'told', 'retry'],
-  meta: ['dialog-marked', 'live-clock', 'live-index', 'priority-tag-removed', 'summaries', 'telemetry', 'uploaded-bytes'],
+  meta: ['dialog-marked', 'enabled', 'installId', 'invite', 'key', 'live-clock', 'live-index', 'next', 'notified', 'pending', 'priority-tag-removed', 'summaries', 'telemetry', 'today', 'uploaded-bytes', 'version'],
   envelope: ['sealed', 'readable'],
 };
 
@@ -50,7 +50,8 @@ function readableFields(rt: ReturnType<typeof runtime>): Record<string, Set<stri
       const shown = v['readable'] as Record<string, unknown> | undefined;
       if (shown) add(`${r.collection} readable`, Object.keys(shown));
       if (r.collection === 'summaries') for (const item of (shown?.['items'] ?? []) as object[]) add('summaries item', Object.keys(item));
-    } else if (r.collection === 'meta') add('meta', [r.id]);
+    // A meta row is named by its id, and its plain fields are readable, so both are what SPEC's list has to name.
+    } else if (r.collection === 'meta') add('meta', [r.id, ...Object.keys(v)]);
     else add(r.collection, Object.keys(v));
   }
   add('seal', (rt.db.prepare('SELECT k FROM seal').all() as { k: string }[]).map((r) => r.k));
@@ -469,7 +470,6 @@ describe('a sealed hosted inbox', () => {
     assert.deepEqual(['pairingname', 'pairinghost'].filter((f) => all.includes(word(f))), ['pairingname', 'pairinghost'], 'a token row and a pairing row are readable by design');
     // Every readable field is one SPEC.md lists, and each place it lists shows up.
     const shownFields = readableFields(rt);
-    console.log('METAIDS', JSON.stringify([...(shownFields['meta'] ?? [])].sort()));
     for (const [place, keys] of Object.entries(shownFields)) {
       assert.ok(READABLE[place], `storage holds readable rows in ${place}, which SPEC.md does not list`);
       const unlisted = [...keys].filter((k) => !READABLE[place]!.includes(k));

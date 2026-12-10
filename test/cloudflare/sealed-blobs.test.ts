@@ -65,3 +65,20 @@ test('the file sweep seals bytes that landed while it sealed', async () => {
   assert.equal(dec.decode(left.bytes), 'text/plain\nsecond');
   assert.equal(pending, false);
 });
+
+test('the file sweep leaves the files pending when one keeps changing', async () => {
+  const enc = new TextEncoder();
+  const objects = new Map([['i/x/a', { bytes: enc.encode('first'), type: 'text/plain' }]]);
+  const { bucket: b } = bucket(objects);
+  const put = b.put.bind(b);
+  // Every conditional write fails, as a file that is uploaded again at each attempt would make it.
+  b.put = async (key, value, options) => {
+    if (options.onlyIf) { objects.set(key, { bytes: enc.encode(`upload ${Math.random()}`), type: 'text/plain' }); return null; }
+    return put(key, value, options);
+  };
+  let pending = true;
+  const store = { sealed: true, filesPending: () => pending, filesDone: () => { pending = false; }, openKeys: () => ({ sealFile: async (_at: string, plain: Uint8Array) => plain }) };
+  await new SealedBlobs(b, 'i/x', store as never).sealExisting();
+  assert.equal(pending, true, 'the sweep marked the files done while one is still plaintext');
+  assert.equal(objects.get('i/x/a')!.type, 'text/plain');
+});
