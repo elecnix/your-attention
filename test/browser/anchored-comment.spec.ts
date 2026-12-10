@@ -670,6 +670,11 @@ const TWO_PARAGRAPHS = 'First, we back up the database.\n\nThen we migrate it du
 /** One paragraph of 2,600 characters, no stretch of which repeats: each sentence names its own number. */
 const LONG = Array.from({ length: 200 }, (_, i) => `Step ${String(i + 1).padStart(3, '0')} is ok.`).join(' ').slice(0, 2600).trim();
 
+/** Each remark the inbox stored for a card, as its quote and its place. */
+const sentPlaces = async (id: string) => (await inbox.detail(id)).answer?.comments?.map(({ quote, where }) => ({ quote, where }));
+/** The remark over the end of row 1 and row 2 of the Production table, as the inbox stores it. */
+const TWO_ROWS = { quote: 'Ready\nMigrate | Bilal', where: { field: 'text', under: 'Production', kind: 'table', row: 1, column: 'Status', rowEnd: 2, columnEnd: 'Owner' } };
+
 /** Select `needle` in `selector`, as a phone's handles or a drag leave it, and add a remark through the icon. */
 async function remarkOn(page: Page, selector: string, needle: string, text: string, tap = false): Promise<void> {
   // The end of the words goes to the middle of the screen first, where a person who drags a handle has it: a scroll takes
@@ -702,7 +707,7 @@ test('a remark on table cells keeps the cells apart and says which table, row an
   expect(comments.map((c) => [c.quote, c.where])).toEqual([
     ['Ana | Ready', { field: 'text', under: 'Production', kind: 'table', row: 1, column: 'Owner', columnEnd: 'Status' }],
     ['Ana | Ready', { field: 'text', under: 'Staging', kind: 'table', row: 1, column: 'Owner', columnEnd: 'Status' }],
-    ['Ready\nMigrate | Bilal', { field: 'text', under: 'Production', kind: 'table', row: 1, column: 'Status', rowEnd: 2, columnEnd: 'Owner' }],
+    [TWO_ROWS.quote, TWO_ROWS.where],
   ]);
   // The suffix follows the real end of the selection, past its cell.
   expect(comments[0]!.suffix).toBe('\nMigrate | Bilal | Waiting');
@@ -727,7 +732,7 @@ test('a remark over two paragraphs keeps the line between them, and finds its wo
   await expect(page.locator('.focus-card .card-text')).toContainText('night shift');
   await expect.poll(() => underlined(page)).toEqual(['database.Then we migrate']);
   await page.getByRole('button', { name: 'Send answer' }).click();
-  await expect.poll(async () => (await inbox.detail(card.id)).answer?.comments?.map(({ quote, where }) => ({ quote, where })))
+  await expect.poll(() => sentPlaces(card.id))
     .toEqual([{ quote: 'database.\nThen we migrate', where: { field: 'text', kind: 'paragraph' } }]);
 });
 
@@ -754,9 +759,7 @@ test.describe('on a phone', () => {
     const tables = await openCard(page, TWO_TABLES);
     await remarkOn(page, PRODUCTION, 'ReadyMigrateBilal', 'Two rows.', true);
     await page.getByRole('button', { name: 'Send answer' }).click();
-    await expect.poll(async () => (await inbox.detail(tables.id)).answer?.comments?.map(({ quote, where }) => ({ quote, where }))).toEqual([
-      { quote: 'Ready\nMigrate | Bilal', where: { field: 'text', under: 'Production', kind: 'table', row: 1, column: 'Status', rowEnd: 2, columnEnd: 'Owner' } },
-    ]);
+    await expect.poll(() => sentPlaces(tables.id)).toEqual([TWO_ROWS]);
     const prose = await textCard(TWO_PARAGRAPHS);
     await inbox.open(page);
     await focus(page, prose.title);
