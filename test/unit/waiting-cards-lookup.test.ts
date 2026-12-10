@@ -9,14 +9,15 @@ import { runTool } from '../../src/integrations/run-tool.ts';
 import { httpInbox } from './fixture.ts';
 
 async function setup() {
-  const h = await httpInbox(new Inbox(new MemoryStorage(), () => 1_800_000_000_000));
+  let now = 1_800_000_000_000;
+  const h = await httpInbox(new Inbox(new MemoryStorage(), () => now));
   const post = (token: string, id: string, agent: string) => h.call('POST', '/v1/cards', { token, body: { id, agent, title: `Card ${id}`, text: 'x' } });
   const waiting = async (token: string, agent: string, extra = '') => {
     const res = await h.call('GET', `/v1/search?q=*&format=page&waiting=1&agent=${agent}${extra}`, { token });
     assert.equal(res.status, 200);
     return ((await res.json()) as { results: { card: { id: string }; state: string }[] }).results;
   };
-  return { ...h, post, waiting };
+  return { ...h, post, waiting, advance: (ms: number) => { now += ms; } };
 }
 
 describe('the waiting filter', () => {
@@ -39,6 +40,18 @@ describe('the waiting filter', () => {
     await t.post(t.agentA, 'sibling', 'child-2');
     await t.post(t.agentA, 'kept', 'child');
     assert.deepEqual((await t.waiting(t.agentA, 'child')).map((r) => r.card.id), ['kept']);
+  });
+
+  it('keeps a closed card the person answered late until the agent reads that answer', async () => {
+    const t = await setup();
+    await t.post(t.agentA, 'late', 'child');
+    await t.call('POST', '/v1/cards/late/close', { token: t.agentA, body: { kind: 'retracted', outcome: 'no longer needed' } });
+    assert.deepEqual(await t.waiting(t.agentA, 'child'), []);
+    t.advance(1000);
+    await t.call('POST', '/v1/cards/late/answer', { token: t.owner, body: { values: { choice: 'yes' } } });
+    assert.deepEqual((await t.waiting(t.agentA, 'child')).map((r) => r.card.id), ['late']);
+    await t.call('POST', '/v1/cards/late/ack', { token: t.agentA });
+    assert.deepEqual(await t.waiting(t.agentA, 'child'), []);
   });
 
   it('matches the agent id exactly, never part of a session name', async () => {
