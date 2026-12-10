@@ -457,11 +457,15 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
   // The pointer over a remark's underlined words shows what the remark says, under them, and a click on them opens it. A
   // click that ends a drag has made a selection, which offers a new remark instead. A link among the words stays a link.
   const pick = React.useRef(null);
+  // Where the mouse last moved over the card, and whether it was over words a remark may mark, so a measure that ends
+  // after the move reads the remark under it again: the pointer held still over words that just got a remark shows it.
+  const pointer = React.useRef(null);
   React.useEffect(() => {
     const box = boxRef.current;
     if (!box || !enabled) return undefined;
+    const onWords = (e) => e.target instanceof Element && !e.target.closest('.anchors, a, button, input, textarea, select');
     const under = (e) => {
-      if (!(e.target instanceof Element) || e.target.closest('.anchors, a, button, input, textarea, select')) return -1;
+      if (!onWords(e)) return -1;
       const frame = box.getBoundingClientRect();
       return markAt(pick.current?.marks ?? NONE, e.clientX - frame.left, e.clientY - frame.top);
     };
@@ -473,10 +477,11 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
     };
     const moved = (e) => {
       if (e.pointerType && e.pointerType !== 'mouse') return;
+      pointer.current = { x: e.clientX, y: e.clientY, words: onWords(e) };
       const i = under(e);
       setHot((old) => (old === i ? old : i));
     };
-    const left = () => setHot(-1);
+    const left = () => { pointer.current = null; setHot(-1); };
     box.addEventListener('click', clicked);
     box.addEventListener('pointermove', moved);
     box.addEventListener('pointerleave', left);
@@ -566,6 +571,16 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
   // A measure belongs to the list it was taken for: one taken before the list grew or shrank places nothing until the next.
   const placedNow = marks.length === all.length ? marks : NONE;
   pick.current = { marks: placedNow, open: openMark };
+  // A remark added, removed or moved changes the marks after a measure, which ends a frame or more after the move that put
+  // the pointer where it is. Until then the page places nothing, so the remark under the pointer is read again here.
+  React.useEffect(() => {
+    const box = boxRef.current;
+    const at = pointer.current;
+    if (!box || !at || !enabled) return;
+    const frame = box.getBoundingClientRect();
+    const i = at.words ? markAt(placedNow, at.x - frame.left, at.y - frame.top) : -1;
+    setHot((old) => (old === i ? old : i));
+  }, [placedNow, enabled, boxRef]);
   const box = boxRef.current;
   const frameWidth = box ? box.getBoundingClientRect().width : 0;
   const editAt = editing !== undefined ? placedNow[editing] : null;

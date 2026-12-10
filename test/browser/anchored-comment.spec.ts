@@ -443,6 +443,25 @@ test('a remark on one word of a commented sentence draws apart from it, and the 
   await expect(page.getByRole('dialog', { name: 'Edit the comment on "backup"' })).toBeVisible();
 });
 
+test('the pointer already over the words when a remark is added shows it, without another move', async ({ page }) => {
+  await openCard(page);
+  await dragOver(page, '.focus-card .card-text', 'backup');
+  await expect(icon(page)).toBeVisible();
+  await icon(page).click();
+  await form(page).getByRole('textbox').fill('A full backup.');
+  const at = await char(page, '.focus-card .card-text', 'backup');
+  // One move lands over the words in the same task as the click that adds the remark, before the page has measured where
+  // its words are drawn. The pointer sends no other move, as a person who adds a comment and then holds still does.
+  await page.evaluate(({ x, y }) => {
+    const add = [...document.querySelectorAll('button')].find((b) => b.textContent === 'Add comment')!;
+    add.click();
+    const target = document.elementFromPoint(x, y)!;
+    target.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: x, clientY: y, pointerType: 'mouse' }));
+  }, at);
+  await expect(form(page)).toBeHidden();
+  await expect(page.locator('.anchors .anchor-preview')).toHaveText('A full backup.');
+});
+
 test('a click on the underlined words edits the remark there, and Remove takes it away', async ({ page }) => {
   const card = await openCard(page);
   const add = async (needle: string, text: string) => {
