@@ -124,9 +124,9 @@ export function verdict(samples: Sample[]): { pass: boolean; reasons: string[]; 
   return { pass: reasons.length === 0, reasons, ...(extraMs === undefined ? {} : { extraMs }) };
 }
 
-export function summarize(o: { samples: Sample[]; source: string; plan: string; cpuLimitMs: number | undefined; cards: number; deleted: string[]; commit?: string; ref?: string; verdict: ReturnType<typeof verdict> }): string {
+export function summarize(o: { samples: Sample[]; source: string; plan: string; cpuLimitMs: number | undefined; cards: number; deleted: string[]; commit?: string; toolCommit?: string; ref?: string; verdict: ReturnType<typeof verdict> }): string {
   const lines = ['## Sealed inbox measurement', ''];
-  if (o.ref || o.commit) lines.push(`Measured ref: ${o.ref ?? ''} at commit ${o.commit ?? 'unknown'}`, '');
+  if (o.ref || o.commit) lines.push(`Measured ref: ${o.ref ?? ''} at commit ${o.commit ?? 'unknown'}. Measuring scripts from commit ${o.toolCommit ?? 'unknown'}.`, '');
   lines.push(`Plan: ${o.plan}. limits.cpu_ms: ${o.cpuLimitMs === undefined ? 'not readable with this token, the first dispatch shows which the platform applies' : o.cpuLimitMs}.`, '');
   lines.push(`Each inbox held ${o.cards.toLocaleString('en-US')} cards of 500 characters of generated text with tags, half answered. No file was attached, so file sealing was not measured.`, '');
   lines.push(`CPU time source: ${o.source}, one event per request, joined by a request id the client sent. Each row is the median of its runs, each the first request after a fresh lock.`, '');

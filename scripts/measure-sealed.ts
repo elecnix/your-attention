@@ -84,7 +84,7 @@ async function run(): Promise<void> {
   const result = verdict(samples);
   summary(summarize({
     samples, source: 'wrangler tail, the cpuTime of each invocation event', plan: await plan(acct), cpuLimitMs: await cpuLimit(acct, s.name), cards: CARDS,
-    deleted: s.deleted, commit: process.env['GITHUB_SHA_MEASURED'] ?? '', ref: process.env['MEASURE_REF'] ?? '', verdict: result,
+    deleted: s.deleted, commit: process.env['GITHUB_SHA_MEASURED'] ?? '', toolCommit: process.env['GITHUB_SHA'] ?? '', ref: process.env['MEASURE_REF'] ?? '', verdict: result,
   }));
   if (!result.pass) { console.log(`::error::${result.reasons.join('; ')}`); process.exitCode = 1; }
 }

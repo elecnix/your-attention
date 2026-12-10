@@ -63,6 +63,26 @@ describe('the generated file', () => {
   });
 });
 
+describe('where the scripts come from', () => {
+  it('runs the measuring scripts from the workflow\'s own commit and builds the Worker from the ref, in two checkouts', () => {
+    const checkouts = [...job().matchAll(/uses: actions\/checkout@[^\n]*\n\s+with:\n((?:\s{10}[^\n]*\n)+)/g)].map((m) => m[1]!);
+    assert.equal(checkouts.length, 2);
+    const tool = checkouts.find((c) => /path: tool/.test(c))!;
+    const target = checkouts.find((c) => /path: target/.test(c))!;
+    assert.doesNotMatch(tool, /ref:/, 'the tool checkout takes the commit the workflow runs from');
+    assert.match(target, /ref: \$\{\{ inputs\.ref \}\}/);
+    assert.match(job(), /working-directory: target/);
+  });
+  it('names a script only under tool/, never in the ref\'s tree', () => {
+    const run = commands(job());
+    for (const m of run.matchAll(/node (\S*measure-sealed\.ts)/g)) assert.equal(m[1], '../tool/scripts/measure-sealed.ts');
+  });
+  it('prints both commits in the summary', () => {
+    assert.match(fs.readFileSync(new URL('../../scripts/measure-sealed-lib.ts', import.meta.url), 'utf8'), /Measuring scripts from commit/);
+    assert.match(fs.readFileSync(new URL('../../scripts/measure-sealed.ts', import.meta.url), 'utf8'), /toolCommit: process\.env\['GITHUB_SHA'\]/);
+  });
+});
+
 describe('the end of the run', () => {
   it('deletes what it made in a step that runs after a failure, as the last step', () => {
     const steps = job().split(/\n {6}- /);
