@@ -240,6 +240,14 @@ your-attention discover
 your-attention pair http://<host>:4815
 ```
 
+A sealed hosted inbox has a key that only its clients keep, and the approval of a pairing brings that key to the machine, sealed so that only the pairing process can open it. The machine keeps it in `client.json` beside the token. A machine that has a token and no key gets the key from the inbox's full address, which ends with `#k=` and the key, from a bookmark, a QR code or `your-attention login-url` on a device that has it:
+
+```sh
+your-attention login 'https://app.example.workers.dev/i/<inbox id>#k=<key>'
+```
+
+While a sealed inbox sleeps, a pairing waits until a page or a paired machine opens it, and says so.
+
 To pair a front-end that answers cards instead of an agent, add `--role owner`. The machine saves that token in `~/.your-attention/owner.json`, beside its agent pairing, so its agents keep their own token. A machine paired as owner signs a browser in with `your-attention open`, and opens `your-attention tui`. It also runs the `pin` commands against a hosted inbox, such as `your-attention pin reset` for a forgotten PIN. Its token works without the PIN, so pair a machine as owner only while you sit at it.
 
 #### Check your cards before you see them (optional)
