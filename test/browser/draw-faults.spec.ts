@@ -39,6 +39,23 @@ test('a diagram the page cannot draw shows its source, and goes back to the agen
   await expect(page.locator('.closed-line')).toContainText('Sent back to its agent');
 });
 
+// Mermaid crashes on a box in Node, so the inbox takes this diagram without its syntax check (#450). The page has a DOM,
+// so it finds the error after the box, shows the source with mermaid's words, and sends the card back.
+test('a box diagram with a syntax error the inbox could not check shows its source and mermaid\'s words, and goes back to the agent', async ({ page }, info) => {
+  const source = 'sequenceDiagram\nbox Aqua Team\nparticipant X\nend\nX->>: hi';
+  await inbox.agent.post({ id: 'bad-box', agent: 's-bad-box', title: 'Unchecked bad-box', priority: 'now', text: `See:\n\n\`\`\`mermaid\n${source}\n\`\`\`` });
+  const heard = inbox.listen('s-bad-box');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await inbox.open(page);
+  await page.locator('.q', { hasText: 'Unchecked bad-box' }).click();
+  const shown = page.locator('.focus-card .diagram-source');
+  await expect(shown).toContainText('X->>: hi');
+  await expect(shown).toHaveAttribute('title', /^The diagram did not draw: Parse error on line 5/);
+  await expect.poll(() => returned(heard.events)?.reason ?? '').toMatch(/The Mermaid diagram in text, the diagram on line 3 does not parse, so the page could not draw it, and the inbox sent the card back\. Mermaid 12\.4\.0 says:\nParse error on line 5/);
+  await expect(page.locator('.closed-line')).toContainText(/Sent back to its agent.*Mermaid 12\.4\.0 says:\sParse error on line 5/s);
+  await page.screenshot({ path: info.outputPath('box-syntax-error-dark.png') });
+});
+
 test('a body the page draws only in part draws the same fallback as the laptop inbox, and goes back with the same faults', async ({ page }) => {
   const body = 'root = Card([intro, f1])\nintro = TextContent("Two fixes.")\nnone = Buttons([])\nf1 = Form(\\"f1\\", none, [TextContent(\\"The second fix.\\")])';
   await stored('bad-body', 's-bad-body', { text: undefined, body });
