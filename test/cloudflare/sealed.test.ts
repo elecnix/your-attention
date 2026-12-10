@@ -253,6 +253,35 @@ describe('a sealed hosted inbox', () => {
     assert.equal(vault.rows.size, 0);
   });
 
+  it('writes the key into no log line, error message, response or telemetry record', async (t) => {
+    const lines: string[] = [];
+    for (const m of ['log', 'error', 'warn', 'info', 'debug'] as const) t.mock.method(console, m, (...args: unknown[]) => { lines.push(args.map(String).join(' ')); });
+    const points: string[] = [];
+    const rt = runtime({ MODE: 'hosted', TELEMETRY: { writeDataPoint: (p: unknown) => { points.push(JSON.stringify(p)); } } });
+    let obj = rt.make();
+    const owner = await init(obj);
+    const key = newKey();
+    const bodies: string[] = [];
+    const send = async (o: Obj, method: string, path: string, body?: unknown) => { const r = await call(o, method, path, owner, body); bodies.push(`${r.status} ${await r.text()}`); return r; };
+    await send(obj, 'POST', '/v1/key', { key });
+    await send(obj, 'POST', '/v1/key', { key });
+    await send(obj, 'POST', '/v1/cards', { id: 'k1', agent: 's1', title: 'q' });
+    obj = rt.make();
+    await send(obj, 'GET', '/v1/state');
+    await send(obj, 'POST', '/v1/key/open', { key: `${key.slice(0, 42)}A` === key ? `${key.slice(0, 42)}B` : `${key.slice(0, 42)}A` });
+    await send(obj, 'POST', '/v1/key/open', { key });
+    await obj.alarm();
+    // A write that fails logs its failure, and the line names no key.
+    const subtle = crypto.subtle as { encrypt: unknown };
+    const encrypt = subtle.encrypt;
+    subtle.encrypt = async () => { throw new Error('the seal failed'); };
+    try { await send(obj, 'POST', '/v1/cards', { id: 'k2', agent: 's1', title: 'q' }); } finally { subtle.encrypt = encrypt; }
+    const raw = Buffer.from(key, 'base64url');
+    const forms = [key, raw.toString('base64'), raw.toString('hex')];
+    for (const text of [...lines, ...points, ...bodies]) for (const f of forms) assert.ok(!text.includes(f), `a log line, response or data point holds the key: ${text.slice(0, 80)}`);
+    assert.ok(lines.some((l) => l.includes('sealed-write-failed')), 'the failed write was logged');
+  });
+
   it('behaves as before on an inbox that is not sealed', async () => {
     const rt = runtime();
     const obj = rt.make();

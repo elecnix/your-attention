@@ -95,6 +95,12 @@ export class DurableSqlStorage implements Storage {
       .map((r) => ({ collection: String(r['collection']), id: String(r['id']), value: String(r['value']) }));
   }
 
+  /** The rows of one collection, in write order, with their ids, as stored. */
+  rowsOf(collection: string): { id: string; value: string }[] {
+    return this.sql.exec('SELECT id, value FROM docs WHERE collection = ? ORDER BY rowid', collection).toArray()
+      .map((r) => ({ id: String(r['id']), value: String(r['value']) }));
+  }
+
   /** The searchable text of each card, in the order the cards were first indexed. */
   searchRows(): { card: string; text: string }[] {
     if (this.searchless) return [];

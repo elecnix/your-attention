@@ -236,11 +236,15 @@ export class SealedStorage implements Storage {
     const rowIds = new Map<string, string>();
     const search = new MemorySearch();
     const texts = new Map<string, string>();
-    // Writes wait while the inbox opens, so the rows read here are the rows there are.
-    for (const r of this.inner.rows()) {
+    // Writes wait while the inbox opens, so the rows read here are the rows there are. They open side by side, and
+    // land in memory in the order they were stored.
+    const stored = this.inner.rows().flatMap((r) => {
       const env = JSON.parse(r.value) as unknown;
-      if (!isEnvelope(env)) continue;
-      const [id, text] = JSON.parse(dec.decode(await keys.openValue(valuePlace(this.place, r.collection, r.id), fromBase64(env.sealed)))) as [string, string];
+      return isEnvelope(env) ? [{ r, env }] : [];
+    });
+    const opened = await Promise.all(stored.map(({ r, env }) => keys.openValue(valuePlace(this.place, r.collection, r.id), fromBase64(env.sealed))));
+    for (const [i, { r }] of stored.entries()) {
+      const [id, text] = JSON.parse(dec.decode(opened[i]!)) as [string, string];
       rowIds.set(`${r.collection}\n${id}`, r.id);
       if (r.collection === SEARCH) { texts.set(id, text); search.index(id, text); continue; }
       let t = rows.get(r.collection);
@@ -355,7 +359,7 @@ export class SealedStorage implements Storage {
 
   private lockedList<T>(collection: Collection): T[] {
     if (BY_CARD.has(collection)) {
-      return this.inner.rows().filter((r) => r.collection === collection).map((r) => (JSON.parse(r.value) as Envelope).readable as T).filter(Boolean);
+      return this.inner.rowsOf(collection).map((r) => (JSON.parse(r.value) as Envelope).readable as T).filter(Boolean);
     }
     if (this.building || collection === 'meta') return [];
     throw new KeyNeeded();
@@ -415,7 +419,7 @@ export class SealedStorage implements Storage {
 
   /** `meta` holds readable rows and sealed ones side by side. A locked inbox lists only the readable ones. */
   private listMeta<T>(): T[] {
-    const readableRows = this.inner.rows().filter((r) => r.collection === 'meta' && !sealedRow('meta', r.id)).map((r) => JSON.parse(r.value) as T);
+    const readableRows = this.inner.rowsOf('meta').filter((r) => !sealedRow('meta', r.id)).map((r) => JSON.parse(r.value) as T);
     if (this.mode !== 'open') return readableRows;
     return [...readableRows, ...[...(this.rows.get('meta')?.values() ?? [])].map((v) => JSON.parse(v) as T)];
   }
