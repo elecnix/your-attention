@@ -58,7 +58,8 @@ describe('the prose jobs take vale from a cache keyed on its version and checksu
         const run = commands(block);
         const setup = run.indexOf(SETUP);
         assert.ok(setup >= 0, `the ${job} job of ${name}.yml does not install vale from the cache`);
-        for (const use of [/\bvale --/, /check-pr-body-prose/]) {
+        // Every command that runs vale: vale itself, or one of the scripts that call it.
+        for (const use of [/\bvale --/, /scripts\/(?:test-)?check-pr-body-prose\.sh/, /scripts\/check-prose-docs\.sh/]) {
           const at = run.search(use);
           if (at >= 0) assert.ok(setup < at, `the ${job} job of ${name}.yml runs vale before it installs it`);
         }
@@ -128,10 +129,17 @@ describe('the install script', { skip: NO_BASH }, () => {
 
   const withRoot = (body: (root: string) => void) => withTempDir('setup-vale-', body);
 
+  /** Puts a tarball where the actions cache restores it, as Vale 9.9.9's, and returns its path there. */
+  const restore = (root: string, tarball: string): string => {
+    const cached = path.join(root, 'cache', 'vale_9.9.9_Linux_64-bit.tar.gz');
+    fs.mkdirSync(path.dirname(cached));
+    fs.copyFileSync(tarball, cached);
+    return cached;
+  };
+
   it('uses a cached tarball whose checksum matches, and calls no curl', () => withRoot((root) => {
     const { tarball, sha } = fixture(root, '9.9.9');
-    fs.mkdirSync(path.join(root, 'cache'));
-    fs.copyFileSync(tarball, path.join(root, 'cache', path.basename(tarball)));
+    restore(root, tarball);
     const r = install(root, { VALE_VERSION: '9.9.9', VALE_SHA256: sha });
     assert.equal(r.status, 0, r.out);
     assert.deepEqual(r.curl, [], 'a cache hit reached the network');
@@ -149,10 +157,7 @@ describe('the install script', { skip: NO_BASH }, () => {
   }));
 
   it('refuses a tarball whose checksum differs, unpacks nothing, and removes it', () => withRoot((root) => {
-    const { tarball } = fixture(root, '9.9.9');
-    fs.mkdirSync(path.join(root, 'cache'));
-    const cached = path.join(root, 'cache', path.basename(tarball));
-    fs.copyFileSync(tarball, cached);
+    const cached = restore(root, fixture(root, '9.9.9').tarball);
     const r = install(root, { VALE_VERSION: '9.9.9', VALE_SHA256: '0'.repeat(64) });
     assert.notEqual(r.status, 0, 'a tarball with another checksum was accepted');
     assert.match(r.out, /::error::.*SHA-256/, 'the mismatch is not reported as an error that names the checksum');
@@ -162,8 +167,7 @@ describe('the install script', { skip: NO_BASH }, () => {
 
   it('refuses a binary that reports another version', () => withRoot((root) => {
     const { tarball, sha } = fixture(root, '9.9.8');
-    fs.mkdirSync(path.join(root, 'cache'));
-    fs.copyFileSync(tarball, path.join(root, 'cache', 'vale_9.9.9_Linux_64-bit.tar.gz'));
+    restore(root, tarball);
     const r = install(root, { VALE_VERSION: '9.9.9', VALE_SHA256: sha });
     assert.notEqual(r.status, 0, 'a binary of another version was put on PATH');
     assert.match(r.out, /::error::/);
