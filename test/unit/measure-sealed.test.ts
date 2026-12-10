@@ -67,7 +67,8 @@ describe('the measured commit', () => {
 describe('the run', () => {
   it('ends the tail in a finally, so a failed measurement leaves no process streaming', () => {
     const src = fs.readFileSync(new URL('../../scripts/measure-sealed.ts', import.meta.url), 'utf8');
-    const run = src.slice(src.indexOf('async function run()'), src.indexOf('async function teardown'));
+    const from = src.indexOf('async function run()');
+    const run = src.slice(from, src.indexOf('\n}\n', from));
     assert.match(run, /try \{[\s\S]*await Promise\.all\(\[measure\([\s\S]*\} finally \{\s*tail\.kill\(\);\s*\}/);
     assert.equal([...run.matchAll(/tail\.kill\(\)/g)].length, 1);
   });
