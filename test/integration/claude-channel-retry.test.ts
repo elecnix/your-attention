@@ -289,8 +289,8 @@ child.on('exit', (code) => process.exit(code ?? 0));
         ((await mcp.callTool({ name: 'card_post', arguments: { id, title: 'Ship it?', options: ['Yes'] } })).content as { text: string }[])[0]?.text ?? '';
       const off = await replyOf(without, 'channel-off-reply');
       assert.doesNotMatch(off, /as a channel event/, 'a session that drops channel events is not promised one');
-      assert.match(off, /Answers will not arrive in this session, because it started without a channels option for this plugin: start Claude Code with --dangerously-load-development-channels=server:your-attention so they do\.$/);
-      assert.doesNotMatch(await replyOf(flagged, 'channel-on-reply'), /Answers will not arrive/);
+      assert.match(off, /This session started without a channels option for this plugin, so answers will not arrive here\. Start Claude Code with --dangerously-load-development-channels=server:your-attention to receive them\.$/);
+      assert.doesNotMatch(await replyOf(flagged, 'channel-on-reply'), /without a channels option/);
     } finally {
       await without.close();
       await flagged.close();

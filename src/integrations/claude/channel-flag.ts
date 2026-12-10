@@ -129,11 +129,11 @@ export function channelOption(pluginRoot: string | undefined): string {
  * outside herdr none arrives. In a herdr pane the channel types an answer into the session's own pane once the transcript
  * shows neither of its two pushes, unless the person has a draft there, so one does arrive, later and as a typed message. */
 export function channelOffNote(pluginRoot: string | undefined, inPane: boolean): string {
-  const why = 'because it started without a channels option for this plugin';
+  const why = 'This session started without a channels option for this plugin';
   const option = channelOption(pluginRoot);
   return inPane
-    ? `The channel types each answer into this session's herdr pane once the transcript shows neither of its two pushes, and never over a draft, ${why}: start Claude Code with ${option} so they arrive as channel events.`
-    : `Answers will not arrive in this session, ${why}: start Claude Code with ${option} so they do.`;
+    ? `${why}, so each answer arrives late, typed into this herdr pane. Start Claude Code with ${option} to receive answers as channel events.`
+    : `${why}, so answers will not arrive here. Start Claude Code with ${option} to receive them.`;
 }
 
 /** Whether an argument vector enables this channel, through either option and in either spelling: the value joined

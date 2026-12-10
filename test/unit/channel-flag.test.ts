@@ -176,14 +176,12 @@ describe('the sentence a post ends with in a session whose channel is off', () =
   it('names the plugin and its marketplace from the plugin cache folder, and the bare server otherwise', () => {
     for (const [root, , option] of cases) {
       assert.equal(channelOption(root), option);
-      assert.ok(channelOffNote(root, false).endsWith(`start Claude Code with ${option} so they do.`));
+      assert.ok(channelOffNote(root, false).endsWith(`Start Claude Code with ${option} to receive them.`));
     }
   });
 
-  it('says no answer arrives outside herdr, and that one arrives typed into the pane inside it', () => {
-    assert.match(channelOffNote(plugin, false), /^Answers will not arrive in this session, because it started without a channels option for this plugin: /);
-    const inPane = channelOffNote(undefined, true);
-    assert.doesNotMatch(inPane, /will not arrive/, 'the channel types an unseen answer into the session\'s own pane');
-    assert.match(inPane, /^The channel types each answer into this session's herdr pane once the transcript shows neither of its two pushes, and never over a draft, because it started without a channels option for this plugin: start Claude Code with --dangerously-load-development-channels=server:your-attention so they arrive as channel events\.$/);
+  it('says what the session gets: no answer outside herdr, and a late one typed into its pane inside it', () => {
+    assert.equal(channelOffNote(plugin, false), `This session started without a channels option for this plugin, so answers will not arrive here. Start Claude Code with ${dev}=plugin:your-attention@elecnix-plugins to receive them.`);
+    assert.equal(channelOffNote(undefined, true), `This session started without a channels option for this plugin, so each answer arrives late, typed into this herdr pane. Start Claude Code with ${dev}=server:your-attention to receive answers as channel events.`);
   });
 });
