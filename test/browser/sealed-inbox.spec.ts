@@ -1,0 +1,210 @@
+// A sealed hosted inbox on the page (#512): the key the new inbox gets, a reload, a second browser with and without the
+// full address, a lock while an answer is half typed, and the approval of a pairing, in dark mode on a laptop and a phone.
+// The routes of #510 come from ./sealed-stub.ts, in front of a real inbox.
+import fs from 'node:fs';
+import path from 'node:path';
+import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import { PIN_ITERATIONS } from '../../src/core/pin.ts';
+import { newSealKeys, openSealed } from '../../src/core/sealed.ts';
+import type { Sealed } from '../../src/core/types.ts';
+import { startInbox, type TestInbox } from './inbox.ts';
+import { sealedStub, type SealedStub } from './sealed-stub.ts';
+
+const KEY = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
+const SIZES = [{ name: 'laptop', viewport: { width: 1280, height: 800 } }, { name: 'phone', viewport: { width: 390, height: 844 } }];
+
+let inbox: TestInbox;
+test.beforeEach(async () => { inbox = await startInbox(); });
+test.afterEach(async () => { await inbox.close(); });
+
+const stored = (page: Page) => page.evaluate(() => localStorage.getItem(`ya-key:${location.pathname}`));
+
+/** No request the pages made carries the key in its address, and only the two key routes carry it in their body. */
+function keyStaysOut(stub: SealedStub, key: string) {
+  for (const r of stub.requests) {
+    const url = new URL(r.url);
+    expect(url.pathname + url.search, r.url).not.toContain(key);
+    if (r.body && r.body.includes(key)) expect(url.pathname, `the key went in the body of ${url.pathname}`).toMatch(/\/v1\/key(\/open)?$/);
+  }
+}
+
+async function freshContext(browser: Browser, viewport: { width: number; height: number }): Promise<BrowserContext> {
+  return browser.newContext({ viewport, colorScheme: 'dark' });
+}
+
+for (const size of SIZES) {
+  test.describe(`on a ${size.name}`, () => {
+    test.use({ viewport: size.viewport, colorScheme: 'dark' });
+
+    test('a new inbox is sealed with the key the address carries, which leaves the address once stored', async ({ page }) => {
+      const stub = sealedStub();
+      await stub.install(page);
+      const logs: string[] = [];
+      page.on('console', (m) => logs.push(m.text()));
+      await page.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}&k=${KEY}`);
+      await page.locator('.bar .pill.on').waitFor();
+      expect(stub.keyCalls).toEqual([{ path: '/v1/key', key: KEY }]);
+      expect(stub.sealed).toBe(true);
+      expect(await stored(page)).toBe(KEY);
+      await expect.poll(() => new URL(page.url()).hash).toBe('');
+      await expect(page.locator('.bar .sealed-mark')).toBeVisible();
+      await expect(page.locator('.bar .sealed-mark')).toHaveAttribute('data-tip', /^Sealed: /);
+      const notice = page.getByRole('region', { name: 'Save the address of this inbox' });
+      await expect(notice).toContainText('This address is the only way back in');
+      await expect(notice).toContainText(`${inbox.server.url}/#k=${KEY}`);
+      await page.screenshot({ path: test.info().outputPath(`created-${size.name}.png`) });
+      await notice.getByRole('button', { name: 'I saved it' }).click();
+      await expect(notice).toBeHidden();
+      await page.reload();
+      await page.locator('.bar .pill.on').waitFor();
+      await expect(notice).toBeHidden();
+      keyStaysOut(stub, KEY);
+      expect(logs.join('\n')).not.toContain(KEY);
+    });
+
+    test('a reload opens the locked inbox with the stored key, and the phone dialog gives the address with the key', async ({ page }) => {
+      const stub = sealedStub();
+      await stub.install(page);
+      await inbox.agent.post({ id: 'c1', agent: 's-seal', title: 'Ship it?', text: 'The build is green.', priority: 'now' });
+      await page.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}&k=${KEY}`);
+      await expect(page.locator('.card-title')).toHaveText('Ship it?');
+      stub.lock();
+      await page.goto(`${inbox.server.url}/`);
+      await expect(page.locator('.card-title')).toHaveText('Ship it?');
+      expect(stub.locked).toBe(false);
+      expect(stub.keyCalls.at(-1)).toEqual({ path: '/v1/key/open', key: KEY });
+      await page.getByRole('button', { name: 'Open this inbox on your phone' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Open this inbox on your phone' });
+      await expect(dialog.locator('.qr-address')).toContainText(`&k=${KEY}`);
+      await expect(dialog.locator('svg[role=img]')).toBeVisible();
+      await page.screenshot({ path: test.info().outputPath(`phone-dialog-${size.name}.png`) });
+      keyStaysOut(stub, KEY);
+    });
+
+    test('a second browser opens with the full address, and one without the key shows only the sealed screen', async ({ browser }) => {
+      const stub = sealedStub({ sealed: true, key: KEY });
+      await inbox.agent.post({ id: 'c2', agent: 's-seal', title: 'Rename the table?', text: 'cards to items.', priority: 'now' });
+      // Without the key: one screen, no card and no count.
+      const bare = await freshContext(browser, size.viewport);
+      await stub.install(bare);
+      const other = await bare.newPage();
+      await other.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}`);
+      await expect(other.getByRole('heading', { name: 'This inbox is sealed' })).toBeVisible();
+      await expect(other.locator('.queue, .card-title, .bar')).toHaveCount(0);
+      await expect(other.locator('body')).not.toContainText('Rename the table?');
+      await other.screenshot({ path: test.info().outputPath(`sealed-screen-${size.name}.png`) });
+      // A wrong address says so, and the full one opens it here.
+      await other.getByLabel('Full address of this inbox').fill(`${inbox.server.url}/#k=${'z'.repeat(43)}`);
+      await other.getByRole('button', { name: 'Open' }).click();
+      await expect(other.getByRole('alert')).toHaveText(/does not open this inbox/);
+      await other.screenshot({ path: test.info().outputPath(`sealed-wrong-${size.name}.png`) });
+      await other.getByLabel('Full address of this inbox').fill(`${inbox.server.url}/#k=${KEY}`);
+      await other.getByRole('button', { name: 'Open' }).click();
+      await expect(other.locator('.card-title')).toHaveText('Rename the table?');
+      expect(await stored(other)).toBe(KEY);
+      await bare.close();
+      // With the full address, a new browser opens at once.
+      const full = await freshContext(browser, size.viewport);
+      await stub.install(full);
+      const third = await full.newPage();
+      stub.lock();
+      await third.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}&k=${KEY}`);
+      await expect(third.locator('.card-title')).toHaveText('Rename the table?');
+      expect(await stored(third)).toBe(KEY);
+      await expect.poll(() => new URL(third.url()).hash).not.toMatch(/(^#|&)(k|token)=/);
+      await full.close();
+      keyStaysOut(stub, KEY);
+    });
+
+    test('a lock while an answer is half typed reopens the inbox, keeps the text, and sends the answer', async ({ page }) => {
+      const stub = sealedStub();
+      await stub.install(page);
+      const heard = inbox.listen('s-lock');
+      await inbox.agent.post({ id: 'c3', agent: 's-lock', title: 'Which port?', text: 'For the dev server.', priority: 'now' });
+      await page.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}&k=${KEY}`);
+      await expect(page.locator('.card-title')).toHaveText('Which port?');
+      await page.locator('textarea').first().fill('Use 4816, the');
+      stub.lock();
+      // The socket closed as locked: the page opens the inbox again and reconnects, with no error on screen.
+      await expect.poll(() => stub.locked).toBe(false);
+      await expect(page.locator('.bar .pill.on')).toBeVisible();
+      await expect(page.locator('textarea').first()).toHaveValue('Use 4816, the');
+      await page.locator('textarea').first().pressSequentially(' one after 4815.');
+      stub.lock();
+      await page.getByRole('button', { name: 'Send answer' }).click();
+      await expect.poll(() => heard.events.find((e) => e.type === 'answer')).toBeTruthy();
+      const ev = heard.events.find((e) => e.type === 'answer');
+      expect(ev?.type === 'answer' && ev.answer.comment).toBe('Use 4816, the one after 4815.');
+      await expect(page.getByRole('alert')).toHaveCount(0);
+      keyStaysOut(stub, KEY);
+    });
+  });
+}
+
+test.use({ colorScheme: 'dark' });
+
+test('approving a pairing hands the client the inbox key, sealed to the public key it sent', async ({ page }) => {
+  const stub = sealedStub();
+  await stub.install(page);
+  await page.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}&k=${KEY}`);
+  await page.locator('.bar .pill.on').waitFor();
+  const { publicKey, privateKey } = await newSealKeys();
+  const pair = async (name: string) => {
+    const res = await fetch(`${inbox.server.url}/v1/pair`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, role: 'agent' }) });
+    return `pair-${((await res.json()) as { id: string }).id}`;
+  };
+  const sealedFor = await pair('laptop-with-key');
+  stub.publicKeys.set(sealedFor, publicKey);
+  const send = async (title: string) => {
+    await page.locator('.q', { hasText: title }).click();
+    await page.getByText('Approve', { exact: true }).click();
+    await page.getByRole('button', { name: 'Send answer' }).click();
+  };
+  await send('laptop-with-key');
+  await expect.poll(() => stub.answers.find((a) => a.card === sealedFor)).toBeTruthy();
+  const approval = stub.answers.find((a) => a.card === sealedFor)!.body;
+  expect(await openSealed(privateKey, approval['key'] as Sealed)).toBe(KEY);
+  // A client that sent no public key gets no key, and a denial carries none.
+  const plain = await pair('laptop-without-key');
+  await send('laptop-without-key');
+  await expect.poll(() => stub.answers.find((a) => a.card === plain)).toBeTruthy();
+  expect(stub.answers.find((a) => a.card === plain)!.body).not.toHaveProperty('key');
+  const denied = await pair('laptop-denied');
+  stub.publicKeys.set(denied, publicKey);
+  await page.locator('.q', { hasText: 'laptop-denied' }).click();
+  await page.getByText('Deny', { exact: true }).click();
+  await page.getByRole('button', { name: 'Send answer' }).click();
+  await expect.poll(() => stub.answers.find((a) => a.card === denied)).toBeTruthy();
+  expect(stub.answers.find((a) => a.card === denied)!.body).not.toHaveProperty('key');
+  keyStaysOut(stub, KEY);
+});
+
+/** The landing page of the hosted service, as the Worker serves it, from the template in its source. */
+function landingPage(): string {
+  const source = fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'src', 'cloudflare', 'worker.ts'), 'utf8');
+  const body = /const LANDING = `([\s\S]*?)`;\n/.exec(source)?.[1];
+  if (!body) throw new Error('worker.ts has no LANDING template');
+  return new Function('PIN_ITERATIONS', `return \`${body}\`;`)(PIN_ITERATIONS) as string;
+}
+
+test('the landing page makes a new key and carries it after the # only', async ({ page }) => {
+  const origin = 'https://hosted.test';
+  const seen: string[] = [];
+  page.on('request', (r) => seen.push(r.url()));
+  await page.route(`${origin}/**`, async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: landingPage() });
+    if (url.pathname === '/pin-key.js') return route.fulfill({ contentType: 'text/javascript', path: path.join(import.meta.dirname, '..', '..', 'web', 'pin-key.js') });
+    if (url.pathname === '/new') return route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ url: `${origin}/i/abc/`, login: `${origin}/i/abc/#token=owner1` }) });
+    return route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>inbox</title>' });
+  });
+  await page.goto(`${origin}/`);
+  await page.getByPlaceholder('Invite code').fill('test-code-0123456789ab');
+  await page.getByRole('button', { name: 'Create my inbox' }).click();
+  await page.waitForURL(/\/i\/abc\//);
+  const url = new URL(page.url());
+  const key = /(?:^#|&)k=([^&]+)/.exec(url.hash)?.[1] ?? '';
+  expect(key).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  expect(url.hash).toBe(`#token=owner1&k=${key}`);
+  for (const r of seen) expect(new URL(r).pathname + new URL(r).search).not.toContain(key);
+});

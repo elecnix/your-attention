@@ -16,6 +16,7 @@ import { IS_MAC, bindCardStepKeys, bindSkipKey, inField } from './shortcuts.js';
 import { Anchors, clearRemarks, readRemarks } from './remarks.js';
 import { settingsWrites } from './settings-writes.js';
 import { answerOpen } from './otp-device.js';
+import { SaveAddress, SealedInbox, SealedMark, pairingKey, settleKey } from './sealed-inbox.js';
 
 const { React, createRoot } = window.__OpenUI;
 
@@ -66,6 +67,9 @@ export function App() {
   const outsideRef = React.useRef(null);
   const previousRef = React.useRef(null);
   const [auth, setAuth] = React.useState('checking');
+  // A sealed hosted inbox (#510): whether it is, and whether the key this browser keeps failed to open it.
+  const [sealed, setSealed] = React.useState(false);
+  const [wrongKey, setWrongKey] = React.useState(false);
   // The search field filters the queue in the browser, so it never asks the inbox for anything. Command+K (Control+K off a Mac) focuses it.
   const [query, setQuery] = React.useState('');
   const searchRef = React.useRef(null);
@@ -207,6 +211,8 @@ export function App() {
     if (r.status === 401) { setAuth('needed'); return null; }
     // A refusal for an unlock token this tab has since replaced is stale.
     if (r.status === 423) { if (!settingPinRef.current && unlockToken.get() === sent) setAuth('locked'); return null; }
+    // The fetch already tried this browser's key: a lock that stays means it holds none that opens the inbox.
+    if (r.status === 428) { setSealed(true); setAuth('sealed'); return null; }
     return r.json();
   }).then((s) => {
     if (!s || !writesRef.current.newest(started)) return;
@@ -429,8 +435,8 @@ export function App() {
       // In focus mode, Escape ends focus and leaves the card on screen. A second Escape clears the pane.
       if (focusModeRef.current) { leaveFocusRef.current(); return; }
       // The sign-in token or code stays in the address until the sign-in request has used it.
-      const token = /(?:token|signin)=[^&]*/.exec(location.hash);
-      if (!(history.state && history.state.cleared)) history.pushState({ cleared: true }, '', location.pathname + (token ? `#${token[0]}` : ''));
+      const kept = location.hash.replace(/^#/, '').split('&').filter((p) => /^(token|signin|k)=/.test(p));
+      if (!(history.state && history.state.cleared)) history.pushState({ cleared: true }, '', location.pathname + (kept.length ? `#${kept.join('&')}` : ''));
       pinnedRef.current = null;
       setFocus(null);
       setCleared(true);
@@ -492,6 +498,7 @@ export function App() {
       try {
         const r = await fetch(new URL(`${BASE}v1/ws`, location.href).href, { method: 'GET', headers: { 'x-your-attention-probe': '1' } });
         if (r.status === 423) return 'locked';
+        if (r.status === 428) return 'sealed';
         if (r.status === 410 || r.status === 404 || r.status === 426) return 'none';
         return 'socket';
       } catch {
@@ -522,13 +529,19 @@ export function App() {
         const where = await classification();
         if (closed) return;
         if (where === 'locked') { setUp(false); window.dispatchEvent(new Event('your-attention-locked')); return; }
+        // The probe already tried this browser's key, so the state read shows the sealed screen.
+        if (where === 'sealed') { setUp(false); refreshRef.current(); return; }
         if (where === 'none') { retry = setTimeout(overStream, Math.min(500 * 2 ** refusals, 15000)); return; }
         retry = setTimeout(overSocket, Math.min(500 * 2 ** refusals, 15000));
       };
     };
     const connect = async () => {
-      return signIn().then(() => {
+      // The key opens a sealed inbox before anything reads its content, and a browser with none shows the sealed screen.
+      return signIn().then(settleKey).then(({ sealed: isSealed, result }) => {
         stop();
+        setSealed(isSealed);
+        setWrongKey(result === 'wrong');
+        if (isSealed && (result === 'none' || result === 'wrong')) { setAuth('sealed'); return; }
         refreshRef.current();
         overSocket();
       });
@@ -547,7 +560,7 @@ export function App() {
 
   // A locked tab stops its connections until the PIN unlocks it. A signed-in tab reads the PIN state once, and offers to set one.
   React.useEffect(() => {
-    if (auth === 'locked' && connRef.current) connRef.current.stop();
+    if ((auth === 'locked' || auth === 'sealed') && connRef.current) connRef.current.stop();
     if (auth !== 'ok' || pin) return;
     fetch(`${BASE}v1/pin`).then((r) => (r.ok ? r.json() : null)).then((s) => {
       if (!s) return;
@@ -665,6 +678,7 @@ export function App() {
       phone);
   }
   if (auth === 'locked') return h(PinUnlock, { onUnlocked: unlocked });
+  if (auth === 'sealed') return h(SealedInbox, { wrong: wrongKey, onOpened: unlocked });
   if (!state) return h('div', { className: 'done' }, 'Loading…');
 
   // The person's own hand-overs whose move the inbox's state has not carried back yet, so a read from before the move cannot
@@ -718,7 +732,7 @@ export function App() {
     reportedFocus.current = current ? current.id : null;
     report({ focus: reportedFocus.current, active: true });
   }
-  if (current && cardInAddress() !== current.id && !/(?:token|signin)=/.test(location.hash)) history.replaceState({ card: current.id }, '', cardAddress(current.id));
+  if (current && cardInAddress() !== current.id && !/(?:token|signin|k)=/.test(location.hash)) history.replaceState({ card: current.id }, '', cardAddress(current.id));
 
   // Focus mode. Turning it on keeps this card on screen, alone, and each card the person moves on to fills the screen the
   // same way. Turning it off gives the page back as the person left it, with one notification for the cards that arrived
@@ -887,7 +901,10 @@ export function App() {
     const comments = readRemarks(c.id);
     // The secrets the person unchecked on this card go with the answer, which is the only thing that revokes them.
     const revokeSecrets = secretMarks[c.id] || [];
-    const res = await api(`${BASE}v1/cards/${c.id}/answer`, { values, comment, ...(comments.length ? { comments } : {}), version: c.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
+    // Approving a pairing on a sealed inbox hands the client the inbox key, sealed to the public key it sent.
+    let pairing;
+    try { pairing = await pairingKey(c, values); } catch (e) { return restore(c, entry, `The inbox key could not be sealed to this client: ${e.message || e}`); }
+    const res = await api(`${BASE}v1/cards/${c.id}/answer`, { values, ...pairing, comment, ...(comments.length ? { comments } : {}), version: c.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
     // A refusal brings the card back, with its text and the reason, and the answers the person sends next still go.
     if (!res.ok) {
       const why = await refusal(res);
@@ -1203,9 +1220,11 @@ export function App() {
       h(DevicesLink),
       h(OneTimeCodesLink, { onKek: () => { if (connRef.current) connRef.current.connect(); } }),
       h(PhoneLink),
+      sealed && h(SealedMark),
       // The release the inbox runs, on hover, so a deployment can be told apart without opening anything.
       h('a', { className: 'repo', href: 'https://github.com/elecnix/your-attention', target: '_blank', rel: 'noopener noreferrer', 'aria-label': 'Your Attention on GitHub', title: release ? `Your Attention ${release} on GitHub` : 'Your Attention on GitHub' },
         h('svg', { viewBox: '0 0 16 16', width: 22, height: 22, 'aria-hidden': 'true', fill: 'currentColor' }, h('path', { d: OCTOCAT }))))),
+    sealed && h(SaveAddress),
     h(UsageNotice, { telemetry, onChange: changeTelemetry }),
     pinForm === 'passkey' && h(PasskeyForm, { onClose: () => setPinForm(null) }),
     pinForm && pinForm !== 'passkey' && h(PinForm, {

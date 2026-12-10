@@ -1,0 +1,106 @@
+// A sealed hosted inbox on the page (#510, #512): the key the address carries after the #, the screen of a browser that
+// has no key, the mark in the bar, and the one notice that says the saved address is the only way back in.
+import { BASE, Icon, h, inboxKey, keyOpener, store } from './env.js';
+import { addressWithKey, hashWithoutKey, keyInHash } from './inbox-key.js';
+import { copyText } from './copy.js';
+import { seal } from './sealed.js';
+
+const { React } = window.__OpenUI;
+
+/** The inbox's address, with this browser's key after the # when it holds one. */
+export const keyedAddress = (address = location.origin + location.pathname) => addressWithKey(address, inboxKey.get());
+
+/** Drop the key from the address bar's history entry. Called only once the key is stored. */
+function dropKeyFromAddress() {
+  const hash = hashWithoutKey(location.hash);
+  if (hash !== location.hash) history.replaceState(history.state, '', location.pathname + location.search + hash);
+}
+
+/**
+ * Open the inbox with the key, before the page reads anything that needs content. A key in the address seals an inbox
+ * that is not sealed yet, which is how a new inbox gets its key, and opens one that is. It replaces the stored key only
+ * once the inbox accepted it, and leaves the address only once stored. Without a key in the address, the stored one opens it.
+ * Answers `{ sealed, result }`, where `result` is what the open answered, or `plain` for an inbox that is not sealed.
+ */
+export async function settleKey() {
+  const fromAddress = keyInHash(location.hash);
+  const info = await fetch(`${BASE}v1/info`).then((r) => (r.ok ? r.json() : null), () => null);
+  if (!info || typeof info.sealed !== 'boolean') return { sealed: false, result: 'plain' };
+  if (!info.sealed && !fromAddress) return { sealed: false, result: 'plain' };
+  if (fromAddress) {
+    const result = info.sealed ? await keyOpener.open(fromAddress) : await keyOpener.seal(fromAddress);
+    if (result === 'open') {
+      if (inboxKey.set(fromAddress)) dropKeyFromAddress();
+      return { sealed: true, result };
+    }
+    // A key the inbox refused leaves the stored one in place, which may still open it.
+    if (result !== 'wrong' || !inboxKey.get()) return { sealed: info.sealed, result };
+  }
+  return { sealed: true, result: await keyOpener.open(inboxKey.get()) };
+}
+
+/** The screen of a browser that is signed in to a sealed inbox and has no key that opens it. It shows nothing that
+ * needs the inbox's content. The full address, pasted here or opened from a bookmark or a QR code, opens it. */
+export function SealedInbox({ wrong, onOpened }) {
+  const [text, setText] = React.useState('');
+  const [error, setError] = React.useState(null);
+  const [busy, setBusy] = React.useState(false);
+  const submit = (e) => {
+    e.preventDefault();
+    const at = text.indexOf('#');
+    const key = at < 0 ? null : keyInHash(text.slice(at).trim());
+    if (!key) { setError('That address has no key. The full address ends with #k= and 43 more characters.'); return; }
+    setBusy(true);
+    setError(null);
+    keyOpener.open(key).then((result) => {
+      if (result === 'open') { inboxKey.set(key); onOpened(); return; }
+      setError(result === 'wrong' ? 'That key does not open this inbox. Check that the address is this inbox\'s own.' : 'The inbox did not answer. Try again.');
+    }).finally(() => setBusy(false));
+  };
+  return h('div', { className: 'signin sealed-screen' },
+    h('h2', null, h(Icon, { name: 'lock', tip: 'Sealed' }), ' This inbox is sealed'),
+    h('p', null, wrong
+      ? 'The key this browser keeps does not open this inbox. The inbox stores your cards encrypted, and only the key in its full address opens them.'
+      : 'The inbox stores your cards encrypted, and this browser has no key to open them. The key is the part of the inbox\'s full address after #k=.'),
+    h('p', null, 'On a device that has the inbox open, tap the phone button at the top and scan its QR code, or open your saved address here. You can also paste the full address below.'),
+    h('form', { className: 'code-signin', onSubmit: submit },
+      h('label', { htmlFor: 'sealed-address' }, 'Full address of this inbox'),
+      h('div', { className: 'code-signin-row' },
+        h('input', { id: 'sealed-address', value: text, onChange: (e) => setText(e.target.value), autoComplete: 'off', autoCapitalize: 'off', autoCorrect: 'off', spellCheck: false, placeholder: `${location.origin}${location.pathname}#k=…` }),
+        h('button', { type: 'submit', className: 'btn primary', disabled: busy }, 'Open')),
+      error && h('p', { className: 'note warn', role: 'alert' }, error)));
+}
+
+/** The mark in the bar of a sealed inbox. */
+export const SealedMark = () => h(Icon, { name: 'lock', cls: 'sealed-mark', tip: 'Sealed: this inbox stores your cards encrypted, under a key that your devices hold and the inbox does not keep.' });
+
+const SAVED = `ya-key-saved:${BASE}`;
+
+/** The notice that says, once, that the saved address is the only way back in, with the address to save. */
+export function SaveAddress() {
+  const [saved, setSaved] = React.useState(() => store.get(SAVED) === true);
+  const [copied, setCopied] = React.useState(false);
+  if (saved || !inboxKey.get()) return null;
+  const address = keyedAddress();
+  return h('section', { className: 'usage-notice save-address', 'aria-label': 'Save the address of this inbox' },
+    h('p', null, 'Save this address. The part after #k= is the key to this inbox, and the inbox does not keep it. This address is the only way back in: nobody can recover this inbox without it, not even the people who run this service. Bookmark it, or keep it in your password manager.'),
+    h('p', { className: 'qr-address' }, address),
+    h('div', { className: 'usage-actions' },
+      h('button', { type: 'button', className: 'btn primary', onClick: () => copyText(address).then(setCopied) }, copied ? 'Copied the address' : 'Copy the address'),
+      h('button', { type: 'button', className: 'btn', onClick: () => { store.set(SAVED, true); setSaved(true); } }, 'I saved it')));
+}
+
+/**
+ * The inbox key sealed to the session that asks to pair, for the body of the approval of its pairing card: `{ key }`, or
+ * nothing when the answer is not an approval, the browser holds no key, or the session sent no public key. The page
+ * reads the public key from the whole card, which is the one place the inbox gives it.
+ */
+export async function pairingKey(card, values) {
+  if (!card || card.kind !== 'system' || !String(card.id).startsWith('pair-')) return {};
+  if ([values && values.choice].flat()[0] !== 'approve') return {};
+  const key = inboxKey.get();
+  if (!key) return {};
+  const whole = card.publicKey ? card : await fetch(`${BASE}v1/cards/${encodeURIComponent(card.id)}`).then((r) => (r.ok ? r.json() : null), () => null).then((d) => d && d.card);
+  if (!whole || !whole.publicKey) return {};
+  return { key: await seal(whole.publicKey, key) };
+}
