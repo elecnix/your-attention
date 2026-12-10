@@ -2,7 +2,8 @@
 // test that needs a sealed inbox starts one here, so moving to the real server is a change in this one file.
 //
 // It answers GET /v1/info with `sealed` and `locked`, POST /v1/key/open with 204 or 403, and every other /v1 route with
-// 428 {"need":"key"} while it is locked. `upstream` forwards an open inbox's requests to a real inbox, so a client
+// 428 {"need":"key"} while it is locked, pairing included. It keeps pairings as the server part does: the public key
+// the request carries, the pairing card that shows it to the owner, and the sealed key an approval stores. `upstream` forwards an open inbox's requests to a real inbox, so a client
 // sees a whole inbox behind the lock. Without it, a route answers 200 with `{}`. `lock()` locks it again, as a sleep
 // does, and closes the sockets it carries.
 import http from 'node:http';
@@ -66,6 +67,9 @@ export async function sealedStub(opts: { key: string; sealed?: boolean; relockAf
       stub.locked = !!opts.relockAfterOpen;
       return json(res, 204);
     }
+    // While locked, only these two answer, as the server part does; every other route answers 428.
+    if (opts.other428 && route !== '/v1/info' && route !== '/v1/key/open') return json(res, 428, { need: 'pin' });
+    if (stub.locked && route.startsWith('/v1/') && route !== '/v1/info') return json(res, 428, { need: 'key' });
     if (route === '/v1/pair' && req.method === 'POST' && !opts.upstream) {
       const { name, role, publicKey } = JSON.parse(body || '{}') as { name: string; role: string; publicKey?: JsonWebKey };
       const id = `p${pairings.size + 1}`;
@@ -84,7 +88,6 @@ export async function sealedStub(opts: { key: string; sealed?: boolean; relockAf
     if (card && !opts.upstream) {
       const p = pairings.get(card[1] ?? '');
       if (!p) return json(res, 404, { error: 'no such card' });
-      if (card[2] && stub.locked) return json(res, 428, { need: 'key' });
       if (!card[2]) return json(res, 200, { card: { id: `pair-${card[1]}`, kind: 'system', title: `Pair ${p.name}`, ...(p.publicKey ? { publicKey: p.publicKey } : {}) }, state: 'open' });
       const answer = JSON.parse(body || '{}') as { values?: { choice?: unknown }; key?: unknown };
       const choice = [answer.values?.choice].flat()[0];
@@ -93,8 +96,6 @@ export async function sealedStub(opts: { key: string; sealed?: boolean; relockAf
       else p.status = 'denied';
       return json(res, 200, { ok: true });
     }
-    if (opts.other428) return json(res, 428, { need: 'pin' });
-    if (stub.locked && route.startsWith('/v1/') && route !== '/v1/info') return json(res, 428, { need: 'key' });
     if (!opts.upstream) return json(res, 200, {});
     // An open inbox: the request goes on to the real inbox behind the stub.
     const headers: Record<string, string> = {};

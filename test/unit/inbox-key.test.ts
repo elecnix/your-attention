@@ -6,8 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { inspect } from 'node:util';
 import { test } from 'node:test';
-import { InboxOpener, KeyMissing, KeyRefused, StillLocked, isInboxKey, keyAddress, keyForUrl, login, openPairingKey, pairingApprovalKey, parseKeyAddress, KEY_MISSING } from '../../src/inbox-key.ts';
-import { newSealKeys } from '../../src/core/sealed.ts';
+import { InboxOpener, KeyMissing, KeyRefused, StillLocked, isInboxKey, keyAddress, keyForUrl, login, openPairingKey, pairingApprovalKey, pairWithInbox, parseKeyAddress, KEY_MISSING, PAIR_LOST, PAIR_WAITING, type Paired, type Sleep } from '../../src/inbox-key.ts';
+import { newSealKeys, sealValue } from '../../src/core/sealed.ts';
 import { sealedStub } from '../sealed-stub.ts';
 
 const KEY = 'A'.repeat(42) + 'Q';
@@ -262,5 +262,67 @@ test('a session takes the key its machine keeps, from client.json or, under the 
       if (v === undefined) delete process.env[k]; else process.env[k] = v;
     }
     fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('a pairing that meets a locked inbox says so once, retries after 5 s and backs off to 30 s, and pairs once it opens', async () => {
+  const stub = await sealedStub({ key: KEY });
+  try {
+    const said: string[] = [];
+    const waits: number[] = [];
+    // The clock: no time passes, each wait is recorded, the inbox opens after the sixth, and the owner approves the
+    // pairing at the first wait for its approval.
+    const fake: Sleep = async (ms) => {
+      waits.push(ms);
+      if (waits.length === 6) stub.locked = false;
+      const pending = [...stub.pairings.values()].find((p) => p.status === 'pending');
+      if (pending && ms === 1000) Object.assign(pending, { status: 'approved', token: 'session-token', key: await sealValue(pending.publicKey!, KEY) });
+    };
+    const saved: Paired[] = [];
+    const p = await pairWithInbox(stub.url, { name: 'n', role: 'agent' }, { say: (l) => said.push(l), save: (x) => saved.push(x), sleep: fake });
+    assert.deepEqual(saved, [p], 'the token and the key are saved together, once');
+    assert.deepEqual(waits.slice(0, 6), [5000, 10000, 20000, 30000, 30000, 30000]);
+    assert.deepEqual(said.filter((l) => l === PAIR_WAITING), [PAIR_WAITING], 'the sentence once, not at each try');
+    assert.match(said.at(-1)!, /^Pairing code: 123456\./);
+    assert.equal(stub.calls.filter((c) => c.route === '/v1/pair').length, 7);
+    assert.deepEqual(p, { token: 'session-token', id: 'stub', sealed: true, key: KEY });
+  } finally {
+    await stub.close();
+  }
+});
+
+test('an interrupt stops a pairing that waits on a locked inbox, and nothing more goes out', async () => {
+  const stub = await sealedStub({ key: KEY });
+  try {
+    const stop = new AbortController();
+    const fake: Sleep = (_ms, signal) => new Promise((_resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      setImmediate(() => stop.abort());
+    });
+    await assert.rejects(pairWithInbox(stub.url, { name: 'n', role: 'agent' }, { say: () => {}, save: () => {}, signal: stop.signal, sleep: fake }), { name: 'AbortError' });
+    const sent = stub.calls.length;
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(stub.calls.length, sent);
+    assert.equal(stub.calls.filter((c) => c.route === '/v1/pair').length, 1);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('a pairing whose token and key cannot be saved says to pair again, and collects nothing twice', async () => {
+  const stub = await sealedStub({ key: KEY, sealed: false });
+  try {
+    const fake: Sleep = async () => {
+      const pending = [...stub.pairings.values()].find((p) => p.status === 'pending');
+      if (pending) Object.assign(pending, { status: 'approved', token: 'session-token' });
+    };
+    const order: string[] = [];
+    const err = await pairWithInbox(stub.url, { name: 'n', role: 'agent' }, { say: (l) => order.push(`say ${l.slice(0, 7)}`), save: () => { order.push('save'); throw new Error('disk full'); }, sleep: fake }).catch((e: unknown) => e);
+    assert.ok(err instanceof Error);
+    assert.equal(err.message, PAIR_LOST);
+    assert.deepEqual(order, ['say Pairing', 'save']);
+    assert.equal(stub.calls.filter((c) => c.route.startsWith('/v1/pair/')).length, 1, 'collected once');
+  } finally {
+    await stub.close();
   }
 });

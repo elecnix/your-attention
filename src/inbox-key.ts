@@ -4,7 +4,7 @@
 // integration made the call. The key never goes into a message, a log line, an argument list or the environment.
 import fs from 'node:fs';
 import path from 'node:path';
-import { isSealed, openSealed, sealValue } from './core/sealed.ts';
+import { isSealed, newSealKeys, openSealed, sealValue } from './core/sealed.ts';
 import type { Sealed } from './core/types.ts';
 import { homeDir, writePrivate } from './node/home.ts';
 
@@ -218,4 +218,72 @@ export async function login(address: string, home = homeDir()): Promise<{ url: s
  * the key the pairing of that address keeps, unless the caller names the key. */
 export function inboxFetch(target: { url: string; token: string; key?: string | undefined }, route: string, init: RequestInit & { body?: string | undefined } = {}, home?: string): Promise<Response> {
   return new InboxOpener(target.token, target.key ?? keyForUrl(target.url, home)).fetch(target.url, route, init);
+}
+
+/** What a pairing says, once, while a sealed inbox is locked: it takes a pairing only while a client has it open, and a
+ * machine that pairs has no key to open it. */
+export const PAIR_WAITING = 'Waiting for this inbox to be opened on a device that has its key';
+/** How long a pairing waits before it asks a locked inbox again: 5 seconds, then longer, until every 30 seconds. */
+export const PAIR_RETRY_MS = [5_000, 10_000, 20_000, 30_000] as const;
+/** What a pairing says when it collected its token and key and could not keep them: the inbox gives them once. */
+export const PAIR_LOST = 'The inbox approved this machine but its token and key could not be saved, and the inbox gives them only once, so pair again.';
+/** How often a pairing asks whether the person approved it. */
+const COLLECT_MS = 1000;
+
+export type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>;
+
+/** A wait that an abort ends at once, by rejecting with the abort's reason. */
+export const sleep: Sleep = (ms, signal) => new Promise((resolve, reject) => {
+  if (signal?.aborted) { reject(signal.reason); return; }
+  const timer = setTimeout(() => { signal?.removeEventListener('abort', stop); resolve(); }, ms);
+  const stop = (): void => { clearTimeout(timer); reject(signal?.reason); };
+  signal?.addEventListener('abort', stop, { once: true });
+});
+
+/** A pairing the person approved: the token, the inbox id, whether the inbox is sealed, and its key when the approval
+ * sealed it to this session. */
+export interface Paired { token: string; id?: string; sealed: boolean; key?: string }
+
+/** Pair this machine with the inbox at `url`, as every client that pairs does. The request carries a public key whose
+ * private half stays in this process, so an approval on a sealed inbox can bring the inbox's key sealed to it. A locked
+ * inbox answers 428, and the pairing waits for it to open and asks again by itself, saying so once. `say` prints a line
+ * for the person; an abort of `signal` stops the pairing at once. The inbox hands the token and the key over once, so
+ * `save` writes both before the pairing counts as done, and a save that fails says to pair again. */
+export async function pairWithInbox(url: string, request: { name: string; role: string }, opts: { say: (line: string) => void; save: (paired: Paired) => void; signal?: AbortSignal; sleep?: Sleep }): Promise<Paired> {
+  const wait = opts.sleep ?? sleep;
+  const signal = opts.signal;
+  const seal = await newSealKeys();
+  let started: { id: string; code?: string } | undefined;
+  for (let tries = 0; !started; tries++) {
+    const res = await fetch(`${url}/v1/pair`, { method: 'POST', body: JSON.stringify({ ...request, publicKey: seal.publicKey }), ...(signal ? { signal } : {}) });
+    const body = (await res.json().catch(() => ({}))) as { id?: unknown; code?: unknown; error?: unknown; need?: unknown };
+    if (res.status === 428 && body.need === 'key') {
+      if (tries === 0) opts.say(PAIR_WAITING);
+      await wait(PAIR_RETRY_MS[Math.min(tries, PAIR_RETRY_MS.length - 1)]!, signal);
+      continue;
+    }
+    if (!res.ok || typeof body.id !== 'string') throw new Error(`Pairing refused: ${typeof body.error === 'string' ? body.error : res.status}`);
+    started = { id: body.id, ...(typeof body.code === 'string' ? { code: body.code } : {}) };
+  }
+  opts.say(`Pairing code: ${started.code}. Approve the card with this code in your inbox.`);
+  for (;;) {
+    await wait(COLLECT_MS, signal);
+    // A read that fails, or that a lock answers, is asked again: the approval waits on the person either way.
+    const res = await fetch(`${url}/v1/pair/${encodeURIComponent(started.id)}`, signal ? { signal } : {}).catch((e: unknown) => {
+      if (signal?.aborted) throw e;
+      return undefined;
+    });
+    const s = (await res?.json().catch(() => ({}))) as { status?: unknown; token?: unknown; key?: unknown } | undefined;
+    if (s?.status === 'denied') throw new Error('The pairing was denied.');
+    if (typeof s?.token !== 'string' || !s.token) continue;
+    const info = (await fetch(`${url}/v1/info`, signal ? { signal } : {}).then((r) => r.json()).catch(() => ({}))) as { id?: unknown; sealed?: unknown };
+    const key = await openPairingKey(seal.privateKey, s.key);
+    const paired: Paired = { token: s.token, ...(typeof info.id === 'string' ? { id: info.id } : {}), sealed: info.sealed === true, ...(key ? { key } : {}) };
+    try {
+      opts.save(paired);
+    } catch {
+      throw new Error(PAIR_LOST);
+    }
+    return paired;
+  }
 }

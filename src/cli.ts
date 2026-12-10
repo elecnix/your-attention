@@ -8,8 +8,8 @@ import { Client, describeAnswer, loadConfig, notOwnerAdvice, ownerConfig, ownerP
 import { herdrPlace } from './integrations/herdr/place.ts';
 import { parseTagsFlag } from './integrations/tags.ts';
 import { base32Encode, keyChecksum, readKey, verifyTotp } from './core/otp.ts';
-import { newSealKeys, sealValue } from './core/sealed.ts';
-import { inboxFetch, isInboxKey, keyAddress, KeyMissing, login, openPairingKey } from './inbox-key.ts';
+import { sealValue } from './core/sealed.ts';
+import { inboxFetch, isInboxKey, keyAddress, KeyMissing, login, pairWithInbox } from './inbox-key.ts';
 import type { Option, Priority, PublicSubscription } from './core/types.ts';
 import type { ReassignInbox } from './integrations/bellwether/watch.ts';
 import { homeDir, readHome, writePrivate } from './node/home.ts';
@@ -830,28 +830,15 @@ switch (command) {
   case 'pair': {
     const { values, positionals } = parseCommand(command, { args: rest, allowPositionals: true, options: { name: { type: 'string', default: `${os.userInfo().username}@${os.hostname()}` }, role: { type: 'string', default: 'agent' } } });
     const url = (positionals[0] ?? usageError(command, 'needs the address of the inbox')).replace(/\/$/, '');
-    // The session's public key goes with the request, so an owner who approves it on a sealed inbox can seal the inbox's
-    // key to it. The private half stays in this process.
-    const seal = await newSealKeys();
-    const res = await fetch(`${url}/v1/pair`, { method: 'POST', body: JSON.stringify({ name: values.name, role: values.role, publicKey: seal.publicKey }) });
-    const req = (await res.json()) as { id?: string; code?: string; error?: string };
-    if (!res.ok || !req.id) fail(`Pairing refused: ${req.error ?? res.status}`);
-    console.log(`Pairing code: ${req.code}. Approve the card with this code in your inbox.`);
-    for (;;) {
-      await new Promise((r) => setTimeout(r, 1000));
-      const s = (await (await fetch(`${url}/v1/pair/${req.id}`)).json()) as { status: string; token?: string; key?: unknown };
-      if (s.status === 'denied') fail('The pairing was denied.');
-      if (s.token) {
-        const info = (await (await fetch(`${url}/v1/info`)).json()) as { id?: string; sealed?: boolean };
-        // An owner pairing gets a file of its own, so it never replaces the agent pairing the agents on this machine use.
-        const file = path.join(homeDir(), values.role === 'owner' ? 'owner.json' : 'client.json');
-        const key = await openPairingKey(seal.privateKey, s.key);
-        writePrivate(file, JSON.stringify({ url, token: s.token, id: info.id, ...(key ? { key } : {}) }));
-        console.log(key ? `Paired. The token and the inbox's key are in ${file}.` : `Paired. The token is in ${file}.`);
-        if (info.sealed && !key) console.log(`This inbox is sealed and its approval sent no key, so run \`your-attention login\` with the inbox's full address from a device that has it.`);
-        break;
-      }
-    }
+    const stop = new AbortController();
+    process.once('SIGINT', () => stop.abort());
+    // An owner pairing gets a file of its own, so it never replaces the agent pairing the agents on this machine use.
+    const file = path.join(homeDir(), values.role === 'owner' ? 'owner.json' : 'client.json');
+    // The token and the key go to disk in one write, before the pairing counts as done.
+    const save = (p: { token: string; id?: string; key?: string }): void => writePrivate(file, JSON.stringify({ url, token: p.token, id: p.id, ...(p.key ? { key: p.key } : {}) }));
+    const p = await pairWithInbox(url, { name: values.name, role: values.role }, { say: (line) => console.log(line), save, signal: stop.signal }).catch((e: Error) => fail(stop.signal.aborted ? 'Stopped before the pairing finished.' : e.message));
+    console.log(p.key ? `Paired. The token and the inbox's key are in ${file}.` : `Paired. The token is in ${file}.`);
+    if (p.sealed && !p.key) console.log('This inbox is sealed and its approval sent no key, so run `your-attention login` with the inbox\'s full address from a device that has it.');
     break;
   }
   case 'post': {

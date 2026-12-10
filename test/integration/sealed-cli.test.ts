@@ -79,6 +79,8 @@ test('login-url prints the sign-in address with the key in its fragment', async 
 
 test('a pairing approved in the terminal client brings the key, sealed to the session, into client.json', async () => {
   const approver = await sealedStub({ key: KEY });
+  // A page holds the inbox open while the machine asks to pair.
+  approver.locked = false;
   const m = machine();
   try {
     const child = spawn(process.execPath, [...CLI, 'pair', approver.url, '--name', 'sealed-session'], { env: m.env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -107,6 +109,7 @@ test('a pairing approved in the terminal client brings the key, sealed to the se
 
 test('a pairing approved without the key brings the token alone, and the session says how to get the key', async () => {
   const approver = await sealedStub({ key: KEY });
+  approver.locked = false;
   const m = machine();
   try {
     const child = spawn(process.execPath, [...CLI, 'pair', approver.url, '--name', 'old-owner'], { env: m.env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -114,11 +117,31 @@ test('a pairing approved without the key brings the token alone, and the session
     child.stdout.on('data', (c: Buffer) => { out += c.toString(); });
     const exited = new Promise<number | null>((r) => child.on('close', r));
     const [id] = await until(() => [...approver.pairings.entries()].find(([, p]) => p.name === 'old-owner'), 10_000, 'the pairing request');
-    approver.locked = false;
     await new InboxApi({ url: approver.url, token: 'owner' }).post(`/v1/cards/pair-${id}/answer`, { values: { choice: 'approve' }, comment: '' });
     assert.equal(await exited, 0, out);
     assert.equal(m.file('client.json')['key'], undefined);
     assert.match(out, /sealed and its approval sent no key, so run `your-attention login`/);
+  } finally {
+    await approver.close();
+    m.done();
+  }
+});
+
+test('a pairing on a locked inbox waits for it to open, says so once, and pairs', async () => {
+  const approver = await sealedStub({ key: KEY });
+  const m = machine();
+  try {
+    const child = spawn(process.execPath, [...CLI, 'pair', approver.url, '--name', 'waits'], { env: m.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    child.stdout.on('data', (c: Buffer) => { out += c.toString(); });
+    const exited = new Promise<number | null>((r) => child.on('close', r));
+    await until(() => out.includes('Waiting for this inbox to be opened on a device that has its key') || undefined, 10_000, 'the waiting sentence');
+    approver.locked = false;
+    const [id] = await until(() => [...approver.pairings.entries()].find(([, p]) => p.name === 'waits'), 15_000, 'the retried request');
+    await new InboxApi({ url: approver.url, token: 'owner', key: KEY }).post(`/v1/cards/pair-${id}/answer`, { values: { choice: 'approve' }, comment: '', ...(await new InboxApi({ url: approver.url, token: 'owner', key: KEY }).answerExtras(`pair-${id}`, { choice: 'approve' })) });
+    assert.equal(await exited, 0, out);
+    assert.equal(out.split('Waiting for this inbox').length - 1, 1);
+    assert.equal(m.file('client.json')['key'], KEY);
   } finally {
     await approver.close();
     m.done();
