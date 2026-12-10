@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { cpuLimit, createNamespace, deleteNamespace, deleteWorker, plan, putInvite, sweep, type Account } from './measure-sealed-cf.ts';
 import { assertGeneratedConfig, CARDS, STAGING_PREFIX, joinCpu, parseTail, productionNames, readJsonc, redact, stagingConfig, summarize, tailArgs, verdict, withCpu, type Sample } from './measure-sealed-lib.ts';
-import { createInbox, measure, seed, type Deps, type Options } from './measure-sealed-run.ts';
+import { createInbox, measure, seed, type Deps, type Inbox, type Options } from './measure-sealed-run.ts';
 
 const env = (name: string): string => {
   const v = process.env[name];
@@ -72,16 +72,21 @@ async function run(): Promise<void> {
   const tail = spawn(env('MEASURE_WRANGLER'), tailArgs(s.name), { stdio: ['ignore', fs.openSync(tailLog, 'w'), 'ignore'] });
   await delay(15000);
 
-  const sealed = await createInbox(d, o, 'sealed');
-  const plain = await createInbox(d, o, 'plain');
-  await Promise.all([seed(sealed, d, CARDS), seed(plain, d, CARDS)]);
-  const sealedRes = await sealed.call('POST', '/v1/key', { key: s.key });
-  if (sealedRes.status !== 204) throw new Error(`sealing the inbox answered ${sealedRes.status}`);
-  d.log('sealed one inbox of 2,000 cards');
-  await Promise.all([measure(sealed, d, o, true), measure(plain, d, o, false)]);
-
-  await delay(15000);
-  tail.kill();
+  // A failed measurement still ends the tail, so no process keeps streaming into the rest of the job.
+  let sealed!: Inbox;
+  let plain!: Inbox;
+  try {
+    sealed = await createInbox(d, o, 'sealed');
+    plain = await createInbox(d, o, 'plain');
+    await Promise.all([seed(sealed, d, CARDS), seed(plain, d, CARDS)]);
+    const sealedRes = await sealed.call('POST', '/v1/key', { key: s.key });
+    if (sealedRes.status !== 204) throw new Error(`sealing the inbox answered ${sealedRes.status}`);
+    d.log('sealed one inbox of 2,000 cards');
+    await Promise.all([measure(sealed, d, o, true), measure(plain, d, o, false)]);
+    await delay(15000);
+  } finally {
+    tail.kill();
+  }
   const cpu = joinCpu(parseTail(fs.readFileSync(tailLog, 'utf8')));
   const samples: Sample[] = withCpu([...sealed.ids, ...plain.ids], cpu);
   const acct = account();

@@ -219,12 +219,16 @@ describe('the token', () => {
     assert.doesNotMatch(job('build'), /secrets\.|CLOUDFLARE_|environment:/, 'build holds no secret and no environment');
     for (const n of TOKEN_JOBS) {
       const block = job(n);
-      assert.doesNotMatch(block, /path: target|working-directory: target|\n\s+ref:/, `${n} checks out or runs the ref`);
+      assert.doesNotMatch(block, /path: target|working-directory: target|\n\s+(ref|repository):/, `${n} checks out or runs the ref`);
       // The ref's name reaches the job only as a label for the summary, in an env value and never in a script.
       for (const l of block.split('\n').filter((x) => x.includes('inputs.ref'))) assert.match(l, /^\s+MEASURE_REF: \$\{\{ inputs\.ref \}\}$/, `${n}: ${l}`);
       assert.doesNotMatch(commands(block), /npm run|npm install|npm i\b|npm exec|npx\b|\bnode (?!scripts\/measure-sealed\.ts )/, `${n} runs more than the measuring script and the tools' install`);
       for (const m of commands(block).matchAll(/\bnpm \w+/g)) assert.equal(m[0], 'npm ci', `${n}: ${m[0]}`);
     }
+  });
+  it('refuses a checkout of another repository in a token job', () => {
+    assert.match('        with:\n          repository: other/repo\n', /ref:|path:|repository:/);
+    assert.match('    steps:\n      - uses: actions/checkout@x\n        with:\n          repository: other/repo\n', /\n\s+(ref|repository):/);
   });
   it('checks out the ref in the build job alone', () => {
     const checkouts = (n: string): number => [...job(n).matchAll(/uses: actions\/checkout@/g)].length;
@@ -234,7 +238,7 @@ describe('the token', () => {
     for (const n of TOKEN_JOBS) {
       const block = job(n);
       const co = /uses: actions\/checkout@[^\n]*\n\s+with:\n((?:\s{10}[^\n]*\n)+)/.exec(block)![1]!;
-      assert.doesNotMatch(co, /ref:|path:/, `${n}: its checkout takes the commit the workflow runs from, at the root`);
+      assert.doesNotMatch(co, /ref:|path:|repository:/, `${n}: its checkout takes the commit the workflow runs from, at the root`);
     }
   });
   it('runs wrangler from this workflow\'s own checkout, never the ref\'s node_modules', () => {
