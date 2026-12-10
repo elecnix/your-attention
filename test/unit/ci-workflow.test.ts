@@ -55,8 +55,9 @@ describe('the jobs that run the test suites', () => {
 // Issue #379: the ubuntu cell of the integration job logged `ok 57 - your-attention secret age # SKIP age, age-keygen,
 // script or mkfifo is missing`, because its image holds no age, so the suite tested nothing there. The image installs
 // age, and a check reads the run's TAP report and fails the job when that suite skips again.
-describe('the secret age suite runs on ubuntu rather than skipping', () => {
+describe('the secret age suites run on ubuntu and macOS rather than skipping', () => {
   const integration = jobsRunning('test:integration')[0]![1];
+  const unit = jobsRunning('test:unit')[0]![1];
 
   // A step may name a file on the dash line, on the line after `run:`, or inside a `run: |` block, so the check reads
   // every line that is not a comment.
@@ -69,15 +70,29 @@ describe('the secret age suite runs on ubuntu rather than skipping', () => {
     assert.match(commented, /age-plugin-se/);
   });
 
-  it('installs age on the ubuntu cell, and no stand-in plugin, which the suite makes for itself', () => {
-    assert.match(commands(integration), /if: matrix\.os == 'ubuntu-latest'\n {8}run: sudo apt-get .*install -y -qq age\b/,
-      'the ubuntu cell does not install age, so the suite skips there');
+  it('installs age 1.3 or later with age-plugin-batchpass on ubuntu and macOS, and no stand-in plugin, which the suite makes for itself', () => {
+    // #334: the passphrase path needs age-plugin-batchpass, which no image holds, so both cells install it.
+    for (const [job, block] of [['integration', integration], ['unit', unit]] as const) {
+      assert.match(commands(block), /if: matrix\.os != 'windows-latest'\n {8}uses: \.\/\.github\/actions\/setup-age\n/,
+        `the ${job} job does not install age with age-plugin-batchpass on ubuntu and macOS, so its passphrase tests skip there`);
+    }
     // A plugin on the PATH would let the suite pass wherever the machine has one, which is the state #379 fixed.
     assert.doesNotMatch(commands(integration), /age-plugin-se/,
       'a step puts a stand-in age-plugin-se on the PATH, so the suite stops proving it brings its own');
   });
 
+  it('pins age by version and by the checksum of each archive it installs', () => {
+    const action = fs.readFileSync(new URL('../../.github/actions/setup-age/action.yml', import.meta.url), 'utf8');
+    assert.match(action, /default: '1\.4\.0'/);
+    for (const platform of ['linux-amd64', 'darwin-arm64']) {
+      assert.match(action, new RegExp(`sha256-${platform}:\\n(?: {4}.*\\n)*? {4}default: '[0-9a-f]{64}'`), platform);
+    }
+    assert.match(action, /uses: actions\/cache@[0-9a-f]{40}/, 'a warm run downloads nothing');
+  });
+
   it('writes the TAP report, and fails the job when the suite skips in it', () => {
+    assert.match(commands(unit), /scripts\/require-suites\.ts "\$\{\{ runner\.temp \}\}\/unit\.tap" "reading an age file" "the age source"/,
+      'no step fails the unit job when a secret age suite skips');
     assert.match(commands(integration), /--test-reporter=tap --test-reporter-destination=\S*integration\.tap/,
       'the integration run writes no TAP report, so nothing can read whether the suite skipped');
     assert.match(commands(integration), /scripts\/require-suites\.ts "\$\{\{ runner\.temp \}\}\/integration\.tap" "your-attention secret age"/,

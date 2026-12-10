@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { ownerConfig, Client } from '../client.ts';
 import { parseCommand, usageError } from '../cli-usage.ts';
 import { terminal } from '../node/pin-prompt.ts';
-import { decryptWithPassphrase } from './age.ts';
+import { decryptWithPassphrase, passphraseRefusal } from './age.ts';
 import { ageDirs, isPassphraseFile } from './age-source.ts';
 import {
   ensureIdentity, envelopePath, envelopeRecipients, folderPath, identityPath, isRecipient, migrateIdentity, readIdentity,
@@ -202,6 +202,8 @@ async function setPassphrase(home: string, dir: string | undefined): Promise<voi
   // Try it on one file first, so a typo never lands in the envelope.
   const [probe] = passphraseFiles(folder);
   if (probe) {
+    const refusal = await passphraseRefusal().catch((e: Error) => e.message);
+    if (refusal) fail(`${refusal} Nothing changed.`);
     try { await decryptWithPassphrase(probe, passphrase); } catch { fail(`That passphrase does not open ${tilde(probe)}, so nothing changed.`); }
   }
   try { await writeEnvelope(home, folder, passphrase); } catch (e) { fail((e as Error).message); }
