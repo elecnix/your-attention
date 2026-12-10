@@ -40,6 +40,20 @@ function calls(text: string, name: RegExp): { line: number; call: string }[] {
   return found;
 }
 
+/** How far above a socket its guard may sit. */
+const GUARD_LINES = 12;
+
+/** The lines of each socket in `text` whose guard does not sit in the lines just above it, in the function that makes
+ * it, with no other socket between. */
+function unguardedSockets(text: string): number[] {
+  const lines = text.split('\n');
+  return calls(text, /new WebSocket\(/g).map((c) => c.line).filter((line) => {
+    const above = lines.slice(Math.max(0, line - 1 - GUARD_LINES), line - 1).join('\n');
+    const guard = above.lastIndexOf('openIfLocked(');
+    return guard < 0 || above.slice(guard).includes('new WebSocket(');
+  });
+}
+
 const clients = sources('src').filter((f) => !NOT_A_CLIENT.some((p) => f.startsWith(p)) && !PROXIES.includes(f));
 
 test('every call that signs in to the inbox goes through the opener, so a locked inbox opens', () => {
@@ -58,12 +72,7 @@ test('every socket a client opens to the inbox first opens a locked inbox, since
   const unguarded: string[] = [];
   for (const f of clients) {
     const text = fs.readFileSync(path.join(ROOT, f), 'utf8');
-    for (const { line } of calls(text, /new WebSocket\(/g)) {
-      // The guard comes earlier in the same file: the stream loop that calls the socket, before every transport, or
-      // the terminal client's connect.
-      const before = text.split('\n').slice(0, line).join('\n');
-      if (!/openIfLocked\(/.test(before)) unguarded.push(`${f}:${line}`);
-    }
+    for (const line of unguardedSockets(text)) unguarded.push(`${f}:${line}`);
   }
   assert.deepEqual(unguarded, [], 'call InboxOpener.openIfLocked before the socket connects');
 });
@@ -72,4 +81,13 @@ test('the check finds a bare call, so an empty list above means something', () =
   const sample = "const r = await fetch(`${url}/v1/state`, {\n  headers: { authorization: `Bearer ${t}` },\n});\nawait this.opener.fetch(url, '/v1/x', { headers: { authorization: 'b' } });";
   const hits = calls(sample, /(?<![.\w])fetch\(/g).filter((c) => /authorization/.test(c.call));
   assert.deepEqual(hits.map((h) => h.line), [1]);
+});
+
+test('the socket check refuses a guard far above, or one that an earlier socket already used', () => {
+  const far = `await opener.openIfLocked(url);\n${'x();\n'.repeat(GUARD_LINES + 1)}const ws = new WebSocket(u);`;
+  const near = 'await opener.openIfLocked(url);\nconst ws = new WebSocket(u);';
+  const second = 'await opener.openIfLocked(url);\nconst a = new WebSocket(u);\nconst b = new WebSocket(v);';
+  assert.deepEqual(unguardedSockets(far), [GUARD_LINES + 3]);
+  assert.deepEqual(unguardedSockets(near), []);
+  assert.deepEqual(unguardedSockets(second), [3]);
 });

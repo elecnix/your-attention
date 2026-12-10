@@ -18,7 +18,7 @@ export function isInboxKey(v: unknown): v is string {
 }
 
 /** What a client without the key reads, in one sentence that names both ways to get it. */
-export const KEY_MISSING = 'This inbox is sealed and this machine has its token but not its key, so run `your-attention login` with the inbox\'s full address from a device that has it, or pair again with `your-attention pair <url>`.';
+export const KEY_MISSING = 'This inbox is sealed and this machine has its token but not its key, so run `your-attention login` and paste the inbox\'s full address from a device that has it, or pair again with `your-attention pair <url>`.';
 
 /** The inbox is sealed and this client holds no key for it. */
 export class KeyMissing extends Error {
@@ -30,7 +30,7 @@ export class KeyMissing extends Error {
 export class KeyRefused extends Error {
   readonly status = 403;
   constructor(url: string) {
-    super(`The key this machine keeps for ${url} is not this inbox's, so run \`your-attention login\` with the inbox's full address from a device that has it.`);
+    super(`The key this machine keeps for ${url} is not this inbox's, so run \`your-attention login\` and paste the inbox's full address from a device that has it.`);
   }
 }
 
@@ -65,6 +65,31 @@ export function parseKeyAddress(address: string): { url: string; key: string; to
 }
 
 /** The address with the key in its fragment, beside the parameters the fragment already carries. */
+/** The refusal of an address whose key came as an argument. It names no key, so it prints as it is. */
+export const LOGIN_ARGV = 'An address with its key stays off the command line, where the process list and the shell history would keep it, so run `your-attention login` and paste the address at its prompt, or pipe the address to its standard input.';
+/** What stderr says when a printed address leaves the key out. */
+export const KEY_LEFT_OUT = 'The address leaves out the key of this sealed inbox, because this output is not a terminal and a file or a log would keep it. Add --with-key to include it.';
+
+/** The address `your-attention login` works with: the argument when it has no key, or else a line read from standard
+ * input without echo, a prompt on a terminal or a line from a pipe. An argument with a key is refused, since the
+ * process list shows it to every user of the machine and the shell history keeps it. */
+export async function loginAddress(arg: string | undefined, input: { askHidden(question: string): Promise<string> }): Promise<string> {
+  if (arg !== undefined) {
+    if (/[#&]k=/.test(arg)) throw new Error(LOGIN_ARGV);
+    return arg;
+  }
+  return (await input.askHidden("The inbox's full address, which ends with #k= and its key (not shown as you paste it): ")).trim();
+}
+
+/** The address a command prints: with the key to a terminal, or with --with-key, and without it to a pipe or a file,
+ * which a log or another reader would keep. `note` says on stderr that the key was left out. */
+export function printedAddress(link: string, key: string | undefined, opts: { tty: boolean; withKey: boolean; note: (line: string) => void }): string {
+  if (!key) return link;
+  if (opts.tty || opts.withKey) return keyAddress(link, key);
+  opts.note(KEY_LEFT_OUT);
+  return link;
+}
+
 export function keyAddress(address: string, key: string): string {
   return address.includes('#') ? `${address}&k=${key}` : `${address}#k=${key}`;
 }
@@ -225,6 +250,10 @@ export function inboxFetch(target: { url: string; token: string; key?: string | 
 
 /** What a pairing says, once, while a sealed inbox is locked: it takes a pairing only while a client has it open, and a
  * machine that pairs has no key to open it. */
+/** A pairing whose id the inbox no longer knows, or whose token another process collected: the token goes out once. */
+export const PAIR_ENDED = 'The inbox ended this pairing before this machine received its token: nobody approved it within ten minutes, or another process collected the token. Run `your-attention pair` again.';
+/** How many reads in a row of an approval without a token end a pairing, one second apart. */
+const EMPTY_APPROVALS = 5;
 export const PAIR_WAITING = 'Waiting for this inbox to be opened on a device that has its key';
 /** How long a pairing waits before it asks a locked inbox again: 5 seconds, then longer, until every 30 seconds. */
 export const PAIR_RETRY_MS = [5_000, 10_000, 20_000, 30_000] as const;
@@ -269,6 +298,7 @@ export async function pairWithInbox(url: string, request: { name: string; role: 
     started = { id: body.id, ...(typeof body.code === 'string' ? { code: body.code } : {}) };
   }
   opts.say(`Pairing code: ${started.code}. Approve the card with this code in your inbox.`);
+  let emptyApprovals = 0;
   for (;;) {
     await wait(COLLECT_MS, signal);
     // A read that fails, or that a lock answers, is asked again: the approval waits on the person either way.
@@ -276,8 +306,15 @@ export async function pairWithInbox(url: string, request: { name: string; role: 
       if (signal?.aborted) throw e;
       return undefined;
     });
+    if (res?.status === 404) throw new Error(PAIR_ENDED);
     const s = (await res?.json().catch(() => ({}))) as { status?: unknown; token?: unknown; key?: unknown } | undefined;
     if (s?.status === 'denied') throw new Error('The pairing was denied.');
+    // The inbox marks a pairing approved a moment before it stores the token, so one such read is not yet a token that
+    // another process collected.
+    if (s?.status === 'approved' && !s.token) {
+      if (++emptyApprovals >= EMPTY_APPROVALS) throw new Error(PAIR_ENDED);
+      continue;
+    }
     if (typeof s?.token !== 'string' || !s.token) continue;
     const info = (await fetch(`${url}/v1/info`, signal ? { signal } : {}).then((r) => r.json()).catch(() => ({}))) as { id?: unknown; sealed?: unknown };
     const key = await openPairingKey(seal.privateKey, s.key);

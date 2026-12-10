@@ -142,7 +142,7 @@ flowchart TB
   AT -- "bearer" --> INBOX
   CJ -- "bearer" --> INBOX
   CLIENT -- "POST /v1/key/open: K, after a 428, held in the inbox's memory only" --> INBOX
-  PERSON -- "your-attention login: the full address, #k=K" --> CLIENT
+  PERSON -- "your-attention login: the full address, #k=K, on standard input" --> CLIENT
   SJ -- "bearer, GET /v1/ws?spawner=id: a hello that lists only hosts the person approved" --> INBOX
   INBOX -- "start frames: card id, agent, session and host, never a card's text or answer" --> SJ
   ET -- "bearer" --> INBOX

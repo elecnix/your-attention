@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { inspect } from 'node:util';
 import { test } from 'node:test';
-import { InboxOpener, KeyMissing, KeyRefused, StillLocked, isInboxKey, keyAddress, keyForUrl, login, openPairingKey, pairingApprovalKey, pairWithInbox, parseKeyAddress, KEY_MISSING, PAIR_LOST, PAIR_WAITING, type Paired, type Sleep } from '../../src/inbox-key.ts';
+import { InboxOpener, KEY_LEFT_OUT, KeyMissing, LOGIN_ARGV, loginAddress, printedAddress, KeyRefused, StillLocked, isInboxKey, keyAddress, keyForUrl, login, openPairingKey, pairingApprovalKey, pairWithInbox, parseKeyAddress, KEY_MISSING, PAIR_ENDED, PAIR_LOST, PAIR_WAITING, type Paired, type Sleep } from '../../src/inbox-key.ts';
 import { newSealKeys, sealValue } from '../../src/core/sealed.ts';
 import { sealedStub } from '../sealed-stub.ts';
 
@@ -292,6 +292,28 @@ test('a pairing that meets a locked inbox says so once, retries after 5 s and ba
   }
 });
 
+test('a pairing that the inbox ended before an approval, or that another process collected, ends with a sentence', async () => {
+  const stub = await sealedStub({ key: KEY, sealed: false });
+  try {
+    // The inbox forgets a pairing nobody approved within ten minutes, and then answers its id with 404.
+    const gone: Sleep = async () => { stub.pairings.clear(); };
+    await assert.rejects(pairWithInbox(stub.url, { name: 'n', role: 'agent' }, { say: () => {}, save: () => {}, sleep: gone }), { message: PAIR_ENDED });
+    // The token of an approved pairing goes out once, so an approval without one was collected elsewhere.
+    const taken: Sleep = async () => { for (const p of stub.pairings.values()) p.status = 'approved'; };
+    await assert.rejects(pairWithInbox(stub.url, { name: 'n', role: 'agent' }, { say: () => {}, save: () => {}, sleep: taken }), { message: PAIR_ENDED });
+    // An approval read in the moment before its token is stored is waited on, and the token then comes.
+    let reads = 0;
+    const late: Sleep = async () => {
+      const p = [...stub.pairings.values()].at(-1)!;
+      p.status = 'approved';
+      if (++reads === 3) p.token = 'late-token';
+    };
+    assert.equal((await pairWithInbox(stub.url, { name: 'n', role: 'agent' }, { say: () => {}, save: () => {}, sleep: late })).token, 'late-token');
+  } finally {
+    await stub.close();
+  }
+});
+
 test('an interrupt stops a pairing that waits on a locked inbox, and nothing more goes out', async () => {
   const stub = await sealedStub({ key: KEY });
   try {
@@ -343,4 +365,33 @@ test('an extension that the environment points at a sealed inbox takes the key o
     }
     fs.rmSync(home, { recursive: true, force: true });
   }
+});
+
+test('login reads the address without echo, and refuses one with its key in the arguments', async () => {
+  const asked: string[] = [];
+  const shown: string[] = [];
+  const t = {
+    async ask(q: string) { shown.push(q); return ''; },
+    async askHidden(q: string) { asked.push(q); return ` https://a.example/i/x#k=${KEY} `; },
+    say(text: string) { shown.push(text); },
+    close() {},
+  };
+  assert.equal(await loginAddress(undefined, t), `https://a.example/i/x#k=${KEY}`);
+  assert.equal(asked.length, 1, 'the prompt does not echo what is pasted');
+  assert.deepEqual(shown, []);
+  assert.equal(await loginAddress('https://a.example/i/x#token=t', t), 'https://a.example/i/x#token=t', 'an address without a key works as before');
+  await assert.rejects(loginAddress(`https://a.example/i/x#signin=c&k=${KEY}`, t), (e: Error) => e.message === LOGIN_ARGV && !e.message.includes(KEY));
+});
+
+test('a printed address carries the key to a terminal or with --with-key, and elsewhere says it left it out', () => {
+  const notes: string[] = [];
+  const note = (l: string): void => { notes.push(l); };
+  const link = 'https://a.example/i/x/#signin=c';
+  assert.equal(printedAddress(link, KEY, { tty: true, withKey: false, note }), `${link}&k=${KEY}`);
+  assert.equal(printedAddress(link, KEY, { tty: false, withKey: true, note }), `${link}&k=${KEY}`);
+  assert.deepEqual(notes, []);
+  assert.equal(printedAddress(link, KEY, { tty: false, withKey: false, note }), link);
+  assert.deepEqual(notes, [KEY_LEFT_OUT]);
+  assert.equal(printedAddress(link, undefined, { tty: false, withKey: false, note }), link, 'an inbox without a key says nothing');
+  assert.equal(notes.length, 1);
 });

@@ -154,6 +154,17 @@ describe('the inbox key in a home', () => {
     }
   });
 
+  it('never opens a file in the secrets folder, which the check only lists by name', () => {
+    // A file there holding the key would be found only by reading it, so its absence from the key findings shows that
+    // the scan did not open it.
+    const h = keyHome({ 'client.json': JSON.stringify({ url: 'https://a', token: 't', key: KEY }), 'secrets/left-over': `x ${KEY} y` });
+    try {
+      assert.deepEqual(check(h.dir).stale.filter((s) => s.kind === 'inbox key outside its pairing'), []);
+    } finally {
+      h.done();
+    }
+  });
+
   it('fails a pairing file that holds a key and that other users can read', { skip: process.platform === 'win32' }, () => {
     const h = keyHome({ 'client.json': JSON.stringify({ url: 'https://a', token: 't', key: KEY }) }, { 'client.json': 0o644 });
     try {

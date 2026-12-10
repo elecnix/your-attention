@@ -604,9 +604,6 @@ export class Client {
         try {
           if (this.urls.length > 1 && !(await this.sameInbox(url))) throw new Error('another inbox');
           this.url = url;
-          // A stream of a locked inbox closes, and a socket to one never opens, so each connect opens a locked inbox
-          // first. Without the key the stream waits, since the page may open the inbox meanwhile.
-          if ((await this.opener.openIfLocked(url, signal)) === 'needs-key') throw new KeyMissing();
           // The event stream is a fallback for a link whose socket does not open, and only until it refuses.
           const overStream = transport === 'sse' || (transport === 'auto' && noSocket.has(url) && !noStream.has(url));
           let ran = true;
@@ -732,7 +729,11 @@ export class Client {
 
   /** Resolves when the socket closes: true if it opened first, false if it never did. */
   /** `setOrigin` receives the function that sends a new origin over the open socket. */
-  private overSocket(url: string, agent: string, deliver: (ev: AgentEvent) => Promise<void>, signal: AbortSignal, params: string, setOrigin: (send: ((o: Origin) => void) | undefined) => void = () => {}): Promise<boolean> {
+  private async overSocket(url: string, agent: string, deliver: (ev: AgentEvent) => Promise<void>, signal: AbortSignal, params: string, setOrigin: (send: ((o: Origin) => void) | undefined) => void = () => {}): Promise<boolean> {
+    // The upgrade to a locked inbox gets 428 and never opens, so a locked inbox opens first. Without the key the stream
+    // waits, since the page may open the inbox meanwhile. The event stream and the long-poll go through the opener,
+    // which opens the inbox on their 428.
+    if ((await this.opener.openIfLocked(url, signal)) === 'needs-key') throw new KeyMissing();
     return new Promise((resolve) => {
       let opened = false;
       const ws = new WebSocket(`${url.replace(/^http/, 'ws')}/v1/ws?agent=${encodeURIComponent(agent)}&instance=${this.instance}${params}`);

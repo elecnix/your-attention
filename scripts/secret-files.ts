@@ -181,6 +181,8 @@ export function keyFindings(home: string): StaleFile[] {
       const next = [...parts, entry.name];
       const full = path.join(dir, entry.name);
       if (entry.isSymbolicLink()) continue;
+      // The secrets folder holds the plaintext leftovers that the check above lists by name, and never opens.
+      if (parts.length === 0 && entry.name === 'secrets') continue;
       if (entry.isDirectory()) { walk(full, next); continue; }
       if (!entry.isFile() || (parts.length === 0 && KEY_FILES.includes(entry.name))) continue;
       if (fs.statSync(full).size > MAX_SCAN_BYTES) continue;

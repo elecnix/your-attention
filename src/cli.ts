@@ -9,7 +9,7 @@ import { herdrPlace } from './integrations/herdr/place.ts';
 import { parseTagsFlag } from './integrations/tags.ts';
 import { base32Encode, keyChecksum, readKey, verifyTotp } from './core/otp.ts';
 import { sealValue } from './core/sealed.ts';
-import { inboxFetch, isInboxKey, keyAddress, KeyMissing, KeyRefused, login, pairWithInbox, StillLocked } from './inbox-key.ts';
+import { inboxFetch, isInboxKey, keyAddress, KeyMissing, KeyRefused, login, loginAddress, pairWithInbox, printedAddress, StillLocked } from './inbox-key.ts';
 import type { Option, Priority, PublicSubscription } from './core/types.ts';
 import type { ReassignInbox } from './integrations/bellwether/watch.ts';
 import { homeDir, readHome, writePrivate } from './node/home.ts';
@@ -203,7 +203,7 @@ async function approvalOf(url: string, token: string): Promise<string> {
   try {
     res = await inboxFetch({ url, token }, '/v1/unread', { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(2000) });
   } catch (e) {
-    if (e instanceof KeyMissing) return 'unknown: the inbox is sealed and this machine has no key for it, so run `your-attention login` with its full address';
+    if (e instanceof KeyMissing) return 'unknown: the inbox is sealed and this machine has no key for it, so run `your-attention login` and paste its full address';
     return `unknown: ${whyNoAnswer(e)}`;
   }
   if (res.status === 401) return 'rejected: 401 unrecognised token';
@@ -294,7 +294,7 @@ function describePin(pin: { set: boolean; neverAsk: boolean; lockedUntil: number
 
 /** A one-time link that signs a browser in, so the owner token stays out of the address bar and the browser history.
  * It signs in to the inbox this machine runs, or else to the inbox this machine paired with, such as a cloud inbox. */
-async function signInLink(): Promise<{ link: string; own: string; short?: string; expiresAt?: number }> {
+async function signInLink(): Promise<{ link: string; own: string; key?: string; short?: string; expiresAt?: number }> {
   const local = runningHere();
   const paired = local ? undefined : ownerPairing();
   const target = local ?? paired ?? fail('No inbox runs on this machine. Start one with `your-attention start`, or pair this machine with your inbox as owner: `your-attention pair <url> --role owner`.');
@@ -318,8 +318,9 @@ async function signInLink(): Promise<{ link: string; own: string; short?: string
   // pairing holds one: the inbox this machine runs is not sealed.
   const key = paired && isInboxKey(paired.key) ? paired.key : undefined;
   return {
-    link: key ? keyAddress(link, key) : link,
-    own: key ? keyAddress(own, key) : own,
+    link,
+    own,
+    ...(key ? { key } : {}),
     // An inbox from before short codes answers without one, so the command prints the link alone.
     ...(typeof short === 'string' && short.length === 8 ? { short } : {}),
     ...(typeof expiresAt === 'number' ? { expiresAt } : {}),
@@ -348,6 +349,12 @@ function qrStyle(command: string, value: unknown): QrStyle {
   const style = parseQrStyle(String(value ?? 'half'));
   if (!style) usageError(command, `--style is ${QR_STYLES.join(', ')}, not ${String(value)}`);
   return style;
+}
+
+/** The sign-in link a command prints: with the key of a sealed inbox to a terminal, or with --with-key, and without it
+ * to a pipe or a file, which says so on stderr. A drawn code goes to a terminal only, so it keeps the key. */
+function shownLink(signIn: { link: string; key?: string }, withKey: boolean | undefined): string {
+  return printedAddress(signIn.link, signIn.key, { tty: Boolean(process.stdout.isTTY), withKey: Boolean(withKey), note: (l) => console.error(l) });
 }
 
 /** Draw the code of a link, or say on stderr why this stdout gets the link instead. */
@@ -617,9 +624,11 @@ switch (command) {
     break;
   }
   case 'login-url': {
-    const { values } = parseCommand(command, { args: rest, options: { qr: { type: 'boolean', default: false }, style: { type: 'string', default: 'half' } } });
+    const { values } = parseCommand(command, { args: rest, options: { qr: { type: 'boolean', default: false }, style: { type: 'string', default: 'half' }, 'with-key': { type: 'boolean', default: false } } });
     const style = qrStyle(command, values.style);
-    const { link, expiresAt } = await signInLink();
+    const signIn = await signInLink();
+    const { expiresAt } = signIn;
+    const link = shownLink(signIn, values['with-key']);
     // Without --qr the link prints alone on its line, so a script takes it as it is.
     if (!values.qr) { console.log(link); break; }
     // The code, then the address it encodes, then when the link stops working. A pipe gets the link instead of the code.
@@ -632,16 +641,18 @@ switch (command) {
   }
   case 'login': {
     const { positionals } = parseCommand(command, { args: rest, allowPositionals: true });
-    const address = positionals[0] ?? usageError(command, "needs the inbox's full address, which ends with #k= and its key");
+    const t = terminal();
+    const address = await loginAddress(positionals[0], t).catch((e: Error) => fail(e.message)).finally(() => t.close());
+    if (!address) usageError(command, "needs the inbox's full address, which ends with #k= and its key, on its standard input");
     const r = await login(address).catch((e: Error) => fail(e.message));
     console.log(`Saved the key for ${r.url} in ${r.files.join(' and ')}.`);
     break;
   }
   case 'qr': {
     // The code alone, so a wrapper or a script puts it wherever it belongs, and nothing follows that could be reused.
-    const { values } = parseCommand(command, { args: rest, options: { style: { type: 'string', default: 'half' } } });
+    const { values } = parseCommand(command, { args: rest, options: { style: { type: 'string', default: 'half' }, 'with-key': { type: 'boolean', default: false } } });
     const style = qrStyle(command, values.style);
-    console.log(drawQr((await signInLink()).link, style).out);
+    console.log(drawQr(shownLink(await signInLink(), values['with-key']), style).out);
     break;
   }
   case 'pin': {
@@ -770,10 +781,15 @@ switch (command) {
     break;
   }
   case 'open': {
-    const { values } = parseCommand(command, { args: rest, options: { link: { type: 'boolean', default: false }, qr: { type: 'boolean', default: false }, style: { type: 'string', default: 'half' } } });
+    const { values } = parseCommand(command, { args: rest, options: { link: { type: 'boolean', default: false }, qr: { type: 'boolean', default: false }, style: { type: 'string', default: 'half' }, 'with-key': { type: 'boolean', default: false } } });
     const style = qrStyle(command, values.style);
     if (values.qr && !values.link) usageError(command, '--qr draws the code of the link, so it goes with --link');
-    const { link, own, short } = await signInLink();
+    if (values['with-key'] && !values.link) usageError(command, '--with-key puts the key in the printed link, so it goes with --link');
+    const signIn = await signInLink();
+    const { short } = signIn;
+    // This machine's browser gets the key with the address, so its page opens the inbox.
+    const own = signIn.key ? keyAddress(signIn.own, signIn.key) : signIn.own;
+    const link = values.link ? shownLink(signIn, values['with-key']) : signIn.link;
     if (values.link) {
       // The code above the link. On a pipe the link is in the message below already, so stderr carries only the reason.
       if (values.qr) {
@@ -846,7 +862,7 @@ switch (command) {
     const save = (p: { token: string; id?: string; key?: string }): void => writePrivate(file, JSON.stringify({ url, token: p.token, id: p.id, ...(p.key ? { key: p.key } : {}) }));
     const p = await pairWithInbox(url, { name: values.name, role: values.role }, { say: (line) => console.log(line), save, signal: stop.signal }).catch((e: Error) => fail(stop.signal.aborted ? 'Stopped before the pairing finished.' : e.message));
     console.log(p.key ? `Paired. The token and the inbox's key are in ${file}.` : `Paired. The token is in ${file}.`);
-    if (p.sealed && !p.key) console.log('This inbox is sealed and its approval sent no key, so run `your-attention login` with the inbox\'s full address from a device that has it.');
+    if (p.sealed && !p.key) console.log('This inbox is sealed and its approval sent no key, so run `your-attention login` and paste the inbox\'s full address from a device that has it.');
     break;
   }
   case 'post': {

@@ -240,11 +240,13 @@ your-attention discover
 your-attention pair http://<host>:4815
 ```
 
-A sealed hosted inbox has a key that only its clients keep, and the approval of a pairing brings that key to the machine, sealed so that only the pairing process can open it. The machine keeps it in `client.json` beside the token. A machine that has a token and no key gets the key from the inbox's full address, which ends with `#k=` and the key, from a bookmark, a QR code or `your-attention login-url` on a device that has it:
+A sealed hosted inbox has a key that only its clients keep, and the approval of a pairing brings that key to the machine, sealed so that only the pairing process can open it. The machine keeps it in `client.json` beside the token. A machine that has a token and no key gets the key from the inbox's full address, which ends with `#k=` and the key, from a bookmark, a QR code or `your-attention login-url` on a device that has it. Paste the address at the prompt, which doesn't show it:
 
 ```sh
-your-attention login 'https://app.example.workers.dev/i/<inbox id>#k=<key>'
+your-attention login
 ```
+
+The command reads the address from its standard input and refuses it as an argument, because the process list shows arguments to every user of the machine and the shell history keeps them. `login-url` prints the key only to a terminal, and `--with-key` adds it to a pipe or a file.
 
 While a sealed inbox sleeps, a pairing waits until a page or a paired machine opens it, and says so.
 

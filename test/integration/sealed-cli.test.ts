@@ -7,10 +7,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { KEY_MISSING } from '../../src/inbox-key.ts';
+import { KEY_LEFT_OUT, KEY_MISSING, LOGIN_ARGV } from '../../src/inbox-key.ts';
 import { InboxApi } from '../../src/tui/api.ts';
 import { sealedStub, type SealedStub } from '../sealed-stub.ts';
-import { ROOT, runCli, start, until, type Harness } from './harness.ts';
+import { ROOT, runCli, runCliWithInput, start, until, type Harness } from './harness.ts';
 
 const KEY = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
 const CLI = ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'src/cli.ts')];
@@ -37,6 +37,7 @@ function machine(files: Record<string, unknown> = {}) {
     yaHome,
     env,
     run: (...args: string[]) => runCli(env, ...args),
+    runWith: (input: string, ...args: string[]) => runCliWithInput(env, input, ...args),
     file: (name: string) => JSON.parse(fs.readFileSync(path.join(yaHome, name), 'utf8')) as Record<string, unknown>,
     // Windows has no mode bits to read, so there every file answers 0o600 and the check passes.
     mode: (name: string) => (process.platform === 'win32' ? 0o600 : fs.statSync(path.join(yaHome, name)).mode & 0o777),
@@ -51,9 +52,10 @@ test('login keeps the key beside the token, and the machine then posts to a lock
     const refused = await m.run('post', '--agent', 'cli-a', '--title', 'Before the key?');
     assert.notEqual(refused.code, 0);
     assert.equal(refused.stderr.trim(), KEY_MISSING, 'one sentence, no stack');
-    const r = await m.run('login', `${stub.url}/#k=${KEY}`);
+    // The address comes on standard input, so the key stays out of the process list and the shell history.
+    const r = await m.runWith(`${stub.url}/#k=${KEY}\n`, 'login');
     assert.equal(r.code, 0, r.stderr);
-    assert.equal(r.stdout.includes(KEY), false);
+    assert.equal(`${r.stdout}${r.stderr}`.includes(KEY), false, 'the key is not echoed');
     assert.equal(m.file('client.json')['key'], KEY);
     assert.equal(m.mode('client.json'), 0o600);
     stub.lock();
@@ -65,14 +67,32 @@ test('login keeps the key beside the token, and the machine then posts to a lock
   }
 });
 
-test('login-url prints the sign-in address with the key in its fragment', async () => {
+test('login refuses an address with its key on the command line, and says how to give it, without the key', async () => {
+  const m = machine({ 'client.json': { url: stub.url, token: h.agentToken } });
+  try {
+    const r = await m.run('login', `${stub.url}/#k=${KEY}`);
+    assert.notEqual(r.code, 0);
+    assert.equal(r.stderr.trim(), LOGIN_ARGV);
+    assert.equal(`${r.stdout}${r.stderr}`.includes(KEY), false);
+    assert.equal(m.file('client.json')['key'], undefined, 'nothing is written');
+  } finally {
+    m.done();
+  }
+});
+
+test('login-url leaves the key out of a pipe, says so on stderr, and puts it in with --with-key', async () => {
   const m = machine({ 'owner.json': { url: stub.url, token: h.server.ownerToken, key: KEY } });
   try {
     stub.lock();
-    const r = await m.run('login-url');
-    assert.equal(r.code, 0, r.stderr);
-    const link = r.stdout.trim();
-    assert.match(link, new RegExp(`^${stub.url}/#signin=[^&\\s]+&k=${KEY}$`));
+    const piped = await m.run('login-url');
+    assert.equal(piped.code, 0, piped.stderr);
+    assert.match(piped.stdout.trim(), new RegExp(`^${stub.url}/#signin=[^&\\s]+$`));
+    assert.equal(piped.stderr.trim(), KEY_LEFT_OUT);
+    assert.equal(`${piped.stdout}${piped.stderr}`.includes(KEY), false);
+    const kept = await m.run('login-url', '--with-key');
+    assert.equal(kept.code, 0, kept.stderr);
+    assert.match(kept.stdout.trim(), new RegExp(`^${stub.url}/#signin=[^&\\s]+&k=${KEY}$`));
+    assert.equal(kept.stderr.trim(), '');
   } finally {
     m.done();
   }
