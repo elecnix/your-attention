@@ -6,6 +6,12 @@ import type { Answer, Card, CardState } from './types.ts';
 /** The states of a card its agent still waits on: the person has not answered it, or the agent has not read the answer. */
 export const WAITING_STATES = new Set<CardState>(['in-triage', 'held', 'open', 'orphaned', 'answered', 'delivered']);
 
+/** Whether an agent still waits on this card, which is the rule `openCards` and the `waiting` search filter share. The
+ * system cards the inbox writes itself are never in an agent's open list. */
+export function isWaiting(card: Pick<Card, 'closed' | 'triage' | 'kind'> | CardSummary, answer: Pick<Answer, 'savedAt' | 'readAt' | 'deliveredAt'> | undefined): boolean {
+  return card.kind !== 'system' && WAITING_STATES.has(cardState(card, answer));
+}
+
 /** A card's state follows from its closure, its answer, and whether it has reached the person. */
 export function cardState(card: Pick<Card, 'closed' | 'triage'> | CardSummary, answer: Pick<Answer, 'savedAt' | 'readAt' | 'deliveredAt'> | undefined): CardState {
   // An answer saved after the agent closed the card still goes to the agent.
