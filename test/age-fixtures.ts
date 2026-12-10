@@ -1,11 +1,10 @@
 // age files for the tests of src/secrets: encrypted to a recipient, or with a passphrase, which age takes on a file
-// descriptor through age-plugin-batchpass when it has that plugin, and otherwise on the terminal `script` provides, the
-// way the vault does.
+// descriptor through age-plugin-batchpass, the way the vault does.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { hasBatchpass } from '../src/secrets/age.ts';
+import { PASSPHRASE_NEEDS, ageVersion, hasBatchpass } from '../src/secrets/age.ts';
 
 /** Whether a command is on the PATH. */
 export const has = (command: string): boolean => spawnSync('sh', ['-c', `command -v ${command}`], { stdio: 'ignore' }).status === 0;
@@ -16,28 +15,16 @@ export function encryptTo(recipient: string, source: string, out: string): void 
   assert.equal(made.status, 0, made.stderr);
 }
 
-/** Encrypt the file `source` with a passphrase: on descriptor 3 through age-plugin-batchpass when age has it, or typed
- * on the terminal `script` gives age. */
+/** Encrypt the file `source` with a passphrase, given to age-plugin-batchpass on descriptor 3. */
 export function encryptWithPassphrase(source: string, out: string, passphrase: string): Promise<void> {
-  if (hasBatchpass()) {
-    return new Promise((resolve, reject) => {
-      const { AGE_PASSPHRASE: _dropped, ...env } = process.env;
-      const child = spawn('age', ['-e', '-j', 'batchpass', '-o', out, source], { stdio: ['ignore', 'ignore', 'pipe', 'pipe'], env: { ...env, AGE_PASSPHRASE_FD: '3' } });
-      const stderr: Buffer[] = [];
-      child.stderr?.on('data', (chunk: Buffer) => stderr.push(chunk));
-      child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(Buffer.concat(stderr).toString('utf8')))));
-      const fd3 = child.stdio[3];
-      if (fd3 && 'end' in fd3) fd3.end(passphrase);
-    });
-  }
-  const command = `age -p -o ${JSON.stringify(out)} ${JSON.stringify(source)}`;
-  const argv = process.platform === 'darwin' ? ['-q', '/dev/null', 'sh', '-c', command] : ['-qec', command, '/dev/null'];
   return new Promise((resolve, reject) => {
-    const child = spawn('script', argv, { stdio: ['pipe', 'ignore', 'pipe'] });
+    const { AGE_PASSPHRASE: _dropped, ...env } = process.env;
+    const child = spawn('age', ['-e', '-j', 'batchpass', '-o', out, source], { stdio: ['ignore', 'ignore', 'pipe', 'pipe'], env: { ...env, AGE_PASSPHRASE_FD: '3' } });
     const stderr: Buffer[] = [];
-    child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk));
+    child.stderr?.on('data', (chunk: Buffer) => stderr.push(chunk));
     child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(Buffer.concat(stderr).toString('utf8')))));
-    child.stdin.end(`${passphrase}\n${passphrase}\n`);
+    const fd3 = child.stdio[3];
+    if (fd3 && 'end' in fd3) fd3.end(passphrase);
   });
 }
 
@@ -132,21 +119,15 @@ export function ageAskedIn(dir: string): string[] {
   }
 }
 
-/** Whether this computer can hand age a passphrase: through age-plugin-batchpass, or through a `script` that takes the
- * stdin this suite gives it. Node hands a child its `pipe` stdio as a socketpair, and macOS 27's BSD script calls
- * tcgetattr on it and fails, so a Mac without the plugin cannot take that path. A test of it skips with this answer
- * rather than failing for the platform. */
-export function canTypePassphrase(): boolean {
-  if (process.platform === 'win32') return false;
-  if (hasBatchpass()) return true;
-  if (!has('mkfifo')) return false;
-  const argv = process.platform === 'darwin' ? ['-q', '/dev/null', 'sh', '-c', 'cat > /dev/null'] : ['-qec', 'cat > /dev/null', '/dev/null'];
-  const child = spawnSync('script', argv, { input: 'probe\n', encoding: 'utf8' });
-  return child.status === 0;
-}
-
-/** Why a passphrase test skips, or false when it runs. */
-export const NO_PASSPHRASE: string | false = canTypePassphrase() ? false : 'this computer has neither age-plugin-batchpass nor a script that takes a passphrase from a pipe';
+/** Why a test of a real passphrase file skips, or false when this computer has age 1.3 or later and its
+ * age-plugin-batchpass. The reason is the sentence the source refuses with. CI installs both on Linux and macOS, and its
+ * secret age suite fails a skip, so this skips only on a computer that could not open such a file either. */
+export const NO_PASSPHRASE: string | false = (() => {
+  if (process.platform === 'win32') return 'the age source needs a POSIX computer';
+  const version = ageVersion(spawnSync('age', ['--version'], { encoding: 'utf8' }).stdout ?? '');
+  const recent = version !== undefined && (version[0] > 1 || (version[0] === 1 && version[1] >= 3));
+  return recent && hasBatchpass() ? false : PASSPHRASE_NEEDS;
+})();
 
 /** A stand-in for macOS 27's BSD `script`, which fails on a stdin that is a socket the way that one does: it calls
  * tcgetattr on its stdin, and only ENOTTY lets it go on, while a socket answers EOPNOTSUPP. Node hands a child its
@@ -166,17 +147,25 @@ export function macosScript(dir: string): string {
   return file;
 }
 
+/** An age-plugin-batchpass in `dir`, which only needs to be there: a stand-in age reads the passphrase itself, and the
+ * source checks that the plugin is on the PATH before it says it is ready. */
+export function standInBatchpass(dir: string): string {
+  const file = path.join(dir, 'age-plugin-batchpass');
+  fs.writeFileSync(file, '#!/bin/sh\n# Stands in for age-plugin-batchpass: the stand-in age reads the passphrase itself.\nexit 1\n', { mode: 0o755 });
+  return file;
+}
+
 /** A stand-in for age 1.3 or later with its age-plugin-batchpass beside it: `age -d -j batchpass FILE` reads the
  * passphrase from the descriptor that AGE_PASSPHRASE_FD names, as the plugin does, and prints `value` when it matches
  * `passphrase`. It records its arguments, and whether AGE_PASSPHRASE was set, so a test can tell that the passphrase
  * reached neither argv nor the environment. */
-export function stubBatchpassAge(dir: string, value: string, passphrase: string): string {
-  const plugin = path.join(dir, 'age-plugin-batchpass');
-  fs.writeFileSync(plugin, '#!/bin/sh\n# Stands in for age-plugin-batchpass: the stand-in age reads the passphrase itself.\nexit 1\n', { mode: 0o755 });
+export function stubBatchpassAge(dir: string, value: string, passphrase: string, options: { version?: string; plugin?: boolean } = {}): string {
+  if (options.plugin ?? true) standInBatchpass(dir);
   const file = path.join(dir, 'age');
   fs.writeFileSync(file, [
     '#!/bin/sh',
     '# Stands in for age with age-plugin-batchpass: the passphrase comes from AGE_PASSPHRASE_FD, never from a terminal.',
+    `case "$1" in --version) echo '${options.version ?? 'v1.4.0'}'; exit 0;; esac`,
     `printf '%s\\n' "$*" >> '${path.join(dir, 'age-asked')}'`,
     `[ -n "$AGE_PASSPHRASE" ] && printf 'AGE_PASSPHRASE was set\\n' >> '${path.join(dir, 'age-asked')}'`,
     'case "$*" in "-d -j batchpass "*) ;; *) echo "age: error: this stand-in only decrypts with -j batchpass" >&2; exit 1;; esac',

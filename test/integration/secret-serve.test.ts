@@ -12,7 +12,7 @@ import { prove } from '../../scripts/prove-secret-sources.ts';
 import { ageSource } from '../../src/secrets/age-source.ts';
 import { identityPath, writeRecovery } from '../../src/secrets/identity.ts';
 import { writeSourceEntries } from '../../src/secrets/registry.ts';
-import { encryptTo, has, makeAgeKey, standInPlugin, stubAge, writeGuardedIdentity } from '../age-fixtures.ts';
+import { encryptTo, has, makeAgeKey, standInBatchpass, standInPlugin, stubAge, writeGuardedIdentity } from '../age-fixtures.ts';
 import { serveForTest } from './harness.ts';
 
 const NO_AGE = process.platform === 'win32' ? 'the age source needs a POSIX terminal' : has('age') && has('age-keygen') ? false : 'age or age-keygen is missing';
@@ -39,6 +39,8 @@ describe('your-attention serve with secret sources', { skip: NO_AGE }, () => {
       // The stand-in answers the release, and every other call reaches the real age on the PATH.
       env['PATH'] = `${bin}:${env['PATH'] ?? ''}`;
       standInPlugin(bin, device.recipient);
+      // The stand-in age reports 1.3.1, and the source is ready only with age-plugin-batchpass beside it.
+      standInBatchpass(bin);
       writeGuardedIdentity(home, device.recipient);
       writeRecovery(home, [recovery.recipient]);
       writeSourceEntries(home, [{ kind: 'secret', name: 'age', builtin: true, settings: { dirs: [folder] } }]);

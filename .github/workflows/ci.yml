@@ -126,8 +126,16 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # The passphrase tests of the secret age suites need age 1.3 or later and age-plugin-batchpass (#334), which
+      # neither image holds, so they would skip there and test nothing.
+      - name: install age 1.4 and age-plugin-batchpass, for the secret age suites
+        if: matrix.os != 'windows-latest'
+        uses: ./.github/actions/setup-age
       - name: unit tests
-        run: npm run test:unit
+        run: npm run test:unit -- ${{ matrix.os != 'windows-latest' && format('--test-reporter=tap --test-reporter-destination={0}/unit.tap --test-reporter=spec --test-reporter-destination=stdout', runner.temp) || '' }}
+      - name: the secret age suites ran, rather than skipped
+        if: matrix.os != 'windows-latest'
+        run: node --disable-warning=ExperimentalWarning scripts/require-suites.ts "${{ runner.temp }}/unit.tap" "reading an age file" "the age source"
 
   test-integration:
     # The same run measured 1m40s of integration tests on Windows, so 10 minutes leaves room for a slow runner and a
@@ -148,27 +156,20 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      # The image holds no age, so the secret age suite skipped there and tested nothing (#379). The suite makes the
+      # The images hold no age, so the secret age suite skipped there and tested nothing (#379). The suite makes the
       # stand-in for age-plugin-se that its own tests need, so no plugin goes on the PATH: one would let the suite pass
-      # wherever the machine has one, which is the dependence on this machine that #379 fixed.
-      - name: install age, for the secret age suite
-        if: matrix.os == 'ubuntu-latest'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq age
-      # The image's age is 1.1, which has no age-plugin-batchpass, so its passphrase path goes through `script`. A Mac
-      # has age 1.4 from Homebrew, and macOS 27's `script` refuses the stdin Node gives it (#334), so the suite needs
-      # the plugin's path too: age 1.4 from source, checked against the Go checksum database, ahead of the image's age.
-      - name: install age 1.4 and age-plugin-batchpass, for the passphrase path a Mac takes
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          GOBIN="$RUNNER_TEMP/age/bin" go install filippo.io/age/cmd/age@v1.4.0 filippo.io/age/cmd/age-keygen@v1.4.0 filippo.io/age/cmd/age-plugin-batchpass@v1.4.0
-          echo "$RUNNER_TEMP/age/bin" >> "$GITHUB_PATH"
+      # wherever the machine has one, which is the dependence on this machine that #379 fixed. Its passphrase test needs
+      # age 1.3 or later and age-plugin-batchpass (#334), which this action installs.
+      - name: install age 1.4 and age-plugin-batchpass, for the secret age suite
+        if: matrix.os != 'windows-latest'
+        uses: ./.github/actions/setup-age
       - name: integration tests
-        run: npm run test:integration -- ${{ matrix.os == 'ubuntu-latest' && format('--test-reporter=tap --test-reporter-destination={0}/integration.tap --test-reporter=spec --test-reporter-destination=stdout', runner.temp) || '' }}
+        run: npm run test:integration -- ${{ matrix.os != 'windows-latest' && format('--test-reporter=tap --test-reporter-destination={0}/integration.tap --test-reporter=spec --test-reporter-destination=stdout', runner.temp) || '' }}
         env:
           # GitHub's macOS runners drop multicast, so the mDNS test finds
           # nothing there. It runs on Linux and Windows, and on a real Mac.
           YOUR_ATTENTION_SKIP_MDNS: ${{ matrix.os == 'macos-latest' && '1' || '' }}
       # A suite that skips has tested nothing, and this job stayed green when the secret age suite did (#379).
       - name: the secret age suite ran, rather than skipped
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os != 'windows-latest'
         run: node --disable-warning=ExperimentalWarning scripts/require-suites.ts "${{ runner.temp }}/integration.tap" "your-attention secret age"

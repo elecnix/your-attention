@@ -13,12 +13,13 @@ import { loadSecretSources, readSourceEntries } from '../../src/secrets/registry
 import { askedIn, encryptTo, encryptWithPassphrase, has, makeAgeKey, NO_PASSPHRASE, standInPlugin, writeGuardedIdentity } from '../age-fixtures.ts';
 import { runCli, runCliWithInput } from './harness.ts';
 
-// The suite runs on a real age and age-keygen, and on a POSIX `script` with `mkfifo`, which give age the terminal its
-// passphrase path asks for. It needs no age-plugin-se on the machine: every test of the Secure Enclave path makes its
-// own stand-in, and hands it to the command, or to the source it looks up in this process. So the guard asks for the
-// four tools the suite runs, and not for the plugin: asking would skip a suite this machine can run, and leaving the
-// plugin to the machine is what made one test fail on a computer with age and no plugin (#379).
-const NO_AGE = process.platform === 'win32' ? 'the age source needs a POSIX terminal' : has('age') && has('age-keygen') && has('script') && has('mkfifo') ? false : 'age, age-keygen, script or mkfifo is missing';
+// The suite runs on a real age and age-keygen, and its passphrase test on age-plugin-batchpass beside an age of 1.3 or
+// later, which is how age takes a passphrase with no terminal. It needs no age-plugin-se on the machine: every test of
+// the Secure Enclave path makes its own stand-in, and hands it to the command, or to the source it looks up in this
+// process. So the guard asks for the tools the suite runs, and not for that plugin: asking would skip a suite this
+// machine can run, and leaving the plugin to the machine is what made one test fail on a computer with age and no
+// plugin (#379).
+const NO_AGE = process.platform === 'win32' ? 'the age source needs a POSIX computer' : has('age') && has('age-keygen') ? false : 'age or age-keygen is missing';
 const EXAMPLE = path.resolve('examples/secret-source-stdio');
 const PASS = 'made up passphrase for the CLI';
 

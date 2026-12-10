@@ -12,7 +12,8 @@ import { after, describe, it } from 'node:test';
 import { newSealKeys, openSealed } from '../../src/core/sealed.ts';
 import { ageSource, isInside } from '../../src/secrets/age-source.ts';
 import { envelopePath, identityPath, writeEnvelope, writeRecovery } from '../../src/secrets/identity.ts';
-import { encryptTo, encryptWithPassphrase, has, makeAgeKey, NO_PASSPHRASE, standInPlugin, stubAge, writeGuardedIdentity } from '../age-fixtures.ts';
+import { encryptTo, encryptWithPassphrase, has, makeAgeKey, NO_PASSPHRASE, standInPlugin, stubAge, stubBatchpassAge, writeGuardedIdentity } from '../age-fixtures.ts';
+import { PASSPHRASE_NEEDS } from '../../src/secrets/age.ts';
 
 const POSIX = process.platform !== 'win32';
 const NO_AGE = !POSIX ? 'the age source needs a POSIX terminal' : has('age') && has('age-keygen') ? false : 'age or age-keygen is missing';
@@ -80,7 +81,15 @@ describe('the age source', { skip: NO_AGE }, () => {
     const missing = path.join(home, 'nowhere');
     assert.deepEqual(await ageSource({ home, settings: { dirs: [missing] }, plugin }).detect(), { status: 'off', reason: `none of its folders exists: ${missing}` });
     assert.deepEqual(await ageSource({ home, settings: { dirs: [home] }, age: '/made/up/age', plugin }).detect(), { status: 'off', reason: '/made/up/age is not installed, or not on the PATH' });
-    assert.deepEqual(await ageSource({ home, settings: { dirs: [home] }, plugin }).detect(), { status: 'ready' });
+    // The last check is the passphrase path: age 1.3 or later and age-plugin-batchpass, on the PATH the source runs age with.
+    const bin = scratch('ya-age-bin-');
+    const env = { ...process.env, PATH: [bin, '/usr/bin', '/bin'].join(path.delimiter) };
+    const withoutPlugin = stubBatchpassAge(bin, '', PASS, { plugin: false });
+    assert.deepEqual(await ageSource({ home, settings: { dirs: [home] }, age: withoutPlugin, plugin, env }).detect(), { status: 'off', reason: PASSPHRASE_NEEDS });
+    const old = stubBatchpassAge(bin, '', PASS, { version: '1.1.1' });
+    assert.deepEqual(await ageSource({ home, settings: { dirs: [home] }, age: old, plugin, env }).detect(), { status: 'off', reason: PASSPHRASE_NEEDS });
+    const recent = stubBatchpassAge(bin, '', PASS);
+    assert.deepEqual(await ageSource({ home, settings: { dirs: [home] }, age: recent, plugin, env }).detect(), { status: 'ready' });
   });
 
   it('looks up a file by its name, and releases it through the Secure Enclave key', async () => {
