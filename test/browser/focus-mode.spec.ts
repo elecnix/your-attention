@@ -198,52 +198,130 @@ test('Skip for now in focus keeps focus mode on and opens the next card, scrolle
   await expect(toggle(page)).toHaveAttribute('aria-pressed', 'true');
 });
 
-test('in focus, Command+K opens the card after the one on screen and Command+J the card before, stopping at either end', async ({ page }) => {
+/** Records, for each press of this key that reaches the window, whether the page had taken it from the browser. */
+async function recordTaken(page: Page, key: string) {
+  await page.evaluate((k) => {
+    const seen: boolean[] = [];
+    (window as unknown as { yaTaken: boolean[] }).yaTaken = seen;
+    window.addEventListener('keydown', (e) => { if (e.key.toLowerCase() === k) seen.push(e.defaultPrevented); });
+  }, key);
+  return () => page.evaluate(() => (window as unknown as { yaTaken: boolean[] }).yaTaken);
+}
+
+test('in focus, Alt+↓ opens the card after the one on screen and Alt+↑ the card before, stopping at either end', async ({ page }) => {
   await post('fm-step-1', 'The first card in the queue', { priority: 'now' });
   await post('fm-step-2', 'The middle card', { priority: 'soon' });
   await post('fm-step-3', 'The last card in the queue', { priority: 'later' });
   await inbox.open(page);
   await focusOn(page, 'The middle card');
-  await page.keyboard.press('ControlOrMeta+k');
+  await page.keyboard.press('Alt+ArrowDown');
   await expectFocusedOn(page, 'The last card in the queue');
   // Past the last card the key opens nothing, where Skip for now would wrap around to the first.
-  await page.keyboard.press('ControlOrMeta+k');
+  await page.keyboard.press('Alt+ArrowDown');
   await expectFocusedOn(page, 'The last card in the queue');
-  await page.keyboard.press('ControlOrMeta+j');
+  await page.keyboard.press('Alt+ArrowUp');
   await expectFocusedOn(page, 'The middle card');
-  await page.keyboard.press('ControlOrMeta+j');
+  await page.keyboard.press('Alt+ArrowUp');
   await expectFocusedOn(page, 'The first card in the queue');
-  await page.keyboard.press('ControlOrMeta+j');
+  await page.keyboard.press('Alt+ArrowUp');
   await expectFocusedOn(page, 'The first card in the queue');
   // Each step is a step in the browser's history, as any other card the person opens.
   await page.goBack();
   await expectFocusedOn(page, 'The middle card');
 });
 
-test('in focus, Command+J and Command+K pressed in a field leave the card on screen and the text the person typed', async ({ page }) => {
+test('outside focus mode, Alt+↓ and Alt+↑ step between the cards too', async ({ page }) => {
+  await post('fm-out-1', 'The first card outside focus', { priority: 'now' });
+  await post('fm-out-2', 'The second card outside focus', { priority: 'soon' });
+  await inbox.open(page);
+  await page.locator('.q', { hasText: 'The first card outside focus' }).click();
+  const title = page.locator('.focus-card .card-title');
+  await expect(title).toHaveText('The first card outside focus');
+  await page.keyboard.press('Alt+ArrowDown');
+  await expect(title).toHaveText('The second card outside focus');
+  await page.keyboard.press('Alt+ArrowUp');
+  await expect(title).toHaveText('The first card outside focus');
+  await expect(toggle(page)).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('.queue')).toBeVisible();
+});
+
+test('Alt+↑ and Alt+↓ pressed in a field leave the card on screen and the text the person typed', async ({ page }) => {
   await post('fm-field-1', 'A card with an answer half typed', { priority: 'now' });
   await post('fm-field-2', 'The card after it', { priority: 'soon' });
   await inbox.open(page);
   await focusOn(page, 'A card with an answer half typed');
   const field = page.locator('.focus-card textarea').first();
   await field.fill('Half an answer');
-  await field.press('ControlOrMeta+k');
-  await field.press('ControlOrMeta+j');
+  await field.press('Alt+ArrowDown');
+  await field.press('Alt+ArrowUp');
   await expectFocusedOn(page, 'A card with an answer half typed');
   await expect(field).toHaveValue('Half an answer');
 });
 
-test('outside focus mode, Command+K still focuses the search field and Command+J opens no card', async ({ page }) => {
+test('Command+J and Command+K no longer step, and Command+K focuses the search field outside focus mode', async ({ page }) => {
   await post('fm-off-1', 'The card on screen', { priority: 'now' });
   await post('fm-off-2', 'Another card', { priority: 'soon' });
   await inbox.open(page);
-  await page.locator('.q', { hasText: 'Another card' }).click();
-  await expect(page.locator('.focus-card .card-title')).toHaveText('Another card');
+  await focusOn(page, 'The card on screen');
+  const taken = await recordTaken(page, 'j');
   await page.keyboard.press('ControlOrMeta+j');
-  await expect(page.locator('.focus-card .card-title')).toHaveText('Another card');
+  await expectFocusedOn(page, 'The card on screen');
+  // The browser gets Command+J and Control+J back, in focus mode as outside it.
+  expect(await taken()).toEqual([false]);
+  await page.keyboard.press('Escape');
+  await expect(toggle(page)).toHaveAttribute('aria-pressed', 'false');
+  const title = page.locator('.focus-card .card-title');
+  await page.keyboard.press('ControlOrMeta+j');
+  await expect(title).toHaveText('The card on screen');
+  expect(await taken()).toEqual([false, false]);
   await page.keyboard.press('ControlOrMeta+k');
   await expect(page.locator('.search-field')).toBeFocused();
-  await expect(page.locator('.focus-card .card-title')).toHaveText('Another card');
+  await expect(title).toHaveText('The card on screen');
+});
+
+test('in focus, Command+K ends focus as Escape does, keeps the card, and focuses the search field, and Escape gives focus back', async ({ page }) => {
+  const notes = await readNotifications(page);
+  await post('fm-search-1', 'The card read in focus', { priority: 'now' });
+  await post('fm-search-2', 'Another card', { priority: 'soon' });
+  await inbox.open(page);
+  await focusOn(page, 'The card read in focus');
+  await post('fm-search-late', 'A card that arrives during focus', { priority: 'soon' });
+  await expect(page.locator('.focus-card .focus-count')).toHaveText('1');
+  const answer = page.locator('.focus-card textarea').first();
+  await answer.click();
+  const taken = await recordTaken(page, 'k');
+  await page.keyboard.press('ControlOrMeta+k');
+  // The key never reaches the browser, whose own Control+K would search in the address bar.
+  expect(await taken()).toEqual([true]);
+  await expect(toggle(page)).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('.focus-card .card-title')).toHaveText('The card read in focus');
+  const search = page.locator('.search-field');
+  await expect(search).toBeVisible();
+  await expect(search).toBeFocused();
+  // The same exit as Escape: the cards held during focus are announced once.
+  await expect.poll(notes).toEqual([{ title: 'A card arrived while you focused', body: 'A card that arrives during focus' }]);
+  // What the person types next goes to the search field.
+  await page.keyboard.type('another');
+  await expect(search).toHaveValue('another');
+  await search.press('Escape');
+  await expect(answer).toBeFocused();
+  await expect(search).toHaveValue('');
+  // Escape in the field gives focus back and leaves focus mode off.
+  await expect(toggle(page)).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('.focus-card .card-title')).toHaveText('The card read in focus');
+});
+
+test('in focus, Command+K selects the text the search field already holds', async ({ page }) => {
+  await post('fm-select-1', 'A card to search from', { priority: 'now' });
+  await inbox.open(page);
+  const search = page.locator('.search-field');
+  await search.fill('card');
+  await page.locator('.q', { hasText: 'A card to search from' }).click();
+  await page.keyboard.press('ControlOrMeta+.');
+  await expect(toggle(page)).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('ControlOrMeta+k');
+  await expect(search).toBeFocused();
+  expect(await search.evaluate((el: HTMLInputElement) => [el.selectionStart, el.selectionEnd])).toEqual([0, 4]);
 });
 
 test('Dismiss in focus keeps focus mode on and opens the next card', async ({ page }) => {

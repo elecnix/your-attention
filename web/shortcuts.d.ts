@@ -49,9 +49,9 @@ export function bindSkipKey(target: KeyTarget, mac: boolean, onSkip: () => void)
 export function skipKeyName(mac?: boolean): string;
 /** The shortcut in the form `aria-keyshortcuts` takes. */
 export function skipAria(mac?: boolean): string;
-/** The keys that step through the cards in focus mode, and the step each one takes: J back, K ahead. */
-export const CARD_STEP_KEYS: { j: -1; k: 1 };
+/** The keys that step through the cards with Alt, and the step each one takes: ↑ back, ↓ ahead. */
+export const CARD_STEP_KEYS: { ArrowUp: -1; ArrowDown: 1 };
 /** Which way this key press steps: -1 for the card before, 1 for the card after, and 0 for any other key. */
-export function cardStep(e: KeyPress, mac?: boolean): -1 | 0 | 1;
+export function cardStep(e: KeyPress): -1 | 0 | 1;
 /** Binds the step keys; `onStep` answers whether the page takes the key, and only then does the browser lose it. */
-export function bindCardStepKeys(target: KeyTarget, mac: boolean, onStep: (step: -1 | 1) => boolean): () => void;
+export function bindCardStepKeys(target: KeyTarget, onStep: (step: -1 | 1) => boolean): () => void;
