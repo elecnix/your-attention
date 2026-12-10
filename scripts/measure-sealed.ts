@@ -52,6 +52,8 @@ async function prepare(): Promise<void> {
 }
 
 function check(): void {
+  // A re-run of failed jobs skips `build`, and this value is the only record of what was measured.
+  if (!/^[0-9a-f]{40}$/.test(process.env['GITHUB_SHA_MEASURED'] ?? '')) throw new Error("GITHUB_SHA_MEASURED is not a commit id: the build job's output did not reach this job. Run the workflow again from the start.");
   assertGeneratedConfig(fs.readFileSync(CONFIG, 'utf8'), production());
   console.log(`${CONFIG} names ${readJsonc(fs.readFileSync(CONFIG, 'utf8')).name} and no production resource`);
 }

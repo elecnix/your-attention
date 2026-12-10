@@ -122,6 +122,7 @@ describe('measuring an inbox that is not sealed', () => {
     await measure(plain, w.deps, options, false);
     const samples = [...plain.ids.values()];
     assert.deepEqual([...new Set(samples.map((s) => s.op))], ['state', 'post', 'answer', 'search']);
+    for (const op of ['state', 'post', 'answer', 'search']) assert.equal(samples.filter((s) => s.op === op).length, 2, op);
     assert.ok(samples.every((s) => s.status < 300), JSON.stringify(samples.filter((s) => s.status >= 300)));
     assert.ok(!w.seen.some((r) => r.path.includes('/v1/key')));
   });

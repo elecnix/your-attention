@@ -49,7 +49,7 @@ function credentialLeaks(block: string): string[] {
     'CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}',
   ];
   // Naming a credential is a leak, and so is dumping the whole environment, which holds them all.
-  const dump = /(^|[;&|(]\s*|\s)(env|printenv|export(?:\s+-p)?|declare\s+-p|set)\s*($|[|;&>)])|\/proc\/\S*environ|process\.env\b(?!\.)|\bos\.environ\b/;
+  const dump = /(^|[;&|(]\s*|\s)(env|printenv|export(?:\s+-p)?|(?:declare|typeset)(?:\s+-[pxf])?|set)\s*($|[|;&>)])|\/proc\/\S*environ|process\.env\b(?!\.)|\bos\.environ\b/;
   return commands(block).split('\n').map((l) => l.trim()).filter((l) => !allowed.includes(l) && (/cloudflare_(api_token|account_id|measure_token)/i.test(l) || dump.test(l)));
 }
 
@@ -132,12 +132,27 @@ describe('the generated file', () => {
   });
 });
 
+/** The lines of every `env:` block written at job level (four spaces), wherever it sits in the job, before or after `steps:`. */
+function jobLevelEnv(block: string): string {
+  const out: string[] = [];
+  let inside = false;
+  for (const line of block.split('\n')) {
+    if (/^ {4}\S/.test(line)) inside = /^ {4}env:/.test(line);
+    else if (inside) out.push(line);
+  }
+  return out.join('\n');
+}
+
 describe('the token', () => {
+  it('reads a job-level env wherever it is written, even after the steps', () => {
+    const late = '    runs-on: x\n    steps:\n      - run: npm ci\n    env:\n      CLOUDFLARE_API_TOKEN: ${{ secrets.T }}\n';
+    assert.match(jobLevelEnv(late), /CLOUDFLARE_API_TOKEN/);
+    assert.equal(jobLevelEnv('    steps:\n      - run: x\n        env:\n          A: b\n'), '', 'a step env is not a job env');
+  });
   it('is on no job-level env, and on no step that installs the tools', () => {
     for (const n of TOKEN_JOBS) {
       const block = job(n);
-      const jobEnv = block.slice(block.indexOf('    env:\n'), block.indexOf('    steps:'));
-      assert.doesNotMatch(jobEnv, /CLOUDFLARE_API_TOKEN|CLOUDFLARE_ACCOUNT_ID|CLOUDFLARE_MEASURE_TOKEN/, n);
+      assert.doesNotMatch(jobLevelEnv(block), /CLOUDFLARE_API_TOKEN|CLOUDFLARE_ACCOUNT_ID|CLOUDFLARE_MEASURE_TOKEN/, n);
       for (const step of stepsOf(block)) if (/npm ci|npm run|npm install/.test(commands(step))) assert.doesNotMatch(step, /CLOUDFLARE_|secrets\./, `${n}: ${step.split('\n')[0]}`);
     }
   });
@@ -202,7 +217,7 @@ describe('the credential variables', () => {
   });
   it('would fail on printf, cat, tee, a lowercase name, braces or an argument to any command', () => {
     for (const leak of [
-      `printf '%s\\n' "$CLOUDFLARE_API_TOKEN"`, 'env | sort', 'env', 'printenv', 'export', 'export -p', 'declare -p', 'set', 'cat /proc/$$/environ', 'node -e "console.log(process.env)"', 'echo "$CLOUDFLARE_API_TOKEN"', 'cat <<< "$CLOUDFLARE_API_TOKEN"', 'echo $CLOUDFLARE_API_TOKEN | tee token.txt',
+      `printf '%s\\n' "$CLOUDFLARE_API_TOKEN"`, 'env | sort', 'env', 'printenv', 'export', 'export -p', 'declare -p', 'declare', 'typeset', 'typeset -x', 'set', 'cat /proc/$$/environ', 'node -e "console.log(process.env)"', 'echo "$CLOUDFLARE_API_TOKEN"', 'cat <<< "$CLOUDFLARE_API_TOKEN"', 'echo $CLOUDFLARE_API_TOKEN | tee token.txt',
       'echo "$cloudflare_api_token"', 'echo "${CLOUDFLARE_API_TOKEN}"', 'curl -H "authorization: $CLOUDFLARE_API_TOKEN" https://example.org', 'printenv CLOUDFLARE_MEASURE_TOKEN',
       'echo "${{ secrets.CLOUDFLARE_MEASURE_TOKEN }}"',
     ]) {
