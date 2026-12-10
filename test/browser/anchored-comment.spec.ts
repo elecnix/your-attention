@@ -685,13 +685,6 @@ async function remarkOn(page: Page, selector: string, needle: string, text: stri
   await expect(form(page)).toBeHidden();
 }
 
-/** Open the page again, as a reload does, and the card on it. */
-async function reopen(page: Page, title: string): Promise<void> {
-  await page.reload();
-  await page.locator('.bar .pill.on').waitFor();
-  await focus(page, title);
-}
-
 test('a remark on table cells keeps the cells apart and says which table, row and column', async ({ page }) => {
   const card = await openCard(page, TWO_TABLES);
   await remarkOn(page, PRODUCTION, 'AnaReady', 'Ana is away in production.');
@@ -700,7 +693,8 @@ test('a remark on table cells keeps the cells apart and says which table, row an
   // A selection over two rows keeps one line for each.
   await remarkOn(page, PRODUCTION, 'ReadyMigrateBilal', 'Two rows.');
   // The underlines are found again from the quote after a reload, as the page wrote it.
-  await reopen(page, card.title);
+  await page.reload();
+  await focus(page, card.title);
   await expect.poll(async () => (await underlined(page)).length).toBe(3);
   await page.getByRole('button', { name: 'Send answer' }).click();
   await expect.poll(async () => (await inbox.detail(card.id)).answer?.comments?.length).toBe(3);
@@ -725,7 +719,8 @@ test('a remark over two paragraphs keeps the line between them, and finds its wo
   const card = await openCard(page, TWO_PARAGRAPHS);
   await remarkOn(page, '.focus-card .card-text', 'database.Then we migrate', 'Not in that order.');
   await expect.poll(() => underlined(page)).toEqual(['database.Then we migrate']);
-  await reopen(page, card.title);
+  await page.reload();
+  await focus(page, card.title);
   await expect.poll(() => underlined(page)).toEqual(['database.Then we migrate']);
   // The agent revises other words of the card: the remark still finds its own.
   await inbox.agent.patch(card.id, [{ old: 'quiet hour', new: 'night shift' }], 'text');
@@ -741,7 +736,8 @@ test('a remark on a long paragraph keeps its two ends and counts the characters 
   await remarkOn(page, '.focus-card .card-text', LONG, 'All of it.');
   await expect.poll(() => underlined(page)).toEqual([LONG]);
   // The form and the list show the two ends with the count between them, as the agent reads it.
-  await reopen(page, card.title);
+  await page.reload();
+  await focus(page, card.title);
   await expect.poll(() => underlined(page)).toEqual([LONG]);
   await page.getByRole('button', { name: 'Send answer' }).click();
   await expect.poll(async () => (await inbox.detail(card.id)).answer?.comments?.[0]?.omitted).toBe(LONG.length - 2000);
