@@ -76,7 +76,7 @@ jobs:
       # the set holds every library that version asks for, and a set from another version would miss one. Run
       # 47172452541 spent 13m20s of its 15 minute limit in `--with-deps` on a slow Ubuntu mirror.
       - name: keep the browser and the packages it needs
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
         with:
           path: |
             ~/.cache/ms-playwright
