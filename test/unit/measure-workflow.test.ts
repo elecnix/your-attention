@@ -38,13 +38,15 @@ describe('production', () => {
   });
   it('gives wrangler the generated file, in every call that deploys or sets a secret', () => {
     const run = commands(job());
-    for (const m of run.matchAll(/wrangler (deploy|secret put|delete)[^\n]*/g)) assert.match(m[0], /-c wrangler\.measure\.jsonc/, m[0]);
+    const calls = [...run.matchAll(/"\$MEASURE_WRANGLER" (deploy|secret put|delete)[^\n]*/g)];
+    assert.equal(calls.length, 2, 'a deploy and a secret put');
+    for (const m of calls) assert.match(m[0], /-c wrangler\.measure\.jsonc/, m[0]);
     assert.doesNotMatch(run, /sed -i/);
   });
   it('checks the generated file before each wrangler call', () => {
     const run = commands(job());
-    assert.ok(run.indexOf('measure-sealed.ts check') < run.indexOf('wrangler deploy'));
-    assert.ok(run.lastIndexOf('measure-sealed.ts check') < run.indexOf('wrangler secret put'));
+    assert.ok(run.indexOf('measure-sealed.ts check') < run.indexOf('MEASURE_WRANGLER" deploy'));
+    assert.ok(run.lastIndexOf('measure-sealed.ts check') < run.indexOf('MEASURE_WRANGLER" secret put'));
   });
   it('uses the measurement\'s own token and no other', () => {
     assert.match(job(), /CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.CLOUDFLARE_MEASURE_TOKEN \}\}/);
@@ -60,6 +62,38 @@ describe('the generated file', () => {
     for (const bad of [{ name: 'app' }, { name: 'your-attention-measure-' }, { name: 'your-attention-measure-1', r2_buckets: [] }, { name: 'your-attention-measure-1', routes: ['x'] }, { name: 'your-attention-measure-1', x: 'your-attention-files' }]) {
       assert.throws(() => assertGeneratedConfig(JSON.stringify(bad), prod), /refusing|names|binds/, JSON.stringify(bad));
     }
+  });
+});
+
+describe('the token', () => {
+  const steps = (): string[] => job().split(/\n {6}- /).slice(1);
+  it('is on no job-level env, and on no step that installs or builds the ref', () => {
+    const jobEnv = job().slice(job().indexOf('    env:\n'), job().indexOf('    steps:'));
+    assert.doesNotMatch(jobEnv, /CLOUDFLARE_API_TOKEN|CLOUDFLARE_ACCOUNT_ID|CLOUDFLARE_MEASURE_TOKEN/);
+    for (const step of steps()) {
+      if (/npm ci|npm run|npm install/.test(commands(step))) assert.doesNotMatch(step, /CLOUDFLARE_|secrets\./, step.split('\n')[0]);
+    }
+  });
+  it('is on the steps that call Cloudflare', () => {
+    for (const name of ['prepare', 'deploy', 'set the inbox address key', 'measure', 'delete the staging resources']) {
+      const step = steps().find((x) => x.includes(`name: ${name}`) || x.includes(name))!;
+      assert.ok(step, name);
+      assert.match(step, /CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.CLOUDFLARE_MEASURE_TOKEN \}\}/, name);
+    }
+  });
+  it('runs wrangler from this workflow\'s own checkout, never the ref\'s node_modules', () => {
+    const run = commands(job());
+    assert.doesNotMatch(run, /\bnpx\b/);
+    assert.match(job(), /MEASURE_WRANGLER: \$\{\{ github\.workspace \}\}\/tool\/node_modules\/\.bin\/wrangler/);
+    for (const m of run.matchAll(/wrangler\b[^\n]*/g)) assert.ok(/MEASURE_WRANGLER|measure-sealed|MEASURE/.test(m[0]) || !/^wrangler (deploy|secret|tail)/.test(m[0]), m[0]);
+  });
+  it('installs the tools of the workflow before it installs the ref', () => {
+    const run = job();
+    assert.ok(run.indexOf('working-directory: tool') < run.indexOf('name: install the ref'));
+  });
+  it('builds the ref before anything writes a secret to the runner', () => {
+    const run = job();
+    assert.ok(run.indexOf('npm run cloudflare:build') < run.indexOf('measure-sealed.ts prepare'));
   });
 });
 

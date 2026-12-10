@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { cpuLimit, createNamespace, deleteNamespace, deleteWorker, plan, type Account } from '../../scripts/measure-sealed-cf.ts';
+import { cpuLimit, createNamespace, deleteNamespace, deleteWorker, plan, sweep, type Account } from '../../scripts/measure-sealed-cf.ts';
 
 function account(answer: (method: string, url: string) => { status: number; body?: unknown }) {
   const calls: { method: string; url: string }[] = [];
@@ -63,5 +63,29 @@ describe('reading', () => {
   it('never puts the token in an error', async () => {
     const { a } = account(() => ({ status: 500, body: { errors: [{ message: 'boom' }] } }));
     await assert.rejects(createNamespace(a, 'your-attention-measure-7'), (e: Error) => !e.message.includes('tok') && /500: boom/.test(e.message));
+  });
+});
+
+describe('the sweep of leftovers', () => {
+  it('deletes only Workers and namespaces of the measurement, and leaves the rest and names the guard refuses', async () => {
+    const gone = new Set<string>();
+    const { a, calls } = account((m, u) => {
+      if (m === 'GET' && u.endsWith('/workers/scripts')) return { status: 200, body: { result: [{ id: 'app' }, { id: 'telemetry' }, { id: 'your-attention-measure-11' }, { id: 'your-attention-measure-' }, { id: 'your-attention-measure-Bad_Name' }] } };
+      if (m === 'GET' && u.includes('/storage/kv/namespaces?')) return { status: 200, body: { result: [{ id: 'k1', title: 'prod-invites' }, { id: 'k2', title: 'your-attention-measure-11' }] } };
+      if (m === 'DELETE') { gone.add(u); return { status: 200 }; }
+      if (m === 'GET' && u.includes('/settings')) return { status: 404 };
+      return { status: 200 };
+    });
+    const r = await sweep(a);
+    assert.deepEqual(r.left.sort(), ['your-attention-measure-', 'your-attention-measure-Bad_Name']);
+    assert.ok(r.deleted.some((d) => /Worker your-attention-measure-11/.test(d)));
+    assert.ok(r.deleted.some((d) => /KV namespace your-attention-measure-11/.test(d)));
+    const deletes = calls.filter((c) => c.method === 'DELETE').map((c) => c.url);
+    assert.ok(deletes.every((u) => /your-attention-measure-11|\/k2$/.test(u)), deletes.join(' '));
+    assert.ok(!deletes.some((u) => /\/app|telemetry|k1/.test(u)));
+  });
+  it('says nothing was found when nothing is left', async () => {
+    const { a } = account((m, u) => ({ status: 200, body: { result: [] } }));
+    assert.deepEqual(await sweep(a), { deleted: [], left: [] });
   });
 });

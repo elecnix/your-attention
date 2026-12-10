@@ -1,7 +1,7 @@
 // The Cloudflare calls of the staging measurement (#534): make and delete its KV namespace and its Worker, and read the
 // plan and the CPU limit the deploy got. Each takes `fetch`, so a unit test answers for the API. Every delete refuses a
 // name that does not start with your-attention-measure-, and a name that is not found counts as already deleted.
-import { assertStagingName } from './measure-sealed-lib.ts';
+import { assertStagingName, STAGING_PREFIX } from './measure-sealed-lib.ts';
 
 export interface Account { fetch: typeof fetch; accountId: string; token: string }
 
@@ -77,4 +77,27 @@ export async function plan(a: Account): Promise<string> {
   const r = await api(a, 'GET', '/subscriptions');
   const names = r.status === 200 ? ((r.json?.result ?? []) as { rate_plan?: { public_name?: string } }[]).map((s) => s.rate_plan?.public_name ?? '').filter((n) => /worker/i.test(n)) : [];
   return names.length ? names.join(', ') : 'not readable with this token (the deploy ran in the account that production uses)';
+}
+
+/**
+ * Deletes what an earlier run left, such as a Worker or a KV namespace from a run that was cancelled or crashed before its
+ * teardown. Only names that pass the same guard as every delete go. A name with the prefix that the guard refuses is
+ * reported and left alone.
+ */
+export async function sweep(a: Account): Promise<{ deleted: string[]; left: string[] }> {
+  const scripts = await api(a, 'GET', '/workers/scripts');
+  if (scripts.status !== 200) fail('listing Workers', scripts);
+  const spaces = await api(a, 'GET', '/storage/kv/namespaces?per_page=100');
+  if (spaces.status !== 200) fail('listing KV namespaces', spaces);
+  const names = new Set<string>([
+    ...((scripts.json.result ?? []) as { id?: string }[]).map((s) => s.id ?? ''),
+    ...((spaces.json.result ?? []) as { title?: string }[]).map((n) => n.title ?? ''),
+  ].filter((n) => n.startsWith(STAGING_PREFIX)));
+  const deleted: string[] = [];
+  const left: string[] = [];
+  for (const name of names) {
+    try { assertStagingName(name); } catch { left.push(name); continue; }
+    deleted.push(await deleteWorker(a, name), await deleteNamespace(a, name));
+  }
+  return { deleted: deleted.filter((d) => !/already gone/.test(d)), left };
 }

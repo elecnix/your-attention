@@ -9,7 +9,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { cpuLimit, createNamespace, deleteNamespace, deleteWorker, plan, putInvite, type Account } from './measure-sealed-cf.ts';
+import { cpuLimit, createNamespace, deleteNamespace, deleteWorker, plan, putInvite, sweep, type Account } from './measure-sealed-cf.ts';
 import { assertGeneratedConfig, CARDS, joinCpu, parseTail, productionNames, readJsonc, redact, stagingConfig, summarize, tailArgs, verdict, type Sample } from './measure-sealed-lib.ts';
 import { createInbox, measure, seed, type Deps, type Options } from './measure-sealed-run.ts';
 import { clientHandlesFrame, judgeSocket, notRun, parseTailRequests, runSocketChecks, socketTable, type SocketFacts } from './measure-sealed-socket.ts';
@@ -23,12 +23,17 @@ const env = (name: string): string => {
 const mask = (v: string): void => console.log(`::add-mask::${v}`);
 const STATE = (): string => `${env('RUNNER_TEMP')}/measure-state.json`;
 const CONFIG = 'wrangler.measure.jsonc';
-const account = (): Account => ({ fetch, accountId: env('CLOUDFLARE_ACCOUNT_ID'), token: env('CLOUDFLARE_API_TOKEN') });
+/** In `run`, the token moves here and leaves the environment before the ref's client loads. */
+let held: string | undefined;
+const account = (): Account => ({ fetch, accountId: env('CLOUDFLARE_ACCOUNT_ID'), token: held ?? env('CLOUDFLARE_API_TOKEN') });
 const production = (): string[] => productionNames(readJsonc(fs.readFileSync('wrangler.jsonc', 'utf8')));
 const state = (): { runId: string; name: string; kv: string; invite: string; inboxIdSecret: string; key: string; deleted: string[] } => JSON.parse(fs.readFileSync(STATE(), 'utf8'));
 const summary = (md: string): void => { if (process.env['GITHUB_STEP_SUMMARY']) fs.appendFileSync(process.env['GITHUB_STEP_SUMMARY'], `${md}\n`); else console.log(md); };
 
 async function prepare(): Promise<void> {
+  // A cancelled or crashed run leaves its Worker and namespace behind, so every run starts by deleting what it finds.
+  const swept = await sweep(account());
+  summary(`Leftovers of earlier runs: ${swept.deleted.length ? `deleted ${swept.deleted.join(', ')}` : 'none found'}${swept.left.length ? `. Left alone, since the name guard refuses them: ${swept.left.join(', ')}` : ''}.`);
   const runId = `${env('GITHUB_RUN_ID')}${process.env['GITHUB_RUN_ATTEMPT'] ?? '1'}`.replace(/[^a-z0-9]/g, '');
   const name = `your-attention-measure-${runId}`;
   const kv = await createNamespace(account(), name);
@@ -61,7 +66,11 @@ async function run(): Promise<void> {
   // The tail starts first, so it holds an event for every request below. Its output goes to a file and never to the log,
   // since an event can hold a request address, and stderr is dropped for the same reason.
   const tailLog = `${env('RUNNER_TEMP')}/tail.jsonl`;
-  const tail = spawn('npx', tailArgs(s.name), { env: process.env, stdio: ['ignore', fs.openSync(tailLog, 'w'), 'ignore'] });
+  // The wrangler of the workflow's own checkout, and the only child that holds the token. The environment loses the token
+  // before the ref's client loads, so the ref's code finds none in it.
+  held = env('CLOUDFLARE_API_TOKEN');
+  delete process.env['CLOUDFLARE_API_TOKEN'];
+  const tail = spawn(env('MEASURE_WRANGLER'), tailArgs(s.name), { env: { ...process.env, CLOUDFLARE_API_TOKEN: held }, stdio: ['ignore', fs.openSync(tailLog, 'w'), 'ignore'] });
   await delay(15000);
 
   const sealed = await createInbox(d, o, 'sealed');

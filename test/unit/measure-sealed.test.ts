@@ -124,7 +124,7 @@ describe('redaction', () => {
 
 describe('the tail', () => {
   it('tails only a Worker of this measurement', () => {
-    assert.deepEqual(tailArgs('your-attention-measure-7'), ['wrangler', 'tail', 'your-attention-measure-7', '--format', 'json']);
+    assert.deepEqual(tailArgs('your-attention-measure-7'), ['tail', 'your-attention-measure-7', '--format', 'json']);
     for (const name of ['app', 'telemetry', 'your-attention-measure-', 'your-attention-measure-1 app']) assert.throws(() => tailArgs(name), /refusing/, name);
   });
   it('writes its output to a file and drops its errors, never to the job log', () => {
