@@ -121,3 +121,45 @@ describe('a plaintext secret file in a home', () => {
     } finally { done(); }
   });
 });
+
+describe('the inbox key in a home', () => {
+  const KEY = 'K'.repeat(42) + 'g';
+  const keyHome = (files: Record<string, string>, modes: Record<string, number> = {}) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-key-files-'));
+    for (const [file, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+      fs.writeFileSync(path.join(dir, file), text, { mode: modes[file] ?? 0o600 });
+      fs.chmodSync(path.join(dir, file), modes[file] ?? 0o600);
+    }
+    return { dir, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
+  };
+
+  it('passes a key that sits in client.json, mode 0600, and nowhere else', () => {
+    const h = keyHome({ 'client.json': JSON.stringify({ url: 'https://a', token: 't', key: KEY }), 'claude-channel.log': 'connected\n' });
+    try {
+      assert.deepEqual(check(h.dir).stale, []);
+    } finally {
+      h.done();
+    }
+  });
+
+  it('fails a key in a log a session wrote, and the report names the file, never the key', () => {
+    const h = keyHome({ 'owner.json': JSON.stringify({ url: 'https://a', token: 't', key: KEY }), 'logs/pi-extension.log': `opened with ${KEY}\n` });
+    try {
+      const r = check(h.dir);
+      assert.deepEqual(r.stale.map((s) => [s.file, s.kind]), [['logs/pi-extension.log', 'inbox key outside its pairing']]);
+      assert.equal(r.lines.join('\n').includes(KEY), false);
+    } finally {
+      h.done();
+    }
+  });
+
+  it('fails a pairing file that holds a key and that other users can read', { skip: process.platform === 'win32' }, () => {
+    const h = keyHome({ 'client.json': JSON.stringify({ url: 'https://a', token: 't', key: KEY }) }, { 'client.json': 0o644 });
+    try {
+      assert.deepEqual(check(h.dir).stale.map((s) => [s.file, s.kind]), [['client.json', 'inbox key file mode']]);
+    } finally {
+      h.done();
+    }
+  });
+});
