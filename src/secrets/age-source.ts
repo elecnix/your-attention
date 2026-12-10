@@ -94,7 +94,7 @@ export function ageSource(options: AgeSourceOptions): SecretSource {
       // A plaintext key, or one the Secure Enclave releases without a fingerprint, is refused here, with its sentence.
       try { readIdentity(identity); } catch (e) { return { status: 'off', reason: (e as Error).message }; }
       // The key is nothing without the plugin that drives the hardware, which is what asks for the fingerprint.
-      try { await run(options.plugin ?? 'age-plugin-se', ['--help']); }
+      try { await run(options.plugin ?? 'age-plugin-se', ['--help'], { env }); }
       catch { return { status: 'off', reason: 'age-plugin-se is not installed, or not on the PATH, so nothing can ask the Secure Enclave for the fingerprint that opens this identity' }; }
       if (dirs.length === 0) return { status: 'off', reason: 'no folder of age files is set; add one with `your-attention secret age dir add <dir>`' };
       if (!dirs.some((d) => fs.existsSync(d))) return { status: 'off', reason: `none of its folders exists: ${dirs.join(', ')}` };
