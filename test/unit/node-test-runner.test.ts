@@ -1,17 +1,14 @@
 // `node --test` reports 0 tests and exits 0 when its pattern selects no file, so every test script goes through
 // scripts/node-test.ts, which fails on an empty selection.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { nestedNode } from '../nested-node.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const runner = path.join(ROOT, 'scripts', 'node-test.ts');
-// A test process passes NODE_TEST_CONTEXT to its children, which makes a nested `node --test` report to it instead of stdout.
-const env = { ...process.env, NODE_TEST_CONTEXT: undefined };
-const run = (...args: string[]) =>
-  spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', runner, ...args], { cwd: ROOT, encoding: 'utf8', env });
+const run = (...args: string[]) => nestedNode([runner, ...args]);
 
 describe('the test runner', () => {
   it('fails when a pattern selects no test file', () => {
@@ -58,5 +55,44 @@ describe('the test runner', () => {
     for (const name of ['test:unit', 'test:integration', 'test:cloudflare']) {
       assert.match(scripts[name] ?? '', /scripts\/node-test\.ts/, `${name} goes through scripts/node-test.ts`);
     }
+  });
+
+  it('ends the integration tier on a named failure, never on the job limit', () => {
+    const scripts: Record<string, string> = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).scripts;
+    const integration = scripts['test:integration'] ?? '';
+    // A file whose process holds a server or a socket never ends on its own, and `node --test` waits for it.
+    assert.match(integration, / --test-force-exit /);
+    // A test or a hook that never settles fails after this long, by its name. The slowest suite takes about 47 s.
+    const timeout = Number(/ --test-timeout=(\d+) /.exec(integration)?.[1]);
+    assert.ok(timeout >= 60_000 && timeout <= 180_000, `the integration tier gives each test ${timeout} ms`);
+  });
+
+  it('ends a test that never settles with its name, under the integration flags', () => {
+    // The run is killed after 30 seconds, so a runner that the flags no longer end fails this test instead of holding the tier.
+    const result = nestedNode([runner, '--test-reporter=tap', '--test-force-exit', '--test-timeout=1000', '--', 'test/fixtures/harness/never-ends.fixture.ts'], 30_000);
+    assert.equal(result.signal, null, `the runner did not end within 30 seconds, so it was killed. It printed: ${result.stdout}${result.stderr}`);
+    assert.equal(result.status, 1, result.stderr);
+    // Node 26 names the test that timed out. Node 22 times out the whole file and names the file by its path, which on
+    // Windows TAP writes with each backslash doubled.
+    assert.match(result.stdout, /^not ok 1 - (waits on an answer that never comes|test[\\/]+fixtures[\\/]+harness[\\/]+never-ends\.fixture\.ts)\r?$/m);
+    assert.match(result.stdout, /test timed out after 1000ms/);
+  });
+
+  it('keeps the integration harness out of the unit tier, whose files share one process', () => {
+    // The harness fails a process that exits with a server listening. The unit tier runs every file in one process, so
+    // a unit file that imports the harness would have it judge the servers of every other unit file.
+    // Any quoted specifier that ends at the harness counts, so a static or dynamic import in either quote style is caught.
+    // The shared helpers in test/ count too, because a unit file that imports one of them loads what it imports.
+    const loadsHarness = (source: string) => /['"`][^'"`]*integration\/harness\.ts['"`]/.test(source);
+    for (const form of [`from '../integration/harness.ts'`, `from "../integration/harness.ts"`, `await import('../integration/harness.ts')`, `from './integration/harness.ts'`]) {
+      assert.ok(loadsHarness(form), `the check reads ${form} as loading the harness`);
+    }
+    assert.ok(!loadsHarness(`from '../frames.ts'`));
+    const unit = fs.readdirSync(path.join(ROOT, 'test', 'unit'), { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.ts')).map((f) => path.join('test', 'unit', f));
+    const helpers = fs.readdirSync(path.join(ROOT, 'test')).filter((f) => f.endsWith('.ts')).map((f) => path.join('test', f));
+    // This file names the harness in the samples above, and doesn't import it.
+    const self = path.join('test', 'unit', 'node-test-runner.test.ts');
+    const importing = [...unit, ...helpers].filter((f) => f !== self && loadsHarness(fs.readFileSync(path.join(ROOT, f), 'utf8')));
+    assert.deepEqual(importing, []);
   });
 });
