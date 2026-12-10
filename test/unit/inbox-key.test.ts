@@ -15,7 +15,7 @@ const KEY = 'A'.repeat(42) + 'Q';
 test('a key is 43 characters of base64url, and nothing else is', () => {
   assert.equal(isInboxKey(KEY), true);
   assert.equal(isInboxKey(Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url')), true);
-  for (const bad of ['', 'A'.repeat(42), 'A'.repeat(44), `${'A'.repeat(42)}+`, `${'A'.repeat(42)}=`, 42, undefined]) assert.equal(isInboxKey(bad), false, String(bad));
+  for (const bad of ['', 'A'.repeat(42), 'A'.repeat(44), `${'A'.repeat(42)}+`, `${'A'.repeat(42)}=`, 'W'.repeat(43), 42, undefined]) assert.equal(isInboxKey(bad), false, String(bad));
 });
 
 test('an address carries the key after the #, and the address before it is the inbox', () => {
@@ -32,9 +32,9 @@ test('the key for an inbox comes from the pairing file whose address is that inb
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-key-'));
   try {
     fs.writeFileSync(path.join(home, 'client.json'), JSON.stringify({ url: 'https://a.example/i/1/', token: 't', key: KEY }));
-    fs.writeFileSync(path.join(home, 'owner.json'), JSON.stringify({ url: 'https://b.example/i/2', token: 'o', key: 'B'.repeat(43) }));
+    fs.writeFileSync(path.join(home, 'owner.json'), JSON.stringify({ url: 'https://b.example/i/2', token: 'o', key: 'B'.repeat(42) + 'A' }));
     assert.equal(keyForUrl('https://a.example/i/1', home), KEY);
-    assert.equal(keyForUrl('https://b.example/i/2/', home), 'B'.repeat(43));
+    assert.equal(keyForUrl('https://b.example/i/2/', home), 'B'.repeat(42) + 'A');
     assert.equal(keyForUrl('https://c.example/i/3', home), undefined);
     fs.writeFileSync(path.join(home, 'client.json'), JSON.stringify({ url: 'https://a.example/i/1', token: 't', key: 'not a key' }));
     assert.equal(keyForUrl('https://a.example/i/1', home), undefined);
@@ -94,7 +94,7 @@ test('an inbox that stays locked after the open ends the request, never a loop',
 
 test('a wrong key is refused in one sentence that never holds the key', async () => {
   const stub = await sealedStub({ key: KEY });
-  const wrong = 'W'.repeat(43);
+  const wrong = 'W'.repeat(42) + 'A';
   try {
     const opener = new InboxOpener('agent-token', wrong);
     const err = await opener.fetch(stub.url, '/v1/cards', { method: 'GET' }).catch((e: unknown) => e);
@@ -153,7 +153,7 @@ test('before a stream connects, a locked inbox is opened, and one without a key 
     assert.equal(stub.locked, true);
     assert.equal(await new InboxOpener('agent-token', KEY).openIfLocked(stub.url), 'opened');
     assert.equal(stub.locked, false);
-    await assert.rejects(new InboxOpener('agent-token', 'W'.repeat(43)).openIfLocked((stub.lock(), stub.url)), KeyRefused);
+    await assert.rejects(new InboxOpener('agent-token', 'W'.repeat(42) + 'A').openIfLocked((stub.lock(), stub.url)), KeyRefused);
   } finally {
     await stub.close();
   }
@@ -190,7 +190,7 @@ test('login refuses a wrong key and keeps nothing', async () => {
   try {
     const before = JSON.stringify({ url: stub.url, token: 'agent-token' });
     fs.writeFileSync(path.join(home, 'client.json'), before);
-    await assert.rejects(login(`${stub.url}#k=${'W'.repeat(43)}`, home), KeyRefused);
+    await assert.rejects(login(`${stub.url}#k=${'W'.repeat(42) + 'A'}`, home), KeyRefused);
     assert.equal(fs.readFileSync(path.join(home, 'client.json'), 'utf8'), before);
   } finally {
     await stub.close();

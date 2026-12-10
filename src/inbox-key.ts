@@ -11,8 +11,10 @@ import { homeDir, writePrivate } from './node/home.ts';
 /** 32 random bytes, written as 43 characters of base64url. */
 const KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
+/** Whether `v` is a key as the inbox reads one: 43 characters of base64url that decode to 32 bytes and encode back to
+ * the same text, so the last character carries no stray bits. */
 export function isInboxKey(v: unknown): v is string {
-  return typeof v === 'string' && KEY_PATTERN.test(v);
+  return typeof v === 'string' && KEY_PATTERN.test(v) && Buffer.from(v, 'base64url').toString('base64url') === v;
 }
 
 /** What a client without the key reads, in one sentence that names both ways to get it. */
@@ -112,7 +114,8 @@ export class InboxOpener {
           ...(signal ? { signal } : {}),
         });
         await res.body?.cancel();
-        if (res.status === 403) throw new KeyRefused(url);
+        // 403 is another inbox's key, and 400 a text that is no key at all: either way this machine's key is wrong.
+        if (res.status === 403 || res.status === 400) throw new KeyRefused(url);
         if (res.status === 409) throw new Error(`The inbox at ${url} is not sealed, so it takes no key.`);
         if (res.status === 401) throw new Error(`The inbox at ${url} refused this machine's token, so pair again with \`your-attention pair ${url}\`.`);
         if (!res.ok) throw new Error(`POST /v1/key/open: ${res.status}`);
