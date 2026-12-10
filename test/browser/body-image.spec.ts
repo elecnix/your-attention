@@ -27,6 +27,11 @@ async function picture(page: Page, width: number, height: number): Promise<strin
 
 const box = async (locator: ReturnType<Page['locator']>) => (await locator.boundingBox())!;
 
+/** Waits until every picture of the body has decoded, so its box is the picture's own and not an empty one. */
+async function loaded(page: Page): Promise<void> {
+  await page.waitForFunction(() => [...document.querySelectorAll('.body-image img')].every((i) => i.complete && i.naturalWidth > 0));
+}
+
 /** The card's top, as it draws, for the picture a pull request shows of the change. */
 async function shot(page: Page, name: string): Promise<void> {
   const dir = path.join('test-results', 'body-image');
@@ -51,6 +56,7 @@ test('an Image draws its attachment uncropped at its own size, and a width sets 
   await inbox.openCard(page, 'Pictures in the body');
   const images = page.locator('.card-body .body-image img');
   await expect(images).toHaveCount(3);
+  await loaded(page);
   const column = await box(page.locator('.card-body'));
   const [qr, wide, tall] = [await box(images.nth(0)), await box(images.nth(1)), await box(images.nth(2))];
   // The width prop: 240 pixels exactly.
@@ -131,6 +137,7 @@ test('at 390 pixels in the dark theme every picture fits the card, and nothing s
   await inbox.openCard(page, 'Pictures on a phone');
   const images = page.locator('.card-body .body-image img');
   await expect(images).toHaveCount(2);
+  await loaded(page);
   const card = page.locator('.focus-card').first();
   const column = await box(page.locator('.card-body'));
   for (const img of [await box(images.nth(0)), await box(images.nth(1))]) {
