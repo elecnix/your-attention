@@ -5,7 +5,7 @@ import { describe, it } from 'node:test';
 import { FakeSocket, call, init, openSocket, runtime } from './object-harness.ts';
 import { encodeKey } from '../../src/core/store-seal.ts';
 
-const { LOCKED_CLOSE } = await import('../../src/cloudflare/inbox-object.ts');
+const { LOCKED_FRAME } = await import('../../src/cloudflare/inbox-object.ts');
 const { PURGE_AFTER_MS } = await import('../../src/core/inbox.ts');
 
 type Obj = ReturnType<ReturnType<typeof runtime>['make']>;
@@ -136,17 +136,40 @@ describe('a sealed hosted inbox', () => {
     assert.equal((await call(woken, 'POST', '/v1/key/open', owner, { key })).status, 204);
   });
 
-  it('serves no socket while locked, and closes each socket it held when it wakes without the key', async () => {
+  it('keeps each socket through a lock, answers a message on it with the locked frame, and serves it again once opened', async () => {
     const { rt, obj, owner, key } = await sealed();
     assert.equal((await openSocket(obj, 'agent=s1', owner)).status, 200);
     const held = rt.sockets[0]!;
     const woken = rt.make();
-    assert.equal(held.closed, LOCKED_CLOSE);
+    assert.equal(held.closed, undefined, 'a lock closes no socket');
     const refused = await openSocket(woken, 'agent=s1', owner);
     assert.equal(refused.status, 428);
     assert.equal(((await refused.json()) as { need?: string }).need, 'key');
+    held.sent = [];
+    await woken.webSocketMessage(held as never, JSON.stringify({ type: 'ack', card: 'x' }));
+    assert.deepEqual(held.sent, [LOCKED_FRAME]);
+    assert.equal(held.closed, undefined);
     assert.equal((await call(woken, 'POST', '/v1/key/open', owner, { key })).status, 204);
-    assert.equal((await openSocket(woken, 'agent=s1', owner)).status, 200);
+    held.sent = [];
+    assert.equal((await call(woken, 'POST', '/v1/cards', owner, { id: 'after', agent: 's1', title: 'after the open', options: [{ id: 'o1', label: 'Yes' }] })).status, 201);
+    await call(woken, 'POST', '/v1/cards/after/answer', owner, { values: { choice: 'o1' } });
+    assert.ok(held.events().some((e) => e.card?.id === 'after'), 'the socket that stayed connected gets the answer after the open');
+  });
+
+  it('opens no row to open the inbox, and only the rows of a card it closes for an expiry that passed', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
+    const { rt, obj: first, owner, key } = await sealed();
+    for (let i = 0; i < 50; i++) await call(first, 'POST', '/v1/cards', owner, { id: `n${i}`, agent: 's1', title: `card ${i}`, options: [{ id: 'o1', label: 'Yes' }] });
+    const vaultOf = (o: Obj) => (o as unknown as { vault: { openedRows: number } }).vault;
+    let obj = rt.make();
+    assert.equal((await call(obj, 'POST', '/v1/key/open', owner, { key })).status, 204);
+    assert.equal(vaultOf(obj).openedRows, 0, 'the open opened rows');
+    await call(obj, 'POST', '/v1/cards', owner, { id: 'due', agent: 's1', title: 'expires', options: [{ id: 'o1', label: 'Yes' }], expiresAt: Date.now() + 60_000 });
+    t.mock.timers.setTime(1_000_000_000 + 3_600_000);
+    obj = rt.make();
+    assert.equal((await call(obj, 'POST', '/v1/key/open', owner, { key })).status, 204);
+    const opened = vaultOf(obj).openedRows;
+    assert.ok(opened > 0 && opened <= 6, `the expiry at the open opened ${opened} rows`);
   });
 
   it('finds with the search in memory what it found with the full-text table, and keeps no such table', async () => {
@@ -258,22 +281,27 @@ describe('a sealed hosted inbox', () => {
     assert.equal(card.closed?.at, expiresAt);
   });
 
-  it('stores each write sealed before it answers, and a failed write fails the request and drops what memory held', async () => {
+  it('stores each write sealed within the call that makes it, and a failed write fails the request and leaves memory as storage has it', async () => {
     const { rt, obj, owner } = await sealed();
     assert.equal((await call(obj, 'POST', '/v1/cards', owner, { id: 'w1', agent: 's1', title: 'stored before the answer' })).status, 201);
     const row = rt.db.prepare("SELECT COUNT(*) AS n FROM docs WHERE collection = 'cards'").get() as { n: number };
     assert.equal(row.n, 1);
-    // A write that fails at the database: the request fails, and the inbox forgets its key and the rows it held.
-    const subtle = crypto.subtle;
-    const encrypt = subtle.encrypt.bind(subtle);
-    (subtle as { encrypt: unknown }).encrypt = async () => { throw new Error('the seal failed'); };
+    // A write that fails at the database: the request fails, as on an inbox that is not sealed.
+    const prepare = rt.db.prepare.bind(rt.db);
+    let failed = false;
+    rt.db.prepare = ((q: string) => {
+      if (!failed && /^INSERT INTO docs/.test(q)) { failed = true; throw new Error('disk full'); }
+      return prepare(q);
+    }) as typeof rt.db.prepare;
     try {
       assert.equal((await call(obj, 'POST', '/v1/cards', owner, { id: 'w2', agent: 's1', title: 'not stored' })).status, 500);
     } finally {
-      (subtle as { encrypt: unknown }).encrypt = encrypt;
+      rt.db.prepare = prepare;
     }
-    assert.equal((await info(obj)).locked, true);
-    assert.equal((await call(obj, 'GET', '/v1/cards/w1', owner)).status, 428);
+    assert.ok(failed);
+    assert.equal((await info(obj)).locked, false);
+    assert.equal((await call(obj, 'GET', '/v1/cards/w2', owner)).status, 404, 'memory holds no card that storage lacks');
+    assert.equal((await call(obj, 'GET', '/v1/cards/w1', owner)).status, 200);
   });
 
   it('sends a socket frame only after the rows it speaks of are stored', async () => {
@@ -320,15 +348,15 @@ describe('a sealed hosted inbox', () => {
     await send(obj, 'POST', '/v1/key/open', { key: `${key.slice(0, 42)}A` === key ? `${key.slice(0, 42)}B` : `${key.slice(0, 42)}A` });
     await send(obj, 'POST', '/v1/key/open', { key });
     await obj.alarm();
-    // A write that fails logs its failure, and the line names no key.
-    const subtle = crypto.subtle as { encrypt: unknown };
-    const encrypt = subtle.encrypt;
-    subtle.encrypt = async () => { throw new Error('the seal failed'); };
-    try { await send(obj, 'POST', '/v1/cards', { id: 'k2', agent: 's1', title: 'q' }); } finally { subtle.encrypt = encrypt; }
+    // A row that does not open names no key in its error.
+    rt.db.prepare("UPDATE docs SET value = json_set(value, '$.sealed', 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA') WHERE collection = 'cards'").run();
+    obj = rt.make();
+    await send(obj, 'POST', '/v1/key/open', { key });
+    await send(obj, 'GET', '/v1/cards/k1');
     const raw = Buffer.from(key, 'base64url');
     const forms = [key, raw.toString('base64'), raw.toString('hex')];
     for (const text of [...lines, ...points, ...bodies]) for (const f of forms) assert.ok(!text.includes(f), `a log line, response or data point holds the key: ${text.slice(0, 80)}`);
-    assert.ok(lines.some((l) => l.includes('sealed-write-failed')), 'the failed write was logged');
+    assert.ok(bodies.some((b) => b.startsWith('500')), 'the row that did not open failed its request');
   });
 
   it('behaves as before on an inbox that is not sealed', async () => {

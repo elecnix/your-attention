@@ -2,30 +2,34 @@
 // the person gets from it.
 //
 // An inbox that is not sealed passes every call to the Durable Object's SQLite and to R2, as it always did. A sealed
-// inbox has three states. Locked: the object woke without the key, so it can read the readable fields of each row and
-// delete rows, and nothing else. Open: a client sent the key, every sealed row was opened into memory, and reads and
-// writes run on that memory synchronously, as `Storage` requires, while each write is sealed and stored by `flush`
-// before the object answers a request or sends a frame. Opening: the rows are being opened.
+// inbox is locked or open. Locked: the object woke without the key, so it reads the readable fields of a row and
+// deletes rows, and nothing else. Open: a client sent the key, and each call opens or seals its own row inside the call,
+// synchronously, as `Storage` requires, with node:crypto (row-seal.ts). A row stays opened in memory once read, and a
+// collection opens whole the first time it is listed, until the object locks. A write stores its ciphertext in the
+// same call, so the platform's output gate holds each answer and frame until that write is stored, as on an inbox
+// that is not sealed.
 //
-// The key, the keys derived from it and the plaintext rows live in this object's memory only. `lock` drops all of
-// them, which is what happens when a write fails, and the object rebuilds both from storage at the next open.
+// The key, the keys derived from it and the opened rows live in this object's memory only. An object that sleeps loses
+// them, and `lock` drops them.
 import type { Answer, Card } from '../core/types.ts';
 import type { BlobStore, Collection, SearchHit, Storage } from '../core/storage.ts';
 import { rowsOf } from '../core/storage.ts';
 import type { CardSummary } from '../core/summary.ts';
 import { same, toBase64 } from '../core/crypto.ts';
-import { InboxKeys, KeyNeeded, fromBase64, keyCheck, valuePlace } from '../core/store-seal.ts';
+import { InboxKeys, KeyNeeded, fromBase64, valuePlace } from '../core/store-seal.ts';
 import { MemorySearch } from './memory-search.ts';
+import { RowKeys, rowKeyCheck } from './row-seal.ts';
 import { DurableSqlStorage, type BucketLike, type SqlLike } from './storage.ts';
 
-/** Collections whose rows stay readable on a sealed inbox, because a locked inbox signs clients in and pairs with them,
- * and the one-time code keys are ciphertext already under a secret the inbox never holds. */
-const PLAIN = new Set<string>(['tokens', 'pairings', 'cleared', 'otpsealed']);
+/** Collections whose rows stay readable on a sealed inbox. A locked inbox signs clients in and pairs with them, the
+ * one-time code keys are ciphertext already under a secret the inbox never holds, and a `live` row holds only a card's
+ * ids, flags and deadlines, which the expiry at open reads without opening a row. */
+const PLAIN = new Set<string>(['tokens', 'pairings', 'cleared', 'otpsealed', 'live']);
 
 /** Rows of `meta` that stay readable: the inbox id, the markers that say a migration already ran, so a locked inbox
- * starts without reading a card, the usage counts, sign-in codes, and the purge's own bookkeeping, which a locked
- * alarm writes. */
-const PLAIN_META = new Set(['inbox-id', 'dialog-marked', 'priority-tag-removed', 'summaries', 'live-index', 'telemetry', 'uploaded-bytes', 'signin-guesses', 'purge-continue', 'pending-file-deletes']);
+ * starts without reading a card, the usage counts, sign-in codes, the purge's own bookkeeping, which a locked alarm
+ * writes, and the marker that a locked alarm told the sockets so. */
+const PLAIN_META = new Set(['inbox-id', 'dialog-marked', 'priority-tag-removed', 'summaries', 'live-index', 'telemetry', 'uploaded-bytes', 'signin-guesses', 'purge-continue', 'pending-file-deletes', 'locked-told']);
 const PLAIN_META_PREFIX = ['signin:', 'reads:'];
 
 /** The collection under which a sealed inbox keeps each card's searchable text, sealed like any other row. */
@@ -40,10 +44,10 @@ export function sealedRow(collection: string, id: string): boolean {
 }
 
 /** The collections a locked inbox looks up by card id. */
-const BY_CARD = new Set(['cards', 'answers', 'summaries', 'live']);
+const BY_CARD = new Set(['cards', 'answers', 'summaries']);
 
 /** The readable fields of a sealed row: a card's id, agent, priority, times, expiry and the ids of its files, an
- * answer's file ids, a summary's times, and a live row's card id. A locked inbox purges from these. Every other sealed row has none. */
+ * answer's file ids, and a summary's times. A locked inbox purges from these. Every other sealed row has none. */
 function readable(collection: string, value: unknown): Record<string, unknown> | undefined {
   const files = (list: { id?: string }[] | undefined) => (list ?? []).flatMap((f) => (f.id ? [{ id: f.id }] : []));
   if (collection === 'cards') {
@@ -58,8 +62,6 @@ function readable(collection: string, value: unknown): Record<string, unknown> |
     const s = value as CardSummary;
     return { id: s.id, agent: s.agent, priority: s.priority, createdAt: s.createdAt, updatedAt: s.updatedAt, answer: s.answer ? { savedAt: s.answer.savedAt } : undefined };
   }
-  // The live row of a card goes with the card, so a locked purge finds it by the card's id.
-  if (collection === 'live') return { id: (value as { id: string }).id };
   return undefined;
 }
 
@@ -73,7 +75,7 @@ interface Envelope {
 
 const isEnvelope = (v: unknown): v is Envelope => !!v && typeof v === 'object' && typeof (v as Envelope).sealed === 'string';
 
-type Mode = 'plain' | 'locked' | 'opening' | 'open';
+type Mode = 'plain' | 'locked' | 'open';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -84,29 +86,26 @@ export class SealedStorage implements Storage {
   /** What binds each value to this inbox, in its associated data. */
   private readonly place: string;
   private mode: Mode;
-  private keys: InboxKeys | undefined;
-  /** The opened rows, by collection then id, as JSON text in the order each id was first written. */
+  private rowKeys: RowKeys | undefined;
+  private fileKeys: InboxKeys | undefined;
+  /** The opened rows, by collection then id, as JSON text. A collection listed once holds every row, in write order. */
   private rows = new Map<string, Map<string, string>>();
-  /** The stored row id of each opened row, so a write or a delete needs no HMAC it already made. */
+  /** The collections opened whole. */
+  private whole = new Set<string>();
+  /** Rows read and found absent, as `collection\nid`, so a second read asks storage nothing. */
+  private absent = new Set<string>();
+  /** The stored id of each row, both ways, so a call makes each HMAC once. */
   private rowIds = new Map<string, string>();
-  private finder = new MemorySearch();
-  private texts = new Map<string, string>();
-  /** Rows written or deleted in memory and not stored yet, as `collection\nid`. */
-  private dirty = new Set<string>();
-  /** Plain rows that the seal replaces, deleted in the same turn the sealed rows are written. */
-  private sealing: { check: string; rows: { collection: string; id: string }[] } | undefined;
-  /** The chain of flushes: one at a time, so an older value never lands after a newer one. */
-  private tail: Promise<void> = Promise.resolve();
-  private flushing = 0;
-  /** Frames that wait for the rows they speak of to be stored. */
-  private waiting: (() => void)[] = [];
+  private idOfRow = new Map<string, string>();
+  /** The searchable texts, opened at the first search. */
+  private texts: Map<string, string> | undefined;
+  private finder: MemorySearch | undefined;
   /** Set inside `tolerate` on a locked store. */
   private building = false;
+  /** Set inside `skim`. */
+  private skimming = false;
   /** On a locked inbox, the stored id of each card, answer and summary, by the card id. */
   private lockedIds = new Map<string, string>();
-  private opening: Promise<void> | undefined;
-  /** Called when the store locks, with the reason, so the object closes what it cannot serve. */
-  onLock: (() => void) | undefined;
 
   constructor(sql: SqlLike, place: string) {
     this.sql = sql;
@@ -120,7 +119,10 @@ export class SealedStorage implements Storage {
   // ---- state ----
 
   get sealed(): boolean { return this.mode !== 'plain'; }
-  get locked(): boolean { return this.mode === 'locked' || this.mode === 'opening'; }
+  get locked(): boolean { return this.mode === 'locked'; }
+
+  /** How many rows this open opened, which a test reads to show what a request costs. */
+  get openedRows(): number { return this.rowKeys?.opened ?? 0; }
 
   private check(): string | undefined {
     const row = this.sql.exec("SELECT v FROM seal WHERE k = 'check'").toArray()[0];
@@ -138,8 +140,8 @@ export class SealedStorage implements Storage {
 
   /** The keys of an open inbox, which the file store seals with. */
   openKeys(): InboxKeys {
-    if (this.mode !== 'open' || !this.keys) throw new KeyNeeded();
-    return this.keys;
+    if (this.mode !== 'open' || !this.fileKeys) throw new KeyNeeded();
+    return this.fileKeys;
   }
 
   /** Run what a locked inbox does without its key: build the inbox, find the next purge, or purge. While `run` runs on a
@@ -154,186 +156,144 @@ export class SealedStorage implements Storage {
     }
   }
 
+  /** Run a reader that needs only the readable fields of cards, answers and summaries, such as the purge's deadline,
+   * so an open inbox lists those collections without opening their rows. A collection already opened lists whole. */
+  skim<T>(run: () => T): T {
+    this.skimming = true;
+    try {
+      return run();
+    } finally {
+      this.skimming = false;
+    }
+  }
+
   /** Forget the key and every opened row. The next open reads them again from storage. */
   lock(): void {
     if (this.mode === 'plain') return;
     this.mode = 'locked';
-    this.keys = undefined;
-    this.rows = new Map();
-    this.rowIds = new Map();
-    this.texts = new Map();
-    this.finder = new MemorySearch();
-    this.dirty.clear();
-    this.sealing = undefined;
-    this.opening = undefined;
-    // Frames that waited on rows which are now lost would speak of a write that never landed.
-    this.waiting = [];
+    this.rowKeys = undefined;
+    this.fileKeys = undefined;
+    this.forget();
     this.indexLocked();
-    this.onLock?.();
   }
 
-  /** Seal an inbox that is not sealed: open every row into memory, then store each one sealed, delete its plain copy
-   * and the full-text table, and store the key check, all in one turn. Files follow, in `sealFiles`. False when the
-   * inbox is sealed already, which a seal that overlapped this one and passed its await first can make it. */
+  private forget(): void {
+    this.rows = new Map();
+    this.whole = new Set();
+    this.absent = new Set();
+    this.rowIds = new Map();
+    this.idOfRow = new Map();
+    this.texts = undefined;
+    this.finder = undefined;
+  }
+
+  /** Seal an inbox that is not sealed: seal every row and search text, then, in one turn with no await, replace the
+   * plain rows and the full-text table with them and store the key check, so storage commits all of it or none. Files
+   * follow, in `SealedBlobs.sealExisting`. False when the inbox is sealed already, which a seal that overlapped this
+   * one and passed its await first can make it. */
   async seal(key: Uint8Array<ArrayBuffer>): Promise<boolean> {
     if (this.mode !== 'plain') return false;
-    const keys = await InboxKeys.derive(key);
-    const check = await keyCheck(key);
+    const fileKeys = await InboxKeys.derive(key);
     if (this.mode !== 'plain') return false;
-    // From here to the mode change there is no await, so no write lands in a plain row the seal has not read.
-    const replaced: { collection: string; id: string }[] = [];
-    for (const r of this.inner.rows()) {
-      if (r.collection === SEARCH || !sealedRow(r.collection, r.id)) continue;
-      this.table(r.collection).set(r.id, r.value);
-      this.dirty.add(`${r.collection}\n${r.id}`);
-      replaced.push({ collection: r.collection, id: r.id });
-    }
-    for (const r of this.inner.searchRows()) {
-      this.texts.set(r.card, r.text);
-      this.finder.index(r.card, r.text);
-      this.dirty.add(`${SEARCH}\n${r.card}`);
-    }
-    this.keys = keys;
-    this.sealing = { check, rows: replaced };
+    const rowKeys = RowKeys.derive(key);
+    // Every value is sealed before the first write, so a value that fails to seal leaves storage as it was.
+    const plain = this.inner.rows().filter((r) => r.collection !== SEARCH && sealedRow(r.collection, r.id));
+    const sealedRows = plain.map((r) => ({ from: r, ...this.envelope(rowKeys, r.collection, r.id, r.value) }));
+    const sealedTexts = this.inner.searchRows().map((r) => this.envelope(rowKeys, SEARCH, r.card, r.text));
+    for (const r of plain) this.inner.delete(r.collection as Collection, r.id);
+    this.inner.dropSearch();
+    for (const w of [...sealedRows, ...sealedTexts]) this.inner.put(w.collection as Collection, w.row, w.env);
+    this.sql.exec("INSERT INTO seal (k, v) VALUES ('check', ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", rowKeyCheck(key));
+    this.sql.exec("INSERT INTO seal (k, v) VALUES ('files', 'pending') ON CONFLICT (k) DO UPDATE SET v = excluded.v");
+    this.forget();
+    this.rowKeys = rowKeys;
+    this.fileKeys = fileKeys;
     this.mode = 'open';
-    try {
-      await this.flush();
-    } catch (e) {
-      // Nothing was stored: the inbox stays as it was, unsealed.
-      this.mode = 'plain';
-      this.keys = undefined;
-      this.rows = new Map();
-      this.rowIds = new Map();
-      this.texts = new Map();
-      this.finder = new MemorySearch();
-      this.dirty.clear();
-      this.sealing = undefined;
-      throw e;
-    }
     return true;
   }
 
-  /** Open a sealed inbox with its key. A wrong key returns false and changes nothing. */
+  /** Open a sealed inbox with its key: derive the keys and compare the key check, and open no row. A wrong key returns
+   * false and changes nothing. */
   async open(key: Uint8Array<ArrayBuffer>): Promise<boolean> {
     const stored = this.check();
-    if (stored === undefined) return false;
-    if (!same(stored, await keyCheck(key))) return false;
+    if (stored === undefined || !same(stored, rowKeyCheck(key))) return false;
     if (this.mode === 'open') return true;
-    this.opening ??= this.load(key);
-    const opening = this.opening;
-    try {
-      await opening;
-    } catch (e) {
-      // A row that does not open leaves the inbox locked, with nothing of what was read so far.
-      if (this.opening === opening) this.lock();
-      throw e;
-    } finally {
-      if (this.opening === opening) this.opening = undefined;
-    }
-    return (this.mode as Mode) === 'open';
-  }
-
-  private async load(key: Uint8Array<ArrayBuffer>): Promise<void> {
-    this.mode = 'opening';
-    const keys = await InboxKeys.derive(key);
-    const rows = new Map<string, Map<string, string>>();
-    const rowIds = new Map<string, string>();
-    const search = new MemorySearch();
-    const texts = new Map<string, string>();
-    // Writes wait while the inbox opens, so the rows read here are the rows there are. They open side by side, and
-    // land in memory in the order they were stored.
-    const stored = this.inner.rows().flatMap((r) => {
-      const env = JSON.parse(r.value) as unknown;
-      return isEnvelope(env) ? [{ r, env }] : [];
-    });
-    const opened = await Promise.all(stored.map(({ r, env }) => keys.openValue(valuePlace(this.place, r.collection, r.id), fromBase64(env.sealed))));
-    for (const [i, { r }] of stored.entries()) {
-      const [id, text] = JSON.parse(dec.decode(opened[i]!)) as [string, string];
-      rowIds.set(`${r.collection}\n${id}`, r.id);
-      if (r.collection === SEARCH) { texts.set(id, text); search.index(id, text); continue; }
-      let t = rows.get(r.collection);
-      if (!t) rows.set(r.collection, (t = new Map()));
-      t.set(id, text);
-    }
-    if ((this.mode as Mode) !== 'opening') return;
-    this.rows = rows;
-    this.rowIds = rowIds;
-    this.finder = search;
-    this.texts = texts;
-    this.keys = keys;
+    const fileKeys = await InboxKeys.derive(key);
+    // Another open may have finished during the await.
+    if ((this.mode as Mode) === 'open') return true;
+    this.forget();
+    this.rowKeys = RowKeys.derive(key);
+    this.fileKeys = fileKeys;
     this.lockedIds.clear();
     this.mode = 'open';
+    return true;
   }
 
-  // ---- flush ----
+  // ---- one row ----
 
-  /** Seal and store every row written since the last flush. A request awaits this before the object answers it. When
-   * it fails, the store locks, so memory never holds a row that storage does not. */
-  flush(): Promise<void> {
-    if (this.mode !== 'open') return this.tail;
-    if (!this.dirty.size && !this.sealing) return this.tail;
-    const next = this.tail.then(() => this.writeDirty());
-    this.flushing++;
-    const done = next.then(() => { this.flushing--; this.release(); }, (e: unknown) => { this.flushing--; this.lock(); throw e; });
-    this.tail = done.catch(() => {});
-    return done;
+  private keys(): RowKeys {
+    if (!this.rowKeys) throw new KeyNeeded();
+    return this.rowKeys;
   }
 
-  /** Run `send` once every row written so far is stored, at once when nothing waits. */
-  whenStored(send: () => void): void {
-    if (this.mode !== 'open' || (!this.dirty.size && !this.flushing)) { send(); return; }
-    this.waiting.push(send);
-    void this.flush().catch(() => {});
-  }
-
-  private release(): void {
-    if (this.dirty.size || this.flushing) return;
-    const sends = this.waiting;
-    this.waiting = [];
-    for (const s of sends) s();
-  }
-
-  private async writeDirty(): Promise<void> {
-    const keys = this.keys;
-    if (this.mode !== 'open' || !keys) return;
-    const sealing = this.sealing;
-    const work = [...this.dirty];
-    this.dirty.clear();
-    try {
-      // Seal everything first. The writes below then run in one turn, so a crash stores all of them or none.
-      const writes = await Promise.all(work.map(async (k) => {
-        const cut = k.indexOf('\n');
-        const collection = k.slice(0, cut);
-        const id = k.slice(cut + 1);
-        const row = this.rowIds.get(k) ?? await keys.rowId(collection, id);
-        const text = collection === SEARCH ? this.texts.get(id) : this.rows.get(collection)?.get(id);
-        if (text === undefined) return { collection, id, row, value: undefined };
-        const sealed = await keys.sealValue(valuePlace(this.place, collection, row), enc.encode(JSON.stringify([id, text])));
-        const shown = collection === SEARCH ? undefined : readable(collection, JSON.parse(text));
-        const env: Envelope = { sealed: toBase64(sealed), ...(shown ? { id, readable: shown } : {}) };
-        return { collection, id, row, value: env };
-      }));
-      if (this.keys !== keys) return;
-      if (sealing) {
-        for (const r of sealing.rows) this.inner.delete(r.collection as Collection, r.id);
-        this.inner.dropSearch();
-        this.sql.exec("INSERT INTO seal (k, v) VALUES ('check', ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", sealing.check);
-        this.sql.exec("INSERT INTO seal (k, v) VALUES ('files', 'pending') ON CONFLICT (k) DO UPDATE SET v = excluded.v");
-        this.sealing = undefined;
-      }
-      for (const w of writes) {
-        if (w.value === undefined) {
-          this.inner.delete(w.collection as Collection, w.row);
-          this.rowIds.delete(`${w.collection}\n${w.id}`);
-        } else {
-          this.inner.put(w.collection as Collection, w.row, w.value);
-          this.rowIds.set(`${w.collection}\n${w.id}`, w.row);
-        }
-      }
-    } catch (e) {
-      for (const k of work) this.dirty.add(k);
-      throw e;
+  private rowOf(keys: RowKeys, collection: string, id: string): string {
+    const k = `${collection}\n${id}`;
+    let row = this.rowIds.get(k);
+    if (row === undefined) {
+      row = keys.rowId(collection, id);
+      this.rowIds.set(k, row);
+      this.idOfRow.set(`${collection}\n${row}`, id);
     }
+    return row;
+  }
+
+  /** The sealed row of a value given as JSON text: its stored id and its envelope. */
+  private envelope(keys: RowKeys, collection: string, id: string, text: string): { collection: string; row: string; env: Envelope } {
+    const row = this.rowOf(keys, collection, id);
+    const sealed = keys.seal(valuePlace(this.place, collection, row), enc.encode(JSON.stringify([id, text])));
+    const shown = collection === SEARCH ? undefined : readable(collection, JSON.parse(text));
+    return { collection, row, env: { sealed: toBase64(sealed), ...(shown ? { id, readable: shown } : {}) } };
+  }
+
+  /** Open a stored row: its own id and its value as JSON text. */
+  private openRow(keys: RowKeys, collection: string, row: string, env: Envelope): [string, string] {
+    const [id, text] = JSON.parse(dec.decode(keys.open(valuePlace(this.place, collection, row), fromBase64(env.sealed)))) as [string, string];
+    this.rowIds.set(`${collection}\n${id}`, row);
+    this.idOfRow.set(`${collection}\n${row}`, id);
+    return [id, text];
+  }
+
+  private readText(collection: Collection, id: string): string | undefined {
+    const known = this.rows.get(collection)?.get(id);
+    if (known !== undefined) return known;
+    if (this.whole.has(collection) || this.absent.has(`${collection}\n${id}`)) return undefined;
+    const keys = this.keys();
+    const row = this.rowOf(keys, collection, id);
+    const env = this.inner.get<unknown>(collection, row);
+    if (!isEnvelope(env)) { this.absent.add(`${collection}\n${id}`); return undefined; }
+    const [, text] = this.openRow(keys, collection, row, env);
+    rowsOf(this.rows, collection).set(id, text);
+    return text;
+  }
+
+  /** Every row of a sealed collection, opened once, in the order storage holds them, which is write order. */
+  private openAll(collection: string): Map<string, string> {
+    const known = this.rows.get(collection);
+    if (this.whole.has(collection) && known) return known;
+    const keys = this.keys();
+    const all = new Map<string, string>();
+    for (const r of this.inner.rowsOf(collection)) {
+      const env = JSON.parse(r.value) as unknown;
+      if (!isEnvelope(env)) continue;
+      const id = this.idOfRow.get(`${collection}\n${r.id}`);
+      const text = id === undefined ? undefined : known?.get(id);
+      if (id !== undefined && text !== undefined) { all.set(id, text); continue; }
+      const [opened, value] = this.openRow(keys, collection, r.id, env);
+      all.set(opened, value);
+    }
+    this.rows.set(collection, all);
+    this.whole.add(collection);
+    return all;
   }
 
   // ---- the locked view ----
@@ -341,10 +301,11 @@ export class SealedStorage implements Storage {
   /** On a locked inbox, find the stored row of each card, answer and summary by its card id. */
   private indexLocked(): void {
     this.lockedIds.clear();
-    for (const r of this.inner.rows()) {
-      if (!BY_CARD.has(r.collection)) continue;
-      const env = JSON.parse(r.value) as Envelope;
-      if (isEnvelope(env) && env.id !== undefined) this.lockedIds.set(`${r.collection}\n${env.id}`, r.id);
+    for (const c of BY_CARD) {
+      for (const r of this.inner.rowsOf(c)) {
+        const env = JSON.parse(r.value) as Envelope;
+        if (isEnvelope(env) && env.id !== undefined) this.lockedIds.set(`${c}\n${env.id}`, r.id);
+      }
     }
   }
 
@@ -371,10 +332,6 @@ export class SealedStorage implements Storage {
 
   // ---- Storage ----
 
-  private table(collection: string): Map<string, string> {
-    return rowsOf(this.rows, collection);
-  }
-
   private plain(collection: Collection, id?: string): boolean {
     return this.mode === 'plain' || (id === undefined ? PLAIN.has(collection) : !sealedRow(collection, id));
   }
@@ -382,7 +339,7 @@ export class SealedStorage implements Storage {
   get<T>(collection: Collection, id: string): T | undefined {
     if (this.plain(collection, id)) return this.inner.get<T>(collection, id);
     if (this.mode !== 'open') return this.lockedGet<T>(collection, id);
-    const text = this.rows.get(collection)?.get(id);
+    const text = this.readText(collection, id);
     return text === undefined ? undefined : (JSON.parse(text) as T);
   }
 
@@ -392,8 +349,12 @@ export class SealedStorage implements Storage {
       if (this.building) return;
       throw new KeyNeeded();
     }
-    this.table(collection).set(id, JSON.stringify(value));
-    this.dirty.add(`${collection}\n${id}`);
+    const text = JSON.stringify(value);
+    const w = this.envelope(this.keys(), collection, id, text);
+    // Storage first: a write that fails leaves memory as storage has it.
+    this.inner.put(collection, w.row, w.env);
+    rowsOf(this.rows, collection).set(id, text);
+    this.absent.delete(`${collection}\n${id}`);
   }
 
   delete(collection: Collection, id: string): void {
@@ -406,9 +367,9 @@ export class SealedStorage implements Storage {
       this.lockedIds.delete(`${collection}\n${id}`);
       return;
     }
-    if (!this.rows.get(collection)?.has(id)) return;
-    this.rows.get(collection)!.delete(id);
-    this.dirty.add(`${collection}\n${id}`);
+    this.inner.delete(collection, this.rowOf(this.keys(), collection, id));
+    this.rows.get(collection)?.delete(id);
+    this.absent.add(`${collection}\n${id}`);
   }
 
   list<T>(collection: Collection): T[] {
@@ -416,14 +377,16 @@ export class SealedStorage implements Storage {
     if (collection === 'meta') return this.listMeta<T>();
     if (PLAIN.has(collection)) return this.inner.list<T>(collection);
     if (this.mode !== 'open') return this.lockedList<T>(collection);
-    return [...(this.rows.get(collection)?.values() ?? [])].map((v) => JSON.parse(v) as T);
+    if (this.skimming && BY_CARD.has(collection) && !this.whole.has(collection)) return this.lockedList<T>(collection);
+    return [...this.openAll(collection).values()].map((v) => JSON.parse(v) as T);
   }
 
   /** `meta` holds readable rows and sealed ones side by side. A locked inbox lists only the readable ones. */
   private listMeta<T>(): T[] {
-    const readableRows = this.inner.rowsOf('meta').filter((r) => !sealedRow('meta', r.id)).map((r) => JSON.parse(r.value) as T);
+    const stored = this.inner.rowsOf('meta');
+    const readableRows = stored.filter((r) => !sealedRow('meta', r.id)).map((r) => JSON.parse(r.value) as T);
     if (this.mode !== 'open') return readableRows;
-    return [...readableRows, ...[...(this.rows.get('meta')?.values() ?? [])].map((v) => JSON.parse(v) as T)];
+    return [...readableRows, ...[...this.openAll('meta').values()].map((v) => JSON.parse(v) as T)];
   }
 
   first<T>(collection: Collection, limit: number): T[] {
@@ -432,9 +395,7 @@ export class SealedStorage implements Storage {
   }
 
   count(collection: Collection): number {
-    if (this.plain(collection)) return this.inner.count(collection);
-    if (this.mode !== 'open') return this.inner.count(collection);
-    return this.rows.get(collection)?.size ?? 0;
+    return this.inner.count(collection);
   }
 
   /** The bytes storage holds, which on a sealed inbox are the sealed rows. */
@@ -448,29 +409,48 @@ export class SealedStorage implements Storage {
       if (this.building) return;
       if (text) throw new KeyNeeded();
       // A locked purge removes the card's text with its row, which it finds by the HMAC only an open inbox makes. The
-      // text goes when the next open finds no card for it.
+      // first search after an open drops the texts of cards that are gone.
       return;
     }
-    if (text) this.texts.set(card, text);
-    else if (!this.texts.delete(card)) return;
-    this.finder.index(card, text);
-    this.dirty.add(`${SEARCH}\n${card}`);
+    const keys = this.keys();
+    if (text) {
+      const w = this.envelope(keys, SEARCH, card, text);
+      this.inner.put(SEARCH as Collection, w.row, w.env);
+      this.texts?.set(card, text);
+    } else {
+      this.inner.delete(SEARCH as Collection, this.rowOf(keys, SEARCH, card));
+      this.texts?.delete(card);
+    }
+    this.finder?.index(card, text);
   }
 
   search(query: string, limit: number): SearchHit[] {
     if (this.mode === 'plain') return this.inner.search(query, limit);
     if (this.mode !== 'open') throw new KeyNeeded();
-    return this.finder.search(query, limit);
+    return this.searchIndex().search(query, limit);
+  }
+
+  /** The search index, built from the sealed texts at the first search after an open. A text whose card is gone, as
+   * after a locked purge, goes now that the key can name its row. */
+  private searchIndex(): MemorySearch {
+    if (this.finder) return this.finder;
+    const keys = this.keys();
+    const texts = new Map<string, string>();
+    const finder = new MemorySearch();
+    for (const r of this.inner.rowsOf(SEARCH)) {
+      const env = JSON.parse(r.value) as unknown;
+      if (!isEnvelope(env)) continue;
+      const [card, text] = this.openRow(keys, SEARCH, r.id, env);
+      if (this.inner.get('cards', this.rowOf(keys, 'cards', card)) === undefined) { this.inner.delete(SEARCH as Collection, r.id); continue; }
+      texts.set(card, text);
+      finder.index(card, text);
+    }
+    this.texts = texts;
+    this.finder = finder;
+    return finder;
   }
 
   close(): void {}
-
-  /** Drop the searchable text of each card the locked alarm purged, now that the key can name its row. */
-  sweepTexts(): void {
-    if (this.mode !== 'open') return;
-    const cards = this.rows.get('cards');
-    for (const card of [...this.texts.keys()]) if (!cards?.has(card)) this.index(card, '');
-  }
 
   /** The stored bytes of each value, for a test that reads what an operator would. */
   storedRows(): { collection: string; id: string; value: string }[] {

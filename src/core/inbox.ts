@@ -5158,31 +5158,7 @@ export class Inbox {
         for (const image of sent.images ?? []) void this.blobs.delete(image.id ?? '');
       }
     }
-    // The cards a clock still ends, which is the rows that carry one, and not every card the inbox has kept.
-    for (const row of this.store.list<LiveCard>('live')) {
-      if (row.triage === undefined && row.expiry === undefined) continue;
-      const card = this.store.get<Card>('cards', row.id);
-      if (!card) continue;
-      const t = card.triage;
-      if (t?.state === 'pending' && t.deadline && t.deadline <= now) {
-        const late = (t.waiting ?? []).join(', ') || 'triage';
-        const { advice = [], ...rest } = t;
-        // The wait is the deadline the inbox set when it called the extensions, so the notice names the same
-        // duration the person would get by asking the extension for its timeout. The run's own span is what the
-        // sweep measured, which is longer when the alarm that resolves the deadline ran late.
-        const within = waitText(t.deadline - t.at);
-        const tookMs = now - t.at;
-        const triage = t.policy === 'fail-closed'
-          ? { ...rest, state: 'held' as const, reason: `${late} did not answer within ${within}, and its policy holds the card.`, waiting: [], at: now, tookMs, timedOut: true as const }
-          : { ...rest, state: 'passed' as const, reason: `${late} did not answer within ${within}, so the card went through.`, waiting: [], at: now, tookMs, timedOut: true as const };
-        const shown = this.passWithAdvice({ ...card, triage }, triage.state === 'passed' ? advice : []);
-        this.emit({ type: 'change', card: card.id });
-        if (shown.first) this.pushNew(shown.card);
-      }
-      if (card.expiresAt && card.expiresAt <= now && !card.closed && !this.store.get('answers', card.id)) {
-        this.closeAs(card, 'expired', 'The agent stopped waiting for an answer.');
-      }
-    }
+    this.expireDue();
     for (const p of this.store.list<Pairing>('pairings')) {
       if (now - p.createdAt >= PAIRING_KEEP_MS) {
         // A day later, the request and its card go, so pairing requests cannot pile up.
@@ -5204,6 +5180,38 @@ export class Inbox {
       this.store.put<Pairing>('pairings', p.id, { ...p, status: 'denied' });
       const card = this.store.get<Card>('cards', `pair-${p.id}`);
       if (card && !card.closed) this.closeAs(card, 'resolved', 'The pairing request expired.');
+    }
+  }
+
+  /** End what a card's clock ends: a triage that waited too long, and a card past its expiry with no answer. The sweep
+   * calls it, and so does a sealed hosted inbox at its open, at each expiry moment that passed while it was locked. */
+  expireDue(): void {
+    const now = this.now();
+    // The cards a clock still ends, which is the rows that carry one, and not every card the inbox has kept.
+    for (const row of this.store.list<LiveCard>('live')) {
+      // The row holds each moment, so a card whose clocks are still ahead costs no read.
+      if (!((row.triage ?? Infinity) <= now || (row.expiry ?? Infinity) <= now)) continue;
+      const card = this.store.get<Card>('cards', row.id);
+      if (!card) continue;
+      const t = card.triage;
+      if (t?.state === 'pending' && t.deadline && t.deadline <= now) {
+        const late = (t.waiting ?? []).join(', ') || 'triage';
+        const { advice = [], ...rest } = t;
+        // The wait is the deadline the inbox set when it called the extensions, so the notice names the same
+        // duration the person would get by asking the extension for its timeout. The run's own span is what the
+        // sweep measured, which is longer when the alarm that resolves the deadline ran late.
+        const within = waitText(t.deadline - t.at);
+        const tookMs = now - t.at;
+        const triage = t.policy === 'fail-closed'
+          ? { ...rest, state: 'held' as const, reason: `${late} did not answer within ${within}, and its policy holds the card.`, waiting: [], at: now, tookMs, timedOut: true as const }
+          : { ...rest, state: 'passed' as const, reason: `${late} did not answer within ${within}, so the card went through.`, waiting: [], at: now, tookMs, timedOut: true as const };
+        const shown = this.passWithAdvice({ ...card, triage }, triage.state === 'passed' ? advice : []);
+        this.emit({ type: 'change', card: card.id });
+        if (shown.first) this.pushNew(shown.card);
+      }
+      if (card.expiresAt && card.expiresAt <= now && !card.closed && !this.store.get('answers', card.id)) {
+        this.closeAs(card, 'expired', 'The agent stopped waiting for an answer.');
+      }
     }
   }
 

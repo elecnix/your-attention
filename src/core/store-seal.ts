@@ -20,7 +20,7 @@ export class KeyNeeded extends Error {
 }
 
 /** The label whose HMAC under K is the stored key check. */
-const CHECK_LABEL = 'your-attention inbox key check';
+export const CHECK_LABEL = 'your-attention inbox key check';
 
 /** Read the 43-character base64url form of a key. Anything else is undefined. */
 export function parseInboxKey(text: unknown): Uint8Array<ArrayBuffer> | undefined {
