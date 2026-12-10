@@ -98,6 +98,30 @@ test('login-url leaves the key out of a pipe, says so on stderr, and puts it in 
   }
 });
 
+test('the README recipe writes the key to a file of mode 0600, even over one that existed at 0644', { skip: process.platform === 'win32' ? 'no mode bits' : false }, async () => {
+  const m = machine({ 'owner.json': { url: stub.url, token: h.server.ownerToken, key: KEY } });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-sealed-recipe-'));
+  try {
+    // A `your-attention` on the PATH runs this checkout's command, as an installed one would.
+    const bin = path.join(dir, 'bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'your-attention'), `#!/bin/sh\nexec "${process.execPath}" --disable-warning=ExperimentalWarning "${path.join(ROOT, 'src/cli.ts')}" "$@"\n`, { mode: 0o755 });
+    const link = path.join(dir, 'link.txt');
+    fs.writeFileSync(link, 'an old link\n', { mode: 0o644 });
+    fs.chmodSync(link, 0o644);
+    const sh = spawn('sh', ['-c', 'rm -f link.txt; (umask 077; your-attention login-url --with-key > link.txt)'], { cwd: dir, env: { ...m.env, PATH: `${bin}:${process.env.PATH ?? ''}` }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let err = '';
+    sh.stderr.on('data', (c: Buffer) => { err += c.toString(); });
+    const code = await new Promise<number>((r) => sh.on('close', (c) => r(c ?? 1)));
+    assert.equal(code, 0, err);
+    assert.equal(fs.statSync(link).mode & 0o777, 0o600, 'the documented command leaves the file for this user alone');
+    assert.match(fs.readFileSync(link, 'utf8').trim(), new RegExp(`^${stub.url}/#signin=[^&\\s]+&k=${KEY}$`));
+  } finally {
+    m.done();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a pairing approved in the terminal client brings the key, sealed to the session, into client.json', async () => {
   const approver = await sealedStub({ key: KEY });
   // A page holds the inbox open while the machine asks to pair.

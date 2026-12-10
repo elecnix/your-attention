@@ -246,7 +246,7 @@ A sealed hosted inbox has a key that only its clients keep, and the approval of 
 your-attention login
 ```
 
-The command reads the address from its standard input and refuses it as an argument, because the process list shows arguments to every user of the machine and the shell history keeps them. `login-url` prints the key only to a terminal, and `--with-key` adds it to a pipe or a file. A file that holds the key needs mode 0600, as `(umask 077; your-attention login-url --with-key > link.txt)` makes it, so that other users of the machine can't read it.
+The command reads the address from its standard input and refuses it as an argument, because the process list shows arguments to every user of the machine and the shell history keeps them. `login-url` prints the key only to a terminal, and `--with-key` adds it to a pipe or a file. A file that holds the key needs mode 0600, so that other users of the machine can't read it. `rm -f link.txt; (umask 077; your-attention login-url --with-key > link.txt)` makes a new one, since a file that exists keeps its own mode when a command writes over it.
 
 While a sealed inbox sleeps, a pairing waits until a page or a paired machine opens it, and says so.
 
