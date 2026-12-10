@@ -261,7 +261,7 @@ export class Client {
    * took from the agent's default tags, and `openCards` lists the agent's other open cards. */
   /** Post a card. The reply carries `fields`, the IDs of its forms, fields and options at the version saved. */
   async post(card: NewCard): Promise<Card & { warning?: string; inheritedTags?: string[]; openCards?: OpenCards; fields: FieldId[] }> {
-    await this.checkFirst('POST /v1/cards', { card: { ...card, attachments: card.attachments?.map(({ src, ...rest }) => ({ ...rest, src: src.replace(/^(data:[^,]*,).*$/s, '$1') })) } });
+    await this.checkFirst('POST /v1/cards', { card: { ...card, attachments: card.attachments?.map(({ src, ...rest }) => ({ ...rest, src: String(src ?? '').replace(/^(data:[^,]*,).*$/s, '$1') })) } });
     const posted = await this.call<Card & { warning?: string; inheritedTags?: string[]; openCards?: OpenCards }>('POST', '/v1/cards', card);
     return { ...posted, fields: cardFields(posted) };
   }
