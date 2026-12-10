@@ -2146,9 +2146,11 @@ export function DevicesLink() {
   const role = (t) => (t.role === 'owner' ? 'signs in' : t.role === 'agent' ? 'posts cards' : t.role === 'spawner' ? 'starts sessions' : 'checks cards');
   return h(React.Fragment, null,
     h(BarIconButton, { className: 'devices-open', label: 'Devices signed in to this inbox', onClick: () => setOpen(true) },
+      // A laptop beside a phone: the browsers and machines that hold a key to this inbox.
       h(BarIcon, null,
-        h('circle', { cx: 5.5, cy: 8, r: 2.75 }),
-        h('path', { d: 'M8.25 8H14 M12 8v2.5 M10 8v2', strokeLinecap: 'round' }))),
+        h('rect', { x: 1.75, y: 3, width: 8.5, height: 6.5, rx: 1 }),
+        h('path', { d: 'M.75 12.25h10.5', strokeLinecap: 'round' }),
+        h('rect', { x: 12, y: 6.5, width: 3.25, height: 7, rx: .75 }))),
     open && h(BarDialog, { dialogRef: ref, className: 'dialog-frame devices-dialog', titleId: 'devices-title', title: 'Devices signed in to this inbox', onClose: close },
       h('p', null, 'Each browser, phone and machine holds its own key. Signing a device out ends that key, and the others keep working.'),
       error && h('p', { className: 'note warn', role: 'alert' }, error),
@@ -2233,10 +2235,11 @@ export function OneTimeCodesLink({ onKek = () => {}, startOpen = false, holds = 
     k.legacy ? 'sealed under the old Worker-secret scheme, which this inbox no longer opens: enroll it again' : '',
   ].filter(Boolean).join(' · ');
   return h(React.Fragment, null,
-    h(BarIconButton, { className: 'codes-open', label: 'One-time codes', onClick: () => setOpen(true) },
+    h(BarIconButton, { className: 'codes-open', label: 'One-time codes for two-factor sign-in', onClick: () => setOpen(true) },
+      // A stopwatch: each code holds for a short window, then the next one replaces it.
       h(BarIcon, null,
-        h('circle', { cx: 5, cy: 10, r: 2.75 }),
-        h('path', { d: 'M7.75 10H14 M12 10v2.25 M14 10v2.25', strokeLinecap: 'round' }))),
+        h('circle', { cx: 8, cy: 9.25, r: 5.25 }),
+        h('path', { d: 'M8 9.25V6.5 M6.25 1.75h3.5 M8 1.75V4 M12.25 4.75l1-1', strokeLinecap: 'round' }))),
     open && h(BarDialog, { dialogRef: ref, className: 'dialog-frame codes-dialog devices-dialog', titleId: 'codes-title', title: 'One-time codes', onClose: close },
       error && h('p', { className: 'note warn', role: 'alert' }, error),
       !list && !error && h('p', { className: 'muted' }, 'Reading the list…'),
