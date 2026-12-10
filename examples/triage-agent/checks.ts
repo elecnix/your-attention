@@ -20,7 +20,7 @@ import type { Card } from '../../src/core/types.ts';
 // The page's own Markdown renderer, so the Links check and the page cannot disagree about what draws as a link.
 import { renderMarkdown } from '../../web/markdown.js';
 import type { Ruling } from '../../src/extensions/card-hook.ts';
-import { cardPullRequests, prRef, readPullRequestStatus, requiredFailing } from '../../src/extensions/pull-request-status.ts';
+import { cardPullRequests, prAddress, prRef, readPullRequestStatus, requiredFailing, runningChecks } from '../../src/extensions/pull-request-status.ts';
 import { logRuling, type LoggedCheck, type RulingLine } from './log.ts';
 import { TriageState } from './state.ts';
 
@@ -56,6 +56,8 @@ export interface Policy {
   prVerdictBlockBelow: number;
   /** A pull request that conflicts with its base, or fails a check its ruleset requires, blocks the card. */
   prStatusBroken: Level;
+  /** A merge card whose pull request still runs checks blocks, by default: the card says ready before the checks do. */
+  prStatusRunning: Level;
   /** A review that asks for changes advises, by default: a reviewer may ask for something the card does not depend on. */
   prStatusChangesRequested: Level;
 }
@@ -83,7 +85,7 @@ export interface ExampleConfig {
 
 export const DEFAULTS: ExampleConfig = {
   vale: ['vale'], classifier: ['pr-context-classifier'], valeTimeoutMs: 30_000, classifierTimeoutMs: 150_000,
-  policy: { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'block', linksNotClickable: 'block', prVerdictBlockBelow: 0.5, prStatusBroken: 'block', prStatusChangesRequested: 'advise' },
+  policy: { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'block', linksNotClickable: 'block', prVerdictBlockBelow: 0.5, prStatusBroken: 'block', prStatusRunning: 'block', prStatusChangesRequested: 'advise' },
   prStatus: { gh: ['gh'], timeoutMs: 30_000 },
   maxReturns: 3,
   stateFile: path.join(os.homedir(), '.local', 'state', 'your-attention', 'triage-example.json'),
@@ -124,7 +126,7 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
   if (raw['valeTimeoutMs'] !== undefined) cfg.valeTimeoutMs = ms('valeTimeoutMs', raw['valeTimeoutMs']);
   if (raw['classifierTimeoutMs'] !== undefined) cfg.classifierTimeoutMs = ms('classifierTimeoutMs', raw['classifierTimeoutMs']);
   const policy = (raw['policy'] ?? {}) as Record<string, unknown>;
-  for (const k of ['valeErrors', 'valeWarnings', 'classifierMissingContext', 'linksNotClickable', 'prStatusBroken', 'prStatusChangesRequested'] as const) if (policy[k] !== undefined) cfg.policy[k] = level(`policy.${k}`, policy[k]);
+  for (const k of ['valeErrors', 'valeWarnings', 'classifierMissingContext', 'linksNotClickable', 'prStatusBroken', 'prStatusRunning', 'prStatusChangesRequested'] as const) if (policy[k] !== undefined) cfg.policy[k] = level(`policy.${k}`, policy[k]);
   if (policy['prVerdictBlockBelow'] !== undefined) {
     const t = policy['prVerdictBlockBelow'];
     cfg.policy.prVerdictBlockBelow = typeof t === 'number' && t >= 0 && t <= 1 ? t : bad('policy.prVerdictBlockBelow must be a number from 0 to 1');
@@ -350,6 +352,17 @@ function mergeLevel(card: Card, level: Level, lines: string[]): [Level, string[]
   return level === 'block' && lines.length > 0 && !asksToMerge(card) ? ['advise', [...lines, NOT_A_MERGE_CARD]] : [level, lines];
 }
 
+/** One section a level, so a check that finds things at the same level in two ways prints one heading for them. */
+function mergeSections(sections: Section[]): Section[] {
+  const out: Section[] = [];
+  for (const s of sections) {
+    const same = out.find((o) => o.level === s.level);
+    if (same) same.lines.push(...s.lines);
+    else out.push({ ...s, lines: [...s.lines] });
+  }
+  return out;
+}
+
 function section(check: CheckName, level: Level, lines: string[]): Section[] {
   if (level === 'ignore' || !lines.length) return [];
   const shown = lines.length > MAX_LINES ? [...lines.slice(0, MAX_LINES), `- and ${lines.length - MAX_LINES} more`] : lines;
@@ -450,6 +463,7 @@ export async function prStatusCheck(card: Card, cfg: ExampleConfig, run: RunComm
   const runner = (argv: string[], s?: AbortSignal): Promise<CommandResult> => run(argv, '', timeoutMs, s ?? ends);
   const blocking: string[] = [];
   const advice: string[] = [];
+  const waiting: string[] = [];
   const unread: string[] = [];
   const detail: NonNullable<CheckReport['detail']> = {};
   const seen: { pr: string; conflict: boolean; failing: string[]; required: string[]; changesRequested: string[] }[] = [];
@@ -478,12 +492,18 @@ export async function prStatusCheck(card: Card, cfg: ExampleConfig, run: RunComm
     if (required.length) blocking.push(`- ${ref} fails a check its ruleset requires: ${required.join(', ')}. Fix it, or say why the card can merge anyway.`);
     for (const name of rest) advice.push(`- ${ref} has a failing check the ruleset does not require: ${name}.`);
     for (const message of status.changesRequested) advice.push(`- ${ref}: ${message}`);
+    // Only a merge card says the pull request is ready, so only a merge card pays for this read. When gh cannot list
+    // the checks the card is not held for it: a check that cannot answer finds nothing.
+    if (asksToMerge(card)) {
+      const running = await runningChecks(pr, { gh, run: runner, signal: ends }).catch(() => []);
+      if (running.length) waiting.push(`- ${ref} still runs ${running.length} ${running.length === 1 ? 'check' : 'checks'}: ${running.join(', ')}. Post this card again when they finish, or say why the card cannot wait.`);
+    }
     seen.push({ pr: ref, conflict: status.conflict, failing: status.failingChecks, required, changesRequested: status.changesRequested });
   }
   if (seen.length) detail['prStatus'] = seen;
   return {
     check,
-    sections: [...section(check, ...mergeLevel(card, cfg.policy.prStatusBroken, blocking)), ...section(check, cfg.policy.prStatusChangesRequested, advice)],
+    sections: mergeSections([...section(check, ...mergeLevel(card, cfg.policy.prStatusBroken, blocking)), ...section(check, cfg.policy.prStatusRunning, waiting), ...section(check, cfg.policy.prStatusChangesRequested, advice)]),
     ...(unread.length ? { skipped: `PR status ${unread.join('; ')}` } : {}),
     ...(seen.length ? { detail } : {}),
   };
@@ -620,7 +640,16 @@ function linkLines(field: Field): string[] {
 /** Every pull-request reference and every address on the card must draw as a link. Pure, with no command and no
  * config beyond the policy, because it reads the card with the same renderer the page draws it with. */
 export function linksCheck(card: Card, cfg: ExampleConfig): CheckReport {
-  return { check: 'Links', sections: section('Links', cfg.policy.linksNotClickable, linkFields(card).flatMap(linkLines)) };
+  const fields = linkFields(card);
+  const lines = fields.flatMap(linkLines);
+  // A card about a pull request gives the person a way to open it. The page draws no link from the pr tag, and a
+  // reference that shows as plain text already has its finding above, with the same fix.
+  for (const pr of cardPullRequests(card, { tag: true })) {
+    const [ref, address] = [prRef(pr), prAddress(pr)];
+    const opens = fields.some((f) => new RegExp(`${address.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\d)`).test(f.text));
+    if (!opens && !lines.some((l) => l.includes(ref))) lines.push(`text: the card is about ${ref}, and nothing on it opens that pull request. Add [${ref}](${address}).`);
+  }
+  return { check: 'Links', sections: section('Links', cfg.policy.linksNotClickable, lines) };
 }
 
 /** Run all five checks at once. A check that cannot run, or that throws, reports why and finds nothing, and the
