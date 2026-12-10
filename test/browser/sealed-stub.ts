@@ -6,7 +6,6 @@
 //   POST /v1/key/open {"key"}  any role: 204, or 403 for a key that is not this inbox's.
 //   locked                     a route that needs content answers 428 {"need":"key"}; a page socket closes.
 //   GET /v1/info               gains "sealed" and "locked".
-//   pairing                    GET /v1/cards/pair-<id> carries "publicKey"; the approval's body carries "key", top level.
 import type { BrowserContext, Page, Request, WebSocketRoute } from '@playwright/test';
 
 /** Routes that need no content, which a locked inbox still answers. */
@@ -24,8 +23,6 @@ export interface SealedStub {
   requests: { url: string; body: string | null }[];
   /** The body of each answer the pages sent. */
   answers: { card: string; body: Record<string, unknown> }[];
-  /** Public keys of pending pairings, by card id, which GET /v1/cards/<id> adds to the card. */
-  publicKeys: Map<string, JsonWebKey>;
   /** Route a page or a browser context through the stand-in. */
   install(target: Page | BrowserContext): Promise<void>;
   /** The inbox falls asleep: it forgets the key and closes every page socket. */
@@ -41,7 +38,6 @@ export function sealedStub(opts: { sealed?: boolean; key?: string } = {}): Seale
     keyCalls: [],
     requests: [],
     answers: [],
-    publicKeys: new Map(),
     async install(target) {
       target.on('request', (r: Request) => { stub.requests.push({ url: r.url(), body: r.postData() }); });
       await target.route(/\/v1\//, async (route) => {
@@ -75,18 +71,6 @@ export function sealedStub(opts: { sealed?: boolean; key?: string } = {}): Seale
         if (method === 'POST' && answer) {
           const sent = body();
           stub.answers.push({ card: decodeURIComponent(answer[1] ?? ''), body: sent });
-          // The inbox moves the key to the pairing record and never stores it in the answer.
-          if ('key' in sent) {
-            const { key: _key, ...rest } = sent;
-            return route.continue({ postData: JSON.stringify(rest) });
-          }
-          return route.continue();
-        }
-        const card = /\/v1\/cards\/(pair-[^/]+)$/.exec(path);
-        if (method === 'GET' && card && stub.publicKeys.has(decodeURIComponent(card[1] ?? ''))) {
-          const res = await route.fetch();
-          const d = (await res.json()) as { card: Record<string, unknown> };
-          return json(res.status(), { ...d, card: { ...d.card, publicKey: stub.publicKeys.get(decodeURIComponent(card[1] ?? '')) } });
         }
         return route.continue();
       });

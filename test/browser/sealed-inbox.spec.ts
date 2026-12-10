@@ -93,8 +93,14 @@ for (const size of SIZES) {
       await expect(other.locator('.queue, .card-title, .bar')).toHaveCount(0);
       await expect(other.locator('body')).not.toContainText('Rename the table?');
       await other.screenshot({ path: test.info().outputPath(`sealed-screen-${size.name}.png`) });
+      // An address whose key was cut short says so, and never sends it.
+      await other.goto(`${inbox.server.url}/#k=${KEY.slice(0, 40)}`);
+      await expect(other.getByText('The key in this address is not whole')).toBeVisible();
       // A wrong address says so, and the full one opens it here.
-      await other.getByLabel('Full address of this inbox').fill(`${inbox.server.url}/#k=${'z'.repeat(43)}`);
+      await other.getByLabel('Full address of this inbox').fill(`${inbox.server.url}/#k=${KEY.slice(0, 42)}9`);
+      await other.getByRole('button', { name: 'Open' }).click();
+      await expect(other.getByRole('alert')).toHaveText(/not whole/);
+      await other.getByLabel('Full address of this inbox').fill(`${inbox.server.url}/#k=${'z'.repeat(42)}w`);
       await other.getByRole('button', { name: 'Open' }).click();
       await expect(other.getByRole('alert')).toHaveText(/does not open this inbox/);
       await other.screenshot({ path: test.info().outputPath(`sealed-wrong-${size.name}.png`) });
@@ -149,33 +155,35 @@ test('approving a pairing hands the client the inbox key, sealed to the public k
   await page.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}&k=${KEY}`);
   await page.locator('.bar .pill.on').waitFor();
   const { publicKey, privateKey } = await newSealKeys();
-  const pair = async (name: string) => {
-    const res = await fetch(`${inbox.server.url}/v1/pair`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, role: 'agent' }) });
-    return `pair-${((await res.json()) as { id: string }).id}`;
+  const pair = async (name: string, withKey: boolean) => {
+    const res = await fetch(`${inbox.server.url}/v1/pair`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, role: 'agent', ...(withKey ? { publicKey } : {}) }) });
+    return ((await res.json()) as { id: string }).id;
   };
-  const sealedFor = await pair('laptop-with-key');
-  stub.publicKeys.set(sealedFor, publicKey);
-  const send = async (title: string) => {
+  /** What the client collects once its pairing is decided, read once, since the token comes only once. */
+  const collect = async (id: string) => {
+    let got: { status: string; token?: string; key?: Sealed } = { status: 'pending' };
+    await expect.poll(async () => { got = (await (await fetch(`${inbox.server.url}/v1/pair/${id}`)).json()) as typeof got; return got.status; }).not.toBe('pending');
+    return got;
+  };
+  const answer = async (title: string, choice: 'Approve' | 'Deny') => {
     await page.locator('.q', { hasText: title }).click();
-    await page.getByText('Approve', { exact: true }).click();
+    await page.getByText(choice, { exact: true }).click();
     await page.getByRole('button', { name: 'Send answer' }).click();
   };
-  await send('laptop-with-key');
-  await expect.poll(() => stub.answers.find((a) => a.card === sealedFor)).toBeTruthy();
-  const approval = stub.answers.find((a) => a.card === sealedFor)!.body;
-  expect(await openSealed(privateKey, approval['key'] as Sealed)).toBe(KEY);
-  // A client that sent no public key gets no key, and a denial carries none.
-  const plain = await pair('laptop-without-key');
-  await send('laptop-without-key');
-  await expect.poll(() => stub.answers.find((a) => a.card === plain)).toBeTruthy();
-  expect(stub.answers.find((a) => a.card === plain)!.body).not.toHaveProperty('key');
-  const denied = await pair('laptop-denied');
-  stub.publicKeys.set(denied, publicKey);
-  await page.locator('.q', { hasText: 'laptop-denied' }).click();
-  await page.getByText('Deny', { exact: true }).click();
-  await page.getByRole('button', { name: 'Send answer' }).click();
-  await expect.poll(() => stub.answers.find((a) => a.card === denied)).toBeTruthy();
-  expect(stub.answers.find((a) => a.card === denied)!.body).not.toHaveProperty('key');
+  const sealedFor = await pair('laptop-with-key', true);
+  await answer('laptop-with-key', 'Approve');
+  const approved = await collect(sealedFor);
+  expect(approved.token).toBeTruthy();
+  expect(await openSealed(privateKey, approved.key!)).toBe(KEY);
+  // A client that sent no public key gets its token and no key, and a denial carries none.
+  const plain = await pair('laptop-without-key', false);
+  await answer('laptop-without-key', 'Approve');
+  expect(await collect(plain)).not.toHaveProperty('key');
+  expect(stub.answers.find((a) => a.card === `pair-${plain}`)!.body).not.toHaveProperty('key');
+  const denied = await pair('laptop-denied', true);
+  await answer('laptop-denied', 'Deny');
+  expect((await collect(denied)).status).toBe('denied');
+  expect(stub.answers.find((a) => a.card === `pair-${denied}`)!.body).not.toHaveProperty('key');
   keyStaysOut(stub, KEY);
 });
 
