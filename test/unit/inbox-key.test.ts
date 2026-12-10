@@ -8,7 +8,7 @@ import { inspect } from 'node:util';
 import { test } from 'node:test';
 import { InboxOpener, KEY_LEFT_OUT, KeyMissing, LOGIN_ARGV, loginAddress, printedAddress, KeyRefused, StillLocked, isInboxKey, keyAddress, keyForUrl, login, openPairingKey, pairingApprovalKey, pairWithInbox, parseKeyAddress, KEY_MISSING, PAIR_ENDED, PAIR_LOST, PAIR_WAITING, type Paired, type Sleep } from '../../src/inbox-key.ts';
 import { newSealKeys, sealValue } from '../../src/core/sealed.ts';
-import { sealedStub } from '../sealed-stub.ts';
+import { sealedStub, type SealedStub } from '../sealed-stub.ts';
 
 const KEY = 'A'.repeat(42) + 'Q';
 
@@ -43,54 +43,40 @@ test('the key for an inbox comes from the pairing file whose address is that inb
   }
 });
 
-test('a 428 opens the inbox with the key and repeats the request once', async () => {
-  const stub = await sealedStub({ key: KEY });
+/** Run `fn` with a stand-in sealed inbox and an opener of the agent token and the key, and close the stand-in after. */
+async function withStub(fn: (stub: SealedStub, opener: InboxOpener) => Promise<void>, opts: { relockAfterOpen?: boolean } = {}): Promise<void> {
+  const stub = await sealedStub({ key: KEY, ...opts });
   try {
-    const opener = new InboxOpener('agent-token', KEY);
-    const res = await opener.fetch(stub.url, '/v1/cards', { method: 'GET', headers: { authorization: 'Bearer agent-token' } });
-    assert.equal(res.status, 200);
-    assert.deepEqual(stub.calls.map((c) => c.route), ['/v1/cards', '/v1/key/open', '/v1/cards']);
-    assert.equal(stub.locked, false);
+    await fn(stub, new InboxOpener('agent-token', KEY));
   } finally {
     await stub.close();
   }
-});
+}
 
-test('a body goes again with the repeat, so a post that met a lock still posts', async () => {
-  const stub = await sealedStub({ key: KEY });
-  try {
-    const opener = new InboxOpener('agent-token', KEY);
-    const res = await opener.fetch(stub.url, '/v1/cards', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"title":"t"}' });
-    assert.equal(res.status, 200);
-    assert.deepEqual(stub.calls.filter((c) => c.route === '/v1/cards').map((c) => c.body), ['{"title":"t"}', '{"title":"t"}']);
-  } finally {
-    await stub.close();
-  }
-});
+test('a 428 opens the inbox with the key and repeats the request once', () => withStub(async (stub, opener) => {
+  const res = await opener.fetch(stub.url, '/v1/cards', { method: 'GET', headers: { authorization: 'Bearer agent-token' } });
+  assert.equal(res.status, 200);
+  assert.deepEqual(stub.calls.map((c) => c.route), ['/v1/cards', '/v1/key/open', '/v1/cards']);
+  assert.equal(stub.locked, false);
+}));
 
-test('requests that meet one lock at once open the inbox once', async () => {
-  const stub = await sealedStub({ key: KEY });
-  try {
-    const opener = new InboxOpener('agent-token', KEY);
-    const all = await Promise.all([1, 2, 3].map(() => opener.fetch(stub.url, '/v1/cards', { method: 'GET' })));
-    assert.deepEqual(all.map((r) => r.status), [200, 200, 200]);
-    assert.equal(stub.calls.filter((c) => c.route === '/v1/key/open').length, 1);
-  } finally {
-    await stub.close();
-  }
-});
+test('a body goes again with the repeat, so a post that met a lock still posts', () => withStub(async (stub, opener) => {
+  const res = await opener.fetch(stub.url, '/v1/cards', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"title":"t"}' });
+  assert.equal(res.status, 200);
+  assert.deepEqual(stub.calls.filter((c) => c.route === '/v1/cards').map((c) => c.body), ['{"title":"t"}', '{"title":"t"}']);
+}));
 
-test('an inbox that stays locked after the open ends the request, never a loop', async () => {
-  const stub = await sealedStub({ key: KEY, relockAfterOpen: true });
-  try {
-    const opener = new InboxOpener('agent-token', KEY);
-    await assert.rejects(opener.fetch(stub.url, '/v1/cards', { method: 'GET' }), StillLocked);
-    assert.equal(stub.calls.filter((c) => c.route === '/v1/cards').length, 2);
-    assert.equal(stub.calls.filter((c) => c.route === '/v1/key/open').length, 1);
-  } finally {
-    await stub.close();
-  }
-});
+test('requests that meet one lock at once open the inbox once', () => withStub(async (stub, opener) => {
+  const all = await Promise.all([1, 2, 3].map(() => opener.fetch(stub.url, '/v1/cards', { method: 'GET' })));
+  assert.deepEqual(all.map((r) => r.status), [200, 200, 200]);
+  assert.equal(stub.calls.filter((c) => c.route === '/v1/key/open').length, 1);
+}));
+
+test('an inbox that stays locked after the open ends the request, never a loop', () => withStub(async (stub, opener) => {
+  await assert.rejects(opener.fetch(stub.url, '/v1/cards', { method: 'GET' }), StillLocked);
+  assert.equal(stub.calls.filter((c) => c.route === '/v1/cards').length, 2);
+  assert.equal(stub.calls.filter((c) => c.route === '/v1/key/open').length, 1);
+}, { relockAfterOpen: true }));
 
 test('a wrong key is refused in one sentence that never holds the key', async () => {
   const stub = await sealedStub({ key: KEY });

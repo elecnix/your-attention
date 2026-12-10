@@ -133,58 +133,43 @@ describe('the inbox key in a home', () => {
     }
     return { dir, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
   };
+  /** What the check reports for a home with these files, and their modes. */
+  const checked = (files: Record<string, string>, modes: Record<string, number> = {}) => {
+    const h = keyHome(files, modes);
+    try { return check(h.dir); } finally { h.done(); }
+  };
+  const pairing = (file: string) => ({ [file]: JSON.stringify({ url: 'https://a', token: 't', key: KEY }) });
 
   it('passes a key that sits in client.json, mode 0600, and nowhere else', () => {
-    const h = keyHome({ 'client.json': JSON.stringify({ url: 'https://a', token: 't', key: KEY }), 'claude-channel.log': 'connected\n' });
-    try {
-      assert.deepEqual(check(h.dir).stale, []);
-    } finally {
-      h.done();
-    }
+    assert.deepEqual(checked({ ...pairing('client.json'), 'claude-channel.log': 'connected\n' }).stale, []);
   });
 
   it('fails a key in a log a session wrote, and the report names the file, never the key', () => {
-    const h = keyHome({ 'owner.json': JSON.stringify({ url: 'https://a', token: 't', key: KEY }), 'logs/pi-extension.log': `opened with ${KEY}\n` });
-    try {
-      const r = check(h.dir);
-      assert.deepEqual(r.stale.map((s) => [s.file, s.kind]), [['logs/pi-extension.log', 'inbox key outside its pairing']]);
-      assert.equal(r.lines.join('\n').includes(KEY), false);
-    } finally {
-      h.done();
-    }
+    const r = checked({ ...pairing('owner.json'), 'logs/pi-extension.log': `opened with ${KEY}\n` });
+    assert.deepEqual(r.stale.map((s) => [s.file, s.kind]), [['logs/pi-extension.log', 'inbox key outside its pairing']]);
+    assert.equal(r.lines.join('\n').includes(KEY), false);
   });
 
   it('finds a key in a file of any size, across the boundary of the parts it reads', () => {
     // The scan reads a file in parts, so a big log is read whole without holding it in memory, and a key that straddles
     // two parts is still found.
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-key-scan-'));
+    const h = keyHome({ 'big.log': `${'x'.repeat(100)}${KEY}${'y'.repeat(100)}` });
     try {
-      const file = path.join(dir, 'big.log');
-      fs.writeFileSync(file, `${'x'.repeat(100)}${KEY}${'y'.repeat(100)}`);
+      const file = path.join(h.dir, 'big.log');
       for (const part of [16, 50, 120, 1 << 20]) assert.equal(fileHolds(file, [KEY], part), true, `parts of ${part} bytes`);
       assert.equal(fileHolds(file, ['Z'.repeat(42) + 'A'], 16), false);
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      h.done();
     }
   });
 
   it('never opens a file in the secrets folder, which the check only lists by name', () => {
     // A file there holding the key would be found only by reading it, so its absence from the key findings shows that
     // the scan did not open it.
-    const h = keyHome({ 'client.json': JSON.stringify({ url: 'https://a', token: 't', key: KEY }), 'secrets/left-over': `x ${KEY} y` });
-    try {
-      assert.deepEqual(check(h.dir).stale.filter((s) => s.kind === 'inbox key outside its pairing'), []);
-    } finally {
-      h.done();
-    }
+    assert.deepEqual(checked({ ...pairing('client.json'), 'secrets/left-over': `x ${KEY} y` }).stale.filter((s) => s.kind === 'inbox key outside its pairing'), []);
   });
 
   it('fails a pairing file that holds a key and that other users can read', { skip: process.platform === 'win32' }, () => {
-    const h = keyHome({ 'client.json': JSON.stringify({ url: 'https://a', token: 't', key: KEY }) }, { 'client.json': 0o644 });
-    try {
-      assert.deepEqual(check(h.dir).stale.map((s) => [s.file, s.kind]), [['client.json', 'inbox key file mode']]);
-    } finally {
-      h.done();
-    }
+    assert.deepEqual(checked(pairing('client.json'), { 'client.json': 0o644 }).stale.map((s) => [s.file, s.kind]), [['client.json', 'inbox key file mode']]);
   });
 });
