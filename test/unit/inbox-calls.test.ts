@@ -40,11 +40,40 @@ function calls(text: string, name: RegExp): { line: number; call: string }[] {
   return found;
 }
 
-/** `text` with its comments blanked, line for line, so a comment that names a call is not the call. */
+/** `text` with its comments blanked, line for line, so a comment that names a call is not the call. One pass reads
+ * strings, template literals and escapes as it goes, so a `/*` or a `//` inside one of them starts no comment. */
 function code(text: string): string {
-  return text
-    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
-    .replace(/(^|[\s;{}()])\/\/[^\n]*/gm, (m, lead: string) => lead + ' '.repeat(m.length - lead.length));
+  const out = text.split('');
+  const blank = (from: number, to: number): void => {
+    for (let k = from; k < to; k++) if (out[k] !== '\n') out[k] = ' ';
+  };
+  // Each open template literal, with the depth of braces its current `${` has reached.
+  const templates: number[] = [];
+  let i = 0;
+  const quoted = (q: string): void => {
+    for (i++; i < text.length && text[i] !== q && text[i] !== '\n'; i++) if (text[i] === '\\') i++;
+    i++;
+  };
+  const template = (): void => {
+    for (; i < text.length; i++) {
+      if (text[i] === '\\') { i++; continue; }
+      if (text[i] === '`') { templates.pop(); i++; return; }
+      if (text[i] === '$' && text[i + 1] === '{') { templates[templates.length - 1] = 1; i += 2; return; }
+    }
+  };
+  while (i < text.length) {
+    const c = text[i];
+    const inExpression = templates.length > 0 && templates[templates.length - 1]! > 0;
+    if (c === '\\') i += 2;
+    else if (c === '/' && text[i + 1] === '/') { const end = text.indexOf('\n', i); blank(i, end < 0 ? text.length : end); i = end < 0 ? text.length : end; }
+    else if (c === '/' && text[i + 1] === '*') { const end = text.indexOf('*/', i + 2); const stop = end < 0 ? text.length : end + 2; blank(i, stop); i = stop; }
+    else if (c === "'" || c === '"') quoted(c);
+    else if (c === '`') { templates.push(0); i++; template(); }
+    else if (inExpression && c === '{') { templates[templates.length - 1]!++; i++; }
+    else if (inExpression && c === '}') { i++; if (--templates[templates.length - 1]! === 0) template(); }
+    else i++;
+  }
+  return out.join('');
 }
 
 /** How far above a socket its guard may sit. */
@@ -77,10 +106,12 @@ const clients = sources('src').filter((f) => !NOT_A_CLIENT.some((p) => f.startsW
 const across = (find: (text: string) => number[]): string[] =>
   clients.flatMap((f) => find(fs.readFileSync(path.join(ROOT, f), 'utf8')).map((line) => `${f}:${line}`));
 
-/** The lines of each bare `fetch(` in `text`, not `opener.fetch(`. Only a read of `/v1/info`, which takes no token and
+/** The lines of each `fetch(` in `text` but the opener's own, `opener.fetch(`, whatever object it is called on. Only a read of `/v1/info`, which takes no token and
  * which a locked inbox answers, may skip the opener; a token can come in a variable, so no other call is trusted. */
 const bareCalls = (text: string): number[] =>
-  calls(code(text), /(?<![.\w])fetch\(/g).filter((c) => !/\/v1\/info\b/.test(c.call)).map((c) => c.line);
+  calls(code(text), /(?<![\w$])(?:[\w$]+\s*\.\s*)*fetch\(/g)
+    .filter((c) => !/(?:^|\.)opener\s*\.\s*fetch\($/.test(c.call.slice(0, c.call.indexOf('(') + 1)) && !/\/v1\/info\b/.test(c.call))
+    .map((c) => c.line);
 
 /** Bare calls that read `/v1/info` through an address built elsewhere, each with where the address comes from. */
 const INFO_READS: { file: string; call: RegExp; why: string }[] = [
@@ -106,6 +137,11 @@ test('the check finds a bare call, so an empty list above means something', () =
   // A token passed in a variable is still a token: only the unauthenticated read of /v1/info may skip the opener.
   const viaVariable = "const headers = { authorization: t };\nawait fetch(`${url}/v1/state`, { headers });\nawait fetch(`${url}/v1/info`);";
   assert.deepEqual(bareCalls(viaVariable), [2]);
+  // Only the opener's own method skips the check: another member call is still a bare call.
+  assert.deepEqual(bareCalls('await globalThis.fetch(`${url}/v1/state`, { headers });\nawait this.opener.fetch(url, r, {});'), [1]);
+  // A `/*` inside a line comment or a string starts no comment, so the call after it is still read.
+  const hidden = "// forwards /v1/* as it came\nconst p = '/*';\nawait fetch(`${url}/v1/state`, { headers });\n/** A doc. */\nconst re = /^https?:\\/\\//;\nawait fetch(`${url}/v1/cards`, { headers });";
+  assert.deepEqual(bareCalls(hidden), [3, 6]);
 });
 
 test('the socket check refuses a guard far above, or one that an earlier socket already used', () => {
