@@ -13,13 +13,13 @@ const state = (c) => ({ cards: [c], presence: { [c.agent]: { agent: c.agent, onl
 // The focus toggle as the page draws it, which lives with the page's own state.
 const focusToggle = h('button', { type: 'button', className: 'icon-btn focus-toggle', title: 'Turn on focus mode', 'aria-label': 'Turn on focus mode', 'aria-pressed': false },
   h('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, ICONS.focus.map((d) => h('path', { key: d, d }))));
-const lead = (pill = 'Connected') => h('span', { style: { display: 'contents' } },
+const lead = h('span', { style: { display: 'contents' } },
   h('span', { className: 'prio now' }, 'Decide now'),
-  h('span', { className: 'triage-dot tone-done', role: 'img', 'aria-label': 'Triage passed this card' }),
-  pill && h('span', { className: 'pill small on' }, pill));
+  h('span', { className: 'triage-dot tone-done', role: 'img', 'aria-label': 'Triage passed this card' }));
+const status = (pill) => pill && h('span', { className: 'pill small on' }, pill);
 
 const header = (c, opts) => mount(h(CardHeader, {
-  card: c, state: state(c), lead: lead(opts.pill), focusToggle, onMoved: () => {},
+  card: c, state: state(c), lead, status: status(opts.pill ?? 'Connected'), focusToggle, onMoved: () => {},
   tags: { tags: c.tags, isPinned: () => false, onToggle: () => {}, agentPinned: false },
   ...opts,
 }));

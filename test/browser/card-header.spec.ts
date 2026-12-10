@@ -57,8 +57,7 @@ test('the header draws three rows, and the three actions are icons in one group 
   // Row 2 leads with the Agent chip, then the stated from; row 3 holds only the card's own tags.
   await expect(rows.nth(1).locator('.tag.agent')).toHaveText('Agent: cc-keen-serval-92');
   await expect(rows.nth(1).locator('.from')).toHaveText('From ya-design, the design owner');
-  await expect(rows.nth(1).locator('.origin')).toContainText('main-9c · claude-code · hawthorne');
-  await expect(rows.nth(1).locator('.origin .herdr-place')).toHaveText('herdr: workspace DevEx › tab ya-518');
+  await expect(rows.nth(1).locator('.origin .item')).toHaveText(['main-9c', 'claude-code', 'hawthorne', ORIGIN.cwd, 'herdr: workspace DevEx › tab ya-518']);
   await expect(rows.nth(2).locator('.tag')).toHaveText(['repo: your-attention', 'issue: 518']);
   await expect(rows.nth(2).locator('.tag.agent')).toHaveCount(0);
   // The handle shows once in the whole header.
@@ -147,11 +146,52 @@ test('a cleared card names its agent by its handle, though the state no longer l
   expect(((await head(page).innerText()).match(/cc-keen-serval-92/g) || []).length).toBe(1);
 });
 
+/** The quiet line's items, grouped by the line they draw on, each with the left edge of its separator dot. A dot whose
+ * edge lies left of the line's box is clipped, so the person never sees it. */
+async function quietLines(page: Page) {
+  return head(page).locator('.origin').evaluate((origin) => {
+    const left = origin.getBoundingClientRect().left;
+    const right = origin.getBoundingClientRect().right;
+    const items = [...origin.querySelectorAll('.item')].map((e) => {
+      const r = e.getBoundingClientRect();
+      const dot = getComputedStyle(e, '::before');
+      return { top: Math.round(r.top), dot: r.left + parseFloat(dot.left), dotRight: r.left + parseFloat(dot.left) + parseFloat(dot.width || '0'), text: (e as HTMLElement).innerText };
+    });
+    const lines: (typeof items)[] = [];
+    for (const it of items) { const line = lines.find((l) => Math.abs(l[0]!.top - it.top) < 4); if (line) line.push(it); else lines.push([it]); }
+    return { left, right, lines };
+  });
+}
+
+for (const width of [360, 520, 1280]) {
+  test(`at ${width} pixels no line of the quiet line starts or ends with a separator`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await postFull();
+    await inbox.openCard(page, 'Which header layout?');
+    const { left, right, lines } = await quietLines(page);
+    for (const line of lines) {
+      // The first item of each line has its dot clipped, and every other dot sits inside the line, between two items.
+      expect(line[0]!.dotRight, `line starting with ${line[0]!.text}`).toBeLessThanOrEqual(left);
+      for (const it of line.slice(1)) {
+        expect(it.dot).toBeGreaterThanOrEqual(left);
+        expect(it.dot).toBeLessThan(right);
+      }
+    }
+  });
+}
+
+test('the herdr place shares the line of the item before it when it fits', async ({ page }) => {
+  await inbox.agent.post({ id: 'short', agent: 'claude:s-short', title: 'Short origin', origin: { harness: 'pi', handle: 'ripe-snake-11', host: 'laptop', cwd: '/src/app', herdrPane: 'w1:p1', herdrWorkspace: 'app', herdrTab: 'fixes' } });
+  await inbox.openCard(page, 'Short origin');
+  const { lines } = await quietLines(page);
+  expect(lines.map((l) => l.map((i) => i.text))).toEqual([['pi', 'laptop', '/src/app', 'herdr: workspace app › tab fixes']]);
+});
+
 test.describe('on a phone', () => {
   const { defaultBrowserType: _webkit, ...iphone } = devices['iPhone 15'];
   test.use(iphone);
 
-  test('the state wraps before the icons shrink, every icon is 44 pixels, and nothing scrolls sideways', async ({ page }) => {
+  test('the priority and the icons share the first line, the pill and the age the next, every icon is 44 pixels, and nothing scrolls sideways', async ({ page }) => {
     await postFull({ status: 'waiting on the design review of the header' });
     await inbox.openCard(page, 'Which header layout?');
     await shot(page, 'header-full-phone');
@@ -160,10 +200,30 @@ test.describe('on a phone', () => {
       expect(box.width).toBeGreaterThanOrEqual(44);
       expect(box.height).toBeGreaterThanOrEqual(44);
     }
-    // The group keeps the first line: the state wraps under it, on lines of its own.
-    const [group, state] = [await actions(page).boundingBox(), await row.locator('.head-state').boundingBox()];
-    expect(group!.y).toBeLessThanOrEqual(state!.y + 1);
-    expect(state!.height).toBeGreaterThan(group!.height);
+    // What the person reads first is how urgent the card is: the priority and the triage dot keep the first line, at the
+    // left of the icons. The presence pill wraps under them, with the age at the end of its line.
+    const box = async (sel: string) => (await row.locator(sel).boundingBox())!;
+    const [group, prio, dot, pill, age] = [await actions(page).boundingBox(), await box('.prio'), await box('.triage-dot'), await box('.pill'), await box('.age')];
+    const mid = (b: { y: number; height: number }) => b.y + b.height / 2;
+    expect(Math.abs(mid(prio) - mid(group!))).toBeLessThan(group!.height / 2);
+    expect(Math.abs(mid(dot) - mid(group!))).toBeLessThan(group!.height / 2);
+    expect(prio.x).toBeLessThan(group!.x);
+    expect(pill.y).toBeGreaterThanOrEqual(group!.y + group!.height - 1);
+    expect(age.y).toBeGreaterThanOrEqual(group!.y + group!.height - 1);
+    expect(age.x).toBeGreaterThan(pill.x);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+
+  test('a card with no pill keeps its age on the first line', async ({ page }) => {
+    await postFull();
+    await inbox.agent.close('full', 'resolved', 'Three rows.');
+    inbox.server.inbox.archive({ token: 'test', role: 'owner' } as never);
+    await inbox.agent.post({ id: 'next', agent: 'claude:s-next', title: 'Read the cleared card', text: 'See [[full]].' });
+    await inbox.openCard(page, 'Read the cleared card');
+    await page.locator('.focus-card .card-text a.cleared-link', { hasText: 'Which header layout?' }).click();
+    await expect(page.locator('.focus-card h2.card-title')).toHaveText('Which header layout?');
+    const row = head(page).locator(':scope > .head-row').first();
+    const [group, age] = [(await actions(page).boundingBox())!, (await row.locator('.age').boundingBox())!];
+    expect(Math.abs(age.y + age.height / 2 - (group.y + group.height / 2))).toBeLessThan(group.height / 2);
   });
 });

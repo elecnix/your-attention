@@ -1201,7 +1201,7 @@ function FolderPath({ path }) {
  * the page does next, since only it knows what the person was looking at. `forwardable` and `movable` say which of the
  * two the card offers, and `onOpenSession`, when given, opens the card's session in herdr.
  */
-export function CardHeader({ card, state, lead, focusToggle, forwardable = false, movable = false, onMoved, onOpenSession, tags }) {
+export function CardHeader({ card, state, lead, status, focusToggle, forwardable = false, movable = false, onMoved, onOpenSession, tags }) {
   const [open, setOpen] = React.useState('');
   const [sent, setSent] = React.useState('');
   const holder = agentName(card.agent, state.cards, state.presence);
@@ -1211,29 +1211,32 @@ export function CardHeader({ card, state, lead, focusToggle, forwardable = false
   const own = !card.lastReassignment && !(card.reassignedFrom || []).length;
   const chip = agentName(agent, own && !state.cards.some((c) => c.id === card.id) ? [card, ...state.cards] : state.cards, state.presence);
   const who = cardOrigin(card, state.presence, chip);
+  // Each part is an item of its own that wraps whole, and its separator dot leads it, so the dot of an item that starts a
+  // line falls outside the line's box and never shows.
   const quiet = [
-    who.where.length > 0 && h('span', { key: 'where', className: 'where' }, who.where.join(' · ')),
-    who.cwd && h(FolderPath, { key: 'cwd', path: who.cwd }),
-    who.herdr && h('span', { key: 'herdr', className: 'herdr-place' }, `herdr: ${who.herdr}`),
-  ].filter(Boolean).flatMap((el, i) => (i ? [h('span', { key: `sep-${i}`, className: 'sep', 'aria-hidden': 'true' }, ' · '), el] : [el]));
+    ...who.where.map((part) => h('span', { key: `where-${part}`, className: 'item' }, part)),
+    who.cwd && h('span', { key: 'cwd', className: 'item item-cwd' }, h(FolderPath, { path: who.cwd })),
+    who.herdr && h('span', { key: 'herdr', className: 'item herdr-place' }, `herdr: ${who.herdr}`),
+  ].filter(Boolean);
   // The card's own tags, without the agent, which leads the second row.
   const ownTags = Object.values(tags.tags || {}).some((v) => String(v).trim()) && h(CardTags, { ...tags, agent: undefined });
   return h(React.Fragment, null,
     h('div', { className: 'card-head' },
+      // The priority leads the first row and the icons close it. The status, the presence pill and the age sit between
+      // them, and on a phone they take the next line, so what the person reads first is how urgent the card is.
       h('div', { className: 'head-row meta' },
-        h('div', { className: 'head-state' }, lead),
-        h('div', { className: 'head-end' },
-          h(CardAge, { card }),
-          h('div', { className: 'card-actions', role: 'group', 'aria-label': 'Card actions' },
+        h('div', { className: 'head-lead' }, lead),
+        h('div', { className: 'head-state' }, status, h(CardAge, { card })),
+        h('div', { className: 'card-actions', role: 'group', 'aria-label': 'Card actions' },
             onOpenSession && h(ActionIcon, { name: 'Open session', icon: 'terminal', className: 'open-session', onClick: onOpenSession }),
             forwardable && h(ActionIcon, { name: 'Forward to another agent', icon: 'forward', className: 'forward-open', popup: true, onClick: () => { setSent(''); setOpen('forward'); } }),
             forwardable && movable && h(ActionIcon, { name: 'Hand over to another agent', icon: 'hand-over', className: 'hand-over-open', popup: true, onClick: () => { setSent(''); setOpen('hand-over'); } }),
-            focusToggle))),
+          focusToggle)),
       h('div', { className: 'head-row head-who' },
         h('div', { className: 'who-line' },
           h(AgentMessageChip, { agent, name: chip, pinned: tags.agentPinned, onTogglePin: tags.onToggle }),
           who.from && h('span', { className: 'from' }, `From ${who.from}`)),
-        quiet.length > 0 && h('div', { className: 'origin' }, quiet)),
+        quiet.length > 0 && h('div', { className: 'origin' }, h('div', { className: 'origin-items' }, quiet))),
       ownTags && h('div', { className: 'head-row head-tags' }, ownTags)),
     sent && h('div', { className: 'note ok forward-sent', role: 'status' }, sent),
     open === 'forward' && h(ForwardDialog, {

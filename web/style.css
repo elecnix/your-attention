@@ -189,13 +189,13 @@
   /* The open card's header, in three rows: the card's state and its actions, who sent it, and the card's own tags. */
   .card-head { margin-bottom: 10px; }
   .card-head .head-row + .head-row { margin-top: 6px; }
-  /* The age and the icons hold the right end of the first line. The state takes the rest of that line when it fits there,
-     and otherwise a line of its own under them, where its parts wrap: the icons never shrink, and nothing overlaps. */
-  .head-row.meta { flex-direction: row-reverse; flex-wrap: wrap; align-items: flex-start; gap: 6px 12px; margin-bottom: 0; }
-  .head-state { flex: 1 1 auto; display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; min-width: 0; min-height: 28px; }
-  .head-end { order: -1; flex: none; display: flex; align-items: center; gap: 6px; margin-left: auto; }
-  .head-end .age { margin-left: 0; }
-  .card-actions { display: flex; align-items: center; gap: 2px; }
+  /* The priority and the triage dot lead the first row, and the icons close it, so neither ever shrinks. The status, the
+     pill and the age take the room between them and wrap inside it, with the age at the right end of its line. */
+  .head-row.meta { flex-wrap: nowrap; align-items: flex-start; gap: 6px 8px; margin-bottom: 0; }
+  .head-lead { flex: none; display: flex; align-items: center; gap: 8px; min-height: 28px; }
+  .head-state { flex: 1 1 0; display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; min-width: 0; min-height: 28px; }
+  .head-state .age { margin-left: auto; }
+  .card-actions { flex: none; display: flex; align-items: center; gap: 2px; }
   .card-actions .icon-btn { margin-left: 0; flex: none; }
   .card-actions .icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   /* The tooltip opens under its icon and keeps to the card's right edge, so the card clips none of it. */
@@ -204,16 +204,20 @@
   .head-who .tag { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--line); border-radius: 6px; padding: 0 2px 0 8px; }
   .head-who .agent-sent { flex-basis: 100%; margin: 0; }
   .head-who .from { margin: 0; }
-  /* One quiet line under the agent: its parts wrap as text does, and a long folder shortens its middle. */
-  .head-who .origin { display: block; margin: 4px 0 0; line-height: 1.5; }
+  /* One quiet line under the agent. Each part wraps whole, led by its separator dot. The items sit 1.2em left of the line,
+     and the line clips what lies left of it, so the dot of a part that starts a line never shows and no line ends with one. */
+  .head-who .origin { margin: 4px 0 0; line-height: 1.5; overflow-x: clip; }
+  .origin-items { display: flex; flex-wrap: wrap; margin-left: -1.2em; }
+  .origin .item { position: relative; flex: 0 1 auto; min-width: 0; max-width: 100%; padding-left: 1.2em; box-sizing: border-box; overflow-wrap: anywhere; }
+  .origin .item::before { content: '·'; position: absolute; left: .45em; width: .3em; }
+  @supports (content: "a" / "") { .origin .item::before { content: '·' / ''; } }
+  .origin .item-cwd { display: flex; }
   .origin .cwd { display: inline-flex; max-width: 100%; min-width: 0; vertical-align: bottom; font: inherit; color: inherit; background: none; border: 0; padding: 0; border-radius: 4px; cursor: pointer; text-align: left; }
   .origin .cwd:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .cwd-head { flex: 0 1000 auto; min-width: 3ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .cwd-tail { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .origin .cwd.whole { display: inline; }
   .origin .cwd.whole span { white-space: normal; overflow-wrap: anywhere; }
-  /* The place in herdr moves to the next line whole rather than breaking inside. */
-  .origin .herdr-place { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
   .head-tags .tags { margin-bottom: 0; }
   .card-head + .forward-sent { margin: 0 0 8px; font-size: calc(12px * var(--text-scale)); }
   .prio { font-weight: 700; white-space: nowrap; padding: 2px 8px; border-radius: 6px; font-size: calc(12px * var(--text-scale)); }
@@ -784,7 +788,13 @@
     .to-queue { display: block; width: 100%; margin: 0 0 12px; min-height: 40px; }
     /* Each of the card's action icons is a target a thumb can hit. */
     .card-actions .icon-btn { width: 44px; height: 44px; }
-    .head-state { min-height: 44px; }
+    .head-lead { min-height: 44px; }
+    /* On a phone the priority and the icons keep the first line, and the status, the pill and the age take the next. */
+    .head-row.meta { flex-wrap: wrap; }
+    .head-row.meta .card-actions { margin-left: auto; }
+    .head-row.meta .head-state { order: 2; flex-basis: 100%; min-height: 0; }
+    /* A card with neither a status nor a pill keeps its age on the first line, between the priority and the icons. */
+    .head-row.meta .head-state:not(:has(> :not(.age))) { order: 0; flex-basis: 0; min-height: 44px; }
     /* iOS zooms the page into a field whose text is under 16px. */
     input, textarea, select { font-size: max(16px, 1em); }
     .queue select, .group-by select { min-height: 36px; font-size: 16px; }

@@ -1084,7 +1084,8 @@ export function App() {
         h('span', { className: `prio ${levelOf(current)}`, title: (levels.find((l) => l.id === levelOf(current)) || {}).definition }, label(levelOf(current))),
         current.asked && askedChip(),
         // The tone is namespaced: a bare `done` picked up the app's own `.done` panel rule and its 24px padding.
-        h('span', { className: `triage-dot tone-${triageTone}`, title: triageWhy, role: 'img', 'aria-label': triageWhy }),
+        h('span', { className: `triage-dot tone-${triageTone}`, title: triageWhy, role: 'img', 'aria-label': triageWhy })),
+        status: h(React.Fragment, null,
         current.status && h('span', { className: 'status' }, current.status),
         // An orphaned card's one notice is its presence pill, which says both that the session is not connected
         // and that another session can take the card.

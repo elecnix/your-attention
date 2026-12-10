@@ -286,7 +286,7 @@ test('a card says which agent it is from, and where it sits in herdr', async ({ 
   // The Agent chip names the session, so the quiet line under it says the rest, and the stated from follows the chip.
   await expect(page.locator('.focus-card .tag.agent')).toHaveText('Agent: Release prep');
   await expect(page.locator('.focus-card .from')).toHaveText('From the release agent');
-  await expect(page.locator('.focus-card .origin .where')).toHaveText('claude-code');
+  await expect(page.locator('.focus-card .origin .item').first()).toHaveText('claude-code');
   await expect(page.locator('.focus-card .herdr-place')).toHaveText('herdr: workspace DevEx › tab login fix');
 });
 
@@ -301,7 +301,7 @@ test('a card with no from names its agent by its handle, never by the session na
   await page.locator('.q', { hasText: 'Which release tag?' }).click();
   await expect(page.locator('.focus-card .tag.agent')).toHaveText('Agent: cc-keen-serval-92');
   await expect(page.locator('.focus-card .from')).toHaveCount(0);
-  await expect(page.locator('.focus-card .origin .where')).toHaveText('main-9c · claude-code · hawthorne');
+  await expect(page.locator('.focus-card .origin .item')).toHaveText(['main-9c', 'claude-code', 'hawthorne', '/home/n/Source/your-attention/main', 'herdr: workspace DevEx › tab ya-363']);
   await expect(page.locator('.focus-card .herdr-place')).toHaveText('herdr: workspace DevEx › tab ya-363');
   await page.locator('.q', { hasText: 'Ship the fix?' }).click();
   await expect(page.locator('.focus-card .from')).toHaveText('From cc-keen-serval-92, the release agent');
@@ -309,7 +309,7 @@ test('a card with no from names its agent by its handle, never by the session na
   await page.locator('.q', { hasText: 'Run the migration?' }).click();
   await expect(page.locator('.focus-card .tag.agent')).toHaveText('Agent: main-9c');
   await expect(page.locator('.focus-card .from')).toHaveCount(0);
-  await expect(page.locator('.focus-card .origin')).toHaveText('claude-code · hawthorne');
+  await expect(page.locator('.focus-card .origin .item')).toHaveText(['claude-code', 'hawthorne']);
   await page.locator('.group-by select').selectOption('agent');
   // The queue names the group after the handle, and the two sessions of this test share it, so they share one heading.
   const heading = page.locator('.queue h3').filter({ hasText: 'cc-keen-serval-92' });
@@ -325,7 +325,7 @@ test('a card whose quiet line has only its tab still offers Open session, among 
   await page.locator('.q', { hasText: 'Restart the worker?' }).click();
   await expect(page.locator('.focus-card .tag.agent')).toHaveText('Agent: main-9c');
   await expect(page.locator('.focus-card .from')).toHaveCount(0);
-  await expect(page.locator('.focus-card .origin')).toHaveText('herdr: tab ya-363');
+  await expect(page.locator('.focus-card .origin .item')).toHaveText(['herdr: tab ya-363']);
   await expect(page.locator('.focus-card .card-actions').getByRole('button', { name: 'Open session' })).toHaveCount(1);
 });
 

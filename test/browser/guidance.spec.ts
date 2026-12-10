@@ -238,7 +238,7 @@ test('a guidance card names the agent that proposed it and its session, and open
   // runs. Exact strings, because the chip already named the session: a repeat on this line is the defect.
   await expect(page.locator('.focus-card .from')).toHaveCount(0);
   const where = page.locator('.focus-card .origin');
-  await expect(where).toHaveText('claude-code · laptop · /src/app · herdr: workspace app › tab fixes');
+  await expect(where.locator('.item')).toHaveText(['claude-code', 'laptop', '/src/app', 'herdr: workspace app › tab fixes']);
   await page.locator('.focus-card .card-actions').getByRole('button', { name: 'Open session' }).click();
   await expect.poll(focused).toEqual(['agent focus w4:p1']);
   // The edit shows as one added line, with the rest of the guidance unchanged.
