@@ -14,7 +14,7 @@ import type { AgentEvent, Answer, Card, CardGuidance, CardReplace, CardState, Cl
 import type { InboxKind } from './core/version.ts';
 import { homeDir } from './node/home.ts';
 import { InboxOpener, isInboxKey, KeyMissing, KeyRefused, keyForUrl, StillLocked } from './inbox-key.ts';
-import { anchoredQuote, questionLines } from '../web/answers.js';
+import { questionLines, remarkLine } from '../web/answers.js';
 import { answerFields, cardAt, cardFields, describeFields, type FieldId } from '../web/field-ids.js';
 import { cardAge } from '../web/age.js';
 
@@ -1059,7 +1059,7 @@ export function describeAnswer(card: Card, answer: Answer, imagePaths?: string[]
   }
   if (answer.comment) lines.push(`${tag('comment')}Comment: ${answer.comment}`);
   // Each remark says which words of the card it is about, and the quote goes first so the remark reads against them.
-  for (const c of answer.comments ?? []) lines.push(`Comment on "${anchoredQuote(c)}": ${c.text.split('\n').join('\n  ')}`);
+  for (const c of answer.comments ?? []) lines.push(remarkLine(c));
   // Pasted images are files: name each path, or say how many came when the integration has not saved them.
   const images = answer.images ?? [];
   if (imagePaths?.length) images.forEach((f, i) => lines.push(`Image${f.field ? ` pasted in ${f.field}` : ''}: ${imagePaths[i] ?? f.name}`));
