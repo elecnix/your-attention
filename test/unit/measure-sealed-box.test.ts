@@ -44,7 +44,8 @@ describe('the box', () => {
   });
 });
 
-describe('the holder', () => {
+// The holder serves a Unix socket of mode 0600, and runs only on the Ubuntu runner of the socket job.
+describe('the holder', { skip: process.platform === 'win32' }, () => {
   it('writes the public key, opens the box that arrives, and sends the masks before any other line', async () => {
     const d = dir();
     const seen: Box[] = [];
