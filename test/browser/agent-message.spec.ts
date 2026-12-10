@@ -11,7 +11,7 @@ test.beforeEach(async () => {
 });
 test.afterEach(async () => { await inbox.close(); });
 
-const chip = (page: Page) => page.locator('.focus-card .tags .tag.agent');
+const chip = (page: Page) => page.locator('.focus-card .tag.agent');
 const label = (page: Page) => chip(page).getByRole('button', { name: 'Agent: storage' });
 const dialog = (page: Page) => page.getByRole('dialog', { name: 'Send a card to storage' });
 const field = (page: Page) => dialog(page).getByRole('textbox', { name: 'Message' });
@@ -106,7 +106,7 @@ test('a send the inbox refuses says why and keeps what the person wrote', async 
   await expect(dialog(page).getByRole('alert')).toHaveText('The card did not go: the inbox is restarting');
   await expect(field(page)).toHaveValue('Please rebase on main.\nThe deploy needs the fix.');
   // Nothing went, so the card says nothing about a send.
-  await expect(page.locator('.focus-card .tags')).not.toContainText('Sent to storage');
+  await expect(page.locator('.focus-card .head-who')).not.toContainText('Sent to storage');
 });
 
 test('a send that goes closes the dialog, the card says the agent has it, and the agent receives the card', async ({ page }) => {
@@ -118,7 +118,7 @@ test('a send that goes closes the dialog, the card says the agent has it, and th
 
   await expect(dialog(page)).toHaveCount(0);
   await expect(label(page)).toBeFocused();
-  await expect(page.locator('.focus-card .tags')).toContainText('Sent to storage: the card is on its stream now.');
+  await expect(page.locator('.focus-card .head-who')).toContainText('Sent to storage: the card is on its stream now.');
   await expect.poll(() => cardEvents(stream.events).length).toBe(1);
   expect(cardEvents(stream.events)[0]?.card.title).toBe('Please rebase on main.');
   expect(cardEvents(stream.events)[0]?.card.text).toBe('The deploy needs the fix.');
@@ -131,7 +131,7 @@ test('a send to an agent that is offline says the card waits, and the session re
   await send(page).click();
 
   await expect(dialog(page)).toHaveCount(0);
-  await expect(page.locator('.focus-card .tags')).toContainText('Waiting for storage: it is offline, so the card arrives when its session connects.');
+  await expect(page.locator('.focus-card .head-who')).toContainText('Waiting for storage: it is offline, so the card arrives when its session connects.');
 
   const stream = inbox.listen('claude:am');
   await expect.poll(() => cardEvents(stream.events).length).toBe(1);

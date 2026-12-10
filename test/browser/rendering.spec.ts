@@ -283,12 +283,14 @@ test('a card says which agent it is from, and where it sits in herdr', async ({ 
     origin: { harness: 'claude-code', name: 'Release prep', herdrPane: 'w3:p2', herdrWorkspace: 'DevEx', herdrTab: 'login fix' } });
   await inbox.open(page);
   await page.locator('.q', { hasText: 'Placed card' }).click();
+  // The Agent chip names the session, so the quiet line under it says the rest, and the stated from follows the chip.
+  await expect(page.locator('.focus-card .tag.agent')).toHaveText('Agent: Release prep');
   await expect(page.locator('.focus-card .from')).toHaveText('From the release agent');
-  await expect(page.locator('.focus-card .origin')).toContainText('Release prep · claude-code');
+  await expect(page.locator('.focus-card .origin .where')).toHaveText('claude-code');
   await expect(page.locator('.focus-card .herdr-place')).toHaveText('herdr: workspace DevEx › tab login fix');
 });
 
-test('a card with no from names its agent by its handle and herdr tab, never by the session name of its main checkout', async ({ page }) => {
+test('a card with no from names its agent by its handle, never by the session name of its main checkout, and makes up no From line', async ({ page }) => {
   // Claude Code names a session after the last part of its working directory plus two characters, so every session
   // started in `main` is called something like `main-9c`, and the person cannot tell one from another.
   const main = { harness: 'claude-code', session: '0000-main', name: 'main-9c', handle: 'cc-keen-serval-92', host: 'hawthorne', cwd: '/home/n/Source/your-attention/main', herdrPane: 'w3:p2', herdrWorkspace: 'DevEx', herdrTab: 'ya-363' };
@@ -297,15 +299,17 @@ test('a card with no from names its agent by its handle and herdr tab, never by 
   await inbox.agent.post({ id: 'plain', agent: 'claude:0000-plain', title: 'Run the migration?', origin: { harness: 'claude-code', session: '0000-plain', name: 'main-9c', host: 'hawthorne' } });
   await inbox.open(page);
   await page.locator('.q', { hasText: 'Which release tag?' }).click();
-  await expect(page.locator('.focus-card .from')).toHaveText('From cc-keen-serval-92 in herdr tab ya-363');
-  await expect(page.locator('.focus-card .origin')).toContainText('main-9c · claude-code · hawthorne');
-  await expect(page.locator('.focus-card .herdr-place')).toHaveText('herdr: workspace DevEx');
+  await expect(page.locator('.focus-card .tag.agent')).toHaveText('Agent: cc-keen-serval-92');
+  await expect(page.locator('.focus-card .from')).toHaveCount(0);
+  await expect(page.locator('.focus-card .origin .where')).toHaveText('main-9c · claude-code · hawthorne');
+  await expect(page.locator('.focus-card .herdr-place')).toHaveText('herdr: workspace DevEx › tab ya-363');
   await page.locator('.q', { hasText: 'Ship the fix?' }).click();
   await expect(page.locator('.focus-card .from')).toHaveText('From cc-keen-serval-92, the release agent');
   await expect(page.locator('.focus-card .herdr-place')).toHaveText('herdr: workspace DevEx › tab ya-363');
   await page.locator('.q', { hasText: 'Run the migration?' }).click();
-  await expect(page.locator('.focus-card .from')).toHaveText('From main-9c (claude-code on hawthorne)');
-  await expect(page.locator('.focus-card .origin')).toHaveCount(0);
+  await expect(page.locator('.focus-card .tag.agent')).toHaveText('Agent: main-9c');
+  await expect(page.locator('.focus-card .from')).toHaveCount(0);
+  await expect(page.locator('.focus-card .origin')).toHaveText('claude-code · hawthorne');
   await page.locator('.group-by select').selectOption('agent');
   // The queue names the group after the handle, and the two sessions of this test share it, so they share one heading.
   const heading = page.locator('.queue h3').filter({ hasText: 'cc-keen-serval-92' });
@@ -313,15 +317,16 @@ test('a card with no from names its agent by its handle and herdr tab, never by 
   await expect(heading).toContainText('cc-keen-serval-92');
 });
 
-test('a card whose From line already names its tab still offers Open session', async ({ page }) => {
-  // The button sits on the origin line, and that line shows nothing once the From line named the name and the tab. A
-  // card must still open its session from there.
+test('a card whose quiet line has only its tab still offers Open session, among the icons of its first row', async ({ page }) => {
+  // The chip names the session, so the quiet line says only the tab. Open session is an icon of the first row, so it
+  // never depends on what the line under the chip says.
   await inbox.agent.post({ id: 'pane-only', agent: 'claude:0000-pane', title: 'Restart the worker?', origin: { name: 'main-9c', herdrTab: 'ya-363', herdrPane: 'w3:p2' } });
   await inbox.open(page);
   await page.locator('.q', { hasText: 'Restart the worker?' }).click();
-  await expect(page.locator('.focus-card .from')).toHaveText('From main-9c in herdr tab ya-363');
-  await expect(page.locator('.focus-card .origin button')).toHaveText('Open session');
-  await expect(page.locator('.focus-card .origin .herdr-place')).toHaveCount(0);
+  await expect(page.locator('.focus-card .tag.agent')).toHaveText('Agent: main-9c');
+  await expect(page.locator('.focus-card .from')).toHaveCount(0);
+  await expect(page.locator('.focus-card .origin')).toHaveText('herdr: tab ya-363');
+  await expect(page.locator('.focus-card .card-actions').getByRole('button', { name: 'Open session' })).toHaveCount(1);
 });
 
 test('a line rewritten from scratch shows as removed and added, with no words marked', async ({ page }) => {
@@ -790,9 +795,10 @@ test('the card shows its rough age at the top right, and the age moves on with t
   await expect(age).toHaveText('15 min ago');
   await page.clock.fastForward(60 * 60_000);
   await expect(age).toHaveText('1 h 20 min ago');
-  // The focus mode button closes the row, right after the age.
+  // The card's icons follow the age, and the focus mode button closes the row.
   const toggle = page.locator('.focus-card .meta .focus-toggle');
-  const [right, left, end, meta] = await Promise.all([age.evaluate((el) => el.getBoundingClientRect().right), toggle.evaluate((el) => el.getBoundingClientRect().left), toggle.evaluate((el) => el.getBoundingClientRect().right), page.locator('.focus-card .meta').evaluate((el) => el.getBoundingClientRect().right)]);
+  const group = page.locator('.focus-card .meta .card-actions');
+  const [right, left, end, meta] = await Promise.all([age.evaluate((el) => el.getBoundingClientRect().right), group.evaluate((el) => el.getBoundingClientRect().left), toggle.evaluate((el) => el.getBoundingClientRect().right), page.locator('.focus-card .meta').evaluate((el) => el.getBoundingClientRect().right)]);
   expect(left - right).toBeGreaterThanOrEqual(0);
   expect(left - right).toBeLessThan(10);
   expect(Math.abs(meta - end)).toBeLessThan(2);

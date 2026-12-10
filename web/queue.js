@@ -92,6 +92,43 @@ export function attribution(card, presence = {}) {
   return { from, where, herdr };
 }
 
+/**
+ * Who sent a card, as the page's header says it under the Agent chip, whose label is `chip`. `from` is the line the agent
+ * wrote, and empty when it wrote none: the chip names the agent, so the page makes no From line up from its handle.
+ * `where` is the quiet line's names, then `cwd` the folder and `herdr` the place in herdr. None of them says what the chip
+ * or the stated `from` already says. The terminal client has no chip, so it keeps `attribution`.
+ */
+export function cardOrigin(card, presence = {}, chip = '') {
+  const o = card.origin || {};
+  const moves = [...(card.reassignedFrom || []), ...(card.lastReassignment ? [card.lastReassignment] : [])];
+  const kept = card.origin && !moves.some((m) => m && m.to) && presence[card.agent] ? presence[card.agent].origin : undefined;
+  const handle = String(o.handle || (kept && kept.handle) || '').trim();
+  const name = String(o.name || '').trim();
+  const stated = String(card.from || '').trim();
+  const from = stated && stated.toLowerCase() !== name.toLowerCase() ? stated : '';
+  const shown = `${chip} ${from}`.toLowerCase();
+  const said = (part) => new RegExp(`(^|[^\\p{L}\\p{N}_])${part.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}_])`, 'u').test(shown);
+  const rest = (part) => part && !said(part) ? part : '';
+  // A pi name that starts with its handle keeps the part the handle left out, when the chip names the handle alone.
+  const named = name && !said(name) && handle && said(handle) && name.toLowerCase().startsWith(handle.toLowerCase())
+    ? name.slice(handle.length).replace(/^[\s:·—-]+/, '').trim() : rest(name);
+  const where = [rest(handle), named, rest(String(o.harness || '').trim()), rest(String(o.host || '').trim())].filter(Boolean);
+  const workspace = String(o.herdrWorkspace || '').trim();
+  const tab = String(o.herdrTab || '').trim();
+  const herdr = [workspace && `workspace ${workspace}`, tab && !said(`tab ${tab}`) && `tab ${tab}`].filter(Boolean).join(' › ');
+  return { from, where, cwd: String(o.cwd || '').trim(), herdr };
+}
+
+/** A folder in two parts, so the page shortens the first and keeps the second whole: the last two parts of the path stay,
+ * since they name the checkout. A path of two parts or fewer has nothing to shorten. */
+export function splitPath(path) {
+  const sep = path.includes('/') ? '/' : '\\';
+  const parts = path.split(sep);
+  if (parts.filter(Boolean).length <= 2) return ['', path];
+  const head = parts.slice(0, -2).join(sep);
+  return [head, path.slice(head.length)];
+}
+
 // The change of hands that left a card with no agent: its agent retired, and no agent above it was alive to take it.
 // A full card carries every change, and a summary its last one.
 function leftWithoutAgent(card) {

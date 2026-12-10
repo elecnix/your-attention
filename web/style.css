@@ -186,6 +186,36 @@
   .pin-move-btn.pin-move-off { visibility: hidden; }
   .pin-move-btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
   .meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; font-size: calc(13px * var(--text-scale)); color: var(--muted); }
+  /* The open card's header, in three rows: the card's state and its actions, who sent it, and the card's own tags. */
+  .card-head { margin-bottom: 10px; }
+  .card-head .head-row + .head-row { margin-top: 6px; }
+  /* The age and the icons hold the right end of the first line. The state takes the rest of that line when it fits there,
+     and otherwise a line of its own under them, where its parts wrap: the icons never shrink, and nothing overlaps. */
+  .head-row.meta { flex-direction: row-reverse; flex-wrap: wrap; align-items: flex-start; gap: 6px 12px; margin-bottom: 0; }
+  .head-state { flex: 1 1 auto; display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; min-width: 0; min-height: 28px; }
+  .head-end { order: -1; flex: none; display: flex; align-items: center; gap: 6px; margin-left: auto; }
+  .head-end .age { margin-left: 0; }
+  .card-actions { display: flex; align-items: center; gap: 2px; }
+  .card-actions .icon-btn { margin-left: 0; flex: none; }
+  .card-actions .icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  /* The tooltip opens under its icon and keeps to the card's right edge, so the card clips none of it. */
+  .card-actions button[data-tip]:hover::after, .card-actions button[data-tip]:focus-visible::after { left: auto; right: 0; bottom: auto; top: calc(100% + 6px); transform: none; }
+  .head-who .who-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: calc(13px * var(--text-scale)); color: var(--body-text); }
+  .head-who .tag { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--line); border-radius: 6px; padding: 0 2px 0 8px; }
+  .head-who .agent-sent { flex-basis: 100%; margin: 0; }
+  .head-who .from { margin: 0; }
+  /* One quiet line under the agent: its parts wrap as text does, and a long folder shortens its middle. */
+  .head-who .origin { display: block; margin: 4px 0 0; line-height: 1.5; }
+  .origin .cwd { display: inline-flex; max-width: 100%; min-width: 0; vertical-align: bottom; font: inherit; color: inherit; background: none; border: 0; padding: 0; border-radius: 4px; cursor: pointer; text-align: left; }
+  .origin .cwd:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .cwd-head { flex: 0 1000 auto; min-width: 3ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cwd-tail { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .origin .cwd.whole { display: inline; }
+  .origin .cwd.whole span { white-space: normal; overflow-wrap: anywhere; }
+  /* The place in herdr moves to the next line whole rather than breaking inside. */
+  .origin .herdr-place { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
+  .head-tags .tags { margin-bottom: 0; }
+  .card-head + .forward-sent { margin: 0 0 8px; font-size: calc(12px * var(--text-scale)); }
   .prio { font-weight: 700; white-space: nowrap; padding: 2px 8px; border-radius: 6px; font-size: calc(12px * var(--text-scale)); }
   .prio.now { color: var(--bad); background: var(--bad-bg); }
   .prio.soon { color: var(--warn); background: var(--warn-bg); }
@@ -243,10 +273,8 @@
   .q .ico:hover::after { left: auto; right: 0; transform: none; }
   .collapse { overflow: hidden; transition: max-height .6s ease, opacity .6s ease; }
   @media (prefers-reduced-motion: reduce) { .collapse { transition: none; } }
-  .origin { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 10px; font-size: calc(13px * var(--text-scale)); color: var(--muted); }
-  .origin .btn { padding: 2px 10px; }
-  .origin .herdr-place { flex-basis: 100%; }
-  .from { margin: 0 0 4px; font-weight: 600; font-size: calc(13px * var(--text-scale)); }
+  .origin { font-size: calc(13px * var(--text-scale)); color: var(--muted); }
+  .from { font-weight: 600; font-size: calc(13px * var(--text-scale)); color: var(--ink); }
   .pill.small { font-size: calc(12px * var(--text-scale)); padding: 2px 8px; }
   .chain { margin: 0 0 12px; font-size: calc(13px * var(--text-scale)); }
   .chain a { color: var(--accent); cursor: pointer; text-decoration: underline; }
@@ -708,9 +736,6 @@
   .all-agents .agent-workspace .agent-result { margin-left: 12px; }
   /* Forwarding a waiting card: a quiet button under the notes that say how the card changed hands, and the dialog that
      lists the agents a card can go to, each with the harness and the machine its session reported. */
-  .forward-row { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin: 2px 0 4px; }
-  .forward-row .btn.forward-open { font-size: calc(12px * var(--text-scale)); padding: 2px 9px; }
-  .forward-row .forward-sent { margin: 0; font-size: calc(12px * var(--text-scale)); }
   .forward-dialog .forward-search { width: 100%; font: inherit; font-size: calc(13px * var(--text-scale)); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; margin: 4px 0 0; }
   .forward-dialog .forward-search::placeholder { color: var(--muted); }
   .forward-dialog .forward-search:focus-visible { outline: none; border-color: var(--accent); }
@@ -757,6 +782,9 @@
     .pill { white-space: normal; }
     .pill::before { flex: none; }
     .to-queue { display: block; width: 100%; margin: 0 0 12px; min-height: 40px; }
+    /* Each of the card's action icons is a target a thumb can hit. */
+    .card-actions .icon-btn { width: 44px; height: 44px; }
+    .head-state { min-height: 44px; }
     /* iOS zooms the page into a field whose text is under 16px. */
     input, textarea, select { font-size: max(16px, 1em); }
     .queue select, .group-by select { min-height: 36px; font-size: 16px; }
