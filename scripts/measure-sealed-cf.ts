@@ -101,7 +101,7 @@ export async function sweep(a: Account): Promise<{ deleted: string[]; left: stri
   if (scripts.status !== 200) fail('listing Workers', scripts);
   const spaces = await listAll(a, '/storage/kv/namespaces', 'listing KV namespaces');
   const names = new Set<string>([
-    ...((scripts.json.result ?? []) as { id?: string }[]).map((s) => s.id ?? ''),
+    ...((scripts.json?.result ?? []) as { id?: string }[]).map((s) => s.id ?? ''),
     ...(spaces as { title?: string }[]).map((n) => n.title ?? ''),
   ].filter((n) => n.startsWith(STAGING_PREFIX)));
   const deleted: string[] = [];

@@ -138,9 +138,18 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_MEASURE_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: node scripts/measure-sealed.ts run
+      # A second dispatch cancels this run, and GitHub starts no pending job of a cancelled run, `finish` included. A
+      # step under always() still runs while the job is cancelled, so the run deletes what it made before it ends.
+      - name: delete the staging resources of this job
+        if: always()
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_MEASURE_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/measure-sealed.ts teardown
 
-  # Deletes what the run made, also when `measure` failed, timed out or was cancelled. It needs only the run id, so it
-  # holds no state of that job, and it checks out only this workflow's own commit.
+  # Deletes what the run made when `measure` failed, timed out or lost its runner. A cancelled run starts no pending job,
+  # so `measure` also ends with the same step, and the next run's sweep covers a run that neither reached. It needs only
+  # the run id, so it holds no state of that job, and it checks out only this workflow's own commit.
   finish:
     needs: [build, measure]
     if: always()
