@@ -536,7 +536,8 @@ const BLOCK_WORDS = { heading: 'in a heading', list: 'in a list', code: 'in a co
 /** Where a remark is on the card, in words: the part of the card, the heading above it, and its block, with the row and
  * column of a table. */
 export function placeWords(where) {
-  const parts = [FIELD_WORDS[where.field] || `field [${where.field}]`];
+  // Only the object's own keys are parts of a card: an ID such as toString names a field, not an inherited member.
+  const parts = [Object.hasOwn(FIELD_WORDS, where.field) ? FIELD_WORDS[where.field] : `field [${where.field}]`];
   if (where.under) parts.push(`under "${where.under}"`);
   if (where.kind === 'table') {
     // A selection that starts in the header row has no row of its own, and may end in one below it.

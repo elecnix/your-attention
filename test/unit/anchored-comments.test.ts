@@ -320,6 +320,9 @@ describe('the line the agent reads', () => {
       [{ field: 'body', kind: 'table', column: 'Owner' }, 'the body, table, column "Owner"'],
       [{ field: 'body', kind: 'table', row: 1, column: 'Step', rowEnd: 2, columnEnd: 'Owner' }, 'the body, table rows 1 to 2, columns "Step" to "Owner"'],
       [{ field: 'q2' }, 'field [q2]'],
+      // An ID that names a member every object inherits is still an ID.
+      [{ field: 'toString' }, 'field [toString]'],
+      [{ field: 'constructor' }, 'field [constructor]'],
       [{ field: 'body', kind: 'table', column: 'Step', rowEnd: 2, columnEnd: 'Owner' }, 'the body, table header to row 2, columns "Step" to "Owner"'],
     ];
     for (const [where, words] of places) assert.equal(remarkLine({ quote: 'x', text: 't', where }), `Comment on ${words}, on "x": t`);
