@@ -292,7 +292,7 @@ describe('a remark says where on the card it is', () => {
     for (const kind of ['paragraph', 'heading', 'list', 'code'] as const) {
       assert.deepEqual((await stored({ quote: 'step', where: { field: 'text', kind }, text: 'x' }))?.where, { field: 'text', kind });
     }
-    // A question or a field is named by its id.
+    // A form or a field is named as its entry in the field list names it.
     assert.deepEqual((await stored({ quote: 'step', where: { field: 'q1' }, text: 'x' }))?.where, { field: 'q1' });
   });
 

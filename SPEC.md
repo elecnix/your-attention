@@ -271,7 +271,7 @@ The inbox keeps a quote of up to 2,000 characters whole. For a longer selection 
 
 | Key | Meaning |
 | -- | -- |
-| `field` | Required: `title`, `text`, `recommendation`, `body`, or the ID of a question or a field, up to 64 characters |
+| `field` | Required: `title`, `text`, `recommendation`, `body`, or the name of a form or a field as the `name` of an entry in `fields` gives it, such as `q2` or `window`, up to 64 characters. It is never a 4-character field ID, which changes at each revision. The page writes only the four parts |
 | `under` | The nearest heading above the selection in that part, up to 120 characters |
 | `kind` | `paragraph`, `heading`, `list`, `table` or `code`, for the block where the selection starts |
 | `row`, `column` | In a table only. `row` counts from 1 below the header, for the row where the selection starts, and goes up to 100,000. `column` holds the header text of its column, up to 120 characters. A selection in the header row has no `row` |
@@ -284,7 +284,7 @@ The inbox answers 400 for a `where` without `field`, a `where` with any other ke
 | `where` | The place in words, before `, on "<quote>"` |
 | -- | -- |
 | `field` `title`, `text`, `recommendation` or `body` | `the title`, `the text`, `the recommendation` or `the body` |
-| `field` with any other ID, such as `q2` | `field [q2]` |
+| `field` with any other name, such as `q2` | `field [q2]` |
 | `under` `Rollout` | `, under "Rollout"` after the part |
 | `kind` `heading`, `list` or `code` | `, in a heading`, `, in a list` or `, in a code block` |
 | `kind` `paragraph` | nothing more |

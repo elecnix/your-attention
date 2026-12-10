@@ -5750,7 +5750,7 @@ function remarkPlace(v: unknown, at: string): RemarkPlace {
     return n;
   };
   const field = words('field', MAX_PLACE_FIELD_CHARS);
-  if (!field || !/^[\w.:-]+$/.test(field)) throw new InboxError(400, `${at}.field must name the part of the card: title, text, recommendation, body, or the id of a question or a field`);
+  if (!field || !/^[\w.:-]+$/.test(field)) throw new InboxError(400, `${at}.field must name the part of the card: title, text, recommendation, body, or the name of a form or a field`);
   const kind = o['kind'];
   if (kind !== undefined && (typeof kind !== 'string' || !PLACE_KINDS.has(kind))) throw new InboxError(400, `${at}.kind must be one of ${[...PLACE_KINDS].join(', ')}`);
   const place: RemarkPlace = { field };
