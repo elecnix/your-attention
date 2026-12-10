@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { checkMermaid, MERMAID_VERSION } from '../../src/adapters/mermaid.ts';
+import { checkMermaid, MERMAID_VERSION, mermaidFault } from '../../src/adapters/mermaid.ts';
 import { findDiagrams } from '../../src/core/diagrams.ts';
 import { Inbox, InboxError } from '../../src/core/inbox.ts';
 import { MemoryStorage } from '../../src/core/storage.ts';
@@ -105,7 +106,57 @@ describe('finding diagrams', () => {
   });
 });
 
+// Mermaid 12.4.0 reads a box's color with window.CSS, which Node lacks, so its parse throws a ReferenceError (#450).
+const BOXES = [
+  'sequenceDiagram\nbox G\nparticipant X\nend\nX->>X: hi',
+  'sequenceDiagram\nbox Aqua G\nparticipant X\nend\nX->>X: hi',
+];
+
+describe('a crash inside mermaid', () => {
+  it('is not the diagram\'s fault: an error of the JavaScript engine has no words for the agent', () => {
+    assert.equal(mermaidFault(new ReferenceError('window is not defined')), undefined);
+    assert.equal(mermaidFault(new TypeError('Cannot read properties of undefined (reading \'style\')')), undefined);
+    assert.equal(mermaidFault(new RangeError('Maximum call stack size exceeded')), undefined);
+  });
+
+  it('leaves the syntax errors and limits mermaid reports for a diagram to the agent', () => {
+    assert.equal(mermaidFault(Object.assign(new Error('Parse error on line 2:\n  got \'PIPE\''), { hash: {} })), 'Parse error on line 2:\n  got \'PIPE\'');
+    assert.equal(mermaidFault(new Error('Edge limit exceeded. 501 edges found, but the limit is 500.')), 'Edge limit exceeded. 501 edges found, but the limit is 500.');
+    assert.equal(mermaidFault(new SyntaxError('Unexpected token b in JSON')), 'Unexpected token b in JSON');
+    assert.equal(mermaidFault('a thrown string'), 'a thrown string');
+  });
+
+  it('lets a sequence diagram with a box through, since the page draws it', async () => {
+    for (const src of BOXES) assert.equal(await checkMermaid(src), undefined, src);
+  });
+
+  it('still refuses a sequence diagram with a syntax error and no box', async () => {
+    assert.match((await checkMermaid('sequenceDiagram\n  participant X\n  X->>: hi')) ?? '', /Parse error on line 3/);
+  });
+
+  it('writes the crash to the mermaid-check log, with the mermaid version', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-mermaid-'));
+    const before = process.env['YOUR_ATTENTION_HOME'];
+    process.env['YOUR_ATTENTION_HOME'] = home;
+    try {
+      assert.equal(await checkMermaid('sequenceDiagram\nbox Log\nparticipant L\nend\nL->>L: logged'), undefined);
+      const line = fs.readFileSync(path.join(home, 'mermaid-check.log'), 'utf8');
+      assert.match(line, new RegExp(`mermaid ${MERMAID_VERSION.replace(/\./g, '\\.')} crashed .*ReferenceError: window is not defined`));
+    } finally {
+      if (before === undefined) delete process.env['YOUR_ATTENTION_HOME'];
+      else process.env['YOUR_ATTENTION_HOME'] = before;
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('cards with diagrams', () => {
+  it('take a sequence diagram with a box, in text and in the body', async () => {
+    const box = inbox();
+    assert.equal((await box.postCardWithFiles(agent, { id: 'x1', agent: 's1', title: 'Box', text: `\`\`\`mermaid\n${BOXES[0]}\n\`\`\`` })).version, 1);
+    assert.equal((await box.postCardWithFiles(agent, { id: 'x2', agent: 's1', title: 'Box', body: `root = Card([d])\nd = Mermaid(${JSON.stringify(BOXES[1])})` })).version, 1);
+  });
+
   it('accept a diagram in text, and reject one mermaid cannot parse, naming it and quoting mermaid', async () => {
     const box = inbox();
     const ok = await box.postCardWithFiles(agent, { id: 'd1', agent: 's1', title: 'Flow', text: `\`\`\`mermaid\n${FLOW}\n\`\`\`` });

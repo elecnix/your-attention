@@ -2,6 +2,7 @@
 // Both builds use it: your own inbox in Node, and the hosted inbox in its Durable Object.
 // It loads mermaid on the first diagram, so an inbox that never sees one never pays for it.
 import type { DiagramCheck } from '../core/diagrams.ts';
+import { createLog } from '../log.ts';
 
 /** Pinned exactly in package.json. web/components.js loads the same version. */
 export const MERMAID_VERSION = '12.4.0';
@@ -16,6 +17,16 @@ let queue: Promise<unknown> = Promise.resolve();
 // A patch checks the card's other diagrams again, so recent results are kept.
 const recent = new Map<string, string | undefined>();
 const RECENT = 200;
+const log = createLog('mermaid-check');
+
+/** Mermaid's own words for a diagram it refuses, or undefined when the parse crashed and so judged nothing. Mermaid
+ * reports a diagram's fault with an Error of its own: a parse error, an unknown diagram type or a limit. An error the
+ * JavaScript engine raised, such as the ReferenceError a box's color throws where Node has no `window`, is a fault of
+ * this check, not of the diagram, and the agent never reads it. */
+export function mermaidFault(e: unknown): string | undefined {
+  if (e instanceof ReferenceError || e instanceof TypeError || e instanceof RangeError) return undefined;
+  return String((e as Error)?.message ?? e).trim();
+}
 
 async function load(): Promise<Mermaid> {
   // Without a DOM, DOMPurify has neither sanitize nor addHook, and mermaid's parser calls both on labels.
@@ -36,7 +47,10 @@ async function parse(source: string): Promise<string | undefined> {
     await mermaid.parse(source);
     return undefined;
   } catch (e) {
-    return String((e as Error)?.message ?? e).trim();
+    const fault = mermaidFault(e);
+    // A crash lets the diagram through: the page draws it, and a page that cannot sends the card back to its agent.
+    if (fault === undefined) log(`mermaid ${MERMAID_VERSION} crashed on a diagram of ${source.length} characters, which goes to the page unchecked:`, `${(e as Error).name}: ${(e as Error).message}`);
+    return fault;
   }
 }
 
