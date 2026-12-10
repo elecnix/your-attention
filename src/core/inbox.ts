@@ -5721,13 +5721,13 @@ function quoteParts(o: Record<string, unknown>, at: string): Pick<AnchoredCommen
  * never splits a character such as an emoji. web/answers.js cuts the same way. */
 function headOf(text: string, n: number): string {
   const c = text.charCodeAt(n - 1);
-  return text.slice(0, text.length > n && c >= 0xd800 && c <= 0xdbff ? n - 1 : n);
+  return text.slice(0, c >= 0xd800 && c <= 0xdbff ? n - 1 : n);
 }
 
 /** The last `n` code units of a text, or one fewer where the first would be the second half of a surrogate pair. */
 function tailOf(text: string, n: number): string {
   const c = text.charCodeAt(text.length - n);
-  return text.length > n && c >= 0xdc00 && c <= 0xdfff ? text.slice(text.length - n + 1) : text.slice(-n);
+  return c >= 0xdc00 && c <= 0xdfff ? text.slice(text.length - n + 1) : text.slice(-n);
 }
 
 /** Where on the card a remark is, as the page read it. Every key is checked, so the agent's line names only what the page

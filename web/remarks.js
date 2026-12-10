@@ -307,31 +307,27 @@ function flattened(text, added) {
 /** The words a remark quotes where the card draws them now, as a Range, or undefined when the card no longer says them.
  * When the card says them more than once, the place whose words around it match the remark's context wins, and the first
  * place wins a tie. The card's words are read as the page wrote the quote. A remark a page wrote before quotes kept their
- * lines and cells reads them as spaces, so its words are looked for in the card read that way too. */
+ * lines and cells reads them as spaces, so its words are looked for in the card read that way too, and its context decides
+ * between the two readings as it decides between two places in one. */
 export function rangeOf(box, remark) {
   const r = typeof remark === 'string' ? { quote: remark } : remark;
   if (!r.quote) return undefined;
   const { prefix = '', suffix = '' } = r;
   const { text, at, added } = cardText(box);
-  // The text the quote was found in, and the index in `text` of each of its characters.
-  let source = text;
-  let to = (i) => i;
-  let places = placesOf(text, r);
-  if (!places.length) {
-    const { flat, from } = flattened(text, added);
-    source = flat;
-    to = (i) => from[i];
-    places = placesOf(flat, r);
-  }
+  const { flat, from } = flattened(text, added);
+  // Each reading: the text the quote is looked for in, and the index in `text` of each of its characters.
+  const readings = [{ source: text, to: (i) => i }, { source: flat, to: (i) => from[i] }];
   let best;
   let score = -1;
-  for (const [s, e] of places) {
-    const fit = sharedEnd(source.slice(0, s), prefix) + sharedStart(source.slice(e), suffix);
-    if (fit > score) { best = [s, e]; score = fit; }
+  for (const { source, to } of readings) {
+    for (const [s, e] of placesOf(source, r)) {
+      const fit = sharedEnd(source.slice(0, s), prefix) + sharedStart(source.slice(e), suffix);
+      if (fit > score) { best = [to(s), to(e - 1)]; score = fit; }
+    }
   }
   if (!best) return undefined;
-  const [sn, so] = at[to(best[0])];
-  const [en, eo] = at[to(best[1] - 1)];
+  const [sn, so] = at[best[0]];
+  const [en, eo] = at[best[1]];
   const range = document.createRange();
   range.setStart(sn, so);
   range.setEnd(en, eo + 1);

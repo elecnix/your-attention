@@ -237,6 +237,9 @@ describe('a remark keeps its whole quote', () => {
     assert.equal(tailOf('x😀', 2), '😀');
     assert.equal(headOf('😀x', 1), '');
     assert.equal(headOf('😀x', 2), '😀');
+    // A text already cut to the length asked for may end, or start, in half a pair: that half goes too.
+    assert.equal(headOf(`ab${'😀'[0]}`, 3), 'ab');
+    assert.equal(tailOf(`${'😀'[1]}ab`, 3), 'ab');
   });
 
   it('cuts on the page the same way the inbox cuts', () => {

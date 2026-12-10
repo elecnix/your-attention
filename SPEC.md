@@ -277,9 +277,9 @@ The inbox keeps a quote of up to 2,000 characters whole. For a longer selection 
 | `row`, `column` | In a table only. `row` counts from 1 below the header, for the row where the selection starts, and goes up to 100,000. `column` holds the header text of its column, up to 120 characters. A selection in the header row has no `row` |
 | `rowEnd`, `columnEnd` | In a table only: the row and the column where the selection ends, when they differ from `row` and `column`. `rowEnd` is larger than `row` and goes up to 100,000, `columnEnd` takes up to 120 characters, and a selection that starts in the header row has a `rowEnd` without a `row` |
 
-The inbox answers 400 for a `where` with any other key, a `kind` outside the list, a value over its limit, a row or column without `kind` `table`, or a `rowEnd` that is not larger than `row`. `where` has no character offset and no count of occurrences, because both move with each revision of the card, and the prefix and suffix already tell two places apart.
+The inbox answers 400 for a `where` without `field`, a `where` with any other key, a `kind` outside the list, a value over its limit, a row or column without `kind` `table`, or a `rowEnd` that is not larger than `row`. `where` has no character offset and no count of occurrences, because both move with each revision of the card, and the prefix and suffix already tell two places apart.
 
-`describeAnswer` writes one line per remark after the comment, and it indents each line after the first of a remark by two spaces, a line of the quote included. A remark with `where` leads with the place in words, then the quote: `Comment on the body, under "Rollout", table row 3, column "Owner", on "…{==Dana==}…": <text>`. A remark without it reads `Comment on "<quote>": <text>`.
+`describeAnswer` writes one line per remark after the comment, and it indents each line after the first of a remark by two spaces, a line of the quote included. A remark with `where` leads with the place in words, then the quote: `Comment on the body, under "Rollout", table row 3, column "Owner", on "<quote>": <text>`, where `<quote>` is the quote in its context, as the next sentences give it. A remark without it reads `Comment on "<quote>": <text>`.
 
 | `where` | The place in words, before `, on "<quote>"` |
 | -- | -- |

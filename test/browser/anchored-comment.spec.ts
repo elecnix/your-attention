@@ -738,6 +738,19 @@ test('a button named after a quote keeps no half of an emoji where it cuts the q
   expect(name).toBe(`Edit the comment on "${'w'.repeat(39)}…"`);
 });
 
+test('a remark an older page wrote on table cells underlines the cells, not a paragraph that says the same words', async ({ page }) => {
+  const card = await openCard(page, ['Ana Ready is the name of the playbook.', '', '| Step | Owner | Status |', '| --- | --- | --- |', '| Back up | Ana | Ready |', '| Migrate | Bilal | Waiting |'].join('\n'));
+  // A page before quotes kept their cells read every cell bar as a space, so its remark quotes the two cells as "Ana Ready".
+  await page.evaluate((id) => localStorage.setItem(`remarks:${id}`, JSON.stringify([{ quote: 'Ana Ready', prefix: 'Step Owner Status Back up ', suffix: ' Migrate Bilal Waiting', text: 'Ana is away.' }])), card.id);
+  await page.reload();
+  await focus(page, card.title);
+  const inCell = () => page.evaluate(() => {
+    const r = [...((CSS.highlights.get('remark') as unknown as Set<Range>) ?? [])][0];
+    return r ? !!r.startContainer.parentElement?.closest('td') : undefined;
+  });
+  await expect.poll(inCell).toBe(true);
+});
+
 test('a remark over two paragraphs keeps the line between them, and finds its words after a revision', async ({ page }) => {
   const card = await openCard(page, TWO_PARAGRAPHS);
   await remarkOn(page, '.focus-card .card-text', 'database.Then we migrate', 'Not in that order.');

@@ -497,9 +497,9 @@ const SHOWN_SIDE = 120;
 
 /** The first `n` code units of a text, or one fewer where the last would be the first half of a surrogate pair, so a cut
  * never splits a character such as an emoji. */
-export const headOf = (text, n) => { const c = text.charCodeAt(n - 1); return text.slice(0, text.length > n && c >= 0xd800 && c <= 0xdbff ? n - 1 : n); };
+export const headOf = (text, n) => { const c = text.charCodeAt(n - 1); return text.slice(0, c >= 0xd800 && c <= 0xdbff ? n - 1 : n); };
 /** The last `n` code units of a text, or one fewer where the first would be the second half of a surrogate pair. */
-export const tailOf = (text, n) => { const c = text.charCodeAt(text.length - n); return text.length > n && c >= 0xdc00 && c <= 0xdfff ? text.slice(text.length - n + 1) : text.slice(-n); };
+export const tailOf = (text, n) => { const c = text.charCodeAt(text.length - n); return c >= 0xdc00 && c <= 0xdfff ? text.slice(text.length - n + 1) : text.slice(-n); };
 
 /** A selection as a remark keeps it: whole up to MAX_QUOTE characters, or else its two ends and how many characters lie
  * between them, so the three add up to the selection's length. */
