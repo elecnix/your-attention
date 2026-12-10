@@ -26,6 +26,11 @@ export function agentName(id: string, cards: Card[], presence?: Record<string, P
 /** Who asks on a card, as the page and the terminal client name it: `from` follows "From", `where` is the origin line,
  * and `herdr` is the herdr span beside it. Empty strings for a card that says nothing about its session. */
 export function attribution(card: { agent: string; from?: string; origin?: Origin; lastReassignment?: Reassignment; reassignedFrom?: Reassignment[] }, presence?: Record<string, Presence>): { from: string; where: string; herdr: string };
+/** Who sent a card, as the page's header says it under the Agent chip, whose label is `chip`: the `from` the agent
+ * wrote, the quiet line's names, the folder and the place in herdr, none of which repeats what the chip says. */
+export function cardOrigin(card: { agent: string; from?: string; origin?: Origin; lastReassignment?: Reassignment; reassignedFrom?: Reassignment[] }, presence?: Record<string, Presence>, chip?: string): { from: string; where: string[]; cwd: string; herdr: string };
+/** A folder in two parts: the head, which shortens, and its last two parts, which stay whole. */
+export function splitPath(path: string): [string, string];
 export function presenceOf(card: Pick<Card, 'id' | 'agent' | 'deliver'> & { lastReassignment?: Reassignment; reassignedFrom?: Reassignment[] }, state: InboxState): ['off' | 'busy' | 'on' | 'consult', string] | null;
 /** Each change of hands that found a living agent, oldest first, as a sentence for the person, with the note the person
  * wrote when they handed it over. */

@@ -1,25 +1,17 @@
 // The card that asks the person to approve new card guidance: the proposal as a diff against the current guidance,
 // and the comment that goes with the answer to the agent that proposed the text.
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import type { Storage } from '../../src/core/storage.ts';
+import { herdrStandIn } from './herdr.ts';
 import { startInbox, type TestInbox } from './inbox.ts';
 
 let inbox: TestInbox;
 // A stand-in for herdr that records each command it gets, so a click on a row's chip shows the pane it focused.
-let calls: string;
-const focused = (): string[] => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n') : []);
-test.beforeAll(() => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-herdr-'));
-  calls = path.join(dir, 'calls');
-  const bin = path.join(dir, 'herdr');
-  fs.writeFileSync(bin, `#!/bin/sh\necho "$*" >> '${calls}'\necho '{}'\n`, { mode: 0o755 });
-  process.env['HERDR_BIN_PATH'] = bin;
-});
+let herdr: ReturnType<typeof herdrStandIn>;
+const focused = (): string[] => herdr.focused();
+test.beforeAll(() => { herdr = herdrStandIn(); });
 test.beforeEach(async () => {
-  fs.rmSync(calls, { force: true });
+  herdr.reset();
   inbox = await startInbox();
 });
 test.afterEach(async () => { await inbox.close(); });
@@ -234,14 +226,12 @@ test('a guidance card names the agent that proposed it and its session, and open
   await inbox.open(page);
   await expect(page.locator('.card-title')).toHaveText('Send new card guidance to agents?');
   await expect(page.locator('.tag.agent')).toHaveText('Agent: Fix the guidance');
-  // The card names the session once: the From line carries its name and the tab it sits in, and the line below says
-  // where that session runs, in the same order.
-  await expect(page.locator('.focus-card .from')).toHaveText('From Fix the guidance in herdr tab fixes');
-  // Exact strings, because the From line already named the session and its tab: a repeat on this line is the defect.
+  // The card names the session once: the chip carries its name, and the quiet line under it says where that session
+  // runs. Exact strings, because the chip already named the session: a repeat on this line is the defect.
+  await expect(page.locator('.focus-card .from')).toHaveCount(0);
   const where = page.locator('.focus-card .origin');
-  await expect(where.locator('span').first()).toHaveText('claude-code · laptop · /src/app');
-  await expect(where.locator('.herdr-place')).toHaveText('herdr: workspace app');
-  await where.getByRole('button', { name: 'Open session' }).click();
+  await expect(where.locator('.item')).toHaveText(['claude-code', 'laptop', '/src/app', 'herdr: workspace app › tab fixes']);
+  await page.locator('.focus-card .card-actions').getByRole('button', { name: 'Open session' }).click();
   await expect.poll(focused).toEqual(['agent focus w4:p1']);
   // The edit shows as one added line, with the rest of the guidance unchanged.
   const diff = page.locator('.guidance-diff');

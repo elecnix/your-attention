@@ -12,7 +12,7 @@ import { groupCode, readSignIn } from './sign-in.js';
 import { imageSize, naturalSize, zoomSize, zoomedSvg } from './zoom.js';
 import { CEILINGS, DEFAULT_CEILING, clock, DISMISS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, sealedNowhere, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
 
-import { agentName, presenceOf, triageState, waitingAnswer } from './queue.js';
+import { agentName, cardOrigin, presenceOf, splitPath, triageState, waitingAnswer } from './queue.js';
 import { canStart, startLine } from './start-line.js';
 import { agentGroups, agentList, harnessName, searchAgents, visibleAgents, workspaceNotice, withPresence } from './agents.js';
 import { linkOutcome } from './details.js';
@@ -1225,27 +1225,70 @@ export function AgentMessageDialog({ agent, name, onClose, onSent }) {
         h('button', { type: 'button', className: 'btn', onClick: () => ref.current?.close() }, 'Cancel'))));
 }
 
-/** The ways a card goes to an agent the person picks. **Forward** sends a copy with the note they write, and the card
- * stays with its own agent, which keeps the answer. **Hand over** moves the card itself, so its answer goes to the agent
- * they picked, the agent that had it hears that it moved, and the page hands the move to its `onMoved`, which takes the card
- * out of the queue: the caller decides what the page does next, since only it knows what the person was looking at. */
-export function ForwardCard({ card, state, movable = false, onMoved }) {
+/** One icon of the card's action group: its name is its tooltip and its label, as the focus toggle's is. */
+function ActionIcon({ name, icon, onClick, className = '', popup = false }) {
+  return h('button', { type: 'button', className: `icon-btn ${className}`, 'aria-label': name, 'data-tip': name, ...(popup ? { 'aria-haspopup': 'dialog' } : {}), onClick },
+    h('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, ICONS[icon].map((d) => h('path', { key: d, d }))));
+}
+
+/** A folder on the quiet line. A long one shortens its middle and keeps its last two parts, which name the checkout. The
+ * whole path is its tooltip, and a tap shows it whole, since a phone has no hover. */
+function FolderPath({ path }) {
+  const [whole, setWhole] = React.useState(false);
+  const [head, tail] = splitPath(path);
+  return h('button', { type: 'button', className: `cwd${whole ? ' whole' : ''}`, title: path, 'aria-expanded': whole, onClick: () => setWhole(!whole) },
+    head && h('span', { className: 'cwd-head' }, head), h('span', { className: 'cwd-tail' }, tail));
+}
+
+/**
+ * The open card's header, in three rows. The first holds the card's state, `lead`, then its age and one group of icons:
+ * Open session, Forward, Hand over, and `focusToggle` last. An action a card does not offer has no icon. The second row
+ * says who sent the card: the Agent chip, the `from` the agent wrote, and one quiet line with the harness, the machine,
+ * the folder and the place in herdr. The third holds the card's own tags, and a card with none has no third row.
+ *
+ * **Forward** sends a copy with the note the person writes, and the card stays with its own agent, which keeps the
+ * answer. **Hand over** moves the card itself, so its answer goes to the agent they picked, the agent that had it hears
+ * that it moved, and the page hands the move to `onMoved`, which takes the card out of the queue: the caller decides what
+ * the page does next, since only it knows what the person was looking at. `forwardable` and `movable` each say whether the
+ * card offers that action, and `onOpenSession`, when given, opens the card's session in herdr.
+ */
+export function CardHeader({ card, state, lead, status, focusToggle, forwardable = false, movable = false, onMoved, onOpenSession, tags }) {
   const [open, setOpen] = React.useState('');
   const [sent, setSent] = React.useState('');
   const holder = agentName(card.agent, state.cards, state.presence);
+  const agent = card.proposedBy || card.agent;
+  // The card's own origin names its agent too, so a cleared card, which the state no longer lists, keeps that name.
+  // `agentName` skips a card that moved, whose origin names the agent that posted it.
+  const chip = agentName(agent, state.cards.some((c) => c.id === card.id) ? state.cards : [card, ...state.cards], state.presence);
+  const who = cardOrigin(card, state.presence, chip);
+  // Each part is an item of its own that wraps whole, and its separator dot leads it, so the dot of an item that starts a
+  // line falls outside the line's box and never shows.
+  const quiet = [
+    ...who.where.map((part) => h('span', { key: `where-${part}`, className: 'item' }, part)),
+    who.cwd && h('span', { key: 'cwd', className: 'item item-cwd' }, h(FolderPath, { path: who.cwd })),
+    who.herdr && h('span', { key: 'herdr', className: 'item herdr-place' }, `herdr: ${who.herdr}`),
+  ].filter(Boolean);
+  // The card's own tags, without the agent, which leads the second row.
+  const ownTags = Object.values(tags.tags || {}).some((v) => String(v).trim()) && h(CardTags, { ...tags, agent: undefined });
   return h(React.Fragment, null,
-    h('div', { className: 'forward-row' },
-      h('button', {
-        type: 'button', className: 'btn forward-open', 'aria-haspopup': 'dialog',
-        title: `Send a copy of this card to another agent, with a note from you. It stays with ${holder}.`,
-        onClick: () => { setSent(''); setOpen('forward'); },
-      }, 'Forward to another agent'),
-      movable && h('button', {
-        type: 'button', className: 'btn forward-open hand-over-open', 'aria-haspopup': 'dialog',
-        title: `Move this card to another agent, which takes its answer. ${holder} hears that it moved.`,
-        onClick: () => { setSent(''); setOpen('hand-over'); },
-      }, 'Hand over to another agent'),
-      sent && h('span', { className: 'note ok forward-sent', role: 'status' }, sent)),
+    h('div', { className: 'card-head' },
+      // The priority leads the first row and the icons close it. The status, the presence pill and the age sit between
+      // them, and on a phone they take the next line, so what the person reads first is how urgent the card is.
+      h('div', { className: 'head-row meta' },
+        h('div', { className: 'head-lead' }, lead),
+        h('div', { className: 'head-state' }, status, h(CardAge, { card })),
+        h('div', { className: 'card-actions', role: 'group', 'aria-label': 'Card actions' },
+            onOpenSession && h(ActionIcon, { name: 'Open session', icon: 'terminal', className: 'open-session', onClick: onOpenSession }),
+            forwardable && h(ActionIcon, { name: 'Forward to another agent', icon: 'forward', className: 'forward-open', popup: true, onClick: () => { setSent(''); setOpen('forward'); } }),
+            movable && h(ActionIcon, { name: 'Hand over to another agent', icon: 'hand-over', className: 'hand-over-open', popup: true, onClick: () => { setSent(''); setOpen('hand-over'); } }),
+          focusToggle)),
+      h('div', { className: 'head-row head-who' },
+        h('div', { className: 'who-line' },
+          h(AgentMessageChip, { agent, name: chip, pinned: tags.agentPinned, onTogglePin: tags.onToggle }),
+          who.from && h('span', { className: 'from' }, `From ${who.from}`)),
+        quiet.length > 0 && h('div', { className: 'origin' }, h('div', { className: 'origin-items' }, quiet))),
+      ownTags && h('div', { className: 'head-row head-tags' }, ownTags)),
+    sent && h('div', { className: 'note ok forward-sent', role: 'status' }, sent),
     open === 'forward' && h(ForwardDialog, {
       card, state,
       onClose: () => setOpen(''),
