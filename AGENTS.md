@@ -1,6 +1,6 @@
 # Agent instructions
 
-Your Attention is one inbox where coding agents ask a person questions as cards, and each answer goes back to the agent that asked. Read [PRINCIPLES.md](PRINCIPLES.md) and [SPEC.md](SPEC.md) before you change anything.
+Your Attention is one inbox where coding agents ask a person questions as cards, and each answer goes back to the agent that asked. Read [PRINCIPLES.md](PRINCIPLES.md) and [SPEC.md](SPEC.md) before you change anything. [docs/architecture.md](docs/architecture.md) gives the concepts, the boundaries between them and the four tests a new feature must pass.
 
 ## Check every change against the principles
 
