@@ -46,6 +46,12 @@ describe("an agent's name on the guidance card", () => {
     assert.equal(agentName('pi:s2', [away], presence()), 'pi:s2');
   });
 
+  it('takes the name of a card handed back to its poster from its whole list of moves, when its origin has no session', () => {
+    const moves = [{ from: 'claude:s1', to: 'pi:s2', at: 3, why: 'the person handed it over' }, { from: 'pi:s2', to: 'claude:s1', at: 5, why: 'the person handed it over' }];
+    const back = { agent: 'claude:s1', createdAt: 5, origin: { name: 'The poster' }, reassignedFrom: moves, lastReassignment: moves[1] } as unknown as CardSummary;
+    assert.equal(agentName('claude:s1', [back], presence()), 'The poster');
+  });
+
   it('falls back to the id when neither the presence nor a card carries a name', () => {
     assert.equal(agentName('claude:s1', [card('claude:s1', 1)], presence()), 'claude:s1');
   });
