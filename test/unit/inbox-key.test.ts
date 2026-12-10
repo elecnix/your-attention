@@ -326,3 +326,20 @@ test('a pairing whose token and key cannot be saved says to pair again, and coll
     await stub.close();
   }
 });
+
+test('an extension that the environment points at a sealed inbox takes the key of that address from the pairing', async () => {
+  const { loadExtensionConfig } = await import('../../src/client.ts');
+  const home = tmpHome();
+  const saved = { url: process.env['YOUR_ATTENTION_URL'], token: process.env['YOUR_ATTENTION_TOKEN'] };
+  try {
+    fs.writeFileSync(path.join(home, 'owner.json'), JSON.stringify({ url: 'https://a.example/i/1', token: 'o', key: KEY }));
+    process.env['YOUR_ATTENTION_URL'] = 'https://a.example/i/1';
+    process.env['YOUR_ATTENTION_TOKEN'] = 'extension-token';
+    assert.deepEqual(loadExtensionConfig(home), { url: 'https://a.example/i/1', token: 'extension-token', key: KEY });
+  } finally {
+    for (const [k, v] of [['YOUR_ATTENTION_URL', saved.url], ['YOUR_ATTENTION_TOKEN', saved.token]] as const) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

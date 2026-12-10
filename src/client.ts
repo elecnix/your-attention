@@ -63,7 +63,11 @@ export function inboxKindOf(info: InboxInfo | undefined): InboxKind {
 export function loadExtensionConfig(home = homeDir()): ClientConfig | undefined {
   const url = process.env['YOUR_ATTENTION_URL'];
   const token = process.env['YOUR_ATTENTION_TOKEN'];
-  if (url && token) return { url, token };
+  if (url && token) {
+    // As for an agent: the key of a sealed inbox comes from this machine's pairing of that address, never the environment.
+    const key = keyForUrl(url, home);
+    return { url, token, ...(key ? { key } : {}) };
+  }
   try {
     const server = JSON.parse(fs.readFileSync(path.join(home, 'server.json'), 'utf8')) as { url: string };
     return { url: server.url, token: fs.readFileSync(path.join(home, 'extension-token'), 'utf8').trim() };
