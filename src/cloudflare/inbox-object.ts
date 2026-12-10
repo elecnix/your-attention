@@ -130,6 +130,9 @@ export class InboxObject {
   private stormLogged: number | undefined;
   /** How many alarm runs in a row have left a deadline that was already due when they started. */
   private overdue = 0;
+  /** When the last run left a stuck deadline, the moment of its slow retry. A request keeps it, so a deadline that a run
+   * could not clear waits for the retry rather than waking the object at each request. */
+  private retryAt: number | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     this.ctx = ctx;
@@ -230,23 +233,30 @@ export class InboxObject {
 
   /** Set the alarm for the next moment `sweep()` has work or a socket reaches its deadline. `runAt` is the moment the
    * alarm that calls this started: a deadline that was already due then and still stands is stuck, so it waits
-   * ALARM_RETRY_MS, and a run that leaves one logs the fact. No run is sooner than ALARM_FLOOR_MS after the last one,
-   * which is the floor's only clock: a client that sends a request every 100 ms must not push a due alarm out of reach. */
+   * ALARM_RETRY_MS, and a run that leaves one logs the fact. A request measures from the last run instead, and keeps
+   * that run's retry. No run is sooner than ALARM_FLOOR_MS after the last one, which is the floor's only clock: a client
+   * that sends a request every 100 ms must not push a due alarm out of reach. The alarm is never armed for a moment
+   * already past: a deadline that is due is armed for now, which the platform runs at once. */
   private async schedule(runAt?: number): Promise<void> {
     this.sendUsage();
     const now = Date.now();
     const deadlines = this.inbox.deadlines();
     for (const ws of this.ctx.getWebSockets()) if (ws.readyState === SOCKET_OPEN) deadlines.push({ kind: 'socket', at: this.socketDeadline(ws, now) });
-    // A deadline that had passed when the run started, and is still there, did not clear.
-    const stuck = runAt === undefined ? [] : deadlines.filter((d) => d.at < runAt);
-    const later = deadlines.filter((d) => runAt === undefined || d.at >= runAt).map((d) => d.at);
-    if (stuck.length) this.noteOverdue(stuck, now);
-    else if (runAt !== undefined) this.overdue = 0;
-    const candidates = stuck.length ? [...later, now + ALARM_RETRY_MS] : later;
+    // A deadline that had passed when the last run started, and is still there, did not clear. A request looks for one
+    // only when that run left one, so a deadline a request adds in the past still runs at once.
+    const since = runAt ?? (this.retryAt === undefined ? undefined : this.lastAlarmRun);
+    const stuck = since === undefined ? [] : deadlines.filter((d) => d.at < since);
+    const later = deadlines.filter((d) => since === undefined || d.at >= since).map((d) => d.at);
+    if (runAt !== undefined) {
+      if (stuck.length) this.noteOverdue(stuck, now);
+      else this.overdue = 0;
+      this.retryAt = stuck.length ? now + ALARM_RETRY_MS : undefined;
+    }
+    const candidates = stuck.length ? [...later, this.retryAt ?? now + ALARM_RETRY_MS] : later;
     if (!candidates.length) return;
     // The floor counts from the last run alone. Measured from this call's clock, a client that asked often enough
     // would move a due alarm out of reach, and the socket it should close would stay open.
-    const at = Math.max(Math.min(...candidates), (this.lastAlarmRun ?? -Infinity) + ALARM_FLOOR_MS);
+    const at = Math.max(Math.min(...candidates), (this.lastAlarmRun ?? -Infinity) + ALARM_FLOOR_MS, now);
     await this.ctx.storage.setAlarm(at);
   }
 
