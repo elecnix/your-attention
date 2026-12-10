@@ -56,7 +56,8 @@ describe('the waiting filter', () => {
 
   it('matches the agent id exactly, never part of a session name', async () => {
     const t = await setup();
-    await t.call('POST', '/v1/cards', { token: t.agentA, body: { id: 'named', agent: 'other', title: 'x', text: 'x', origin: { name: 'child-session' } } });
+    const posted = await t.call('POST', '/v1/cards', { token: t.agentA, body: { id: 'named', agent: 'other', title: 'x', text: 'x', origin: { name: 'child-session' } } });
+    assert.equal(posted.status, 201);
     assert.deepEqual(await t.waiting(t.agentA, 'child'), []);
   });
 
