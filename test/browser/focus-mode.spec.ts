@@ -279,6 +279,51 @@ test('Command+J and Command+K no longer step, and Command+K focuses the search f
   await expect(title).toHaveText('The card on screen');
 });
 
+test('in focus, Command+K ends focus as Escape does, keeps the card, and focuses the search field, and Escape gives focus back', async ({ page }) => {
+  const notes = await readNotifications(page);
+  await post('fm-search-1', 'The card read in focus', { priority: 'now' });
+  await post('fm-search-2', 'Another card', { priority: 'soon' });
+  await inbox.open(page);
+  await focusOn(page, 'The card read in focus');
+  await post('fm-search-late', 'A card that arrives during focus', { priority: 'soon' });
+  await expect(page.locator('.focus-card .focus-count')).toHaveText('1');
+  const answer = page.locator('.focus-card textarea').first();
+  await answer.click();
+  const taken = await recordTaken(page, 'k');
+  await page.keyboard.press('ControlOrMeta+k');
+  // The key never reaches the browser, whose own Control+K would search in the address bar.
+  expect(await taken()).toEqual([true]);
+  await expect(toggle(page)).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('.focus-card .card-title')).toHaveText('The card read in focus');
+  const search = page.locator('.search-field');
+  await expect(search).toBeVisible();
+  await expect(search).toBeFocused();
+  // The same exit as Escape: the cards held during focus are announced once.
+  await expect.poll(notes).toEqual([{ title: 'A card arrived while you focused', body: 'A card that arrives during focus' }]);
+  // What the person types next goes to the search field.
+  await page.keyboard.type('another');
+  await expect(search).toHaveValue('another');
+  await search.press('Escape');
+  await expect(answer).toBeFocused();
+  await expect(search).toHaveValue('');
+  // Escape in the field gives focus back and leaves focus mode off.
+  await expect(toggle(page)).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('.focus-card .card-title')).toHaveText('The card read in focus');
+});
+
+test('in focus, Command+K selects the text the search field already holds', async ({ page }) => {
+  await post('fm-select-1', 'A card to search from', { priority: 'now' });
+  await inbox.open(page);
+  const search = page.locator('.search-field');
+  await search.fill('card');
+  await page.locator('.q', { hasText: 'A card to search from' }).click();
+  await page.keyboard.press('ControlOrMeta+.');
+  await expect(toggle(page)).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('ControlOrMeta+k');
+  await expect(search).toBeFocused();
+  expect(await search.evaluate((el: HTMLInputElement) => [el.selectionStart, el.selectionEnd])).toEqual([0, 4]);
+});
+
 test('Dismiss in focus keeps focus mode on and opens the next card', async ({ page }) => {
   await post('fm-dismiss-1', 'A card to dismiss in focus', { priority: 'now' });
   await post('fm-dismiss-2', 'The card after the dismissed one', { priority: 'soon' });

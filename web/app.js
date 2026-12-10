@@ -73,6 +73,8 @@ export function App() {
   const terms = React.useMemo(() => searchTerms(query), [query]);
   // Where focus was before the shortcut moved it, so Escape can give it back.
   const beforeSearchRef = React.useRef(null);
+  // The search shortcut ended focus mode, so the field takes focus once the queue shows again.
+  const searchAfterFocusRef = React.useRef(false);
   const [up, setUp] = React.useState(false);
   // When the last state request answered. The pill calls the inbox reconnecting while this stays fresh, and
   // unreachable only once even the plain requests stop arriving.
@@ -372,7 +374,8 @@ export function App() {
   React.useEffect(() => bindCardStepKeys(document, (step) => !!stepRef.current && stepRef.current(step)), []);
 
   // Command+K on a Mac, Control+K elsewhere, focuses the search field from anywhere on the page, a field of the card included.
-  // The other modifier is left alone: Control+K on a Mac deletes to the end of the line in a text field.
+  // The other modifier is left alone: Control+K on a Mac deletes to the end of the line in a text field. Focus mode hides
+  // the field, so there the key ends focus as Escape does, and the field takes focus once the queue shows again.
   React.useEffect(() => {
     const key = (e) => {
       if (e.defaultPrevented || e.key.toLowerCase() !== 'k' || (IS_MAC ? !e.metaKey || e.ctrlKey : !e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.isComposing) return;
@@ -380,6 +383,7 @@ export function App() {
       if (!field) return;
       e.preventDefault();
       if (document.activeElement !== field) beforeSearchRef.current = document.activeElement;
+      if (focusModeRef.current) { searchAfterFocusRef.current = true; leaveFocusRef.current(); return; }
       field.focus();
       field.select();
     };
@@ -619,12 +623,18 @@ export function App() {
     document.body.classList.toggle('focus-mode', !!focusMode);
     const to = scrollAfterFocusRef.current;
     scrollAfterFocusRef.current = null;
-    if (!to) return;
-    const card = document.querySelector('.focus-card');
-    if (to.cardShare !== undefined) { if (card) window.scrollTo(0, card.getBoundingClientRect().top + window.scrollY + to.cardShare * card.offsetHeight); return; }
-    const queue = document.querySelector('.queue');
-    if (queue) queue.scrollTop = to.queueY;
-    window.scrollTo(0, to.pageY);
+    if (to && to.cardShare !== undefined) {
+      const card = document.querySelector('.focus-card');
+      if (card) window.scrollTo(0, card.getBoundingClientRect().top + window.scrollY + to.cardShare * card.offsetHeight);
+    } else if (to) {
+      const queue = document.querySelector('.queue');
+      if (queue) queue.scrollTop = to.queueY;
+      window.scrollTo(0, to.pageY);
+    }
+    // The search shortcut ended focus: the field shows again, and takes focus without moving the scroll just restored.
+    const field = searchRef.current;
+    if (!focusMode && searchAfterFocusRef.current && field) { field.focus({ preventScroll: true }); field.select(); }
+    searchAfterFocusRef.current = false;
   }, [!!focusMode]);
 
   // The key skips the card on screen, and the sign-in, lock and loading screens hold none: they clear the handler the
@@ -745,7 +755,7 @@ export function App() {
   leaveFocusRef.current = leaveFocus;
   toggleFocusRef.current = () => (focusModeRef.current ? leaveFocus() : enterFocus());
   // Focus belongs to the page, not to one card: an answer, Skip, a dismissal, a link to another card and the back button
-  // move to that card and keep focus on. Only the focus button, its shortcut and Escape end it.
+  // move to that card and keep focus on. Only the focus button, its shortcut, Escape and the search shortcut end it.
 
   // Each card you open is a step in the browser's history, so back and forward move between them.
   const go = (id) => {
