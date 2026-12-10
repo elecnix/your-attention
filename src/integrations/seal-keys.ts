@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { homeDir } from '../node/home.ts';
+import { privateDir } from '../node/private-dir.ts';
 
 const RSA = { name: 'RSA-OAEP', hash: 'SHA-256' } as const;
 /** The most keys a card keeps, newest first, as the session's memory keeps them: a revision posted again makes a new one. */
@@ -45,15 +46,6 @@ function writerRuns(name: string): boolean {
 const hash = (s: string): string => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16);
 
 interface Stored { card: string; agent: string; savedAt: number; keys: JsonWebKey[] }
-
-/** Make the folder with mode 0700, or bring one already there to 0700 after checking it belongs to this user. */
-function privateDir(dir: string): void {
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const st = fs.lstatSync(dir);
-  if (!st.isDirectory()) throw new Error(`${dir} is not a folder`);
-  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) throw new Error(`${dir} belongs to another user`);
-  if ((st.mode & 0o077) !== 0) fs.chmodSync(dir, 0o700);
-}
 
 export class SealKeyStore {
   private readonly dir: string;

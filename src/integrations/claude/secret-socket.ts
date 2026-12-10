@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { privateDir } from '../../node/private-dir.ts';
 import type { SecretRequests } from '../secrets.ts';
 import type { Heard } from './carrier.ts';
 
@@ -146,15 +147,6 @@ export function channelSocket(session: string, env: NodeJS.ProcessEnv = process.
   if (fs.existsSync(file)) return file;
   const legacy = path.join(legacySocketDir(env), socketName(session));
   return heldAlone(legacy, lstat) ? legacy : file;
-}
-
-/** Make the folder with mode 0700, or check that the one already there belongs to this user and nobody else can enter. */
-function privateDir(dir: string): void {
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const st = fs.lstatSync(dir);
-  if (!st.isDirectory()) throw new Error(`${dir} is not a folder`);
-  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) throw new Error(`${dir} belongs to another user`);
-  if ((st.mode & 0o077) !== 0) fs.chmodSync(dir, 0o700);
 }
 
 type Request = { op: 'token' } | { op: 'env'; token: string } | { op: 'mask'; value: unknown } | { op: 'guard'; command: string };
