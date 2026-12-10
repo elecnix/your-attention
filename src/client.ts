@@ -13,6 +13,7 @@ import type { AccessGrant, Candidate, SecretQuery, SourceInfo } from './core/sec
 import type { AgentEvent, Answer, Card, CardGuidance, CardReplace, CardState, CloseKind, DefaultTags, DefaultTagsWrite, FeedbackFinding, FeedbackVerdict, GuidanceEdit, NewCard, OpenCards, Origin, PublicSubscription, PullRequest, Sealed, SecretInfo, SentCard, StartView, Template } from './core/types.ts';
 import type { InboxKind } from './core/version.ts';
 import { homeDir } from './node/home.ts';
+import { InboxOpener, isInboxKey, KeyMissing, KeyRefused, keyForUrl, StillLocked } from './inbox-key.ts';
 import { anchoredQuote, questionLines } from '../web/answers.js';
 import { answerFields, cardAt, cardFields, describeFields, type FieldId } from '../web/field-ids.js';
 import { cardAge } from '../web/age.js';
@@ -24,6 +25,8 @@ export interface ClientConfig {
   urls?: string[];
   /** The inbox id from GET /v1/info. Pairing saves it. Without it, the client learns it from the first link only. */
   id?: string;
+  /** The key of a sealed inbox, which opens it when it answers 428. Only a pairing file holds it, beside the token. */
+  key?: string;
   /** How long a request waits for an answer when its caller gives no signal of its own. A hook that must never hold a
    * session sets it: a link that accepts and never answers would otherwise keep it waiting for ever. */
   deadlineMs?: number;
@@ -72,7 +75,12 @@ export function loadExtensionConfig(home = homeDir()): ClientConfig | undefined 
 export function loadConfig(home = homeDir()): ClientConfig | undefined {
   const url = process.env['YOUR_ATTENTION_URL'];
   const token = process.env['YOUR_ATTENTION_TOKEN'];
-  if (url && token) return { url, token };
+  if (url && token) {
+    // The key never travels in the environment: a client the environment points at an inbox takes the key that a
+    // pairing of this machine keeps for that same address.
+    const key = keyForUrl(url, home);
+    return { url, token, ...(key ? { key } : {}) };
+  }
   const read = (f: string): string | undefined => {
     try { return fs.readFileSync(path.join(home, f), 'utf8').trim(); } catch { return undefined; }
   };
@@ -87,12 +95,12 @@ export function loadConfig(home = homeDir()): ClientConfig | undefined {
   // failing on `undefined.replace` or on a URL of 42.
   const usable = (value: unknown): ClientConfig | undefined => {
     if (typeof value !== 'object' || value === null) return undefined;
-    const { url, token, urls, id } = value as { url?: unknown; token?: unknown; urls?: unknown; id?: unknown };
+    const { url, token, urls, id, key } = value as { url?: unknown; token?: unknown; urls?: unknown; id?: unknown; key?: unknown };
     if (typeof url !== 'string' || url === '' || typeof token !== 'string' || token === '') return undefined;
     // `urls` reaches `Client`, which calls `.replace` on each entry, so anything but a list of strings is dropped here
     // rather than crashing there. So is every other field a file may carry.
     const mirrors = Array.isArray(urls) ? urls.filter((u): u is string => typeof u === 'string' && u !== '') : [];
-    return { url, token, ...(mirrors.length ? { urls: mirrors } : {}), ...(typeof id === 'string' ? { id } : {}) };
+    return { url, token, ...(mirrors.length ? { urls: mirrors } : {}), ...(typeof id === 'string' ? { id } : {}), ...(isInboxKey(key) ? { key } : {}) };
   };
   const paired = usable(read('client.json') === undefined ? undefined : parse(read('client.json')));
   if (paired) return paired;
@@ -171,6 +179,8 @@ export class Client {
 
   /** The deadline every request without its own signal takes. */
   private readonly deadlineMs: number | undefined;
+  /** Every request goes through it, so a sealed inbox that locked opens with the key and the request goes again. */
+  private readonly opener: InboxOpener;
 
   constructor(config: ClientConfig) {
     this.urls = [config.url, ...(config.urls ?? [])].map((u) => u.replace(/\/$/, ''));
@@ -178,6 +188,7 @@ export class Client {
     this.token = config.token;
     this.inboxId = config.id;
     this.deadlineMs = config.deadlineMs;
+    this.opener = new InboxOpener(config.token, config.key);
   }
 
   /** Check that a link leads to the same inbox as the first link. A link to another inbox is skipped,
@@ -206,8 +217,10 @@ export class Client {
       let res: Response;
       try {
         if (url !== this.url && !(await this.sameInbox(url, signal))) continue;
-        res = await fetch(`${url}${route}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal });
+        res = await this.opener.fetch(url, route, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), ...(signal ? { signal } : {}) });
       } catch (e) {
+        // A lock the key cannot open is the same on every link to this inbox, so the caller hears it now.
+        if (isKeyError(e)) throw e;
         lastError = e;
         continue;
       }
@@ -246,11 +259,12 @@ export class Client {
     for (const url of [this.url, ...this.urls.filter((u) => u !== this.url)]) {
       try {
         if (url !== this.url && !(await this.sameInbox(url))) continue;
-        const res = await fetch(`${url}/v1/attachments/${encodeURIComponent(id)}`, { headers: { authorization: `Bearer ${this.token}` } });
+        const res = await this.opener.fetch(url, `/v1/attachments/${encodeURIComponent(id)}`, { headers: { authorization: `Bearer ${this.token}` } });
         if (!res.ok) throw new Error(`GET /v1/attachments/${id}: ${res.status}`);
         this.url = url;
         return new Uint8Array(await res.arrayBuffer());
       } catch (e) {
+        if (isKeyError(e)) throw e;
         lastError = e;
       }
     }
@@ -586,6 +600,9 @@ export class Client {
         try {
           if (this.urls.length > 1 && !(await this.sameInbox(url))) throw new Error('another inbox');
           this.url = url;
+          // A stream of a locked inbox closes, and a socket to one never opens, so each connect opens a locked inbox
+          // first. Without the key the stream waits, since the page may open the inbox meanwhile.
+          if ((await this.opener.openIfLocked(url, signal)) === 'needs-key') throw new KeyMissing();
           // The event stream is a fallback for a link whose socket does not open, and only until it refuses.
           const overStream = transport === 'sse' || (transport === 'auto' && noSocket.has(url) && !noStream.has(url));
           let ran = true;
@@ -625,7 +642,14 @@ export class Client {
         } catch (e) {
           if (signal.aborted) return;
           const status = (e as { status?: number }).status;
-          if (status === 410) {
+          if (e instanceof KeyRefused) {
+            // A key the inbox refuses stays refused, as a token does.
+            throw e;
+          } else if (e instanceof KeyMissing || e instanceof StillLocked) {
+            // A lock is no refusal of this session: the stream waits, and connects once the inbox is open.
+            failures++;
+            wait = backoff();
+          } else if (status === 410) {
             // The inbox serves events over its socket only, as a hosted inbox does. An explicit transport asked for
             // a stream that this link will never serve, so it reports instead of retrying.
             if (transport !== 'auto') throw e;
@@ -666,7 +690,7 @@ export class Client {
   /** Tell the inbox that this session's channel stopped, so the person reads a lost channel and not an agent that is
    * away. Best effort: the inbox may be the thing that cannot answer. */
   private async reportLost(agent: string, why: string): Promise<void> {
-    await fetch(`${this.url}/v1/agents/${encodeURIComponent(agent)}/lost`, {
+    await this.opener.fetch(this.url, `/v1/agents/${encodeURIComponent(agent)}/lost`, {
       method: 'POST',
       headers: { authorization: `Bearer ${this.token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ why }),
@@ -679,7 +703,7 @@ export class Client {
   }
 
   private async overSse(url: string, agent: string, deliver: (ev: AgentEvent) => Promise<void>, signal: AbortSignal, params: string): Promise<void> {
-    const res = await fetch(`${url}/v1/stream?agent=${encodeURIComponent(agent)}&instance=${this.instance}${params}`, {
+    const res = await this.opener.fetch(url, `/v1/stream?agent=${encodeURIComponent(agent)}&instance=${this.instance}${params}`, {
       headers: { authorization: `Bearer ${this.token}`, accept: 'text/event-stream' },
       signal,
     });
@@ -747,7 +771,7 @@ export class Client {
   /** Each request reads `params` again, so a changed origin rides on the next one. */
   private async overPoll(url: string, agent: string, deliver: (ev: AgentEvent) => Promise<void>, signal: AbortSignal, params: () => string): Promise<void> {
     while (!signal.aborted) {
-      const res = await fetch(`${url}/v1/poll?agent=${encodeURIComponent(agent)}&instance=${this.instance}${params()}&wait=25`, { headers: { authorization: `Bearer ${this.token}` }, signal });
+      const res = await this.opener.fetch(url, `/v1/poll?agent=${encodeURIComponent(agent)}&instance=${this.instance}${params()}&wait=25`, { headers: { authorization: `Bearer ${this.token}` }, signal });
       if (!res.ok) throw new TransportRefused('poll', res.status);
       for (const ev of ((await res.json()) as { events: AgentEvent[] }).events) await deliver(ev);
     }
@@ -811,6 +835,11 @@ class StreamLost extends Error {
   constructor(agent: string, why: string) {
     super(`${why}, so ${agent} stops listening until its session starts again`);
   }
+}
+
+/** A lock the key could not open: no key, a key of another inbox, or an inbox that locked again at once. */
+function isKeyError(e: unknown): boolean {
+  return e instanceof KeyMissing || e instanceof KeyRefused || e instanceof StillLocked;
 }
 
 /** A credential the inbox refused, which no retry clears: the session stops listening, and the message says why. */

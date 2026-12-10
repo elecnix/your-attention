@@ -7,6 +7,7 @@
 // does, and closes the sockets it carries.
 import http from 'node:http';
 import net from 'node:net';
+import type { Duplex } from 'node:stream';
 
 export interface SealedStub {
   url: string;
@@ -43,7 +44,7 @@ export async function sealedStub(opts: { key: string; sealed?: boolean; relockAf
       await new Promise<void>((r) => server.close(() => r()));
     },
   };
-  const upgraded = new Set<net.Socket>();
+  const upgraded = new Set<Duplex>();
   const json = (res: http.ServerResponse, status: number, body?: unknown): void => {
     res.writeHead(status, body === undefined ? {} : { 'content-type': 'application/json' });
     res.end(body === undefined ? undefined : JSON.stringify(body));
