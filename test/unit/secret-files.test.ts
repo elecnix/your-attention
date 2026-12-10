@@ -169,6 +169,19 @@ describe('the inbox key in a home', () => {
     assert.deepEqual(checked({ ...pairing('client.json'), 'secrets/left-over': `x ${KEY} y` }).stale.filter((s) => s.kind === 'inbox key outside its pairing'), []);
   });
 
+  it('reports a file or a folder it cannot read, by path, and goes on with the rest', { skip: process.platform === 'win32' || process.getuid?.() === 0 ? 'mode bits do not stop this user from reading' : false }, () => {
+    const h = keyHome({ ...pairing('client.json'), 'locked.log': 'x', 'shut/inner.log': 'y', 'logs/leak.log': `with ${KEY}` });
+    try {
+      fs.chmodSync(path.join(h.dir, 'locked.log'), 0o000);
+      fs.chmodSync(path.join(h.dir, 'shut'), 0o000);
+      const r = check(h.dir);
+      assert.deepEqual(r.stale.map((s) => [s.file, s.kind]).sort(), [['locked.log', 'unread by the key scan'], ['logs/leak.log', 'inbox key outside its pairing'], ['shut', 'unread by the key scan']]);
+    } finally {
+      fs.chmodSync(path.join(h.dir, 'shut'), 0o700);
+      h.done();
+    }
+  });
+
   it('fails a pairing file that holds a key and that other users can read', { skip: process.platform === 'win32' }, () => {
     assert.deepEqual(checked(pairing('client.json'), { 'client.json': 0o644 }).stale.map((s) => [s.file, s.kind]), [['client.json', 'inbox key file mode']]);
   });

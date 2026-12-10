@@ -27,7 +27,7 @@ export interface SecretFile {
 }
 
 /** What a file with no live grant is, as far as its path can say. */
-export type StaleKind = 'pre-#193 leftover' | 'test fixture' | 'unknown layout' | 'inbox key outside its pairing' | 'inbox key file mode';
+export type StaleKind = 'pre-#193 leftover' | 'test fixture' | 'unknown layout' | 'inbox key outside its pairing' | 'inbox key file mode' | 'unread by the key scan';
 
 export interface StaleFile {
   readonly file: string;
@@ -199,8 +199,14 @@ export function keyFindings(home: string): StaleFile[] {
     if (process.platform !== 'win32' && mode !== 0o600) found.push({ file: name, kind: 'inbox key file mode', why: `it holds an inbox key with mode ${mode.toString(8)}, and only mode 600 keeps other users out` });
   }
   if (keys.size === 0) return found;
+  // A file or a folder this user cannot read may hold the key, so the check names it and fails rather than pass it.
+  const unread = (file: string, e: unknown): void => {
+    found.push({ file, kind: 'unread by the key scan', why: `the scan could not read it (${(e as NodeJS.ErrnoException).code ?? 'error'}), so it may hold the key` });
+  };
   const walk = (dir: string, parts: string[]): void => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    let entries: fs.Dirent[];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { unread(parts.join('/') || '.', e); return; }
+    for (const entry of entries) {
       const next = [...parts, entry.name];
       const full = path.join(dir, entry.name);
       if (entry.isSymbolicLink()) continue;
@@ -208,7 +214,9 @@ export function keyFindings(home: string): StaleFile[] {
       if (parts.length === 0 && entry.name === 'secrets') continue;
       if (entry.isDirectory()) { walk(full, next); continue; }
       if (!entry.isFile() || (parts.length === 0 && KEY_FILES.includes(entry.name))) continue;
-      if (fileHolds(full, [...keys])) found.push({ file: next.join('/'), kind: 'inbox key outside its pairing', why: 'it holds the key of a sealed inbox, which belongs in client.json and owner.json alone' });
+      let holds: boolean;
+      try { holds = fileHolds(full, [...keys]); } catch (e) { unread(next.join('/'), e); continue; }
+      if (holds) found.push({ file: next.join('/'), kind: 'inbox key outside its pairing', why: 'it holds the key of a sealed inbox, which belongs in client.json and owner.json alone' });
     }
   };
   walk(home, []);

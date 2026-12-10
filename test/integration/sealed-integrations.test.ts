@@ -72,6 +72,7 @@ test('the Claude Code channel posts to a locked inbox and gets the answer throug
   } finally {
     await mcp.close();
   }
+  assert.ok(stderr.length > 0, 'the channel logged to stderr, so the line above read what it wrote');
   assert.equal(stderr.includes(KEY), false, 'the channel stderr holds no key');
   assert.deepEqual(filesWithKey(), [], 'no log in the home holds the key');
   assert.deepEqual(check(home).stale, [], 'check:secrets passes the home');

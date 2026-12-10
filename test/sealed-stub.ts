@@ -25,7 +25,7 @@ export interface SealedStub {
   close(): Promise<void>;
 }
 
-export async function sealedStub(opts: { key: string; sealed?: boolean; relockAfterOpen?: boolean; other428?: boolean; upstream?: string; id?: string }): Promise<SealedStub> {
+export async function sealedStub(opts: { key: string; sealed?: boolean; relockAfterOpen?: boolean; other428?: boolean; upstream?: string; id?: string; infoDelayMs?: number }): Promise<SealedStub> {
   const sealed = opts.sealed ?? true;
   const sockets = new Set<net.Socket>();
   const streams = new Set<http.ServerResponse>();
@@ -72,6 +72,8 @@ export async function sealedStub(opts: { key: string; sealed?: boolean; relockAf
     const body = await read(req);
     const route = (req.url ?? '/').split('?')[0] ?? '/';
     stub.calls.push({ method: req.method ?? 'GET', route, ...(body ? { body } : {}) });
+    // A slow answer to the info read, so a test can land an abort while the read is in flight.
+    if (route === '/v1/info' && opts.infoDelayMs) await new Promise((r) => setTimeout(r, opts.infoDelayMs));
     if (route === '/v1/info' && !opts.upstream) return json(res, 200, { name: 'your-attention', kind: 'hosted', id: opts.id ?? 'stub', sealed, locked: stub.locked });
     if (route === '/v1/key/open' && req.method === 'POST') {
       if (!sealed) return json(res, 409, { error: 'this inbox is not sealed' });

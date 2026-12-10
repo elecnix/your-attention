@@ -72,6 +72,16 @@ test('requests that meet one lock at once open the inbox once', () => withStub(a
   assert.equal(stub.calls.filter((c) => c.route === '/v1/key/open').length, 1);
 }));
 
+test('one caller\'s abort does not fail another caller that shares its open', () => withStub(async (stub, opener) => {
+  const first = new AbortController();
+  const a = opener.open(stub.url, first.signal);
+  const b = opener.open(stub.url);
+  first.abort();
+  await assert.rejects(a, { name: 'AbortError' });
+  await b;
+  assert.equal(stub.locked, false);
+}));
+
 test('an inbox that stays locked after the open ends the request, never a loop', () => withStub(async (stub, opener) => {
   await assert.rejects(opener.fetch(stub.url, '/v1/cards', { method: 'GET' }), StillLocked);
   assert.equal(stub.calls.filter((c) => c.route === '/v1/cards').length, 2);
@@ -367,6 +377,10 @@ test('login reads the address without echo, and refuses one with its key in the 
   assert.deepEqual(shown, []);
   assert.equal(await loginAddress('https://a.example/i/x#token=t', t), 'https://a.example/i/x#token=t', 'an address without a key works as before');
   await assert.rejects(loginAddress(`https://a.example/i/x#signin=c&k=${KEY}`, t), (e: Error) => e.message === LOGIN_ARGV && !e.message.includes(KEY));
+  // The fragment is read as parameters, so a key under a percent-encoded name is refused too.
+  for (const arg of [`https://a.example/i/x#%6B=${KEY}`, `https://a.example/i/x#signin=c&%6b=${KEY}`]) {
+    await assert.rejects(loginAddress(arg, t), (e: Error) => e.message === LOGIN_ARGV, arg);
+  }
 });
 
 test('a printed address carries the key to a terminal or with --with-key, and elsewhere says it left it out', () => {

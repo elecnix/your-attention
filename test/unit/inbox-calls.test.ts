@@ -40,14 +40,21 @@ function calls(text: string, name: RegExp): { line: number; call: string }[] {
   return found;
 }
 
+/** `text` with its comments blanked, line for line, so a comment that names a call is not the call. */
+function code(text: string): string {
+  return text
+    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
+    .replace(/(^|[\s;{}()])\/\/[^\n]*/gm, (m, lead: string) => lead + ' '.repeat(m.length - lead.length));
+}
+
 /** How far above a socket its guard may sit. */
 const GUARD_LINES = 12;
 
 /** The lines of each socket in `text` whose guard does not sit in the lines just above it, in the function that makes
  * it, with no other socket between. */
 function unguardedSockets(text: string): number[] {
-  const lines = text.split('\n');
-  return calls(text, /new WebSocket\(/g).map((c) => c.line).filter((line) => {
+  const lines = code(text).split('\n');
+  return calls(code(text), /new WebSocket\(/g).map((c) => c.line).filter((line) => {
     const above = lines.slice(Math.max(0, line - 1 - GUARD_LINES), line).join('\n');
     const socket = above.lastIndexOf('new WebSocket(');
     const guard = above.lastIndexOf('openIfLocked(', socket);
@@ -70,12 +77,23 @@ const clients = sources('src').filter((f) => !NOT_A_CLIENT.some((p) => f.startsW
 const across = (find: (text: string) => number[]): string[] =>
   clients.flatMap((f) => find(fs.readFileSync(path.join(ROOT, f), 'utf8')).map((line) => `${f}:${line}`));
 
-/** The lines of each bare `fetch(` in `text`, not `opener.fetch(`, that sends a token. */
+/** The lines of each bare `fetch(` in `text`, not `opener.fetch(`. Only a read of `/v1/info`, which takes no token and
+ * which a locked inbox answers, may skip the opener; a token can come in a variable, so no other call is trusted. */
 const bareCalls = (text: string): number[] =>
-  calls(text, /(?<![.\w])fetch\(/g).filter((c) => /authorization|Bearer/.test(c.call)).map((c) => c.line);
+  calls(code(text), /(?<![.\w])fetch\(/g).filter((c) => !/\/v1\/info\b/.test(c.call)).map((c) => c.line);
+
+/** Bare calls that read `/v1/info` through an address built elsewhere, each with where the address comes from. */
+const INFO_READS: { file: string; call: RegExp; why: string }[] = [
+  { file: 'src/cli.ts', call: /fetch\(target, \{ signal: AbortSignal\.timeout\(2000\) \}\)/, why: 'probeReach builds target as `${url}/v1/info` just above, and sends no token' },
+];
 
 test('every call that signs in to the inbox goes through the opener, so a locked inbox opens', () => {
-  assert.deepEqual(across(bareCalls), [], 'call the inbox with inboxFetch, or with an InboxOpener, which opens a sealed inbox on 428');
+  const exempt = (place: string): boolean => {
+    const [file, line] = place.split(':');
+    const text = code(fs.readFileSync(path.join(ROOT, file!), 'utf8'));
+    return INFO_READS.some((r) => r.file === file && calls(text, /(?<![.\w])fetch\(/g).some((c) => String(c.line) === line && r.call.test(c.call)));
+  };
+  assert.deepEqual(across(bareCalls).filter((p) => !exempt(p)), [], 'call the inbox with inboxFetch, or with an InboxOpener, which opens a sealed inbox on 428');
 });
 
 test('every socket a client opens to the inbox first opens a locked inbox, since its upgrade gets 428', () => {
@@ -85,6 +103,9 @@ test('every socket a client opens to the inbox first opens a locked inbox, since
 test('the check finds a bare call, so an empty list above means something', () => {
   const sample = "const r = await fetch(`${url}/v1/state`, {\n  headers: { authorization: `Bearer ${t}` },\n});\nawait this.opener.fetch(url, '/v1/x', { headers: { authorization: 'b' } });";
   assert.deepEqual(bareCalls(sample), [1]);
+  // A token passed in a variable is still a token: only the unauthenticated read of /v1/info may skip the opener.
+  const viaVariable = "const headers = { authorization: t };\nawait fetch(`${url}/v1/state`, { headers });\nawait fetch(`${url}/v1/info`);";
+  assert.deepEqual(bareCalls(viaVariable), [2]);
 });
 
 test('the socket check refuses a guard far above, or one that an earlier socket already used', () => {
@@ -99,4 +120,7 @@ test('the socket check refuses a guard far above, or one that an earlier socket 
   assert.deepEqual(unguardedSockets(nextFunction), [5]);
   const nested = 'async function c() {\n  await opener.openIfLocked(url);\n  return new Promise(() => {\n    const ws = new WebSocket(u);\n  });\n}';
   assert.deepEqual(unguardedSockets(nested), []);
+  // A comment that names the guard is not the guard.
+  const commented = '// openIfLocked(url) runs first\nconst ws = new WebSocket(u);';
+  assert.deepEqual(unguardedSockets(commented), [2]);
 });

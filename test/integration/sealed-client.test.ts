@@ -108,18 +108,21 @@ test('a locked frame that meets a key the inbox refuses ends the stream with the
 });
 
 test('a stream aborted while it reads whether the inbox is locked opens no socket, and ends', async () => {
-  const c = new Client({ url: stub.url, token: h.agentToken, key: KEY });
-  const upgrades = (): number => stub.calls.filter((x) => x.method === 'UPGRADE').length;
-  const before = upgrades();
-  const ctl = new AbortController();
-  const ended = c.stream('sealed-abort', () => {}, ctl.signal);
-  // The abort lands while GET /v1/info is in flight, before the socket would connect.
-  await until(() => stub.calls.some((x, i) => i >= 0 && x.route === '/v1/info') || undefined, 5_000, 'the info read');
-  ctl.abort();
-  const result = await Promise.race([ended.then(() => 'ended'), new Promise((r) => setTimeout(() => r('still running'), 5_000))]);
-  assert.equal(result, 'ended');
-  await new Promise((r) => setTimeout(r, 300));
-  assert.equal(upgrades(), before, 'no socket after the abort');
+  const slow = await sealedStub({ key: KEY, upstream: h.server.url, infoDelayMs: 500 });
+  try {
+    const c = new Client({ url: slow.url, token: h.agentToken, key: KEY });
+    const ctl = new AbortController();
+    const ended = c.stream('sealed-abort', () => {}, ctl.signal);
+    // The info answer waits 500 ms, so the abort lands while this stream's GET /v1/info is in flight.
+    await until(() => slow.calls.some((x) => x.route === '/v1/info') || undefined, 5_000, 'the info read');
+    ctl.abort();
+    const result = await Promise.race([ended.then(() => 'ended'), new Promise((r) => setTimeout(() => r('still running'), 5_000))]);
+    assert.equal(result, 'ended');
+    await new Promise((r) => setTimeout(r, 800));
+    assert.equal(slow.calls.filter((x) => x.method === 'UPGRADE').length, 0, 'no socket after the abort');
+  } finally {
+    await slow.close();
+  }
 });
 
 test('an inbox that is not sealed works with no key, and gets none', async () => {

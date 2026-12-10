@@ -78,7 +78,8 @@ export const KEY_LEFT_OUT = 'The address leaves out the key of this sealed inbox
  * process list shows it to every user of the machine and the shell history keeps it. */
 export async function loginAddress(arg: string | undefined, input: { askHidden(question: string): Promise<string> }): Promise<string> {
   if (arg !== undefined) {
-    if (/[#&]k=/.test(arg)) throw new Error(LOGIN_ARGV);
+    // The fragment is read as parameters, as `login` reads it, so a percent-encoded name is caught as well.
+    if (fragment(arg)?.has('k')) throw new Error(LOGIN_ARGV);
     return arg;
   }
   return (await input.askHidden("The inbox's full address, which ends with #k= and its key (not shown as you paste it): ")).trim();
@@ -115,6 +116,19 @@ export function keyForUrl(url: string, home = homeDir()): string | undefined {
 export type LockState = 'open' | 'opened' | 'needs-key';
 
 /** The one place a client opens a sealed inbox. It holds the token and the key of one pairing. */
+/** How long one open of the inbox may take, since the callers that share it cannot end it. */
+const OPEN_DEADLINE_MS = 30_000;
+
+/** `work`, or the abort of `signal` if that comes first. The work goes on for whoever else waits on it. */
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const stop = (): void => reject(signal.reason);
+    signal.addEventListener('abort', stop, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
+}
+
 export class InboxOpener {
   readonly #token: string;
   readonly #key: string | undefined;
@@ -128,7 +142,9 @@ export class InboxOpener {
 
   get hasKey(): boolean { return this.#key !== undefined; }
 
-  /** Open the inbox at `url` with the key: 204 opens it, 403 says the key is another inbox's. */
+  /** Open the inbox at `url` with the key: 204 opens it, 403 says the key is another inbox's. Callers that meet one
+   * lock share one request, so the request has a deadline of its own and no caller's signal: each caller's signal ends
+   * only that caller's wait. */
   open(url: string, signal?: AbortSignal): Promise<void> {
     const key = this.#key;
     if (key === undefined) return Promise.reject(new KeyMissing());
@@ -139,7 +155,7 @@ export class InboxOpener {
           method: 'POST',
           headers: { authorization: `Bearer ${this.#token}`, 'content-type': 'application/json' },
           body: JSON.stringify({ key }),
-          ...(signal ? { signal } : {}),
+          signal: AbortSignal.timeout(OPEN_DEADLINE_MS),
         });
         await res.body?.cancel();
         // 403 is another inbox's key, and 400 a text that is no key at all: either way this machine's key is wrong.
@@ -150,7 +166,7 @@ export class InboxOpener {
       })().finally(() => this.#opening.delete(url));
       this.#opening.set(url, pending);
     }
-    return pending;
+    return signal ? untilAborted(pending, signal) : pending;
   }
 
   /** A request to the inbox. A 428 that asks for the key opens the inbox and sends the request once more; the second
