@@ -94,7 +94,7 @@ You don't need a config file. With `--config FILE`, the agent reads FILE. Withou
 
 An earlier version had a classifier step that asked a card to explain its names, with the fields `knownNames` and `policy.classifierNames`. A config that still has them loads, and the agent logs one line saying it ignores them.
 
-Each command is a list, the program and then its arguments, and the agent runs it without a shell. The checks run at once, so the agent registers with the inbox for a wait of the longest timeout and ten seconds more, at most ten minutes. The classifier's timeout counts twice in that wait, because a decision card gets a second run.
+Each command is a list, the program and then its arguments, and the agent runs it without a shell. The checks run at once, so the agent registers with the inbox for a wait of the longest timeout and ten seconds more, at most ten minutes. The classifier's timeout counts twice in that wait, because a decision card gets a second run. The ten minutes win over a longer sum: with a classifier timeout above 295 seconds, a decision card whose two runs are both slow gets its verdict after the inbox stopped waiting.
 
 ## The rulings log
 
