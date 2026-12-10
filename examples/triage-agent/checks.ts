@@ -26,7 +26,7 @@ import { TriageState } from './state.ts';
 
 export const VALE_INI = path.join(import.meta.dirname, 'vale', '.vale.ini');
 export const CARD_PROMPT = path.join(import.meta.dirname, 'card-prompt.md');
-export const CARD_QUESTION = 'Can the person make the decision this card asks for from the card alone, without opening the agent\'s session, its code or its diff?';
+export const CARD_QUESTION = 'Can the person do what this card asks of them from the card alone, without opening the agent\'s session, its code or its diff?';
 
 export interface PrVerdictConfig {
   /** The command and its first arguments. The check appends the pull request's URL and --json. */

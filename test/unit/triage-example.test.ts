@@ -515,6 +515,22 @@ describe('the example triage agent reads its local config', () => {
     assert.deepEqual([...fence.matchAll(/^(\d+)\. /gm)].map((m) => Number(m[1])), [1, 2, 3, 4, 5, 6, 7]);
     for (const m of fence.matchAll(/step (\d+)/g)) assert.ok(Number(m[1]) <= 7, m[0]);
   });
+
+  // Agents rated 465 pushbacks, and most of the ones they disputed were lessons, reports and slides judged as decisions.
+  // The prompt now names what a card asks of the person before it picks the checks, and reads a form in the body.
+  it('tells the classifier to find what the card asks before it applies the decision steps', () => {
+    const fence = /```text\n([\s\S]*?)\n```/.exec(fs.readFileSync(CARD_PROMPT, 'utf8'))?.[1] ?? '';
+    assert.match(CARD_QUESTION, /^Can the person do what this card asks of them from the card alone/);
+    assert.ok(fence.includes('First, decide what the card asks of the person.'), 'the kind of card comes first');
+    assert.ok(fence.includes('- A decision card asks the person to choose between courses of action'), 'a decision card is defined');
+    assert.ok(fence.includes('- An information card tells the person something: a lesson, a report, a status'), 'an information card is defined');
+    assert.ok(fence.includes('Judge an information card on that alone, skip steps 1 to 6'), 'an information card skips the decision steps');
+    assert.ok(fence.includes('a quiz with a marked answer is no quiz'), 'a quiz needs no recommended answer');
+    assert.ok(fence.includes('A section "Body (OpenUI)" is the source of a form the page draws, and it is part of the card'), 'a form in the body counts as questions and options');
+    assert.ok(fence.includes('never ask for a fact the card says nobody has'), 'evidence the card says does not exist is not asked for');
+    assert.ok(fence.includes('A link to another card, a pull request, a ticket or a page is not such a reference'), 'a link is not a session reference');
+    assert.ok(fence.includes('begins with the kind of card you found'), 'the rationale names the kind, so the rulings log shows it');
+  });
 });
 
 describe('the example triage agent follows the local policy', () => {
