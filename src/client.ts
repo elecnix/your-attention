@@ -792,6 +792,7 @@ function filterParams(opts: SearchFilters & { q?: string }): string {
   p.set('format', 'page');
   if (opts.q !== undefined) p.set('q', opts.q);
   if (opts.answered) p.set('answered', '1');
+  if (opts.waiting) p.set('waiting', '1');
   if (opts.state) p.set('state', opts.state);
   for (const tag of opts.tags ?? []) p.append('tags', tag);
   if (opts.agent) p.set('agent', opts.agent);

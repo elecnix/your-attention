@@ -207,7 +207,7 @@ The From line shows one name once. A stated `from` stays as the agent wrote it, 
 
 ### Open cards in a reply
 
-`POST /v1/cards` also replies with `openCards`, the other cards that the same agent of the same token still waits on, as `{at, total, cards}`. A card counts while its state is `in-triage`, `held`, `open`, `orphaned`, `answered` or `delivered`. An answer the agent hasn't read yet counts, because the agent still has to act on it. A `read` or `closed` card doesn't count, and neither do the inbox's own `system` cards or the posted card itself. Another agent's cards stay out of the list, even under the same token, because the reply goes to one session. `cards` holds the oldest 10, oldest first, each as `{id, title, state, priority, createdAt}`, and `total` counts all of them. `at` is the inbox's clock, so a client reads each card's age without trusting its own clock. The inbox lists them in the request that stores the card, with no further round trip.
+`POST /v1/cards` also replies with `openCards`, the other cards that the same agent of the same token still waits on, as `{at, total, cards}`. A card *waits* while its state is `in-triage`, `held`, `open`, `orphaned`, `answered` or `delivered`. An answer the agent hasn't read yet counts, because the agent still has to act on it. A `read` or `closed` card doesn't count, and neither do the inbox's own `system` cards or the posted card itself. Another agent's cards stay out of the list, even under the same token, because the reply goes to one session. `cards` holds the oldest 10, oldest first, each as `{id, title, state, priority, createdAt}`, and `total` counts all of them. `at` is the inbox's clock, so a client reads each card's age without trusting its own clock. The inbox lists them in the request that stores the card, with no further round trip.
 
 `card_post` ends its reply with one line per card, and the pi, OpenCode and Claude Code integrations end each answer they relay with the same lines:
 
@@ -218,6 +218,10 @@ You have 2 other open cards, oldest first:
 ```
 
 Past 10 cards, a last line says `… and N more`. With none, the reply says `You have no other open cards.`
+
+#### Asking what another agent waits on
+
+A parent that is about to retire a child session asks which cards that child still waits on. `GET /v1/search?q=*&format=page&waiting=1&agent=<agent id>` answers it, and `card_search` takes the same filter as `waiting: true` with `agent`. Both use the rule above, so a card is in the answer exactly when `openCards` lists it for that agent. It waits, it is not a `system` card, and the agent has neither closed it nor read its answer. The filter differs from `openCards` in two ways. `agent` matches the agent id alone, never a part of a session name, and the answer is not cut at 10, since a search pages with `limit` and `next_cursor`. An agent or extension token sees only the cards its own token posted, so a parent reads a child's cards when both use one credential, and the owner sees every card. `waiting` with a `state` in one request answers 400, because `waiting` already names the states. The inbox has no agent tree. The tool that retires agents is the place to run this check before a retirement.
 
 ## Default tags
 
