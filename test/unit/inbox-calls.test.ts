@@ -41,8 +41,9 @@ function calls(text: string, name: RegExp): { line: number; call: string }[] {
 }
 
 /** `text` with its comments blanked, line for line, so a comment that names a call is not the call. One pass reads
- * strings, template literals and escapes as it goes, so a `/*` or a `//` inside one of them starts no comment. */
-function code(text: string): string {
+ * strings, template literals and escapes as it goes, so a `/*` or a `//` inside one of them starts no comment. With
+ * `strings`, the text inside each string and template literal is blanked too, but not a template's `${}` code. */
+function code(text: string, { strings = false }: { strings?: boolean } = {}): string {
   const out = text.split('');
   const blank = (from: number, to: number): void => {
     for (let k = from; k < to; k++) if (out[k] !== '\n') out[k] = ' ';
@@ -51,15 +52,20 @@ function code(text: string): string {
   const templates: number[] = [];
   let i = 0;
   const quoted = (q: string): void => {
+    const from = i + 1;
     for (i++; i < text.length && text[i] !== q && text[i] !== '\n'; i++) if (text[i] === '\\') i++;
+    if (strings) blank(from, Math.min(i, text.length));
     i++;
   };
   const template = (): void => {
+    const from = i;
+    const close = (): void => { if (strings) blank(from, i); };
     for (; i < text.length; i++) {
       if (text[i] === '\\') { i++; continue; }
-      if (text[i] === '`') { templates.pop(); i++; return; }
-      if (text[i] === '$' && text[i + 1] === '{') { templates[templates.length - 1] = 1; i += 2; return; }
+      if (text[i] === '`') { close(); templates.pop(); i++; return; }
+      if (text[i] === '$' && text[i + 1] === '{') { close(); templates[templates.length - 1] = 1; i += 2; return; }
     }
+    close();
   };
   while (i < text.length) {
     const c = text[i];
@@ -82,8 +88,10 @@ const GUARD_LINES = 12;
 /** The lines of each socket in `text` whose guard does not sit in the lines just above it, in the function that makes
  * it, with no other socket between. */
 function unguardedSockets(text: string): number[] {
-  const lines = code(text).split('\n');
-  return calls(code(text), /new WebSocket\(/g).map((c) => c.line).filter((line) => {
+  // The guard has to be code: neither a comment nor a string that names it counts.
+  const bare = code(text, { strings: true });
+  const lines = bare.split('\n');
+  return calls(bare, /new WebSocket\(/g).map((c) => c.line).filter((line) => {
     const above = lines.slice(Math.max(0, line - 1 - GUARD_LINES), line).join('\n');
     const socket = above.lastIndexOf('new WebSocket(');
     const guard = above.lastIndexOf('openIfLocked(', socket);
@@ -159,4 +167,9 @@ test('the socket check refuses a guard far above, or one that an earlier socket 
   // A comment that names the guard is not the guard.
   const commented = '// openIfLocked(url) runs first\nconst ws = new WebSocket(u);';
   assert.deepEqual(unguardedSockets(commented), [2]);
+  // A string that names the guard is not the guard either.
+  const quoted = "const why = 'openIfLocked(url) runs first';\nconst ws = new WebSocket(u);";
+  assert.deepEqual(unguardedSockets(quoted), [2]);
+  const templated = "log(`openIfLocked(${url})`);\nconst ws = new WebSocket(u);";
+  assert.deepEqual(unguardedSockets(templated), [2]);
 });
