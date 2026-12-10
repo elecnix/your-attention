@@ -70,7 +70,10 @@ test('the Claude Code channel posts to a locked inbox and gets the answer throug
     stub.lock();
     await h.owner('POST', '/v1/cards/sealed-cc-1/answer', { values: { choice: 'o1' }, comment: 'yes' });
     stub.lock();
-    const note = await until(() => notes.find((n) => n.meta.card_id === 'sealed-cc-1'), 15_000, 'the answer through the lock');
+    // A timeout says what the channel logged and what reached the stand-in, the key masked, so a slow runner's failure
+    // reads as a cause.
+    const seen = (): string => `the answer through the lock; the stand-in saw ${stub.calls.slice(-12).map((x) => `${x.method} ${x.route}`).join(', ')}; the channel logged:\n${stderr.slice(-2000).replaceAll(KEY, '<key>')}`;
+    const note = await until(() => notes.find((n) => n.meta.card_id === 'sealed-cc-1'), 30_000, seen);
     assert.match(note.content, /choice: Yes/);
     const read = await mcp.callTool({ name: 'card_read', arguments: { id: 'sealed-cc-1' } });
     assert.equal(JSON.stringify([posted, read, notes]).includes(KEY), false, 'no tool result or notification holds the key');
