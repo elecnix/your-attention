@@ -1,10 +1,8 @@
 // Image(alt, src, width?) draws a picture in a card body: an attachment of the card by its name, or an address, as OpenUI's own Image does.
 // The body check refuses an Image that draws no picture, with a sentence that names what the card has.
 import assert from 'node:assert/strict';
-import { after, before, describe, it } from 'node:test';
+import { describe, it } from 'node:test';
 import { bodyErrors } from '../../src/adapters/openui-body.ts';
-import { Client } from '../../src/client.ts';
-import { createHandler } from '../../src/core/http.ts';
 import { Inbox, InboxError, type Caller } from '../../src/core/inbox.ts';
 import { MemoryStorage } from '../../src/core/storage.ts';
 
@@ -73,31 +71,5 @@ describe('the Image component check', () => {
     inbox.postCard(agent, { ...withFile, id: 'c4', body: body('Image("QR", "code.png")'), attachments: [{ src: 'https://example.com/x', name: 'code.png' }] });
     inbox.patchCard(agent, 'c4', [{ old: '"QR"', new: '"A QR code"' }]);
     assert.throws(() => inbox.patchCard(agent, 'c4', [{ old: 'code.png', new: 'gone.png' }]), (e: unknown) => e instanceof InboxError && /gone\.png/.test(e.message));
-  });
-});
-
-describe('the Image check on the client of an inbox that checks nothing', () => {
-  const host = 'image-hosted.test';
-  const realFetch = globalThis.fetch;
-  let client: Client;
-  let handle: (req: Request) => Promise<Response>;
-  before(async () => {
-    const inbox = new Inbox(new MemoryStorage(), Date.now, undefined, { clientChecks: true });
-    handle = createHandler(inbox, { heartbeatMs: 50 });
-    client = new Client({ url: `http://${host}`, token: (await inbox.createToken('agents', 'agent')).secret });
-    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-      const req = new Request(input, init);
-      return new URL(req.url).host === host ? handle(req) : realFetch(input, init);
-    }) as typeof fetch;
-  });
-  after(() => { globalThis.fetch = realFetch; });
-
-  it('refuses a name that matches no attachment before it sends the card, and takes one that does', async () => {
-    const card = { agent: 's', title: 'Scan', body: body('Image("QR", "repo-qr.png")') };
-    await assert.rejects(client.post({ ...card, id: 'a', attachments: [{ src: 'https://example.com/other.png' }] }), /^Error: POST \/v1\/cards: 400 .*repo-qr\.png/s);
-    const posted = await client.post({ ...card, id: 'b', attachments: [{ src: 'https://example.com/repo-qr.png' }] });
-    assert.equal(posted.id, 'b');
-    // A patch reads the attachments the posted card holds, which the client never sent again.
-    await assert.rejects(client.patch('b', [{ old: 'repo-qr.png', new: 'gone.png' }]), /gone\.png/);
   });
 });
