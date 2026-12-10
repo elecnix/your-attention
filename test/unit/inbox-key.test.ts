@@ -53,7 +53,8 @@ describe('the inbox key', () => {
   });
 
   it('puts the key after the # of an address, never in its path or query', () => {
-    answers((a: string) => addressWithKey(a, KEY), [['https://h/i/abc/', `https://h/i/abc/#k=${KEY}`], ['https://h/i/abc/#signin=code1', `https://h/i/abc/#signin=code1&k=${KEY}`], ['https://h/i/abc/?x=1', `https://h/i/abc/?x=1#k=${KEY}`]]);
+    answers((a: string) => addressWithKey(a, KEY), [['https://h/i/abc/', `https://h/i/abc/#k=${KEY}`], ['https://h/i/abc/#signin=code1', `https://h/i/abc/#signin=code1&k=${KEY}`], ['https://h/i/abc/?x=1', `https://h/i/abc/?x=1#k=${KEY}`], ['#k=abcd', `#k=${KEY}`], [`#card=c1&k=${OTHER}`, `#card=c1&k=${KEY}`], ['#', `#k=${KEY}`]]);
+    assert.equal(keyInHash(addressWithKey('#k=abcd&card=c1', KEY)), KEY);
     assert.equal(addressWithKey('https://h/i/abc/', null), 'https://h/i/abc/');
     const url = new URL(addressWithKey('https://h/i/abc/?x=1#signin=c', KEY));
     assert.ok(!url.pathname.includes(KEY) && !url.search.includes(KEY));
@@ -69,6 +70,8 @@ describe('the inbox key', () => {
     assert.equal(b.get(), null);
     const broken = keyStore({ ...memoryStorage(), getItem: () => null, setItem: () => {} } as Storage, '/i/aaa/');
     assert.equal(broken.set(KEY), false);
+    assert.equal(keyStore(null, '/i/aaa/').get(), null);
+    assert.equal(keyStore(null, '/i/aaa/').set(KEY), false);
     const throwing = keyStore({ getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); } } as unknown as Storage, '/i/aaa/');
     assert.equal(throwing.get(), null);
     assert.equal(throwing.set(KEY), false);

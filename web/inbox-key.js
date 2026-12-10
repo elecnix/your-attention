@@ -37,10 +37,13 @@ export function hashWithoutKey(hash) {
   return rest.length ? `#${rest.join('&')}` : '';
 }
 
-/** The address with the key after its #, beside any parameter it has there already. With no key, the address as it is. */
+/** The address with the key after its #, beside any other parameter it has there already, and in place of any `k` it
+ * had, so the address holds one key. With no key, the address as it is. */
 export function addressWithKey(address, key) {
   if (!key) return address;
-  return address.includes('#') ? `${address}&k=${key}` : `${address}#k=${key}`;
+  const at = address.indexOf('#');
+  const rest = at < 0 ? '' : hashWithoutKey(address.slice(at));
+  return `${at < 0 ? address : address.slice(0, at)}${rest ? `${rest}&` : '#'}k=${key}`;
 }
 
 /** This browser's copy of the key of the inbox at `base`. The hosted service serves every inbox on one origin, so the

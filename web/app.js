@@ -471,7 +471,10 @@ export function App() {
       // itself and drops the secret before it answers, so the answer holds no word the person reads.
       if (type === 'otp.open' && event) answerOpen(event, BASE);
     };
+    // Each stop starts a new generation, so a close handler that awaited across a stop schedules nothing after it.
+    let generation = 0;
     const stop = () => {
+      generation++;
       if (es) es.close();
       if (ws) { ws.onclose = null; ws.close(); }
       clearInterval(ping);
@@ -524,14 +527,16 @@ export function App() {
       ws.onclose = async () => {
         clearInterval(ping);
         if (closed) return;
+        const mine = generation;
+        const stale = () => closed || generation !== mine;
         // A sealed inbox that fell asleep closes its sockets: the page reads whether it is locked, and opens it first.
         await reopenIfLocked();
-        if (closed) return;
+        if (stale()) return;
         refreshRef.current();
         if (opened) { retry = setTimeout(overSocket, 1000); return; }
         refusals++;
         const where = await classification();
-        if (closed) return;
+        if (stale()) return;
         if (where === 'locked') { setUp(false); window.dispatchEvent(new Event('your-attention-locked')); return; }
         // The probe already tried this browser's key, so the state read shows the sealed screen.
         if (where === 'sealed') { setUp(false); refreshRef.current(); return; }

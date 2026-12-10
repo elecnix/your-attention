@@ -10,6 +10,6 @@ export function keyInHash(hash: string): string | null;
 export function hasKeyParam(hash: string): boolean;
 export function hashWithoutKey(hash: string): string;
 export function addressWithKey(address: string, key: string | null): string;
-export function keyStore(storage: Storage, base: string): { get(): string | null; set(key: string): boolean };
+export function keyStore(storage: Storage | null, base: string): { get(): string | null; set(key: string): boolean };
 export function inboxOpener(fetchFn: typeof fetch, base: string): InboxOpener;
 export function retryLocked(fetchFn: typeof fetch, opener: InboxOpener, key: () => string | null, input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
