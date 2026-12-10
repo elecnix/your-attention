@@ -219,9 +219,11 @@ export class InboxObject {
   }
 
   /** End what each card clock that passed while the inbox was locked ends, at its own moment. The `live` rows are
-   * readable, so this opens only the rows of the cards whose clock passed. */
+   * readable, so this opens only the rows of the cards whose clock passed, and while the earliest clock the live index
+   * records is still ahead it reads no row at all. */
   private expireMissed(): void {
     const now = Date.now();
+    if (!this.inbox.clockDue(now)) return;
     const due = [...new Set(this.vault.list<{ expiry?: number; triage?: number }>('live').flatMap((l) => [l.expiry, l.triage]).filter((t): t is number => typeof t === 'number' && t <= now))].sort((a, b) => a - b);
     try {
       for (const t of due) {

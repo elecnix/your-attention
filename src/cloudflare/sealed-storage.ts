@@ -29,7 +29,7 @@ const PLAIN = new Set<string>(['tokens', 'pairings', 'cleared', 'otpsealed', 'li
 /** Rows of `meta` that stay readable: the inbox id, the markers that say a migration already ran, so a locked inbox
  * starts without reading a card, the usage counts, sign-in codes, the purge's own bookkeeping, which a locked alarm
  * writes, and the marker that a locked alarm told the sockets so. */
-const PLAIN_META = new Set(['inbox-id', 'dialog-marked', 'priority-tag-removed', 'summaries', 'live-index', 'telemetry', 'uploaded-bytes', 'signin-guesses', 'purge-continue', 'pending-file-deletes']);
+const PLAIN_META = new Set(['inbox-id', 'dialog-marked', 'priority-tag-removed', 'summaries', 'live-index', 'live-clock', 'telemetry', 'uploaded-bytes', 'signin-guesses', 'purge-continue', 'pending-file-deletes']);
 const PLAIN_META_PREFIX = ['signin:', 'reads:'];
 
 /** The collection under which a sealed inbox keeps each card's searchable text, sealed like any other row. */

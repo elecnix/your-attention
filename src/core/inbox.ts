@@ -16,7 +16,7 @@ import { endReason, endSecret, initialCeiling, isGrantValue, MAX_RETENTION_MS, n
 import { MAX_DIAGRAMS, bodyProblemsMessage, checkDiagrams, diagramMessage, findDiagrams, requireChecked, type CheckedDiagrams, type DiagramCheck } from './diagrams.ts';
 import { BUILTIN_WIDGETS, distinctWidgets, expandWidgets, fill, placementMessage, placementsIn, respond, type WidgetSource } from './widgets.ts';
 import { WAITING_STATES, cardState, isWaiting, recipient } from './card-state.ts';
-import { LiveIndexStorage, revokedUnannounced, type LiveCard } from './live.ts';
+import { clockOf, earlier, LiveIndexStorage, revokedUnannounced, type LiveCard, type LiveClock } from './live.ts';
 import { PinLock } from './pin.ts';
 import { PasskeyLock } from './passkey.ts';
 import { pairingHosts, pairingMachines, shortHostName, Spawners } from './spawners.ts';
@@ -644,6 +644,8 @@ export const readsSomething = (c: NewCard): boolean =>
 
 export class Inbox {
   private readonly store: Storage;
+  /** The same storage, as the live index that also records its earliest clock. */
+  private readonly live: LiveIndexStorage;
   /** The summaries of the cards on show, written beside each card: a change to the tag limit writes them again. */
   private readonly summaries: SummarizedStorage;
   private readonly blobs: BlobStore;
@@ -724,7 +726,8 @@ export class Inbox {
     // Each write to a card or an answer also writes the card's summary, which GET /v1/state reads, and the card's row in
     // the live index, which every reader of live work reads instead of the whole history.
     this.summaries = new SummarizedStorage(store);
-    this.store = new LiveIndexStorage(this.summaries);
+    this.live = new LiveIndexStorage(this.summaries);
+    this.store = this.live;
     this.now = now;
     this.blobs = blobs;
     this.uploadLimit = opts.uploadLimitBytes;
@@ -798,12 +801,10 @@ export class Inbox {
     for (const p of this.store.list<Pairing>('pairings')) {
       times.push({ kind: 'pairing', at: p.status === 'pending' || p.secret ? p.createdAt + PAIRING_TTL_MS : p.createdAt + PAIRING_KEEP_MS });
     }
-    // The cards that still wait on a clock, and not the cards already answered, acknowledged or cleared. The row holds
-    // the moment itself, so the earliest deadline costs no read of a card.
-    for (const l of this.store.list<LiveCard>('live')) {
-      if (l.triage) times.push({ kind: 'triage', at: l.triage });
-      if (l.expiry) times.push({ kind: 'expiry', at: l.expiry });
-    }
+    // The earliest clock of the cards that still wait on one, which the live index records, so this reads no row while
+    // the record stands.
+    const clock = this.liveClock();
+    if (clock) times.push({ kind: clock.kind, at: clock.at });
     const oldest = this.purgeQueue()[0];
     if (oldest) times.push(this.purgeDeadline(oldest.since));
     const closes = this.store.get<PendingCloses>('meta', NOTICE_CLOSES);
@@ -5202,31 +5203,55 @@ export class Inbox {
    * calls it, and so does a sealed hosted inbox at its open, at each expiry moment that passed while it was locked. */
   expireDue(): void {
     const now = this.now();
-    // The cards a clock still ends, which is the rows that carry one, and not every card the inbox has kept.
+    // No clock of any card comes before the earliest one, so while it is ahead there is nothing to read.
+    if (!this.clockDue(now)) return;
+    // The cards a clock still ends, which is the rows that carry one, and not every card the inbox has kept. Each card
+    // this ends drops the record, so the next reader records the clocks that are left.
     for (const row of this.store.list<LiveCard>('live')) {
       // The row holds each moment, so a card whose clocks are still ahead costs no read.
-      if (!((row.triage ?? Infinity) <= now || (row.expiry ?? Infinity) <= now)) continue;
-      const card = this.store.get<Card>('cards', row.id);
-      if (!card) continue;
-      const t = card.triage;
-      if (t?.state === 'pending' && t.deadline && t.deadline <= now) {
-        const late = (t.waiting ?? []).join(', ') || 'triage';
-        const { advice = [], ...rest } = t;
-        // The wait is the deadline the inbox set when it called the extensions, so the notice names the same
-        // duration the person would get by asking the extension for its timeout. The run's own span is what the
-        // sweep measured, which is longer when the alarm that resolves the deadline ran late.
-        const within = waitText(t.deadline - t.at);
-        const tookMs = now - t.at;
-        const triage = t.policy === 'fail-closed'
-          ? { ...rest, state: 'held' as const, reason: `${late} did not answer within ${within}, and its policy holds the card.`, waiting: [], at: now, tookMs, timedOut: true as const }
-          : { ...rest, state: 'passed' as const, reason: `${late} did not answer within ${within}, so the card went through.`, waiting: [], at: now, tookMs, timedOut: true as const };
-        const shown = this.passWithAdvice({ ...card, triage }, triage.state === 'passed' ? advice : []);
-        this.emit({ type: 'change', card: card.id });
-        if (shown.first) this.pushNew(shown.card);
-      }
-      if (card.expiresAt && card.expiresAt <= now && !card.closed && !this.store.get('answers', card.id)) {
-        this.closeAs(card, 'expired', 'The agent stopped waiting for an answer.');
-      }
+      if ((row.triage ?? Infinity) <= now || (row.expiry ?? Infinity) <= now) this.expireCard(row.id, now);
+    }
+  }
+
+  /** Whether a card clock has come due by `now`. */
+  clockDue(now: number): boolean {
+    const clock = this.liveClock();
+    return clock !== null && clock.at <= now;
+  }
+
+  /** The earliest clock of every live row, which the live index records. When nothing is recorded, this reads every row
+   * once and records it. */
+  private liveClock(): LiveClock | null {
+    const known = this.live.clock();
+    if (known !== undefined) return known;
+    let next: LiveClock | null = null;
+    for (const row of this.store.list<LiveCard>('live')) next = earlier(next, clockOf(row));
+    this.live.settleClock(next);
+    return next;
+  }
+
+  /** End what the clocks of one card end at `now`. */
+  private expireCard(id: string, now: number): void {
+    const card = this.store.get<Card>('cards', id);
+    if (!card) return;
+    const t = card.triage;
+    if (t?.state === 'pending' && t.deadline && t.deadline <= now) {
+      const late = (t.waiting ?? []).join(', ') || 'triage';
+      const { advice = [], ...rest } = t;
+      // The wait is the deadline the inbox set when it called the extensions, so the notice names the same
+      // duration the person would get by asking the extension for its timeout. The run's own span is what the
+      // sweep measured, which is longer when the alarm that resolves the deadline ran late.
+      const within = waitText(t.deadline - t.at);
+      const tookMs = now - t.at;
+      const triage = t.policy === 'fail-closed'
+        ? { ...rest, state: 'held' as const, reason: `${late} did not answer within ${within}, and its policy holds the card.`, waiting: [], at: now, tookMs, timedOut: true as const }
+        : { ...rest, state: 'passed' as const, reason: `${late} did not answer within ${within}, so the card went through.`, waiting: [], at: now, tookMs, timedOut: true as const };
+      const shown = this.passWithAdvice({ ...card, triage }, triage.state === 'passed' ? advice : []);
+      this.emit({ type: 'change', card: card.id });
+      if (shown.first) this.pushNew(shown.card);
+    }
+    if (card.expiresAt && card.expiresAt <= now && !card.closed && !this.store.get('answers', card.id)) {
+      this.closeAs(card, 'expired', 'The agent stopped waiting for an answer.');
     }
   }
 

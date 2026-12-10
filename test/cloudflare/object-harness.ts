@@ -5,11 +5,11 @@
 import { DatabaseSync } from 'node:sqlite';
 
 /** The `sql` of a Durable Object's storage, over a SQLite database in memory. */
-export function sqlOn(db: DatabaseSync = new DatabaseSync(':memory:'), read: (rows: number) => void = () => {}) {
+export function sqlOn(db: DatabaseSync = new DatabaseSync(':memory:'), read: (rows: number, query: string, bound: unknown[]) => void = () => {}) {
   return { exec: (q: string, ...b: unknown[]) => {
     const stmt = db.prepare(q);
     const rows = /^\s*select/i.test(q) ? stmt.all(...(b as never[])) as Record<string, unknown>[] : (stmt.run(...(b as never[])), []);
-    read(rows.length);
+    read(rows.length, q, b);
     return { toArray: () => rows };
   } };
 }
@@ -59,13 +59,15 @@ export function runtime(extra: Record<string, unknown> = {}, opts: { listClosing
   let alarm: number | undefined;
   /** The rows the object's SELECT statements returned, which is how much of its storage it read. */
   let rowsRead = 0;
+  /** The rows of the `live` collection those statements returned. */
+  let liveRead = 0;
   const waits: Promise<unknown>[] = [];
   const ctx = {
     waitUntil: (p: Promise<unknown>) => { waits.push(p); },
     id: { toString: () => 'object-1' },
     storage: {
       // Like SqlStorage.exec: the statement runs at once, and the cursor holds its rows.
-      sql: sqlOn(db, (n) => { rowsRead += n; }),
+      sql: sqlOn(db, (n, q, b) => { rowsRead += n; if (/\bdocs\b/.test(q) && b.includes('live')) liveRead += n; }),
       setAlarm: async (t: number) => { alarm = t; },
     },
     acceptWebSocket: (ws: FakeSocket, tags: string[] = []) => { sockets.push(ws); socketTags.set(ws, tags); },
@@ -93,7 +95,7 @@ export function runtime(extra: Record<string, unknown> = {}, opts: { listClosing
   const make = () => new InboxObject(ctx as never, { ...env, ...extra } as never);
   // The platform clears an alarm when it fires, so `take` hands the moment over and leaves none set.
   const take = () => { const at = alarm; alarm = undefined; return at; };
-  return { make, sockets, blobs, db, alarm: () => alarm, take, waits, rowsRead: () => rowsRead };
+  return { make, sockets, blobs, db, alarm: () => alarm, take, waits, rowsRead: () => rowsRead, liveRead: () => liveRead };
 }
 
 export async function call(obj: Obj, method: string, path: string, token?: string, body?: unknown) {

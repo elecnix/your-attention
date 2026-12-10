@@ -225,6 +225,26 @@ describe('a sealed hosted inbox', () => {
     assert.ok(held.events().some((e) => e.card?.id === 'both'), 'the socket kept through the lock gets the answer after two opens');
   });
 
+  it('reads no live row to open an inbox whose cards have nothing due, and still closes one whose expiry passed', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
+    const { rt, obj: first, owner, key } = await sealed();
+    // Cards an agent waits on, and one that expires in an hour: every one of them keeps a live row.
+    for (let i = 0; i < 40; i++) await call(first, 'POST', '/v1/cards', owner, { id: `w${i}`, agent: 's1', title: `card ${i}`, options: [{ id: 'o1', label: 'Yes' }] });
+    await call(first, 'POST', '/v1/cards', owner, { id: 'later', agent: 's1', title: 'expires later', options: [{ id: 'o1', label: 'Yes' }], expiresAt: Date.now() + 3_600_000 });
+    let obj = rt.make();
+    let before = rt.liveRead();
+    assert.equal((await call(obj, 'POST', '/v1/key/open', owner, { key })).status, 204);
+    assert.equal(rt.liveRead() - before, 0, 'the open read live rows while nothing was due');
+    // Once the expiry passes, the open reads the live rows and closes the card at its own moment.
+    t.mock.timers.setTime(1_000_000_000 + 3_600_000 + 1);
+    obj = rt.make();
+    before = rt.liveRead();
+    assert.equal((await call(obj, 'POST', '/v1/key/open', owner, { key })).status, 204);
+    assert.ok(rt.liveRead() - before > 0);
+    const card = ((await (await call(obj, 'GET', '/v1/cards/later', owner)).json()) as { card: { closed?: { kind: string; at: number } } }).card;
+    assert.deepEqual(card.closed && { kind: card.closed.kind, at: card.closed.at }, { kind: 'expired', at: 1_000_000_000 + 3_600_000 });
+  });
+
   it('opens no row to open the inbox, and only the rows of a card it closes for an expiry that passed', async (t) => {
     t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
     const { rt, obj: first, owner, key } = await sealed();
