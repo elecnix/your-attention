@@ -24,7 +24,8 @@ describe('the triggers', () => {
   it('is workflow_dispatch alone, with a ref input', () => {
     assert.match(triggers(), /workflow_dispatch:/);
     assert.match(triggers(), /\n {6}ref:\n/);
-    assert.doesNotMatch(triggers(), /\b(push|pull_request|pull_request_target|schedule|workflow_run|workflow_call)\b/);
+    const events = [...triggers().matchAll(/^ {2}([\w-]+):/gm)].map((m) => m[1]);
+    assert.deepEqual(events, ['workflow_dispatch'], 'no other event may start the job');
   });
   it('cancels a run it replaces, and runs in the cloudflare environment', () => {
     assert.match(WORKFLOW, /concurrency:\n {2}group: measure-sealed\n {2}cancel-in-progress: true/);

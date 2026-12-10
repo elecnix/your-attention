@@ -71,8 +71,11 @@ describe('measuring a sealed inbox', () => {
   });
   it('sends each measured request with an id of its own', async () => {
     const { w } = await run();
-    const ids = w.seen.map((r) => r.id).filter(Boolean);
-    assert.equal(new Set(ids).size, ids.length);
+    // The call that creates the inbox is the only one without an id.
+    const calls = w.seen.filter((r) => r.path !== '/new');
+    assert.ok(calls.length > 0);
+    assert.ok(calls.every((r) => r.id), 'every request carries an id');
+    assert.equal(new Set(calls.map((r) => r.id)).size, calls.length);
   });
   it('proves the lock with GET /v1/info before it times a request', async () => {
     const { w } = await run();
