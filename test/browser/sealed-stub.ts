@@ -31,6 +31,8 @@ export interface SealedStub {
   /** The inbox falls asleep and wakes without its key: it keeps every page socket and sends each one the locked frame.
    * With `frame: false` it sends none, so the page meets the lock only on its next call, as a 428. */
   lock(opts?: { frame?: boolean }): void;
+  /** The connection drops, as a network change or a restart drops it: every page socket closes. */
+  disconnect(): void;
 }
 
 export function sealedStub(opts: { sealed?: boolean; key?: string } = {}): SealedStub {
@@ -90,6 +92,10 @@ export function sealedStub(opts: { sealed?: boolean; key?: string } = {}): Seale
       if (!stub.sealed) return;
       stub.locked = true;
       if (opts.frame !== false) for (const ws of sockets) ws.send(JSON.stringify({ type: 'locked' }));
+    },
+    disconnect() {
+      for (const ws of sockets) void ws.close({ code: 1006, reason: 'gone' });
+      sockets.clear();
     },
   };
   return stub;

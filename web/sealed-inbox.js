@@ -7,6 +7,10 @@ import { seal } from './sealed.js';
 
 const { React } = window.__OpenUI;
 
+/** The JSON a route of the inbox answers, or null for a failed request, a refusal or a body that is not JSON, so no
+ * caller rejects: the page's connection goes on whatever the inbox answered. */
+const readJson = (path) => fetch(`${BASE}${path}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+
 /** The inbox's address, with this browser's key after the # when it holds one. */
 export const keyedAddress = (address = location.origin + location.pathname) => addressWithKey(address, inboxKey.get());
 
@@ -20,8 +24,7 @@ export function keepKeyInAddress() {
 
 /** Whether the inbox holds no card yet, as the state reads it. Only such an inbox gets sealed from an address: an
  * inbox with cards moves to a key through its own button (#514), never by itself. */
-const holdsNoCard = () => fetch(`${BASE}v1/state`).then((r) => (r.ok ? r.json() : null), () => null)
-  .then((st) => !!st && Array.isArray(st.cards) && st.cards.length === 0);
+const holdsNoCard = () => readJson('v1/state').then((st) => !!st && Array.isArray(st.cards) && st.cards.length === 0);
 
 /**
  * Open the inbox with the key, before the page reads anything that needs content. A key in the address seals an inbox
@@ -35,7 +38,7 @@ export async function settleKey() {
   const fromAddress = keyInHash(location.hash);
   // A `k` that is not a whole key, from an address cut short, is never stored or sent, and the sealed screen says so.
   const cutShort = !fromAddress && hasKeyParam(location.hash);
-  const info = await fetch(`${BASE}v1/info`).then((r) => (r.ok ? r.json() : null), () => null);
+  const info = await readJson('v1/info');
   if (!info || typeof info.sealed !== 'boolean') return { sealed: false, result: 'plain' };
   if (!info.sealed && !fromAddress) return { sealed: false, result: 'plain' };
   if (!info.sealed && !(await holdsNoCard())) return { sealed: false, result: 'plain' };
@@ -84,6 +87,7 @@ export function SealedInbox({ why, onOpened }) {
       ? 'The key in this address is not whole: it should be 43 characters after #k=. The inbox stores your cards encrypted, and only the whole key opens them.'
       : 'The inbox stores your cards encrypted, and this browser has no key to open them. The key is the part of the inbox\'s full address after #k=.'),
     h('p', null, 'On a device that has the inbox open, tap the phone button at the top and scan its QR code, or open your saved address here. You can also paste the full address below.'),
+    h('p', { className: 'muted where-key' }, 'To find the full address, run ', h('code', null, 'your-attention login-url --with-key'), ' in a terminal on a machine that has the key, or copy it from the address bar of a browser that has this inbox open.'),
     h('form', { className: 'code-signin', onSubmit: submit },
       h('label', { htmlFor: 'sealed-address' }, 'Full address of this inbox'),
       h('div', { className: 'code-signin-row' },
@@ -121,7 +125,7 @@ export async function pairingKey(card, values) {
   if ([values && values.choice].flat()[0] !== 'approve') return {};
   const key = inboxKey.get();
   if (!key) return {};
-  const whole = card.publicKey ? card : await fetch(`${BASE}v1/cards/${encodeURIComponent(card.id)}`).then((r) => (r.ok ? r.json() : null), () => null).then((d) => d && d.card);
+  const whole = card.publicKey ? card : await readJson(`v1/cards/${encodeURIComponent(card.id)}`).then((d) => d && d.card);
   if (!whole || !whole.publicKey) return {};
   return { key: await seal(whole.publicKey, key) };
 }
@@ -132,6 +136,6 @@ export const openLocked = () => keyOpener.open(inboxKey.get());
 
 /** After a stream or socket of the inbox closes: read GET /v1/info, and open a sealed inbox that says it is locked. */
 export async function reopenIfLocked() {
-  const info = await fetch(`${BASE}v1/info`).then((r) => (r.ok ? r.json() : null), () => null);
+  const info = await readJson('v1/info');
   if (info && info.sealed === true && info.locked === true) await keyOpener.open(inboxKey.get());
 }

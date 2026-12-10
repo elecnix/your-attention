@@ -99,6 +99,9 @@ for (const size of SIZES) {
       await expect(other.getByRole('heading', { name: 'This inbox is sealed' })).toBeVisible();
       await expect(other.locator('.queue, .card-title, .bar')).toHaveCount(0);
       await expect(other.locator('body')).not.toContainText('Rename the table?');
+      // The screen says where the full address comes from, since `your-attention open` lands here without the key.
+      await expect(other.locator('.where-key')).toContainText('your-attention login-url --with-key');
+      await expect(other.locator('.where-key')).toContainText('the address bar of a browser that has this inbox open');
       await other.screenshot({ path: test.info().outputPath(`sealed-screen-${size.name}.png`) });
       // An address whose key was cut short says so, and never sends it.
       await other.goto(`${inbox.server.url}/#k=${KEY.slice(0, 40)}`);
@@ -169,6 +172,18 @@ for (const size of SIZES) {
 }
 
 test.use({ colorScheme: 'dark' });
+
+test('a disconnect reconnects even when GET /v1/info answers with a body that is not JSON', async ({ page }) => {
+  const stub = sealedStub();
+  await stub.install(page);
+  await page.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}&k=${KEY}`);
+  await page.locator('.bar .pill.on').waitFor();
+  const before = stub.sockets;
+  await page.route(/\/v1\/info$/, (route) => route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html>' }));
+  stub.disconnect();
+  await expect.poll(() => stub.sockets, { timeout: 15_000 }).toBeGreaterThan(before);
+  await expect(page.locator('.bar .pill.on')).toBeVisible();
+});
 
 test('an address with a key never seals an inbox that holds cards already', async ({ page }) => {
   const stub = sealedStub();
