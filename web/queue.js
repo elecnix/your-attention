@@ -31,8 +31,22 @@ export function agentName(id, cards, presence = {}) {
   const reported = ownName(presence[id] && presence[id].origin);
   if (reported) return reported;
   let best = null;
-  for (const c of cards) if ((c.proposedBy || c.agent) === id && c.origin && ownName(c.origin) && (!best || c.createdAt > best.createdAt)) best = c;
+  // A card that moved to this agent carries the origin of the session that posted it, which names another agent. An origin
+  // that says its session names this agent when the session is the one in the agent's id, `claude:<session>` for a Claude
+  // Code origin whose harness is `claude-code`, so a card handed back keeps the name. Without a session, a whole card's
+  // first move names its poster. A summary carries only the last move, and a move to this agent then says the origin is
+  // another's: a card this agent proposed keeps naming it after a move, and a retirement that no ancestor took has no `to`.
+  const session = id.includes(':') ? id.slice(id.indexOf(':') + 1) : '';
+  const moved = (c) => [...(c.reassignedFrom || []), ...(c.lastReassignment ? [c.lastReassignment] : [])].some((m) => m && m.to === id);
+  const names = (c) => c.origin.session ? c.origin.session === session
+    : c.reassignedFrom && c.reassignedFrom.length && !c.proposedBy ? c.reassignedFrom[0].from === id : !moved(c);
+  for (const c of cards) if ((c.proposedBy || c.agent) === id && c.origin && names(c) && ownName(c.origin) && (!best || c.createdAt > best.createdAt)) best = c;
   return best ? ownName(best.origin) : id;
+}
+
+/** Whether `text` says `part` whole: `pi` is not said by `spider`, and `ya-363` is said inside a longer line. */
+function saysPart(text, part) {
+  return new RegExp(`(^|[^\\p{L}\\p{N}_])${part.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}_])`, 'u').test(text.toLowerCase());
 }
 
 /**
@@ -83,13 +97,48 @@ export function attribution(card, presence = {}) {
   // The origin line says each part of who asks once, in the same order the From line takes, and leaves out what the From
   // line already says. A pi name that starts with its handle keeps the part the handle left out.
   const named = name && handle && name.toLowerCase().startsWith(handle.toLowerCase()) ? name.slice(handle.length).replace(/^[\s:·—-]+/, '').trim() : name;
-  const shown = from.toLowerCase();
-  // A part counts as said when it appears whole: `pi` is not said by `spider`, and `ya-363` is said inside a longer line.
-  const said = (part) => new RegExp(`(^|[^\\p{L}\\p{N}_])${part.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}_])`, 'u').test(shown);
+  const said = (part) => saysPart(from, part);
   const rest = (part) => part && !said(part) ? part : '';
   const where = [rest(handle), rest(named), rest(harness), rest(host), rest(String(o.cwd || '').trim())].filter(Boolean).join(' · ');
   const herdr = [workspace && `workspace ${workspace}`, tab && !said(`tab ${tab}`) && `tab ${tab}`].filter(Boolean).join(' › ');
   return { from, where, herdr };
+}
+
+/**
+ * Who sent a card, as the page's header says it under the Agent chip, whose label is `chip`. `from` is the line the agent
+ * wrote, and empty when it wrote none: the chip names the agent, so the page makes no From line up from its handle.
+ * `where` is the quiet line's names, then `cwd` the folder and `herdr` the place in herdr. None of them says what the chip
+ * or the stated `from` already says. The terminal client has no chip, so it keeps `attribution`.
+ */
+export function cardOrigin(card, presence = {}, chip = '') {
+  const o = card.origin || {};
+  const moves = [...(card.reassignedFrom || []), ...(card.lastReassignment ? [card.lastReassignment] : [])];
+  const kept = card.origin && !moves.some((m) => m && m.to) && presence[card.agent] ? presence[card.agent].origin : undefined;
+  const handle = String(o.handle || (kept && kept.handle) || '').trim();
+  const name = String(o.name || '').trim();
+  const stated = String(card.from || '').trim();
+  const from = stated && stated.toLowerCase() !== name.toLowerCase() ? stated : '';
+  const said = (part) => saysPart(`${chip} ${from}`, part);
+  const rest = (part) => part && !said(part) ? part : '';
+  // A pi name that starts with its handle keeps the part the handle left out, since either the chip or this line names
+  // the handle already.
+  const named = name && !said(name) && handle && name.toLowerCase().startsWith(handle.toLowerCase())
+    ? rest(name.slice(handle.length).replace(/^[\s:·—-]+/, '').trim()) : rest(name);
+  const where = [rest(handle), named, rest(String(o.harness || '').trim()), rest(String(o.host || '').trim())].filter(Boolean);
+  const workspace = String(o.herdrWorkspace || '').trim();
+  const tab = String(o.herdrTab || '').trim();
+  const herdr = [workspace && `workspace ${workspace}`, tab && !said(`tab ${tab}`) && `tab ${tab}`].filter(Boolean).join(' › ');
+  return { from, where, cwd: String(o.cwd || '').trim(), herdr };
+}
+
+/** A folder in two parts, so the page shortens the first and keeps the second whole: the last two parts of the path stay,
+ * since they name the checkout. A path of two parts or fewer has nothing to shorten. */
+export function splitPath(path) {
+  const sep = path.includes('/') ? '/' : '\\';
+  const parts = path.split(sep);
+  if (parts.filter(Boolean).length <= 2) return ['', path];
+  const head = parts.slice(0, -2).join(sep);
+  return [head, path.slice(head.length)];
 }
 
 // The change of hands that left a card with no agent: its agent retired, and no agent above it was alive to take it.
