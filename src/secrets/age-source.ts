@@ -98,9 +98,13 @@ export function ageSource(options: AgeSourceOptions): SecretSource {
       catch { return { status: 'off', reason: 'age-plugin-se is not installed, or not on the PATH, so nothing can ask the Secure Enclave for the fingerprint that opens this identity' }; }
       if (dirs.length === 0) return { status: 'off', reason: 'no folder of age files is set; add one with `your-attention secret age dir add <dir>`' };
       if (!dirs.some((d) => fs.existsSync(d))) return { status: 'off', reason: `none of its folders exists: ${dirs.join(', ')}` };
-      // A folder's passphrase files open only through age-plugin-batchpass, so the list says so before a card is answered.
-      const refusal = await passphraseRefusal({ age, env });
-      if (refusal) return { status: 'off', reason: refusal };
+      // A folder with a kept passphrase has files that open only through age-plugin-batchpass, so the list says so before
+      // a card is answered. A vault encrypted to a recipient alone needs no plugin, and a passphrase file in a folder
+      // without an envelope refuses at release with the same sentence.
+      if (dirs.some((d) => fs.existsSync(envelopePath(home, d)))) {
+        const refusal = await passphraseRefusal({ age, env });
+        if (refusal) return { status: 'off', reason: refusal };
+      }
       return { status: 'ready' };
     },
 

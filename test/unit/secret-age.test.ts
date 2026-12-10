@@ -152,25 +152,21 @@ describe('a computer that cannot open a passphrase file', { skip: POSIX ? false 
     return { result: decryptWithPassphrase(encrypted, PASS, { env, age, timeoutMs: 5000 }), dir };
   }
 
-  it('refuses with the sentence that names age 1.3 and age-plugin-batchpass when the plugin is missing', async () => {
-    const { result, dir } = await decryptWith({ plugin: false });
-    try {
-      await assert.rejects(result, (e: Error) => e.message === PASSPHRASE_NEEDS);
-      assert.deepEqual(ageAskedIn(dir), [], 'age is asked its version and nothing else');
-    } finally {
-      await fs.rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('refuses with the same sentence when age is older than 1.3, plugin or not', async () => {
-    const { result, dir } = await decryptWith({ version: '1.1.1' });
-    try {
-      await assert.rejects(result, (e: Error) => e.message === PASSPHRASE_NEEDS);
-      assert.deepEqual(ageAskedIn(dir), []);
-    } finally {
-      await fs.rm(dir, { recursive: true, force: true });
-    }
-  });
+  const lacks: [string, { version?: string; plugin?: boolean }][] = [
+    ['age-plugin-batchpass is missing', { plugin: false }],
+    ['age is older than 1.3, plugin or not', { version: '1.1.1' }],
+  ];
+  for (const [why, options] of lacks) {
+    it(`refuses with the sentence that names age 1.3 and age-plugin-batchpass when ${why}`, async () => {
+      const { result, dir } = await decryptWith(options);
+      try {
+        await assert.rejects(result, (e: Error) => e.message === PASSPHRASE_NEEDS);
+        assert.deepEqual(ageAskedIn(dir), [], 'age is asked its version and nothing else');
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    });
+  }
 
   it('says so when age is not installed at all', async () => {
     await assert.rejects(decryptWithPassphrase('/nowhere/value.age', PASS, { age: 'age-not-here' }), /age-not-here is not installed/);
