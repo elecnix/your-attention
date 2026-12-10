@@ -193,3 +193,50 @@ describe('the prose job reports each alert on the line it names', () => {
     }
   });
 });
+
+describe('a local pre-pr run predicts the prose checks', () => {
+  const prePr = commands(read(path.join(ROOT, '.mise', 'tasks', 'pre-pr')));
+
+  it('runs the same script for each prose job as CI does', () => {
+    const jobs = [
+      ['prose', 'vale', 'scripts/check-prose-docs.sh'],
+      ['prose', 'pr-body-check', 'scripts/test-check-pr-body-prose.sh'],
+      ['pr-body', 'pr-body', 'scripts/check-pr-body-prose.sh'],
+    ] as const;
+    for (const [name, job, script] of jobs) {
+      const block = commands(workflowJobs(workflow(name)).get(job) ?? '');
+      assert.ok(block.includes(script), `the ${job} job of ${name}.yml does not run ${script}`);
+      assert.ok(prePr.includes(script), `the pre-pr task does not run ${script}, which the ${job} job runs`);
+    }
+  });
+
+  it('reads the repository config alone, in every script both run', { skip: NO_BASH }, () => {
+    for (const script of ['check-prose-docs.sh', 'check-pr-body-prose.sh']) {
+      const text = commands(read(path.join(ROOT, 'scripts', script)));
+      assert.match(text, /--no-global/, `${script} lets a personal vale config change the verdict`);
+      assert.match(text, /--config "\$\w*\/?\.vale\.ini"|--config "\$config"/, `${script} does not name .vale.ini`);
+    }
+  });
+});
+
+describe('the required prose checks keep their names', () => {
+  // The ruleset of main requires vale, pr-body-check and pr-body by these names, so a rename would leave every pull
+  // request waiting on a check that never reports.
+  it('names each job by its id, as the ruleset requires it', () => {
+    const expected = { prose: ['vale', 'pr-body-check'], 'pr-body': ['pr-body'] } as const;
+    for (const [name, ids] of Object.entries(expected)) {
+      const jobs = workflowJobs(workflow(name));
+      assert.deepEqual([...jobs.keys()], [...ids], `${name}.yml has other jobs than the required ${ids.join(', ')}`);
+      for (const [id, block] of jobs) {
+        assert.doesNotMatch(block, /^ {4}name:/m, `the ${id} job of ${name}.yml has a name that replaces its id`);
+      }
+    }
+  });
+
+  it('runs on every pull request, with no path filter', () => {
+    for (const name of ['prose', 'pr-body']) {
+      const header = workflow(name).split('\njobs:\n')[0]!;
+      assert.doesNotMatch(header, /paths(-ignore)?:/, `${name}.yml filters on paths, so a required check could never report`);
+    }
+  });
+});

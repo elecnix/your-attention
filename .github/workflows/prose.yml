@@ -31,10 +31,8 @@ jobs:
       - name: install vale
         uses: ./.github/actions/setup-vale
       - name: the documents follow the prose rules
-        # Warnings are advice. Reporting them all passes GitHub's limit on annotations, so CI reports errors only.
-        run: >-
-          vale --no-global --config .vale.ini --minAlertLevel=error --output=.github/vale/github-annotations.tmpl
-          README.md AGENTS.md PRINCIPLES.md SPEC.md
+        # The pre-pr task runs the same script, without --github.
+        run: scripts/check-prose-docs.sh --github
 
   # The pre-pr task checks a pull request body with scripts/check-pr-body-prose.sh.
   # A body named without .md once reported 0 alerts there because Vale gave it no
