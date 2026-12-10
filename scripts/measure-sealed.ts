@@ -21,7 +21,7 @@ import { assertGeneratedConfig, CARDS, STAGING_PREFIX, joinCpu, parseTail, produ
 import { createInbox, Inbox, measure, seed, type Deps, type Options } from './measure-sealed-run.ts';
 import { readPublicKey, seal } from './measure-sealed-box.ts';
 import { holder, stream } from './measure-sealed-holder.ts';
-import { clientHandlesFrame, EXPECTED, judgeSocket, parseFactsFile, parseRequestsFile, parseTailRequests, runSocketChecks, socketTable, type FactsFile, type SocketResult } from './measure-sealed-socket.ts';
+import { clientHandlesFrame, EXPECTED, judgeSocket, notPassing, parseFactsFile, parseRequestsFile, parseTailRequests, runSocketChecks, socketTable, type FactsFile, type SocketResult } from './measure-sealed-socket.ts';
 import { loadClient, socketWorld } from './measure-sealed-world.ts';
 
 const env = (name: string): string => {
@@ -198,7 +198,14 @@ async function socketChecks(): Promise<void> {
   try {
     file.frames = clientHandlesFrame(fs.readFileSync(`${target}/src/client.ts`, 'utf8'));
     if (file.frames) {
-      const Client = await loadClient(`${target}/src/client.ts`);
+      let Client: Awaited<ReturnType<typeof loadClient>>;
+      try { Client = await loadClient(`${target}/src/client.ts`); } catch (e) {
+        // The socket job runs no npm ci. A dependency the client imports shows here, with its name in the message.
+        file.loadError = redact((e as Error).message, [token, key]);
+        console.log(`the ref's client failed to load: ${file.loadError}`);
+        process.exitCode = 1;
+        return;
+      }
       const r = await inbox.call('POST', '/v1/key/open', { key });
       if (r.status !== 204) throw new Error(`opening the socket inbox answered ${r.status}`);
       file.facts = await runSocketChecks(socketWorld(d, inbox, { base: url, invite: '', key }, Client));
@@ -228,8 +235,8 @@ function judge(): void {
     results = EXPECTED.map((x) => ({ name: x.name, check: x.check, status: 'fail' as const, why: (e as Error).message }));
   }
   summary(socketTable(results, commit, commit, process.env['MEASURE_REF'] ?? ''));
-  const failed = results.filter((r) => r.status === 'fail');
-  if (failed.length) { console.log(`::error::${failed.map((r) => `criterion ${r.name}, ${r.check}: ${r.why}`).join('; ')}`); process.exitCode = 1; }
+  const failed = notPassing(results);
+  if (failed.length) { console.log(`::error::${failed.map((r) => `criterion ${r.name}, ${r.check} (${r.status}): ${r.why}`).join('; ')}`); process.exitCode = 1; }
 }
 
 async function teardown(): Promise<void> {

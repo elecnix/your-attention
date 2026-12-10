@@ -1,8 +1,9 @@
 // Criteria 15 and 16 of #534, driven by a fake world: a clock the test moves, an inbox that locks, a socket observer that
 // counts frames, and a client that opens on a frame.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { describe, it } from 'node:test';
-import { clientHandlesFrame, judgeSocket as judge, notRun, parseFactsFile, parseRequestsFile, parseTailRequests, runSocketChecks, socketTable, type SocketFacts, type TailRequest, type World } from '../../scripts/measure-sealed-socket.ts';
+import { clientHandlesFrame, judgeSocket as judge, notPassing, notRun, parseFactsFile, parseRequestsFile, parseTailRequests, runSocketChecks, socketTable, type SocketFacts, type TailRequest, type World } from '../../scripts/measure-sealed-socket.ts';
 
 /** The judge takes the file the socket job writes, so a test passes the facts as that file. */
 const judgeSocket = (facts: SocketFacts[], tail: TailRequest[]) => judge({ frames: true, facts }, tail);
@@ -94,6 +95,36 @@ describe('the frame checks', () => {
     const w = f.w;
     const facts = await runSocketChecks({ ...w, observer: async () => ({ lockedFrames: () => 2, close() {} }) });
     assert.match(facts[1]!.problems.join(' '), /2 times for two expiries/);
+  });
+});
+
+describe('the gate', () => {
+  it('fails a facts file with frames: false, since a ref without the locked-frame client is the case the gate exists to catch', () => {
+    const results = judge({ frames: false, facts: [] }, []);
+    assert.ok(results.every((r) => r.status === 'not run'));
+    assert.equal(notPassing(results).length, results.length);
+  });
+  it('lets only the status pass through, whatever else a result says', () => {
+    const base = { name: '15', check: 'x', why: 'ok' };
+    for (const status of ['fail', 'not run', 'skipped', '', 'PASS', 'passed'] as const) assert.equal(notPassing([{ ...base, status: status as 'fail' }]).length, 1, status);
+    assert.equal(notPassing([{ ...base, status: 'pass' }]).length, 0);
+    assert.equal(notPassing([]).length, 0);
+  });
+  it('fails every criterion, with the module named, when the ref\'s client does not load', () => {
+    const file = parseFactsFile(JSON.stringify({ frames: true, facts: [], loadError: "Cannot find package 'ws' imported from target/src/client.ts" }));
+    const results = judge(file, []);
+    assert.deepEqual(results.map((r) => r.status), ['fail', 'fail', 'fail']);
+    assert.ok(results.every((r) => /installs no dependency.*Cannot find package 'ws'/.test(r.why)));
+  });
+  it('exits non-zero on any result that is not a pass, in the command the workflow runs', () => {
+    const src = fs.readFileSync(new URL('../../scripts/measure-sealed.ts', import.meta.url), 'utf8');
+    const judge = src.slice(src.indexOf('function judge()'), src.indexOf('async function teardown'));
+    assert.match(judge, /notPassing\(results\)/);
+    assert.doesNotMatch(judge, /status === 'fail'/);
+    assert.match(judge, /process\.exitCode = 1/);
+  });
+  it('refuses a load error that is not text', () => {
+    assert.throws(() => parseFactsFile(JSON.stringify({ frames: true, facts: [], loadError: 3 })), /wrong shape/);
   });
 });
 

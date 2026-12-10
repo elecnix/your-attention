@@ -178,7 +178,12 @@ export const EXPECTED = [
 ] as const;
 
 /** What the socket job writes: whether the ref's client handles the frame, and the windows it ran. */
-export interface FactsFile { frames: boolean; facts: SocketFacts[] }
+export interface FactsFile { frames: boolean; facts: SocketFacts[]; loadError?: string }
+
+/** Every result that is not a pass. A check that did not run is not a pass, so the gate fails on it as on a failure. */
+export function notPassing(results: SocketResult[]): SocketResult[] {
+  return results.filter((r) => r.status !== 'pass');
+}
 
 /** Reads the socket job's file as untrusted data, and refuses any shape it does not expect. */
 export function parseFactsFile(text: string | undefined): FactsFile {
@@ -191,7 +196,8 @@ export function parseFactsFile(text: string | undefined): FactsFile {
     if (!ok) throw new Error('a window in the facts of the socket job has the wrong shape');
     return { name: f.name, window: { name: f.window.name, start: f.window.start, end: f.window.end }, problems: f.problems.map((x: string) => x.slice(0, 300)) };
   });
-  return { frames: j.frames, facts };
+  if (j.loadError !== undefined && typeof j.loadError !== 'string') throw new Error('the facts of the socket job have the wrong shape');
+  return { frames: j.frames, facts, ...(j.loadError === undefined ? {} : { loadError: j.loadError.slice(0, 500) }) };
 }
 
 /** The tail of the measure job, as a list of requests, read as data. */
@@ -211,6 +217,7 @@ export function parseRequestsFile(text: string | undefined): TailRequest[] {
  * A window that the facts lack, or that the tail lacks, fails.
  */
 export function judgeSocket(file: FactsFile, requests: TailRequest[]): SocketResult[] {
+  if (file.loadError) return EXPECTED.map((e) => ({ name: e.name, check: e.check, status: 'fail' as const, why: `the ref's client could not be loaded by the socket job, which installs no dependency: ${file.loadError}` }));
   if (!file.frames) return notRun("not run: the ref's client does not handle the frame");
   return EXPECTED.map((e) => {
     const f = file.facts.find((x) => x.name === e.name && x.window.name === e.check);
