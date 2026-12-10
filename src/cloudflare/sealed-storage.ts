@@ -13,8 +13,8 @@ import type { Answer, Card } from '../core/types.ts';
 import type { BlobStore, Collection, SearchHit, Storage } from '../core/storage.ts';
 import { rowsOf } from '../core/storage.ts';
 import type { CardSummary } from '../core/summary.ts';
-import { same } from '../core/crypto.ts';
-import { InboxKeys, KeyNeeded, fromBase64, keyCheck, toBase64, valuePlace } from '../core/store-seal.ts';
+import { same, toBase64 } from '../core/crypto.ts';
+import { InboxKeys, KeyNeeded, fromBase64, keyCheck, valuePlace } from '../core/store-seal.ts';
 import { MemorySearch } from './memory-search.ts';
 import { DurableSqlStorage, type BucketLike, type SqlLike } from './storage.ts';
 
