@@ -66,8 +66,9 @@ describe('the measured commit', () => {
 describe('the tail', () => {
   const event = (id: string, cpu: number, outcome = 'ok') => JSON.stringify({ outcome, cpuTime: cpu, wallTime: cpu + 3, event: { request: { url: 'https://x/i/a/v1/state', headers: { 'X-Measure-Id': id } } } });
   it('reads one event per line, whatever the case of the header, and skips a line that is no event', () => {
-    const events = parseTail(`${event('a', 12)}\nnot json\n${event('b', 3, 'exceededCpu')}\n`);
-    assert.deepEqual(events.map((e) => [e.id, e.cpuMs, e.outcome]), [['a', 12, 'ok'], ['b', 3, 'exceededCpu']]);
+    const lower = event('c', 5).replace('X-Measure-Id', 'x-measure-id');
+    const events = parseTail(`${event('a', 12)}\nnot json\n${event('b', 3, 'exceededCpu')}\n${lower}\n`);
+    assert.deepEqual(events.map((e) => [e.id, e.cpuMs, e.outcome]), [['a', 12, 'ok'], ['b', 3, 'exceededCpu'], ['c', 5, 'ok']]);
   });
   it('adds the CPU of every event that carries one request id', () => {
     const cpu = joinCpu(parseTail(`${event('a', 4)}\n${event('a', 9)}\n${event('b', 1)}`));
@@ -139,6 +140,7 @@ describe('the summary', () => {
   });
   it('says the platform plan and the CPU limit were not readable when they were not', () => {
     assert.match(md, /limits\.cpu_ms: not readable/);
+    assert.match(md, /Plan: unread\./);
   });
 });
 
