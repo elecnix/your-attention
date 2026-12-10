@@ -59,4 +59,23 @@ describe('the test runner', () => {
       assert.match(scripts[name] ?? '', /scripts\/node-test\.ts/, `${name} goes through scripts/node-test.ts`);
     }
   });
+
+  it('ends the integration tier on a named failure, never on the job limit', () => {
+    const scripts: Record<string, string> = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).scripts;
+    const integration = scripts['test:integration'] ?? '';
+    // A file whose process holds a server or a socket never ends on its own, and `node --test` waits for it.
+    assert.match(integration, / --test-force-exit /);
+    // A test or a hook that never settles fails after this long, by its name. The slowest suite takes about 47 s.
+    const timeout = Number(/ --test-timeout=(\d+) /.exec(integration)?.[1]);
+    assert.ok(timeout >= 60_000 && timeout <= 180_000, `the integration tier gives each test ${timeout} ms`);
+  });
+
+  it('ends a test that never settles with its name, under the integration flags', () => {
+    const began = Date.now();
+    const result = run('--test-reporter=tap', '--test-force-exit', '--test-timeout=1000', '--', 'test/fixtures/harness/never-ends.fixture.ts');
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stdout, /^not ok 1 - waits on an answer that never comes/m);
+    assert.match(result.stdout, /test timed out after 1000ms/);
+    assert.ok(Date.now() - began < 30_000, `it took ${Date.now() - began} ms`);
+  });
 });

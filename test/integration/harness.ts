@@ -1,12 +1,39 @@
 // Starts a real inbox in a temporary home for one test file.
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { Client } from '../../src/client.ts';
 import type { AgentEvent, Card } from '../../src/core/types.ts';
 import { serve, type RunningServer, type ServeOptions } from '../../src/node/server.ts';
+
+// Every server a test file opens, so the file's end can name one it left listening. Such a server keeps the process
+// alive, and `node --test` prints a file's results only when its process ends, in file order: on three Windows runs one
+// file held every later report until the job limit cancelled the run. The integration tier runs with
+// --test-force-exit, which ends that process anyway, so this check is what keeps the leak visible. It runs on exit
+// rather than in an `after` hook, because the harness registers its hooks before the file does and node runs a file's
+// hooks in that order, so an `after` hook here would see every server the file's own hooks have yet to close.
+const opened = new Set<net.Server>();
+const listen = net.Server.prototype.listen;
+net.Server.prototype.listen = function (this: net.Server, ...args: unknown[]) {
+  opened.add(this);
+  return (listen as (...a: unknown[]) => net.Server).apply(this, args);
+} as typeof net.Server.prototype.listen;
+
+process.on('exit', () => {
+  const file = path.basename(process.argv[1] ?? 'this test file');
+  // Sockets, timers and file handles end with the process, so they are printed, and only a listening server fails.
+  process.stderr.write(`${file} ends with these resources active: ${process.getActiveResourcesInfo().join(', ') || 'none'}\n`);
+  for (const server of opened) {
+    if (!server.listening) continue;
+    const at = server.address();
+    const where = typeof at === 'string' ? at : at === null ? 'an unknown address' : `${at.address}:${at.port}`;
+    process.stderr.write(`${file} left a server listening at ${where}. Close it in the test or hook that opened it.\n`);
+    process.exitCode = 1;
+  }
+});
 
 export interface Harness {
   home: string;
