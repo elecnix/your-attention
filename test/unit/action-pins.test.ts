@@ -28,11 +28,12 @@ function actionFiles(): [string, string][] {
 
 describe('actions/cache', () => {
   it('is pinned to a commit of a release that runs on Node.js 24, everywhere', () => {
-    // Any spacing after `uses:`, and a ref in quotes or without them, as YAML allows.
-    const USE = /^\s*(?:-\s+)?uses:\s+(['"]?)actions\/cache(?:\/\w+)?@([^\s'"]+)\1(.*)$/;
+    // Any spacing after `uses:`, and a ref in quotes or without them, as YAML allows. GitHub reads the owner and the
+    // repository of an action in any case.
+    const USE = /^\s*(?:-\s+)?uses:\s+(['"]?)actions\/cache(?:\/\w+)?@([^\s'"]+)\1(.*)$/i;
     const uses = actionFiles().flatMap(([file, text]) => text.split(/\r?\n/).flatMap((line) => {
       // actions/cache and its restore and save actions all count, since all three run the same release.
-      if (/^\s*#/.test(line) || !/actions\/cache(?:\/\w+)?@/.test(line)) return [];
+      if (/^\s*#/.test(line) || !/actions\/cache(?:\/\w+)?@/i.test(line)) return [];
       const m = USE.exec(line);
       // A line that names the action and escapes the pattern would escape every check below, so it fails here.
       assert.ok(m, `${file} names actions/cache in a line this test cannot read: ${line.trim()}`);
