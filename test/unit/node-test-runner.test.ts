@@ -80,8 +80,18 @@ describe('the test runner', () => {
   it('keeps the integration harness out of the unit tier, whose files share one process', () => {
     // The harness fails a process that exits with a server listening. The unit tier runs every file in one process, so
     // a unit file that imports the harness would have it judge the servers of every other unit file.
-    const files = fs.readdirSync(path.join(ROOT, 'test', 'unit'), { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.ts'));
-    const importing = files.filter((f) => /from '[./]*\/integration\/harness\.ts'/.test(fs.readFileSync(path.join(ROOT, 'test', 'unit', f), 'utf8')));
+    // Any quoted specifier that ends at the harness counts, so a static or dynamic import in either quote style is caught.
+    // The shared helpers in test/ count too, because a unit file that imports one of them loads what it imports.
+    const loadsHarness = (source: string) => /['"`][^'"`]*integration\/harness\.ts['"`]/.test(source);
+    for (const form of [`from '../integration/harness.ts'`, `from "../integration/harness.ts"`, `await import('../integration/harness.ts')`, `from './integration/harness.ts'`]) {
+      assert.ok(loadsHarness(form), `the check reads ${form} as loading the harness`);
+    }
+    assert.ok(!loadsHarness(`from '../frames.ts'`));
+    const unit = fs.readdirSync(path.join(ROOT, 'test', 'unit'), { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.ts')).map((f) => path.join('test', 'unit', f));
+    const helpers = fs.readdirSync(path.join(ROOT, 'test')).filter((f) => f.endsWith('.ts')).map((f) => path.join('test', f));
+    // This file names the harness in the samples above, and doesn't import it.
+    const self = path.join('test', 'unit', 'node-test-runner.test.ts');
+    const importing = [...unit, ...helpers].filter((f) => f !== self && loadsHarness(fs.readFileSync(path.join(ROOT, f), 'utf8')));
     assert.deepEqual(importing, []);
   });
 });
