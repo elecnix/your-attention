@@ -71,11 +71,12 @@ describe('the test runner', () => {
   });
 
   it('ends a test that never settles with its name, under the integration flags', () => {
-    const began = Date.now();
-    const result = run('--test-reporter=tap', '--test-force-exit', '--test-timeout=1000', '--', 'test/fixtures/harness/never-ends.fixture.ts');
+    // The run is killed after 30 seconds, so a runner that the flags no longer end fails this test instead of holding the tier.
+    const result = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', runner, '--test-reporter=tap', '--test-force-exit', '--test-timeout=1000', '--', 'test/fixtures/harness/never-ends.fixture.ts'],
+      { cwd: ROOT, encoding: 'utf8', env, timeout: 30_000, killSignal: 'SIGKILL' });
+    assert.equal(result.signal, null, `the runner did not end within 30 seconds, so it was killed. It printed: ${result.stdout}${result.stderr}`);
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stdout, /^not ok 1 - waits on an answer that never comes/m);
     assert.match(result.stdout, /test timed out after 1000ms/);
-    assert.ok(Date.now() - began < 30_000, `it took ${Date.now() - began} ms`);
   });
 });
