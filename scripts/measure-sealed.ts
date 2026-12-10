@@ -98,7 +98,10 @@ async function run(): Promise<void> {
   for (const inbox of [sealed, plain]) {
     for (const [id, sample] of inbox.ids) {
       const c = cpu.get(id);
-      samples.push({ ...sample, cpuMs: c?.cpuMs, killed: c?.killed ?? false });
+      const open = sample.openRequest ? cpu.get(sample.openRequest) : undefined;
+      // The open before a sealed operation counts with it. A missing figure for either leaves the sample without one.
+      const missing = !c || (sample.openRequest !== undefined && !open);
+      samples.push({ ...sample, cpuMs: missing ? undefined : (c?.cpuMs ?? 0) + (open?.cpuMs ?? 0), killed: (c?.killed ?? false) || (open?.killed ?? false) });
     }
   }
   const acct = account();

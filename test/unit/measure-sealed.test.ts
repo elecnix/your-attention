@@ -64,29 +64,36 @@ describe('the tail', () => {
 
 const sample = (op: string, sealed: boolean, rep: number, over: Partial<Sample> = {}): Sample => ({ op, sealed, rep, status: 200, wallMs: 40, cpuMs: 5, killed: false, ...over });
 
+/** A sealed and an unsealed sample of each operation the budget covers, with the sealed CPU and the baseline given. */
+const pairs = (sealed: Record<string, number>, plain = 10): Sample[] => ['state', 'post', 'answer'].flatMap((op) => [sample(op, true, 0, { cpuMs: sealed[op] ?? 30 }), sample(op, false, 0, { cpuMs: plain })]);
+
 describe('the verdict', () => {
-  const ok = [sample('state', true, 0, { cpuMs: 30 }), sample('state', false, 0, { cpuMs: 10 })];
-  it('passes when the state costs at most 50 ms more than the baseline', () => {
+  const ok = pairs({});
+  it('passes when the first state read, post and answer each cost at most 100 ms more than the baseline, the open counted in', () => {
     assert.equal(verdict(ok).pass, true);
-    assert.equal(verdict([sample('state', true, 0, { cpuMs: 10 + BUDGET_EXTRA_MS }), sample('state', false, 0, { cpuMs: 10 })]).pass, true);
+    assert.equal(verdict(pairs({ state: 10 + BUDGET_EXTRA_MS, post: 10 + BUDGET_EXTRA_MS, answer: 10 + BUDGET_EXTRA_MS })).pass, true);
+    assert.equal(BUDGET_EXTRA_MS, 100);
   });
-  it('fails over the budget, and says by how much', () => {
-    const v = verdict([sample('state', true, 0, { cpuMs: 61 }), sample('state', false, 0, { cpuMs: 10 })]);
-    assert.equal(v.pass, false);
-    assert.match(v.reasons.join(' '), /51\.0 ms/);
+  it('fails when any one of the three goes over, and names it with the excess', () => {
+    for (const op of ['state', 'post', 'answer']) {
+      const v = verdict(pairs({ [op]: 111 }));
+      assert.equal(v.pass, false, op);
+      assert.match(v.reasons.join(' '), new RegExp(`first ${op} after a lock.*101\\.0 ms`));
+    }
   });
   it('compares the medians of the repetitions, so one slow run does not decide', () => {
     const s = [1, 2, 3, 4, 5].map((r) => sample('state', true, r, { cpuMs: r === 1 ? 400 : 20 }));
     const b = [1, 2, 3, 4, 5].map((r) => sample('state', false, r, { cpuMs: 10 }));
-    assert.equal(verdict([...s, ...b]).pass, true);
+    assert.equal(verdict([...s, ...b, ...pairs({}).filter((x) => x.op !== 'state')]).pass, true);
   });
   it('fails on a kill, on a 5xx, and on a request that has no CPU figure', () => {
     assert.equal(verdict([...ok, sample('search', true, 0, { killed: true })]).pass, false);
     assert.equal(verdict([...ok, sample('post', true, 0, { status: 503 })]).pass, false);
     assert.match(verdict([...ok, sample('post', true, 0, { cpuMs: undefined })]).reasons.join(' '), /no CPU figure/);
   });
-  it('fails when the state was never measured', () => {
+  it('fails when an operation of the budget was never measured on both inboxes', () => {
     assert.equal(verdict([sample('open', true, 0)]).pass, false);
+    assert.match(verdict(ok.filter((x) => x.op !== 'answer')).reasons.join(' '), /first answer after a lock was not measured/);
   });
   it('lets a 428 count as a wrong lock and fails it', () => {
     assert.match(verdict([...ok, sample('post', true, 0, { status: 428 })]).reasons.join(' '), /428/);
@@ -94,7 +101,7 @@ describe('the verdict', () => {
 });
 
 describe('the summary', () => {
-  const samples = [sample('open', true, 0, { cpuMs: 8 }), sample('state', true, 0, { cpuMs: 30 }), sample('state', false, 0, { cpuMs: 10 })];
+  const samples = [sample('open', true, 0, { cpuMs: 8 }), ...pairs({})];
   const md = summarize({ samples, source: 'wrangler tail', plan: 'unread', cpuLimitMs: undefined, cards: 2000, swept: ['the Worker', 'the KV namespace'], verdict: verdict(samples) });
   it('has a table row for each operation and each kind of inbox, and says where the CPU came from', () => {
     assert.match(md, /\| state \| sealed \|/);
@@ -103,6 +110,11 @@ describe('the summary', () => {
     assert.match(md, /2,000 cards/);
     assert.match(md, /Leftovers of earlier runs, deleted at the start: the Worker, the KV namespace/);
     assert.match(md, /\*\*(pass|fail)\*\*/i);
+  });
+  it('states the budget of the three operations and that a sealed row includes its open', () => {
+    assert.match(md, /first GET \/v1\/state, the first card post and the first answer/);
+    assert.match(md, /100 ms of CPU over the unsealed baseline/);
+    assert.match(md, /A sealed row below includes that open/);
   });
   it('says the platform plan and the CPU limit were not readable when they were not', () => {
     assert.match(md, /limits\.cpu_ms: not readable/);

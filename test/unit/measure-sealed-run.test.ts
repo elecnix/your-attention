@@ -10,7 +10,7 @@ const INVITE = 'i'.repeat(32);
 function world(opts: { evicts?: boolean } = {}) {
   let clock = 0;
   const log: string[] = [];
-  const seen: { method: string; path: string; id: string | null; auth: string | null; body: string }[] = [];
+  const seen: { method: string; path: string; id: string | null; auth: string | null; body: string; at: number }[] = [];
   const inboxes = new Map<string, { sealed: boolean; open: boolean; last: number; cards: Set<string>; answered: Set<string> }>();
   const json = (status: number, body?: unknown): Response => new Response(body === undefined ? null : JSON.stringify(body), { status });
   const fetchFake = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -18,7 +18,7 @@ function world(opts: { evicts?: boolean } = {}) {
     const method = init?.method ?? 'GET';
     const headers = new Headers(init?.headers);
     const body = typeof init?.body === 'string' ? init.body : '';
-    seen.push({ method, path: url.pathname, id: headers.get('x-measure-id'), auth: headers.get('authorization'), body });
+    seen.push({ method, path: url.pathname, id: headers.get('x-measure-id'), auth: headers.get('authorization'), body, at: clock });
     if (url.pathname === '/new') {
       const id = `${inboxes.size}`.padStart(32, '0');
       inboxes.set(id, { sealed: false, open: true, last: clock, cards: new Set(), answered: new Set() });
@@ -69,6 +69,14 @@ describe('measuring a sealed inbox', () => {
     for (const op of ['open', 'state', 'post', 'answer', 'search']) assert.equal(samples.filter((s) => s.op === op).length, 2, op);
     assert.ok(samples.every((s) => s.status < 300), JSON.stringify(samples.filter((s) => s.status >= 300)));
   });
+  it('names the open before each sealed operation, so its CPU counts with the operation', async () => {
+    const { sealed, w } = await run();
+    const withOpen = [...sealed.ids.values()].filter((x) => x.op !== 'open');
+    assert.ok(withOpen.length > 0 && withOpen.every((x) => x.openRequest), 'each sealed operation names its open');
+    const ids = new Set(w.seen.map((r) => r.id));
+    assert.ok(withOpen.every((x) => ids.has(x.openRequest!)), 'and the open was sent with that id');
+    assert.ok([...sealed.ids.values()].filter((x) => x.op === 'open').every((x) => !x.openRequest));
+  });
   it('sends each measured request with an id of its own', async () => {
     const { w } = await run();
     // The call that creates the inbox is the only one without an id.
@@ -80,7 +88,12 @@ describe('measuring a sealed inbox', () => {
   it('proves the lock with GET /v1/info before it times a request', async () => {
     const { w } = await run();
     const timed = w.seen.findIndex((r) => r.path.endsWith('/v1/state'));
-    assert.ok(w.seen.slice(0, timed).some((r) => r.path.endsWith('/v1/info')));
+    assert.ok(timed > 0, 'a state request was timed');
+    const proof = w.seen.slice(0, timed).filter((r) => r.path.endsWith('/v1/info')).at(-1);
+    assert.ok(proof, 'the lock was proved before the first timed request');
+    // The proof woke the object, so the runner waits the idle time again before it times anything.
+    const open = w.seen.slice(0, timed).filter((r) => r.path.endsWith('/v1/key/open')).at(-1)!;
+    assert.ok(open.at - proof.at >= options.idleMs!, `the open came ${open.at - proof.at} ms after the proof`);
   });
   it('fails closed when the inbox never says it is locked', async () => {
     const w = world({ evicts: false });

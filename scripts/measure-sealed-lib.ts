@@ -4,8 +4,10 @@
 
 /** Every Worker and KV namespace this measurement creates starts with this, and every delete refuses any other name. */
 export const STAGING_PREFIX = 'your-attention-measure-';
-/** The extra CPU, in milliseconds, that the first GET /v1/state after a lock may cost over an inbox that is not sealed. */
-export const BUDGET_EXTRA_MS = 50;
+/** The extra CPU, in milliseconds, that the first state read, post and answer after a lock may each cost over an inbox that is not sealed, with the open counted in. */
+export const BUDGET_EXTRA_MS = 100;
+/** The operations the budget covers. */
+export const BUDGET_OPS = ['state', 'post', 'answer'] as const;
 export const CARDS = 2000;
 
 /** A name the measurement may create or delete: the prefix and a run id of digits and letters, nothing else. */
@@ -98,7 +100,8 @@ export function joinCpu(events: TailEvent[]): Map<string, { cpuMs: number; kille
   return out;
 }
 
-export interface Sample { op: string; sealed: boolean; rep: number; status: number; wallMs: number; cpuMs: number | undefined; killed: boolean }
+/** `openRequest` is the id of the POST /v1/key/open that came before a sealed operation, whose CPU counts with it. */
+export interface Sample { op: string; sealed: boolean; rep: number; status: number; wallMs: number; cpuMs: number | undefined; killed: boolean; openRequest?: string }
 
 const median = (xs: number[]): number => { const s = [...xs].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m]! : (s[m - 1]! + s[m]!) / 2; };
 const ofOp = (samples: Sample[], op: string, sealed: boolean): Sample[] => samples.filter((s) => s.op === op && s.sealed === sealed);
@@ -113,13 +116,14 @@ export function verdict(samples: Sample[]): { pass: boolean; reasons: string[]; 
     if (s.status === 428) reasons.push(`${who} answered 428 after the inbox was opened`);
     if (s.cpuMs === undefined) reasons.push(`${who} has no CPU figure, so the run measured nothing for it`);
   }
-  const sealed = ofOp(samples, 'state', true).map((s) => s.cpuMs).filter((x): x is number => x !== undefined);
-  const plain = ofOp(samples, 'state', false).map((s) => s.cpuMs).filter((x): x is number => x !== undefined);
   let extraMs: number | undefined;
-  if (!sealed.length || !plain.length) reasons.push('the first GET /v1/state after a lock was not measured on both inboxes');
-  else {
-    extraMs = median(sealed) - median(plain);
-    if (extraMs > BUDGET_EXTRA_MS) reasons.push(`the first GET /v1/state after a lock cost ${extraMs.toFixed(1)} ms of CPU more than the baseline, over the ${BUDGET_EXTRA_MS} ms budget`);
+  for (const op of BUDGET_OPS) {
+    const sealed = ofOp(samples, op, true).map((x) => x.cpuMs).filter((x): x is number => x !== undefined);
+    const plain = ofOp(samples, op, false).map((x) => x.cpuMs).filter((x): x is number => x !== undefined);
+    if (!sealed.length || !plain.length) { reasons.push(`the first ${op} after a lock was not measured on both inboxes`); continue; }
+    const extra = median(sealed) - median(plain);
+    if (op === 'state') extraMs = extra;
+    if (extra > BUDGET_EXTRA_MS) reasons.push(`the first ${op} after a lock, with the open counted in, cost ${extra.toFixed(1)} ms of CPU more than the baseline, over the ${BUDGET_EXTRA_MS} ms budget`);
   }
   return { pass: reasons.length === 0, reasons, ...(extraMs === undefined ? {} : { extraMs }) };
 }
@@ -141,8 +145,8 @@ export function summarize(o: { samples: Sample[]; source: string; plan: string; 
     }
   }
   lines.push('');
-  lines.push(`Budget: no request ended by the platform or answered 5xx, and the first GET /v1/state after a lock at most ${BUDGET_EXTRA_MS} ms of CPU over the baseline.`);
-  if (o.verdict.extraMs !== undefined) lines.push(`Extra CPU for that request: ${o.verdict.extraMs.toFixed(1)} ms.`);
+  lines.push(`Budget: no request ended by the platform or answered 5xx, and the first GET /v1/state, the first card post and the first answer after a lock each at most ${BUDGET_EXTRA_MS} ms of CPU over the unsealed baseline, with the POST /v1/key/open before it counted in. A sealed row below includes that open.`);
+  if (o.verdict.extraMs !== undefined) lines.push(`Extra CPU for the first GET /v1/state: ${o.verdict.extraMs.toFixed(1)} ms.`);
   lines.push('', `Result: **${o.verdict.pass ? 'pass' : 'fail'}**${o.verdict.reasons.map((r) => `\n- ${r}`).join('')}`, '');
   if (o.swept.length) lines.push(`Leftovers of earlier runs, deleted at the start: ${o.swept.join(', ')}.`);
   return lines.join('\n');

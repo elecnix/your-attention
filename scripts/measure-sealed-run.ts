@@ -42,7 +42,7 @@ export class Inbox {
     this.name = name;
     this.secrets = [...secrets, token];
   }
-  async call(method: string, path: string, body?: unknown, record?: { op: string; sealed: boolean; rep: number }, idOverride?: string): Promise<Reply> {
+  async call(method: string, path: string, body?: unknown, record?: { op: string; sealed: boolean; rep: number; openRequest?: string }, idOverride?: string): Promise<Reply> {
     const id = idOverride ?? `${this.name}-${++this.seq}`;
     const t0 = this.d.now();
     const res = await this.d.fetch(`${this.url}${path}`, {
@@ -55,7 +55,7 @@ export class Inbox {
     let json: any;
     try { json = JSON.parse(text); } catch { json = undefined; }
     if (record) {
-      const sample: Sample = { op: record.op, sealed: record.sealed, rep: record.rep, status: res.status, wallMs, cpuMs: undefined, killed: false };
+      const sample: Sample = { op: record.op, sealed: record.sealed, rep: record.rep, status: res.status, wallMs, cpuMs: undefined, killed: false, ...(record.openRequest ? { openRequest: record.openRequest } : {}) };
       this.ids.set(id, sample);
       this.say(`${this.name} ${record.op} run ${record.rep}: ${res.status} in ${wallMs} ms`);
     }
@@ -121,7 +121,7 @@ export async function measure(inbox: Inbox, d: Deps, o: Options, sealed: boolean
   for (const op of ops) {
     for (let rep = 0; rep < reps; rep++) {
       await lock(inbox, d, sealed, idleMs);
-      const rec = { op, sealed, rep };
+      const rec: { op: string; sealed: boolean; rep: number; openRequest?: string } = { op, sealed, rep };
       if (op === 'open') {
         await inbox.call('POST', '/v1/key/open', { key: o.key }, rec);
         continue;
@@ -129,8 +129,11 @@ export async function measure(inbox: Inbox, d: Deps, o: Options, sealed: boolean
       // The flow of a client: the first request meets a locked inbox, the client opens it, and the request is repeated.
       // The repeated request is the measured one. The open before it is the 'open' row.
       if (sealed) {
-        const r = await inbox.call('POST', '/v1/key/open', { key: o.key });
+        // Its CPU counts with the operation's, since a client pays for both.
+        const openRequest = `${inbox.name}-open-${op}-${rep}`;
+        const r = await inbox.call('POST', '/v1/key/open', { key: o.key }, undefined, openRequest);
         if (r.status !== 204) throw new Error(`${inbox.name}: opening the inbox answered ${r.status}`);
+        rec.openRequest = openRequest;
       }
       if (op === 'state') await inbox.call('GET', '/v1/state', undefined, rec);
       else if (op === 'post') await inbox.call('POST', '/v1/cards', cardBody(fresh++), rec);

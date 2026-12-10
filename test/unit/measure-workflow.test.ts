@@ -57,7 +57,9 @@ describe('production', () => {
   it('checks the generated file before each wrangler call', () => {
     const run = commands(job());
     before(run, 'measure-sealed.ts check', 'MEASURE_WRANGLER" deploy');
-    before(run, 'measure-sealed.ts check', 'MEASURE_WRANGLER" secret put', true);
+    // A check of its own sits between the deploy and the secret put, so deleting it from the secret step fails here.
+    const between = run.slice(run.indexOf('MEASURE_WRANGLER" deploy'), run.indexOf('MEASURE_WRANGLER" secret put'));
+    assert.match(between, /measure-sealed\.ts check/);
   });
   it('uses the measurement\'s own token and no other', () => {
     assert.match(job(), /CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.CLOUDFLARE_MEASURE_TOKEN \}\}/);
