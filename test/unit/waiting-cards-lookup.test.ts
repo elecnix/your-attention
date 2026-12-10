@@ -58,10 +58,26 @@ describe('the waiting filter', () => {
   it('is a card_search argument', async () => {
     const t = await setup();
     await t.post(t.agentA, 'c1', 'child');
-    const client = { search: async (q: string, o: { agent: string; waiting?: boolean }) => (await t.call('GET', `/v1/search?q=${q}&format=page${o.waiting ? '&waiting=1' : ''}&agent=${o.agent}`, { token: t.agentA })).json() };
+    await t.post(t.agentA, 'gone', 'child');
+    await t.call('POST', '/v1/cards/gone/close', { token: t.agentA, body: { kind: 'retracted', outcome: 'no longer needed' } });
+    const seen: unknown[] = [];
+    const client = { search: async (q: string, o: { agent: string; waiting?: boolean }) => { seen.push(o.waiting); return (await t.call('GET', `/v1/search?q=${q}&format=page${o.waiting ? '&waiting=1' : ''}&agent=${o.agent}`, { token: t.agentA })).json(); } };
     const ctx = { inbox: client as never, secrets: new SecretRequests(), agent: 'parent', origin: async () => undefined, arrival: 'as a channel event' };
     const out = JSON.parse(await runTool(ctx, 'card_search', { waiting: true, agent: 'child' })) as { results: { id: string }[] };
+    assert.deepEqual(seen, [true]);
     assert.deepEqual(out.results.map((r) => r.id), ['c1']);
+    // A call that leaves waiting out keeps the filter off, so the closed card shows too.
+    const plain = JSON.parse(await runTool(ctx, 'card_search', { agent: 'child' })) as { results: { id: string }[] };
+    assert.deepEqual(plain.results.map((r) => r.id).sort(), ['c1', 'gone']);
+  });
+
+  it('does not count waiting: false as a filter, so the answered-only default stays', async () => {
+    const seen: { answered?: boolean; waiting?: boolean }[] = [];
+    const client = { search: async (_q: string, o: { answered?: boolean; waiting?: boolean }) => { seen.push(o); return { results: [] }; } };
+    const ctx = { inbox: client as never, secrets: new SecretRequests(), agent: 'parent', origin: async () => undefined, arrival: 'as a channel event' };
+    await runTool(ctx, 'card_search', { query: 'billing', waiting: false });
+    assert.equal(seen[0]?.answered, true);
+    assert.equal(seen[0]?.waiting, undefined);
   });
 
   it('answers 400 when a state comes with it', async () => {
