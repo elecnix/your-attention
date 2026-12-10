@@ -124,7 +124,8 @@ describe('the age identity', { skip: NO_AGE }, () => {
     // the plaintext key, so a swap would strand every one of them.
     await assert.rejects(ensureIdentity(home), /plaintext key/);
     assert.equal(spawnSync('age', ['-d', '-i', old.file, envelope], { encoding: 'utf8' }).stdout, PASS);
-    assert.match(fs.readFileSync(identityPath(home), 'utf8'), /^AGE-SECRET-KEY-1/m);
+    // age 1.4's age-keygen makes a post-quantum key by default, AGE-SECRET-KEY-PQ-1…, and both are plaintext keys.
+    assert.match(fs.readFileSync(identityPath(home), 'utf8'), /^AGE-SECRET-KEY-(PQ-)?1/m);
     // A migration reuses the key beside the identity, rewrites the envelope, and then moves the key in.
     const moved = await migrateIdentity(home, { plugin: standInPlugin(keys, key.recipient) });
     assert.equal(moved.rewritten, 1);

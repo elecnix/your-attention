@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { sealValue } from '../core/sealed.ts';
 import type { SecretQuery, SourceCandidate } from '../core/secret-sources.ts';
-import { decryptWithIdentity, decryptWithPassphrase, run } from './age.ts';
+import { decryptWithIdentity, decryptWithPassphrase, passphraseRefusal, run } from './age.ts';
 import { TAP_TIMEOUT_MS, envelopePath, folderPath, identityPath, readIdentity } from './identity.ts';
 import type { Detected, SecretSource } from './source.ts';
 
@@ -19,6 +19,8 @@ export interface AgeSourceOptions {
   plugin?: string;
   /** How long a decryption may wait for the tap, 30 seconds by default. */
   tapTimeoutMs?: number;
+  /** The environment age runs in, this process's by default. Its PATH is where age finds age-plugin-batchpass. */
+  env?: NodeJS.ProcessEnv;
 }
 
 /** The folders of the settings, in order. */
@@ -82,19 +84,27 @@ export function ageSource(options: AgeSourceOptions): SecretSource {
   const dirs = ageDirs(options.settings);
   const identity = identityPath(home);
   const tapTimeoutMs = options.tapTimeoutMs ?? TAP_TIMEOUT_MS;
+  const env = options.env ?? process.env;
 
   return {
     async detect(): Promise<Detected> {
       // run rejects with "age is not installed, or not on the PATH" when there is no such command.
-      try { await run(age, ['--version']); } catch (e) { return { status: 'off', reason: (e as Error).message }; }
+      try { await run(age, ['--version'], { env }); } catch (e) { return { status: 'off', reason: (e as Error).message }; }
       if (!fs.existsSync(identity)) return { status: 'off', reason: `no identity file at ${identity}; run \`your-attention secret age dir add <dir>\` to make one` };
       // A plaintext key, or one the Secure Enclave releases without a fingerprint, is refused here, with its sentence.
       try { readIdentity(identity); } catch (e) { return { status: 'off', reason: (e as Error).message }; }
       // The key is nothing without the plugin that drives the hardware, which is what asks for the fingerprint.
-      try { await run(options.plugin ?? 'age-plugin-se', ['--help']); }
+      try { await run(options.plugin ?? 'age-plugin-se', ['--help'], { env }); }
       catch { return { status: 'off', reason: 'age-plugin-se is not installed, or not on the PATH, so nothing can ask the Secure Enclave for the fingerprint that opens this identity' }; }
       if (dirs.length === 0) return { status: 'off', reason: 'no folder of age files is set; add one with `your-attention secret age dir add <dir>`' };
       if (!dirs.some((d) => fs.existsSync(d))) return { status: 'off', reason: `none of its folders exists: ${dirs.join(', ')}` };
+      // A folder with a kept passphrase has files that open only through age-plugin-batchpass, so the list says so before
+      // a card is answered. A vault encrypted to a recipient alone needs no plugin, and a passphrase file in a folder
+      // without an envelope refuses at release with the same sentence.
+      if (dirs.some((d) => fs.existsSync(envelopePath(home, d)))) {
+        const refusal = await passphraseRefusal({ age, env });
+        if (refusal) return { status: 'off', reason: refusal };
+      }
       return { status: 'ready' };
     },
 
@@ -131,10 +141,10 @@ export function ageSource(options: AgeSourceOptions): SecretSource {
       if (isPassphraseFile(hit.real)) {
         const envelope = envelopePath(home, hit.dir);
         if (!fs.existsSync(envelope)) throw new Error(`The age source has no passphrase for ${hit.dir}. Give it one with \`your-attention secret age passphrase ${hit.dir}\`.`);
-        const passphrase = await decryptWithIdentity(envelope, identity, { age, timeoutMs: tapTimeoutMs });
-        value = await decryptWithPassphrase(hit.real, passphrase, { age });
+        const passphrase = await decryptWithIdentity(envelope, identity, { age, env, timeoutMs: tapTimeoutMs });
+        value = await decryptWithPassphrase(hit.real, passphrase, { age, env });
       } else {
-        value = await decryptWithIdentity(hit.real, identity, { age, timeoutMs: tapTimeoutMs });
+        value = await decryptWithIdentity(hit.real, identity, { age, env, timeoutMs: tapTimeoutMs });
       }
       // A file written by `echo` ends with a newline, which no variable means to hold.
       return sealValue(publicKey, value.replace(/\r?\n$/, ''));
