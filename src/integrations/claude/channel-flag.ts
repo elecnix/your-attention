@@ -125,6 +125,17 @@ export function channelOption(pluginRoot: string | undefined): string {
   return `${DEVELOPMENT_FLAG}=${market ? `plugin:your-attention@${market}` : 'server:your-attention'}`;
 }
 
+/** The sentence a post ends with in a session whose channel is off. Claude Code drops the answer the channel pushes, so
+ * outside herdr none arrives. In a herdr pane the channel types an answer whose two pushes went unseen into the session's
+ * own pane, unless the person has a draft there, so one does arrive, later and as a typed message. */
+export function channelOffNote(pluginRoot: string | undefined, inPane: boolean): string {
+  const why = 'because it started without a channels option for this plugin';
+  const option = channelOption(pluginRoot);
+  return inPane
+    ? `Answers reach this session only when the channel types them into its herdr pane, after two pushes go unseen and never over a draft, ${why}: start Claude Code with ${option} so they arrive as channel events.`
+    : `Answers will not arrive in this session, ${why}: start Claude Code with ${option} so they do.`;
+}
+
 /** Whether an argument vector enables this channel, through either option and in either spelling: the value joined
  * with `=`, or every word the option takes up to the next one. `undefined` when there is no vector to read. */
 export function channelEnabled(argv: readonly string[] | undefined): boolean | undefined {

@@ -1,7 +1,7 @@
 // Whether the Claude Code session that started this channel turned channel notifications on.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { channelEnabled, channelOption, harnessArgs, procArgs, psOptions } from '../../src/integrations/claude/channel-flag.ts';
+import { channelEnabled, channelOffNote, channelOption, harnessArgs, procArgs, psOptions } from '../../src/integrations/claude/channel-flag.ts';
 
 const claude = (words: string[]): string[] => ['/usr/local/bin/claude', ...words];
 
@@ -164,13 +164,26 @@ describe('finding the harness above the channel server', () => {
   });
 });
 
-describe('the option a session starts with so the channel hears answers', () => {
-  it('names the plugin and its marketplace when Claude Code started the channel from a plugin', () => {
-    assert.equal(channelOption('/home/me/.claude/plugins/cache/elecnix-plugins/your-attention/1.4.0'), '--dangerously-load-development-channels=plugin:your-attention@elecnix-plugins');
+describe('the sentence a post ends with in a session whose channel is off', () => {
+  const plugin = '/home/me/.claude/plugins/cache/elecnix-plugins/your-attention/1.4.0';
+  const dev = '--dangerously-load-development-channels';
+  // [plugin root, herdr pane, the option the sentence names]
+  const cases: [string | undefined, boolean, string][] = [
+    [plugin, false, `${dev}=plugin:your-attention@elecnix-plugins`],
+    [undefined, false, `${dev}=server:your-attention`],
+    ['/opt/your-attention', true, `${dev}=server:your-attention`],
+  ];
+  it('names the plugin and its marketplace from the plugin cache folder, and the bare server otherwise', () => {
+    for (const [root, , option] of cases) {
+      assert.equal(channelOption(root), option);
+      assert.ok(channelOffNote(root, false).endsWith(`start Claude Code with ${option} so they do.`));
+    }
   });
 
-  it('names the bare server outside a plugin, or when the plugin folder names no marketplace', () => {
-    assert.equal(channelOption(undefined), '--dangerously-load-development-channels=server:your-attention');
-    assert.equal(channelOption('/opt/your-attention'), '--dangerously-load-development-channels=server:your-attention');
+  it('says no answer arrives outside herdr, and that one arrives typed into the pane inside it', () => {
+    assert.match(channelOffNote(plugin, false), /^Answers will not arrive in this session, because it started without a channels option for this plugin: /);
+    const inPane = channelOffNote(undefined, true);
+    assert.doesNotMatch(inPane, /will not arrive/, 'the channel types an unseen answer into the session\'s own pane');
+    assert.match(inPane, /^Answers reach this session only when the channel types them into its herdr pane, after two pushes go unseen and never over a draft, because it started without a channels option for this plugin: start Claude Code with --dangerously-load-development-channels=server:your-attention so they arrive as channel events\.$/);
   });
 });
