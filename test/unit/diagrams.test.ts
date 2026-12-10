@@ -114,9 +114,9 @@ const BOXES = [
 
 describe('a crash inside mermaid', () => {
   it('is not the diagram\'s fault: an error of the JavaScript engine has no words for the agent', () => {
-    assert.equal(mermaidFault(new ReferenceError('window is not defined')), undefined);
-    assert.equal(mermaidFault(new TypeError('Cannot read properties of undefined (reading \'style\')')), undefined);
-    assert.equal(mermaidFault(new RangeError('Maximum call stack size exceeded')), undefined);
+    for (const crash of [new ReferenceError('window is not defined'), new TypeError('Cannot read properties of undefined'), new RangeError('Maximum call stack size exceeded')]) {
+      assert.equal(mermaidFault(crash), undefined, crash.name);
+    }
   });
 
   it('leaves the syntax errors and limits mermaid reports for a diagram to the agent', () => {
@@ -153,8 +153,8 @@ describe('a crash inside mermaid', () => {
 describe('cards with diagrams', () => {
   it('take a sequence diagram with a box, in text and in the body', async () => {
     const box = inbox();
-    assert.equal((await box.postCardWithFiles(agent, { id: 'x1', agent: 's1', title: 'Box', text: `\`\`\`mermaid\n${BOXES[0]}\n\`\`\`` })).version, 1);
-    assert.equal((await box.postCardWithFiles(agent, { id: 'x2', agent: 's1', title: 'Box', body: `root = Card([d])\nd = Mermaid(${JSON.stringify(BOXES[1])})` })).version, 1);
+    const shown = [{ text: `\`\`\`mermaid\n${BOXES[0]}\n\`\`\`` }, { body: `root = Card([d])\nd = Mermaid(${JSON.stringify(BOXES[1])})` }];
+    for (const [i, where] of shown.entries()) assert.equal((await box.postCardWithFiles(agent, { id: `x${i}`, agent: 's1', title: 'Box', ...where })).version, 1);
   });
 
   it('accept a diagram in text, and reject one mermaid cannot parse, naming it and quoting mermaid', async () => {
