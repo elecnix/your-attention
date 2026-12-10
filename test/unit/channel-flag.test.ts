@@ -1,7 +1,7 @@
 // Whether the Claude Code session that started this channel turned channel notifications on.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { channelEnabled, harnessArgs, procArgs, psOptions } from '../../src/integrations/claude/channel-flag.ts';
+import { channelEnabled, channelOffNote, channelOption, harnessArgs, procArgs, psOptions } from '../../src/integrations/claude/channel-flag.ts';
 
 const claude = (words: string[]): string[] => ['/usr/local/bin/claude', ...words];
 
@@ -161,5 +161,27 @@ describe('finding the harness above the channel server', () => {
 
   it('says nothing when it cannot read the direct parent', () => {
     assert.equal(harnessArgs(9, { args: () => undefined, words: () => undefined, ppid: () => undefined }), undefined);
+  });
+});
+
+describe('the sentence a post ends with in a session whose channel is off', () => {
+  const plugin = '/home/me/.claude/plugins/cache/elecnix-plugins/your-attention/1.4.0';
+  const dev = '--dangerously-load-development-channels';
+  // [plugin root, herdr pane, the option the sentence names]
+  const cases: [string | undefined, boolean, string][] = [
+    [plugin, false, `${dev}=plugin:your-attention@elecnix-plugins`],
+    [undefined, false, `${dev}=server:your-attention`],
+    ['/opt/your-attention', true, `${dev}=server:your-attention`],
+  ];
+  it('names the plugin and its marketplace from the plugin cache folder, and the bare server otherwise', () => {
+    for (const [root, , option] of cases) {
+      assert.equal(channelOption(root), option);
+      assert.ok(channelOffNote(root, false).endsWith(`Start Claude Code with ${option} to receive them.`));
+    }
+  });
+
+  it('says what the session gets: no answer outside herdr, and a late one typed into its pane inside it', () => {
+    assert.equal(channelOffNote(plugin, false), `This session started without a channels option for this plugin, so answers will not arrive here. Start Claude Code with ${dev}=plugin:your-attention@elecnix-plugins to receive them.`);
+    assert.equal(channelOffNote(undefined, true), `This session started without a channels option for this plugin, so each answer arrives late, typed into this herdr pane, and not at all while the pane has a draft or no input box. Start Claude Code with ${dev}=server:your-attention to receive answers as channel events.`);
   });
 });

@@ -116,6 +116,26 @@ export function parentArgs(pid: number): string[] | undefined {
   }
 }
 
+/** The option a session starts with so this channel hears answers. Claude Code caches a plugin at
+ * `plugins/cache/<marketplace>/<name>/<version>`, so a channel started from a plugin names that entry; outside a plugin, or
+ * from a folder that names no marketplace, it names the bare server. The development option loads either form, while
+ * `--channels` loads only a plugin that the machine's policy allowlists. */
+export function channelOption(pluginRoot: string | undefined): string {
+  const market = pluginRoot?.split(/[\\/]/).join('/').match(/\/plugins\/cache\/([^/]+)\/your-attention\//)?.[1];
+  return `${DEVELOPMENT_FLAG}=${market ? `plugin:your-attention@${market}` : 'server:your-attention'}`;
+}
+
+/** The sentence a post ends with in a session whose channel is off. Claude Code drops the answer the channel pushes, so
+ * outside herdr none arrives. In a herdr pane the channel types an answer into the session's own pane once the transcript
+ * shows neither of its two pushes, unless the person has a draft there, so one does arrive, later and as a typed message. */
+export function channelOffNote(pluginRoot: string | undefined, inPane: boolean): string {
+  const why = 'This session started without a channels option for this plugin';
+  const option = channelOption(pluginRoot);
+  return inPane
+    ? `${why}, so each answer arrives late, typed into this herdr pane, and not at all while the pane has a draft or no input box. Start Claude Code with ${option} to receive answers as channel events.`
+    : `${why}, so answers will not arrive here. Start Claude Code with ${option} to receive them.`;
+}
+
 /** Whether an argument vector enables this channel, through either option and in either spelling: the value joined
  * with `=`, or every word the option takes up to the next one. `undefined` when there is no vector to read. */
 export function channelEnabled(argv: readonly string[] | undefined): boolean | undefined {
