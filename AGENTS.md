@@ -113,8 +113,8 @@ flowchart TB
     PK["authenticator: a passkey's private key, which never leaves the device"]
   end
   subgraph CLIENT["paired machine: ~/.your-attention"]
-    CJ["client.json: agent token"]
-    OJ["owner.json: owner token, PIN-exempt"]
+    CJ["client.json: agent token, and K of a sealed inbox"]
+    OJ["owner.json: owner token, PIN-exempt, and K of a sealed inbox"]
     SJ["a spawner's own file: spawner token, which opens only its socket"]
   end
   PERSON(("person"))
@@ -129,10 +129,10 @@ flowchart TB
   SC -- "short code typed or link pasted on the sign-in page, then POST /v1/login: 10 wrong per 15 min" --> CK
   PERSON -- "invite code" --> WORKER
   WORKER -- "POST /new: #token=owner token, once, then POST /v1/login" --> CK
-  CLIENT -- "POST /v1/pair: name, role" --> PC["pairing id + 6-digit code: 10 min"]
+  CLIENT -- "POST /v1/pair: name, role, a public key whose private half stays in the pairing process" --> PC["pairing id + 6-digit code: 10 min"]
   PC -- "system card shows the code" --> PERSON
   PERSON -- "approves on a signed-in page" --> INBOX
-  INBOX -- "GET /v1/pair/id: token, once" --> CLIENT
+  INBOX -- "GET /v1/pair/id: token, and K sealed to that public key by the approving owner client, once" --> CLIENT
   BROWSER -- "PIN key, derived in the tab: POST /v1/unlock" --> INBOX
   PK -- "an assertion over a one-time challenge: POST /v1/unlock/passkey" --> INBOX
   INBOX -- "that challenge, once, for a passkey of its own origin: POST /v1/unlock/passkey/options" --> PK
@@ -141,6 +141,8 @@ flowchart TB
   INBOX -- "unlock token" --> UT
   AT -- "bearer" --> INBOX
   CJ -- "bearer" --> INBOX
+  CLIENT -- "POST /v1/key/open: K, after a 428, held in the inbox's memory only" --> INBOX
+  PERSON -- "your-attention login: the full address, #k=K, on standard input" --> CLIENT
   SJ -- "bearer, GET /v1/ws?spawner=id: a hello that lists only hosts the person approved" --> INBOX
   INBOX -- "start frames: card id, agent, session and host, never a card's text or answer" --> SJ
   ET -- "bearer" --> INBOX
@@ -214,6 +216,7 @@ flowchart TB
 - A privileged action on another machine runs over an `ssh` connection that the broker opens to the machine on the card, and to that one only. The password goes to the standard input of `ssh`, and from there to `sudo -S` on the far side. Argument lists, environment variables and files on either machine don't get it. When the connection fails, the run ends there, and the broker doesn't fall back to its own machine. The far side checks its own name, and writes the audit line to its system log before `sudo` starts. The broker uses the inbox user's `ssh` key. An agent that runs as that user can read the key too. On a machine whose sudoers rule doesn't ask for a password, an agent with that key can run the allowed commands.
 - A granted secret opens only in the memory of the session that posted the card, and each command gets it in its environment, never in argv or a file. In Claude Code the shell reads it from the channel's socket, mode 0600 in a folder of mode 0700, with a token that works once within 30 minutes. A revoke ends the grant before the next command.
 - A TOTP key is the one secret your own inbox keeps whole, which is the exception to the first rule above: each code comes from an HMAC keyed by the key itself, and a hash of the key computes nothing. Your own inbox keeps the keys in `otp-keys.json`, mode 0600, beside `owner-token`, and stores only each key's label, allowlist and SHA-256 checksum in SQLite. The hosted inbox receives the key only under the opening secret on a client, which is 32 bytes as 64 hex digits. The client checks the code against the key and seals the key with that secret, then sends the ciphertext. The storage keeps only that ciphertext, and the Worker's environment has no secret that opens it, so `OTP_KEY_SECRET` opens nothing a client sealed. That secret still opens a row the old scheme wrote, until the person enrolls that key again, and the inbox refuses such a row meanwhile. After enrollment, no route, page, terminal client or agent gets the key back. A code is computed only when the session that posted an approved otp card redeems its ticket. Your own inbox computes it. A hosted inbox requests the opening secret from a page of the owner. It opens the key inside that one request, and the redemption fails when no page with the secret answers. The code leaves sealed to that card's public key alone, and the inbox records when it issued a code, never the code. A key the old Worker-secret scheme enrolled is refused with a sentence that says to enroll it again. [SPEC.md](SPEC.md#key-storage) holds the details.
+- `client.json` and `owner.json` keep a sealed inbox's key `K` beside the token, mode 0600, for every client but the page. A client sends `K` in `POST /v1/key/open` alone, after a 428. When a pairing is approved, the owner client that approves it seals `K` to the public key that the pairing process sent. An environment variable, an argument list, a log line and an error message never get `K`, and `npm run check:secrets` fails a home where another file contains it.
 - An agent's answer webhook gets nothing until the person approves it on its system card. The inbox keeps the header values the agent gave, and sends them only to that webhook, never to a client or a page. The signing secret goes to the agent once.
 - The inbox makes its own VAPID key pair for Web Push and keeps the private half in its storage, never in a route, a log or the repository. Each push device belongs to the owner token that saved it, and revoking the token removes it. A push contains only the card's title and id, encrypted for the device, so the service that relays it cannot read it.
 - An invite code is the operator's secret. The hosted inbox keeps only its invite id, the first 16 hex digits of the code's SHA-256, for usage counts.

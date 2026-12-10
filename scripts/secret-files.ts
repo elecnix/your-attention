@@ -6,13 +6,16 @@
 // file in that folder is one of two things: a leftover of the earlier layout, or a test that ran against the real home
 // instead of a temporary one. A live grant names the file, and that is the only file this check excuses.
 //
-// The check never opens a file: it reads names, the folder layout, and the inbox's own records of live grants. Reports
-// are paths and reasons, so a report can go into a log, a ticket, or a pull request.
+// The check never opens a file in that folder: it reads names, the folder layout, and the inbox's own records of live
+// grants. It also looks for a sealed inbox's key where it must not be, which means reading the other files of the home,
+// since a leak is the key inside one. Reports are paths and reasons, so a report can go into a log, a ticket, or a pull
+// request.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { SecretRecord } from '../src/core/types.ts';
+import { isInboxKey } from '../src/inbox-key.ts';
 
 /** One file under the `secrets` folder, and the parts of the earlier layout its path follows. */
 export interface SecretFile {
@@ -24,7 +27,7 @@ export interface SecretFile {
 }
 
 /** What a file with no live grant is, as far as its path can say. */
-export type StaleKind = 'pre-#193 leftover' | 'test fixture' | 'unknown layout';
+export type StaleKind = 'pre-#193 leftover' | 'test fixture' | 'unknown layout' | 'inbox key outside its pairing' | 'inbox key file mode' | 'unread by the key scan';
 
 export interface StaleFile {
   readonly file: string;
@@ -151,6 +154,75 @@ export function staleFiles(home: string, opts: { grants?: SecretRecord[]; agents
   return stale.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 }
 
+/** The pairing files that may hold a sealed inbox's key, beside the token. */
+const KEY_FILES = ['client.json', 'owner.json'];
+/** A file larger than this is not a log a session wrote, and reading it whole would cost more than the check is worth. */
+/** How much of a file the key scan reads at a time, so a log of any size is read whole without holding it in memory. */
+const SCAN_PART_BYTES = 1024 * 1024;
+
+/** Whether the file holds any of `keys`. It reads the file in parts of `part` bytes, and each part begins with the end
+ * of the one before it, as long as a key less one byte, so a key that straddles two parts is found. */
+export function fileHolds(file: string, keys: string[], part = SCAN_PART_BYTES): boolean {
+  const needles = keys.map((k) => Buffer.from(k, 'latin1'));
+  const keep = Math.max(0, ...needles.map((n) => n.length - 1));
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(keep + part);
+    let held = 0;
+    for (;;) {
+      const read = fs.readSync(fd, buf, held, part, null);
+      if (read === 0) return false;
+      const view = buf.subarray(0, held + read);
+      if (needles.some((n) => view.includes(n))) return true;
+      held = Math.min(keep, view.length);
+      view.copy(buf, 0, view.length - held);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** Where a sealed inbox's key sits that it must not: in a pairing file that other users can read, or in any other file
+ * of the home, such as a log a session wrote. The key belongs in client.json and owner.json alone, mode 0600. These
+ * files are read, since a leak is a key inside one, and the report still holds paths and reasons, never the key. */
+export function keyFindings(home: string): StaleFile[] {
+  const keys = new Set<string>();
+  const found: StaleFile[] = [];
+  for (const name of KEY_FILES) {
+    const file = path.join(home, name);
+    let key: unknown;
+    try { key = (JSON.parse(fs.readFileSync(file, 'utf8')) as { key?: unknown }).key; } catch { continue; }
+    if (!isInboxKey(key)) continue;
+    keys.add(key);
+    const mode = fs.statSync(file).mode & 0o777;
+    // Windows has no mode bits to read, so the check there is the scan alone.
+    if (process.platform !== 'win32' && mode !== 0o600) found.push({ file: name, kind: 'inbox key file mode', why: `it holds an inbox key with mode ${mode.toString(8)}, and only mode 600 keeps other users out` });
+  }
+  if (keys.size === 0) return found;
+  // A file or a folder this user cannot read may hold the key, so the check names it and fails rather than pass it.
+  const unread = (file: string, e: unknown): void => {
+    found.push({ file, kind: 'unread by the key scan', why: `the scan could not read it (${(e as NodeJS.ErrnoException).code ?? 'error'}), so it may hold the key` });
+  };
+  const walk = (dir: string, parts: string[]): void => {
+    let entries: fs.Dirent[];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { unread(parts.join('/') || '.', e); return; }
+    for (const entry of entries) {
+      const next = [...parts, entry.name];
+      const full = path.join(dir, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      // The secrets folder holds the plaintext leftovers that the check above lists by name, and never opens.
+      if (parts.length === 0 && entry.name === 'secrets') continue;
+      if (entry.isDirectory()) { walk(full, next); continue; }
+      if (!entry.isFile() || (parts.length === 0 && KEY_FILES.includes(entry.name))) continue;
+      let holds: boolean;
+      try { holds = fileHolds(full, [...keys]); } catch (e) { unread(next.join('/'), e); continue; }
+      if (holds) found.push({ file: next.join('/'), kind: 'inbox key outside its pairing', why: 'it holds the key of a sealed inbox, which belongs in client.json and owner.json alone' });
+    }
+  };
+  walk(home, []);
+  return found;
+}
+
 /** The lines that report a stale file, and nothing of what the file holds. */
 export function report(home: string, stale: StaleFile[]): string[] {
   return [
@@ -166,7 +238,7 @@ export function homeOf(env: NodeJS.ProcessEnv = process.env): string {
 
 /** The report lines for one home, and whether anything stale is in it. A home with no `secrets` folder is clean. */
 export function check(home: string, root: string = path.resolve(import.meta.dirname, '..')): { stale: StaleFile[]; lines: string[] } {
-  if (!fs.existsSync(path.join(home, 'secrets'))) return { stale: [], lines: [] };
-  const found = staleFiles(home, { agents: testAgents(root) });
+  const keys = fs.existsSync(home) ? keyFindings(home) : [];
+  const found = [...(fs.existsSync(path.join(home, 'secrets')) ? staleFiles(home, { agents: testAgents(root) }) : []), ...keys];
   return { stale: found, lines: found.length === 0 ? [] : report(home, found) };
 }

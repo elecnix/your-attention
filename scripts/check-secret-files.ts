@@ -31,7 +31,7 @@ for (let i = 0; i < argv.length; i += 1) {
     else root = path.resolve(value);
     i += 1;
   } else if (flag === '--help' || flag === '-h') {
-    console.log('usage: check-secret-files.ts [--home DIR] [--root DIR]\n\nFails when a plaintext secret file sits in a home that no live grant names: a leftover of the layout #193 removed, or a test that wrote into a home that is not temporary. It never reads a file, so its report holds paths and reasons only.');
+    console.log('usage: check-secret-files.ts [--home DIR] [--root DIR]\n\nFails when a plaintext secret file sits in a home that no live grant names: a leftover of the layout #193 removed, or a test that wrote into a home that is not temporary. It also fails the key of a sealed inbox in any file of the home but client.json and owner.json, and a pairing file that holds a key with a mode other than 600. Its report holds paths and reasons only.');
     process.exit(0);
   } else usage(`${flag} is not a flag this check takes`);
 }
