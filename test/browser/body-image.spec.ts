@@ -128,6 +128,21 @@ test('an Image of an address draws as it did, and no gallery appears for it', as
   await expect(img).toHaveAttribute('alt', 'The inbox icon');
 });
 
+test('a cleared card shows the picture its body drew, because the cleared view draws no body', async ({ page }) => {
+  const src = await picture(page, 300, 200);
+  await inbox.agent.post({ id: 'gone', agent: 's-gone', title: 'Cleared with a picture', priority: 'now',
+    body: 'root = Card([qr])\nqr = Image("QR code for the repository", "repo-qr.png")',
+    attachments: [{ src, name: 'repo-qr.png', alt: 'QR code for the repository' }] });
+  await inbox.agent.close('gone', 'retracted', 'A typo in the title.');
+  inbox.server.inbox.archive({ token: 'test', role: 'owner' });
+  await inbox.open(page);
+  await page.goto(`${inbox.server.url}/#card=gone`);
+  const card = page.locator('.focus-card');
+  await expect(card.locator('h2.card-title')).toHaveText('Cleared with a picture');
+  await expect(card.locator('.card-body')).toHaveCount(0);
+  await expect(card.locator('.gallery figure')).toHaveCount(1);
+});
+
 test('a legacy card with two pictures under one name keeps the one its body did not draw', async ({ page }) => {
   const src = await picture(page, 300, 200);
   await inbox.agent.post({ id: 'dup', agent: 's-dup', title: 'Two under one name', priority: 'now', attachments: [
