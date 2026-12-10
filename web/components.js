@@ -1206,10 +1206,9 @@ export function CardHeader({ card, state, lead, status, focusToggle, forwardable
   const [sent, setSent] = React.useState('');
   const holder = agentName(card.agent, state.cards, state.presence);
   const agent = card.proposedBy || card.agent;
-  // The card's own origin names its agent too, so a cleared card, which the state no longer lists, keeps that name. A card
-  // that changed hands carries the origin of the session that posted it, which names another agent.
-  const own = !card.lastReassignment && !(card.reassignedFrom || []).length;
-  const chip = agentName(agent, own && !state.cards.some((c) => c.id === card.id) ? [card, ...state.cards] : state.cards, state.presence);
+  // The card's own origin names its agent too, so a cleared card, which the state no longer lists, keeps that name.
+  // `agentName` skips a card that moved, whose origin names the agent that posted it.
+  const chip = agentName(agent, state.cards.some((c) => c.id === card.id) ? state.cards : [card, ...state.cards], state.presence);
   const who = cardOrigin(card, state.presence, chip);
   // Each part is an item of its own that wraps whole, and its separator dot leads it, so the dot of an item that starts a
   // line falls outside the line's box and never shows.

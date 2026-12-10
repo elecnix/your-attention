@@ -25,6 +25,15 @@ describe("an agent's name on the guidance card", () => {
     assert.equal(agentName('claude:s1', cards, presence()), 'The newest name');
   });
 
+  it('never takes a name from a card that moved to it, whose origin names the agent that posted it', () => {
+    const moved = { ...card('claude:s1', 5, 'The poster'), lastReassignment: { from: 'claude:s0', to: 'claude:s1', at: 5, why: 'the person handed it over' } } as unknown as CardSummary;
+    assert.equal(agentName('claude:s1', [card('claude:s1', 1, 'Its own name'), moved], presence()), 'Its own name');
+    assert.equal(agentName('claude:s1', [moved], presence()), 'claude:s1');
+    // A retirement that no ancestor took leaves the card with the agent that posted it, so its origin still names it.
+    const kept = { ...card('claude:s1', 5, 'The poster'), lastReassignment: { from: 'claude:s1', at: 5, why: 'fix-login retired' } } as unknown as CardSummary;
+    assert.equal(agentName('claude:s1', [kept], presence()), 'The poster');
+  });
+
   it('falls back to the id when neither the presence nor a card carries a name', () => {
     assert.equal(agentName('claude:s1', [card('claude:s1', 1)], presence()), 'claude:s1');
   });

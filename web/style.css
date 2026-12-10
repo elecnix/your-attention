@@ -793,7 +793,10 @@
     /* On a phone the priority and the icons keep the first line, and the status, the pill and the age take the next. */
     .head-row.meta { flex-wrap: wrap; }
     .head-row.meta .card-actions { margin-left: auto; }
-    .head-row.meta .head-state { order: 2; flex-basis: 100%; min-height: 0; }
+    /* The age keeps the end of the pill's line: the pill's words wrap inside it rather than pushing the age down. */
+    .head-row.meta .head-state { order: 2; flex-basis: 100%; min-height: 0; flex-wrap: nowrap; }
+    .head-row.meta .head-state > * { min-width: 0; }
+    .head-row.meta .head-state .age { flex: none; }
     /* A card with neither a status nor a pill keeps its age on the first line, between the priority and the icons. */
     .head-row.meta .head-state:not(:has(> :not(.age))) { order: 0; flex-basis: 0; min-height: 44px; }
     /* iOS zooms the page into a field whose text is under 16px. */

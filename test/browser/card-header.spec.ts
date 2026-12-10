@@ -220,6 +220,9 @@ test.describe('on a phone', () => {
     expect(pill.y).toBeGreaterThanOrEqual(group!.y + group!.height - 1);
     expect(age.y).toBeGreaterThanOrEqual(group!.y + group!.height - 1);
     expect(age.x).toBeGreaterThan(pill.x);
+    // The age shares the pill's line, however many lines the pill's words take.
+    expect(mid(age)).toBeGreaterThan(pill.y);
+    expect(mid(age)).toBeLessThan(pill.y + pill.height);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 
