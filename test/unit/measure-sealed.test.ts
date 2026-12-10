@@ -26,6 +26,7 @@ describe('the staging configuration', () => {
     assert.ok(base.ratelimits.length > 0);
     for (const r of config.ratelimits) {
       assert.ok( base.ratelimits.every((p: { namespace_id: unknown }) => String(p.namespace_id) !== ''));
+      assert.ok(String(r.namespace_id ?? '') !== '', 'the staging rate limiter has a namespace id of its own');
       assert.ok(!base.ratelimits.some((p: { namespace_id: unknown }) => String(p.namespace_id) === String(r.namespace_id)));
       assert.ok(r.simple.limit >= 10000);
     }
@@ -118,6 +119,7 @@ describe('the verdict', () => {
     assert.match(verdict(ok.filter((x) => x.op !== 'answer')).reasons.join(' '), /first answer after a lock was not measured/);
   });
   it('lets a 428 count as a wrong lock and fails it', () => {
+    for (const status of [301, 401, 403, 404]) assert.equal(verdict([...ok, sample('post', true, 0, { status })]).pass, false, String(status));
     assert.match(verdict([...ok, sample('post', true, 0, { status: 428 })]).reasons.join(' '), /428/);
   });
 });
