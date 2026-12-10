@@ -132,11 +132,13 @@ test('the keyboard alone grants a candidate, changes the ceiling and sends', asy
   await expect(ai.getByRole('group', { name: 'OPENAI_API_KEY on desktop' }).getByRole('radio')).toBeChecked();
   await page.keyboard.press('ArrowUp');
   await expect(first).toBeChecked();
-  // Tab leaves the group for the ceiling, which the arrow keys change.
+  // Tab leaves the group for the ceiling, and typing the first character of an option's label picks that option. Arrow
+  // keys would not do: Chromium on macOS opens the menu on ArrowDown and keeps the value, where Linux steps to the next
+  // option. Typing picks the option on both.
   await page.keyboard.press('Tab');
   const ceiling = ai.getByLabel('OPENAI_API_KEY access ends at most after');
   await expect(ceiling).toBeFocused();
-  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('4');
   await expect(ceiling).toHaveValue(String(4 * 3600_000));
   await page.getByRole('button', { name: 'Send answer' }).focus();
   await page.keyboard.press('Enter');
