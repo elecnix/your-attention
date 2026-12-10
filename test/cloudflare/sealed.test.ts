@@ -345,6 +345,31 @@ describe('a sealed hosted inbox', () => {
     assert.ok(at !== undefined && at >= Date.now() + 60_000, `the woken request left the next alarm ${at === undefined ? 'unset' : `${(at - Date.now()) / 1000} s away`}`);
   });
 
+  it('refuses a spawner token on the open route, as on every other HTTP route', async () => {
+    const { rt, obj, owner, key } = await sealed();
+    const made = (await (await call(obj, 'POST', '/v1/pair', undefined, { name: 'a machine', role: 'spawner', hosts: ['build'] })).json()) as { id: string };
+    assert.equal((await call(obj, 'POST', `/v1/cards/pair-${made.id}/answer`, owner, { values: { choice: 'approve' } })).status, 200);
+    const { token } = (await (await call(obj, 'GET', `/v1/pair/${made.id}`)).json()) as { token: string };
+    assert.ok(token);
+    const woken = rt.make();
+    assert.equal((await call(woken, 'POST', '/v1/key/open', token, { key })).status, 403);
+  });
+
+  it('tells no socket after an open landed inside the locked alarm', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
+    const { rt, obj, owner, key } = await sealed();
+    await openSocket(obj, 'agent=s1', owner);
+    await call(obj, 'POST', '/v1/cards', owner, { id: 'due', agent: 's1', title: 'expires', options: [{ id: 'o1', label: 'Yes' }], expiresAt: 1_000_060_000 });
+    t.mock.timers.setTime(1_000_070_000);
+    // The alarm had started while the inbox was locked; an open finished during its purge, so the tell must stand down.
+    const target = obj as unknown as { tellLocked(now: number): void };
+    assert.equal((await call(obj, 'POST', '/v1/key/open', owner, { key })).status, 204);
+    target.tellLocked(Date.now());
+    const held = rt.sockets.at(-1)!;
+    assert.deepEqual(held.sent.filter((m) => m === LOCKED_FRAME), []);
+    assert.equal(rt.db.prepare("SELECT v FROM seal WHERE k = 'told'").all().length, 0);
+  });
+
   it('opens no row to open the inbox, and only the rows of a card it closes for an expiry that passed', async (t) => {
     t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
     const { rt, obj: first, owner, key } = await sealed();
@@ -409,8 +434,8 @@ describe('a sealed hosted inbox', () => {
     assert.equal((await call(obj, 'POST', '/v1/cards', owner, { id: 'c2', agent: 's1', title: 'second', body: `root = Text("${word('body')}")`, options: [{ id: 'o1', label: 'Yes' }] })).status, 201);
     assert.equal((await call(obj, 'POST', '/v1/cards/c1/answer', owner, { values: { choice: word('choice') }, comment: word('comment'), comments: [{ quote: word('text'), text: word('remark') }] })).status, 200);
     assert.ok((await call(obj, 'POST', '/v1/widgets', owner, { name: 'gauge', source: `root = Text("${word('widget')}")` })).status < 300);
-    await call(obj, 'POST', '/v1/guidance', owner, { replace_all_with: word('guidance'), message: 'new guidance' });
-    await call(obj, 'POST', '/v1/webhooks', owner, { hook: 'answer.saved', url: `https://${word('hookurl')}.example/hook` });
+    assert.ok((await call(obj, 'POST', '/v1/guidance', owner, { replace_all_with: word('guidance'), message: 'new guidance' })).status < 300);
+    assert.ok((await call(obj, 'POST', '/v1/webhooks', owner, { hook: 'answer.saved', url: `https://${word('hookurl')}.example/hook` })).status < 300);
     const vapid = ((await (await call(obj, 'GET', '/v1/push', owner)).json()) as { publicKey: string }).publicKey;
     assert.ok(vapid);
     // A token's name and a pairing's name, hosts and machines stay readable, since sign-in reads them while locked.

@@ -356,6 +356,9 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
 
     const who = await caller(req);
     if (!who) return json({ error: 'pair first: POST /v1/pair' }, 401);
+    // A spawner reads no card, no answer and no state: its one route is its socket, which the platform serves. The key's
+    // route is no exception, so this refusal comes before it.
+    if (who.token.role === 'spawner') return json({ error: 'a spawner token opens only its socket at /v1/ws?spawner=<id>' }, 403);
     // Any client of the inbox opens it with the key every client keeps. The key is the credential that matters here, so
     // the PIN gate, which reads sealed rows, comes after.
     if (method === 'POST' && a === 'key' && b === 'open' && !c) {
@@ -375,8 +378,6 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     const fileRoute = method === 'GET' && a === 'attachments';
     if (gate.locked && !pinRoute && !fileRoute) return json({ error: 'this inbox is locked: type its PIN to open it', locked: true }, 423);
     const me: Caller = { token: who.token.id, role: who.token.role };
-    // A spawner reads no card, no answer and no state: its one route is its socket, which the platform serves.
-    if (me.role === 'spawner') return json({ error: 'a spawner token opens only its socket at /v1/ws?spawner=<id>' }, 403);
     // A full inbox takes the writes that free space or answer cards, and the reply route, which writes nothing, and the
     // preview, which stores nothing, and refuses the rest.
     // Acknowledging a card's notice frees its live row, so the route that acknowledges a return is one of these writes: a

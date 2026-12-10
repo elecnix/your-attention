@@ -259,8 +259,10 @@ export class InboxObject {
     return row ? String(row['v']) : undefined;
   }
 
-  /** A locked inbox whose content work came due tells each socket once, until the inbox is opened and locked again. */
+  /** A locked inbox whose content work came due tells each socket once, until the inbox is opened and locked again. An
+   * open that landed during the alarm's purge has already attached the sockets, so the tell stands down. */
   private tellLocked(now: number): void {
+    if (!this.vault.locked) return;
     const work = Number(this.sealNote('work'));
     if (!Number.isFinite(work) || work > now || this.sealNote('told') !== undefined) return;
     this.ctx.storage.sql.exec("INSERT INTO seal (k, v) VALUES ('told', '1') ON CONFLICT (k) DO UPDATE SET v = excluded.v");
@@ -369,6 +371,8 @@ export class InboxObject {
    * clear, whether a purge or the tell, so it waits ALARM_RETRY_MS, as an awake inbox's does, and not the floor. A
    * request measures from that run and keeps its retry, so asking again cannot pull the retry back to the floor. */
   private async scheduleLocked(runAt?: number): Promise<void> {
+    // An open that landed during the alarm leaves the awake path to arm the next run.
+    if (!this.vault.locked) return this.schedule(runAt);
     const now = Date.now();
     const times = this.vault.tolerate(() => this.inbox.deadlines()).filter((d) => d.kind === 'purge').map((d) => d.at);
     const work = Number(this.sealNote('work'));

@@ -70,7 +70,8 @@ test('the key check tells the right key from a wrong one, and a row id names not
   const check = await keyCheck(k);
   assert.equal(same(check, await keyCheck(k)), true);
   assert.equal(same(check, await keyCheck(newKey())), false);
-  assert.ok(!check.includes(encodeKey(k)));
+  // The check is bytes, so the key text is compared as the text the check's bytes make.
+  assert.ok(!Buffer.from(check).toString('base64url').includes(encodeKey(k)));
   const keys = await InboxKeys.derive(k);
   const id = await keys.rowId('templates', 'release notes');
   assert.match(id, /^[0-9a-f]{40}$/);
