@@ -22,8 +22,10 @@ describe('the staging configuration', () => {
     assert.notEqual(config.migrations[0].tag, base.migrations[0].tag);
   });
   it('gives the rate limiters namespaces of their own and room for 2,000 posts', () => {
+    assert.ok(config.ratelimits.length > 0, 'the staging config keeps its rate limiters, so the loop below checks something');
+    assert.ok(base.ratelimits.length > 0);
     for (const r of config.ratelimits) {
-      assert.ok(base.ratelimits.length > 0 && base.ratelimits.every((p: { namespace_id: unknown }) => String(p.namespace_id) !== ''));
+      assert.ok( base.ratelimits.every((p: { namespace_id: unknown }) => String(p.namespace_id) !== ''));
       assert.ok(!base.ratelimits.some((p: { namespace_id: unknown }) => String(p.namespace_id) === String(r.namespace_id)));
       assert.ok(r.simple.limit >= 10000);
     }
@@ -49,6 +51,15 @@ describe('the cards', () => {
     assert.notEqual(a.text, cardBody(8).text);
     assert.ok(Object.keys(a.tags).length >= 2);
     assert.match(a.id, /^measure-0007$/);
+  });
+});
+
+describe('the measured commit', () => {
+  it('is checked as a commit id before any call, since a re-run of failed jobs skips the build job that supplies it', () => {
+    const src = fs.readFileSync(new URL('../../scripts/measure-sealed.ts', import.meta.url), 'utf8');
+    const check = src.slice(src.indexOf('function check()'), src.indexOf('function check()') + 500);
+    assert.match(check, /\^\[0-9a-f\]\{40\}\$.*GITHUB_SHA_MEASURED|GITHUB_SHA_MEASURED.*\^\[0-9a-f\]\{40\}\$/s);
+    assert.match(check, /throw new Error/);
   });
 });
 
