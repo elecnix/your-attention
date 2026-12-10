@@ -4,6 +4,7 @@
 // label `store` for the AES-256-GCM key and `row` for the HMAC that names a row, the 12-byte IV before the ciphertext
 // and its tag, and the check as an HMAC-SHA-256 of a fixed label under K. So a row one of them seals, the other opens.
 // Nothing here logs, and no error message carries the key or a value.
+import { Buffer } from 'node:buffer';
 import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } from 'node:crypto';
 import { CHECK_LABEL } from '../core/store-seal.ts';
 
@@ -71,6 +72,12 @@ export class RowKeys {
     return createHmac('sha256', this.row).update(`${collection}\n${id}`).digest('hex').slice(0, 40);
   }
 }
+
+/** Base64, both ways, in native code: a row's sealed bytes are stored as base64 text. */
+export const base64 = {
+  encode: (bytes: Uint8Array): string => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'),
+  decode: (text: string): Uint8Array => Buffer.from(text, 'base64'),
+};
 
 /** The check value the inbox stores to refuse a wrong key, in hex. */
 export function rowKeyCheck(key: Uint8Array): string {

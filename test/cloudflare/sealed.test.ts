@@ -23,6 +23,37 @@ function dump(rt: ReturnType<typeof runtime>): string {
   return [...rows, ...files].join('\n');
 }
 
+/** The readable fields SPEC.md lists under "Sealed rows and readable rows", by where they sit. A field a change adds
+ * to readable storage fails the dump test until SPEC.md and this list name it. */
+const READABLE: Record<string, string[]> = {
+  tokens: ['id', 'name', 'role', 'hash', 'createdAt', 'hosts', 'machines', 'pinExempt'],
+  pairings: ['id', 'name', 'role', 'code', 'status', 'createdAt', 'hosts', 'machines', 'publicKey', 'secret', 'key'],
+  'cards readable': ['id', 'agent', 'priority', 'createdAt', 'updatedAt', 'expiresAt', 'archivedAt', 'attachments'],
+  'answers readable': ['images', 'previous'],
+  'summaries readable': ['items', 'dropped'],
+  'summaries item': ['id', 'agent', 'priority', 'createdAt', 'updatedAt', 'answer'],
+  live: ['id', 'agent', 'token', 'to', 'pending', 'unread', 'waiting', 'revoke', 'returned', 'notice', 'left', 'triage', 'expiry'],
+  seal: ['check', 'files', 'work', 'told'],
+  envelope: ['sealed', 'readable'],
+};
+
+/** Every readable field storage holds, by where it sits, as the list above names the places. */
+function readableFields(rt: ReturnType<typeof runtime>): Record<string, Set<string>> {
+  const seen: Record<string, Set<string>> = {};
+  const add = (place: string, keys: string[]) => { for (const k of keys) (seen[place] ??= new Set()).add(k); };
+  for (const r of rt.db.prepare("SELECT collection, value FROM docs WHERE collection != 'meta'").all() as { collection: string; value: string }[]) {
+    const v = JSON.parse(r.value) as Record<string, unknown>;
+    if (typeof v['sealed'] === 'string') {
+      add('envelope', Object.keys(v));
+      const shown = v['readable'] as Record<string, unknown> | undefined;
+      if (shown) add(`${r.collection} readable`, Object.keys(shown));
+      if (r.collection === 'summaries') for (const item of (shown?.['items'] ?? []) as object[]) add('summaries item', Object.keys(item));
+    } else add(r.collection, Object.keys(v));
+  }
+  add('seal', (rt.db.prepare('SELECT k FROM seal').all() as { k: string }[]).map((r) => r.k));
+  return seen;
+}
+
 async function sealed(extra: Record<string, unknown> = {}) {
   const rt = runtime(extra);
   const obj = rt.make();
@@ -231,6 +262,14 @@ describe('a sealed hosted inbox', () => {
     const shown = fields.filter((f) => all.includes(word(f)));
     assert.deepEqual(shown, [], `storage holds these in plain form: ${shown.join(', ')}`);
     assert.deepEqual(['pairingname', 'pairinghost'].filter((f) => all.includes(word(f))), ['pairingname', 'pairinghost'], 'a token row and a pairing row are readable by design');
+    // Every readable field is one SPEC.md lists, and each place it lists shows up.
+    const shownFields = readableFields(rt);
+    for (const [place, keys] of Object.entries(shownFields)) {
+      assert.ok(READABLE[place], `storage holds readable rows in ${place}, which SPEC.md does not list`);
+      const unlisted = [...keys].filter((k) => !READABLE[place]!.includes(k));
+      assert.deepEqual(unlisted, [], `readable fields of ${place} that SPEC.md does not list`);
+    }
+    assert.deepEqual(Object.keys(shownFields).sort(), ['answers readable', 'cards readable', 'envelope', 'live', 'pairings', 'seal', 'summaries item', 'summaries readable', 'tokens']);
     assert.ok(!all.includes(key), 'storage holds the key');
     // The push signing key is the private half the inbox made: no JWK field of it rests in plain form.
     assert.ok(!/"d":"/.test(all), 'storage holds a private key in plain form');
@@ -264,6 +303,17 @@ describe('a sealed hosted inbox', () => {
     assert.equal(rt.blobs.size, 0, 'the purge deleted the card\'s file');
     assert.equal((await call(obj, 'POST', '/v1/key/open', owner, { key })).status, 204);
     assert.equal((await call(obj, 'GET', '/v1/cards/old', owner)).status, 404);
+    // The purged card's summary sat in a sealed page the locked inbox could not rewrite: the page names it as dropped,
+    // and the open leaves it out of the state.
+    const pages = rt.db.prepare("SELECT value FROM docs WHERE collection = 'summaries'").all() as { value: string }[];
+    assert.ok(pages.some((r) => (JSON.parse(r.value) as { readable: { dropped?: string[] } }).readable.dropped?.includes('old')));
+    // Both cards were past their purge time, so the open's state has neither.
+    const ids = ((await (await call(obj, 'GET', '/v1/state', owner)).json()) as { cards: { id: string }[] }).cards.map((c) => c.id);
+    assert.deepEqual(ids.filter((id) => id === 'old' || id === 'due'), []);
+    // A card posted after the open writes its page again, and the drop list goes with the summary it named.
+    for (let i = 0; i < 24; i++) await call(obj, 'POST', '/v1/cards', owner, { id: `n${i}`, agent: 's1', title: 'new card' });
+    const after = rt.db.prepare("SELECT value FROM docs WHERE collection = 'summaries'").all() as { value: string }[];
+    assert.ok(!after.some((r) => (JSON.parse(r.value) as { readable: { dropped?: string[] } }).readable.dropped), 'a page written while open names no dropped summary');
   });
 
   it('closes a card that expired while locked at its own expiry, before any route reads it', async (t) => {

@@ -15,10 +15,10 @@ import type { Answer, Card } from '../core/types.ts';
 import type { BlobStore, Collection, SearchHit, Storage } from '../core/storage.ts';
 import { rowsOf } from '../core/storage.ts';
 import type { CardSummary } from '../core/summary.ts';
-import { same, toBase64 } from '../core/crypto.ts';
-import { InboxKeys, KeyNeeded, fromBase64, valuePlace } from '../core/store-seal.ts';
+import { same } from '../core/crypto.ts';
+import { InboxKeys, KeyNeeded, valuePlace } from '../core/store-seal.ts';
 import { MemorySearch } from './memory-search.ts';
-import { RowKeys, rowKeyCheck } from './row-seal.ts';
+import { RowKeys, base64, rowKeyCheck } from './row-seal.ts';
 import { DurableSqlStorage, type BucketLike, type SqlLike } from './storage.ts';
 
 /** Collections whose rows stay readable on a sealed inbox. A locked inbox signs clients in and pairs with them, the
@@ -29,7 +29,7 @@ const PLAIN = new Set<string>(['tokens', 'pairings', 'cleared', 'otpsealed', 'li
 /** Rows of `meta` that stay readable: the inbox id, the markers that say a migration already ran, so a locked inbox
  * starts without reading a card, the usage counts, sign-in codes, the purge's own bookkeeping, which a locked alarm
  * writes, and the marker that a locked alarm told the sockets so. */
-const PLAIN_META = new Set(['inbox-id', 'dialog-marked', 'priority-tag-removed', 'summaries', 'live-index', 'telemetry', 'uploaded-bytes', 'signin-guesses', 'purge-continue', 'pending-file-deletes', 'locked-told']);
+const PLAIN_META = new Set(['inbox-id', 'dialog-marked', 'priority-tag-removed', 'summaries', 'live-index', 'telemetry', 'uploaded-bytes', 'signin-guesses', 'purge-continue', 'pending-file-deletes']);
 const PLAIN_META_PREFIX = ['signin:', 'reads:'];
 
 /** The collection under which a sealed inbox keeps each card's searchable text, sealed like any other row. */
@@ -43,11 +43,29 @@ export function sealedRow(collection: string, id: string): boolean {
   return !PLAIN.has(collection);
 }
 
-/** The collections a locked inbox looks up by card id. */
-const BY_CARD = new Set(['cards', 'answers', 'summaries']);
+/** The collections with one row for each card. Their rows are stored under the card's own id, which their readable
+ * fields show anyway, so a locked inbox finds a card's row as an open one does. Every other sealed row is stored under
+ * an HMAC of its id. */
+const BY_CARD = new Set(['cards', 'answers']);
+
+/** Every state read lists the summaries whole, so a sealed inbox keeps them in a few sealed pages rather than one row
+ * for each card on show: the first read after an open opens PAGES rows, and a change rewrites one page. A summary's
+ * page comes from its keyed row id, so the page says nothing of the card. Each page lists the readable fields of its
+ * summaries, and a locked purge removes a summary from that list and names it under `dropped`, which the next open
+ * leaves out and the next write of the page forgets. */
+const PAGED = 'summaries';
+const PAGES = 8;
+const pageName = (p: number) => `page ${p}`;
+
+/** The readable part of a page: each summary's readable fields, and the summaries a locked purge removed. */
+interface PageShown {
+  items: Record<string, unknown>[];
+  dropped?: string[];
+}
 
 /** The readable fields of a sealed row: a card's id, agent, priority, times, expiry and the ids of its files, an
- * answer's file ids, and a summary's times. A locked inbox purges from these. Every other sealed row has none. */
+ * answer's file ids, and a summary's times, which its page lists. A locked inbox purges from these. Every other sealed
+ * row has none. */
 function readable(collection: string, value: unknown): Record<string, unknown> | undefined {
   const files = (list: { id?: string }[] | undefined) => (list ?? []).flatMap((f) => (f.id ? [{ id: f.id }] : []));
   if (collection === 'cards') {
@@ -68,8 +86,6 @@ function readable(collection: string, value: unknown): Record<string, unknown> |
 /** A sealed row as the table holds it: the sealed payload, and the readable fields when its collection has any. */
 interface Envelope {
   sealed: string;
-  /** The row's real id, for the collections a locked inbox looks up by id. */
-  id?: string;
   readable?: Record<string, unknown>;
 }
 
@@ -104,8 +120,10 @@ export class SealedStorage implements Storage {
   private building = false;
   /** Set inside `skim`. */
   private skimming = false;
-  /** On a locked inbox, the stored id of each card, answer and summary, by the card id. */
-  private lockedIds = new Map<string, string>();
+  /** On a locked inbox, the page of each summary, by the card id, read from the pages at the first locked lookup. */
+  private lockedPages: Map<string, string> | undefined;
+  /** The opened pages of summaries, by page, each a map of summary id to JSON text. */
+  private pages = new Map<number, Map<string, string>>();
 
   constructor(sql: SqlLike, place: string) {
     this.sql = sql;
@@ -113,7 +131,6 @@ export class SealedStorage implements Storage {
     sql.exec('CREATE TABLE IF NOT EXISTS seal (k TEXT PRIMARY KEY, v TEXT NOT NULL)');
     this.mode = this.check() === undefined ? 'plain' : 'locked';
     this.inner = new DurableSqlStorage(sql, { search: this.mode === 'plain' });
-    if (this.mode === 'locked') this.indexLocked();
   }
 
   // ---- state ----
@@ -174,7 +191,6 @@ export class SealedStorage implements Storage {
     this.rowKeys = undefined;
     this.fileKeys = undefined;
     this.forget();
-    this.indexLocked();
   }
 
   private forget(): void {
@@ -185,6 +201,8 @@ export class SealedStorage implements Storage {
     this.idOfRow = new Map();
     this.texts = undefined;
     this.finder = undefined;
+    this.pages = new Map();
+    this.lockedPages = undefined;
   }
 
   /** Seal an inbox that is not sealed: seal every row and search text, then, in one turn with no await, replace the
@@ -198,7 +216,10 @@ export class SealedStorage implements Storage {
     const rowKeys = RowKeys.derive(key);
     // Every value is sealed before the first write, so a value that fails to seal leaves storage as it was.
     const plain = this.inner.rows().filter((r) => r.collection !== SEARCH && sealedRow(r.collection, r.id));
-    const sealedRows = plain.map((r) => ({ from: r, ...this.envelope(rowKeys, r.collection, r.id, r.value) }));
+    const sealedRows = plain.filter((r) => r.collection !== PAGED).map((r) => this.envelope(rowKeys, r.collection, r.id, r.value));
+    const pages = new Map<number, Map<string, string>>();
+    for (const r of plain.filter((r) => r.collection === PAGED)) rowsOf(pages, this.pageOf(rowKeys, r.id)).set(r.id, r.value);
+    for (const [p, entries] of pages) sealedRows.push(this.pageEnvelope(rowKeys, p, entries));
     const sealedTexts = this.inner.searchRows().map((r) => this.envelope(rowKeys, SEARCH, r.card, r.text));
     for (const r of plain) this.inner.delete(r.collection as Collection, r.id);
     this.inner.dropSearch();
@@ -224,7 +245,6 @@ export class SealedStorage implements Storage {
     this.forget();
     this.rowKeys = RowKeys.derive(key);
     this.fileKeys = fileKeys;
-    this.lockedIds.clear();
     this.mode = 'open';
     return true;
   }
@@ -237,6 +257,7 @@ export class SealedStorage implements Storage {
   }
 
   private rowOf(keys: RowKeys, collection: string, id: string): string {
+    if (BY_CARD.has(collection)) return id;
     const k = `${collection}\n${id}`;
     let row = this.rowIds.get(k);
     if (row === undefined) {
@@ -252,12 +273,12 @@ export class SealedStorage implements Storage {
     const row = this.rowOf(keys, collection, id);
     const sealed = keys.seal(valuePlace(this.place, collection, row), enc.encode(JSON.stringify([id, text])));
     const shown = collection === SEARCH ? undefined : readable(collection, JSON.parse(text));
-    return { collection, row, env: { sealed: toBase64(sealed), ...(shown ? { id, readable: shown } : {}) } };
+    return { collection, row, env: { sealed: base64.encode(sealed), ...(shown ? { readable: shown } : {}) } };
   }
 
   /** Open a stored row: its own id and its value as JSON text. */
   private openRow(keys: RowKeys, collection: string, row: string, env: Envelope): [string, string] {
-    const [id, text] = JSON.parse(dec.decode(keys.open(valuePlace(this.place, collection, row), fromBase64(env.sealed)))) as [string, string];
+    const [id, text] = JSON.parse(dec.decode(keys.open(valuePlace(this.place, collection, row), base64.decode(env.sealed)))) as [string, string];
     this.rowIds.set(`${collection}\n${id}`, row);
     this.idOfRow.set(`${collection}\n${row}`, id);
     return [id, text];
@@ -296,38 +317,115 @@ export class SealedStorage implements Storage {
     return all;
   }
 
+  // ---- the pages of summaries ----
+
+  /** The page of a summary, from its keyed row id. */
+  private pageOf(keys: RowKeys, id: string): number {
+    return parseInt(this.rowOf(keys, PAGED, id).slice(0, 8), 16) % PAGES;
+  }
+
+  /** A page opened: its summaries, less the ones a locked purge dropped. A page never written is empty. */
+  private page(p: number): Map<string, string> {
+    const known = this.pages.get(p);
+    if (known) return known;
+    const keys = this.keys();
+    const row = this.rowOf(keys, PAGED, pageName(p));
+    const env = this.inner.get<unknown>(PAGED, row);
+    const entries = new Map<string, string>();
+    if (isEnvelope(env)) {
+      const [, text] = this.openRow(keys, PAGED, row, env);
+      const dropped = new Set((env.readable as PageShown | undefined)?.dropped ?? []);
+      for (const [id, value] of JSON.parse(text) as [string, string][]) if (!dropped.has(id)) entries.set(id, value);
+    }
+    this.pages.set(p, entries);
+    return entries;
+  }
+
+  /** A page sealed as one row, with the readable fields of each of its summaries. */
+  private pageEnvelope(keys: RowKeys, p: number, entries: Map<string, string>): { collection: string; row: string; env: Envelope } {
+    const row = this.rowOf(keys, PAGED, pageName(p));
+    const list = [...entries];
+    const sealed = keys.seal(valuePlace(this.place, PAGED, row), enc.encode(JSON.stringify([pageName(p), JSON.stringify(list)])));
+    const shown: PageShown = { items: list.map(([, text]) => readable(PAGED, JSON.parse(text))!) };
+    return { collection: PAGED, row, env: { sealed: base64.encode(sealed), readable: shown as unknown as Record<string, unknown> } };
+  }
+
+  /** Change one summary: store its page first, so a write that fails leaves memory as storage has it. */
+  private writePaged(id: string, text: string | undefined): void {
+    const keys = this.keys();
+    const p = this.pageOf(keys, id);
+    const current = this.page(p);
+    if (text === undefined && !current.has(id)) return;
+    const next = new Map(current);
+    if (text === undefined) next.delete(id);
+    else next.set(id, text);
+    if (next.size) {
+      const w = this.pageEnvelope(keys, p, next);
+      this.inner.put(PAGED, w.row, w.env);
+    } else this.inner.delete(PAGED, this.rowOf(keys, PAGED, pageName(p)));
+    this.pages.set(p, next);
+  }
+
+  /** Every summary, from every page. Storage keeps them in no order of its own, and every reader in core sorts them or
+   * counts them, so they come by creation time, as an inbox that is not sealed writes them. */
+  private listPaged<T>(): T[] {
+    const all: T[] = [];
+    for (let p = 0; p < PAGES; p++) for (const text of this.page(p).values()) all.push(JSON.parse(text) as T);
+    return all.sort((a, b) => ((a as { createdAt?: number }).createdAt ?? 0) - ((b as { createdAt?: number }).createdAt ?? 0));
+  }
+
+  /** The readable fields of every summary, from the pages as storage holds them, which a locked inbox and a skim read. */
+  private shownPaged(): { row: string; shown: PageShown }[] {
+    return this.inner.rowsOf(PAGED).flatMap((r) => {
+      const env = JSON.parse(r.value) as unknown;
+      return isEnvelope(env) && env.readable ? [{ row: r.id, shown: env.readable as unknown as PageShown }] : [];
+    });
+  }
+
   // ---- the locked view ----
 
-  /** On a locked inbox, find the stored row of each card, answer and summary by its card id. */
-  private indexLocked(): void {
-    this.lockedIds.clear();
-    for (const c of BY_CARD) {
-      for (const r of this.inner.rowsOf(c)) {
-        const env = JSON.parse(r.value) as Envelope;
-        if (isEnvelope(env) && env.id !== undefined) this.lockedIds.set(`${c}\n${env.id}`, r.id);
-      }
+  /** On a locked inbox, the page that holds each summary, by its card id. */
+  private pageRows(): Map<string, string> {
+    if (!this.lockedPages) {
+      this.lockedPages = new Map();
+      for (const { row, shown } of this.shownPaged()) for (const item of shown.items) this.lockedPages.set(String(item['id']), row);
     }
+    return this.lockedPages;
   }
 
   private lockedGet<T>(collection: Collection, id: string): T | undefined {
-    const row = this.lockedIds.get(`${collection}\n${id}`);
-    if (row === undefined) return this.building ? undefined : this.lockedRead(collection);
-    const env = this.inner.get<Envelope>(collection, row);
-    return env?.readable as T | undefined;
+    if (BY_CARD.has(collection)) return this.inner.get<Envelope>(collection, id)?.readable as T | undefined;
+    if (collection !== PAGED) return this.building ? undefined : this.lockedRead(collection);
+    const row = this.pageRows().get(id);
+    const env = row === undefined ? undefined : this.inner.get<Envelope>(PAGED, row);
+    return (env?.readable as PageShown | undefined)?.items.find((i) => i['id'] === id) as T | undefined;
   }
 
   /** A sealed collection without readable fields. The inbox's constructor sees it empty; anything else needs the key. */
   private lockedRead(collection: Collection): undefined {
-    if (BY_CARD.has(collection) || collection === 'meta') return undefined;
+    if (BY_CARD.has(collection) || collection === PAGED || collection === 'meta') return undefined;
     throw new KeyNeeded();
   }
 
   private lockedList<T>(collection: Collection): T[] {
+    if (collection === PAGED) return this.shownPaged().flatMap(({ shown }) => shown.items as T[]);
     if (BY_CARD.has(collection)) {
       return this.inner.rowsOf(collection).map((r) => (JSON.parse(r.value) as Envelope).readable as T).filter(Boolean);
     }
     if (this.building || collection === 'meta') return [];
     throw new KeyNeeded();
+  }
+
+  /** A locked purge of a summary: its page keeps the sealed value, loses the summary's readable fields and names it as
+   * dropped, so the next open leaves it out. */
+  private lockedDropPaged(id: string): void {
+    const row = this.pageRows().get(id);
+    const env = row === undefined ? undefined : this.inner.get<Envelope>(PAGED, row);
+    if (row === undefined || !env?.readable) return;
+    const shown = env.readable as unknown as PageShown;
+    const next: PageShown = { items: shown.items.filter((i) => i['id'] !== id), dropped: [...(shown.dropped ?? []), id] };
+    this.inner.put(PAGED, row, { ...env, readable: next as unknown as Record<string, unknown> });
+    this.pageRows().delete(id);
   }
 
   // ---- Storage ----
@@ -339,7 +437,7 @@ export class SealedStorage implements Storage {
   get<T>(collection: Collection, id: string): T | undefined {
     if (this.plain(collection, id)) return this.inner.get<T>(collection, id);
     if (this.mode !== 'open') return this.lockedGet<T>(collection, id);
-    const text = this.readText(collection, id);
+    const text = collection === PAGED ? this.page(this.pageOf(this.keys(), id)).get(id) : this.readText(collection, id);
     return text === undefined ? undefined : (JSON.parse(text) as T);
   }
 
@@ -350,6 +448,7 @@ export class SealedStorage implements Storage {
       throw new KeyNeeded();
     }
     const text = JSON.stringify(value);
+    if (collection === PAGED) return this.writePaged(id, text);
     const w = this.envelope(this.keys(), collection, id, text);
     // Storage first: a write that fails leaves memory as storage has it.
     this.inner.put(collection, w.row, w.env);
@@ -361,12 +460,11 @@ export class SealedStorage implements Storage {
     if (this.plain(collection, id)) return this.inner.delete(collection, id);
     if (this.mode !== 'open') {
       // A locked inbox deletes by the readable id, which is how it purges.
-      const row = this.lockedIds.get(`${collection}\n${id}`);
-      if (row === undefined) return;
-      this.inner.delete(collection, row);
-      this.lockedIds.delete(`${collection}\n${id}`);
+      if (collection === PAGED) return this.lockedDropPaged(id);
+      if (BY_CARD.has(collection)) this.inner.delete(collection, id);
       return;
     }
+    if (collection === PAGED) return this.writePaged(id, undefined);
     this.inner.delete(collection, this.rowOf(this.keys(), collection, id));
     this.rows.get(collection)?.delete(id);
     this.absent.add(`${collection}\n${id}`);
@@ -377,6 +475,7 @@ export class SealedStorage implements Storage {
     if (collection === 'meta') return this.listMeta<T>();
     if (PLAIN.has(collection)) return this.inner.list<T>(collection);
     if (this.mode !== 'open') return this.lockedList<T>(collection);
+    if (collection === PAGED) return this.skimming && this.pages.size < PAGES ? this.lockedList<T>(collection) : this.listPaged<T>();
     if (this.skimming && BY_CARD.has(collection) && !this.whole.has(collection)) return this.lockedList<T>(collection);
     return [...this.openAll(collection).values()].map((v) => JSON.parse(v) as T);
   }
@@ -395,7 +494,8 @@ export class SealedStorage implements Storage {
   }
 
   count(collection: Collection): number {
-    return this.inner.count(collection);
+    if (collection !== PAGED || this.mode === 'plain') return this.inner.count(collection);
+    return this.shownPaged().reduce((n, { shown }) => n + shown.items.length, 0);
   }
 
   /** The bytes storage holds, which on a sealed inbox are the sealed rows. */
