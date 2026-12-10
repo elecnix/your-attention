@@ -241,7 +241,7 @@ describe('the example triage agent asks a PR-verdict command about a pull reques
 
   it('knows a merge card by the word merge in an option or in a question, and no other card', () => {
     const opts = (...labels: string[]): Card => ({ ...card, options: labels.map((label) => ({ label })) });
-    for (const c of [opts('Merged', 'Hold'), opts('Yes, merge it', 'No'), opts('merge with a reservation'), { ...card, options: undefined, questions: [{ question: 'Merge this pull request?', options: [{ label: 'Yes' }, { label: 'No' }] }] }]) assert.ok(asksToMerge(c), JSON.stringify(c.options ?? c.questions));
+    for (const c of [opts('Merged', 'Hold'), opts('Yes, merge it', 'No'), opts('merge with a reservation'), ...['Merge this pull request?', 'Is #123 ready to be merged?'].map((question): Card => ({ ...card, options: undefined, questions: [{ question, options: [{ label: 'Yes' }, { label: 'No' }] }] }))]) assert.ok(asksToMerge(c), JSON.stringify(c.options ?? c.questions));
     for (const c of [card, opts('Hold', 'Close it'), opts('Run the emergency step'), { ...card, title: 'Merge freeze: hold the release?' }]) assert.ok(!asksToMerge(c), c.title);
   });
 

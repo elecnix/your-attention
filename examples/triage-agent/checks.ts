@@ -333,11 +333,11 @@ export interface CheckReport {
 const MAX_LINES = 12;
 
 /** True for a card that asks the person to merge: one of its options, or of a question's options, has the word "merge" or
- * "merged" in its label, as "Merged", "Merge it" and "Yes, merge it" do, or one of its questions has the word "merge". */
+ * "merged" in its label, as "Merged", "Merge it" and "Yes, merge it" do, or one of its questions has either word. */
 export function asksToMerge(card: Card): boolean {
   const questions = card.questions ?? [];
   const labels = [...(card.options ?? []), ...questions.flatMap((q) => q.options ?? [])].map((o) => o.label);
-  return labels.some((l) => /\bmerged?\b/i.test(l)) || questions.some((q) => /\bmerge\b/i.test(q.question));
+  return [...labels, ...questions.map((q) => q.question)].some((text) => /\bmerged?\b/i.test(text));
 }
 
 /** The last line of a pull-request finding that only advises because the card does not ask to merge. */
