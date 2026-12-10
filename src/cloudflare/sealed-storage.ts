@@ -614,7 +614,9 @@ export class SealedBlobs implements BlobStore {
         const type = obj.httpMetadata?.contentType ?? 'application/octet-stream';
         if (type === SEALED_FILE_TYPE) continue;
         const bytes = new Uint8Array(await obj.arrayBuffer());
-        await this.bucket.put(o.key, await this.sealFile(o.key, bytes, type), { httpMetadata: { contentType: SEALED_FILE_TYPE } });
+        // The seal takes a moment, and a delete of this file can land in it. The conditional write leaves the file gone
+        // instead of putting it back.
+        await this.bucket.put(o.key, await this.sealFile(o.key, bytes, type), { httpMetadata: { contentType: SEALED_FILE_TYPE }, ...(obj.etag ? { onlyIf: { etagMatches: obj.etag } } : {}) });
       }
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor);

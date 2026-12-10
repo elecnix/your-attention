@@ -73,7 +73,9 @@ export function runtime(extra: Record<string, unknown> = {}, opts: { listClosing
       // Like SqlStorage.exec: the statement runs at once, and the cursor holds its rows.
       // A fault raises before the statement runs, and the reader counts only statements that returned rows.
       sql: { exec: (q: string, ...b: unknown[]) => {
-        const fault = (opts.faults ?? []).find((f) => f.sql.test(q) && (f.bound ?? []).every((v) => b.includes(v)) && (f.times ?? 1) > 0);
+        // A regex with the `g` flag advances its lastIndex on every test, so the match uses a copy without it.
+        const matches = (f: Fault) => new RegExp(f.sql.source, f.sql.flags.replace('g', '')).test(q);
+        const fault = (opts.faults ?? []).find((f) => matches(f) && (f.bound ?? []).every((v) => b.includes(v)) && (f.times ?? 1) > 0);
         if (fault) { if (fault.times !== undefined) fault.times--; throw new Error('a storage call failed, for a test'); }
         return sqlOn(db, (n, query, bound) => { rowsRead += n; if (/\bdocs\b/.test(query) && bound.includes('live')) liveRead += n; }).exec(q, ...b);
       } },

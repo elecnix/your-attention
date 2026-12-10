@@ -163,8 +163,10 @@ export class DurableSqlStorage implements Storage {
 
 /** The part of an R2 bucket this adapter uses. */
 export interface BucketLike {
-  put(key: string, value: Uint8Array, options: { httpMetadata: { contentType: string } }): Promise<unknown>;
-  get(key: string): Promise<{ arrayBuffer(): Promise<ArrayBuffer>; httpMetadata?: { contentType?: string } } | null>;
+  /** `onlyIf` writes only while the object still has that etag, so a put cannot bring back a file that a delete removed
+   * since the read. */
+  put(key: string, value: Uint8Array, options: { httpMetadata: { contentType: string }; onlyIf?: { etagMatches: string } }): Promise<unknown>;
+  get(key: string): Promise<{ arrayBuffer(): Promise<ArrayBuffer>; httpMetadata?: { contentType?: string }; etag?: string } | null>;
   delete(key: string): Promise<void>;
   /** The objects under a prefix, a page at a time. The seal of an existing inbox reads it to seal each file. */
   list?(options: { prefix: string; cursor?: string }): Promise<{ objects: { key: string }[]; truncated: boolean; cursor?: string }>;

@@ -365,19 +365,21 @@ export class InboxObject {
 
   /** A locked inbox's alarm: the next purge, and the moment content work comes due while the sockets have not been
    * told, which waits for the next open. It is never armed for now or for a moment past, so a deadline it cannot
-   * finish never wakes the object at once again. A deadline that had already passed when the run started did not
-   * clear, whether a purge or the tell, so it waits ALARM_RETRY_MS, as an awake inbox's does, and not the floor. */
+   * finish never wakes the object at once again. A deadline that had already passed when the last run started did not
+   * clear, whether a purge or the tell, so it waits ALARM_RETRY_MS, as an awake inbox's does, and not the floor. A
+   * request measures from that run and keeps its retry, so asking again cannot pull the retry back to the floor. */
   private async scheduleLocked(runAt?: number): Promise<void> {
     const now = Date.now();
     const times = this.vault.tolerate(() => this.inbox.deadlines()).filter((d) => d.kind === 'purge').map((d) => d.at);
     const work = Number(this.sealNote('work'));
     if (Number.isFinite(work) && this.sealNote('told') === undefined) times.push(work);
     if (!times.length) return;
-    const stuck = runAt !== undefined && times.some((t) => t < runAt);
-    const at = stuck
-      ? Math.max(now + ALARM_RETRY_MS, (this.lastAlarmRun ?? -Infinity) + ALARM_FLOOR_MS)
-      : Math.max(Math.min(...times), now + ALARM_FLOOR_MS, (this.lastAlarmRun ?? -Infinity) + ALARM_FLOOR_MS);
-    await this.ctx.storage.setAlarm(at);
+    const since = runAt ?? (this.retryAt === undefined ? undefined : this.lastAlarmRun);
+    const stuck = since === undefined ? [] : times.filter((t) => t < since);
+    const later = times.filter((t) => since === undefined || t >= since);
+    if (runAt !== undefined) this.retryAt = stuck.length ? now + ALARM_RETRY_MS : undefined;
+    const candidates = stuck.length ? [...later, this.retryAt ?? now + ALARM_RETRY_MS] : later;
+    await this.ctx.storage.setAlarm(Math.max(Math.min(...candidates), (this.lastAlarmRun ?? -Infinity) + ALARM_FLOOR_MS, now));
   }
 
   /** The purge of a locked inbox. Its record deletes run before its first await, so they all run inside `tolerate`; the
