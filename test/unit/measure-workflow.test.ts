@@ -29,8 +29,12 @@ const TOKEN_ENV = /CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.CLOUDFLARE_MEASURE_TOKE
 
 /** The permissions mapping of a workflow text, as the lines under its top-level `permissions:`. */
 function workflowPermissions(text: string): string[] {
-  const m = /\npermissions:\n((?: {2}[^\n]*\n)+)/.exec(text);
-  return m ? m[1]!.trimEnd().split('\n').map((l) => l.trim()) : [];
+  const start = text.indexOf('\npermissions:\n');
+  if (start < 0) return [];
+  // To the next top-level key, so a blank line or a comment inside the block hides nothing.
+  const rest = text.slice(start + '\npermissions:\n'.length);
+  const end = rest.search(/^\S/m);
+  return (end < 0 ? rest : rest.slice(0, end)).split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
 }
 
 /**
@@ -44,8 +48,16 @@ function credentialLeaks(block: string): string[] {
     'CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_MEASURE_TOKEN }}',
     'CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}',
   ];
-  return commands(block).split('\n').map((l) => l.trim()).filter((l) => !allowed.includes(l) && /cloudflare_(api_token|account_id|measure_token)/i.test(l));
+  // Naming a credential is a leak, and so is dumping the whole environment, which holds them all.
+  const dump = /(^|[;&|(]\s*|\s)(env|printenv|export\s+-p|declare\s+-p|set)\s*($|[|;&>)])|\/proc\/\S*environ|process\.env\b(?!\.)|\bos\.environ\b/;
+  return commands(block).split('\n').map((l) => l.trim()).filter((l) => !allowed.includes(l) && (/cloudflare_(api_token|account_id|measure_token)/i.test(l) || dump.test(l)));
 }
+
+describe('the jobs', () => {
+  it('are build, measure and finish, so no other job escapes the checks below', () => {
+    assert.deepEqual([...jobs.keys()], ['build', ...TOKEN_JOBS]);
+  });
+});
 
 describe('the triggers', () => {
   it('is workflow_dispatch alone, with a ref input', () => {
@@ -66,6 +78,7 @@ describe('the triggers', () => {
     assert.deepEqual(workflowPermissions(WORKFLOW.replace('permissions:\n  contents: read\n', 'permissions:\n  contents: read\n  id-token: write\n')), ['contents: read', 'id-token: write']);
     assert.notDeepEqual(workflowPermissions(WORKFLOW.replace('contents: read', 'contents: write')), ['contents: read']);
     assert.deepEqual(workflowPermissions(WORKFLOW.replace('\npermissions:\n  contents: read\n', '\n')), [], 'a missing block is no pass');
+    assert.deepEqual(workflowPermissions(WORKFLOW.replace('permissions:\n  contents: read\n', 'permissions:\n  contents: read\n\n  # a note\n  id-token: write\n')), ['contents: read', 'id-token: write'], 'a blank line hides nothing');
   });
 });
 
@@ -180,11 +193,10 @@ describe('the credential variables', () => {
   });
   it('would fail on printf, cat, tee, a lowercase name, braces or an argument to any command', () => {
     for (const leak of [
-      `printf '%s\\n' "$CLOUDFLARE_API_TOKEN"`, 'echo "$CLOUDFLARE_API_TOKEN"', 'cat <<< "$CLOUDFLARE_API_TOKEN"', 'echo $CLOUDFLARE_API_TOKEN | tee token.txt',
-      'echo "$cloudflare_api_token"', 'echo "${CLOUDFLARE_API_TOKEN}"', 'curl -H "authorization: $CLOUDFLARE_API_TOKEN" https://example.org', 'env | sort', 'printenv CLOUDFLARE_MEASURE_TOKEN',
+      `printf '%s\\n' "$CLOUDFLARE_API_TOKEN"`, 'env | sort', 'env', 'printenv', 'export -p', 'declare -p', 'set', 'cat /proc/$$/environ', 'node -e "console.log(process.env)"', 'echo "$CLOUDFLARE_API_TOKEN"', 'cat <<< "$CLOUDFLARE_API_TOKEN"', 'echo $CLOUDFLARE_API_TOKEN | tee token.txt',
+      'echo "$cloudflare_api_token"', 'echo "${CLOUDFLARE_API_TOKEN}"', 'curl -H "authorization: $CLOUDFLARE_API_TOKEN" https://example.org', 'printenv CLOUDFLARE_MEASURE_TOKEN',
       'echo "${{ secrets.CLOUDFLARE_MEASURE_TOKEN }}"',
     ]) {
-      if (leak === 'env | sort') { assert.ok(!/cloudflare_/i.test(leak)); continue; }
       assert.notDeepEqual(credentialLeaks(`      - run: |\n          ${leak}\n`), [], leak);
     }
   });

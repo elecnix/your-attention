@@ -77,6 +77,12 @@ describe('measuring a sealed inbox', () => {
     assert.ok(withOpen.every((x) => ids.has(x.openRequest!)), 'and the open was sent with that id');
     assert.ok([...sealed.ids.values()].filter((x) => x.op === 'open').every((x) => !x.openRequest));
   });
+  it('sends the owner token of its inbox with every request except the one that makes it', async () => {
+    const { w } = await run();
+    const calls = w.seen.filter((r) => r.path !== '/new');
+    assert.ok(calls.length > 0);
+    for (const r of calls) assert.equal(r.auth, `Bearer owner-${/^\/i\/(\d{32})\//.exec(r.path)![1]}`, `${r.method} ${r.path}`);
+  });
   it('sends each measured request with an id of its own', async () => {
     const { w } = await run();
     // The call that creates the inbox is the only one without an id.

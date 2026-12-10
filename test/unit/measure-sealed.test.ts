@@ -23,7 +23,8 @@ describe('the staging configuration', () => {
   });
   it('gives the rate limiters namespaces of their own and room for 2,000 posts', () => {
     for (const r of config.ratelimits) {
-      assert.ok(!base.ratelimits.some((p: { namespace_id: string }) => p.namespace_id === r.namespace_id));
+      assert.ok(base.ratelimits.length > 0 && base.ratelimits.every((p: { namespace_id: unknown }) => String(p.namespace_id) !== ''));
+      assert.ok(!base.ratelimits.some((p: { namespace_id: unknown }) => String(p.namespace_id) === String(r.namespace_id)));
       assert.ok(r.simple.limit >= 10000);
     }
   });
@@ -129,11 +130,15 @@ describe('the summary', () => {
 
 describe('redaction', () => {
   it('removes each secret, and its URL-encoded and base64 forms, from a line', () => {
-    const key = 'k'.repeat(43);
-    const token = 'a1b2c3d4e5f6.' + 'f'.repeat(64);
-    const out = redact(`key=${key} bearer ${token} q=${encodeURIComponent(key)}`, [key, token]);
-    assert.ok(!out.includes(key) && !out.includes(token));
-    assert.match(out, /\*\*\*/);
+    // Characters that change when encoded, so each form differs from the plain one.
+    const key = `ab+/${'k'.repeat(39)}=`;
+    const token = `a b&c.${'f'.repeat(64)}`;
+    for (const s of [key, token]) { assert.notEqual(encodeURIComponent(s), s); assert.notEqual(Buffer.from(s).toString('base64'), s); }
+    for (const form of [key, encodeURIComponent(key), Buffer.from(key).toString('base64'), token, encodeURIComponent(token), Buffer.from(token).toString('base64')]) {
+      const out = redact(`line ${form} end`, [key, token]);
+      assert.ok(!out.includes(form), `${form} was left in the line`);
+      assert.match(out, /line \*\*\* end/);
+    }
   });
   it('ignores an empty secret instead of blanking every character', () => {
     assert.equal(redact('abc', ['']), 'abc');
