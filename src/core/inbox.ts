@@ -1329,8 +1329,11 @@ export class Inbox {
     const patched = req.id !== undefined ? this.patched(caller, String(req.id), req.edits ?? [], req.field, req.pullRequests) : undefined;
     const input = patched ? patched.input : req.card;
     if (!input || typeof input !== 'object') throw new InboxError(400, 'send {card} for a post, or {id, edits, field} for a patch');
-    // The pictures the card would hold, which an Image in its body names: a patch and a repost without attachments keep the card's own.
-    const kept = patched?.card ?? (input.id ? this.store.get<Card>('cards', String(input.id)) : undefined);
+    // The pictures the card would hold, which an Image in its body names: a patch and a repost without attachments keep the
+    // card's own. A post that names an id another client owns keeps none, since postCard refuses that id and a preview
+    // never reads another client's card.
+    const named = patched?.card ?? (input.id !== undefined ? this.store.get<Card>('cards', String(input.id)) : undefined);
+    const kept = named && (named.token === caller.token || caller.role === 'owner') ? named : undefined;
     const files = Array.isArray(input.attachments) && !patched ? plannedAttachments(input.attachments) : kept?.attachments ?? [];
     return { text: input.text, recommendation: input.recommendation, body: this.cardBody(input).body, attachments: pictureNames(files) };
   }

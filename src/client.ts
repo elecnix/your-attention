@@ -357,7 +357,7 @@ export class Client {
       // Mermaid loads on the first diagram, and the OpenUI parser on the first body.
       const diagrams = findDiagrams(fields);
       if (!checks.diagrams && diagrams.length) await checkDiagrams(diagrams, (await import('./adapters/mermaid.ts')).checkMermaid);
-      const problems = !checks.body && fields.body !== undefined ? (await import('./adapters/openui-body.ts')).bodyErrors(fields.body, fields.attachments ?? []) : [];
+      const problems = !checks.body && fields.body !== undefined ? (await import('./adapters/openui-body.ts')).bodyErrors(fields.body, fields.attachments) : [];
       if (problems.length) throw new InboxError(400, bodyProblemsMessage(problems));
     } catch (e) {
       if (e instanceof InboxError) throw new Error(`${route}: ${e.status} ${e.message}`);

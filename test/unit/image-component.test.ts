@@ -60,6 +60,14 @@ describe('the Image component check', () => {
       (e: unknown) => e instanceof InboxError && /report\.pdf/.test(e.message));
   });
 
+  it('answers a preview naming another client\'s card with none of its pictures', () => {
+    const inbox = new Inbox(new MemoryStorage(), () => 1000, undefined, { checkBody: bodyErrors });
+    inbox.postCard(agent, { id: 'mine', agent: 's1', title: 'Scan', body: body('Image("QR", "repo-qr.png")'), attachments: [{ src: 'https://example.com/repo-qr.png' }] });
+    const other: Caller = { token: 'other', role: 'agent' };
+    assert.deepEqual(inbox.preview(other, { card: { id: 'mine', agent: 's2', title: 'Scan', body: body('Image("QR", "repo-qr.png")') } }).attachments, []);
+    assert.deepEqual(inbox.preview({ token: 't', role: 'owner' }, { card: { id: 'mine', agent: 's2', title: 'Scan', body: body('Image("QR", "repo-qr.png")') } }).attachments, ['repo-qr.png']);
+  });
+
   it('refuses the post, and the patch that adds the Image, when the card has no such attachment', () => {
     const inbox = new Inbox(new MemoryStorage(), () => 1000, undefined, { checkBody: bodyErrors });
     const withFile = { id: 'c1', agent: 's1', title: 'Scan this', body: body('Image("QR", "repo-qr.png")'), attachments: [{ src: 'https://example.com/media/repo-qr.png' }] };
