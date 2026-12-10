@@ -73,32 +73,30 @@ export function skipKeyName(mac = IS_MAC) {
 export const skipAria = (mac = IS_MAC) => [...MODIFIERS.map(([name]) => name).filter((name) => skipModifiers(mac).includes(name)), SKIP_KEY.key].join('+');
 
 /**
- * The keys that step through the cards in focus mode, held with Command on a Mac and Control elsewhere: J opens the card
- * before the one on screen and K the card after it, in the order the queue shows. Each names its step.
+ * The keys that step through the cards: Alt+↑ opens the card before the one on screen and Alt+↓ the card after it, in the
+ * order the queue shows, on every platform. On a Mac the Alt key is Option. Each key, by its value or by its place on the
+ * keyboard, names its step. Chrome, macOS and GNOME bind neither pair, and the skip key beside them is Alt+→ on a Mac.
  */
-export const CARD_STEP_KEYS = { j: -1, k: 1 };
+export const CARD_STEP_KEYS = { ArrowUp: -1, ArrowDown: 1 };
 
 /** Which way this key press steps: -1 for the card before, 1 for the card after, and 0 for any other key. */
-export function cardStep(e, mac = IS_MAC) {
+export function cardStep(e) {
   // A key the person holds down steps one card, as the skip key does.
-  if (!e || e.isComposing || e.repeat || typeof e.key !== 'string') return 0;
-  const step = Object.hasOwn(CARD_STEP_KEYS, e.key.toLowerCase()) ? CARD_STEP_KEYS[e.key.toLowerCase()] : 0;
-  if (!step) return 0;
-  // Control+K on a Mac deletes to the end of the line in a text field, so the other platform's modifier is left alone.
-  const primary = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-  return primary && !e.shiftKey && !e.altKey ? step : 0;
+  if (!e || e.isComposing || e.repeat) return 0;
+  const step = [e.key, e.code].map((k) => (typeof k === 'string' && Object.hasOwn(CARD_STEP_KEYS, k) ? CARD_STEP_KEYS[k] : 0)).find(Boolean) || 0;
+  // Alt alone: Control+Alt+↑ switches the GNOME workspace, and Shift+Alt+↑ extends a selection by a paragraph.
+  return step && e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey ? step : 0;
 }
 
 /**
  * Binds the step keys on the document. `onStep` opens the card one step away and answers whether the page takes the key,
- * so a key the page has no use for, such as Command+K outside focus mode, goes on to the search shortcut and the browser. A key pressed in a
- * field belongs to the field, as the skip key's does.
+ * which it does whenever a card is open. A key pressed in a field belongs to the field, as the skip key's does: in a text
+ * field Option+↑ moves the caret on a Mac, and on a list field Alt+↓ opens the list.
  */
-export function bindCardStepKeys(target, mac, onStep) {
+export function bindCardStepKeys(target, onStep) {
   const key = (e) => {
-    const step = inField(e.target) ? 0 : cardStep(e, mac);
+    const step = inField(e.target) ? 0 : cardStep(e);
     if (!step || !onStep(step)) return;
-    // The page took the key, so the browser's own Command+J and Command+K, and the search shortcut, leave it alone.
     e.preventDefault();
   };
   target.addEventListener('keydown', key, true);

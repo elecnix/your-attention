@@ -98,7 +98,7 @@ export function App() {
   const focusRef = React.useRef(null);
   // Skip for now for the key, while a card is on screen: the button's own handler, or nothing without a card.
   const skipRef = React.useRef(null);
-  // Steps to the card before or after the one on screen in focus mode, and answers whether the page took the key.
+  // Steps to the card before or after the one on screen, and answers whether the page took the key.
   const stepRef = React.useRef(null);
   // The last time the person pressed a key, the pointer or a field, so a failed answer puts its card back only while they
   // have not moved on to reading or typing on the card it opened.
@@ -367,10 +367,9 @@ export function App() {
   // button's tooltip names the key, and a key pressed in a field belongs to the field.
   React.useEffect(() => bindSkipKey(document, IS_MAC, () => skipRef.current && skipRef.current()), []);
 
-  // In focus mode, Command+J on a Mac or Control+J elsewhere opens the card before the one on screen, and Command+K or
-  // Control+K the card after it. Outside focus mode the keys go on, so Command+K still focuses the search field. This
-  // binding comes before the search shortcut's, which leaves a key this one took.
-  React.useEffect(() => bindCardStepKeys(document, IS_MAC, (step) => !!stepRef.current && stepRef.current(step)), []);
+  // Alt+↑ opens the card before the one on screen and Alt+↓ the card after it, as `CARD_STEP_KEYS` in shortcuts.js
+  // spells them, in focus mode and outside it. A key pressed in a field belongs to the field.
+  React.useEffect(() => bindCardStepKeys(document, (step) => !!stepRef.current && stepRef.current(step)), []);
 
   // Command+K on a Mac, Control+K elsewhere, focuses the search field from anywhere on the page, a field of the card included.
   // The other modifier is left alone: Control+K on a Mac deletes to the end of the line in a text field.
@@ -764,14 +763,13 @@ export function App() {
   const skip = () => { pinnedRef.current = null; go(next(current && current.id)); };
   // The shortcut runs the same handler, and a page with no card on screen has nothing to skip.
   skipRef.current = current ? skip : null;
-  // In focus mode the step keys take the key even at either end of the queue, where they open nothing, so the browser's
-  // own Command+J never opens its downloads over the card. Outside focus mode they leave it to the search shortcut.
-  stepRef.current = (step) => {
-    if (!focusModeRef.current) return false;
-    const id = current ? beside(order, current.id, step) : null;
+  // The step keys take the key whenever a card is open, even at either end of the queue, where they open nothing, so the
+  // page never scrolls under the card the person stays on. With no card open the key goes on to the browser.
+  stepRef.current = current ? (step) => {
+    const id = beside(order, current.id, step);
     if (id) { pinnedRef.current = null; go(id); }
     return true;
-  };
+  } : null;
   // Open the card after the answered one, and say which card that was, for a caller that may have to come back.
   const moveOn = (id) => {
     // The queue of the draw the person answered in: the reply may already have moved their card to the outbox, and the
