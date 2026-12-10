@@ -79,4 +79,12 @@ describe('the test runner', () => {
     assert.match(result.stdout, /^not ok 1 - waits on an answer that never comes/m);
     assert.match(result.stdout, /test timed out after 1000ms/);
   });
+
+  it('keeps the integration harness out of the unit tier, whose files share one process', () => {
+    // The harness fails a process that exits with a server listening. The unit tier runs every file in one process, so
+    // a unit file that imports the harness would have it judge the servers of every other unit file.
+    const files = fs.readdirSync(path.join(ROOT, 'test', 'unit'), { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.ts'));
+    const importing = files.filter((f) => /from '[./]*\/integration\/harness\.ts'/.test(fs.readFileSync(path.join(ROOT, 'test', 'unit', f), 'utf8')));
+    assert.deepEqual(importing, []);
+  });
 });

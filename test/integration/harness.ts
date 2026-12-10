@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import type { Client } from '../../src/client.ts';
 import type { AgentEvent, Card } from '../../src/core/types.ts';
 import { serve, type RunningServer, type ServeOptions } from '../../src/node/server.ts';
+import { takeFrame } from '../frames.ts';
 
 // Every server a test file opens, so the file's end can name one it left listening. Such a server keeps the process
 // alive, and `node --test` prints a file's results only when its process ends, in file order: on three Windows runs one
@@ -212,23 +213,6 @@ export function record(h: Harness, client: Client, agent: string, signal?: Abort
         .catch((err: unknown) => { stop(); throw err; }),
     stop,
   };
-}
-
-/** One complete server-sent event out of a buffer, and what follows it, or undefined while none has arrived whole. A chunk
- * of a stream can carry several frames, so a reader takes what it holds before it reads again. `data` is undefined for a
- * frame that carries no value, such as a keepalive comment or an empty one, which a reader skips. */
-export function takeFrame(buf: string): { data: string; rest: string } | undefined {
-  // A keepalive comment or an empty frame carries no event. A reader skips those and looks at the next one, so a chunk
-  // that starts with one still yields the event behind it.
-  for (;;) {
-    const end = buf.indexOf('\n\n');
-    if (end < 0) return undefined;
-    const line = buf.slice(0, end).split('\n').find((l) => l.startsWith('data: '));
-    const data = line === undefined ? '' : line.slice(6);
-    const rest = buf.slice(end + 2);
-    if (data) return { data, rest };
-    buf = rest;
-  }
 }
 
 /** Wait until `check` returns a value, or fail after `ms`, saying what it waited for. A wait names its condition with
