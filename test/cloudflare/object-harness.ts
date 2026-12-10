@@ -75,6 +75,14 @@ export function runtime(extra: Record<string, unknown> = {}, opts: { listClosing
       get: async (k: string) => { const b = blobs.get(k); return b ? { arrayBuffer: async () => b.bytes.slice().buffer, httpMetadata: { contentType: b.type } } : null; },
       // R2 answers later, so a delete nobody awaits leaves the file in place when the caller returns.
       delete: async (k: string) => { await new Promise((r) => setImmediate(r)); blobs.delete(k); },
+      // One object a page, so a caller that follows the cursor is the only one that sees every object.
+      list: async ({ prefix, cursor }: { prefix: string; cursor?: string }) => {
+        const keys = [...blobs.keys()].filter((k) => k.startsWith(prefix)).sort();
+        const at = cursor ? keys.indexOf(cursor) + 1 : 0;
+        const objects = keys.slice(at, at + 1).map((key) => ({ key }));
+        const more = at + 1 < keys.length;
+        return { objects, truncated: more, ...(more ? { cursor: keys[at] } : {}) };
+      },
     },
   };
   const make = () => new InboxObject(ctx as never, { ...env, ...extra } as never);

@@ -9,14 +9,22 @@ export interface SqlLike {
 export class DurableSqlStorage implements Storage {
   private readonly sql: SqlLike;
   private readonly fts: boolean;
+  /** Set when the inbox keeps no full-text table, so search and the byte count leave it out. */
+  private searchless = false;
   /** The bytes of values and search text, counted once and then kept current with each write. */
   private used: number | undefined;
 
-  constructor(sql: SqlLike) {
+  /** `search: false` leaves out the full-text table, which a sealed inbox does not keep: its search runs in memory. */
+  constructor(sql: SqlLike, opts: { search?: boolean } = {}) {
     this.sql = sql;
     sql.exec('CREATE TABLE IF NOT EXISTS docs (collection TEXT NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (collection, id))');
     // Each entry of an index on the collection ends with the rowid, so `first` reads a collection in write order and stops.
     sql.exec('CREATE INDEX IF NOT EXISTS docs_order ON docs (collection)');
+    if (opts.search === false) {
+      this.fts = false;
+      this.searchless = true;
+      return;
+    }
     let fts = true;
     try {
       sql.exec('CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(card UNINDEXED, text)');
@@ -42,7 +50,9 @@ export class DurableSqlStorage implements Storage {
   }
 
   bytes(): number {
-    this.used ??= Number(this.sql.exec('SELECT (SELECT COALESCE(SUM(length(value)), 0) FROM docs) + (SELECT COALESCE(SUM(length(text)), 0) FROM search) AS n').toArray()[0]?.['n'] ?? 0);
+    this.used ??= Number(this.sql.exec(this.searchless
+      ? 'SELECT COALESCE(SUM(length(value)), 0) AS n FROM docs'
+      : 'SELECT (SELECT COALESCE(SUM(length(value)), 0) FROM docs) + (SELECT COALESCE(SUM(length(text)), 0) FROM search) AS n').toArray()[0]?.['n'] ?? 0);
     return this.used;
   }
 
@@ -79,7 +89,30 @@ export class DurableSqlStorage implements Storage {
     return Number(this.sql.exec('SELECT COUNT(*) AS n FROM docs WHERE collection = ?', collection).toArray()[0]?.['n'] ?? 0);
   }
 
+  /** Every row of the documents table, in write order, as stored. */
+  rows(): { collection: string; id: string; value: string }[] {
+    return this.sql.exec('SELECT collection, id, value FROM docs ORDER BY rowid').toArray()
+      .map((r) => ({ collection: String(r['collection']), id: String(r['id']), value: String(r['value']) }));
+  }
+
+  /** The searchable text of each card, in the order the cards were first indexed. */
+  searchRows(): { card: string; text: string }[] {
+    if (this.searchless) return [];
+    const order = this.fts ? 'ORDER BY rowid' : '';
+    return this.sql.exec(`SELECT card, text FROM search ${order}`).toArray().map((r) => ({ card: String(r['card']), text: String(r['text']) }));
+  }
+
+  /** Drop the full-text table and its row map. The inbox seals the text first, and keeps no plain copy of it. */
+  dropSearch(): void {
+    if (this.searchless) return;
+    this.sql.exec('DROP TABLE IF EXISTS search');
+    this.sql.exec('DROP TABLE IF EXISTS search_rows');
+    this.searchless = true;
+    this.used = undefined;
+  }
+
   index(card: string, text: string): void {
+    if (this.searchless) throw new Error('this inbox keeps no full-text table');
     if (!this.fts) return this.indexPlain(card, text);
     const row = this.sql.exec('SELECT row FROM search_rows WHERE card = ?', card).toArray()[0]?.['row'];
     const indexed = (): number => Number(this.sql.exec('SELECT length(text) AS n FROM search WHERE rowid = (SELECT row FROM search_rows WHERE card = ?)', card).toArray()[0]?.['n'] ?? 0);
@@ -104,6 +137,7 @@ export class DurableSqlStorage implements Storage {
   }
 
   search(query: string, limit: number): SearchHit[] {
+    if (this.searchless) throw new Error('this inbox keeps no full-text table');
     const words = query.split(/\s+/).map((w) => w.replace(/["%_]/g, '')).filter(Boolean);
     if (!words.length) return [];
     if (this.fts) {
@@ -123,6 +157,8 @@ export interface BucketLike {
   put(key: string, value: Uint8Array, options: { httpMetadata: { contentType: string } }): Promise<unknown>;
   get(key: string): Promise<{ arrayBuffer(): Promise<ArrayBuffer>; httpMetadata?: { contentType?: string } } | null>;
   delete(key: string): Promise<void>;
+  /** The objects under a prefix, a page at a time. The seal of an existing inbox reads it to seal each file. */
+  list?(options: { prefix: string; cursor?: string }): Promise<{ objects: { key: string }[]; truncated: boolean; cursor?: string }>;
 }
 
 /** File bytes in R2, under one prefix per inbox. */

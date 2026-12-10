@@ -1,0 +1,256 @@
+// A sealed hosted inbox: the key routes, the locked state, what storage holds, and what a locked inbox still does.
+// "Hibernation" builds a new object on the same storage, which is how the object forgets the key.
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { FakeSocket, call, init, openSocket, runtime } from './object-harness.ts';
+import { encodeKey } from '../../src/core/store-seal.ts';
+
+const { LOCKED_CLOSE } = await import('../../src/cloudflare/inbox-object.ts');
+const { PURGE_AFTER_MS } = await import('../../src/core/inbox.ts');
+
+type Obj = ReturnType<ReturnType<typeof runtime>['make']>;
+
+const newKey = () => encodeKey(crypto.getRandomValues(new Uint8Array(32)));
+const info = async (obj: Obj) => (await (await call(obj, 'GET', '/v1/info')).json()) as { sealed?: boolean; locked?: boolean };
+
+/** Everything an operator holding the storage reads: every SQLite table, row by row, and every object in R2. */
+function dump(rt: ReturnType<typeof runtime>): string {
+  const tables = rt.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[];
+  const rows = tables.flatMap(({ name }) => {
+    try { return [name, JSON.stringify(rt.db.prepare(`SELECT * FROM "${name}"`).all())]; } catch { return [name]; }
+  });
+  const files = [...rt.blobs.entries()].map(([k, v]) => `${k} ${v.type} ${Buffer.from(v.bytes).toString('latin1')}`);
+  return [...rows, ...files].join('\n');
+}
+
+async function sealed(extra: Record<string, unknown> = {}) {
+  const rt = runtime(extra);
+  const obj = rt.make();
+  const owner = await init(obj);
+  const key = newKey();
+  assert.equal((await call(obj, 'POST', '/v1/key', owner, { key })).status, 204);
+  return { rt, obj, owner, key };
+}
+
+describe('a sealed hosted inbox', () => {
+  it('reports sealed and locked in GET /v1/info, and an inbox starts unsealed', async () => {
+    const rt = runtime();
+    const obj = rt.make();
+    await init(obj);
+    assert.deepEqual(await info(obj), { ...(await info(obj)), sealed: false, locked: false });
+  });
+
+  it('seals for the owner only, takes only a key of 32 bytes, and refuses a second seal', async () => {
+    const rt = runtime();
+    const obj = rt.make();
+    const owner = await init(obj);
+    const agent = ((await (await call(obj, 'POST', '/v1/cards', owner, { kind: 'system', request: 'token', name: 'a1', role: 'agent' })).json()) as { secret?: string }).secret;
+    if (agent) assert.equal((await call(obj, 'POST', '/v1/key', agent, { key: newKey() })).status, 403);
+    assert.equal((await call(obj, 'POST', '/v1/key', owner, { key: 'short' })).status, 400);
+    assert.equal((await call(obj, 'POST', '/v1/key', owner, { key: `${newKey()}A` })).status, 400);
+    assert.equal((await call(obj, 'POST', '/v1/key', owner, { key: newKey() })).status, 204);
+    assert.equal((await call(obj, 'POST', '/v1/key', owner, { key: newKey() })).status, 409);
+    assert.deepEqual([(await info(obj)).sealed, (await info(obj)).locked], [true, false]);
+  });
+
+  it('keeps every card through the seal, and opens again after it wakes without the key', async () => {
+    const rt = runtime();
+    let obj = rt.make();
+    const owner = await init(obj);
+    assert.equal((await call(obj, 'POST', '/v1/cards', owner, { id: 'c1', agent: 's1', title: 'Kestrel question', options: [{ id: 'o1', label: 'Yes' }] })).status, 201);
+    const key = newKey();
+    assert.equal((await call(obj, 'POST', '/v1/key', owner, { key })).status, 204);
+    assert.equal(((await (await call(obj, 'GET', '/v1/cards/c1', owner)).json()) as { card: { title: string } }).card.title, 'Kestrel question');
+    obj = rt.make();
+    assert.deepEqual([(await info(obj)).sealed, (await info(obj)).locked], [true, true]);
+    const locked = await call(obj, 'GET', '/v1/cards/c1', owner);
+    assert.equal(locked.status, 428);
+    assert.deepEqual(((await locked.json()) as { need?: string }).need, 'key');
+    assert.equal((await call(obj, 'GET', '/v1/state', owner)).status, 428);
+    assert.equal((await call(obj, 'POST', '/v1/key/open', owner, { key: newKey() })).status, 403);
+    assert.equal((await call(obj, 'POST', '/v1/key/open', owner, { key: 'nope' })).status, 400);
+    assert.equal((await call(obj, 'POST', '/v1/key/open', owner, { key })).status, 204);
+    assert.equal((await info(obj)).locked, false);
+    assert.equal(((await (await call(obj, 'GET', '/v1/cards/c1', owner)).json()) as { card: { title: string } }).card.title, 'Kestrel question');
+    assert.equal((await call(obj, 'POST', '/v1/cards/c1/answer', owner, { values: { choice: 'o1' } })).status, 200);
+    obj = rt.make();
+    assert.equal((await call(obj, 'POST', '/v1/key/open', owner, { key })).status, 204);
+    const detail = (await (await call(obj, 'GET', '/v1/cards/c1', owner)).json()) as { answer?: { values?: { choice?: string } } };
+    assert.equal(detail.answer?.values?.choice, 'o1');
+  });
+
+  it('answers 409 to an open of an inbox that is not sealed, and needs a token to open one', async () => {
+    const rt = runtime();
+    const obj = rt.make();
+    const owner = await init(obj);
+    assert.equal((await call(obj, 'POST', '/v1/key/open', owner, { key: newKey() })).status, 409);
+    const { obj: other, key } = await sealed();
+    assert.equal((await call(other, 'POST', '/v1/key/open', undefined, { key })).status, 401);
+  });
+
+  it('serves no socket while locked, and closes each socket it held when it wakes without the key', async () => {
+    const { rt, obj, owner, key } = await sealed();
+    assert.equal((await openSocket(obj, 'agent=s1', owner)).status, 200);
+    const held = rt.sockets[0]!;
+    const woken = rt.make();
+    assert.equal(held.closed, LOCKED_CLOSE);
+    const refused = await openSocket(woken, 'agent=s1', owner);
+    assert.equal(refused.status, 428);
+    assert.equal(((await refused.json()) as { need?: string }).need, 'key');
+    assert.equal((await call(woken, 'POST', '/v1/key/open', owner, { key })).status, 204);
+    assert.equal((await openSocket(woken, 'agent=s1', owner)).status, 200);
+  });
+
+  it('finds with the search in memory what it found with the full-text table, and keeps no such table', async () => {
+    const rt = runtime();
+    let obj = rt.make();
+    const owner = await init(obj);
+    const texts = ['Deploy the release to staging', 'Release notes: the deploy failed twice, deploy again', 'Rotate the staging key before the deploy', 'Lunch menu'];
+    for (const [i, title] of texts.entries()) await call(obj, 'POST', '/v1/cards', owner, { id: `c${i}`, agent: 's1', title });
+    const found = async (q: string) => ((await (await call(obj, 'GET', `/v1/search?q=${encodeURIComponent(q)}`, owner)).json()) as { card: { id: string } }[]).map((c) => c.card.id);
+    const before = await Promise.all(['deploy', 'staging', 'rel', 'menu', 'nothing'].map(found));
+    const key = newKey();
+    await call(obj, 'POST', '/v1/key', owner, { key });
+    const tables = (rt.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((t) => t.name);
+    assert.ok(!tables.some((t) => t.startsWith('search')), `the tables are ${tables.join(', ')}`);
+    assert.deepEqual(await Promise.all(['deploy', 'staging', 'rel', 'menu', 'nothing'].map(found)), before);
+    obj = rt.make();
+    await call(obj, 'POST', '/v1/key/open', owner, { key });
+    assert.deepEqual(await Promise.all(['deploy', 'staging', 'rel', 'menu', 'nothing'].map(found)), before);
+  });
+
+  it('stores no plaintext a person or an agent wrote, in SQLite or in R2', async () => {
+    const rt = runtime({ MODE: 'hosted' });
+    let obj = rt.make();
+    const owner = await init(obj);
+    const word = (field: string) => `zq${field}zq`;
+    const fields = ['title', 'text', 'body', 'tagvalue', 'folder', 'filename', 'filebytes', 'choice', 'comment', 'remark', 'template', 'widget', 'guidance', 'session', 'harness', 'pane', 'hookurl', 'hookheader'];
+    const src = `data:text/markdown;base64,${Buffer.from(`# ${word('filebytes')}`).toString('base64')}`;
+    // Half the values go in before the seal, which must seal them, and half after.
+    assert.equal((await call(obj, 'POST', '/v1/cards', owner, {
+      id: 'c1', agent: 's1', title: word('title'), text: word('text'), tags: { topic: word('tagvalue') },
+      origin: { harness: word('harness'), name: word('session'), cwd: `/home/${word('folder')}`, herdrPane: word('pane') },
+      options: [{ id: word('choice'), label: 'Yes' }], attachments: [{ src, name: `${word('filename')}.md` }],
+    })).status, 201);
+    assert.equal((await call(obj, 'POST', '/v1/templates', owner, { name: 'release', source: `root = Text("${word('template')}")` })).status < 300, true);
+    // The test can see a word in plain form: before the seal, storage holds the title as it came.
+    assert.ok(dump(rt).includes(word('title')));
+    const key = newKey();
+    assert.equal((await call(obj, 'POST', '/v1/key', owner, { key })).status, 204);
+    obj = rt.make();
+    assert.equal((await call(obj, 'POST', '/v1/key/open', owner, { key })).status, 204);
+    assert.equal((await call(obj, 'POST', '/v1/cards', owner, { id: 'c2', agent: 's1', title: 'second', body: `root = Text("${word('body')}")`, options: [{ id: 'o1', label: 'Yes' }] })).status, 201);
+    assert.equal((await call(obj, 'POST', '/v1/cards/c1/answer', owner, { values: { choice: word('choice') }, comment: word('comment'), comments: [{ quote: word('text'), text: word('remark') }] })).status, 200);
+    assert.ok((await call(obj, 'POST', '/v1/widgets', owner, { name: 'gauge', source: `root = Text("${word('widget')}")` })).status < 300);
+    await call(obj, 'POST', '/v1/guidance', owner, { replace_all_with: word('guidance'), message: 'new guidance' });
+    await call(obj, 'POST', '/v1/webhooks', owner, { hook: 'answer', url: `https://${word('hookurl')}.example/hook` });
+    const vapid = ((await (await call(obj, 'GET', '/v1/push', owner)).json()) as { publicKey: string }).publicKey;
+    assert.ok(vapid);
+    const all = dump(rt);
+    const shown = fields.filter((f) => all.includes(word(f)));
+    assert.deepEqual(shown, [], `storage holds these in plain form: ${shown.join(', ')}`);
+    assert.ok(!all.includes(key), 'storage holds the key');
+    // The push signing key is the private half the inbox made: no JWK field of it rests in plain form.
+    assert.ok(!/"d":"/.test(all), 'storage holds a private key in plain form');
+    // The inbox still reads every one of them back.
+    const detail = (await (await call(obj, 'GET', '/v1/cards/c1', owner)).json()) as { card: { title: string; attachments: { id: string }[] } };
+    assert.equal(detail.card.title, word('title'));
+    assert.equal(await (await call(obj, 'GET', `/v1/attachments/${detail.card.attachments[0]!.id}`, owner)).text(), `# ${word('filebytes')}`);
+  });
+
+  it('purges on time while locked, and the alarm it arms is never now or past', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
+    const { rt, obj: first, owner, key } = await sealed();
+    const src = `data:text/markdown;base64,${Buffer.from('# old').toString('base64')}`;
+    await call(first, 'POST', '/v1/cards', owner, { id: 'old', agent: 's1', title: 'old card', attachments: [{ src, name: 'old.md' }] });
+    // Content work a locked inbox cannot do: a card whose expiry passes while it is locked.
+    await call(first, 'POST', '/v1/cards', owner, { id: 'due', agent: 's1', title: 'expires', options: [{ id: 'o1', label: 'Yes' }], expiresAt: Date.now() + 60_000 });
+    // Content work that a locked inbox cannot do: an answer webhook that keeps failing.
+    await call(first, 'POST', '/v1/webhooks', owner, { hook: 'answer', url: 'https://hook.example/answer' });
+    assert.equal(rt.blobs.size, 1);
+    t.mock.timers.setTime(1_000_000_000 + PURGE_AFTER_MS + 60_000);
+    const obj = rt.make();
+    rt.take();
+    let runs = 0;
+    for (let i = 0; i < 5; i++) {
+      await obj.alarm();
+      runs++;
+      const at = rt.take();
+      if (at !== undefined) assert.ok(at > Date.now(), `the locked alarm was armed for ${at - Date.now()} ms from now`);
+    }
+    assert.equal(runs, 5);
+    assert.equal(rt.blobs.size, 0, 'the purge deleted the card\'s file');
+    assert.equal((await call(obj, 'POST', '/v1/key/open', owner, { key })).status, 204);
+    assert.equal((await call(obj, 'GET', '/v1/cards/old', owner)).status, 404);
+  });
+
+  it('closes a card that expired while locked at its own expiry, before any route reads it', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
+    const { rt, obj: first, owner, key } = await sealed();
+    await call(first, 'POST', '/v1/cards', owner, { id: 'e1', agent: 's1', title: 'expiring', options: [{ id: 'o1', label: 'Yes' }], expiresAt: Date.now() + 60_000 });
+    const expiresAt = ((await (await call(first, 'GET', '/v1/cards/e1', owner)).json()) as { card: { expiresAt?: number } }).card.expiresAt;
+    assert.ok(expiresAt, 'the card has an expiry');
+    t.mock.timers.setTime(expiresAt + 3_600_000);
+    const obj = rt.make();
+    await obj.alarm();
+    assert.equal((await call(obj, 'GET', '/v1/cards/e1', owner)).status, 428);
+    assert.equal((await call(obj, 'POST', '/v1/key/open', owner, { key })).status, 204);
+    const card = ((await (await call(obj, 'GET', '/v1/cards/e1', owner)).json()) as { card: { closed?: { at?: number; kind?: string } } }).card;
+    assert.equal(card.closed?.at, expiresAt);
+  });
+
+  it('stores each write sealed before it answers, and a failed write fails the request and drops what memory held', async () => {
+    const { rt, obj, owner } = await sealed();
+    assert.equal((await call(obj, 'POST', '/v1/cards', owner, { id: 'w1', agent: 's1', title: 'stored before the answer' })).status, 201);
+    const row = rt.db.prepare("SELECT COUNT(*) AS n FROM docs WHERE collection = 'cards'").get() as { n: number };
+    assert.equal(row.n, 1);
+    // A write that fails at the database: the request fails, and the inbox forgets its key and the rows it held.
+    const subtle = crypto.subtle;
+    const encrypt = subtle.encrypt.bind(subtle);
+    (subtle as { encrypt: unknown }).encrypt = async () => { throw new Error('the seal failed'); };
+    try {
+      assert.equal((await call(obj, 'POST', '/v1/cards', owner, { id: 'w2', agent: 's1', title: 'not stored' })).status, 500);
+    } finally {
+      (subtle as { encrypt: unknown }).encrypt = encrypt;
+    }
+    assert.equal((await info(obj)).locked, true);
+    assert.equal((await call(obj, 'GET', '/v1/cards/w1', owner)).status, 428);
+  });
+
+  it('sends a socket frame only after the rows it speaks of are stored', async () => {
+    const { rt, obj, owner } = await sealed();
+    await openSocket(obj, 'agent=s1', owner);
+    const ws = rt.sockets[0] as FakeSocket;
+    ws.sent = [];
+    let storedWhenSent: number | undefined;
+    const send = ws.send.bind(ws);
+    ws.send = (text: string) => {
+      storedWhenSent ??= (rt.db.prepare("SELECT COUNT(*) AS n FROM docs WHERE collection = 'cards'").get() as { n: number }).n;
+      send(text);
+    };
+    await call(obj, 'POST', '/v1/cards', owner, { id: 'f1', agent: 's1', title: 'framed', options: [{ id: 'o1', label: 'Yes' }] });
+    await call(obj, 'POST', '/v1/cards/f1/answer', owner, { values: { choice: 'o1' } });
+    assert.ok(ws.sent.length, 'the agent got a frame');
+    assert.equal(storedWhenSent, 1);
+  });
+
+  it('drops the opened rows when it forgets the key', async () => {
+    const { obj, owner } = await sealed();
+    await call(obj, 'POST', '/v1/cards', owner, { id: 'm1', agent: 's1', title: 'kept in memory while open' });
+    const vault = (obj as unknown as { vault: { lock(): void; rows: Map<string, Map<string, string>> } }).vault;
+    assert.ok(vault.rows.get('cards')?.size);
+    vault.lock();
+    assert.equal(vault.rows.size, 0);
+  });
+
+  it('behaves as before on an inbox that is not sealed', async () => {
+    const rt = runtime();
+    const obj = rt.make();
+    const owner = await init(obj);
+    await call(obj, 'POST', '/v1/cards', owner, { id: 'p1', agent: 's1', title: 'plain card' });
+    assert.ok(dump(rt).includes('plain card'));
+    const tables = (rt.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((t) => t.name);
+    assert.ok(tables.includes('search'));
+    assert.equal((await call(rt.make(), 'GET', '/v1/cards/p1', owner)).status, 200);
+  });
+});

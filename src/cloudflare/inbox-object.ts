@@ -10,7 +10,7 @@ import { spawnerSocket, type SpawnerSocket } from '../core/spawners.ts';
 import { dataPoint } from '../core/telemetry.ts';
 import type { PresenceOrigin, Role, SpawnerHello } from '../core/types.ts';
 import { notifies } from '../../web/queue.js';
-import { DurableSqlStorage, R2Blobs } from './storage.ts';
+import { SealedBlobs, SealedStorage } from './sealed-storage.ts';
 import { sealedOtpKeys } from './otp-keys.ts';
 import type { Env } from './worker.ts';
 
@@ -82,6 +82,9 @@ const MAX_SPAWNER_SOCKETS = 32;
 /** A stamp of the object's own ping clock re-writes the socket's attachment at most this often. A page
  * pings every 2 seconds and the deadline is minutes away, so a finer stamp buys nothing. */
 const PING_STAMP_MS = 10_000;
+/** The close code of a socket a locked inbox cannot serve. A client reads GET /v1/info, opens the inbox and connects
+ * again; the code only tells a person reading a log that the close was not a network error. */
+export const LOCKED_CLOSE = 4428;
 
 /** Read a numeric limit from the environment. */
 function limit(value: string | undefined): number | undefined {
@@ -120,8 +123,14 @@ export class RegistryObject {
 export class InboxObject {
   private readonly ctx: DurableObjectState;
   private readonly env: Env;
-  private readonly inbox: Inbox;
-  private readonly handle: (req: Request) => Promise<Response>;
+  /** The inbox, built again when a locked inbox opens, so its migrations and its memory start from the opened rows. */
+  private inbox: Inbox;
+  private handle: (req: Request) => Promise<Response>;
+  /** The storage, sealed when the inbox is, with the key and the opened rows in memory only. */
+  private readonly vault: SealedStorage;
+  private readonly blobs: SealedBlobs;
+  /** The moment the inbox reads as now, set while the open replays the expiries a locked inbox could not write. */
+  private clock: number | undefined;
   private readonly sockets = new Map<WebSocket, Conn>();
   /** When the last alarm ran, how many alarm runs this minute, and the minute a storm was last logged for. */
   private lastAlarmRun: number | undefined;
@@ -134,54 +143,116 @@ export class InboxObject {
   constructor(ctx: DurableObjectState, env: Env) {
     this.ctx = ctx;
     this.env = env;
-    const storage = new DurableSqlStorage(ctx.storage.sql);
-    this.inbox = new Inbox(storage, Date.now, new R2Blobs(env.FILES, ctx.id.toString()), {
-      build: workerBuild(env.COMMIT),
+    this.vault = new SealedStorage(ctx.storage.sql, ctx.id.toString());
+    this.blobs = new SealedBlobs(env.FILES, ctx.id.toString(), this.vault);
+    this.inbox = this.vault.tolerate(() => this.makeInbox());
+    this.handle = this.makeHandler();
+    this.vault.onLock = () => this.closeLocked();
+    // Heartbeats get their answer without waking the object.
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'));
+    // Each socket here was open before the object hibernated, and its client already got its hello. A locked inbox
+    // cannot serve one, so it closes them, and each client opens the inbox and connects again.
+    if (this.vault.locked) this.closeLocked();
+    else for (const ws of ctx.getWebSockets()) this.attach(ws, true);
+  }
+
+  private makeInbox(): Inbox {
+    return new Inbox(this.vault, () => this.clock ?? Date.now(), this.blobs, {
+      build: workerBuild(this.env.COMMIT),
       // The Worker serves the hosted service and, in single mode, one person's own inbox. A client reads which from
       // GET /v1/info before it sends a one-time code key, which only a hosted inbox seals.
-      kind: env.MODE === 'hosted' ? 'hosted' : 'own',
+      kind: this.env.MODE === 'hosted' ? 'hosted' : 'own',
       keepPresence: true,
       // One-time code keys, sealed under the opening secret a person's client holds: the inbox stores only ciphertext
       // it cannot open, and a code needs a client that holds the secret online. The Worker secret OTP_KEY_SECRET opens
       // nothing here.
-      otpKeys: sealedOtpKeys(storage),
+      otpKeys: sealedOtpKeys(this.vault),
       // A redemption waits on a device inside the request, so the alarm is set when that wait registers its deadline.
       onAlarmNeeded: () => { void this.schedule(); },
-      uploadLimitBytes: uploadLimit(env.UPLOAD_LIMIT_BYTES),
-      storageLimitBytes: limit(env.STORAGE_LIMIT_BYTES),
-      shownCardLimit: limit(env.SHOWN_CARDS_LIMIT),
-      attachmentReadsPerDay: limit(env.ATTACHMENT_READS_PER_DAY),
+      uploadLimitBytes: uploadLimit(this.env.UPLOAD_LIMIT_BYTES),
+      storageLimitBytes: limit(this.env.STORAGE_LIMIT_BYTES),
+      shownCardLimit: limit(this.env.SHOWN_CARDS_LIMIT),
+      attachmentReadsPerDay: limit(this.env.ATTACHMENT_READS_PER_DAY),
       // A request gets 10 ms of CPU time on the Workers Free plan, too little to parse a large body or a diagram.
       // So the posting client checks them, and the page reports what it cannot draw. See SPEC.md, "Checks on the client".
       clientChecks: true,
       // The hosted service always counts usage. A single-inbox deployment sends nothing.
-      usageAlwaysOn: env.MODE === 'hosted',
+      usageAlwaysOn: this.env.MODE === 'hosted',
       // The page's own rule for which cards notify, so a push follows what the open page would do.
       pushRule: (state, card, collapsed, clock) => notifies(state, card, collapsed, (state.settings || {}).groupBy || 'none', (state.settings || {}).pins || [], clock),
     });
+  }
+
+  private makeHandler(): (req: Request) => Promise<Response> {
     // Open requests keep the object awake and billed, so events go over hibernating WebSockets only.
-    this.handle = createHandler(this.inbox, { heartbeatMs: 2000, streams: false, telemetry: { source: 'hosted', destination: 'the operator of this hosted service', blocked: () => this.usageBlocked() } });
-    // Heartbeats get their answer without waking the object.
-    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'));
-    // Each socket here was open before the object hibernated, and its client already got its hello.
-    for (const ws of ctx.getWebSockets()) this.attach(ws, true);
+    return createHandler(this.inbox, {
+      heartbeatMs: 2000,
+      streams: false,
+      telemetry: { source: 'hosted', destination: 'the operator of this hosted service', blocked: () => this.usageBlocked() },
+      seal: { status: () => ({ sealed: this.vault.sealed, locked: this.vault.locked }), seal: (key) => this.sealWith(key), open: (key) => this.openWith(key) },
+    });
+  }
+
+  /** Seal an inbox that is not sealed: its rows in this request, then its files. */
+  private async sealWith(key: Uint8Array<ArrayBuffer>): Promise<void> {
+    await this.vault.seal(key);
+    await this.blobs.sealExisting();
+  }
+
+  /** Open a locked inbox. Its inbox is built again on the opened rows, and the cards whose expiry passed while it was
+   * locked expire now, each at its own moment, through the same sweep as on an open inbox, before any route reads them. */
+  private async openWith(key: Uint8Array<ArrayBuffer>): Promise<boolean> {
+    const wasLocked = this.vault.locked;
+    if (!(await this.vault.open(key))) return false;
+    if (!wasLocked) return true;
+    this.inbox = this.makeInbox();
+    this.handle = this.makeHandler();
+    this.vault.sweepTexts();
+    this.expireMissed();
+    await this.vault.flush();
+    if (this.vault.filesPending()) this.ctx.waitUntil?.(this.blobs.sealExisting().catch(() => {}));
+    return true;
+  }
+
+  /** Run the sweep at each expiry moment that passed while the inbox was locked, so a card closes at its own expiry. */
+  private expireMissed(): void {
+    const now = Date.now();
+    const due = [...new Set(this.vault.list<{ expiry?: number }>('live').map((l) => l.expiry).filter((t): t is number => typeof t === 'number' && t <= now))].sort((a, b) => a - b);
+    try {
+      for (const t of due) {
+        this.clock = t;
+        this.inbox.sweep();
+      }
+    } finally {
+      this.clock = undefined;
+    }
+  }
+
+  /** Close every socket of an inbox that has no key, with a reason a client can tell from a network error. */
+  private closeLocked(): void {
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws.readyState !== SOCKET_OPEN) continue;
+      this.sockets.get(ws)?.close();
+      this.sockets.delete(ws);
+      try { ws.close(LOCKED_CLOSE, 'locked: open the inbox with its key'); } catch { /* closing already */ }
+    }
   }
 
   /** `resumed` is set for a socket the object rebuilds after waking, as opposed to one it just accepted. */
   private attach(ws: WebSocket, resumed = false): Conn {
     const a = ws.deserializeAttachment() as SocketAttachment;
     if (a.page) {
-      const conn = pageSocket(this.inbox, { send: (t) => ws.send(t), close: (c, r) => ws.close(c, r) }, a.viewer, a.gated ? { unlock: a.unlock } : undefined);
+      const conn = pageSocket(this.inbox, { send: (t) => this.vault.whenStored(() => ws.send(t)), close: (c, r) => ws.close(c, r) }, a.viewer, a.gated ? { unlock: a.unlock } : undefined);
       this.sockets.set(ws, conn);
       return conn;
     }
     const caller = a.token && a.role ? { token: a.token, role: a.role } : undefined;
     if (a.spawner !== undefined) {
-      const conn = spawnerSocket(this.inbox, a.spawner, { send: (t) => ws.send(t), close: (c, r) => ws.close(c, r) }, caller, { allow: frameBudget(), ...(resumed && a.hello ? { resumed: a.hello } : {}) });
+      const conn = spawnerSocket(this.inbox, a.spawner, { send: (t) => this.vault.whenStored(() => ws.send(t)), close: (c, r) => ws.close(c, r) }, caller, { allow: frameBudget(), ...(resumed && a.hello ? { resumed: a.hello } : {}) });
       this.sockets.set(ws, conn);
       return conn;
     }
-    const conn = agentSocket(this.inbox, a.agent, { send: (t) => ws.send(t), close: (c, r) => ws.close(c, r) }, caller, a.instance, { resumed, channelOff: a.channel === 'off', origin: a.origin, deliverOff: a.deliver === 'off' });
+    const conn = agentSocket(this.inbox, a.agent, { send: (t) => this.vault.whenStored(() => ws.send(t)), close: (c, r) => ws.close(c, r) }, caller, a.instance, { resumed, channelOff: a.channel === 'off', origin: a.origin, deliverOff: a.deliver === 'off' });
     this.sockets.set(ws, conn);
     return conn;
   }
@@ -233,6 +304,7 @@ export class InboxObject {
    * ALARM_RETRY_MS, and a run that leaves one logs the fact. No run is sooner than ALARM_FLOOR_MS after the last one,
    * which is the floor's only clock: a client that sends a request every 100 ms must not push a due alarm out of reach. */
   private async schedule(runAt?: number): Promise<void> {
+    if (this.vault.locked) return this.scheduleLocked();
     this.sendUsage();
     const now = Date.now();
     const deadlines = this.inbox.deadlines();
@@ -248,6 +320,33 @@ export class InboxObject {
     // would move a due alarm out of reach, and the socket it should close would stay open.
     const at = Math.max(Math.min(...candidates), (this.lastAlarmRun ?? -Infinity) + ALARM_FLOOR_MS);
     await this.ctx.storage.setAlarm(at);
+  }
+
+  /** A locked inbox's alarm: the next purge, and nothing that needs content, which waits for the next open. It is never
+   * armed for now or for a moment past, so a purge it cannot finish never wakes the object at once again. */
+  private async scheduleLocked(): Promise<void> {
+    const now = Date.now();
+    const purges = this.vault.tolerate(() => this.inbox.deadlines()).filter((d) => d.kind === 'purge').map((d) => d.at);
+    if (!purges.length) return;
+    await this.ctx.storage.setAlarm(Math.max(Math.min(...purges), now + ALARM_FLOOR_MS, (this.lastAlarmRun ?? -Infinity) + ALARM_FLOOR_MS));
+  }
+
+  /** The purge of a locked inbox. Its record deletes run before its first await, so they all run inside `tolerate`; the
+   * file deletes that follow touch R2 alone. */
+  private lockedPurge(): Promise<unknown> {
+    return this.vault.tolerate(() => this.inbox.purge());
+  }
+
+  /** Store every row the inbox wrote, sealed, before the object answers. A write that fails locks the inbox, which drops
+   * the rows it held in memory, and the request fails. */
+  private async stored(): Promise<boolean> {
+    try {
+      await this.vault.flush();
+      return true;
+    } catch (error) {
+      console.log(JSON.stringify({ event: 'sealed-write-failed', error: (error as Error)?.name || 'Error' }));
+      return false;
+    }
   }
 
   /** Say in the log that a run left deadlines overdue, and how many runs in a row did. One line a run at most, and a
@@ -309,6 +408,8 @@ export class InboxObject {
       return Response.json({ owner: secret, unlock: await this.inbox.pin.issue(token.id) });
     }
     if (url.pathname === '/v1/ws' && req.headers.get('upgrade')?.toLowerCase() === 'websocket') {
+      // A locked inbox serves no socket: the client opens it with POST /v1/key/open and connects again.
+      if (this.vault.locked) return Response.json({ need: 'key', error: 'this inbox is locked: open it with its key at POST /v1/key/open' }, { status: 428 });
       if (url.searchParams.get('page') === '1') {
         // The page signs in with its cookie, which the browser sends with the upgrade.
         const auth = req.headers.get('authorization');
@@ -374,6 +475,7 @@ export class InboxObject {
       return Response.json({ webSocket: true });
     }
     const res = await this.handle(req);
+    if (!(await this.stored())) return Response.json({ error: 'the inbox could not store this change: send it again' }, { status: 500 });
     await this.schedule();
     // An answer calls its webhook at once, and a new card pushes to the owner's devices. When a webhook call fails, the alarm moves to its retry.
     // A push runs in the background, so a slow push service never delays the card.
@@ -383,6 +485,10 @@ export class InboxObject {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (this.vault.locked) {
+      try { ws.close(LOCKED_CLOSE, 'locked: open the inbox with its key'); } catch { /* closing already */ }
+      return;
+    }
     const conn = this.sockets.get(ws) ?? this.attach(ws, true);
     const spawner = 'hello' in conn ? conn : undefined;
     const agent = 'origin' in conn ? conn : undefined;
@@ -412,6 +518,7 @@ export class InboxObject {
       const a = ws.deserializeAttachment() as SocketAttachment;
       if (JSON.stringify(a.origin) !== JSON.stringify(agent.origin)) ws.serializeAttachment({ ...a, origin: agent.origin as PresenceOrigin } satisfies SocketAttachment);
     }
+    await this.stored();
     await this.schedule();
   }
 
@@ -432,11 +539,21 @@ export class InboxObject {
     const runAt = Date.now();
     this.lastAlarmRun = runAt;
     this.countRun(runAt);
+    if (this.vault.locked) {
+      // A locked inbox purges by the readable times, and leaves every other stage for the next open.
+      try {
+        await this.stage('purge', () => this.lockedPurge());
+      } finally {
+        await this.scheduleLocked();
+      }
+      return;
+    }
     try {
       await this.stage('sweep', () => this.inbox.sweep());
       await this.stage('purge', () => this.inbox.purge());
       await this.stage('answers', () => this.inbox.deliverAnswers());
       await this.stage('sockets', () => this.closeLateSockets());
+      await this.stored();
     } finally {
       await this.schedule(runAt);
     }

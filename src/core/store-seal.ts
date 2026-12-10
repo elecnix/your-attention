@@ -61,7 +61,7 @@ export function sameCheck(a: string, b: string): boolean {
   return d === 0;
 }
 
-async function derive(key: Uint8Array<ArrayBuffer>, label: string, alg: AesKeyGenParams | HmacImportParams, usages: KeyUsage[]): Promise<CryptoKey> {
+async function derive(key: Uint8Array<ArrayBuffer>, label: string, alg: { name: 'AES-GCM'; length: 256 } | { name: 'HMAC'; hash: 'SHA-256' }, usages: ('encrypt' | 'decrypt' | 'sign')[]): Promise<CryptoKey> {
   const base = await crypto.subtle.importKey('raw', key, 'HKDF', false, ['deriveKey']);
   return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: enc.encode(label) }, base, alg, false, usages);
 }
@@ -88,7 +88,7 @@ export class InboxKeys {
   }
 
   /** Seal a stored value: the IV, then the ciphertext and its tag. */
-  sealValue(ad: string, plain: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+  sealValue(ad: string, plain: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
     return seal(this.store, ad, plain);
   }
 
@@ -97,7 +97,7 @@ export class InboxKeys {
     return open(this.store, ad, sealed);
   }
 
-  sealFile(ad: string, plain: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+  sealFile(ad: string, plain: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
     return seal(this.file, ad, plain);
   }
 
@@ -111,9 +111,9 @@ export class InboxKeys {
   }
 }
 
-async function seal(key: CryptoKey, ad: string, plain: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+async function seal(key: CryptoKey, ad: string, plain: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(ad) }, key, plain));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(ad) }, key, plain as Uint8Array<ArrayBuffer>));
   const out = new Uint8Array(iv.length + ct.length);
   out.set(iv);
   out.set(ct, iv.length);
