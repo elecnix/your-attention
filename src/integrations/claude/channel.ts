@@ -70,7 +70,7 @@ const reported = () => {
 // the inbox shows that this session cannot receive an answer. An unreadable command line claims nothing.
 const channelOff = channelEnabled(harnessArgs(process.ppid)) === false;
 /** The sentence a post ends with in a session whose channel is off, since the answer reaches the card and never this session. */
-const channelOffNote = `Answers will not arrive in this session, because it started without a channels option naming this plugin: start Claude Code with ${channelOption(process.env['CLAUDE_PLUGIN_ROOT'])} so they do.`;
+const channelOffNote = `Answers will not arrive in this session, because it started without a channels option for this plugin: start Claude Code with ${channelOption(process.env['CLAUDE_PLUGIN_ROOT'])} so they do.`;
 /** How long a pushed answer waits in the transcript before the channel sends it again. */
 const retryMs = Number(process.env['YOUR_ATTENTION_CHANNEL_RETRY_MS']);
 const RETRY_MS = retryMs > 0 ? retryMs : 60_000;/** A client that never asks for a tool still gets its answers, so a push waits for registration at most this long. */
