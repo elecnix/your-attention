@@ -3,7 +3,7 @@
 // nothing more to give, which is issue #433's harness.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { takeFrame } from '../integration/harness.ts';
+import { takeFrame } from '../frames.ts';
 
 const frame = (body: Record<string, unknown>): string => `data: ${JSON.stringify(body)}\n\n`;
 
