@@ -74,7 +74,7 @@ describe('the waiting filter', () => {
     await t.post(t.agentA, 'gone', 'child');
     await t.call('POST', '/v1/cards/gone/close', { token: t.agentA, body: { kind: 'retracted', outcome: 'no longer needed' } });
     const seen: unknown[] = [];
-    const client = { search: async (q: string, o: { agent: string; waiting?: boolean }) => { seen.push(o.waiting); return (await t.call('GET', `/v1/search?q=${q}&format=page${o.waiting ? '&waiting=1' : ''}&agent=${o.agent}`, { token: t.agentA })).json(); } };
+    const client = { search: async (q: string, o: { agent: string; waiting?: boolean; answered?: boolean }) => { seen.push(o.waiting); return (await t.call('GET', `/v1/search?q=${q}&format=page${o.waiting ? '&waiting=1' : ''}${o.answered ? '&answered=1' : ''}&agent=${o.agent}`, { token: t.agentA })).json(); } };
     const ctx = { inbox: client as never, secrets: new SecretRequests(), agent: 'parent', origin: async () => undefined, arrival: 'as a channel event' };
     const out = JSON.parse(await runTool(ctx, 'card_search', { waiting: true, agent: 'child' })) as { results: { id: string }[] };
     assert.deepEqual(seen, [true]);
@@ -91,6 +91,16 @@ describe('the waiting filter', () => {
     await runTool(ctx, 'card_search', { query: 'billing', waiting: false });
     assert.equal(seen[0]?.answered, true);
     assert.equal(seen[0]?.waiting, undefined);
+  });
+
+  it('lets an extension token read the waiting cards of any token, and the owner too', async () => {
+    const t = await setup();
+    await t.post(t.agentA, 'a', 'child');
+    await t.post(t.agentB, 'b', 'child');
+    for (const role of ['extension', 'owner'] as const) {
+      const ids = t.inbox.search('*', { waiting: true, agent: 'child' }, { token: 'someone', role }).results.map((r) => r.card.id).sort();
+      assert.deepEqual(ids, ['a', 'b'], role);
+    }
   });
 
   it('answers 400 when a state comes with it', async () => {

@@ -4456,7 +4456,7 @@ export class Inbox {
       : this.store.list<Card>('cards').sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : -1));
     const all = named && !found.some((c) => c.id === named.id) ? [named, ...found] : found;
     // The waiting lookup answers one credential's own cards, as the open-card list does. Other searches span every session.
-    const cards = filters.waiting && caller && caller.role !== 'owner' ? all.filter((c) => c.token === caller.token) : all;
+    const cards = filters.waiting && caller?.role === 'agent' ? all.filter((c) => c.token === caller.token) : all;
     return this.pageOf(cards, filters, 20);
   }
 
