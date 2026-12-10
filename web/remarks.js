@@ -3,6 +3,7 @@
 // the agent. The page only reads the selection and never cancels a pointer event: on a phone the browser's own selection
 // handles stay in charge, and the icon sits below them, so a thumb never fights a handle.
 import { h, store } from './env.js';
+import { markAt, nestedMarks } from './mark-pick.js';
 
 const { React } = window.__OpenUI;
 
@@ -122,6 +123,9 @@ const clamp = (v, low, high) => Math.max(low, Math.min(v, Math.max(low, high)));
 const MARK = 'remark';
 const MARK_SENT = 'remark-sent';
 const MARK_ON = 'remark-on';
+/** A remark on words inside another remark's words, such as one word of a commented paragraph, draws apart from it. */
+const MARK_INNER = 'remark-inner';
+const MARK_SENT_INNER = 'remark-sent-inner';
 /** The most characters of the card's text a remark keeps on each side of its quote, as the inbox does. */
 export const MAX_CONTEXT = 32;
 /** The block that wraps a line of text: two text nodes in different blocks have a line break between them, which a
@@ -222,12 +226,21 @@ function popoverAt(place, frameWidth) {
 
 /** The ranges the page draws as remarks, by kind. A browser without the Highlight API draws no underline, and the key on
  * each remark's words still reaches it. */
-function paint(waiting, sent, on) {
+function paint(waiting, sent, on, inner = NONE, sentInner = NONE) {
   if (typeof CSS === 'undefined' || !CSS.highlights || typeof Highlight !== 'function') return;
-  const set = (name, ranges) => { if (ranges.length) CSS.highlights.set(name, new Highlight(...ranges)); else CSS.highlights.delete(name); };
+  // A higher priority paints over a lower one where ranges overlap, so a nested remark's underline shows over the one
+  // around it, and the mark under the pointer over both.
+  const set = (name, ranges, priority = 0) => {
+    if (!ranges.length) { CSS.highlights.delete(name); return; }
+    const mark = new Highlight(...ranges);
+    mark.priority = priority;
+    CSS.highlights.set(name, mark);
+  };
   set(MARK, waiting);
   set(MARK_SENT, sent);
-  set(MARK_ON, on);
+  set(MARK_INNER, inner, 1);
+  set(MARK_SENT_INNER, sentInner, 1);
+  set(MARK_ON, on, 2);
 }
 
 /** Whether two measures of a remark found the same words in the same place: a redraw of the card's text makes new nodes,
@@ -238,8 +251,6 @@ function sameMark(a, b) {
   return same(a.range, b.range) && JSON.stringify(a.rects) === JSON.stringify(b.rects);
 }
 
-/** The mark under a point of the card, by the index of its remark, or -1. */
-const markAt = (marks, x, y) => marks.findIndex((m) => m && m.rects.some((r) => x >= r.left && x <= r.right && y >= r.top - 2 && y <= r.bottom + 2));
 
 /** What the card says now: the words the person can select, without the page's own parts. A remark keeps its quote, so
  * the page compares the quote with this text to say whether the words it names are still on the card. The history is not
@@ -347,10 +358,10 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
     // A measure taken for another list paints nothing until the next one, rather than a remark's words under another's.
     const fresh = marks.length === list.length + sent.length;
     const at = (i) => (fresh ? marks[i]?.range : undefined);
-    const waiting = list.map((_, i) => at(i)).filter(Boolean);
-    const gone = sent.map((_, i) => at(list.length + i)).filter(Boolean);
+    const nested = fresh ? nestedMarks(marks) : NONE;
+    const kind = (from, count, inner) => Array.from({ length: count }, (_, k) => from + k).filter((i) => !!nested[i] === inner).map(at).filter(Boolean);
     const on = [hot, open].filter((i) => i >= 0).map(at).filter(Boolean);
-    paint(waiting, gone, on);
+    paint(kind(0, list.length, false), kind(list.length, sent.length, false), on, kind(0, list.length, true), kind(list.length, sent.length, true));
   }, [marks, hot, open, list.length, sent.length]);
   React.useEffect(() => () => paint([], [], []), []);
 
