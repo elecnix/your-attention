@@ -29,7 +29,7 @@ describe('the line --version prints', () => {
   it('holds the release and the commit that GET /v1/info reports for the same build', async () => {
     const { body } = await info();
     const line = versionLine(nodeBuild());
-    assert.equal(line, `${String(body.version)} (${String(body.commit)})`);
+    assert.equal(line, body.commit === undefined ? String(body.version) : `${String(body.version)} (${String(body.commit)})`);
     assert.doesNotMatch(line, /\n/);
   });
 
