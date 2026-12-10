@@ -364,17 +364,16 @@ export class InboxObject {
   }
 
   /** A locked inbox's alarm: the next purge, and the moment content work comes due while the sockets have not been
-   * told, which waits for the next open. It is never armed for now or for a moment past, so a purge it cannot finish
-   * never wakes the object at once again. A purge deadline that had already passed when the run started did not clear,
-   * so it waits ALARM_RETRY_MS, as an awake inbox's does, and not the floor alone. */
+   * told, which waits for the next open. It is never armed for now or for a moment past, so a deadline it cannot
+   * finish never wakes the object at once again. A deadline that had already passed when the run started did not
+   * clear, whether a purge or the tell, so it waits ALARM_RETRY_MS, as an awake inbox's does, and not the floor. */
   private async scheduleLocked(runAt?: number): Promise<void> {
     const now = Date.now();
-    const purge = this.vault.tolerate(() => this.inbox.deadlines()).filter((d) => d.kind === 'purge').map((d) => d.at);
-    const times = [...purge];
+    const times = this.vault.tolerate(() => this.inbox.deadlines()).filter((d) => d.kind === 'purge').map((d) => d.at);
     const work = Number(this.sealNote('work'));
     if (Number.isFinite(work) && this.sealNote('told') === undefined) times.push(work);
     if (!times.length) return;
-    const stuck = runAt !== undefined && purge.some((t) => t < runAt);
+    const stuck = runAt !== undefined && times.some((t) => t < runAt);
     const at = stuck
       ? Math.max(now + ALARM_RETRY_MS, (this.lastAlarmRun ?? -Infinity) + ALARM_FLOOR_MS)
       : Math.max(Math.min(...times), now + ALARM_FLOOR_MS, (this.lastAlarmRun ?? -Infinity) + ALARM_FLOOR_MS);

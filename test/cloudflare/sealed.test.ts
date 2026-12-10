@@ -284,6 +284,30 @@ describe('a sealed hosted inbox', () => {
     assert.ok(at !== undefined && at >= Date.now() + 60_000, `the next alarm is ${at === undefined ? 'missing' : `${(at - Date.now()) / 1000} s away`}`);
   });
 
+  it('retries a locked inbox whose content deadline is due when the tell fails, and clears it when the tell works', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
+    const faults: Fault[] = [];
+    const { rt, obj: first, owner, key } = await sealed({}, { faults });
+    // A card that expires in five minutes leaves a content deadline, which the object records while the inbox is open.
+    await call(first, 'POST', '/v1/cards', owner, { id: 'due', agent: 's1', title: 'expires', options: [{ id: 'o1', label: 'Yes' }], expiresAt: 1_000_300_000 });
+    t.mock.timers.setTime(1_000_300_001);
+    let obj = rt.make();
+    rt.take();
+    // The tell cannot record that it happened, so the deadline it was for comes round again.
+    faults.push({ sql: /^INSERT INTO seal \(k, v\) VALUES \('told'/ });
+    await obj.alarm();
+    const at = rt.alarm();
+    assert.ok(at !== undefined && at >= Date.now() + 60_000, `the next alarm is ${at === undefined ? 'missing' : `${(at - Date.now()) / 1000} s away`}`);
+    // With the tell working, it records itself and the due deadline leaves the alarm alone: only the card's own purge
+    // is left, thirty days out.
+    faults.length = 0;
+    obj = rt.make();
+    rt.take();
+    await obj.alarm();
+    assert.equal(rt.db.prepare("SELECT v FROM seal WHERE k = 'told'").all().length, 1);
+    assert.ok(rt.alarm() === undefined || rt.alarm()! > Date.now() + 60_000);
+  });
+
   it('opens no row to open the inbox, and only the rows of a card it closes for an expiry that passed', async (t) => {
     t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
     const { rt, obj: first, owner, key } = await sealed();
