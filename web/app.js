@@ -1097,7 +1097,7 @@ export function App() {
         // blocked or dialog card keeps its own session, whose prompt takes the answer, a system card takes none at all,
         // and a cleared card is no longer the person's to move.
         forwardable: !current.archivedAt && current.kind !== 'system',
-        movable: !current.dialog && current.kind !== 'blocked' && current.deliver !== 'none',
+        movable: !current.archivedAt && current.kind !== 'system' && !current.dialog && current.kind !== 'blocked' && current.deliver !== 'none',
         onMoved: handedOverTo,
         onOpenSession: o.herdrPane && current.kind !== 'blocked' ? () => api(`${BASE}v1/cards/${current.id}/open`, {}) : undefined,
         // A system card an agent asked for names that agent, as the agent's own card does, and the person still answers it.

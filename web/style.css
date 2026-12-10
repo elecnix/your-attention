@@ -213,7 +213,8 @@
   @supports (content: "a" / "") { .origin .item::before { content: '·' / ''; } }
   .origin .item-cwd { display: flex; }
   .origin .cwd { display: inline-flex; max-width: 100%; min-width: 0; vertical-align: bottom; font: inherit; color: inherit; background: none; border: 0; padding: 0; border-radius: 4px; cursor: pointer; text-align: left; }
-  .origin .cwd:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  /* The ring draws inside the button, since the quiet line clips what lies outside its edges. */
+  .origin .cwd:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .cwd-head { flex: 0 1000 auto; min-width: 3ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .cwd-tail { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .origin .cwd.whole { display: inline; }

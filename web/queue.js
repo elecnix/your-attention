@@ -35,6 +35,11 @@ export function agentName(id, cards, presence = {}) {
   return best ? ownName(best.origin) : id;
 }
 
+/** Whether `text` says `part` whole: `pi` is not said by `spider`, and `ya-363` is said inside a longer line. */
+function saysPart(text, part) {
+  return new RegExp(`(^|[^\\p{L}\\p{N}_])${part.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}_])`, 'u').test(text.toLowerCase());
+}
+
 /**
  * Who asks, in the words a card shows: `from` is what follows "From", `where` is the origin line under it, and `herdr`
  * is the `herdr:` span beside that line. The three follow one order, the handle first, then the session name, then the
@@ -83,9 +88,7 @@ export function attribution(card, presence = {}) {
   // The origin line says each part of who asks once, in the same order the From line takes, and leaves out what the From
   // line already says. A pi name that starts with its handle keeps the part the handle left out.
   const named = name && handle && name.toLowerCase().startsWith(handle.toLowerCase()) ? name.slice(handle.length).replace(/^[\s:·—-]+/, '').trim() : name;
-  const shown = from.toLowerCase();
-  // A part counts as said when it appears whole: `pi` is not said by `spider`, and `ya-363` is said inside a longer line.
-  const said = (part) => new RegExp(`(^|[^\\p{L}\\p{N}_])${part.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}_])`, 'u').test(shown);
+  const said = (part) => saysPart(from, part);
   const rest = (part) => part && !said(part) ? part : '';
   const where = [rest(handle), rest(named), rest(harness), rest(host), rest(String(o.cwd || '').trim())].filter(Boolean).join(' · ');
   const herdr = [workspace && `workspace ${workspace}`, tab && !said(`tab ${tab}`) && `tab ${tab}`].filter(Boolean).join(' › ');
@@ -106,8 +109,7 @@ export function cardOrigin(card, presence = {}, chip = '') {
   const name = String(o.name || '').trim();
   const stated = String(card.from || '').trim();
   const from = stated && stated.toLowerCase() !== name.toLowerCase() ? stated : '';
-  const shown = `${chip} ${from}`.toLowerCase();
-  const said = (part) => new RegExp(`(^|[^\\p{L}\\p{N}_])${part.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}_])`, 'u').test(shown);
+  const said = (part) => saysPart(`${chip} ${from}`, part);
   const rest = (part) => part && !said(part) ? part : '';
   // A pi name that starts with its handle keeps the part the handle left out, when the chip names the handle alone.
   const named = name && !said(name) && handle && said(handle) && name.toLowerCase().startsWith(handle.toLowerCase())

@@ -1,25 +1,17 @@
 // The card that asks the person to approve new card guidance: the proposal as a diff against the current guidance,
 // and the comment that goes with the answer to the agent that proposed the text.
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import type { Storage } from '../../src/core/storage.ts';
+import { herdrStandIn } from './herdr.ts';
 import { startInbox, type TestInbox } from './inbox.ts';
 
 let inbox: TestInbox;
 // A stand-in for herdr that records each command it gets, so a click on a row's chip shows the pane it focused.
-let calls: string;
-const focused = (): string[] => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n') : []);
-test.beforeAll(() => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-herdr-'));
-  calls = path.join(dir, 'calls');
-  const bin = path.join(dir, 'herdr');
-  fs.writeFileSync(bin, `#!/bin/sh\necho "$*" >> '${calls}'\necho '{}'\n`, { mode: 0o755 });
-  process.env['HERDR_BIN_PATH'] = bin;
-});
+let herdr: ReturnType<typeof herdrStandIn>;
+const focused = (): string[] => herdr.focused();
+test.beforeAll(() => { herdr = herdrStandIn(); });
 test.beforeEach(async () => {
-  fs.rmSync(calls, { force: true });
+  herdr.reset();
   inbox = await startInbox();
 });
 test.afterEach(async () => { await inbox.close(); });

@@ -1,31 +1,20 @@
 // The open card's header, in three rows: the card's state with one group of icons for what the person can do with the
 // card, then who sent it, then the card's own tags. Open session, Forward and Hand over are icons beside the focus toggle,
 // each with a name, a tooltip on hover and on focus, and a target a thumb can hit on a phone.
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { devices, expect, test, type Locator, type Page } from '@playwright/test';
+import { herdrStandIn } from './herdr.ts';
 import { startInbox, type TestInbox } from './inbox.ts';
 
 let inbox: TestInbox;
 // A stand-in for herdr that records each command it gets, so a click on Open session shows the pane it focused.
-let calls: string;
-const focused = (): string[] => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n') : []);
-test.beforeAll(() => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-herdr-'));
-  calls = path.join(dir, 'calls');
-  const bin = path.join(dir, 'herdr');
-  fs.writeFileSync(bin, `#!/bin/sh\necho "$*" >> '${calls}'\necho '{}'\n`, { mode: 0o755 });
-  process.env['HERDR_BIN_PATH'] = bin;
-});
+let herdr: ReturnType<typeof herdrStandIn>;
+const focused = (): string[] => herdr.focused();
+test.beforeAll(() => { herdr = herdrStandIn(); });
 test.beforeEach(async () => {
-  fs.rmSync(calls, { force: true });
+  herdr.reset();
   inbox = await startInbox();
 });
 test.afterEach(async () => { await inbox.close(); });
-
-// Set SHOTS to a folder to keep a picture of each header, for the pull request.
-const shot = (page: Page, name: string) => process.env['SHOTS'] ? page.locator('.focus-card').screenshot({ path: `${process.env['SHOTS']}/${name}.png` }) : undefined;
 
 const ORIGIN = { harness: 'claude-code', session: 's-full', name: 'main-9c', handle: 'cc-keen-serval-92', host: 'hawthorne', cwd: '/home/someone/Source/your-attention/feat-518-card-header', herdrPane: 'w3:p2', herdrWorkspace: 'DevEx', herdrTab: 'ya-518' };
 
@@ -41,7 +30,6 @@ const names = (group: Locator) => group.getByRole('button').evaluateAll((els) =>
 test('the header draws three rows, and the three actions are icons in one group with the focus toggle', async ({ page }) => {
   await postFull();
   await inbox.openCard(page, 'Which header layout?');
-  await shot(page, 'header-full');
   const rows = head(page).locator(':scope > .head-row');
   await expect(rows).toHaveCount(3);
   // Each row sits under the one before it, and none holds only a button.
@@ -67,7 +55,6 @@ test('the header draws three rows, and the three actions are icons in one group 
 test('a card with no stated from makes up no From line, and one with no tags has no third row', async ({ page }) => {
   await inbox.agent.post({ id: 'plain', agent: 'claude:s-plain', title: 'Restart the worker?', origin: ORIGIN });
   await inbox.openCard(page, 'Restart the worker?');
-  await shot(page, 'header-no-from');
   await expect(head(page).locator(':scope > .head-row')).toHaveCount(2);
   await expect(head(page).locator('.from')).toHaveCount(0);
   await expect(head(page).locator('.tag.agent')).toHaveText('Agent: cc-keen-serval-92');
@@ -90,7 +77,9 @@ test('each icon names its action, shows a tooltip on hover and on keyboard focus
     await page.keyboard.press('Tab');
     await expect(button).toBeFocused();
     await expect.poll(tip).toContain(name);
-    expect(await button.evaluate((e) => getComputedStyle(e).outlineStyle !== 'none' || getComputedStyle(e).borderColor !== 'rgba(0, 0, 0, 0)')).toBe(true);
+    // The ring is the outline :focus-visible draws, at least 2 pixels wide.
+    expect(await button.evaluate((e) => getComputedStyle(e).outlineStyle)).toBe('solid');
+    expect(await button.evaluate((e) => parseFloat(getComputedStyle(e).outlineWidth))).toBeGreaterThanOrEqual(2);
   }
 });
 
@@ -121,12 +110,29 @@ test('a blocked card offers a forward alone, since its own session takes the ans
 });
 
 test('a long folder keeps its end, with the whole path in a tooltip and on a tap', async ({ page }) => {
+  // A phone's width, where the folder starts a line of its own, at the edge the quiet line clips.
+  await page.setViewportSize({ width: 393, height: 852 });
   await postFull();
   await inbox.openCard(page, 'Which header layout?');
   const cwd = head(page).locator('.origin .cwd');
   await expect(cwd).toHaveAttribute('title', ORIGIN.cwd);
   await expect(cwd.locator('.cwd-tail')).toHaveText('/your-attention/feat-518-card-header');
   await expect(cwd).toHaveAttribute('aria-expanded', 'false');
+  // Its focus ring draws whole: the quiet line clips what lies outside it, so the ring keeps inside the line's box.
+  await cwd.focus();
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Tab');
+  await expect(cwd).toBeFocused();
+  const ring = await cwd.evaluate((e) => {
+    const s = getComputedStyle(e);
+    const r = e.getBoundingClientRect();
+    const line = e.closest('.origin')!.getBoundingClientRect();
+    const out = Math.max(0, parseFloat(s.outlineWidth) + parseFloat(s.outlineOffset));
+    return { style: s.outlineStyle, left: r.left - out - line.left, right: line.right - (r.right + out) };
+  });
+  expect(ring.style).toBe('solid');
+  expect(ring.left).toBeGreaterThanOrEqual(-0.5);
+  expect(ring.right).toBeGreaterThanOrEqual(-0.5);
   await cwd.click();
   await expect(cwd).toHaveAttribute('aria-expanded', 'true');
   await expect(cwd).toHaveText(ORIGIN.cwd);
@@ -194,7 +200,6 @@ test.describe('on a phone', () => {
   test('the priority and the icons share the first line, the pill and the age the next, every icon is 44 pixels, and nothing scrolls sideways', async ({ page }) => {
     await postFull({ status: 'waiting on the design review of the header' });
     await inbox.openCard(page, 'Which header layout?');
-    await shot(page, 'header-full-phone');
     const row = head(page).locator(':scope > .head-row').first();
     for (const box of await actions(page).getByRole('button').evaluateAll((els) => els.map((e) => e.getBoundingClientRect()))) {
       expect(box.width).toBeGreaterThanOrEqual(44);

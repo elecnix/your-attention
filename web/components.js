@@ -1198,8 +1198,8 @@ function FolderPath({ path }) {
  * **Forward** sends a copy with the note the person writes, and the card stays with its own agent, which keeps the
  * answer. **Hand over** moves the card itself, so its answer goes to the agent they picked, the agent that had it hears
  * that it moved, and the page hands the move to `onMoved`, which takes the card out of the queue: the caller decides what
- * the page does next, since only it knows what the person was looking at. `forwardable` and `movable` say which of the
- * two the card offers, and `onOpenSession`, when given, opens the card's session in herdr.
+ * the page does next, since only it knows what the person was looking at. `forwardable` and `movable` each say whether the
+ * card offers that action, and `onOpenSession`, when given, opens the card's session in herdr.
  */
 export function CardHeader({ card, state, lead, status, focusToggle, forwardable = false, movable = false, onMoved, onOpenSession, tags }) {
   const [open, setOpen] = React.useState('');
@@ -1230,7 +1230,7 @@ export function CardHeader({ card, state, lead, status, focusToggle, forwardable
         h('div', { className: 'card-actions', role: 'group', 'aria-label': 'Card actions' },
             onOpenSession && h(ActionIcon, { name: 'Open session', icon: 'terminal', className: 'open-session', onClick: onOpenSession }),
             forwardable && h(ActionIcon, { name: 'Forward to another agent', icon: 'forward', className: 'forward-open', popup: true, onClick: () => { setSent(''); setOpen('forward'); } }),
-            forwardable && movable && h(ActionIcon, { name: 'Hand over to another agent', icon: 'hand-over', className: 'hand-over-open', popup: true, onClick: () => { setSent(''); setOpen('hand-over'); } }),
+            movable && h(ActionIcon, { name: 'Hand over to another agent', icon: 'hand-over', className: 'hand-over-open', popup: true, onClick: () => { setSent(''); setOpen('hand-over'); } }),
           focusToggle)),
       h('div', { className: 'head-row head-who' },
         h('div', { className: 'who-line' },
