@@ -185,10 +185,11 @@ test('approving a pairing hands the client the inbox key, sealed to the public k
     const res = await fetch(`${inbox.server.url}/v1/pair`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, role: 'agent', ...(withKey ? { publicKey } : {}) }) });
     return ((await res.json()) as { id: string }).id;
   };
-  /** What the client collects once its pairing is decided, read once, since the token comes only once. */
+  /** What the client collects once its pairing is decided. The inbox marks an approval before it mints the token, so a
+   * client reads until the token comes, which it gives once, or until the pairing is denied. */
   const collect = async (id: string) => {
     let got: { status: string; token?: string; key?: Sealed } = { status: 'pending' };
-    await expect.poll(async () => { got = (await (await fetch(`${inbox.server.url}/v1/pair/${id}`)).json()) as typeof got; return got.status; }).not.toBe('pending');
+    await expect.poll(async () => { got = (await (await fetch(`${inbox.server.url}/v1/pair/${id}`)).json()) as typeof got; return !!got.token || got.status === 'denied'; }).toBe(true);
     return got;
   };
   const answer = async (title: string, choice: 'Approve' | 'Deny') => {
