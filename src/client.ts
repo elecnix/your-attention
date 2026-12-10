@@ -735,6 +735,8 @@ export class Client {
     // waits, since the page may open the inbox meanwhile. The event stream and the long-poll go through the opener,
     // which opens the inbox on their 428.
     if ((await this.opener.openIfLocked(url, signal)) === 'needs-key') throw new KeyMissing();
+    // An abort during that read has fired already, so its listener below would never run: stop before the socket.
+    signal.throwIfAborted();
     return new Promise((resolve, reject) => {
       let opened = false;
       let refused: KeyRefused | undefined;

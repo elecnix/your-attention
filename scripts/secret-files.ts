@@ -157,7 +157,30 @@ export function staleFiles(home: string, opts: { grants?: SecretRecord[]; agents
 /** The pairing files that may hold a sealed inbox's key, beside the token. */
 const KEY_FILES = ['client.json', 'owner.json'];
 /** A file larger than this is not a log a session wrote, and reading it whole would cost more than the check is worth. */
-const MAX_SCAN_BYTES = 64 * 1024 * 1024;
+/** How much of a file the key scan reads at a time, so a log of any size is read whole without holding it in memory. */
+const SCAN_PART_BYTES = 1024 * 1024;
+
+/** Whether the file holds any of `keys`. It reads the file in parts of `part` bytes, and each part begins with the end
+ * of the one before it, as long as a key less one byte, so a key that straddles two parts is found. */
+export function fileHolds(file: string, keys: string[], part = SCAN_PART_BYTES): boolean {
+  const needles = keys.map((k) => Buffer.from(k, 'latin1'));
+  const keep = Math.max(0, ...needles.map((n) => n.length - 1));
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(keep + part);
+    let held = 0;
+    for (;;) {
+      const read = fs.readSync(fd, buf, held, part, null);
+      if (read === 0) return false;
+      const view = buf.subarray(0, held + read);
+      if (needles.some((n) => view.includes(n))) return true;
+      held = Math.min(keep, view.length);
+      view.copy(buf, 0, view.length - held);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 /** Where a sealed inbox's key sits that it must not: in a pairing file that other users can read, or in any other file
  * of the home, such as a log a session wrote. The key belongs in client.json and owner.json alone, mode 0600. These
@@ -185,9 +208,7 @@ export function keyFindings(home: string): StaleFile[] {
       if (parts.length === 0 && entry.name === 'secrets') continue;
       if (entry.isDirectory()) { walk(full, next); continue; }
       if (!entry.isFile() || (parts.length === 0 && KEY_FILES.includes(entry.name))) continue;
-      if (fs.statSync(full).size > MAX_SCAN_BYTES) continue;
-      const text = fs.readFileSync(full).toString('latin1');
-      if ([...keys].some((k) => text.includes(k))) found.push({ file: next.join('/'), kind: 'inbox key outside its pairing', why: 'it holds the key of a sealed inbox, which belongs in client.json and owner.json alone' });
+      if (fileHolds(full, [...keys])) found.push({ file: next.join('/'), kind: 'inbox key outside its pairing', why: 'it holds the key of a sealed inbox, which belongs in client.json and owner.json alone' });
     }
   };
   walk(home, []);

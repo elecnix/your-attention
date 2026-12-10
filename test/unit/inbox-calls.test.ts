@@ -48,9 +48,19 @@ const GUARD_LINES = 12;
 function unguardedSockets(text: string): number[] {
   const lines = text.split('\n');
   return calls(text, /new WebSocket\(/g).map((c) => c.line).filter((line) => {
-    const above = lines.slice(Math.max(0, line - 1 - GUARD_LINES), line - 1).join('\n');
-    const guard = above.lastIndexOf('openIfLocked(');
-    return guard < 0 || above.slice(guard).includes('new WebSocket(');
+    const above = lines.slice(Math.max(0, line - 1 - GUARD_LINES), line).join('\n');
+    const socket = above.lastIndexOf('new WebSocket(');
+    const guard = above.lastIndexOf('openIfLocked(', socket);
+    if (guard < 0) return true;
+    const between = above.slice(guard, socket);
+    if (between.includes('new WebSocket(')) return true;
+    // The block that holds the guard must still be open at the socket: a brace that closes it ends that function.
+    let depth = 0;
+    for (const ch of between) {
+      if (ch === '{') depth++;
+      else if (ch === '}' && --depth < 0) return true;
+    }
+    return false;
   });
 }
 
@@ -84,4 +94,9 @@ test('the socket check refuses a guard far above, or one that an earlier socket 
   assert.deepEqual(unguardedSockets(far), [GUARD_LINES + 3]);
   assert.deepEqual(unguardedSockets(near), []);
   assert.deepEqual(unguardedSockets(second), [3]);
+  // A guard that ends one function does not guard a socket in the next one.
+  const nextFunction = 'function a() {\n  await opener.openIfLocked(url);\n}\nfunction b() {\n  const ws = new WebSocket(u);\n}';
+  assert.deepEqual(unguardedSockets(nextFunction), [5]);
+  const nested = 'async function c() {\n  await opener.openIfLocked(url);\n  return new Promise(() => {\n    const ws = new WebSocket(u);\n  });\n}';
+  assert.deepEqual(unguardedSockets(nested), []);
 });

@@ -99,7 +99,7 @@ export async function sealedStub(opts: { key: string; sealed?: boolean; relockAf
     // The pairing card an owner client reads before it approves, with the public key the session sent, and its answer,
     // whose `key` beside `values` the inbox keeps on the pairing record.
     const card = /^\/v1\/cards\/pair-([^/]+)(\/answer)?$/.exec(route);
-    if (card && !opts.upstream) {
+    if (card && !opts.upstream && (card[2] ? req.method === 'POST' : req.method === 'GET')) {
       const p = pairings.get(card[1] ?? '');
       if (!p) return json(res, 404, { error: 'no such card' });
       if (!card[2]) return json(res, 200, { card: { id: `pair-${card[1]}`, kind: 'system', title: `Pair ${p.name}`, ...(p.publicKey ? { publicKey: p.publicKey } : {}) }, state: 'open' });

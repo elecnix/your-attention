@@ -9,7 +9,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { SqliteStorage } from '../../src/adapters/sqlite.ts';
 import type { SecretRecord } from '../../src/core/types.ts';
-import { check, secretFiles, staleFiles } from '../../scripts/secret-files.ts';
+import { check, fileHolds, secretFiles, staleFiles } from '../../scripts/secret-files.ts';
 
 const MARKER = 'invented-value-that-must-never-be-reported';
 
@@ -151,6 +151,20 @@ describe('the inbox key in a home', () => {
       assert.equal(r.lines.join('\n').includes(KEY), false);
     } finally {
       h.done();
+    }
+  });
+
+  it('finds a key in a file of any size, across the boundary of the parts it reads', () => {
+    // The scan reads a file in parts, so a big log is read whole without holding it in memory, and a key that straddles
+    // two parts is still found.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-key-scan-'));
+    try {
+      const file = path.join(dir, 'big.log');
+      fs.writeFileSync(file, `${'x'.repeat(100)}${KEY}${'y'.repeat(100)}`);
+      for (const part of [16, 50, 120, 1 << 20]) assert.equal(fileHolds(file, [KEY], part), true, `parts of ${part} bytes`);
+      assert.equal(fileHolds(file, ['Z'.repeat(42) + 'A'], 16), false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
