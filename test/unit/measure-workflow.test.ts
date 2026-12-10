@@ -49,7 +49,7 @@ function credentialLeaks(block: string): string[] {
     'CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}',
   ];
   // Naming a credential is a leak, and so is dumping the whole environment, which holds them all.
-  const dump = /(^|[;&|(]\s*|\s)(env|printenv|export\s+-p|declare\s+-p|set)\s*($|[|;&>)])|\/proc\/\S*environ|process\.env\b(?!\.)|\bos\.environ\b/;
+  const dump = /(^|[;&|(]\s*|\s)(env|printenv|export(?:\s+-p)?|declare\s+-p|set)\s*($|[|;&>)])|\/proc\/\S*environ|process\.env\b(?!\.)|\bos\.environ\b/;
   return commands(block).split('\n').map((l) => l.trim()).filter((l) => !allowed.includes(l) && (/cloudflare_(api_token|account_id|measure_token)/i.test(l) || dump.test(l)));
 }
 
@@ -202,7 +202,7 @@ describe('the credential variables', () => {
   });
   it('would fail on printf, cat, tee, a lowercase name, braces or an argument to any command', () => {
     for (const leak of [
-      `printf '%s\\n' "$CLOUDFLARE_API_TOKEN"`, 'env | sort', 'env', 'printenv', 'export -p', 'declare -p', 'set', 'cat /proc/$$/environ', 'node -e "console.log(process.env)"', 'echo "$CLOUDFLARE_API_TOKEN"', 'cat <<< "$CLOUDFLARE_API_TOKEN"', 'echo $CLOUDFLARE_API_TOKEN | tee token.txt',
+      `printf '%s\\n' "$CLOUDFLARE_API_TOKEN"`, 'env | sort', 'env', 'printenv', 'export', 'export -p', 'declare -p', 'set', 'cat /proc/$$/environ', 'node -e "console.log(process.env)"', 'echo "$CLOUDFLARE_API_TOKEN"', 'cat <<< "$CLOUDFLARE_API_TOKEN"', 'echo $CLOUDFLARE_API_TOKEN | tee token.txt',
       'echo "$cloudflare_api_token"', 'echo "${CLOUDFLARE_API_TOKEN}"', 'curl -H "authorization: $CLOUDFLARE_API_TOKEN" https://example.org', 'printenv CLOUDFLARE_MEASURE_TOKEN',
       'echo "${{ secrets.CLOUDFLARE_MEASURE_TOKEN }}"',
     ]) {
@@ -225,19 +225,26 @@ describe('where the scripts come from', () => {
     assert.match(fs.readFileSync(new URL('../../scripts/measure-sealed-lib.ts', import.meta.url), 'utf8'), /Measuring scripts from commit/);
     assert.match(fs.readFileSync(new URL('../../scripts/measure-sealed.ts', import.meta.url), 'utf8'), /toolCommit: process\.env\['GITHUB_SHA'\]/);
   });
-  it('takes the measured commit from the build job', () => {
+  it('takes the measured commit from the build job, which exports it from a step that writes it', () => {
+    assert.match(job('build'), /outputs:\n {6}commit: \$\{\{ steps\.commit\.outputs\.commit \}\}/);
+    assert.match(job('build'), /id: commit\n\s+run: echo "commit=\$\(git rev-parse HEAD\)" >> "\$GITHUB_OUTPUT"/);
     assert.match(job('measure'), /GITHUB_SHA_MEASURED: \$\{\{ needs\.build\.outputs\.commit \}\}/);
   });
 });
 
 describe('the end of the run', () => {
-  it('deletes what it made in a job that runs after a failure, a timeout or a cancel, and does nothing else', () => {
+  it('deletes what it made in a job that runs after a failure or a timeout of measure, and does nothing else', () => {
     const finish = job('finish');
     assert.match(finish, /needs: \[build, measure\]/);
     assert.match(finish, /\n {4}if: always\(\)/);
     assert.deepEqual(commands(finish).match(/node scripts\/measure-sealed\.ts \w+/g), ['node scripts/measure-sealed.ts teardown']);
   });
-  it('is the only job that tears down, and measure holds no teardown that finish would repeat', () => {
-    assert.doesNotMatch(job('measure'), /teardown/);
+  it('also tears down as the last step of measure, under always(), since a cancelled run may never reach finish', () => {
+    const steps = stepsOf(job('measure'));
+    const last = steps[steps.length - 1]!;
+    assert.match(last, /if: always\(\)/);
+    assert.match(last, /measure-sealed\.ts teardown/);
+    assert.match(last, TOKEN_ENV);
+    assert.equal(steps.filter((x) => /teardown/.test(x)).length, 1);
   });
 });

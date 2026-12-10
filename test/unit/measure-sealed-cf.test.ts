@@ -88,6 +88,10 @@ describe('the sweep of leftovers', () => {
     const { a } = account((m, u) => ({ status: 200, body: { result: [] } }));
     assert.deepEqual(await sweep(a), { deleted: [], left: [] });
   });
+  it('reads a body that is not JSON as an empty list, with no TypeError', async () => {
+    const a: Account = { accountId: 'acct', token: 'tok', fetch: (async () => new Response('<html>oops</html>', { status: 200 })) as typeof fetch };
+    assert.deepEqual(await sweep(a), { deleted: [], left: [] });
+  });
 });
 
 describe('a list of many pages', () => {
