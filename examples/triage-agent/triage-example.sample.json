@@ -18,6 +18,7 @@
     "classifierMissingContext": "block",
     "prVerdictBlockBelow": 0.5,
     "prStatusBroken": "block",
+    "prStatusRunning": "block",
     "prStatusChangesRequested": "advise"
   },
   "maxReturns": 3,
