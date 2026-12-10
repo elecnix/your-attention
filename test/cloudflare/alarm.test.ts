@@ -162,7 +162,7 @@ describe('the alarm of the Durable Object', () => {
         timers.tick(2_000);
       }
       assert.deepEqual(past, [], `a request armed the alarm in the past, by ${past.slice(0, 3).join(', ')} ms`);
-      assert.ok(runs <= 7, `the inbox woke ${runs} times in five minutes of requests for one stuck deadline`);
+      assert.ok(runs >= 4 && runs <= 7, `the inbox woke ${runs} times in five minutes of requests for one stuck deadline`);
     } finally { log.restore(); }
   });
 
