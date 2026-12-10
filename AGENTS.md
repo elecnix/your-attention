@@ -39,7 +39,7 @@ test/browser/      Playwright on the page, two people in two browser contexts, a
 - `src/core/` imports only other files in `src/core/`, so the same code runs on Node, Bun, Deno and Workers. Platform code goes in an adapter.
 - Storage calls are synchronous. A method on `Inbox` finishes its change before the next change starts, which is how one inbox has one writer without locks. Never put an `await` between a read and the write that depends on it.
 - Node runs the TypeScript sources directly, so write only syntax that Node can erase. Enums, namespaces and parameter properties fail at run time. Import local files with their `.ts` extension and types with `import type`.
-- Logs from the Claude Code channel go to stderr, because stdout carries the MCP protocol, and Claude Code keeps that stderr. A part of this project that runs inside a coding session writes each log line to `<home>/<name>.log` through `src/log.ts`, because pi draws its session on the terminal behind stderr without capturing it. Set `YOUR_ATTENTION_DEBUG=1` to copy a line to stderr as well. The pi extension logs to `pi-extension.log`, its prompt cards to `pi-prompt.log`, `triage` and `pr-watch` to `triage.log` and `pr-watch.log`, and the herdr sidecar to `herdr-blocked.log`.
+- Logs from the Claude Code channel go to stderr, because stdout carries the MCP protocol, and Claude Code keeps that stderr. A part of this project that runs inside a coding session writes each log line to `<home>/<name>.log` through `src/log.ts`, because pi draws its session on the terminal behind stderr without capturing it. Set `YOUR_ATTENTION_DEBUG=1` to copy a line to stderr as well. The pi extension logs to `pi-extension.log`, its prompt cards to `pi-prompt.log`, `triage` and `pr-watch` to `triage.log` and `pr-watch.log`, the herdr sidecar to `herdr-blocked.log`, and the Mermaid check to `mermaid-check.log` when mermaid crashes on a diagram.
 - The herdr integration may send keys only to the pane of its own session. Never send keys to another pane. The one exception is an approval: your own inbox types its sentence into the card's named pane, and only after the owner turns it on and sends the answer. It reads that pane's input box as the pane's own agent draws it, so a harness whose composer it cannot read gets a refusal that says so, never a send over a draft. The page shows that pane's agent and tab as herdr reports them, and the agent cannot supply them.
 - Each user-visible string names the thing it shows. The person may leave any answer field empty.
 
@@ -162,8 +162,12 @@ flowchart TB
   FT -- "new tab and its assets: GET /v1/files/ticket/path" --> LF
   LF -- "sandboxed" --> BROWSER
   subgraph SESSION["agent session: memory only"]
-    GR["grants: each value with its idle window, ceiling and case id"]
+    GR["grants: each value with its deadline and case id, until the session ends, a revoke or the deadline"]
   end
+  subgraph SEALKEYS["agent session's machine: ~/.your-attention/seal-keys, files 0600 in folders 0700"]
+    SK["each secret card's private seal key, until the session reads the answer, the agent closes the card or 7 days pass"]
+  end
+  SESSION -- "card_post: the card's private key, read back by a channel of the same session after a restart" --> SEALKEYS
   CMD["the shell of one command"]
   INBOX -- "agent stream: a value sealed to the card's key" --> GR
   GR -- "pi: spawn environment, or the socket when another extension owns its bash. Claude Code: Unix socket 0600, one-time token, through the hooks its plugin registers. opencode: shell.env. A session whose harness carries none of these keeps the value in that conversation, and the answer says so" --> CMD

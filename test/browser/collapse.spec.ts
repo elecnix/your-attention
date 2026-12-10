@@ -154,3 +154,38 @@ test('the pane says when every waiting card is in a collapsed group', async ({ p
   await fold(page, 'billing').click();
   await expect(page.locator('.focus-card .card-title')).toHaveText('Billing card');
 });
+
+test('a collapsed group that holds a new card shows one new label on its heading, and no count of them', async ({ page }) => {
+  await post('cg6-b1', 'First billing card', 'soon', 'billing');
+  await post('cg6-s1', 'First search card', 'soon', 'search');
+  await post('cg6-o1', 'First ops card', 'soon', 'ops');
+  await inbox.open(page);
+  await groupBy(page, 'tag:topic');
+  await fold(page, 'billing').click();
+  await fold(page, 'search').click();
+  // No card arrived since the page opened, so no heading carries the label.
+  await expect(page.locator('.queue h3 .new')).toHaveCount(0);
+
+  // Two cards arrive in the collapsed billing group, and one in the open ops group.
+  await post('cg6-b2', 'Second billing card', 'soon', 'billing');
+  await post('cg6-b3', 'Third billing card', 'soon', 'billing');
+  await post('cg6-o2', 'Second ops card', 'soon', 'ops');
+  await expect(heading(page, 'billing')).toContainText(/billing \(3\)/i);
+  const label = heading(page, 'billing').locator('.new');
+  await expect(label).toHaveCount(1);
+  await expect(label).toHaveText('new');
+  // The collapsed group without a new card shows no label.
+  await expect(heading(page, 'search').locator('.new')).toHaveCount(0);
+  // The open group's heading does not change: its new card carries the label in the list, as before.
+  await expect(card(page, 'Second ops card').locator('.new')).toHaveText('new');
+  // The heading shows the card's own label, though the heading around it is in capitals.
+  const looks = (el: Element) => ['text-transform', 'letter-spacing', 'font-size', 'font-weight', 'background-color', 'color', 'padding', 'border-radius']
+    .map((p) => getComputedStyle(el).getPropertyValue(p));
+  expect(await label.evaluate(looks)).toEqual(await card(page, 'Second ops card').locator('.new').evaluate(looks));
+  await expect(heading(page, 'ops').locator('.new')).toHaveCount(0);
+
+  // Opening the group moves the label from its heading back to its cards.
+  await fold(page, 'billing').click();
+  await expect(heading(page, 'billing').locator('.new')).toHaveCount(0);
+  await expect(card(page, 'Second billing card').locator('.new')).toHaveText('new');
+});

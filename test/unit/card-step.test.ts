@@ -1,6 +1,6 @@
-// The keys that step through the cards in focus mode: J opens the card before the one on screen and K the card after it,
-// held with Command on a Mac and Control elsewhere. A step stops at either end of the queue, and a key pressed in a field
-// belongs to the field. The guard reads a target the way a browser's `closest` does, so no browser is needed here.
+// The keys that step through the cards: Alt+↑ opens the card before the one on screen and Alt+↓ the card after it, on
+// every platform, with Option as the Alt key on a Mac. A step stops at either end of the queue, and a key pressed in a
+// field belongs to the field. The guard reads a target the way a browser's `closest` does, so no browser is needed here.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { KeyPress } from '../../web/shortcuts.js';
@@ -9,12 +9,13 @@ import { beside } from '../../web/queue.js';
 
 type FakeEvent = KeyPress & { defaultPrevented: boolean };
 
-/** A key press as the page sees it: Command on a Mac, Control elsewhere, with the element that had focus as its target. */
-const press = (key: string, mac: boolean, over: Partial<FakeEvent> = {}): FakeEvent => ({
+/** A key press as the page sees it: the arrow held with Alt alone, with the element that had focus as its target. */
+const press = (key: string, over: Partial<FakeEvent> = {}): FakeEvent => ({
   key,
-  metaKey: mac,
-  ctrlKey: !mac,
-  altKey: false,
+  code: key,
+  metaKey: false,
+  ctrlKey: false,
+  altKey: true,
   shiftKey: false,
   isComposing: false,
   repeat: false,
@@ -42,38 +43,41 @@ function stubPage() {
   };
 }
 
-describe('Command+J and Command+K step to the card before and the card after', () => {
-  it('reads J as a step back and K as a step forward, with Command on a Mac', () => {
-    assert.equal(CARD_STEP_KEYS.j, -1);
-    assert.equal(CARD_STEP_KEYS.k, 1);
-    assert.equal(cardStep(press('j', true), true), -1);
-    assert.equal(cardStep(press('k', true), true), 1);
+describe('Alt+↑ and Alt+↓ step to the card before and the card after', () => {
+  it('reads Alt+↑ as a step back and Alt+↓ as a step forward, with no platform to ask, since the pair is the same on each', () => {
+    assert.equal(CARD_STEP_KEYS.ArrowUp, -1);
+    assert.equal(CARD_STEP_KEYS.ArrowDown, 1);
+    assert.equal(cardStep.length, 1);
+    assert.equal(cardStep(press('ArrowUp')), -1);
+    assert.equal(cardStep(press('ArrowDown')), 1);
   });
 
-  it('reads Control in place of Command on every other system', () => {
-    assert.equal(cardStep(press('j', false), false), -1);
-    assert.equal(cardStep(press('k', false), false), 1);
+  it('reads the key by its value or by its place on the keyboard', () => {
+    assert.equal(cardStep(press('Unidentified', { code: 'ArrowUp' })), -1);
+    assert.equal(cardStep(press('ArrowDown', { code: 'Numpad2' })), 1);
   });
 
-  it('reads the key whether Caps Lock is on or not', () => {
-    assert.equal(cardStep(press('J', true), true), -1);
-    assert.equal(cardStep(press('K', true), true), 1);
+  it('refuses each other modifier held with Alt, and the arrow with no Alt', () => {
+    for (const key of ['ArrowUp', 'ArrowDown']) {
+      assert.equal(cardStep(press(key, { metaKey: true })), 0, `Meta+Alt+${key}`);
+      assert.equal(cardStep(press(key, { ctrlKey: true })), 0, `Control+Alt+${key}`);
+      assert.equal(cardStep(press(key, { shiftKey: true })), 0, `Shift+Alt+${key}`);
+      assert.equal(cardStep(press(key, { altKey: false })), 0, key);
+    }
+    assert.equal(cardStep(press('ArrowRight')), 0);
   });
 
-  it('refuses the other platform\'s modifier, an extra modifier, and a key with no modifier', () => {
-    // Control+K on a Mac deletes to the end of the line in a text field, so the page leaves it alone.
-    assert.equal(cardStep(press('k', false), true), 0);
-    assert.equal(cardStep(press('k', true), false), 0);
-    assert.equal(cardStep(press('k', true, { shiftKey: true }), true), 0);
-    assert.equal(cardStep(press('k', true, { altKey: true }), true), 0);
-    assert.equal(cardStep(press('k', true, { ctrlKey: true }), true), 0);
-    assert.equal(cardStep(press('k', false, { ctrlKey: false }), false), 0);
-    assert.equal(cardStep(press('l', true), true), 0);
+  it('no longer steps on Command or Control with J and K, which belong to the browser and the search field', () => {
+    for (const key of ['j', 'k', 'J', 'K']) {
+      assert.equal(cardStep(press(key, { code: `Key${key.toUpperCase()}`, altKey: false, metaKey: true })), 0);
+      assert.equal(cardStep(press(key, { code: `Key${key.toUpperCase()}`, altKey: false, ctrlKey: true })), 0);
+    }
   });
 
   it('steps once for a key the person holds down, and never while an input method composes', () => {
-    assert.equal(cardStep(press('k', true, { repeat: true }), true), 0);
-    assert.equal(cardStep(press('k', true, { isComposing: true }), true), 0);
+    assert.equal(cardStep(press('ArrowDown', { repeat: true })), 0);
+    assert.equal(cardStep(press('ArrowUp', { repeat: true })), 0);
+    assert.equal(cardStep(press('ArrowDown', { isComposing: true })), 0);
   });
 });
 
@@ -81,23 +85,22 @@ describe('the binding hands the step to the page, which decides whether it appli
   it('steps and takes the key from the browser when the page moves to another card', () => {
     const page = stubPage();
     const steps: number[] = [];
-    const stop = bindCardStepKeys(page.target, true, (step) => { steps.push(step); return true; });
-    const back = press('j', true);
-    const ahead = press('k', true);
+    const stop = bindCardStepKeys(page.target, (step) => { steps.push(step); return true; });
+    const back = press('ArrowUp');
+    const ahead = press('ArrowDown');
     page.press(back);
     page.press(ahead);
     assert.deepEqual(steps, [-1, 1]);
-    // The browser's own Command+J and Command+K never run on top of the step.
     assert.equal(back.defaultPrevented, true);
     assert.equal(ahead.defaultPrevented, true);
     stop();
     assert.equal(page.listeners.length, 0);
   });
 
-  it('leaves the key alone when the page has no card to step to, so the search shortcut still gets Command+K', () => {
+  it('leaves the key alone when the page has no card open', () => {
     const page = stubPage();
-    const stop = bindCardStepKeys(page.target, true, () => false);
-    const e = press('k', true);
+    const stop = bindCardStepKeys(page.target, () => false);
+    const e = press('ArrowDown');
     page.press(e);
     assert.equal(e.defaultPrevented, false);
     stop();
@@ -106,11 +109,24 @@ describe('the binding hands the step to the page, which decides whether it appli
   it('leaves a key pressed in a field to the field', () => {
     const page = stubPage();
     const steps: number[] = [];
-    const stop = bindCardStepKeys(page.target, false, (step) => { steps.push(step); return true; });
-    const e = press('k', false, { target: inTextarea });
-    page.press(e);
+    const stop = bindCardStepKeys(page.target, (step) => { steps.push(step); return true; });
+    for (const key of ['ArrowUp', 'ArrowDown']) {
+      const e = press(key, { target: inTextarea });
+      page.press(e);
+      assert.equal(e.defaultPrevented, false);
+    }
     assert.deepEqual(steps, []);
-    assert.equal(e.defaultPrevented, false);
+    stop();
+  });
+
+  it('hands the page one step for a held key', () => {
+    const page = stubPage();
+    const steps: number[] = [];
+    const stop = bindCardStepKeys(page.target, (step) => { steps.push(step); return true; });
+    page.press(press('ArrowDown'));
+    page.press(press('ArrowDown', { repeat: true }));
+    page.press(press('ArrowDown', { repeat: true }));
+    assert.deepEqual(steps, [1]);
     stop();
   });
 });
