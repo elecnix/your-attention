@@ -87,8 +87,9 @@ async function run(): Promise<void> {
       const c = cpu.get(id);
       const open = sample.openRequest ? cpu.get(sample.openRequest) : undefined;
       // The open before a sealed operation counts with it. A missing figure for either leaves the sample without one.
-      const missing = !c || (sample.openRequest !== undefined && !open);
-      samples.push({ ...sample, cpuMs: missing ? undefined : (c?.cpuMs ?? 0) + (open?.cpuMs ?? 0), killed: (c?.killed ?? false) || (open?.killed ?? false) });
+      // parseTail keeps only events that carry a numeric cpuTime, so an entry here always has a figure.
+      const cpuMs = c && (sample.openRequest === undefined || open) ? c.cpuMs + (open?.cpuMs ?? 0) : undefined;
+      samples.push({ ...sample, cpuMs, killed: (c?.killed ?? false) || (open?.killed ?? false) });
     }
   }
   const acct = account();

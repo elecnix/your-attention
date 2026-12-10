@@ -33,7 +33,7 @@ function workflowPermissions(text: string): string[] {
   if (start < 0) return [];
   // To the next top-level key, so a blank line or a comment inside the block hides nothing.
   const rest = text.slice(start + '\npermissions:\n'.length);
-  const end = rest.search(/^\S/m);
+  const end = rest.search(/^[^\s#]/m);
   return (end < 0 ? rest : rest.slice(0, end)).split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
 }
 
@@ -79,6 +79,7 @@ describe('the triggers', () => {
     assert.notDeepEqual(workflowPermissions(WORKFLOW.replace('contents: read', 'contents: write')), ['contents: read']);
     assert.deepEqual(workflowPermissions(WORKFLOW.replace('\npermissions:\n  contents: read\n', '\n')), [], 'a missing block is no pass');
     assert.deepEqual(workflowPermissions(WORKFLOW.replace('permissions:\n  contents: read\n', 'permissions:\n  contents: read\n\n  # a note\n  id-token: write\n')), ['contents: read', 'id-token: write'], 'a blank line hides nothing');
+    assert.deepEqual(workflowPermissions(WORKFLOW.replace('permissions:\n  contents: read\n', 'permissions:\n  contents: read\n# a note at column 0\n  id-token: write\n')), ['contents: read', 'id-token: write'], 'a comment at column 0 hides nothing');
   });
 });
 
@@ -184,6 +185,14 @@ describe('the token', () => {
     const down = /download-artifact@[^\n]*\n\s+with:\n\s+name: ([^\n]+)/.exec(job())![1];
     assert.equal(up, down);
     assert.match(job('measure'), /needs: build/);
+  });
+});
+
+describe('the workflow above its jobs', () => {
+  it('names no credential and sets no env, so no job inherits one, the build job above all', () => {
+    const above = commands(WORKFLOW.slice(0, WORKFLOW.indexOf('\njobs:\n')));
+    assert.doesNotMatch(above, /secrets\.|cloudflare_(api_token|account_id|measure_token)|\n(env|defaults):/i);
+    assert.match('name: x\nenv:\n  CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_MEASURE_TOKEN }}\n', /secrets\.|\nenv:/, 'the pattern would catch a top-level env');
   });
 });
 

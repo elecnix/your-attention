@@ -88,10 +88,13 @@ describe('the verdict', () => {
       assert.match(v.reasons.join(' '), new RegExp(`first ${op} after a lock.*101\\.0 ms`));
     }
   });
-  it('compares the medians of the repetitions, so one slow run does not decide', () => {
-    const s = [1, 2, 3, 4, 5].map((r) => sample('state', true, r, { cpuMs: r === 1 ? 400 : 20 }));
-    const b = [1, 2, 3, 4, 5].map((r) => sample('state', false, r, { cpuMs: 10 }));
-    assert.equal(verdict([...s, ...b, ...pairs({}).filter((x) => x.op !== 'state')]).pass, true);
+  it('compares the medians of the repetitions, so one slow run does not decide and a mean would fail', () => {
+    const others = pairs({}).filter((x) => x.op !== 'state');
+    const run = (sealed: number[]): boolean => verdict([...sealed.map((c, r) => sample('state', true, r, { cpuMs: c })), ...[0, 1, 2, 3, 4].map((r) => sample('state', false, r, { cpuMs: 10 })), ...others]).pass;
+    // The mean of these is 196, 186 over the baseline, and the median is 20.
+    assert.equal(run([900, 20, 20, 20, 20]), true);
+    // The median is 150, and the mean is 90, which a regression to the mean would pass.
+    assert.equal(run([150, 150, 150, 0, 0]), false);
   });
   it('fails on a kill, on a 5xx, and on a request that has no CPU figure', () => {
     assert.equal(verdict([...ok, sample('search', true, 0, { killed: true })]).pass, false);
