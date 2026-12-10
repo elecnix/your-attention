@@ -637,6 +637,17 @@ function linkLines(field: Field): string[] {
   return field.markdown ? markdownLines(field) : literalLines(field);
 }
 
+/** True when a link target opens the pull request at `address`, or a page under it such as its files. The scheme, a
+ * leading www and the letter case are the writer's choice, and GitHub serves them all. */
+function opensPullRequest(href: string, address: string): boolean {
+  let link: URL;
+  try { link = new URL(href); } catch { return false; }
+  const want = new URL(address);
+  const path = link.pathname.toLowerCase();
+  const base = want.pathname.toLowerCase();
+  return /^https?:$/.test(link.protocol) && link.hostname.toLowerCase().replace(/^www\./, '') === want.hostname && (path === base || path.startsWith(`${base}/`));
+}
+
 /** Every pull-request reference and every address on the card must draw as a link. Pure, with no command and no
  * config beyond the policy, because it reads the card with the same renderer the page draws it with. */
 export function linksCheck(card: Card, cfg: ExampleConfig): CheckReport {
@@ -647,7 +658,7 @@ export function linksCheck(card: Card, cfg: ExampleConfig): CheckReport {
   for (const pr of cardPullRequests(card, { tag: true })) {
     const [ref, address] = [prRef(pr), prAddress(pr)];
     // Only a link the page draws opens anything: an address in a fenced block, or in a field that draws no Markdown, does not.
-    const opens = fields.some((f) => f.markdown && drawn(f.text).links.some((href) => href.startsWith(address) && !/^\d/.test(href.slice(address.length))));
+    const opens = fields.some((f) => f.markdown && drawn(f.text).links.some((href) => opensPullRequest(href, address)));
     if (!opens && !lines.some((l) => l.split(ref).slice(1).some((rest) => !/^\d/.test(rest)))) lines.push(`text: the card is about ${ref}, and nothing on it opens that pull request. Add [${ref}](${address}).`);
   }
   return { check: 'Links', sections: section('Links', cfg.policy.linksNotClickable, lines) };
