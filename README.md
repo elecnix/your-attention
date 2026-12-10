@@ -320,7 +320,7 @@ Answer cards on the inbox page. Each answer reaches its agent within a second, o
 An agent's recommendation shows inside the option it recommends, under a **Recommended** tag, so you read the pick once. The agent marks that option with `recommended: true`, or starts its recommendation with the option's label, as in "Go ahead. The key is read-only." A recommendation that matches no option keeps its own box above the options.
 
 ```sh
-your-attention version          # the release and commit of this build, like --version
+your-attention version          # the release and the short commit of this build, like --version
 your-attention status           # the inbox on this machine, its files, and this machine's pairings
 your-attention clear            # clears the cards you answered or that closed; search finds them for 30 days
 your-attention reset --yes      # removes every card, answer and file; tokens and templates stay

@@ -26,15 +26,16 @@ async function info(build = nodeBuild(), prefix = '/v1'): Promise<{ status: numb
 }
 
 describe('the line --version prints', () => {
-  it('holds the release and the commit that GET /v1/info reports for the same build', async () => {
+  it('holds the release and the first 8 characters of the commit that GET /v1/info reports', async () => {
     const { body } = await info();
     const line = versionLine(nodeBuild());
-    assert.equal(line, body.commit === undefined ? String(body.version) : `${String(body.version)} (${String(body.commit)})`);
+    assert.equal(line, body.commit === undefined ? String(body.version) : `${String(body.version)} (${String(body.commit).slice(0, 8)})`);
     assert.doesNotMatch(line, /\n/);
   });
 
   it('is the release alone when the build knows no commit', () => {
     assert.equal(versionLine({ version: '1.2.3' }), '1.2.3');
+    assert.equal(versionLine({ version: '1.2.3', commit: '1d1e498a0123456789abcdef0123456789abcdef' }), '1.2.3 (1d1e498a)');
   });
 });
 
