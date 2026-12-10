@@ -647,7 +647,7 @@ export function linksCheck(card: Card, cfg: ExampleConfig): CheckReport {
   for (const pr of cardPullRequests(card, { tag: true })) {
     const [ref, address] = [prRef(pr), prAddress(pr)];
     const opens = fields.some((f) => new RegExp(`${address.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\d)`).test(f.text));
-    if (!opens && !lines.some((l) => l.includes(ref))) lines.push(`text: the card is about ${ref}, and nothing on it opens that pull request. Add [${ref}](${address}).`);
+    if (!opens && !lines.some((l) => l.split(ref).slice(1).some((rest) => !/^\d/.test(rest)))) lines.push(`text: the card is about ${ref}, and nothing on it opens that pull request. Add [${ref}](${address}).`);
   }
   return { check: 'Links', sections: section('Links', cfg.policy.linksNotClickable, lines) };
 }

@@ -717,6 +717,7 @@ describe('the example triage agent checks that every reference renders as a link
     // A bare reference already has its own finding, with the same fix: one line, not two.
     assert.equal(links({ ...about, text: 'Merge acme/api#42 once CI passes.' }).length, 1);
     assert.deepEqual(links({ ...about, text: 'About [another](https://github.com/acme/api/pull/421).' }).length, 1, 'pull 421 is not pull 42');
+    assert.equal(links({ ...about, text: 'Merge acme/api#421 once CI passes.' }).length, 2, 'the finding for pull 421 does not stand in for pull 42');
   });
 
   it('follows the policy: a card goes back for Links, then passes with the finding as advice, or ignores it', async () => {
