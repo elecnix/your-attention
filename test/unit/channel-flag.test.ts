@@ -182,6 +182,6 @@ describe('the sentence a post ends with in a session whose channel is off', () =
 
   it('says what the session gets: no answer outside herdr, and a late one typed into its pane inside it', () => {
     assert.equal(channelOffNote(plugin, false), `This session started without a channels option for this plugin, so answers will not arrive here. Start Claude Code with ${dev}=plugin:your-attention@elecnix-plugins to receive them.`);
-    assert.equal(channelOffNote(undefined, true), `This session started without a channels option for this plugin, so each answer arrives late, typed into this herdr pane. Start Claude Code with ${dev}=server:your-attention to receive answers as channel events.`);
+    assert.equal(channelOffNote(undefined, true), `This session started without a channels option for this plugin, so each answer arrives late, typed into this herdr pane, and not at all while the pane has a draft or no input box. Start Claude Code with ${dev}=server:your-attention to receive answers as channel events.`);
   });
 });

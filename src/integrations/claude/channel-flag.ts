@@ -132,7 +132,7 @@ export function channelOffNote(pluginRoot: string | undefined, inPane: boolean):
   const why = 'This session started without a channels option for this plugin';
   const option = channelOption(pluginRoot);
   return inPane
-    ? `${why}, so each answer arrives late, typed into this herdr pane. Start Claude Code with ${option} to receive answers as channel events.`
+    ? `${why}, so each answer arrives late, typed into this herdr pane, and not at all while the pane has a draft or no input box. Start Claude Code with ${option} to receive answers as channel events.`
     : `${why}, so answers will not arrive here. Start Claude Code with ${option} to receive them.`;
 }
 
