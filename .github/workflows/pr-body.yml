@@ -9,6 +9,12 @@ permissions:
   contents: read
   pull-requests: read
 
+# An edit or a push makes the older run's verdict moot. pr-body is a required check in the ruleset of main, so the
+# workflow has no path filter: every pull request has a body to check.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   pr-body:
     runs-on: ubuntu-latest
@@ -23,4 +29,43 @@ jobs:
         run: scripts/check-vale-styles.sh
       - uses: elecnix/gh-pr-body-action@08c74dc0736abe295e90d6363abd55cf7ea63ef3  # v1.2.1
         with:
-          prose-fail: 'true'
+          # The action's prose step downloads Vale on every run, from the release CDN that answered 618 in issue #389.
+          # This job lints the body itself, with Vale from the actions cache.
+          prose: 'false'
+      # The two steps below run when the format check fails too, so one run reports both kinds of finding.
+      - name: install vale
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/setup-vale
+      - name: the body follows the prose rules
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        # The body is read again rather than taken from the event, so a rerun checks the body as it is now. A body a
+        # bot wrote, or an empty one, is skipped, as the action's own prose step did. Vale's report quotes the body,
+        # which its author controls, so workflow commands are off while it prints.
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d)
+          gh api "repos/$REPO/pulls/$PR" > "$dir/pr.json"
+          if [[ $(jq -r '.user.type' "$dir/pr.json") == Bot ]]; then
+            echo "prose: skipped, a bot wrote the body"
+            exit 0
+          fi
+          jq -r '.body // ""' "$dir/pr.json" > "$dir/body.md"
+          if [[ -z $(tr -d '[:space:]' < "$dir/body.md") ]]; then
+            echo "prose: the body is empty, so there is nothing to lint"
+            exit 0
+          fi
+          resume=$(openssl rand -hex 16)
+          echo "::stop-commands::$resume"
+          status=0
+          scripts/check-pr-body-prose.sh "$dir/body.md" || status=$?
+          echo "::$resume::"
+          if ((status > 1)); then
+            echo "::error::The prose check could not run, so the body has no verdict."
+          elif ((status == 1)); then
+            echo "::error::The body does not follow the prose rules in .vale.ini. Reproduce with scripts/check-pr-body-prose.sh on a copy of it."
+          fi
+          exit "$status"

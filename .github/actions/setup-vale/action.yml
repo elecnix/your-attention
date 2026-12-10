@@ -1,0 +1,35 @@
+name: setup-vale
+description: >-
+  Puts Vale on PATH from the actions cache, keyed on its version and the SHA-256 of its release tarball. On a miss it
+  downloads the tarball once, and the checksum is checked before anything is unpacked. On a hit it reads no network.
+
+# The version and the checksum are here and nowhere else, so a bump is one edit of these two defaults. A caller never
+# passes them. The checksum is the line for vale_<version>_Linux_64-bit.tar.gz in the release's
+# vale_<version>_checksums.txt.
+inputs:
+  version:
+    description: The Vale release.
+    required: false
+    default: '3.20.0'
+  sha256:
+    description: The SHA-256 of vale_<version>_Linux_64-bit.tar.gz.
+    required: false
+    default: 'f59e7030c5d4ace6cf915497d0d076a1699d61e876142765963237e6867c9712'
+
+runs:
+  using: composite
+  steps:
+    # No restore-keys: a partial key would restore another version's tarball, which the checksum then refuses.
+    - name: restore the Vale tarball
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+      with:
+        path: ${{ runner.temp }}/vale-tarball
+        key: vale-${{ inputs.version }}-Linux_64-bit-${{ inputs.sha256 }}
+    - name: install Vale ${{ inputs.version }}
+      shell: bash
+      env:
+        VALE_VERSION: ${{ inputs.version }}
+        VALE_SHA256: ${{ inputs.sha256 }}
+        VALE_CACHE_DIR: ${{ runner.temp }}/vale-tarball
+        VALE_BIN_DIR: ${{ runner.temp }}/vale-bin
+      run: bash "$GITHUB_ACTION_PATH/install.sh"

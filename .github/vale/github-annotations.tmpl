@@ -1,0 +1,4 @@
+{{- /* Each alert as a GitHub workflow command, so the run shows it on the line it names. The prose job passes this file to vale's output flag. */ -}}
+{{- range .Files}}{{- $path := .Path -}}{{- range .Alerts -}}
+::{{ if eq .Severity "error" }}error{{ else if eq .Severity "warning" }}warning{{ else }}notice{{ end }} file={{ $path }},line={{ .Line }},col={{ index .Span 0 }},title={{ .Check }}::{{ .Message | replace "%" "%25" | replace "\r" "%0D" | replace "\n" "%0A" }}
+{{ end -}}{{- end -}}

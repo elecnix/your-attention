@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# A newer push makes the older run's verdict moot. Both job names are required checks in the ruleset of main, so the
+# workflow has no path filter: a pull request that skipped it would wait for those checks for ever.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   vale:
     runs-on: ubuntu-latest
@@ -19,18 +25,16 @@ jobs:
         # No package is declared, so nothing fetches a rule. A missing style
         # would otherwise report once per file instead of naming the directory.
         run: scripts/check-vale-styles.sh
-      - uses: errata-ai/vale-action@518a9136acc6e6668ce7c00d367051e0941e87ff  # v3.0.0
-        with:
-          version: 3.20.0
-          # The action syncs unless told otherwise. Nothing is declared to
-          # fetch, and the rules are vendored in .github/vale/styles.
-          sync: 'false'
-          files: '["README.md", "AGENTS.md", "PRINCIPLES.md", "SPEC.md"]'
-          fail_on_error: true
-          # Warnings are advice. Reporting them all passes GitHub's limit on
-          # annotations, so CI reports errors only.
-          min_alert_level: error
-          filter_mode: nofilter
+      # Vale comes from the actions cache, keyed on its version and checksum (issue #389). vale-action downloaded Vale
+      # and reviewdog from GitHub's release CDN on every run, so this job runs Vale itself and prints each alert as a
+      # workflow command, which GitHub shows on the line it names.
+      - name: install vale
+        uses: ./.github/actions/setup-vale
+      - name: the documents follow the prose rules
+        # Warnings are advice. Reporting them all passes GitHub's limit on annotations, so CI reports errors only.
+        run: >-
+          vale --no-global --config .vale.ini --minAlertLevel=error --output=.github/vale/github-annotations.tmpl
+          README.md AGENTS.md PRINCIPLES.md SPEC.md
 
   # The pre-pr task checks a pull request body with scripts/check-pr-body-prose.sh.
   # A body named without .md once reported 0 alerts there because Vale gave it no
@@ -39,26 +43,13 @@ jobs:
   pr-body-check:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      VALE_VERSION: 3.20.0
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
         with:
           persist-credentials: false
       - name: install vale
-        # vale-action leaves its binary off PATH, so this job installs the same
-        # release and checks it against the release's checksums.
-        run: |
-          set -euo pipefail
-          base="https://github.com/errata-ai/vale/releases/download/v${VALE_VERSION}"
-          tarball="vale_${VALE_VERSION}_Linux_64-bit.tar.gz"
-          dir="$RUNNER_TEMP/vale"
-          mkdir -p "$dir"
-          curl -fsSLo "$dir/$tarball" "$base/$tarball"
-          curl -fsSLo "$dir/checksums.txt" "$base/vale_${VALE_VERSION}_checksums.txt"
-          (cd "$dir" && grep " $tarball\$" checksums.txt | sha256sum -c -)
-          tar -xzf "$dir/$tarball" -C "$dir" vale
-          echo "$dir" >> "$GITHUB_PATH"
+        # From the actions cache, keyed on the version and the checksum: a hit downloads nothing (issue #389).
+        uses: ./.github/actions/setup-vale
       - name: the vendored styles are here
         # The rules are in .github/vale/styles and .vale.ini declares no package,
         # so only this checkout can tell a missing copy from a clean body.
