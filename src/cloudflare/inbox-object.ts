@@ -205,9 +205,10 @@ export class InboxObject {
    * connected through the lock are attached, and the cards whose expiry passed while it was locked expire now, each at
    * its own moment, before any route reads them. */
   private async openWith(key: Uint8Array<ArrayBuffer>): Promise<boolean> {
-    const wasLocked = this.vault.locked;
-    if (!(await this.vault.open(key))) return false;
-    if (!wasLocked) return true;
+    // Two opens can overlap at the await inside `vault.open`: only the one that unlocked the store builds the inbox and
+    // attaches the sockets, so a socket never stays on an inbox that another open replaced.
+    const opened = await this.vault.open(key);
+    if (opened !== 'opened') return opened === 'open';
     this.ctx.storage.sql.exec("DELETE FROM seal WHERE k = 'told'");
     this.inbox = this.makeInbox();
     this.handle = this.makeHandler();

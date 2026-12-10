@@ -16,10 +16,12 @@ test('a key reads back from its 43-character base64url form, and nothing else re
   assert.equal(parseInboxKey(`${text}=`), undefined);
   assert.equal(parseInboxKey(text.replace(/.$/, '+')), undefined);
   assert.equal(parseInboxKey(42), undefined);
-  // The last character carries two spare bits, which must be clear: another letter there is another text for the same key.
-  const last = text.at(-1)!;
-  const other = 'ABCD'.includes(last) ? 'B' : 'A';
-  if (other !== last) assert.equal(parseInboxKey(text.slice(0, 42) + other) === undefined || encodeKey(parseInboxKey(text.slice(0, 42) + other)!) === text.slice(0, 42) + other, true);
+  // The last character carries two spare bits, which must be clear: the same significant bits with a spare bit set
+  // would be another text for the same key.
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  const last = alphabet.indexOf(text.at(-1)!);
+  assert.equal(last % 4, 0, 'a key\'s own text leaves both spare bits clear');
+  for (const spare of [1, 2, 3]) assert.equal(parseInboxKey(text.slice(0, 42) + alphabet[last + spare]), undefined);
 });
 
 test('a value sealed under a key opens under the same key and place', async () => {

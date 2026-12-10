@@ -233,20 +233,20 @@ export class SealedStorage implements Storage {
     return true;
   }
 
-  /** Open a sealed inbox with its key: derive the keys and compare the key check, and open no row. A wrong key returns
-   * false and changes nothing. */
-  async open(key: Uint8Array<ArrayBuffer>): Promise<boolean> {
+  /** Open a sealed inbox with its key: derive the keys and compare the key check, and open no row. 'opened' when this
+   * call unlocked it, 'open' when it was open already, as after an open that finished during this one's await, and
+   * 'refused' for a wrong key, which changes nothing. Only the call that unlocked it builds the inbox again. */
+  async open(key: Uint8Array<ArrayBuffer>): Promise<'opened' | 'open' | 'refused'> {
     const stored = this.check();
-    if (stored === undefined || !same(stored, rowKeyCheck(key))) return false;
-    if (this.mode === 'open') return true;
+    if (stored === undefined || !same(stored, rowKeyCheck(key))) return 'refused';
+    if (this.mode === 'open') return 'open';
     const fileKeys = await InboxKeys.derive(key);
-    // Another open may have finished during the await.
-    if ((this.mode as Mode) === 'open') return true;
+    if ((this.mode as Mode) === 'open') return 'open';
     this.forget();
     this.rowKeys = RowKeys.derive(key);
     this.fileKeys = fileKeys;
     this.mode = 'open';
-    return true;
+    return 'opened';
   }
 
   // ---- one row ----

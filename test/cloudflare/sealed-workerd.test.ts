@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { encodeKey } from '../../src/core/store-seal.ts';
-import { ROOT, WRANGLER, env, freePort } from './wrangler-dev.ts';
+import { ROOT, WRANGLER, bearer, env, freePort } from './wrangler-dev.ts';
 
 const persist = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-sealed-'));
 const shell = process.platform === 'win32';
@@ -51,7 +51,7 @@ describe('a sealed inbox on workerd', () => {
     const made = (await (await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'sealed-code-0123456789ab' }) })).json()) as { url: string; login: string };
     const token = decodeURIComponent(made.login.split('#token=')[1] ?? '');
     const at = (b: string) => made.url.replace(/^http:\/\/[^/]+/, b);
-    const call = (b: string, method: string, route: string, body?: unknown) => fetch(`${at(b)}${route}`, { method, headers: { authorization: `Bearer ${token}`, 'x-your-attention': '1' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const call = (b: string, method: string, route: string, body?: unknown) => bearer(at(b), token)(method, route, body);
     const key = encodeKey(crypto.getRandomValues(new Uint8Array(32)));
     assert.equal((await call(base, 'POST', 'v1/key', { key })).status, 204);
     assert.equal((await call(base, 'POST', 'v1/cards', { id: 'w1', agent: 's1', title: 'sealed on workerd', options: [{ id: 'o1', label: 'Yes' }] })).status, 201);

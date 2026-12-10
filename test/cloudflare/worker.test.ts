@@ -10,7 +10,7 @@ import WebSocket from 'ws';
 import { Client } from '../../src/client.ts';
 import { newPinKey, pinKey } from '../../src/core/pin.ts';
 import type { AgentEvent } from '../../src/core/types.ts';
-import { ROOT, WRANGLER, env, freePort } from './wrangler-dev.ts';
+import { ROOT, WRANGLER, bearer, env, freePort } from './wrangler-dev.ts';
 
 const persist = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-wrangler-'));
 let dev: ChildProcess;
@@ -282,7 +282,7 @@ describe('the hosted Cloudflare build', () => {
     const res = await fetch(`${inbox}/v1/pair`, { method: 'POST', body: JSON.stringify({ name: 'reference spawner', role: 'spawner', hosts: ['hawthorne'] }) });
     assert.equal(res.status, 201);
     const { id } = (await res.json()) as { id: string };
-    const ownerCall = (method: string, route: string, body?: unknown) => fetch(`${inbox}${route}`, { method, headers: { authorization: `Bearer ${owner}`, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const ownerCall = bearer(inbox, owner);
     assert.equal((await ownerCall('POST', `/v1/cards/pair-${id}/answer`, { values: { choice: 'approve' } })).status, 200);
     const token = ((await (await fetch(`${inbox}/v1/pair/${id}`)).json()) as { token: string }).token;
     const dial = async () => {

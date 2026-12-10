@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { FakeSocket, call, init, openSocket, runtime } from './object-harness.ts';
 import { encodeKey } from '../../src/core/store-seal.ts';
+import { newPinKey, pinKey } from '../../src/core/pin.ts';
 
 const { LOCKED_FRAME } = await import('../../src/cloudflare/inbox-object.ts');
 const { PURGE_AFTER_MS } = await import('../../src/core/inbox.ts');
@@ -54,6 +55,15 @@ function readableFields(rt: ReturnType<typeof runtime>): Record<string, Set<stri
   return seen;
 }
 
+/** An agent token, from a pairing the owner approves. */
+async function agentToken(obj: Parameters<typeof call>[0], owner: string): Promise<string> {
+  const { id } = (await (await call(obj, 'POST', '/v1/pair', undefined, { name: 'agent laptop' })).json()) as { id: string };
+  assert.equal((await call(obj, 'POST', `/v1/cards/pair-${id}/answer`, owner, { values: { choice: 'approve' } })).status, 200);
+  const { token } = (await (await call(obj, 'GET', `/v1/pair/${id}`)).json()) as { token?: string };
+  assert.ok(token, 'the approved pairing hands out its token');
+  return token;
+}
+
 async function sealed(extra: Record<string, unknown> = {}) {
   const rt = runtime(extra);
   const obj = rt.make();
@@ -71,12 +81,27 @@ describe('a sealed hosted inbox', () => {
     assert.deepEqual(await info(obj), { ...(await info(obj)), sealed: false, locked: false });
   });
 
+  it('opens a locked inbox that has a PIN for a browser without an unlock token, which then unlocks with the PIN', async () => {
+    const { rt, obj: first, owner, key } = await sealed();
+    assert.equal((await call(first, 'PUT', '/v1/pin', owner, await newPinKey('1357'))).status, 200);
+    const obj = rt.make();
+    const page = (method: string, path: string, body?: unknown, unlock?: string) => obj.fetch(new Request(`https://inbox${path}`, { method, headers: { cookie: `ya_token=${encodeURIComponent(owner)}`, 'x-your-attention': '1', ...(unlock ? { 'x-your-attention-unlock': unlock } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) }));
+    assert.equal((await page('GET', '/v1/state')).status, 428);
+    assert.equal((await page('POST', '/v1/key/open', { key })).status, 204);
+    assert.equal((await page('GET', '/v1/state')).status, 423, 'the PIN gate still holds once the key opened the inbox');
+    const { salt, iterations } = (await (await page('GET', '/v1/pin')).json()) as { salt: string; iterations: number };
+    const unlocked = await page('POST', '/v1/unlock', { key: await pinKey('1357', salt, iterations) });
+    assert.equal(unlocked.status, 200);
+    const { unlock } = (await unlocked.json()) as { unlock: string };
+    assert.equal((await page('GET', '/v1/state', undefined, unlock)).status, 200);
+  });
+
   it('seals for the owner only, takes only a key of 32 bytes, and refuses a second seal', async () => {
     const rt = runtime();
     const obj = rt.make();
     const owner = await init(obj);
-    const agent = ((await (await call(obj, 'POST', '/v1/cards', owner, { kind: 'system', request: 'token', name: 'a1', role: 'agent' })).json()) as { secret?: string }).secret;
-    if (agent) assert.equal((await call(obj, 'POST', '/v1/key', agent, { key: newKey() })).status, 403);
+    const agent = await agentToken(obj, owner);
+    assert.equal((await call(obj, 'POST', '/v1/key', agent, { key: newKey() })).status, 403);
     assert.equal((await call(obj, 'POST', '/v1/key', owner, { key: 'short' })).status, 400);
     assert.equal((await call(obj, 'POST', '/v1/key', owner, { key: `${newKey()}A` })).status, 400);
     assert.equal((await call(obj, 'POST', '/v1/key', owner, { key: newKey() })).status, 204);
@@ -185,6 +210,19 @@ describe('a sealed hosted inbox', () => {
     assert.equal((await call(woken, 'POST', '/v1/cards', owner, { id: 'after', agent: 's1', title: 'after the open', options: [{ id: 'o1', label: 'Yes' }] })).status, 201);
     await call(woken, 'POST', '/v1/cards/after/answer', owner, { values: { choice: 'o1' } });
     assert.ok(held.events().some((e) => e.card?.id === 'after'), 'the socket that stayed connected gets the answer after the open');
+  });
+
+  it('builds the inbox once when two opens overlap, so a socket kept through the lock hears the answer', async () => {
+    const { rt, obj, owner, key } = await sealed();
+    assert.equal((await openSocket(obj, 'agent=s1', owner)).status, 200);
+    const held = rt.sockets[0]!;
+    const woken = rt.make();
+    const opens = await Promise.all([call(woken, 'POST', '/v1/key/open', owner, { key }), call(woken, 'POST', '/v1/key/open', owner, { key })]);
+    assert.deepEqual(opens.map((r) => r.status), [204, 204]);
+    held.sent = [];
+    assert.equal((await call(woken, 'POST', '/v1/cards', owner, { id: 'both', agent: 's1', title: 'after two opens', options: [{ id: 'o1', label: 'Yes' }] })).status, 201);
+    await call(woken, 'POST', '/v1/cards/both/answer', owner, { values: { choice: 'o1' } });
+    assert.ok(held.events().some((e) => e.card?.id === 'both'), 'the socket kept through the lock gets the answer after two opens');
   });
 
   it('opens no row to open the inbox, and only the rows of a card it closes for an expiry that passed', async (t) => {
