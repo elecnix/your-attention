@@ -6,9 +6,9 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { withTempDir } from './temp-dir.ts';
 import { commands, workflowJobs } from './workflow.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
@@ -23,6 +23,8 @@ const workflowDir = path.join(ROOT, '.github', 'workflows');
 const workflows = (): [string, string][] =>
   fs.readdirSync(workflowDir).filter((name) => name.endsWith('.yml')).map((name) => [name, read(path.join(workflowDir, name))]);
 const workflow = (name: string): string => read(path.join(workflowDir, `${name}.yml`));
+/** The part of a workflow above its jobs: its triggers, permissions and concurrency. */
+const header = (name: string): string => workflow(name).split('\njobs:\n')[0]!;
 
 /** The default of one input of the setup-vale action. */
 const input = (text: string, name: string): string | undefined =>
@@ -76,8 +78,7 @@ describe('the prose jobs take vale from a cache keyed on its version and checksu
 
   it('cancels a superseded run of each prose workflow', () => {
     for (const name of ['prose', 'pr-body']) {
-      const header = workflow(name).split('\njobs:\n')[0]!;
-      assert.match(header, /\nconcurrency:\n(?: {2}.*\n)*? {2}cancel-in-progress: true\n/, `${name}.yml has no concurrency group`);
+      assert.match(header(name), /\nconcurrency:\n(?: {2}.*\n)*? {2}cancel-in-progress: true\n/, `${name}.yml has no concurrency group`);
     }
   });
 });
@@ -125,14 +126,7 @@ describe('the install script', { skip: NO_BASH }, () => {
     };
   };
 
-  const withRoot = (body: (root: string) => void) => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'setup-vale-'));
-    try {
-      body(root);
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  };
+  const withRoot = (body: (root: string) => void) => withTempDir('setup-vale-', body);
 
   it('uses a cached tarball whose checksum matches, and calls no curl', () => withRoot((root) => {
     const { tarball, sha } = fixture(root, '9.9.9');
@@ -180,17 +174,14 @@ describe('the prose job reports each alert on the line it names', () => {
   const noVale = spawnSync('vale', ['--version']).status === 0 ? false : 'vale is not installed here';
 
   it('prints an error as a workflow command, and exits non-zero', { skip: noVale }, () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vale-annotations-'));
-    try {
+    withTempDir('vale-annotations-', (root) => {
       const doc = path.join(root, 'doc.md');
       fs.writeFileSync(doc, '# Notes\n\nThe change is a game-changer, 50% of the way.\n');
       const r = spawnSync('vale', ['--no-global', '--config', path.join(ROOT, '.vale.ini'), '--minAlertLevel=error',
         `--output=${path.join(ROOT, '.github', 'vale', 'github-annotations.tmpl')}`, doc], { encoding: 'utf8' });
       assert.equal(r.status, 1, `vale exited ${r.status} on an error: ${r.stderr}`);
       assert.match(r.stdout, new RegExp(`^::error file=${doc.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&')},line=3,col=\\d+,title=ai-tells\\.\\w+::`, 'm'));
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true });
-    }
+    });
   });
 });
 
@@ -235,8 +226,7 @@ describe('the required prose checks keep their names', () => {
 
   it('runs on every pull request, with no path filter', () => {
     for (const name of ['prose', 'pr-body']) {
-      const header = workflow(name).split('\njobs:\n')[0]!;
-      assert.doesNotMatch(header, /paths(-ignore)?:/, `${name}.yml filters on paths, so a required check could never report`);
+      assert.doesNotMatch(header(name), /paths(-ignore)?:/, `${name}.yml filters on paths, so a required check could never report`);
     }
   });
 });
