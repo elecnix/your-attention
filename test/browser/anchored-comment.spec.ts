@@ -106,6 +106,11 @@ const form = (page: Page) => page.getByRole('dialog', { name: 'Comment on the se
 const marks = (page: Page) => page.locator('.anchors .mark-key');
 /** What the page underlines as remarks, as the text of each range the highlight holds. */
 const underlined = (page: Page, name = 'remark') => page.evaluate((name) => [...((CSS.highlights.get(name) as unknown as Set<Range>) ?? [])].map((r) => r.toString()), name);
+/** Where the first remark's underline starts: the text of its node, the offset in it, and whether a table cell holds it. */
+const underlineStart = (page: Page) => page.evaluate(() => {
+  const r = [...((CSS.highlights.get('remark') as unknown as Set<Range>) ?? [])][0];
+  return r ? { text: r.startContainer.textContent ?? '', offset: r.startOffset, inCell: !!r.startContainer.parentElement?.closest('td') } : undefined;
+});
 /** The remarks as quote and text, without the context around each quote, which one test checks on its own. */
 const plain = (list: { quote: string; text: string }[] | undefined) => list?.map(({ quote, text }) => ({ quote, text }));
 /** Put the pointer over a word of a remark's quote. */
@@ -221,10 +226,10 @@ test('a remark on words the card says twice underlines the place the person sele
   await icon(page).click();
   await form(page).getByRole('textbox').fill('The release can wait until Monday.');
   await form(page).getByRole('button', { name: 'Add comment' }).click();
-  const second = () => page.evaluate(() => {
-    const r = [...((CSS.highlights.get('remark') as unknown as Set<Range>) ?? [])][0];
-    return !!r && r.startContainer.textContent!.lastIndexOf('Friday') === r.startOffset;
-  });
+  const second = async () => {
+    const start = await underlineStart(page);
+    return !!start && start.text.lastIndexOf('Friday') === start.offset;
+  };
   await expect.poll(second).toBe(true);
   // The page keeps the context with the remark, so a reload underlines the same place.
   await page.reload();
@@ -744,11 +749,7 @@ test('a remark an older page wrote on table cells underlines the cells, not a pa
   await page.evaluate((id) => localStorage.setItem(`remarks:${id}`, JSON.stringify([{ quote: 'Ana Ready', prefix: 'Step Owner Status Back up ', suffix: ' Migrate Bilal Waiting', text: 'Ana is away.' }])), card.id);
   await page.reload();
   await focus(page, card.title);
-  const inCell = () => page.evaluate(() => {
-    const r = [...((CSS.highlights.get('remark') as unknown as Set<Range>) ?? [])][0];
-    return r ? !!r.startContainer.parentElement?.closest('td') : undefined;
-  });
-  await expect.poll(inCell).toBe(true);
+  await expect.poll(async () => (await underlineStart(page))?.inCell).toBe(true);
 });
 
 test('a remark over two paragraphs keeps the line between them, and finds its words after a revision', async ({ page }) => {
