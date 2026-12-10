@@ -117,6 +117,8 @@ describe('your-attention subscribe', { timeout: TEST_MS }, () => {
       assert.match(r.out, /Answer webhooks\n\s+x\s+an entry this report cannot read/);
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
+      // close() waits for every connection to end, and a keep-alive one from the CLI may not, so drop them first.
+      other.closeAllConnections();
       await new Promise<void>((closed) => other.close(() => closed()));
     }
   });
