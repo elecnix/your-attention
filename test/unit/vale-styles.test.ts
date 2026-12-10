@@ -36,13 +36,12 @@ describe('the prose rules come from the repository, never from a download', () =
     assert.match(ini, /vendored/i, '.vale.ini does not say that the styles are vendored');
   });
 
-  it('runs no vale sync in a workflow, and turns it off where a vale action would run it', () => {
+  it('runs no vale sync in a workflow, and uses no vale action, which would run it by default', () => {
     for (const name of fs.readdirSync(path.join(ROOT, '.github', 'workflows'))) {
       const body = fs.readFileSync(path.join(ROOT, '.github', 'workflows', name), 'utf8');
       assert.doesNotMatch(body, /\bvale\s+sync\b/, `${name} runs vale sync, which downloads a package`);
+      assert.doesNotMatch(body, /errata-ai\/vale-action/, `${name} uses vale-action, which syncs unless told otherwise`);
     }
-    assert.match(workflow('prose'), /^\s+sync: 'false'$/m,
-      'the vale action syncs by default; it must be told that every style is already here');
   });
 
   it('checks the vendored styles before vale runs, in every job that lints prose', () => {
