@@ -83,10 +83,22 @@ describe('a value the person typed on a secret card', () => {
     assert.deepEqual(short.secrets.env(AGENT), {});
 
     const long = setup({ maxAgeMs: 48 * HOUR });
+    assert.equal(long.secrets.maxAgeMs, GRANT_MAX_MS, 'the session caps it');
     await granted(long);
-    assert.equal(record(long).expiresAt, T0 + GRANT_MAX_MS, 'the inbox caps it');
+    assert.equal(record(long).expiresAt, T0 + GRANT_MAX_MS);
     long.advance(GRANT_MAX_MS);
     assert.deepEqual(long.secrets.env(AGENT), {});
+  });
+
+  it('caps at the inbox a max age past 24 hours that a client posts itself', async () => {
+    const s = setup();
+    // card_post fills the public key, and the card posted straight to the inbox carries that body with 48 hours.
+    await runTool(s.ctx, 'card_post', { id: 'k0', title: 'OpenRouter key?', body: `root = Card([field])\nfield = widget secret ${JSON.stringify({ name: NAME })}` });
+    const { body } = s.inbox.getCard('k0');
+    s.inbox.postCard(agent, { id: 'k1', agent: AGENT, title: 'OpenRouter key?', body, secretMaxAge: 48 * HOUR } as NewCard);
+    assert.equal(s.inbox.getCard('k1').secretMaxAge, GRANT_MAX_MS);
+    await s.inbox.answer('k1', { values: { [NAME]: await sealValue(keyOf(body!), 'sk-test-value') } });
+    assert.equal(s.inbox.listSecrets(agent, AGENT).find((r) => r.card === 'k1')!.expiresAt, T0 + GRANT_MAX_MS, 'the inbox caps it');
   });
 
   it('reads the max age from YOUR_ATTENTION_SECRET_MAX_AGE', () => {
