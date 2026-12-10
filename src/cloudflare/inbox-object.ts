@@ -213,26 +213,37 @@ export class InboxObject {
     this.inbox = this.makeInbox();
     this.handle = this.makeHandler();
     for (const ws of this.ctx.getWebSockets()) if (ws.readyState === SOCKET_OPEN && !this.sockets.has(ws)) this.attach(ws, true);
-    this.expireMissed();
+    const failed = this.expireMissed();
+    if (failed.length) {
+      // A card whose expiry work threw keeps its deadline. This open is the run that left it, so the request's own
+      // schedule finds it stuck and keeps the retry, instead of arming for the moment already past.
+      this.lastAlarmRun = Date.now();
+      await this.schedule(this.lastAlarmRun);
+    }
     if (this.vault.filesPending()) this.ctx.waitUntil?.(this.blobs.sealExisting().catch(() => {}));
     return true;
   }
 
-  /** End what each card clock that passed while the inbox was locked ends, at its own moment. The `live` rows are
-   * readable, so this opens only the rows of the cards whose clock passed, and while the earliest clock the live index
-   * records is still ahead it reads no row at all. */
-  private expireMissed(): void {
+  /** End what each card clock that passed while the inbox was locked ends, at its own moment, and answer the ids of the
+   * cards whose work threw. The `live` rows are readable, so this opens only the rows of the cards whose clock passed,
+   * and while the earliest clock the live index records is still ahead it reads no row at all. */
+  private expireMissed(): string[] {
     const now = Date.now();
-    if (!this.inbox.clockDue(now)) return;
+    if (!this.inbox.clockDue(now)) return [];
     const due = [...new Set(this.vault.list<{ expiry?: number; triage?: number }>('live').flatMap((l) => [l.expiry, l.triage]).filter((t): t is number => typeof t === 'number' && t <= now))].sort((a, b) => a - b);
+    const failed = new Set<string>();
     try {
       for (const t of due) {
         this.clock = t;
-        this.inbox.expireDue();
+        this.inbox.expireDue((card, error) => {
+          failed.add(card);
+          console.log(JSON.stringify({ event: 'expiry-failed', card, at: t, error: (error as Error)?.message || String(error) }));
+        });
       }
     } finally {
       this.clock = undefined;
     }
+    return [...failed];
   }
 
   /** The next moment an open inbox has content work, which a locked alarm reads to know when to tell the sockets. */
@@ -354,14 +365,20 @@ export class InboxObject {
 
   /** A locked inbox's alarm: the next purge, and the moment content work comes due while the sockets have not been
    * told, which waits for the next open. It is never armed for now or for a moment past, so a purge it cannot finish
-   * never wakes the object at once again. */
-  private async scheduleLocked(): Promise<void> {
+   * never wakes the object at once again. A purge deadline that had already passed when the run started did not clear,
+   * so it waits ALARM_RETRY_MS, as an awake inbox's does, and not the floor alone. */
+  private async scheduleLocked(runAt?: number): Promise<void> {
     const now = Date.now();
-    const times = this.vault.tolerate(() => this.inbox.deadlines()).filter((d) => d.kind === 'purge').map((d) => d.at);
+    const purge = this.vault.tolerate(() => this.inbox.deadlines()).filter((d) => d.kind === 'purge').map((d) => d.at);
+    const times = [...purge];
     const work = Number(this.sealNote('work'));
     if (Number.isFinite(work) && this.sealNote('told') === undefined) times.push(work);
     if (!times.length) return;
-    await this.ctx.storage.setAlarm(Math.max(Math.min(...times), now + ALARM_FLOOR_MS, (this.lastAlarmRun ?? -Infinity) + ALARM_FLOOR_MS));
+    const stuck = runAt !== undefined && purge.some((t) => t < runAt);
+    const at = stuck
+      ? Math.max(now + ALARM_RETRY_MS, (this.lastAlarmRun ?? -Infinity) + ALARM_FLOOR_MS)
+      : Math.max(Math.min(...times), now + ALARM_FLOOR_MS, (this.lastAlarmRun ?? -Infinity) + ALARM_FLOOR_MS);
+    await this.ctx.storage.setAlarm(at);
   }
 
   /** The purge of a locked inbox. Its record deletes run before its first await, so they all run inside `tolerate`; the
@@ -566,7 +583,7 @@ export class InboxObject {
         await this.stage('purge', () => this.lockedPurge());
         await this.stage('tell', () => this.tellLocked(runAt));
       } finally {
-        await this.scheduleLocked();
+        await this.scheduleLocked(runAt);
       }
       return;
     }

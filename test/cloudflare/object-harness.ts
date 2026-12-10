@@ -48,10 +48,14 @@ const { InboxObject } = await import('../../src/cloudflare/inbox-object.ts');
 
 export type Obj = InstanceType<typeof InboxObject>;
 
+/** A statement the storage raises on instead of running, as a failed storage call does. `sql` matches the statement,
+ * `bound` names values it must bind, and `times` counts how many matching calls fail, all of them when absent. */
+export interface Fault { sql: RegExp; bound?: unknown[]; times?: number }
+
 /** One inbox's stand-in runtime. `db` is the object's SQLite database, which an operator holding the storage reads.
  * `extra` is read at each `make()`, so a test may change the environment before the next hibernation. With `listClosing`,
  * `getWebSockets()` keeps listing a socket the object closed, as the platform does until the client answers the close. */
-export function runtime(extra: Record<string, unknown> = {}, opts: { listClosing?: boolean } = {}) {
+export function runtime(extra: Record<string, unknown> = {}, opts: { listClosing?: boolean; faults?: Fault[] } = {}) {
   const db = new DatabaseSync(':memory:');
   const sockets: FakeSocket[] = [];
   const socketTags = new Map<FakeSocket, string[]>();
@@ -67,7 +71,12 @@ export function runtime(extra: Record<string, unknown> = {}, opts: { listClosing
     id: { toString: () => 'object-1' },
     storage: {
       // Like SqlStorage.exec: the statement runs at once, and the cursor holds its rows.
-      sql: sqlOn(db, (n, q, b) => { rowsRead += n; if (/\bdocs\b/.test(q) && b.includes('live')) liveRead += n; }),
+      // A fault raises before the statement runs, and the reader counts only statements that returned rows.
+      sql: { exec: (q: string, ...b: unknown[]) => {
+        const fault = (opts.faults ?? []).find((f) => f.sql.test(q) && (f.bound ?? []).every((v) => b.includes(v)) && (f.times ?? 1) > 0);
+        if (fault) { if (fault.times !== undefined) fault.times--; throw new Error('a storage call failed, for a test'); }
+        return sqlOn(db, (n, query, bound) => { rowsRead += n; if (/\bdocs\b/.test(query) && bound.includes('live')) liveRead += n; }).exec(q, ...b);
+      } },
       setAlarm: async (t: number) => { alarm = t; },
     },
     acceptWebSocket: (ws: FakeSocket, tags: string[] = []) => { sockets.push(ws); socketTags.set(ws, tags); },

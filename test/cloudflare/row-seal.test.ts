@@ -27,7 +27,7 @@ test('a row opens only with its key, its place and its bytes, and the error name
   const refused = (run: () => unknown) => assert.throws(run, (e: Error) => e.message === 'a sealed value did not open: the key, its place or its bytes differ');
   refused(() => RowKeys.derive(crypto.getRandomValues(new Uint8Array(32))).open(ad, sealed));
   refused(() => rows.open(valuePlace('object-1', 'cards', 'row-2'), sealed));
-  const changed = sealed.slice();
+  const changed = new Uint8Array(sealed);
   changed[20] = changed[20]! ^ 1;
   refused(() => rows.open(ad, changed));
   assert.equal(rows.opened, 0);

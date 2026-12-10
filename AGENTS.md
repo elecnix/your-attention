@@ -137,7 +137,7 @@ flowchart TB
   PERSON -- "approves on a signed-in page" --> INBOX
   INBOX -- "GET /v1/pair/id: token, once, and K sealed to the public key the request sent when the approval carried it" --> CLIENT
   BROWSER -- "POST /v1/key, owner, once: K, which seals every stored value" --> KM
-  CLIENT -- "POST /v1/key/open: K, from any token" --> KM
+  CLIENT -- "POST /v1/key/open: K, from an owner, agent or extension token" --> KM
   BROWSER -- "inside the pairing approval: K sealed to the session's public key" --> INBOX
   BROWSER -- "PIN key, derived in the tab: POST /v1/unlock" --> INBOX
   PK -- "an assertion over a one-time challenge: POST /v1/unlock/passkey" --> INBOX

@@ -21,9 +21,10 @@ const fixture: [string, string][] = [
   ['c9', 'deploy deploy deploy'],
   ['c10', 'Ünïcode NAÏVE résumé straße'],
   ['c11', 'йод и ёлка, ἄλφα and ά'],
+  ['c12', 'ΟΔΟΣ λόγος ΣΟΦΟΣ'],
 ];
 
-const queries = ['deploy', 'release', 'rel', 'deploy release', 'staging deploy', 'cafe', 'resume', 'naive', 'deploy-script', 'script', 'sqlite', 'nothing here', '"quoted"', 'Release', 'restart nginx', 'straße', 'pull 42', 'a', 'иод', 'йод', 'елка', 'ёлка', 'α', 'ά', 'αλφα'];
+const queries = ['deploy', 'release', 'rel', 'deploy release', 'staging deploy', 'cafe', 'resume', 'naive', 'deploy-script', 'script', 'sqlite', 'nothing here', '"quoted"', 'Release', 'restart nginx', 'straße', 'pull 42', 'a', 'иод', 'йод', 'елка', 'ёлка', 'α', 'ά', 'αλφα', 'οδοσ', 'οδος', 'ΟΔΟΣ', 'λογοσ', 'λογος', 'σοφοσ'];
 
 test('the search in memory finds the cards the full-text table finds, in the same order', () => {
   const fts = table();

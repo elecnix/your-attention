@@ -5211,15 +5211,18 @@ export class Inbox {
 
   /** End what a card's clock ends: a triage that waited too long, and a card past its expiry with no answer. The sweep
    * calls it, and so does a sealed hosted inbox at its open, at each expiry moment that passed while it was locked. */
-  expireDue(): void {
+  expireDue(onError?: (card: string, error: unknown) => void): void {
     const now = this.now();
     // No clock of any card comes before the earliest one, so while it is ahead there is nothing to read.
     if (!this.clockDue(now)) return;
     // The cards a clock still ends, which is the rows that carry one, and not every card the inbox has kept. Each card
     // this ends drops the record, so the next reader records the clocks that are left.
     for (const row of this.store.list<LiveCard>('live')) {
-      // The row holds each moment, so a card whose clocks are still ahead costs no read.
-      if ((row.triage ?? Infinity) <= now || (row.expiry ?? Infinity) <= now) this.expireCard(row.id, now);
+      // The row holds each moment, so a card whose clocks are still ahead costs no read. A reader of every card, such
+      // as an open, hands one failure to `onError` and goes on to the next card, so one card cannot hold back another.
+      if ((row.triage ?? Infinity) <= now || (row.expiry ?? Infinity) <= now) {
+        try { this.expireCard(row.id, now); } catch (e) { if (!onError) throw e; onError(row.id, e); }
+      }
     }
   }
 

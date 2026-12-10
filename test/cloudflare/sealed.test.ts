@@ -2,7 +2,7 @@
 // "Hibernation" builds a new object on the same storage, which is how the object forgets the key.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { FakeSocket, call, init, openSocket, runtime } from './object-harness.ts';
+import { FakeSocket, call, init, openSocket, runtime, type Fault } from './object-harness.ts';
 import { encodeKey } from '../../src/core/store-seal.ts';
 import { newPinKey, pinKey } from '../../src/core/pin.ts';
 
@@ -64,8 +64,8 @@ async function agentToken(obj: Parameters<typeof call>[0], owner: string): Promi
   return token;
 }
 
-async function sealed(extra: Record<string, unknown> = {}) {
-  const rt = runtime(extra);
+async function sealed(extra: Record<string, unknown> = {}, opts: Parameters<typeof runtime>[1] = {}) {
+  const rt = runtime(extra, opts);
   const obj = rt.make();
   const owner = await init(obj);
   const key = newKey();
@@ -243,6 +243,45 @@ describe('a sealed hosted inbox', () => {
     assert.ok(rt.liveRead() - before > 0);
     const card = ((await (await call(obj, 'GET', '/v1/cards/later', owner)).json()) as { card: { closed?: { kind: string; at: number } } }).card;
     assert.deepEqual(card.closed && { kind: card.closed.kind, at: card.closed.at }, { kind: 'expired', at: 1_000_000_000 + 3_600_000 });
+  });
+
+  it('opens the inbox when an expiry throws, ends the cards that come after it, and retries the one that failed', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
+    const faults: Fault[] = [];
+    const { rt, obj: first, owner, key } = await sealed({}, { faults });
+    const card = (id: string, expiresAt: number) => ({ id, agent: 's1', title: id, options: [{ id: 'o1', label: 'Yes' }], expiresAt });
+    await call(first, 'POST', '/v1/cards', owner, card('bad', 1_000_030_000));
+    await call(first, 'POST', '/v1/cards', owner, card('good', 1_000_060_000));
+    // The first card's row cannot be read at either missed moment, which is the failure an open has to survive.
+    faults.push({ sql: /^SELECT value FROM docs WHERE collection = \? AND id = \?/, bound: ['cards', 'bad'], times: 2 });
+    t.mock.timers.setTime(1_000_070_000);
+    let obj = rt.make();
+    assert.equal((await call(obj, 'POST', '/v1/key/open', owner, { key })).status, 204, 'the key still opens the inbox');
+    const closed = async (o: Obj, id: string) => ((await (await call(o, 'GET', `/v1/cards/${id}`, owner)).json()) as { card: { closed?: { kind: string } } }).card.closed?.kind;
+    assert.equal(await closed(obj, 'good'), 'expired', 'a card after the failing one still ends');
+    assert.equal(await closed(obj, 'bad'), undefined, 'the card whose read failed is left for the retry');
+    const at = rt.alarm();
+    assert.ok(at !== undefined && at >= Date.now() + 60_000, `the retry is ${at === undefined ? 'missing' : `${(at - Date.now()) / 1000} s away`}`);
+    // The failed work did not disappear: the next open ends the card, as the awake sweep would.
+    obj = rt.make();
+    assert.equal((await call(obj, 'POST', '/v1/key/open', owner, { key })).status, 204);
+    assert.equal(await closed(obj, 'bad'), 'expired');
+  });
+
+  it('retries a locked purge that did not clear after a minute, not after the floor', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
+    const faults: Fault[] = [];
+    const { rt, obj: first, owner, key } = await sealed({}, { faults });
+    await call(first, 'POST', '/v1/cards', owner, { id: 'old', agent: 's1', title: 'cleared long ago', options: [{ id: 'o1', label: 'Yes' }] });
+    await call(first, 'POST', '/v1/cards/old/answer', owner, { values: { choice: 'o1' } });
+    assert.equal((await call(first, 'POST', '/v1/archive', owner)).status, 200);
+    t.mock.timers.setTime(1_000_000_000 + PURGE_AFTER_MS + 1);
+    const obj = rt.make();
+    // The purge cannot remove the card's record, so its deadline survives the run.
+    faults.push({ sql: /^DELETE FROM docs WHERE collection = \? AND id = \?/, bound: ['cleared', 'old'] });
+    await obj.alarm();
+    const at = rt.alarm();
+    assert.ok(at !== undefined && at >= Date.now() + 60_000, `the next alarm is ${at === undefined ? 'missing' : `${(at - Date.now()) / 1000} s away`}`);
   });
 
   it('opens no row to open the inbox, and only the rows of a card it closes for an expiry that passed', async (t) => {

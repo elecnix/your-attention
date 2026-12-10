@@ -1,16 +1,15 @@
 // A sealed inbox on workerd itself, where node:crypto's synchronous AES-256-GCM, HMAC and HKDF seal and open each row:
 // seal, then restart wrangler dev on the same storage so the object starts without its key, then open and read back.
 import assert from 'node:assert/strict';
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { encodeKey } from '../../src/core/store-seal.ts';
-import { ROOT, WRANGLER, bearer, env, freePort } from './wrangler-dev.ts';
+import { bearer, freePort, runWrangler, startWrangler } from './wrangler-dev.ts';
 
 const persist = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-sealed-'));
-const shell = process.platform === 'win32';
 let dev: ChildProcess | undefined;
 
 
@@ -18,7 +17,7 @@ let dev: ChildProcess | undefined;
 async function start(): Promise<string> {
   const port = await freePort();
   let out = '';
-  dev = spawn(WRANGLER, ['dev', '--local', '--ip', '127.0.0.1', '--port', String(port), '--var', 'MODE:hosted', '--var', 'INBOX_ID_SECRET:test-address-key', '--persist-to', persist, '--show-interactive-dev-session=false'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'], shell });
+  dev = startWrangler(['dev', '--local', '--ip', '127.0.0.1', '--port', String(port), '--var', 'MODE:hosted', '--var', 'INBOX_ID_SECRET:test-address-key', '--persist-to', persist, '--show-interactive-dev-session=false']);
   dev.stdout?.on('data', (d) => { out += String(d); });
   dev.stderr?.on('data', (d) => { out += String(d); });
   const end = Date.now() + 90_000;
@@ -45,8 +44,11 @@ after(async () => {
 
 describe('a sealed inbox on workerd', () => {
   it('seals with node:crypto, starts locked after a restart, and opens to read back what it sealed', async () => {
-    const seed = spawnSync(WRANGLER, ['kv', 'key', 'put', 'invite:sealed-code-0123456789ab', '1 2099-01-01T00:00:00Z', '--binding', 'INVITES', '--local', '--persist-to', persist], { cwd: ROOT, env, encoding: 'utf8', shell });
+    const invite = 'invite:sealed-code-0123456789ab';
+    const seed = runWrangler(['kv', 'key', 'put', invite, '1 2099-01-01T00:00:00Z', '--binding', 'INVITES', '--local', '--persist-to', persist]);
     assert.equal(seed.status, 0, seed.stderr);
+    // The value holds a space, which a shell would split: the store has to read back exactly what the seed wrote.
+    assert.equal(runWrangler(['kv', 'key', 'get', invite, '--binding', 'INVITES', '--local', '--persist-to', persist]).stdout.trim(), '1 2099-01-01T00:00:00Z');
     let base = await start();
     const made = (await (await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'sealed-code-0123456789ab' }) })).json()) as { url: string; login: string };
     const token = decodeURIComponent(made.login.split('#token=')[1] ?? '');
