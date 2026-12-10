@@ -106,6 +106,11 @@ const form = (page: Page) => page.getByRole('dialog', { name: 'Comment on the se
 const marks = (page: Page) => page.locator('.anchors .mark-key');
 /** What the page underlines as remarks, as the text of each range the highlight holds. */
 const underlined = (page: Page, name = 'remark') => page.evaluate((name) => [...((CSS.highlights.get(name) as unknown as Set<Range>) ?? [])].map((r) => r.toString()), name);
+/** Where the first remark's underline starts: the text of its node, the offset in it, and whether a table cell holds it. */
+const underlineStart = (page: Page) => page.evaluate(() => {
+  const r = [...((CSS.highlights.get('remark') as unknown as Set<Range>) ?? [])][0];
+  return r ? { text: r.startContainer.textContent ?? '', offset: r.startOffset, inCell: !!r.startContainer.parentElement?.closest('td') } : undefined;
+});
 /** The remarks as quote and text, without the context around each quote, which one test checks on its own. */
 const plain = (list: { quote: string; text: string }[] | undefined) => list?.map(({ quote, text }) => ({ quote, text }));
 /** Put the pointer over a word of a remark's quote. */
@@ -183,7 +188,7 @@ test('a drag over the text offers the icon, and the form opens at the selection'
   const prefix = TEXT.slice(0, TEXT.indexOf(quote)).slice(-32);
   const suffix = TEXT.slice(TEXT.indexOf(quote) + quote.length).slice(0, 32);
   await expect.poll(async () => (await inbox.detail(card.id)).answer?.comments).toEqual([
-    { quote, prefix, suffix, text: 'Who rehearses it, and when?' },
+    { quote, prefix, suffix, where: { field: 'text', kind: 'paragraph' }, text: 'Who rehearses it, and when?' },
   ]);
   // The answer the person reads repeats the quote beside the remark, so what the agent reads is on the card. The page
   // opens the next card as the answer lands, so the receipt is read by opening the card again, once its row reads as
@@ -191,7 +196,7 @@ test('a drag over the text offers the icon, and the form opens at the selection'
   const row = page.locator('.queue .q', { hasText: card.title });
   await expect(row.locator('.ico.open, .ico.open-filled')).toHaveCount(0);
   await focus(page, card.title);
-  await expect(page.locator('.focus-card .note.ok')).toContainText(`Comment on "…${prefix}{==${quote}==}${suffix}…": Who rehearses it, and when?`);
+  await expect(page.locator('.focus-card .note.ok')).toContainText(`Comment on the text, on "…${prefix}{==${quote}==}${suffix}…": Who rehearses it, and when?`);
   // Nothing waits any more: the words keep a sent remark's underline, and a click on them reads it without changing it.
   await expect(marks(page)).toHaveCount(1);
   await expect.poll(() => underlined(page, 'remark-sent')).toEqual([quote]);
@@ -221,10 +226,10 @@ test('a remark on words the card says twice underlines the place the person sele
   await icon(page).click();
   await form(page).getByRole('textbox').fill('The release can wait until Monday.');
   await form(page).getByRole('button', { name: 'Add comment' }).click();
-  const second = () => page.evaluate(() => {
-    const r = [...((CSS.highlights.get('remark') as unknown as Set<Range>) ?? [])][0];
-    return !!r && r.startContainer.textContent!.lastIndexOf('Friday') === r.startOffset;
-  });
+  const second = async () => {
+    const start = await underlineStart(page);
+    return !!start && start.text.lastIndexOf('Friday') === start.offset;
+  };
   await expect.poll(second).toBe(true);
   // The page keeps the context with the remark, so a reload underlines the same place.
   await page.reload();
@@ -233,7 +238,7 @@ test('a remark on words the card says twice underlines the place the person sele
   await page.getByRole('button', { name: 'Send answer' }).click();
   await expect.poll(async () => (await inbox.detail(card.id)).answer?.comments).toEqual([
     // The context comes from the card's text alone: the title above it and the answer form below it are other parts.
-    { quote: 'Friday', prefix: 'Friday is fine for the backup. ', suffix: ' is late for the release.', text: 'The release can wait until Monday.' },
+    { quote: 'Friday', prefix: 'Friday is fine for the backup. ', suffix: ' is late for the release.', where: { field: 'text', kind: 'paragraph' }, text: 'The release can wait until Monday.' },
   ]);
 });
 
@@ -624,6 +629,7 @@ test('a table in a card body takes a remark too', async ({ page }) => {
   await expect.poll(() => underlined(page)).toEqual(['Back up']);
   await page.getByRole('button', { name: 'Send answer' }).click();
   await expect.poll(async () => plain((await inbox.detail(id)).answer?.comments)).toEqual([{ quote: 'Back up', text: 'Ana is away that week.' }]);
+  expect((await inbox.detail(id)).answer?.comments?.[0]?.where).toEqual({ field: 'body', kind: 'table', row: 1, column: 'Step' });
 });
 
 test('a remark says so when the agent revises away the text it quotes', async ({ page }) => {
@@ -643,8 +649,159 @@ test('a remark says so when the agent revises away the text it quotes', async ({
   await expect.poll(async () => plain((await inbox.detail(card.id)).answer?.comments)).toEqual([{ quote: 'Ship on Thursday', text: 'Not this week.' }]);
 });
 
+/** Two tables that say the same words, under two headings, as one card's text. */
+const TWO_TABLES = [
+  'The rollout, step by step.',
+  '',
+  '## Staging',
+  '',
+  '| Step | Owner | Status |',
+  '| --- | --- | --- |',
+  '| Back up | Ana | Ready |',
+  '| Migrate | Bilal | Waiting |',
+  '',
+  '## Production',
+  '',
+  '| Step | Owner | Status |',
+  '| --- | --- | --- |',
+  '| Back up | Ana | Ready |',
+  '| Migrate | Bilal | Waiting |',
+].join('\n');
+/** The second table of TWO_TABLES, under Production. */
+const PRODUCTION = '.focus-card .card-text table:nth-of-type(2)';
+const STAGING = '.focus-card .card-text table:nth-of-type(1)';
+/** Two paragraphs, which a selection crosses. */
+const TWO_PARAGRAPHS = 'First, we back up the database.\n\nThen we migrate it during the quiet hour.';
+/** One paragraph of 2,600 characters, no stretch of which repeats: each sentence names its own number. */
+const LONG = Array.from({ length: 200 }, (_, i) => `Step ${String(i + 1).padStart(3, '0')} is ok.`).join(' ').slice(0, 2600).trim();
+
+/** Each remark the inbox stored for a card, as its quote and its place. */
+const sentPlaces = async (id: string) => (await inbox.detail(id)).answer?.comments?.map(({ quote, where }) => ({ quote, where }));
+/** The remark over the end of row 1 and row 2 of the Production table, as the inbox stores it. */
+const TWO_ROWS = { quote: 'Ready\nMigrate | Bilal', where: { field: 'text', under: 'Production', kind: 'table', row: 1, column: 'Status', rowEnd: 2, columnEnd: 'Owner' } };
+
+/** Select `needle` in `selector`, as a phone's handles or a drag leave it, and add a remark through the icon. */
+async function remarkOn(page: Page, selector: string, needle: string, text: string, tap = false): Promise<void> {
+  // The end of the words goes to the middle of the screen first, where a person who drags a handle has it: a scroll takes
+  // the icon away, and the icon hangs below that end, so a tap that had to scroll to it would find it gone.
+  const end = await char(page, selector, needle, 'last');
+  await page.evaluate((y) => window.scrollBy(0, y - innerHeight / 2), end.y);
+  await setSelection(page, selector, needle);
+  await expect(icon(page)).toBeVisible();
+  if (tap) await icon(page).tap();
+  else await icon(page).click();
+  await form(page).getByRole('textbox').fill(text);
+  await form(page).getByRole('button', { name: 'Add comment' }).click();
+  await expect(form(page)).toBeHidden();
+}
+
+test('a remark on table cells keeps the cells apart and says which table, row and column', async ({ page }) => {
+  const card = await openCard(page, TWO_TABLES);
+  await remarkOn(page, PRODUCTION, 'AnaReady', 'Ana is away in production.');
+  await remarkOn(page, STAGING, 'AnaReady', 'Ana is fine on staging.');
+  await expect.poll(() => underlined(page)).toEqual(['AnaReady', 'AnaReady']);
+  // A selection over two rows keeps one line for each.
+  await remarkOn(page, PRODUCTION, 'ReadyMigrateBilal', 'Two rows.');
+  // The underlines are found again from the quote after a reload, as the page wrote it.
+  await page.reload();
+  await focus(page, card.title);
+  await expect.poll(async () => (await underlined(page)).length).toBe(3);
+  await page.getByRole('button', { name: 'Send answer' }).click();
+  await expect.poll(async () => (await inbox.detail(card.id)).answer?.comments?.length).toBe(3);
+  const comments = (await inbox.detail(card.id)).answer!.comments!;
+  expect(comments.map((c) => [c.quote, c.where])).toEqual([
+    ['Ana | Ready', { field: 'text', under: 'Production', kind: 'table', row: 1, column: 'Owner', columnEnd: 'Status' }],
+    ['Ana | Ready', { field: 'text', under: 'Staging', kind: 'table', row: 1, column: 'Owner', columnEnd: 'Status' }],
+    [TWO_ROWS.quote, TWO_ROWS.where],
+  ]);
+  // The suffix follows the real end of the selection, past its cell.
+  expect(comments[0]!.suffix).toBe('\nMigrate | Bilal | Waiting');
+  // The answer the person reads names each place, so the two tables read as two lines.
+  const row = page.locator('.queue .q', { hasText: card.title });
+  await expect(row.locator('.ico.open, .ico.open-filled')).toHaveCount(0);
+  await focus(page, card.title);
+  const note = page.locator('.focus-card .note.ok');
+  await expect(note).toContainText('Comment on the text, under "Production", table row 1, columns "Owner" to "Status", on "');
+  await expect(note).toContainText('Comment on the text, under "Staging", table row 1, columns "Owner" to "Status", on "');
+});
+
+test('a remark from a table header into the rows below it says the row it ends in', async ({ page }) => {
+  const card = await openCard(page, TWO_TABLES);
+  await remarkOn(page, PRODUCTION, 'StatusBack up', 'Header and first row.');
+  await page.getByRole('button', { name: 'Send answer' }).click();
+  await expect.poll(() => sentPlaces(card.id)).toEqual([
+    { quote: 'Status\nBack up', where: { field: 'text', under: 'Production', kind: 'table', column: 'Status', rowEnd: 1, columnEnd: 'Step' } },
+  ]);
+});
+
+test('a button named after a quote keeps no half of an emoji where it cuts the quote', async ({ page }) => {
+  // The 40th code unit of the quote is the first half of the emoji, where the name cuts it.
+  const quote = `${'w'.repeat(39)}😀 and then more words`;
+  await openCard(page, `${quote} after it.`);
+  await remarkOn(page, '.focus-card .card-text', quote, 'Long name.');
+  const name = await marks(page).first().getAttribute('aria-label');
+  expect(name).toBe(`Edit the comment on "${'w'.repeat(39)}…"`);
+});
+
+test('a remark an older page wrote on table cells underlines the cells, not a paragraph that says the same words', async ({ page }) => {
+  const card = await openCard(page, ['Ana Ready is the name of the playbook.', '', '| Step | Owner | Status |', '| --- | --- | --- |', '| Back up | Ana | Ready |', '| Migrate | Bilal | Waiting |'].join('\n'));
+  // A page before quotes kept their cells read every cell bar as a space, so its remark quotes the two cells as "Ana Ready".
+  await page.evaluate((id) => localStorage.setItem(`remarks:${id}`, JSON.stringify([{ quote: 'Ana Ready', prefix: 'Step Owner Status Back up ', suffix: ' Migrate Bilal Waiting', text: 'Ana is away.' }])), card.id);
+  await page.reload();
+  await focus(page, card.title);
+  await expect.poll(async () => (await underlineStart(page))?.inCell).toBe(true);
+});
+
+test('a remark over two paragraphs keeps the line between them, and finds its words after a revision', async ({ page }) => {
+  const card = await openCard(page, TWO_PARAGRAPHS);
+  await remarkOn(page, '.focus-card .card-text', 'database.Then we migrate', 'Not in that order.');
+  await expect.poll(() => underlined(page)).toEqual(['database.Then we migrate']);
+  await page.reload();
+  await focus(page, card.title);
+  await expect.poll(() => underlined(page)).toEqual(['database.Then we migrate']);
+  // The agent revises other words of the card: the remark still finds its own.
+  await inbox.agent.patch(card.id, [{ old: 'quiet hour', new: 'night shift' }], 'text');
+  await expect(page.locator('.focus-card .card-text')).toContainText('night shift');
+  await expect.poll(() => underlined(page)).toEqual(['database.Then we migrate']);
+  await page.getByRole('button', { name: 'Send answer' }).click();
+  await expect.poll(() => sentPlaces(card.id))
+    .toEqual([{ quote: 'database.\nThen we migrate', where: { field: 'text', kind: 'paragraph' } }]);
+});
+
+test('a remark on a long paragraph keeps its two ends and counts the characters between them', async ({ page }) => {
+  const card = await openCard(page, LONG);
+  await remarkOn(page, '.focus-card .card-text', LONG, 'All of it.');
+  await expect.poll(() => underlined(page)).toEqual([LONG]);
+  // The form and the list show the two ends with the count between them, as the agent reads it.
+  await page.reload();
+  await focus(page, card.title);
+  await expect.poll(() => underlined(page)).toEqual([LONG]);
+  await page.getByRole('button', { name: 'Send answer' }).click();
+  await expect.poll(async () => (await inbox.detail(card.id)).answer?.comments?.[0]?.omitted).toBe(LONG.length - 2000);
+  const [c] = (await inbox.detail(card.id)).answer!.comments!;
+  expect(c!.quote).toBe(LONG.slice(0, 1000));
+  expect(c!.quoteEnd).toBe(LONG.slice(-1000));
+  expect(c!.quote.length + c!.omitted! + c!.quoteEnd!.length).toBe(LONG.length);
+});
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test('a remark on table cells, over two paragraphs and on a long paragraph keeps the same quotes as on a laptop', async ({ page }) => {
+    const tables = await openCard(page, TWO_TABLES);
+    await remarkOn(page, PRODUCTION, 'ReadyMigrateBilal', 'Two rows.', true);
+    await page.getByRole('button', { name: 'Send answer' }).click();
+    await expect.poll(() => sentPlaces(tables.id)).toEqual([TWO_ROWS]);
+    const prose = await textCard(TWO_PARAGRAPHS);
+    await inbox.open(page);
+    await focus(page, prose.title);
+    await remarkOn(page, '.focus-card .card-text', 'database.Then we migrate', 'Not in that order.', true);
+    const long = await textCard(LONG);
+    await inbox.open(page);
+    await focus(page, long.title);
+    await remarkOn(page, '.focus-card .card-text', LONG, 'All of it.', true);
+    await expect.poll(() => underlined(page)).toEqual([LONG]);
+  });
 
   test('the icon clears the selection handles and the form fits the screen', async ({ page }) => {
     const card = await textCard();

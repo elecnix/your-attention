@@ -1,4 +1,4 @@
-import type { AnchoredComment, Answer, Card } from '../src/core/types.ts';
+import type { AnchoredComment, Answer, Card, RemarkPlace } from '../src/core/types.ts';
 /** The tooltip and accessible label of the icon button that dismisses a card, which sits at the end of its buttons row. */
 export const DISMISS: string;
 /** What a secret field says in place of its input on a card its agent closed, since a value sealed on it would open in no
@@ -17,8 +17,22 @@ export function parseSource(source: string | undefined): Record<string, { call: 
 /** The picks the card still offers, by option id. */
 export function answerValues(card: Card, values: Record<string, unknown>): Record<string, unknown>;
 /** The answer text for a card's questions: a line per question with its answer, and an indented line per comment. */
+/** The first `n` code units of a text, or one fewer where the cut would split a surrogate pair. */
+export function headOf(text: string, n: number): string;
+/** The last `n` code units of a text, or one fewer where the cut would split a surrogate pair. */
+export function tailOf(text: string, n: number): string;
+/** The longest quote a remark keeps whole. */
+export const MAX_QUOTE: number;
+/** A selection as a remark keeps it: whole up to MAX_QUOTE characters, or its two ends and the count between them. */
+export function cutQuote(quote: string): Pick<AnchoredComment, 'quote' | 'quoteEnd' | 'omitted'>;
+/** A remark's quote as the agent and the person read it: whole when short, or its two ends and the count between them. */
+export function shownQuote(c: Pick<AnchoredComment, 'quote' | 'quoteEnd' | 'omitted'>): string;
 /** A remark's quote inside the words around it, marked as a CriticMarkup highlight, as the agent and the person read it. */
 export function anchoredQuote(c: AnchoredComment): string;
+/** Where a remark is on the card, in words. */
+export function placeWords(where: RemarkPlace): string;
+/** The line a remark reads as, everywhere an answer is shown: the place, the quote in its context, and the remark. */
+export function remarkLine(c: AnchoredComment): string;
 export function questionLines(card: Pick<Card, 'questions'>, values: Record<string, unknown>, ids?: Record<string, string>): string[];
 /** The options each question recommends, by field name, such as {q0: ['SQLite']}. */
 export function questionRecommendations(card: Pick<Card, 'questions'>): Record<string, string[]>;

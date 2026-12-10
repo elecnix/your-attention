@@ -7,7 +7,7 @@ import { Inbox, InboxError } from '../../src/core/inbox.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import type { AnchoredComment, Answer, AnswerEvent, Card, NewCard } from '../../src/core/types.ts';
 import { summarize } from '../../src/core/summary.ts';
-import { describe as describeForPerson } from '../../web/answers.js';
+import { cutQuote, describe as describeForPerson, headOf, remarkLine, tailOf } from '../../web/answers.js';
 import { matchCard, searchTerms } from '../../web/search.js';
 import { httpInbox, withoutIds } from './fixture.ts';
 
@@ -39,6 +39,26 @@ async function stored(comment: AnchoredComment): Promise<AnchoredComment | undef
   return (await inbox.answer('c1', { comments: [comment], by: owner })).comments?.[0];
 }
 
+/** Answer a card of an agent that subscribed a webhook to its answers with these remarks, and give back the event the
+ * webhook received. */
+async function answerThroughWebhook(comments: AnchoredComment[]): Promise<AnswerEvent> {
+  const sent: string[] = [];
+  const fetcher = (async (_url: string | URL | Request, init?: RequestInit) => { sent.push(String(init?.body)); return new Response(null, { status: 200 }); }) as typeof fetch;
+  const inbox = new Inbox(new MemoryStorage(), () => 2_000_000, new MemoryBlobs(), { fetch: fetcher });
+  const agent = { token: 'ta', role: 'agent' } as const;
+  const owner = { token: 'to', role: 'owner' } as const;
+  const subscribe: NewCard = {
+    agent: 'cli:deploy', kind: 'system', title: 'Subscribe',
+    system: { type: 'subscribe', webhook: { url: 'https://example.com/hooks/abc', headers: {} }, events: ['answer'] },
+  };
+  const r = inbox.subscribe(agent, subscribe);
+  await inbox.answer(r.card.id, { values: { choice: 'approve' }, by: owner });
+  inbox.postCard(agent, { id: 'c1', agent: 'cli:deploy', title: 'Ship the migration?', text: TEXT });
+  await inbox.answer('c1', { comments, by: owner });
+  while (inbox.deliveries.size) await Promise.all([...inbox.deliveries]);
+  return JSON.parse(sent[0]!) as AnswerEvent;
+}
+
 describe('a remark anchored to selected text', () => {
   it('stores each quote beside its remark, in the order the page sent them', async () => {
     const { inbox, owner } = setup();
@@ -49,16 +69,15 @@ describe('a remark anchored to selected text', () => {
     assert.equal(inbox.state().states['c1'], 'answered');
   });
 
-  it('keeps the quote as one line of plain text, and the remark as the person typed it', async () => {
+  it('keeps the quote as plain text with its line breaks, and the remark as the person typed it', async () => {
     assert.deepEqual(await stored({ quote: '  Take a backup\n   first, and keep\t a rollback ', text: '  Two lines:\nthe first one counts.  ' }),
-      { quote: 'Take a backup first, and keep a rollback', text: 'Two lines:\nthe first one counts.' });
+      { quote: 'Take a backup\nfirst, and keep a rollback', text: 'Two lines:\nthe first one counts.' });
   });
 
-  it('caps a quote at 200 characters, so a long selection still anchors to its start', async () => {
+  it('keeps a quote of more than 200 characters whole', async () => {
     const long = `${'a clause that goes on and on '.repeat(20)}`.trim();
-    const saved = await stored({ quote: long, text: 'Too long to quote whole.' });
-    assert.equal(saved?.quote.length, 200);
-    assert.equal(saved?.quote, long.slice(0, 200));
+    const saved = await stored({ quote: long, text: 'Long, and still whole.' });
+    assert.equal(saved?.quote, long);
   });
 
   it('refuses a remark with no quote, one with no remark, and more than 20 of them', async () => {
@@ -119,32 +138,15 @@ describe('a remark anchored to selected text', () => {
   });
 
   it('travels with the answer to a webhook, quote and all', async () => {
-    const sent: { body: string }[] = [];
-    const fetcher = (async (_url: string | URL | Request, init?: RequestInit) => {
-      sent.push({ body: String(init?.body) });
-      return new Response(null, { status: 200 });
-    }) as typeof fetch;
-    let t = 2_000_000;
-    const inbox = new Inbox(new MemoryStorage(), () => t, new MemoryBlobs(), { fetch: fetcher });
-    const agent = { token: 'ta', role: 'agent' } as const;
-    const owner = { token: 'to', role: 'owner' } as const;
-    const subscribe: NewCard = {
-      agent: 'cli:deploy', kind: 'system', title: 'Subscribe',
-      system: { type: 'subscribe', webhook: { url: 'https://example.com/hooks/abc', headers: {} }, events: ['answer'] },
-    };
-    const r = inbox.subscribe(agent, subscribe);
-    await inbox.answer(r.card.id, { values: { choice: 'approve' }, by: owner });
-    inbox.postCard(agent, { id: 'c1', agent: 'cli:deploy', title: 'Ship the migration?', text: TEXT });
-    await inbox.answer('c1', { comments: TWO, by: owner });
-    while (inbox.deliveries.size) await Promise.all([...inbox.deliveries]);
-    const ev = JSON.parse(sent[0]!.body) as AnswerEvent;
+    const ev = await answerThroughWebhook(TWO);
     assert.deepEqual(ev.answer.comments, TWO);
   });
 
   it('keeps the words around the quote, as the W3C text quote selector does, so repeated words name their place', async () => {
     const saved = await stored({ quote: 'Friday', prefix: ' on\n the migration on ', suffix: '. Take a backup', text: 'Not this Friday.' });
-    // Whitespace reads as one space, as in the quote, and the space at each edge stays: it is part of the context.
-    assert.deepEqual(saved, { quote: 'Friday', prefix: ' on the migration on ', suffix: '. Take a backup', text: 'Not this Friday.' });
+    // Spaces read as one space, and a line break as one line break, as in the quote. The space at each edge stays: it is
+    // part of the context.
+    assert.deepEqual(saved, { quote: 'Friday', prefix: ' on\nthe migration on ', suffix: '. Take a backup', text: 'Not this Friday.' });
     // The context next to the quote is what tells two places apart, so a long one keeps the characters nearest it.
     const long = await stored({ quote: 'Friday', prefix: `${'x'.repeat(40)}ship on `, suffix: ` evening${'y'.repeat(40)}`, text: 'Long context.' });
     assert.equal(long?.prefix, `${'x'.repeat(24)}ship on `);
@@ -180,5 +182,208 @@ describe('a remark anchored to selected text', () => {
     const bad = await call('POST', '/v1/cards/c1/answer', { token: owner, body: { comments: [{ text: 'Where?' }] } });
     assert.equal(bad.status, 400);
     assert.match((await bad.json() as { error: string }).error, /comment 1: quote/);
+  });
+});
+
+// A remark keeps the whole quote it is about, or says where it cut it, keeps the quote's lines and table cells, and says
+// where on the card it is (#503).
+/** A paragraph of `n` characters, words and spaces, with no two places alike. */
+const paragraph = (n: number): string => Array.from({ length: n }, (_, i) => (i % 7 === 6 ? ' ' : String.fromCharCode(97 + (i % 26)))).join('').slice(0, n);
+
+describe('a remark keeps its whole quote', () => {
+  it('keeps a quote of 1,500 characters whole, with the suffix right after it', async () => {
+    const quote = paragraph(1500).trim();
+    const saved = await stored({ quote, prefix: 'Before it: ', suffix: ' and after it.', text: 'All of it.' });
+    assert.equal(saved?.quote, quote);
+    assert.equal(saved?.quoteEnd, undefined);
+    assert.equal(saved?.omitted, undefined);
+    assert.equal(saved?.suffix, ' and after it.');
+  });
+
+  it('cuts a quote of 5,000 characters into its first and last 1,000, and counts the characters between them', async () => {
+    const quote = `A${paragraph(4998)}Z`;
+    const saved = await stored({ quote, suffix: ' after the real end', text: 'Too long.' });
+    assert.equal(saved?.quote, quote.slice(0, 1000));
+    assert.equal(saved?.quoteEnd, quote.slice(-1000));
+    assert.equal(saved?.omitted, 3000);
+    assert.equal(saved!.quote.length + saved!.omitted! + saved!.quoteEnd!.length, quote.length);
+    // The suffix is what follows the real end, which the page read from the selection.
+    assert.equal(saved?.suffix, ' after the real end');
+  });
+
+  it('never cuts through a character that takes two code units, such as an emoji', async () => {
+    // The 1,000th code unit is the first half of an emoji, and the 1,000th from the end is the second half of another.
+    const quote = `${'a'.repeat(999)}😀${'b'.repeat(3000)}😀${'c'.repeat(999)}`;
+    const saved = await stored({ quote, text: 'Emoji at both cuts.' });
+    assert.deepEqual(cutQuote(quote), { quote: saved?.quote, quoteEnd: saved?.quoteEnd, omitted: saved?.omitted });
+    assert.equal(saved?.quote, 'a'.repeat(999));
+    assert.equal(saved?.quoteEnd, 'c'.repeat(999));
+    assert.equal(saved!.quote.length + saved!.omitted! + saved!.quoteEnd!.length, quote.length);
+    // The agent's line cuts its own two ends the same way.
+    const shown = remarkLine({ quote: `${'a'.repeat(119)}😀${'b'.repeat(400)}`, text: 't' });
+    // No half of a surrogate pair stands alone in it.
+    assert.doesNotMatch(shown, /[\uD800-\uDFFF]/u);
+  });
+
+  it('keeps no half of an emoji at the edge of the context it cuts', async () => {
+    // The 32nd code unit from the quote is the second half of an emoji on each side.
+    const saved = await stored({ quote: 'Friday', prefix: `😀${'p'.repeat(31)}`, suffix: `${'s'.repeat(31)}😀`, text: 'Emoji at the edge.' });
+    assert.equal(saved?.prefix, 'p'.repeat(31));
+    assert.equal(saved?.suffix, 's'.repeat(31));
+  });
+
+  it('cuts a head or a tail of any length, down to one code unit, without half of an emoji', () => {
+    assert.equal(tailOf('x😀', 1), '');
+    assert.equal(tailOf('x😀', 2), '😀');
+    assert.equal(headOf('😀x', 1), '');
+    assert.equal(headOf('😀x', 2), '😀');
+    // A text already cut to the length asked for may end, or start, in half a pair: that half goes too.
+    assert.equal(headOf(`ab${'😀'[0]}`, 3), 'ab');
+    assert.equal(tailOf(`${'😀'[1]}ab`, 3), 'ab');
+  });
+
+  it('cuts on the page the same way the inbox cuts', () => {
+    const quote = `A${paragraph(4998)}Z`;
+    assert.deepEqual(cutQuote(quote), { quote: quote.slice(0, 1000), quoteEnd: quote.slice(-1000), omitted: 3000 });
+    assert.deepEqual(cutQuote(paragraph(2000)), { quote: paragraph(2000) });
+  });
+
+  it('keeps a quote the page already cut, and moves a side over 1,000 characters into the count', async () => {
+    const saved = await stored({ quote: 'h'.repeat(1000), quoteEnd: 't'.repeat(1000), omitted: 3000, text: 'Cut by the page.' });
+    assert.deepEqual([saved?.quote.length, saved?.quoteEnd?.length, saved?.omitted], [1000, 1000, 3000]);
+    const over = await stored({ quote: 'h'.repeat(1200), quoteEnd: 't'.repeat(1100), omitted: 10, text: 'Sides too long.' });
+    assert.deepEqual([over?.quote.length, over?.quoteEnd?.length, over?.omitted], [1000, 1000, 310]);
+  });
+
+  it('refuses a cut without its count, and a count without a cut', async () => {
+    const { inbox, owner } = setup();
+    await assert.rejects(inbox.answer('c1', { comments: [{ quote: 'head', quoteEnd: 'tail', text: 'x' }], by: owner }), rejects(400, /comment 1: omitted/));
+    await assert.rejects(inbox.answer('c1', { comments: [{ quote: 'head', omitted: 5, text: 'x' }], by: owner }), rejects(400, /comment 1: omitted/));
+    await assert.rejects(inbox.answer('c1', { comments: [{ quote: 'head', quoteEnd: 'tail', omitted: 0, text: 'x' }], by: owner }), rejects(400, /comment 1: omitted/));
+    await assert.rejects(inbox.answer('c1', { comments: [{ quote: 'head', quoteEnd: 'tail', omitted: 1.5, text: 'x' }], by: owner }), rejects(400, /comment 1: omitted/));
+  });
+});
+
+describe('a remark keeps the lines and cells of its quote', () => {
+  it('keeps one line break where the selection crossed a block, and collapses spaces and tabs', async () => {
+    const saved = await stored({ quote: '  First  item\t one\n\n  \nSecond item ', prefix: 'List:\n\n', suffix: ' \n Third', text: 'Both items.' });
+    assert.equal(saved?.quote, 'First item one\nSecond item');
+    assert.equal(saved?.prefix, 'List:\n');
+    assert.equal(saved?.suffix, '\nThird');
+  });
+
+  it('keeps the cells of a table row apart with a bar, one line per row', async () => {
+    const saved = await stored({ quote: 'Back up | Ana\nMigrate | Bilal', text: 'Two rows.' });
+    assert.equal(saved?.quote, 'Back up | Ana\nMigrate | Bilal');
+  });
+});
+
+describe('a remark says where on the card it is', () => {
+  const where = { field: 'body', under: 'Rollout', kind: 'table', row: 3, column: 'Owner' } as const;
+
+  it('stores the anchor the page sends', async () => {
+    const saved = await stored({ quote: 'Dana', prefix: 'Notify | ', suffix: '\nVerify', where, text: 'Dana is away.' });
+    assert.deepEqual(saved?.where, where);
+    const span = { field: 'body', kind: 'table', row: 1, column: 'Step', rowEnd: 2, columnEnd: 'Owner' } as const;
+    assert.deepEqual((await stored({ quote: 'Back up | Ana\nMigrate | Bilal', where: span, text: 'Both.' }))?.where, span);
+    // A selection from the header row down into the rows below it has an end row and no start row.
+    const fromHeader = { field: 'body', kind: 'table', column: 'Status', rowEnd: 1, columnEnd: 'Step' } as const;
+    assert.deepEqual((await stored({ quote: 'Status\nBack up', where: fromHeader, text: 'From the header.' }))?.where, fromHeader);
+    for (const kind of ['paragraph', 'heading', 'list', 'code'] as const) {
+      assert.deepEqual((await stored({ quote: 'step', where: { field: 'text', kind }, text: 'x' }))?.where, { field: 'text', kind });
+    }
+    // A form or a field is named as its entry in the field list names it.
+    assert.deepEqual((await stored({ quote: 'step', where: { field: 'q1' }, text: 'x' }))?.where, { field: 'q1' });
+  });
+
+  it('refuses an anchor with an unknown key, a kind outside the list, or a value over its limit', async () => {
+    const { inbox, owner } = setup();
+    const bad = async (w: unknown, message: RegExp) =>
+      assert.rejects(inbox.answer('c1', { comments: [{ quote: 'Dana', where: w, text: 'x' } as never], by: owner }), rejects(400, message));
+    await bad({ field: 'body', offset: 12 }, /comment 1: where\.offset/);
+    await bad({ field: 'body', kind: 'figure' }, /comment 1: where\.kind/);
+    await bad({ field: 'body', under: 'h'.repeat(121) }, /comment 1: where\.under/);
+    await bad({ field: 'body', kind: 'table', column: 'c'.repeat(121) }, /comment 1: where\.column/);
+    await bad({ field: 'body', kind: 'table', row: 0 }, /comment 1: where\.row/);
+    await bad({ field: 'body', kind: 'table', row: 2, rowEnd: 2 }, /comment 1: where\.rowEnd/);
+    await bad({ field: 'body', kind: 'table', rowEnd: 0 }, /comment 1: where\.rowEnd/);
+    await bad({ field: 'body', kind: 'paragraph', row: 2 }, /comment 1: where\.row/);
+    await bad({ kind: 'table' }, /comment 1: where\.field/);
+    await bad({ field: 'f'.repeat(65) }, /comment 1: where\.field/);
+    await bad('body', /comment 1: where/);
+    assert.equal(inbox.state().states['c1'], 'open');
+  });
+
+  it('accepts an answer without an anchor, as an older page sends it', async () => {
+    assert.deepEqual(await stored({ quote: 'step by step', text: 'Fine.' }), { quote: 'step by step', text: 'Fine.' });
+  });
+});
+
+describe('the line the agent reads', () => {
+  it('leads with the place in words, then the quote', () => {
+    assert.equal(remarkLine({ quote: 'Dana', prefix: 'Notify | ', suffix: '\nVerify', text: 'Dana is away.', where: { field: 'body', under: 'Rollout', kind: 'table', row: 3, column: 'Owner' } }),
+      'Comment on the body, under "Rollout", table row 3, column "Owner", on "Notify | {==Dana==}\n  Verify": Dana is away.');
+  });
+
+  it('names every part of the anchor', () => {
+    // Each place, and the words the line gives it before the quote.
+    const places: [NonNullable<AnchoredComment['where']>, string][] = [
+      [{ field: 'title' }, 'the title'],
+      [{ field: 'text', kind: 'paragraph' }, 'the text'],
+      [{ field: 'recommendation', kind: 'list' }, 'the recommendation, in a list'],
+      [{ field: 'body', under: 'Plan', kind: 'heading' }, 'the body, under "Plan", in a heading'],
+      [{ field: 'body', kind: 'code' }, 'the body, in a code block'],
+      [{ field: 'body', kind: 'table' }, 'the body, in a table'],
+      [{ field: 'body', kind: 'table', column: 'Owner' }, 'the body, table, column "Owner"'],
+      [{ field: 'body', kind: 'table', row: 1, column: 'Step', rowEnd: 2, columnEnd: 'Owner' }, 'the body, table rows 1 to 2, columns "Step" to "Owner"'],
+      [{ field: 'q2' }, 'field [q2]'],
+      // An ID that names a member every object inherits is still an ID.
+      [{ field: 'toString' }, 'field [toString]'],
+      [{ field: 'constructor' }, 'field [constructor]'],
+      // A kind the inbox would refuse, read from an older record, adds no words rather than an inherited member.
+      [{ field: 'body', kind: 'toString' as never }, 'the body'],
+      [{ field: 'body', kind: 'table', column: 'Owner', rowEnd: 1 }, 'the body, table header to row 1, column "Owner"'],
+      [{ field: 'body', kind: 'table', column: 'Status', columnEnd: 'Owner' }, 'the body, table, columns "Status" to "Owner"'],
+      [{ field: 'body', kind: 'table', column: 'Step', rowEnd: 2, columnEnd: 'Owner' }, 'the body, table header to row 2, columns "Step" to "Owner"'],
+    ];
+    for (const [where, words] of places) assert.equal(remarkLine({ quote: 'x', text: 't', where }), `Comment on ${words}, on "x": t`);
+  });
+
+  it('reads as it does today for a remark without an anchor', () => {
+    assert.equal(remarkLine({ quote: 'Friday', text: 'Not Friday.' }), 'Comment on "Friday": Not Friday.');
+  });
+
+  it('shows a quote of up to 300 characters whole, and a longer one as its first and last 120 with the count between', () => {
+    const whole = paragraph(300);
+    assert.equal(remarkLine({ quote: whole, text: 't' }), `Comment on "${whole}": t`);
+    const long = paragraph(1720);
+    assert.equal(remarkLine({ quote: long, text: 't' }), `Comment on "${long.slice(0, 120)} [… 1,480 characters …] ${long.slice(-120)}": t`);
+    const cut = cutQuote(`A${paragraph(4998)}Z`);
+    assert.equal(remarkLine({ ...cut, suffix: ' after', text: 't' }), `Comment on "{==${cut.quote.slice(0, 120)} [… 4,760 characters …] ${cut.quoteEnd!.slice(-120)}==} after": t`);
+  });
+
+  it('is the line describeAnswer, the page and the terminal client show for a stored answer', async () => {
+    const { inbox, owner } = setup();
+    const comments: AnchoredComment[] = [
+      { quote: 'Ana', where: { field: 'body', under: 'Staging', kind: 'table', row: 1, column: 'Owner' }, text: 'Away.' },
+      { quote: 'Ana', where: { field: 'body', under: 'Production', kind: 'table', row: 1, column: 'Owner' }, text: 'Away.' },
+      { quote: `A${paragraph(4998)}Z`, text: 'Long.' },
+    ];
+    const saved = await inbox.answer('c1', { comments, by: owner });
+    const lines = saved.comments!.map(remarkLine);
+    // Two tables with the same words read as two places.
+    assert.notEqual(lines[0], lines[1]);
+    const agent = describeAnswer(inbox.getCard('c1'), saved);
+    const person = describeForPerson(inbox.getCard('c1'), saved);
+    for (const line of lines) {
+      assert.ok(agent.includes(line), agent);
+      assert.ok(person.includes(line), person);
+    }
+  });
+
+  it('reaches a webhook with every part the inbox kept', async () => {
+    const quote = `A${paragraph(4998)}Z`;
+    const ev = await answerThroughWebhook([{ quote, where: { field: 'text', kind: 'paragraph' }, text: 'Long.' }]);
+    assert.deepEqual(ev.answer.comments, [{ quote: quote.slice(0, 1000), quoteEnd: quote.slice(-1000), omitted: 3000, where: { field: 'text', kind: 'paragraph' }, text: 'Long.' }]);
   });
 });
