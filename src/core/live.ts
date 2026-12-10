@@ -1,7 +1,7 @@
 // The live index: one row per card that still owes someone something, so a request reads the live work of the inbox
 // instead of its history. `flush` reads the answers that wait, `deadlines()` reads the moments that end a card, and
 // neither grows with the cards already answered, acknowledged or cleared.
-import { WAITING_STATES, cardState, recipient } from './card-state.ts';
+import { cardState, isWaiting, recipient } from './card-state.ts';
 import type { Collection, SearchHit, Storage } from './storage.ts';
 import type { Answer, Card } from './types.ts';
 
@@ -67,7 +67,7 @@ export function liveOf(card: Card, answer: Answer | undefined): LiveCard | undef
     live = true;
   }
   // The system cards the inbox writes itself are never in an agent's open list.
-  if (card.kind !== 'system' && WAITING_STATES.has(cardState(card, answer))) { row.waiting = true; live = true; }
+  if (isWaiting(card, answer)) { row.waiting = true; live = true; }
   const last = card.reassignedFrom?.at(-1);
   if (last?.to && last.noticeReadAt === undefined) { row.notice = { to: last.to, token: card.token ?? '' }; live = true; }
   // Each hand-over the agent that held the card has not heard of, and only while that agent does not hold it again.

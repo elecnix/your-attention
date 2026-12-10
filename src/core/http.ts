@@ -53,6 +53,7 @@ export function filtersFrom(url: URL): SearchFilters {
   const tags = p.getAll('tags').flatMap((t) => t.split(',')).map((t) => t.trim()).filter(Boolean);
   return {
     ...(p.get('answered') === '1' ? { answered: true } : {}),
+    ...(p.get('waiting') === '1' ? { waiting: true } : {}),
     ...(state ? { state: state as SearchFilters['state'] } : {}),
     ...(tags.length ? { tags } : {}),
     ...(agent ? { agent } : {}),
@@ -68,7 +69,7 @@ export function filtersFrom(url: URL): SearchFilters {
  * plain array it used to get, so the old answer stays for every request that names none of these parameters. The
  * `format` marker exists because a plain word search and the old client's request are otherwise identical. */
 export function wantsPage(url: URL): boolean {
-  return url.searchParams.get('format') === 'page' || ['cursor', 'state', 'tags', 'agent', 'since', 'before', 'links', 'triage_feedback'].some((name) => url.searchParams.has(name));
+  return url.searchParams.get('format') === 'page' || ['cursor', 'state', 'waiting', 'tags', 'agent', 'since', 'before', 'links', 'triage_feedback'].some((name) => url.searchParams.has(name));
 }
 /** File types the page shows in place. Any other file is served as a download. */
 const INLINE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/pdf', 'text/plain', 'text/markdown', 'text/csv', 'application/json', 'text/html']);
@@ -544,8 +545,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       const q = url.searchParams.get('q') ?? '';
       const filters = filtersFrom(url);
       // A client from before the paged reply maps over the array, so it keeps that answer.
-      if (!wantsPage(url)) return json(inbox.search(q, filters).results.map(({ card, answer }) => (answer ? { card, answer } : { card })));
-      return json(inbox.search(q, filters));
+      if (!wantsPage(url)) return json(inbox.search(q, filters, me).results.map(({ card, answer }) => (answer ? { card, answer } : { card })));
+      return json(inbox.search(q, filters, me));
     }
     if (method === 'GET' && a === 'triage-feedback') {
       const feedback = url.searchParams.get('triage_feedback');
