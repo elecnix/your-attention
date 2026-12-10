@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
+import type { Card } from '../../src/core/types.ts';
 import { startInbox, type TestInbox } from './inbox.ts';
 
 let inbox: TestInbox;
@@ -125,6 +126,31 @@ test('an Image of an address draws as it did, and no gallery appears for it', as
   const img = page.locator('.card-body img');
   await expect(img).toHaveAttribute('src', `${inbox.server.url}/icon-192.png`);
   await expect(img).toHaveAttribute('alt', 'The inbox icon');
+});
+
+test('a legacy card with two pictures under one name keeps the one its body did not draw', async ({ page }) => {
+  const src = await picture(page, 300, 200);
+  await inbox.agent.post({ id: 'dup', agent: 's-dup', title: 'Two under one name', priority: 'now', attachments: [
+    { src, name: 'chart.png', alt: 'The first chart' },
+    { src, name: 'chart.png', alt: 'The second chart' },
+  ] });
+  // A body stored before the check refused a shared name.
+  const store = inbox.server.inbox['store'];
+  store.put('cards', 'dup', { ...store.get<Card>('cards', 'dup')!, body: 'root = Card([a])\na = Image("The chart", "chart.png")' });
+  await inbox.openCard(page, 'Two under one name');
+  await expect(page.locator('.card-body .body-image img')).toHaveCount(1);
+  await expect(page.locator('.gallery figure')).toHaveCount(1);
+  // The picture the gallery keeps is the one the body did not draw.
+  await expect(page.locator('.gallery img')).toHaveAttribute('alt', 'The second chart');
+});
+
+test('a legacy body that names a file of another type draws its alt text alone, and the file stays', async ({ page }) => {
+  await inbox.agent.post({ id: 'pdf', agent: 's-pdf', title: 'The report', priority: 'now', attachments: [{ src: 'https://example.com/report.pdf', name: 'report.pdf' }] });
+  const store = inbox.server.inbox['store'];
+  store.put('cards', 'pdf', { ...store.get<Card>('cards', 'pdf')!, body: 'root = Card([a])\na = Image("Scan the report", "report.pdf")' });
+  await inbox.openCard(page, 'The report');
+  await expect(page.locator('.body-image-missing')).toHaveText('Scan the report');
+  await expect(page.locator('.file-name')).toContainText('report.pdf');
 });
 
 test('at 390 pixels in the dark theme every picture fits the card, and nothing scrolls inside it', async ({ page }) => {

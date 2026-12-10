@@ -207,7 +207,7 @@ export interface InboxOptions {
   /** Checks each Mermaid diagram before the inbox takes the card. Without it, the inbox takes no card with a diagram. */
   checkDiagram?: DiagramCheck | undefined;
   /** Lists what keeps the page from drawing all of a card body. The inbox refuses a body with any. */
-  checkBody?: ((body: string, attachments: string[]) => string[]) | undefined;
+  checkBody?: ((body: string, attachments: { name: string; type: string }[]) => string[]) | undefined;
   /** What the page draws for a stored body it can't draw whole, or undefined for one it draws whole. */
   fallbackBody?: ((body: string) => Card['bodyFallback']) | undefined;
   /** The posting client checks diagrams and bodies, and the inbox takes them unchecked, as on the hosted service, whose
@@ -663,7 +663,7 @@ export class Inbox {
   private storageReserved = 0;
   private readonly readsPerDay: number | undefined;
   private readonly checkDiagram: DiagramCheck | undefined;
-  private readonly checkBody: ((body: string, attachments: string[]) => string[]) | undefined;
+  private readonly checkBody: ((body: string, attachments: { name: string; type: string }[]) => string[]) | undefined;
   private readonly fallbackBody: ((body: string) => Card['bodyFallback']) | undefined;
   private readonly clientChecks: boolean;
   private readonly shownCardLimit: number | undefined;
@@ -1171,7 +1171,7 @@ export class Inbox {
     }
     // The page drops what it cannot read of a body without a word, so the agent hears it here. An Image names an
     // attachment, so the check reads the attachments the card will hold.
-    const bodyProblems = body === undefined || !this.checkBody || this.clientChecks ? [] : this.checkBody(String(body), pictureNames(attachments ?? []));
+    const bodyProblems = body === undefined || !this.checkBody || this.clientChecks ? [] : this.checkBody(String(body), namedAttachments(attachments ?? []));
     if (bodyProblems.length) throw new InboxError(400, bodyProblemsMessage(bodyProblems));
     const history: CardVersion[] = before
       ? [...(before.history ?? []), { version: before.version, title: before.title, text: before.text, recommendation: before.recommendation, body: before.body, html: before.html, options: before.options, multiple: before.multiple, questions: before.questions, approvals: before.approvals, at: before.updatedAt }].slice(-HISTORY_LIMIT)
@@ -1324,7 +1324,7 @@ export class Inbox {
 
   /** The text, recommendation and body a post or a patch would store, after templates and widgets, without storing anything.
    * A client that checks diagrams and bodies itself reads them here. */
-  preview(caller: Caller, req: { card?: NewCard; id?: string; edits?: { old: string; new: string }[]; field?: string; pullRequests?: PullRequest | PullRequest[] | null }): { text?: string; recommendation?: string; body?: string; attachments: string[] } {
+  preview(caller: Caller, req: { card?: NewCard; id?: string; edits?: { old: string; new: string }[]; field?: string; pullRequests?: PullRequest | PullRequest[] | null }): { text?: string; recommendation?: string; body?: string; attachments: { name: string; type: string }[] } {
     if (caller.role === 'extension') throw new InboxError(403, 'only the client that posts a card can preview it');
     const patched = req.id !== undefined ? this.patched(caller, String(req.id), req.edits ?? [], req.field, req.pullRequests) : undefined;
     const input = patched ? patched.input : req.card;
@@ -1335,7 +1335,7 @@ export class Inbox {
     const named = patched?.card ?? (input.id !== undefined ? this.store.get<Card>('cards', String(input.id)) : undefined);
     const kept = named && (named.token === caller.token || caller.role === 'owner') ? named : undefined;
     const files = Array.isArray(input.attachments) && !patched ? plannedAttachments(input.attachments) : kept?.attachments ?? [];
-    return { text: input.text, recommendation: input.recommendation, body: this.cardBody(input).body, attachments: pictureNames(files) };
+    return { text: input.text, recommendation: input.recommendation, body: this.cardBody(input).body, attachments: namedAttachments(files) };
   }
 
   /** The page could not draw a card it shows: a diagram that mermaid cannot parse, or a body the OpenUI parser reads in part.
@@ -6022,10 +6022,10 @@ function plannedAttachments(files: NewAttachment[]): { name: string; type: strin
   });
 }
 
-/** The names an Image in a body may give: the attachments that are pictures, which the page draws in place, and those
- * whose type the inbox does not know yet, as one given by an address is until the inbox asks it. */
-export function pictureNames(files: { name: string; type?: string }[]): string[] {
-  return files.filter((f) => { const type = attachmentType(f); return /^image\//.test(type) || type === 'application/octet-stream'; }).map((f) => f.name);
+/** Each attachment of a card by name and type, which a body's Image check reads: a name a picture holds draws there, and a
+ * name another attachment holds is refused in its own words. */
+export function namedAttachments(files: { name: string; type?: string }[]): { name: string; type: string }[] {
+  return files.map((f) => ({ name: f.name, type: attachmentType(f) }));
 }
 
 /** The type of a file by its extension, or application/octet-stream for an extension the inbox does not know. */

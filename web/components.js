@@ -333,6 +333,9 @@ const PlainImage = openuiChatLibrary.components.Image.component;
 const drawnImages = new Map();
 const drawnListeners = new Set();
 const drawnKey = (card) => [...(drawnImages.get(card)?.keys() ?? [])].sort().join('\n');
+// An attachment is identified by its id, or by its address when it has none: a legacy card may hold two pictures under
+// one name, and only the file the body drew leaves the gallery.
+const fileKey = (f) => f.id || f.url || f.name;
 function markDrawn(card, name) {
   const names = drawnImages.get(card) ?? new Map();
   names.set(name, (names.get(name) ?? 0) + 1);
@@ -363,7 +366,7 @@ function AttachedImage({ card, file, alt, width }) {
   const [open, setOpen] = React.useState(false);
   const button = React.useRef(null);
   // Before the first paint, so the gallery never shows the picture the body draws.
-  React.useLayoutEffect(() => markDrawn(card, file.name), [card, file.name]);
+  React.useLayoutEffect(() => markDrawn(card, fileKey(file)), [card, file.id, file.url, file.name]);
   const px = Number(width) > 0 ? Math.round(Number(width)) : undefined;
   const title = alt || file.name;
   return h('span', { className: 'body-image' },
@@ -1592,7 +1595,7 @@ export function FileView({ file }) {
 export function Attachments({ files, card }) {
   const drawn = useDrawnImages(card);
   // A picture an Image in the card's body draws shows there, and not a second time here.
-  const images = files.filter((f) => isImage(f.type) && !drawn.has(f.name));
+  const images = files.filter((f) => isImage(f.type) && !drawn.has(fileKey(f)));
   const others = files.filter((f) => !isImage(f.type));
   return h('div', { className: 'attachments' },
     images.length > 0 && h('div', { className: 'gallery' }, images.map((f, i) => h(ImageFigure, { key: i, file: f }))),

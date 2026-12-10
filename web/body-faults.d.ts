@@ -7,5 +7,5 @@ export function bodyFaults(body: string, parsed: Parsed): string[];
 export function fallbackSources(body: string, parsed: Parsed): { partial: string | undefined; whole: string };
 /** The pictures a body draws with Image, wherever they sit in the tree. A prop that is no literal reads as undefined. */
 export function bodyImages(parsed: Parsed): { statement: string; alt: unknown; src: unknown; width: unknown }[];
-/** What keeps an Image from drawing a picture, given the names of the card's attachments that are pictures. */
-export function imageFaults(parsed: Parsed, files: string[]): string[];
+/** What keeps an Image from drawing a picture, given every attachment of the card by name and type. */
+export function imageFaults(parsed: Parsed, files: { name: string; type: string }[]): string[];

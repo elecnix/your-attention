@@ -5,10 +5,11 @@ import { describe, it } from 'node:test';
 import { bodyErrors } from '../../src/adapters/openui-body.ts';
 import { Inbox, InboxError, type Caller } from '../../src/core/inbox.ts';
 import { MemoryStorage } from '../../src/core/storage.ts';
+import type { Card } from '../../src/core/types.ts';
 
 const agent: Caller = { token: 't', role: 'agent' };
 const body = (image: string) => `root = Card([pic])\npic = ${image}`;
-const FILES = ['repo-qr.png', 'before.png'];
+const FILES = [{ name: 'repo-qr.png', type: 'image/png' }, { name: 'before.png', type: 'image/jpeg' }];
 
 describe('the Image component check', () => {
   it('passes an attachment of the card by name, an address, and a width in pixels', () => {
@@ -24,6 +25,37 @@ describe('the Image component check', () => {
     assert.match(errors[0]!, /repo-qrcode\.png/);
     assert.match(errors[0]!, /repo-qr\.png, before\.png/);
     assert.match(bodyErrors(body('Image("QR code", "repo-qr.png")'), []).join('\n'), /repo-qr\.png.*The card has no attachments/);
+  });
+
+  it('says when a name is an attachment of another type, so the agent reads what the card holds', () => {
+    const files = [...FILES, { name: 'report.pdf', type: 'application/pdf' }];
+    const errors = bodyErrors(body('Image("Scan", "report.pdf")'), files);
+    assert.equal(errors.length, 1, errors.join('\n'));
+    assert.match(errors[0]!, /report\.pdf/);
+    assert.match(errors[0]!, /application\/pdf/);
+    assert.match(errors[0]!, /not a picture/);
+    assert.match(errors[0]!, /repo-qr\.png, before\.png/);
+  });
+
+  it('refuses a name that two pictures of the card share, and asks for one to be renamed', () => {
+    const files = [...FILES, { name: 'repo-qr.png', type: 'image/webp' }];
+    const errors = bodyErrors(body('Image("QR", "repo-qr.png")'), files);
+    assert.equal(errors.length, 1, errors.join('\n'));
+    assert.match(errors[0]!, /repo-qr\.png.*2 pictures.*Rename/);
+  });
+
+  it('refuses a new post and a patch of a legacy body that names an attachment of another type', () => {
+    const inbox = new Inbox(new MemoryStorage(), () => 1000, undefined, { checkBody: bodyErrors });
+    const scan = { body: body('Image("Scan", "report.pdf")'), attachments: [{ src: 'https://example.com/report.pdf' }] };
+    assert.throws(() => inbox.postCard(agent, { id: 'p', agent: 's1', title: 'Scan', ...scan }),
+      (e: unknown) => e instanceof InboxError && e.status === 400 && /application\/pdf.*not a picture/.test(e.message));
+    // A body an inbox stored unchecked, which the page still draws as its alt text alone, refuses a new patch of the body.
+    const store = new MemoryStorage();
+    const legacy = new Inbox(store, () => 1000, undefined, { checkBody: bodyErrors });
+    legacy.postCard(agent, { id: 'old', agent: 's1', title: 'Scan', attachments: [{ src: 'https://example.com/report.pdf' }] });
+    store.put('cards', 'old', { ...store.get<Card>('cards', 'old')!, body: body('Image("Scan", "report.pdf")') });
+    assert.throws(() => legacy.patchCard(agent, 'old', [{ old: '"Scan"', new: '"Scan the report"' }]),
+      (e: unknown) => e instanceof InboxError && e.status === 400 && /not a picture/.test(e.message));
   });
 
   it('refuses a picture whose source is neither an attachment, an address, nor an inline image', () => {
@@ -65,7 +97,7 @@ describe('the Image component check', () => {
     inbox.postCard(agent, { id: 'mine', agent: 's1', title: 'Scan', body: body('Image("QR", "repo-qr.png")'), attachments: [{ src: 'https://example.com/repo-qr.png' }] });
     const other: Caller = { token: 'other', role: 'agent' };
     assert.deepEqual(inbox.preview(other, { card: { id: 'mine', agent: 's2', title: 'Scan', body: body('Image("QR", "repo-qr.png")') } }).attachments, []);
-    assert.deepEqual(inbox.preview({ token: 't', role: 'owner' }, { card: { id: 'mine', agent: 's2', title: 'Scan', body: body('Image("QR", "repo-qr.png")') } }).attachments, ['repo-qr.png']);
+    assert.deepEqual(inbox.preview({ token: 't', role: 'owner' }, { card: { id: 'mine', agent: 's2', title: 'Scan', body: body('Image("QR", "repo-qr.png")') } }).attachments, [{ name: 'repo-qr.png', type: 'image/png' }]);
   });
 
   it('refuses the post, and the patch that adds the Image, when the card has no such attachment', () => {

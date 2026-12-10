@@ -352,12 +352,12 @@ export class Client {
       .then((i) => i.checks ?? { diagrams: true, body: true }, (e: unknown) => { this.inboxChecks = undefined; throw e; });
     const checks = await this.inboxChecks;
     if (checks.diagrams && checks.body) return;
-    const fields = await this.call<{ text?: string; recommendation?: string; body?: string; attachments?: string[] }>('POST', '/v1/preview', req);
+    const fields = await this.call<{ text?: string; recommendation?: string; body?: string; attachments?: ({ name: string; type: string } | string)[] }>('POST', '/v1/preview', req);
     try {
       // Mermaid loads on the first diagram, and the OpenUI parser on the first body.
       const diagrams = findDiagrams(fields);
       if (!checks.diagrams && diagrams.length) await checkDiagrams(diagrams, (await import('./adapters/mermaid.ts')).checkMermaid);
-      const problems = !checks.body && fields.body !== undefined ? (await import('./adapters/openui-body.ts')).bodyErrors(fields.body, fields.attachments) : [];
+      const problems = !checks.body && fields.body !== undefined ? (await import('./adapters/openui-body.ts')).bodyErrors(fields.body, fields.attachments?.map((a) => (typeof a === 'string' ? { name: a, type: 'image/*' } : a))) : [];
       if (problems.length) throw new InboxError(400, bodyProblemsMessage(problems));
     } catch (e) {
       if (e instanceof InboxError) throw new Error(`${route}: ${e.status} ${e.message}`);

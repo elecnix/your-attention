@@ -9,13 +9,13 @@ import { LIBRARY } from './openui-library.ts';
 let parser: Parser | undefined;
 const read = (body: string): Parsed => (parser ??= createParser(LIBRARY as Parameters<typeof createParser>[0], 'root')).parse(body) as Parsed;
 
-/** What keeps the page from drawing all of a body, one sentence each. Empty when the page draws it whole. With `pictures`,
- * the names of the card's attachments that are pictures, it also refuses an Image that draws no picture. A body the inbox
- * stored earlier is read without them, for the faults of the parser alone. */
-export function bodyErrors(body: string, pictures?: string[]): string[] {
+/** What keeps the page from drawing all of a body, one sentence each. Empty when the page draws it whole. With
+ * `attachments`, every attachment of the card by name and type, it also refuses an Image that draws no picture. A body the
+ * inbox stored earlier is read without them, for the faults of the parser alone. */
+export function bodyErrors(body: string, attachments?: { name: string; type: string }[]): string[] {
   const parsed = read(body);
   const faults = bodyFaults(body, parsed);
-  return pictures && !faults.length ? imageFaults(parsed, pictures) : faults;
+  return attachments && !faults.length ? imageFaults(parsed, attachments) : faults;
 }
 
 /** What the page draws for a body it can't draw whole, which an inbox stored before it checked bodies. */
