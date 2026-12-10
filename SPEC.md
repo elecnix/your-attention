@@ -117,7 +117,7 @@ On your own inbox, the server writes `owner-token` and `agent-token` to its home
 1. The client sends `POST /v1/pair {name, role}` and gets `{id, code}`, where the code has six digits. A spawner adds `hosts`, the machines it asks to serve: 1 to 16 short host names, as `uname -n` prints them up to the first dot. It may also add `machines`, at most 16 entries. Each entry is a `{host, id}`: the host is one of its hosts, and the id is the 32-hex fingerprint of that machine's key. A start whose card carries that id matches this spawner whatever the machine is called today. Another role that sends `hosts` or `machines` gets 400.
 2. The inbox posts a system card that shows the name, the role and the code, each host a spawner lists, and each machine id beside its host. When the person approves, the token keeps those hosts and ids.
 3. The person checks that both screens show the same code, then picks `approve` or `deny` in the `choice` field.
-4. The client polls `GET /v1/pair/<id>`. It gets `{status:"approved", token}` once, then `{status:"approved"}` after that. For a sealed inbox, that one answer also carries `key`, the inbox's key sealed to the `publicKey` the client sent in step 1, as [the key of a sealed inbox, on a client](#the-key-of-a-sealed-inbox-on-a-client) describes.
+4. The client polls `GET /v1/pair/<id>`. It gets `{status:"approved", token}` once, then `{status:"approved"}` after that. For a sealed inbox, that one answer also carries `key`, the inbox's key sealed to the `publicKey` that the client sent in step 1, as [the key of a sealed inbox, on a client](#the-key-of-a-sealed-inbox-on-a-client) describes.
 
 At most 5 requests can wait at a time, and a request that waits 10 minutes expires as denied.
 
