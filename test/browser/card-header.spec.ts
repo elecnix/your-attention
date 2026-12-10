@@ -178,6 +178,8 @@ for (const width of [360, 520, 1280]) {
     await postFull();
     await inbox.openCard(page, 'Which header layout?');
     const { left, right, lines } = await quietLines(page);
+    // The dot of a part that starts a line lies left of the line's box, which the line clips, so the person never sees it.
+    expect(await head(page).locator('.origin').evaluate((e) => getComputedStyle(e).overflowX)).toMatch(/^(clip|hidden)$/);
     for (const line of lines) {
       // The first item of each line has its dot clipped, and every other dot sits inside the line, between two items.
       expect(line[0]!.dotRight, `line starting with ${line[0]!.text}`).toBeLessThanOrEqual(left);

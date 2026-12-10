@@ -31,9 +31,9 @@ export function agentName(id, cards, presence = {}) {
   const reported = ownName(presence[id] && presence[id].origin);
   if (reported) return reported;
   let best = null;
-  // A card that moved to this agent carries the origin of the session that posted it, which names another agent. A
-  // retirement that no ancestor took leaves the card with its poster, so that move has no `to` and the origin stands.
-  const moved = (c) => [...(c.reassignedFrom || []), ...(c.lastReassignment ? [c.lastReassignment] : [])].some((m) => m && m.to);
+  // A card that moved to this agent carries the origin of the session that posted it, which names another agent. A card
+  // this agent proposed keeps naming it after a move, and a retirement that no ancestor took has no `to`.
+  const moved = (c) => [...(c.reassignedFrom || []), ...(c.lastReassignment ? [c.lastReassignment] : [])].some((m) => m && m.to === id);
   for (const c of cards) if ((c.proposedBy || c.agent) === id && c.origin && !moved(c) && ownName(c.origin) && (!best || c.createdAt > best.createdAt)) best = c;
   return best ? ownName(best.origin) : id;
 }

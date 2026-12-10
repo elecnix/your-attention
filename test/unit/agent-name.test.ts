@@ -34,6 +34,11 @@ describe("an agent's name on the guidance card", () => {
     assert.equal(agentName('claude:s1', [kept], presence()), 'The poster');
   });
 
+  it('keeps the name of the agent that proposed a card after the card moved to another', () => {
+    const proposed = { ...card('system', 5, 'The proposer'), proposedBy: 'claude:s1', lastReassignment: { from: 'system', to: 'claude:s9', at: 5, why: 'the person handed it over' } } as unknown as CardSummary;
+    assert.equal(agentName('claude:s1', [proposed], presence()), 'The proposer');
+  });
+
   it('falls back to the id when neither the presence nor a card carries a name', () => {
     assert.equal(agentName('claude:s1', [card('claude:s1', 1)], presence()), 'claude:s1');
   });
