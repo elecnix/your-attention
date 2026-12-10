@@ -139,6 +139,33 @@ describe('the alarm of the Durable Object', () => {
     } finally { log.restore(); }
   });
 
+  it('keeps a stuck deadline on its slow retry though requests keep arriving, and never arms a past moment', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
+    const timers = t.mock.timers as unknown as { tick: (ms: number) => void };
+    const rt = runtime();
+    const obj = rt.make();
+    const owner = await init(obj);
+    // A card that expires while the sweep cannot run: its deadline stays in the past after every run.
+    await call(obj, 'POST', '/v1/cards', owner, { id: 'e1', agent: 's1', title: 'waiting', expiresAt: Date.now() + 500 });
+    rt.db.prepare("INSERT INTO docs (collection, id, value) VALUES ('messages', 'bad', '{')").run();
+    timers.tick(1_000);
+    const log = logged();
+    try {
+      let runs = 0;
+      const past: number[] = [];
+      // A page that asks for the state every 2 seconds for five minutes, and a platform that fires each alarm that is due.
+      for (let i = 0; i < 150; i++) {
+        await call(obj, 'GET', '/v1/state', owner);
+        const at = rt.alarm();
+        if (at !== undefined && at < Date.now()) past.push(Date.now() - at);
+        if (at !== undefined && at <= Date.now()) { rt.take(); runs++; await obj.alarm(); }
+        timers.tick(2_000);
+      }
+      assert.deepEqual(past, [], `a request armed the alarm in the past, by ${past.slice(0, 3).join(', ')} ms`);
+      assert.ok(runs <= 7, `the inbox woke ${runs} times in five minutes of requests for one stuck deadline`);
+    } finally { log.restore(); }
+  });
+
   it('logs a storm when the platform fires the alarm again and again without time passing', async (t) => {
     t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
     const rt = runtime();
