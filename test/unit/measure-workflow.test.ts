@@ -264,6 +264,8 @@ describe('the socket job', () => {
   const socket = (): string => job('socket');
   it('holds no Cloudflare token, no secret, no environment and no output', () => {
     assert.doesNotMatch(socket(), /secrets\.|CLOUDFLARE_|environment:|\n {4}outputs:/);
+    assert.equal(jobLevelEnv(socket()).trim(), '', 'a job-level env would reach the step that runs the ref\'s client');
+    assert.match(jobLevelEnv('    steps:\n      - run: x\n    env:\n      GH_TOKEN: ${{ github.token }}\n'), /GH_TOKEN/);
     assert.deepEqual(credentialLeaks(socket()), []);
   });
   it('installs nothing and runs only the measuring script, the wait script and the holder', () => {
@@ -288,7 +290,11 @@ describe('the socket job', () => {
     assert.equal(box, 'socket-box-${{ github.run_id }}');
     assert.match(socket(), /wait-artifact\.sh "socket-box-\$\{GITHUB_RUN_ID\}" "\$RUNNER_TEMP\/socket\/peer" \d+ measure/);
     assert.match(job('measure'), /wait-artifact\.sh "socket-key-\$\{GITHUB_RUN_ID\}" "\$RUNNER_TEMP\/peer" \d+ socket/);
-    for (const m of WORKFLOW.matchAll(/wait-artifact\.sh "[^"]+" "[^"]+" (\d+)/g)) assert.ok(Number(m[1]) > 0 && Number(m[1]) <= 15, `a bounded wait: ${m[0]}`);
+    const minutes = (n: string): number => Number(/timeout-minutes: (\d+)/.exec(job(n))![1]);
+    const boxWait = Number(/socket-box-[^\n]*" \d+/.exec(job('socket'))![0].match(/(\d+)$/)![1]);
+    assert.ok(boxWait >= minutes('build') + 10, 'the box wait outlasts the build job and the first steps of the measure job');
+    assert.ok(boxWait + 15 <= minutes('socket'), 'the socket job has time for its checks after the box arrives');
+    for (const m of WORKFLOW.matchAll(/wait-artifact\.sh "[^"]+" "[^"]+" (\d+)/g)) assert.ok(Number(m[1]) > 0 && Number(m[1]) <= minutes('socket'), `a bounded wait: ${m[0]}`);
   });
   it('keeps the tail up through the socket window: the tail starts before the box is published', () => {
     before(job('measure'), 'measure-sealed.ts tail-start', 'name: seal the socket inbox');

@@ -5,9 +5,10 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 
-const SCRIPT = new URL('../../scripts/wait-artifact.sh', import.meta.url).pathname;
+const SCRIPT = fileURLToPath(new URL('../../scripts/wait-artifact.sh', import.meta.url));
 
 function fakeGh(appearsAfter: number): { dir: string; env: NodeJS.ProcessEnv } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wait-test-'));

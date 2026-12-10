@@ -158,7 +158,7 @@ const SOCKET_DIR = (): string => `${env('RUNNER_TEMP')}/socket`;
 /** The socket job's process that holds the private key. Its output goes to a file, and the run step streams what it chooses to send. */
 async function socketHolder(): Promise<void> {
   await holder({
-    dir: SOCKET_DIR(), connectMs: 45 * 60_000, boxMs: 60_000,
+    dir: SOCKET_DIR(), connectMs: 70 * 60_000, boxMs: 60_000,
     run: (box, line) => new Promise<number>((resolve) => {
       // The child holds the box and no key. It gets no token of this repository and no variable beyond these.
       const child = spawn(process.execPath, ['scripts/measure-sealed.ts', 'socket-checks'], {

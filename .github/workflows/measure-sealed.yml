@@ -86,7 +86,9 @@ jobs:
     # It waits for the box of the measure job, which starts only from the default branch.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # The box exists only after `build` (20 minutes at most) and the install, deploy and tail of `measure`, so the wait for it
+    # is 35 minutes and the job's limit leaves room for the checks that follow.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
         with:
@@ -119,7 +121,7 @@ jobs:
       - name: wait for the sealed box of the measure job
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/wait-artifact.sh "socket-box-${GITHUB_RUN_ID}" "$RUNNER_TEMP/socket/peer" 15 measure
+        run: bash scripts/wait-artifact.sh "socket-box-${GITHUB_RUN_ID}" "$RUNNER_TEMP/socket/peer" 35 measure
       - name: run the socket checks
         run: node scripts/measure-sealed.ts socket-run
         env:
