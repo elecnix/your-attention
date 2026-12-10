@@ -288,8 +288,8 @@ The inbox answers 400 for a `where` with any other key, a `kind` outside the lis
 | `row` 3 | `, table row 3` |
 | `row` 1, `rowEnd` 2 | `, table rows 1 to 2` |
 | `rowEnd` 2 with no `row` | `, table header to row 2` |
-| `column` `Owner` and no row | `, table, column "Owner"` |
-| `column` `Owner` after a row | `, column "Owner"` |
+| `column` `Owner`, with neither `row` nor `rowEnd` | `, table, column "Owner"` |
+| `column` `Owner` with `row` or `rowEnd` | `, column "Owner"` after the rows, as in `, table header to row 1, column "Owner"` |
 | `column` `Status`, `columnEnd` `Owner` | `, columns "Status" to "Owner"` |
 
 Each part follows the ones above it in the table.

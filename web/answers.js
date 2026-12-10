@@ -546,7 +546,7 @@ export function placeWords(where) {
     const columns = where.column === undefined ? '' : where.columnEnd === undefined ? `column "${where.column}"` : `columns "${where.column}" to "${where.columnEnd}"`;
     if (!rows && !columns) parts.push('in a table');
     else parts.push(`table${rows}`, ...(columns ? [columns] : []));
-  } else if (BLOCK_WORDS[where.kind]) parts.push(BLOCK_WORDS[where.kind]);
+  } else if (Object.hasOwn(BLOCK_WORDS, where.kind)) parts.push(BLOCK_WORDS[where.kind]);
   return parts.join(', ');
 }
 

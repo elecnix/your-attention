@@ -323,6 +323,9 @@ describe('the line the agent reads', () => {
       // An ID that names a member every object inherits is still an ID.
       [{ field: 'toString' }, 'field [toString]'],
       [{ field: 'constructor' }, 'field [constructor]'],
+      // A kind the inbox would refuse, read from an older record, adds no words rather than an inherited member.
+      [{ field: 'body', kind: 'toString' as never }, 'the body'],
+      [{ field: 'body', kind: 'table', column: 'Owner', rowEnd: 1 }, 'the body, table header to row 1, column "Owner"'],
       [{ field: 'body', kind: 'table', column: 'Step', rowEnd: 2, columnEnd: 'Owner' }, 'the body, table header to row 2, columns "Step" to "Owner"'],
     ];
     for (const [where, words] of places) assert.equal(remarkLine({ quote: 'x', text: 't', where }), `Comment on ${words}, on "x": t`);
