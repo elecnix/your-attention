@@ -2,9 +2,12 @@
 //
 // Two shapes, because the vault has two: an age file encrypted to a recipient opens with an identity file and needs
 // no terminal at all, which is how a store's passphrase can be kept in an envelope only this process can read; a
-// passphrase-encrypted file insists on a terminal, so `script` provides one and the plaintext leaves age through a
-// named pipe rather than a file. A named pipe has no contents on disk, so on macOS — where there is no tmpfs — the
-// value still does not touch the filesystem, only its name does.
+// passphrase-encrypted file opens through age-plugin-batchpass when age has it (age 1.3 and later), which reads the
+// passphrase from a file descriptor and needs no terminal either. Without that plugin age insists on a terminal, so
+// `script` provides one and the plaintext leaves age through a named pipe rather than a file. A named pipe has no
+// contents on disk, so on macOS — where there is no tmpfs — the value still does not touch the filesystem, only its
+// name does. macOS 27's `script` cannot take that path, since it refuses a stdin that is a socket, which is what Node
+// hands a child, so on a Mac the plugin is the way in (#334).
 //
 // Two traps are handled here because both fail silently:
 //   - `age -d -o FIFO` writes nothing and exits 0, so the value is read from stdout redirected into the pipe instead,
@@ -13,7 +16,7 @@
 //     so the Darwin form passes a shell explicitly and the exit status is always checked.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
-import { constants, createReadStream } from 'node:fs';
+import { accessSync, constants, createReadStream } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -21,6 +24,9 @@ import path from 'node:path';
 const quote = (word: string): string => `'${word.replace(/'/g, `'\\''`)}'`;
 
 const IS_DARWIN = process.platform === 'darwin';
+
+/** What a Mac needs when `script` fails, since macOS 27's refuses the stdin Node gives it. */
+const NEEDS_BATCHPASS = '. Install age 1.3 or later, whose age-plugin-batchpass takes the passphrase without a terminal: `brew install age`.';
 
 /** Where a pipe may live: the runtime directory when there is one (tmpfs on Linux), the temp directory otherwise. */
 export function runtimeDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -53,11 +59,45 @@ export async function decryptWithIdentity(source: string, identity: string, opti
   return stdout;
 }
 
+/** Whether age-plugin-batchpass is on the PATH of `env`, where age looks for it. */
+export function hasBatchpass(env: NodeJS.ProcessEnv = process.env): boolean {
+  for (const dir of (env['PATH'] ?? '').split(path.delimiter)) {
+    if (!dir) continue;
+    try { accessSync(path.join(dir, 'age-plugin-batchpass'), constants.X_OK); return true; } catch { /* not in this one */ }
+  }
+  return false;
+}
+
 /**
- * Decrypt a passphrase-encrypted `source` by handing the passphrase to age through a terminal `script` gives it, and
- * reading the plaintext from a pipe. The passphrase never reaches argv, and the plaintext never reaches a file.
+ * Decrypt a passphrase-encrypted `source`. The passphrase never reaches argv or the environment, and the plaintext
+ * never reaches a file. age-plugin-batchpass takes the passphrase on a file descriptor when age has it; otherwise
+ * `script` gives age the terminal it asks for.
  */
 export async function decryptWithPassphrase(source: string, passphrase: string, options: AgeOptions = {}): Promise<string> {
+  const env = options.env ?? process.env;
+  if (hasBatchpass(env)) return decryptWithBatchpass(source, passphrase, options);
+  return decryptThroughTerminal(source, passphrase, options);
+}
+
+/** The passphrase goes to the plugin on descriptor 3, which age leaves open for the plugin it starts, and the
+ * plaintext comes back on stdout. AGE_PASSPHRASE is dropped from the child's environment, since the plugin refuses
+ * both at once. */
+async function decryptWithBatchpass(source: string, passphrase: string, options: AgeOptions): Promise<string> {
+  const { AGE_PASSPHRASE: _dropped, ...env } = options.env ?? process.env;
+  const { code, stdout, stderr } = await run(options.age ?? 'age', ['-d', '-j', 'batchpass', source], {
+    timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    env: { ...env, AGE_PASSPHRASE_FD: '3' },
+    fd3: passphrase,
+  });
+  if (code !== 0) throw new Error(`age could not decrypt ${source}: ${firstLine(stderr) || `exit ${code}`}`);
+  if (stdout === '') throw new Error(`${source} decrypted to nothing; the passphrase may be wrong`);
+  return stdout;
+}
+
+/**
+ * Hand the passphrase to age through a terminal `script` gives it, and read the plaintext from a pipe.
+ */
+async function decryptThroughTerminal(source: string, passphrase: string, options: AgeOptions): Promise<string> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const age = options.age ?? 'age';
   const dir = await fs.mkdtemp(path.join(runtimeDir(options.env), 'ya-age-'));
@@ -83,7 +123,7 @@ export async function decryptWithPassphrase(source: string, passphrase: string, 
     // A child that dies before age opens the pipe leaves the reader blocked in open(), on a thread Node cannot cancel,
     // and the process never exits. Opening the write end and closing it gives that reader an end of file.
     const [text, code] = await Promise.all([reading, exited.then(async (c) => { if (c !== 0) await release(pipe); return c; })]);
-    if (code !== 0) throw new Error(`age could not decrypt ${source}: ${firstLine(Buffer.concat(stderr).toString('utf8')) || `exit ${code}`}`);
+    if (code !== 0) throw new Error(`age could not decrypt ${source}: ${firstLine(Buffer.concat(stderr).toString('utf8')) || `exit ${code}`}${IS_DARWIN ? NEEDS_BATCHPASS : ''}`);
     if (text === '') throw new Error(`${source} decrypted to nothing; the passphrase may be wrong`);
     return text;
   } finally {
@@ -117,12 +157,17 @@ async function release(pipe: string): Promise<void> {
 interface RunResult { code: number; stdout: string; stderr: string }
 
 /** Run a command to completion, collecting both streams, and kill it rather than hang a caller. `input`, when given,
- * goes to its stdin, so a passphrase never reaches argv. A command that is not installed rejects with a sentence. */
-export function run(command: string, argv: string[], options: { timeoutMs?: number; env?: NodeJS.ProcessEnv; input?: string } = {}): Promise<RunResult> {
+ * goes to its stdin, and `fd3` to its descriptor 3, so a passphrase never reaches argv. A command that is not installed
+ * rejects with a sentence. */
+export function run(command: string, argv: string[], options: { timeoutMs?: number; env?: NodeJS.ProcessEnv; input?: string; fd3?: string } = {}): Promise<RunResult> {
   return new Promise((resolve, reject) => {
-    const { input } = options;
-    const child = spawn(command, argv, { env: options.env ?? process.env, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+    const { input, fd3 } = options;
+    const stdio: ('ignore' | 'pipe')[] = [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'];
+    if (fd3 !== undefined) stdio.push('pipe');
+    const child = spawn(command, argv, { env: options.env ?? process.env, stdio });
     if (input !== undefined) { child.stdin?.on('error', () => { /* the exit status says whether it worked */ }); child.stdin?.end(input); }
+    const extra = fd3 === undefined ? undefined : child.stdio[3];
+    if (fd3 !== undefined && extra && 'end' in extra) { extra.on('error', () => { /* the exit status says whether it worked */ }); extra.end(fd3); }
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     const timer = setTimeout(() => child.kill(), options.timeoutMs ?? DEFAULT_TIMEOUT_MS);

@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { ageSource } from '../../src/secrets/age-source.ts';
 import { envelopePath, identityPath, readIdentity, readRecovery, writeRecovery } from '../../src/secrets/identity.ts';
 import { loadSecretSources, readSourceEntries } from '../../src/secrets/registry.ts';
-import { askedIn, encryptTo, encryptWithPassphrase, has, makeAgeKey, scriptTakesStdin, standInPlugin, writeGuardedIdentity } from '../age-fixtures.ts';
+import { askedIn, encryptTo, encryptWithPassphrase, has, makeAgeKey, NO_PASSPHRASE, standInPlugin, writeGuardedIdentity } from '../age-fixtures.ts';
 import { runCli, runCliWithInput } from './harness.ts';
 
 // The suite runs on a real age and age-keygen, and on a POSIX `script` with `mkfifo`, which give age the terminal its
@@ -21,7 +21,6 @@ import { runCli, runCliWithInput } from './harness.ts';
 const NO_AGE = process.platform === 'win32' ? 'the age source needs a POSIX terminal' : has('age') && has('age-keygen') && has('script') && has('mkfifo') ? false : 'age, age-keygen, script or mkfifo is missing';
 const EXAMPLE = path.resolve('examples/secret-source-stdio');
 const PASS = 'made up passphrase for the CLI';
-const NO_PASSPHRASE = scriptTakesStdin() ? false : "this computer's script cannot be handed a passphrase from a pipe";
 
 const homes: string[] = [];
 after(() => { for (const h of homes) fs.rmSync(h, { recursive: true, force: true }); });

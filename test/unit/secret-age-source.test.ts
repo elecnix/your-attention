@@ -12,12 +12,11 @@ import { after, describe, it } from 'node:test';
 import { newSealKeys, openSealed } from '../../src/core/sealed.ts';
 import { ageSource, isInside } from '../../src/secrets/age-source.ts';
 import { envelopePath, identityPath, writeEnvelope, writeRecovery } from '../../src/secrets/identity.ts';
-import { encryptTo, encryptWithPassphrase, has, makeAgeKey, scriptTakesStdin, standInPlugin, stubAge, writeGuardedIdentity } from '../age-fixtures.ts';
+import { encryptTo, encryptWithPassphrase, has, makeAgeKey, NO_PASSPHRASE, standInPlugin, stubAge, writeGuardedIdentity } from '../age-fixtures.ts';
 
 const POSIX = process.platform !== 'win32';
 const NO_AGE = !POSIX ? 'the age source needs a POSIX terminal' : has('age') && has('age-keygen') ? false : 'age or age-keygen is missing';
 const PASS = 'made up passphrase for a test';
-const NO_PASSPHRASE = scriptTakesStdin() ? false : "this computer's script cannot be handed a passphrase from a pipe";
 
 /** Every folder the tests make, removed after the last one. */
 const made: string[] = [];

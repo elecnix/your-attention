@@ -1,9 +1,11 @@
-// age files for the tests of src/secrets: encrypted to a recipient, or with a passphrase that age only takes on a
-// terminal, which `script` provides here the way the vault does.
+// age files for the tests of src/secrets: encrypted to a recipient, or with a passphrase, which age takes on a file
+// descriptor through age-plugin-batchpass when it has that plugin, and otherwise on the terminal `script` provides, the
+// way the vault does.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { hasBatchpass } from '../src/secrets/age.ts';
 
 /** Whether a command is on the PATH. */
 export const has = (command: string): boolean => spawnSync('sh', ['-c', `command -v ${command}`], { stdio: 'ignore' }).status === 0;
@@ -14,8 +16,20 @@ export function encryptTo(recipient: string, source: string, out: string): void 
   assert.equal(made.status, 0, made.stderr);
 }
 
-/** Encrypt the file `source` with a passphrase, typed on the terminal `script` gives age. */
+/** Encrypt the file `source` with a passphrase: on descriptor 3 through age-plugin-batchpass when age has it, or typed
+ * on the terminal `script` gives age. */
 export function encryptWithPassphrase(source: string, out: string, passphrase: string): Promise<void> {
+  if (hasBatchpass()) {
+    return new Promise((resolve, reject) => {
+      const { AGE_PASSPHRASE: _dropped, ...env } = process.env;
+      const child = spawn('age', ['-e', '-j', 'batchpass', '-o', out, source], { stdio: ['ignore', 'ignore', 'pipe', 'pipe'], env: { ...env, AGE_PASSPHRASE_FD: '3' } });
+      const stderr: Buffer[] = [];
+      child.stderr?.on('data', (chunk: Buffer) => stderr.push(chunk));
+      child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(Buffer.concat(stderr).toString('utf8')))));
+      const fd3 = child.stdio[3];
+      if (fd3 && 'end' in fd3) fd3.end(passphrase);
+    });
+  }
   const command = `age -p -o ${JSON.stringify(out)} ${JSON.stringify(source)}`;
   const argv = process.platform === 'darwin' ? ['-q', '/dev/null', 'sh', '-c', command] : ['-qec', command, '/dev/null'];
   return new Promise((resolve, reject) => {
@@ -118,12 +132,59 @@ export function ageAskedIn(dir: string): string[] {
   }
 }
 
-/** Whether this computer's `script` can run a command with the stdin this suite gives it. Node hands a child its `pipe`
- * stdio as a socketpair, and macOS 27's BSD script calls tcgetattr on it and fails, so the passphrase path cannot run
- * there. A test of that path skips with this answer rather than failing for the platform. */
-export function scriptTakesStdin(): boolean {
+/** Whether this computer can hand age a passphrase: through age-plugin-batchpass, or through a `script` that takes the
+ * stdin this suite gives it. Node hands a child its `pipe` stdio as a socketpair, and macOS 27's BSD script calls
+ * tcgetattr on it and fails, so a Mac without the plugin cannot take that path. A test of it skips with this answer
+ * rather than failing for the platform. */
+export function canTypePassphrase(): boolean {
   if (process.platform === 'win32') return false;
+  if (hasBatchpass()) return true;
+  if (!has('mkfifo')) return false;
   const argv = process.platform === 'darwin' ? ['-q', '/dev/null', 'sh', '-c', 'cat > /dev/null'] : ['-qec', 'cat > /dev/null', '/dev/null'];
   const child = spawnSync('script', argv, { input: 'probe\n', encoding: 'utf8' });
   return child.status === 0;
+}
+
+/** Why a passphrase test skips, or false when it runs. */
+export const NO_PASSPHRASE: string | false = canTypePassphrase() ? false : 'this computer has neither age-plugin-batchpass nor a script that takes a passphrase from a pipe';
+
+/** A stand-in for macOS 27's BSD `script`, which fails on a stdin that is a socket the way that one does: it calls
+ * tcgetattr on its stdin, and only ENOTTY lets it go on, while a socket answers EOPNOTSUPP. Node hands a child its
+ * `pipe` stdio as a socketpair, so this reproduces on Linux what a Mac with that `script` does (#334). Any other stdin
+ * goes on to the real `script`. */
+export function macosScript(dir: string): string {
+  const real = spawnSync('sh', ['-c', 'command -v script'], { encoding: 'utf8' }).stdout.trim() || '/usr/bin/script';
+  const file = path.join(dir, 'script');
+  fs.writeFileSync(file, [
+    '#!/bin/sh',
+    '# Stands in for macOS 27 script: tcgetattr on a socket stdin fails with EOPNOTSUPP, which it does not tolerate.',
+    `printf '%s\\n' "$*" >> '${path.join(dir, 'script-asked')}'`,
+    'if [ -S /dev/stdin ]; then echo "script: tcgetattr/ioctl: Operation not supported on socket" >&2; exit 1; fi',
+    `exec '${real}' "$@"`,
+    '',
+  ].join('\n'), { mode: 0o755 });
+  return file;
+}
+
+/** A stand-in for age 1.3 or later with its age-plugin-batchpass beside it: `age -d -j batchpass FILE` reads the
+ * passphrase from the descriptor that AGE_PASSPHRASE_FD names, as the plugin does, and prints `value` when it matches
+ * `passphrase`. It records its arguments, and whether AGE_PASSPHRASE was set, so a test can tell that the passphrase
+ * reached neither argv nor the environment. */
+export function stubBatchpassAge(dir: string, value: string, passphrase: string): string {
+  const plugin = path.join(dir, 'age-plugin-batchpass');
+  fs.writeFileSync(plugin, '#!/bin/sh\n# Stands in for age-plugin-batchpass: the stand-in age reads the passphrase itself.\nexit 1\n', { mode: 0o755 });
+  const file = path.join(dir, 'age');
+  fs.writeFileSync(file, [
+    '#!/bin/sh',
+    '# Stands in for age with age-plugin-batchpass: the passphrase comes from AGE_PASSPHRASE_FD, never from a terminal.',
+    `printf '%s\\n' "$*" >> '${path.join(dir, 'age-asked')}'`,
+    `[ -n "$AGE_PASSPHRASE" ] && printf 'AGE_PASSPHRASE was set\\n' >> '${path.join(dir, 'age-asked')}'`,
+    'case "$*" in "-d -j batchpass "*) ;; *) echo "age: error: this stand-in only decrypts with -j batchpass" >&2; exit 1;; esac',
+    '[ -n "$AGE_PASSPHRASE_FD" ] || { echo "age: error: either AGE_PASSPHRASE or AGE_PASSPHRASE_FD must be set" >&2; exit 1; }',
+    'pass=$(cat <&"$AGE_PASSPHRASE_FD")',
+    `[ "$pass" = '${passphrase}' ] || { echo "age: error: incorrect passphrase" >&2; exit 1; }`,
+    `printf '%s' '${value}'`,
+    '',
+  ].join('\n'), { mode: 0o755 });
+  return file;
 }

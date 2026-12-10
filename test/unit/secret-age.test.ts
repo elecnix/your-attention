@@ -1,5 +1,5 @@
 // Reading age files with no terminal prompt and no plaintext file: an identity file for a store's passphrase
-// envelope, and a terminal that `script` provides for a passphrase-encrypted file.
+// envelope, and for a passphrase-encrypted file, age-plugin-batchpass or a terminal that `script` provides.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
@@ -8,15 +8,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { decryptWithIdentity, decryptWithPassphrase, runtimeDir } from '../../src/secrets/age.ts';
-import { encryptTo, encryptWithPassphrase as encryptWithPassphraseAs, has } from '../age-fixtures.ts';
+import { NO_PASSPHRASE, ageAskedIn, encryptTo, encryptWithPassphrase as encryptWithPassphraseAs, has, macosScript, stubBatchpassAge } from '../age-fixtures.ts';
 
-/** `script` and `mkfifo` are POSIX tools; the module reads age files through them. */
+/** `script` and `mkfifo` are POSIX tools; the module reads age files through them when age has no batchpass plugin. */
 const POSIX = process.platform !== 'win32';
 const HAVE_AGE = POSIX && has('age') && has('age-keygen');
-/** The passphrase path needs a terminal somebody else provides, which `script` does on both platforms. */
-const HAVE_SCRIPT = POSIX && has('script') && has('mkfifo');
 const NO_AGE = !POSIX ? 'reading an age file needs a POSIX terminal' : HAVE_AGE ? false : 'age is not installed';
-const NO_SCRIPT = !POSIX ? 'reading an age file needs a POSIX terminal' : HAVE_SCRIPT ? false : 'script or mkfifo is missing';
 const PASS = 'correct horse battery staple';
 
 async function scratch(): Promise<string> {
@@ -69,7 +66,7 @@ describe('reading an age file', { skip: NO_AGE }, () => {
     }
   });
 
-  it('opens a passphrase-protected file through a terminal, and leaves no file behind', { skip: NO_SCRIPT }, async () => {
+  it('opens a passphrase-protected file, and leaves no file behind', { skip: NO_PASSPHRASE }, async () => {
     const dir = await scratch();
     const before = await leftovers();
     try {
@@ -84,7 +81,7 @@ describe('reading an age file', { skip: NO_AGE }, () => {
     }
   });
 
-  it('fails on a wrong passphrase rather than handing back an empty value', { skip: NO_SCRIPT }, async () => {
+  it('fails on a wrong passphrase rather than handing back an empty value', { skip: NO_PASSPHRASE }, async () => {
     const dir = await scratch();
     try {
       const source = path.join(dir, 'value');
@@ -106,6 +103,38 @@ describe('reading an age file', { skip: NO_AGE }, () => {
       const encrypted = path.join(dir, 'value.age');
       await encryptTo(recipient, source, encrypted);
       await assert.rejects(() => decryptWithIdentity(encrypted, identity, { age: 'age-not-here' }), /not installed/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('a passphrase on a computer whose script refuses a socket for stdin (#334)', { skip: POSIX ? false : 'the stand-ins are shell scripts' }, () => {
+  it('opens the file through age-plugin-batchpass, with no terminal, when age has it', async () => {
+    const dir = await scratch();
+    try {
+      macosScript(dir);
+      const age = stubBatchpassAge(dir, 'sk-live-0123456789', PASS);
+      const encrypted = path.join(dir, 'value.age');
+      await fs.writeFile(encrypted, 'stands in for a passphrase-encrypted file');
+      const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env['PATH'] ?? ''}` };
+      assert.equal(await decryptWithPassphrase(encrypted, PASS, { env, age, timeoutMs: 5000 }), 'sk-live-0123456789');
+      const asked = ageAskedIn(dir);
+      assert.deepEqual(asked, [`-d -j batchpass ${encrypted}`], 'the passphrase reaches neither argv nor AGE_PASSPHRASE');
+      assert.ok(!existsSync(path.join(dir, 'script-asked')), 'script is never run');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails on a wrong passphrase with what age said', async () => {
+    const dir = await scratch();
+    try {
+      const age = stubBatchpassAge(dir, 'sk-live-0123456789', PASS);
+      const encrypted = path.join(dir, 'value.age');
+      await fs.writeFile(encrypted, 'stands in for a passphrase-encrypted file');
+      const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env['PATH'] ?? ''}` };
+      await assert.rejects(() => decryptWithPassphrase(encrypted, 'wrong', { env, age, timeoutMs: 5000 }), /could not decrypt .*incorrect passphrase/);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

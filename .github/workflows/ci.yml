@@ -154,6 +154,14 @@ jobs:
       - name: install age, for the secret age suite
         if: matrix.os == 'ubuntu-latest'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq age
+      # The image's age is 1.1, which has no age-plugin-batchpass, so its passphrase path goes through `script`. A Mac
+      # has age 1.4 from Homebrew, and macOS 27's `script` refuses the stdin Node gives it (#334), so the suite needs
+      # the plugin's path too: age 1.4 from source, checked against the Go checksum database, ahead of the image's age.
+      - name: install age 1.4 and age-plugin-batchpass, for the passphrase path a Mac takes
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          GOBIN="$RUNNER_TEMP/age/bin" go install filippo.io/age/cmd/age@v1.4.0 filippo.io/age/cmd/age-keygen@v1.4.0 filippo.io/age/cmd/age-plugin-batchpass@v1.4.0
+          echo "$RUNNER_TEMP/age/bin" >> "$GITHUB_PATH"
       - name: integration tests
         run: npm run test:integration -- ${{ matrix.os == 'ubuntu-latest' && format('--test-reporter=tap --test-reporter-destination={0}/integration.tap --test-reporter=spec --test-reporter-destination=stdout', runner.temp) || '' }}
         env:
