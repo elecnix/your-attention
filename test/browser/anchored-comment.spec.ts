@@ -729,6 +729,15 @@ test('a remark from a table header into the rows below it says the row it ends i
   ]);
 });
 
+test('a button named after a quote keeps no half of an emoji where it cuts the quote', async ({ page }) => {
+  // The 40th code unit of the quote is the first half of the emoji, where the name cuts it.
+  const quote = `${'w'.repeat(39)}😀 and then more words`;
+  await openCard(page, `${quote} after it.`);
+  await remarkOn(page, '.focus-card .card-text', quote, 'Long name.');
+  const name = await marks(page).first().getAttribute('aria-label');
+  expect(name).toBe(`Edit the comment on "${'w'.repeat(39)}…"`);
+});
+
 test('a remark over two paragraphs keeps the line between them, and finds its words after a revision', async ({ page }) => {
   const card = await openCard(page, TWO_PARAGRAPHS);
   await remarkOn(page, '.focus-card .card-text', 'database.Then we migrate', 'Not in that order.');

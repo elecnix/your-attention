@@ -25,7 +25,7 @@ const LABEL = 'Comment on the selected text';
 const EDIT_LABEL = 'Edit the comment on';
 /** A quote as a button names it: on one line, whole when it is short, and cut where it would make the name too long to
  * hear. */
-const quoteName = (quote) => { const line = quote.replace(/\s+/g, ' '); return ` "${line.length > 40 ? `${line.slice(0, 40)}…` : line}"`; };
+const quoteName = (quote) => { const line = quote.replace(/\s+/g, ' '); return ` "${line.length > 40 ? `${headOf(line, 40)}…` : line}"`; };
 
 export const remarksKey = (id) => `remarks:${id}`;
 
