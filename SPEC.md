@@ -275,7 +275,26 @@ The inbox keeps a quote of up to 2,000 characters whole. For a longer selection 
 
 The inbox answers 400 for a `where` with any other key, a `kind` outside the list, a value over its limit, a row or column without `kind` `table`, or a `rowEnd` that is not larger than `row`. `where` has no character offset and no count of occurrences, because both move with each revision of the card, and the prefix and suffix already tell two places apart.
 
-`describeAnswer` writes one line per remark after the comment, and it indents each line after the first of a remark by two spaces, a line of the quote included. A remark with `where` leads with the place in words, then the quote: `Comment on the body, under "Rollout", table row 3, column "Owner", on "…{==Dana==}…": <text>`. A remark without it reads `Comment on "<quote>": <text>`. In a remark with context, the quote appears inside it, marked as a CriticMarkup highlight, such as `Comment on "Ship the migration on {==Friday==}. Take a backup first, and keeps…": <text>`. Where a side of 32 characters was cut from longer text, an ellipsis marks the edge where the card's text goes on: before the prefix, and after the suffix. The line shows a quote of up to 300 characters whole. A longer one shows its first 120 and last 120 characters with `[… 1,480 characters …]` between them, inside the highlight. A table selection that starts in the header row reads `table header to row 2`. No cut splits a surrogate pair: a side that would end inside one keeps one code unit fewer, and `omitted` counts it. One function of `web/answers.js` writes this line for `describeAnswer`, which the Claude Code, pi and OpenCode integrations use, for the terminal client, and for the page's answered card. The answer webhook sends the same list at `answer.comments`, with every part the inbox kept. The search index reads each quote, both ends of a cut one, each heading a remark is under and each remark with the comment and the values, so a search finds a card by words that only a remark mentions.
+`describeAnswer` writes one line per remark after the comment, and it indents each line after the first of a remark by two spaces, a line of the quote included. A remark with `where` leads with the place in words, then the quote: `Comment on the body, under "Rollout", table row 3, column "Owner", on "…{==Dana==}…": <text>`. A remark without it reads `Comment on "<quote>": <text>`.
+
+| `where` | The place in words, before `, on "<quote>"` |
+| -- | -- |
+| `field` `title`, `text`, `recommendation` or `body` | `the title`, `the text`, `the recommendation` or `the body` |
+| `field` with any other ID, such as `q2` | `field [q2]` |
+| `under` `Rollout` | `, under "Rollout"` after the part |
+| `kind` `heading`, `list` or `code` | `, in a heading`, `, in a list` or `, in a code block` |
+| `kind` `paragraph` | nothing more |
+| `kind` `table` with no row or column | `, in a table` |
+| `row` 3 | `, table row 3` |
+| `row` 1, `rowEnd` 2 | `, table rows 1 to 2` |
+| `rowEnd` 2 with no `row` | `, table header to row 2` |
+| `column` `Owner` and no row | `, table, column "Owner"` |
+| `column` `Owner` after a row | `, column "Owner"` |
+| `column` `Status`, `columnEnd` `Owner` | `, columns "Status" to "Owner"` |
+
+Each part follows the ones above it in the table.
+
+In a remark with context, the quote appears inside it, marked as a CriticMarkup highlight, such as `Comment on "Ship the migration on {==Friday==}. Take a backup first, and keeps…": <text>`. Where a side of 32 characters was cut from longer text, an ellipsis marks the edge where the card's text goes on: before the prefix, and after the suffix. The line shows a quote of up to 300 characters whole. A longer one shows its first 120 and last 120 characters with `[… 1,480 characters …]` between them, inside the highlight. A table selection that starts in the header row reads `table header to row 2`. No cut splits a surrogate pair: a side that would end inside one keeps one code unit fewer, and `omitted` counts it. One function of `web/answers.js` writes this line for `describeAnswer`, which the Claude Code, pi and OpenCode integrations use, for the terminal client, and for the page's answered card. The answer webhook sends the same list at `answer.comments`, with every part the inbox kept. The search index reads each quote, both ends of a cut one, each heading a remark is under and each remark with the comment and the values, so a search finds a card by words that only a remark mentions.
 
 An owner client may also dismiss a card, which sends the agent nothing.
 
