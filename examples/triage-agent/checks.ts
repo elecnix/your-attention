@@ -27,6 +27,10 @@ import { TriageState } from './state.ts';
 export const VALE_INI = path.join(import.meta.dirname, 'vale', '.vale.ini');
 export const CARD_PROMPT = path.join(import.meta.dirname, 'card-prompt.md');
 export const CARD_QUESTION = 'Can the person do what this card asks of them from the card alone, without opening the agent\'s session, its code or its diff?';
+/** The prompt that judges a decision card, and the question that goes with it. The card prompt knows both kinds of card
+ * and finds the kind; on a decision card this prompt, which knows that kind alone, gives the verdict. */
+export const DECISION_PROMPT = path.join(import.meta.dirname, 'decision-prompt.md');
+export const DECISION_QUESTION = 'Can the person make the decision this card asks for from the card alone, without opening the agent\'s session, its code or its diff?';
 
 export interface PrVerdictConfig {
   /** The command and its first arguments. The check appends the pull request's URL and --json. */
@@ -117,14 +121,15 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
   const strings = (name: string, v: unknown): string[] =>
     Array.isArray(v) && v.length > 0 && v.every((s) => typeof s === 'string') ? v : bad(`${name} must be a list of strings, such as ["vale"]`);
   // The inbox waits at most ten minutes for a verdict, and the agent keeps ten seconds of that to answer.
-  const ms = (name: string, v: unknown): number => typeof v !== 'number' || v <= 0 ? bad(`${name} must be a positive number of milliseconds`)
-    : v > 590_000 ? bad(`${name} must be at most 590000 ms, since the inbox waits at most 600000 ms for a verdict`) : v;
+  // The classifier may run twice on one card, so its limit is half of the others'.
+  const ms = (name: string, v: unknown, runs = 1): number => typeof v !== 'number' || v <= 0 ? bad(`${name} must be a positive number of milliseconds`)
+    : v > 590_000 / runs ? bad(`${name} must be at most ${590_000 / runs} ms, since the inbox waits at most 600000 ms for a verdict${runs > 1 ? ` and the check may run ${runs} times` : ''}`) : v;
   const level = (name: string, v: unknown): Level => v === 'block' || v === 'advise' || v === 'ignore' ? v : bad(`${name} must be block, advise or ignore`);
   const cfg: ExampleConfig = { ...DEFAULTS, policy: { ...DEFAULTS.policy } };
   if (raw['vale'] !== undefined) cfg.vale = strings('vale', raw['vale']);
   if (raw['classifier'] !== undefined) cfg.classifier = strings('classifier', raw['classifier']);
   if (raw['valeTimeoutMs'] !== undefined) cfg.valeTimeoutMs = ms('valeTimeoutMs', raw['valeTimeoutMs']);
-  if (raw['classifierTimeoutMs'] !== undefined) cfg.classifierTimeoutMs = ms('classifierTimeoutMs', raw['classifierTimeoutMs']);
+  if (raw['classifierTimeoutMs'] !== undefined) cfg.classifierTimeoutMs = ms('classifierTimeoutMs', raw['classifierTimeoutMs'], 2);
   const policy = (raw['policy'] ?? {}) as Record<string, unknown>;
   for (const k of ['valeErrors', 'valeWarnings', 'classifierMissingContext', 'linksNotClickable', 'prStatusBroken', 'prStatusRunning', 'prStatusChangesRequested'] as const) if (policy[k] !== undefined) cfg.policy[k] = level(`policy.${k}`, policy[k]);
   if (policy['prVerdictBlockBelow'] !== undefined) {
@@ -177,9 +182,9 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
 }
 
 /** How long the inbox waits for this agent: the slowest check at its full timeout, since they run at once, and ten
- * seconds to spare. */
+ * seconds to spare. The classifier counts twice, because a decision card gets a second run after the first. */
 export function hookTimeoutMs(cfg: ExampleConfig): number {
-  return Math.min(Math.max(cfg.valeTimeoutMs, cfg.classifierTimeoutMs, cfg.prVerdict?.timeoutMs ?? 0, cfg.prStatus === false ? 0 : cfg.prStatus.timeoutMs) + 10_000, 600_000);
+  return Math.min(Math.max(cfg.valeTimeoutMs, 2 * cfg.classifierTimeoutMs, cfg.prVerdict?.timeoutMs ?? 0, cfg.prStatus === false ? 0 : cfg.prStatus.timeoutMs) + 10_000, 600_000);
 }
 
 type Field = { name: string; text: string; markdown: boolean };
@@ -406,14 +411,23 @@ export async function valeCheck(card: Card, cfg: ExampleConfig, run: RunCommand 
 interface Classification { verdict: string; rationale?: string; clarifyingQuestions?: string[] }
 
 export async function classifierCheck(card: Card, cfg: ExampleConfig, run: RunCommand = runCommand, signal?: AbortSignal): Promise<CheckReport> {
-  const result = await ask('classifier', [...cfg.classifier, '-p', CARD_PROMPT, '-q', CARD_QUESTION, '-'], cardText(card), cfg.classifierTimeoutMs, [0], (out) => {
+  const classify = (prompt: string, question: string): ReturnType<typeof ask<Classification>> => ask('classifier', [...cfg.classifier, '-p', prompt, '-q', question, '-'], cardText(card), cfg.classifierTimeoutMs, [0], (out) => {
     const c = JSON.parse(out) as Classification;
     if (c.verdict !== 'COMPLETE' && c.verdict !== 'MISSING_CONTEXT') return undefined;
     if (c.rationale !== undefined && typeof c.rationale !== 'string') return undefined;
     if (c.clarifyingQuestions !== undefined && !isStrings(c.clarifyingQuestions)) return undefined;
     return c;
   }, run, signal);
-  if ('skipped' in result) return { check: 'Card classifier', sections: [], skipped: result.skipped };
+  const first = await classify(CARD_PROMPT, CARD_QUESTION);
+  if ('skipped' in first) return { check: 'Card classifier', sections: [], skipped: first.skipped };
+  // The card prompt begins its rationale with the kind it found. Its verdict stands for an information card. A decision
+  // card goes to the decision prompt, and when that one cannot answer, the first answer is still a judgment of the card.
+  // A rationale that names no kind at its start keeps the first verdict too, since the card prompt judges both kinds.
+  let result = first;
+  if (/^\W*decision[\s-]+card/i.test(first.rationale ?? '')) {
+    const second = await classify(DECISION_PROMPT, DECISION_QUESTION);
+    if (!('skipped' in second)) result = second;
+  }
   const questions = result.clarifyingQuestions ?? [];
   const detail = { classifier: { verdict: result.verdict, rationale: result.rationale ?? '', questions } };
   if (result.verdict === 'COMPLETE') return { check: 'Card classifier', sections: [], detail };
