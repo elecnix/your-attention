@@ -36,6 +36,18 @@ async function wakeAndRun(obj: InstanceType<typeof InboxObject>, rt: Rt, t: Test
   return runFor(obj, rt, t, ms);
 }
 
+/** An inbox on a fake clock with one card whose expiry the sweep cannot reach: a row that does not parse makes every
+ * sweep throw, so the card's deadline stays in the past after every run. */
+async function stuckInbox(t: TestContext): Promise<{ rt: Rt; obj: InstanceType<typeof InboxObject>; owner: string }> {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
+  const rt = runtime();
+  const obj = rt.make();
+  const owner = await init(obj);
+  await call(obj, 'POST', '/v1/cards', owner, { id: 'e1', agent: 's1', title: 'waiting', expiresAt: Date.now() + 500 });
+  rt.db.prepare("INSERT INTO docs (collection, id, value) VALUES ('messages', 'bad', '{')").run();
+  return { rt, obj, owner };
+}
+
 /** Capture what the object logs as JSON lines, and restore the console. */
 function logged(): { lines: Record<string, unknown>[]; restore: () => void } {
   const real = console.log;
@@ -121,13 +133,7 @@ describe('the alarm of the Durable Object', () => {
   });
 
   it('retries a deadline that stays overdue on a slow clock, and counts the overdue runs', async (t) => {
-    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
-    const rt = runtime();
-    const obj = rt.make();
-    const owner = await init(obj);
-    // A card that expires while the sweep cannot run: its deadline stays in the past after every run.
-    await call(obj, 'POST', '/v1/cards', owner, { id: 'e1', agent: 's1', title: 'waiting', expiresAt: Date.now() + 500 });
-    rt.db.prepare("INSERT INTO docs (collection, id, value) VALUES ('messages', 'bad', '{')").run();
+    const { rt, obj, owner } = await stuckInbox(t);
     t.mock.timers.tick(1_000);
     const log = logged();
     try {
@@ -140,14 +146,8 @@ describe('the alarm of the Durable Object', () => {
   });
 
   it('keeps a stuck deadline on its slow retry though requests keep arriving, and never arms a past moment', async (t) => {
-    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
+    const { rt, obj, owner } = await stuckInbox(t);
     const timers = t.mock.timers as unknown as { tick: (ms: number) => void };
-    const rt = runtime();
-    const obj = rt.make();
-    const owner = await init(obj);
-    // A card that expires while the sweep cannot run: its deadline stays in the past after every run.
-    await call(obj, 'POST', '/v1/cards', owner, { id: 'e1', agent: 's1', title: 'waiting', expiresAt: Date.now() + 500 });
-    rt.db.prepare("INSERT INTO docs (collection, id, value) VALUES ('messages', 'bad', '{')").run();
     timers.tick(1_000);
     const log = logged();
     try {
@@ -167,13 +167,8 @@ describe('the alarm of the Durable Object', () => {
   });
 
   it('logs a storm when the platform fires the alarm again and again without time passing', async (t) => {
-    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
-    const rt = runtime();
-    const obj = rt.make();
-    const owner = await init(obj);
     // One deadline that stays overdue, so every run has work and none advances the clock: the platform retrying a run.
-    await call(obj, 'POST', '/v1/cards', owner, { id: 'e1', agent: 's1', title: 'waiting', expiresAt: Date.now() + 500 });
-    rt.db.prepare("INSERT INTO docs (collection, id, value) VALUES ('messages', 'bad', '{')").run();
+    const { obj } = await stuckInbox(t);
     const log = logged();
     try {
       for (let i = 0; i < 40; i++) { try { await obj.alarm(); } catch { /* the run still counts */ } }
