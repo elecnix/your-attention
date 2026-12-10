@@ -19,7 +19,7 @@ function fake(opts: { clientOpens?: boolean; originLost?: boolean } = {}) {
     for (const c of cards.values()) {
       if (c.expiresAt !== undefined && c.expiresAt <= clock && c.closedAt === undefined) {
         if (locked) {
-          if (!told) { told = true; for (const o of observers) if (!o.closed) o.frames++; if (clients > 0 && opts.clientOpens !== false) { tail.push({ method: 'POST', path: '/i/x/v1/key/open', upgrade: false }); locked = false; told = false; } }
+          if (!told) { told = true; for (const o of observers) if (!o.closed) o.frames++; if (clients > 0 && opts.clientOpens !== false) { tail.push({ method: 'POST', path: '/i/x/v1/key/open', upgrade: false }); open(); } }
         } else c.closedAt = c.expiresAt;
       }
     }

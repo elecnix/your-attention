@@ -22,7 +22,7 @@ export interface World {
   /** A socket that only counts frames of type locked. It sends nothing, so it never opens the inbox. */
   observer(): Promise<{ lockedFrames(): number; close(): void }>;
   /** The shared client's stream, with an origin the check changes on demand. */
-  attachClient(onEvent: (ev: { type?: string; card?: string }) => void): { changeOrigin(): string; ended(): boolean; stop(): void };
+  attachClient(onEvent: (ev: { type?: string; card?: string | { id?: string } }) => void): { changeOrigin(): string; ended(): boolean; stop(): void };
 }
 
 /** A window of the tail, between two marker requests. The tail's order decides what lies inside, never its clock. */
@@ -46,21 +46,31 @@ const ALARM_WAIT_MS = 20_000;
 const SLACK_MS = 1500;
 let runTag = 0;
 
+/** Polls GET /v1/info until the inbox reads open, or the time runs out. */
+async function untilOpen(w: World, ms: number): Promise<boolean> {
+  for (let waited = 0; waited <= ms; waited += 500) {
+    if (!(await w.info()).locked) return true;
+    await w.sleep(500);
+  }
+  return false;
+}
+
 export async function runSocketChecks(w: World): Promise<SocketFacts[]> {
   const out: SocketFacts[] = [];
 
   // 15: a client message meets a locked inbox. The client opens it, sends the message again, and the socket stays.
   {
     const events: string[] = [];
-    const client = w.attachClient((ev) => { if (ev.card) events.push(ev.card); });
+    const client = w.attachClient((ev) => { const id = typeof ev.card === 'string' ? ev.card : ev.card?.id; if (id) events.push(id); });
     await w.sleep(3000);
     await w.lock();
     const tag = `m15-${++runTag}`;
     await w.mark(`${tag}-start`);
     const origin = client.changeOrigin();
-    await w.sleep(6000);
+    // The open lasts only until the next idle eviction, so the check reads it as soon as it shows.
+    const opened = await untilOpen(w, 8000);
     const problems: string[] = [];
-    if ((await w.info()).locked) problems.push('the inbox is still locked after the client sent its message, so the client did not open it');
+    if (!opened) problems.push('the inbox is still locked after the client sent its message, so the client did not open it');
     // The resent message landed: the inbox shows the origin the client reported while the inbox was locked.
     if (!(await w.originSeen(origin))) problems.push(`the inbox shows no session with the origin ${origin}, so the repeated message did not arrive`);
     // The reply arrives on the same socket: a card answered after the open reaches the client's callback.
@@ -77,6 +87,8 @@ export async function runSocketChecks(w: World): Promise<SocketFacts[]> {
   // 16, once: a card expires while the inbox is locked and only an observer is attached, which never opens. Two cards
   // expire on two alarms, and the observer hears the frame once.
   {
+    // A socket cannot attach to a locked inbox, so the job opens it first. The window below starts after the next lock.
+    await w.open();
     const obs = await w.observer();
     const now = w.now();
     await w.postCard('measure-expiry-a', 'measure:sock', now + EXPIRES_AFTER_MS);
@@ -102,6 +114,7 @@ export async function runSocketChecks(w: World): Promise<SocketFacts[]> {
 
   // 16, then the client: the frame reaches an attached client, which opens the inbox, and the card closes at its expiry.
   {
+    await w.open();
     const client = w.attachClient(() => {});
     const obs = await w.observer();
     await w.sleep(3000);
@@ -110,11 +123,13 @@ export async function runSocketChecks(w: World): Promise<SocketFacts[]> {
     await w.lock();
     const tag = `m16b-${++runTag}`;
     await w.mark(`${tag}-start`);
-    await w.sleep(Math.max(0, now + EXPIRES_AFTER_MS - w.now()) + ALARM_WAIT_MS);
+    await w.sleep(Math.max(0, now + EXPIRES_AFTER_MS - w.now()));
+    const opened = await untilOpen(w, ALARM_WAIT_MS);
     const problems: string[] = [];
     if (obs.lockedFrames() !== 1) problems.push(`the frame came ${obs.lockedFrames()} times, not once`);
-    if ((await w.info()).locked) problems.push('the inbox is still locked, so the client did not open it on the frame');
-    const c = await w.card('measure-expiry-c');
+    if (!opened) problems.push('the inbox is still locked, so the client did not open it on the frame');
+    // Read at once: the open lasts only until the next idle eviction.
+    const c = opened ? await w.card('measure-expiry-c') : undefined;
     if (!c?.closedAt || c.expiresAt === undefined) problems.push('the card did not close after the open');
     else if (Math.abs(c.closedAt - c.expiresAt) > SLACK_MS) problems.push(`the card closed ${c.closedAt - c.expiresAt} ms from its expiry, not at it`);
     if (client.ended()) problems.push('the client\'s socket ended');
