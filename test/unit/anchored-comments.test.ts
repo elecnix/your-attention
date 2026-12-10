@@ -49,16 +49,15 @@ describe('a remark anchored to selected text', () => {
     assert.equal(inbox.state().states['c1'], 'answered');
   });
 
-  it('keeps the quote as one line of plain text, and the remark as the person typed it', async () => {
+  it('keeps the quote as plain text with its line breaks, and the remark as the person typed it', async () => {
     assert.deepEqual(await stored({ quote: '  Take a backup\n   first, and keep\t a rollback ', text: '  Two lines:\nthe first one counts.  ' }),
-      { quote: 'Take a backup first, and keep a rollback', text: 'Two lines:\nthe first one counts.' });
+      { quote: 'Take a backup\nfirst, and keep a rollback', text: 'Two lines:\nthe first one counts.' });
   });
 
-  it('caps a quote at 200 characters, so a long selection still anchors to its start', async () => {
+  it('keeps a quote of more than 200 characters whole', async () => {
     const long = `${'a clause that goes on and on '.repeat(20)}`.trim();
-    const saved = await stored({ quote: long, text: 'Too long to quote whole.' });
-    assert.equal(saved?.quote.length, 200);
-    assert.equal(saved?.quote, long.slice(0, 200));
+    const saved = await stored({ quote: long, text: 'Long, and still whole.' });
+    assert.equal(saved?.quote, long);
   });
 
   it('refuses a remark with no quote, one with no remark, and more than 20 of them', async () => {
@@ -143,8 +142,9 @@ describe('a remark anchored to selected text', () => {
 
   it('keeps the words around the quote, as the W3C text quote selector does, so repeated words name their place', async () => {
     const saved = await stored({ quote: 'Friday', prefix: ' on\n the migration on ', suffix: '. Take a backup', text: 'Not this Friday.' });
-    // Whitespace reads as one space, as in the quote, and the space at each edge stays: it is part of the context.
-    assert.deepEqual(saved, { quote: 'Friday', prefix: ' on the migration on ', suffix: '. Take a backup', text: 'Not this Friday.' });
+    // Spaces read as one space, and a line break as one line break, as in the quote. The space at each edge stays: it is
+    // part of the context.
+    assert.deepEqual(saved, { quote: 'Friday', prefix: ' on\nthe migration on ', suffix: '. Take a backup', text: 'Not this Friday.' });
     // The context next to the quote is what tells two places apart, so a long one keeps the characters nearest it.
     const long = await stored({ quote: 'Friday', prefix: `${'x'.repeat(40)}ship on `, suffix: ` evening${'y'.repeat(40)}`, text: 'Long context.' });
     assert.equal(long?.prefix, `${'x'.repeat(24)}ship on `);

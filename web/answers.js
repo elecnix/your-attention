@@ -482,19 +482,69 @@ export function describe(card, a) {
   // An answer to a version the card has since left says so first, on the card, where the person reads the answer.
   const earlier = typeof a.version === 'number' && a.version < card.version ? `(to version ${a.version}, before the agent revised the card to version ${card.version})` : '';
   // Each remark says which words of the card it is about, as the agent reads it, so the person sees what will be read.
-  const remarks = (a.comments || []).map((c) => `Comment on "${anchoredQuote(c)}": ${String(c.text).split('\n').join('\n  ')}`);
+  const remarks = (a.comments || []).map(remarkLine);
   const text = [...asked, ...picks, a.comment && (asked.length ? `Comment: ${a.comment}` : a.comment), ...remarks].filter(Boolean).join('\n') || 'Empty answer';
   return earlier ? `${earlier}\n${text}` : text;
 }
 
-/** A remark's quote inside the words around it, marked as a CriticMarkup highlight, when the page sent them. The person and
- * the agent read the same line, so src/client.ts writes it with this function too. A side of the full 32 characters was cut
- * from a longer text, so it carries an ellipsis. */
+/** The longest quote a remark keeps whole. A longer one keeps its first and last QUOTE_SIDE characters, and the count of
+ * the characters between them, as src/core/inbox.ts cuts it. */
+export const MAX_QUOTE = 2000;
+const QUOTE_SIDE = 1000;
+/** The longest quote the agent's line shows whole. A longer one shows its first and last SHOWN_SIDE characters. */
+const SHOWN_WHOLE = 300;
+const SHOWN_SIDE = 120;
+
+/** A selection as a remark keeps it: whole up to MAX_QUOTE characters, or else its two ends and how many characters lie
+ * between them, so the three add up to the selection's length. */
+export function cutQuote(quote) {
+  if (quote.length <= MAX_QUOTE) return { quote };
+  return { quote: quote.slice(0, QUOTE_SIDE), quoteEnd: quote.slice(-QUOTE_SIDE), omitted: quote.length - 2 * QUOTE_SIDE };
+}
+
+/** A remark's quote as the agent and the person read it: whole when it is short, and otherwise its first and last
+ * characters with the count of those between them. */
+export function shownQuote(c) {
+  const total = c.quote.length + (c.omitted || 0) + (c.quoteEnd ? c.quoteEnd.length : 0);
+  if (!c.quoteEnd && total <= SHOWN_WHOLE) return c.quote;
+  const head = c.quote.slice(0, SHOWN_SIDE);
+  const tail = (c.quoteEnd || c.quote).slice(-SHOWN_SIDE);
+  return `${head} [… ${(total - head.length - tail.length).toLocaleString('en-US')} characters …] ${tail}`;
+}
+
+/** A remark's quote inside the words around it, marked as a CriticMarkup highlight, when the page sent them. A side of the
+ * full 32 characters was cut from a longer text, so it carries an ellipsis. */
 export function anchoredQuote(c) {
-  if (!c.prefix && !c.suffix) return c.quote;
+  const quote = shownQuote(c);
+  if (!c.prefix && !c.suffix) return quote;
   const before = c.prefix ? `${c.prefix.length >= 32 ? '…' : ''}${c.prefix}` : '';
   const after = c.suffix ? `${c.suffix}${c.suffix.length >= 32 ? '…' : ''}` : '';
-  return `${before}{==${c.quote}==}${after}`;
+  return `${before}{==${quote}==}${after}`;
+}
+
+const FIELD_WORDS = { title: 'the title', text: 'the text', recommendation: 'the recommendation', body: 'the body' };
+const BLOCK_WORDS = { heading: 'in a heading', list: 'in a list', code: 'in a code block' };
+
+/** Where a remark is on the card, in words: the part of the card, the heading above it, and its block, with the row and
+ * column of a table. */
+export function placeWords(where) {
+  const parts = [FIELD_WORDS[where.field] || `field [${where.field}]`];
+  if (where.under) parts.push(`under "${where.under}"`);
+  if (where.kind === 'table') {
+    const rows = where.row === undefined ? '' : where.rowEnd === undefined ? ` row ${where.row}` : ` rows ${where.row} to ${where.rowEnd}`;
+    const columns = where.column === undefined ? '' : where.columnEnd === undefined ? `column "${where.column}"` : `columns "${where.column}" to "${where.columnEnd}"`;
+    if (!rows && !columns) parts.push('in a table');
+    else parts.push(`table${rows}`, ...(columns ? [columns] : []));
+  } else if (BLOCK_WORDS[where.kind]) parts.push(BLOCK_WORDS[where.kind]);
+  return parts.join(', ');
+}
+
+/** The line a remark reads as, to the agent, to an answer webhook's reader, in the terminal client and on the page: the
+ * place, when the page sent one, then the quote in its context, then what the person said. A line break inside it starts
+ * an indented line, so the remark stays one item of the answer. */
+export function remarkLine(c) {
+  const head = c.where ? `Comment on ${placeWords(c.where)}, on "${anchoredQuote(c)}"` : `Comment on "${anchoredQuote(c)}"`;
+  return `${head}: ${String(c.text)}`.split('\n').join('\n  ');
 }
 
 // What changed since the version before, line by line.

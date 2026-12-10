@@ -657,15 +657,44 @@ export interface LateAnswer {
   at: number;
 }
 
+/** The block a remark's selection starts in. */
+export type RemarkBlock = 'paragraph' | 'heading' | 'list' | 'table' | 'code';
+
+/** Which part of the card a remark is about, as a structural selector that refines the quote: the quote says which words,
+ * and this says where they are. It has no character offset, since each revision of the card moves one. */
+export interface RemarkPlace {
+  /** `title`, `text`, `recommendation`, `body`, or the id of a question or a field. */
+  field: string;
+  /** The nearest heading above the selection, at most 120 characters. */
+  under?: string;
+  /** The block where the selection starts. */
+  kind?: RemarkBlock;
+  /** In a table: the row the selection starts in, counted from 1 below the header. */
+  row?: number;
+  /** In a table: the header text of the column the selection starts in, at most 120 characters. */
+  column?: string;
+  /** The row the selection ends in, when it covers more than one. */
+  rowEnd?: number;
+  /** The header text of the column the selection ends in, when it covers more than one. */
+  columnEnd?: string;
+}
+
 /** A remark the person anchored to selected text on a card: the text they selected, then what they said about it. The
  * quote travels with the remark, so the agent reads which words of the card the remark is about. */
 export interface AnchoredComment {
-  /** The selected text as one line of plain text, at most 200 characters. */
+  /** The selected text as plain text: one line break where the selection crossed from one block to the next, and ` | `
+   * between the cells of a table row. Whole up to 2,000 characters; past that, its first 1,000. */
   quote: string;
+  /** The last 1,000 characters of a selection longer than 2,000, whose middle the inbox did not keep. */
+  quoteEnd?: string;
+  /** How many characters lie between `quote` and `quoteEnd`. It is set exactly when `quoteEnd` is. */
+  omitted?: number;
   /** Up to 32 characters of the card's text just before the quote, as in the W3C text quote selector. */
   prefix?: string;
-  /** Up to 32 characters of the card's text just after the quote. */
+  /** Up to 32 characters of the card's text just after the end of the selection. */
   suffix?: string;
+  /** Where on the card the selection is. An older page sends none. */
+  where?: RemarkPlace;
   /** What the person said about it, as they typed it. */
   text: string;
 }
