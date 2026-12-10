@@ -36,7 +36,9 @@ export function fallbackBody(body: string): BodyFallback | undefined {
   let out: BodyFallback | undefined;
   if (faults.length) {
     const { partial, whole } = fallbackSources(body, parsed);
-    out = { body: partial !== undefined && !bodyErrors(partial).length ? partial : whole, faults };
+    // The partial body draws when the parser reads it whole. An Image the check would refuse still draws, as its alt text
+    // or its picture, so the refusal never costs the person the statements before the broken one.
+    out = { body: partial !== undefined && !bodyFaults(partial, read(partial)).length ? partial : whole, faults };
   }
   if (fallbacks.size > 500) fallbacks.clear();
   fallbacks.set(body, out);

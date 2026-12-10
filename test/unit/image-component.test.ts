@@ -2,7 +2,7 @@
 // The body check refuses an Image that draws no picture, with a sentence that names what the card has.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { bodyErrors } from '../../src/adapters/openui-body.ts';
+import { bodyErrors, fallbackBody } from '../../src/adapters/openui-body.ts';
 import { Inbox, InboxError, type Caller } from '../../src/core/inbox.ts';
 import { MemoryStorage } from '../../src/core/storage.ts';
 import type { Card } from '../../src/core/types.ts';
@@ -90,6 +90,14 @@ describe('the Image component check', () => {
     assert.match(bodyErrors(body('Image("", "https://example.com/chart.png")')).join('\n'), /alt text/);
     assert.match(bodyErrors(body('Image("QR", "https://example.com/chart.png", 0)')).join('\n'), /width/);
     assert.deepEqual(bodyErrors(body('Image("QR", "https://example.com/chart.png", 240)')), []);
+  });
+
+  it('draws the statements before a broken one, even when an Image among them draws no picture', () => {
+    const body = 'root = Card([qr, tail])\nqr = Image("", "nowhere.png")\ntail = TextContent("open)';
+    const fallback = fallbackBody(body);
+    assert.ok(fallback, 'the body has a fault');
+    assert.match(fallback.body, /qr = Image\("", "nowhere\.png"\)/, 'the Image before the broken string still draws');
+    assert.match(fallback.body, /yaSource = CodeBlock/, 'the broken statement shows as its source');
   });
 
   it('refuses a width that is not a positive number of pixels', () => {
