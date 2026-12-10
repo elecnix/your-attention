@@ -3,6 +3,7 @@ export interface InboxOpener {
   open(key: string | null): Promise<OpenResult>;
   seal(key: string): Promise<OpenResult>;
 }
+export function b64url(buffer: ArrayBuffer | Uint8Array): string;
 export function newKey(random?: (n: number) => Uint8Array): string;
 export function isKey(text: string): boolean;
 export function keyInHash(hash: string): string | null;

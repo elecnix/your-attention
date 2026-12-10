@@ -9,13 +9,15 @@
 const KEY = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 const PARAM = /(^#|&)k=([^&]*)/;
 
-/** A new inbox key: 32 random bytes, as 43 characters of base64url. */
-export function newKey(random = (n) => crypto.getRandomValues(new Uint8Array(n))) {
-  const bytes = random(32);
+/** Bytes as base64url without padding. The passkey calls of web/pin.js use it too. */
+export function b64url(buffer) {
   let bin = '';
-  for (const b of bytes) bin += String.fromCharCode(b);
+  for (const b of new Uint8Array(buffer)) bin += String.fromCharCode(b);
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
+
+/** A new inbox key: 32 random bytes, as 43 characters of base64url. */
+export const newKey = (random = (n) => crypto.getRandomValues(new Uint8Array(n))) => b64url(random(32));
 
 /** Whether `text` is an inbox key: 32 bytes as canonical base64url, without padding. */
 export const isKey = (text) => KEY.test(String(text));
