@@ -129,6 +129,12 @@ The target keeps three statements that are true today.
 
 The third statement is why one-time code keys should sit in the same hardware-bound envelope as the age source's passphrases ([#299](https://github.com/elecnix/your-attention/issues/299)). The design declines a second user account for the inbox, because it would break `file:` links and add an operator step to every install.
 
+### The person's device approves
+
+Some stores cannot put one request in front of the person. 1Password is one: its command line authorizes a process for a session, and its service accounts use a standing token. For such a store, the inbox supplies the approval ([#275](https://github.com/elecnix/your-attention/issues/275)). The source keeps its standing credential only as ciphertext. A passkey on the person's device derives the key that opens it, and the page sends that key sealed to the source, inside the answer to one card. The source uses the credential for that one release and forgets it. A hosted one-time code already works this way, with an opening secret that a page supplies for one mint.
+
+So a machine alone cannot release a value, and neither can the inbox. Secrets stay in the store that had them, and the inbox does not become a vault.
+
 ### One inbox
 
 One person uses one inbox. In the target, a second inbox is hard to create by accident and easy to see. When a client finds two candidate inboxes, it lists both and uses the documented order. Where the page can know which machines pair their sessions with another inbox, it shows them. Which inbox a fleet uses is the operator's choice. Your own inbox has every capability, and a relay or a bridge gives it an address other machines and a phone can open. On the hosted inbox, a capability works when it doesn't need a machine or when a paired machine client provides it.
