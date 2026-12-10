@@ -12,12 +12,15 @@ const ROOT = path.resolve(import.meta.dirname, '..', '..');
 function actionFiles(): [string, string][] {
   const files: string[] = [];
   const workflows = path.join(ROOT, '.github', 'workflows');
-  for (const name of fs.readdirSync(workflows)) if (name.endsWith('.yml')) files.push(path.join(workflows, name));
+  // GitHub reads a workflow, and an action's metadata, under either extension.
+  for (const name of fs.readdirSync(workflows)) if (/\.ya?ml$/.test(name)) files.push(path.join(workflows, name));
   const actions = path.join(ROOT, '.github', 'actions');
   if (fs.existsSync(actions)) {
     for (const name of fs.readdirSync(actions)) {
-      const file = path.join(actions, name, 'action.yml');
-      if (fs.existsSync(file)) files.push(file);
+      for (const meta of ['action.yml', 'action.yaml']) {
+        const file = path.join(actions, name, meta);
+        if (fs.existsSync(file)) files.push(file);
+      }
     }
   }
   return files.map((file) => [path.relative(ROOT, file), fs.readFileSync(file, 'utf8')]);
