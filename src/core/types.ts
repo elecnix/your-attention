@@ -508,6 +508,9 @@ export interface Card {
   secret?: SecretRequest;
   /** The answer fields that take only a sealed value: the names of the SecretInput fields in the body, which the secret widget places. */
   secrets?: string[];
+  /** How long, in milliseconds, a value the person types on this card stays with the session that posted it. `card_post`
+   * states the session's max age here, and the inbox gives the value's record the same deadline, at most 24 hours. */
+  secretMaxAge?: number;
   /** The answer fields of the PrivilegedAction calls in the body, which the privileged_action widget places. Each takes
    * only a password sealed to the broker's key, and the stored answer holds what the command printed instead. */
   privileged?: string[];
@@ -919,6 +922,9 @@ export interface NewCard {
   status?: string;
   expiresAt?: number;
   rating?: number;
+  /** How long, in milliseconds, a value the person types on this card stays with the session that posted it. `card_post`
+   * states the session's max age here, and the inbox gives the value's record the same deadline, at most 24 hours. */
+  secretMaxAge?: number;
   origin?: Origin;
   from?: string;
   tags?: Record<string, string>;

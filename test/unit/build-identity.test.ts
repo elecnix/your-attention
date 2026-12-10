@@ -3,7 +3,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { createHandler } from '../../src/core/http.ts';
@@ -11,15 +10,13 @@ import { Inbox } from '../../src/core/inbox.ts';
 import { MemoryStorage } from '../../src/core/storage.ts';
 import { PROTOCOL_VERSION } from '../../src/core/types.ts';
 import { checkoutCommit, nodeBuild } from '../../src/node/build.ts';
+import { withTempDir } from './temp-dir.ts';
 
 const root = path.join(import.meta.dirname, '..', '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as { version: string };
 
 /** Run `body` in a new folder outside every checkout, then remove the folder. */
-function inTempDir(body: (dir: string) => void): void {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-build-'));
-  try { body(dir); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-}
+const inTempDir = (body: (dir: string) => void): void => withTempDir('ya-build-', body);
 
 type Info = { version?: unknown; commit?: unknown; protocol?: unknown };
 async function info(build = nodeBuild(), prefix = '/v1'): Promise<{ status: number; body: Info }> {

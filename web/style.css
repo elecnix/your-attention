@@ -20,7 +20,19 @@
     --ok: #6fd3a0; --ok-bg: #173325; --warn: #f0c36a; --warn-bg: #3a2d12; --bad: #f19287; --bad-bg: #3d1c18;
     --info: #9db4ff; --info-bg: #1c2645; --accent: #8f9bff;
   }
+  /* The page tells the browser its theme, so what the browser draws itself, such as the list a <select> opens, a
+     checkbox or a scrollbar, follows the page and never opens white on the dark page. */
+  :root { color-scheme: light; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { color-scheme: dark; }
+  }
+  :root[data-theme="dark"] { color-scheme: dark; }
   * { box-sizing: border-box; }
+  /* Every drop-down and its options take the panel and ink of the theme. A rule on a class, such as Group by's, refines it. */
+  select { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; }
+  option, optgroup { background: var(--panel); color: var(--ink); }
+  /* The option the drop-down holds keeps a fill, mixed opaque from the accent so no white shows through it. */
+  option:checked { background: color-mix(in srgb, var(--accent) 35%, var(--panel)); }
   /* The text color of a card's body: the dim color, moved toward the bright one by about 5% of lightness. */
   :root { --body-text: color-mix(in srgb, var(--muted) 78%, var(--ink)); }
   body { margin: 0; background: var(--bg); color: var(--ink); font: calc(15px * var(--text-scale))/1.5 var(--font-text); }
@@ -83,6 +95,9 @@
   .queue .fold-heading .fold-tri { font-size: calc(10px * var(--text-scale)); transform: rotate(90deg); transition: transform .18s ease; }
   .queue .fold-heading .fold[aria-expanded="false"] .fold-tri { transform: rotate(0deg); }
   @media (prefers-reduced-motion: reduce) { .queue .fold-heading .fold-tri { transition: none; } }
+  /* A collapsed group's new label reads as the one on a card: the heading's capitals stay off it, and the button's gap
+     already gives most of its margin. */
+  .queue .fold-heading .fold .new { margin-left: 1px; text-transform: none; }
   .icon-btn { margin-left: auto; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; }
   .icon-btn:hover, .icon-btn:focus-visible { color: var(--ink); border-color: var(--line); }
   .icon-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -402,6 +417,10 @@
      reaches each remark by a key past its words, which shows only while it has the focus. */
   ::highlight(remark) { text-decoration: underline dashed var(--accent); text-decoration-thickness: 1px; background-color: color-mix(in srgb, var(--accent) 7%, transparent); }
   ::highlight(remark-sent) { text-decoration: underline dashed var(--muted); text-decoration-thickness: 1px; }
+  /* A remark on words inside another remark's words, such as one word of a commented paragraph, draws a solid underline
+     twice as thick over the dashed one around it, so the word reads as its own comment. */
+  ::highlight(remark-inner) { text-decoration: underline solid var(--accent); text-decoration-thickness: 2px; background-color: color-mix(in srgb, var(--accent) 14%, transparent); }
+  ::highlight(remark-sent-inner) { text-decoration: underline solid var(--muted); text-decoration-thickness: 2px; }
   ::highlight(remark-on) { background-color: color-mix(in srgb, var(--accent) 22%, transparent); }
   .focus-card.over-remark :is(.card-title, .card-text, .recommendation, .card-body, .body-source) { cursor: pointer; }
   .mark-key { position: absolute; z-index: 5; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 1px solid var(--accent); border-radius: 50%; background: var(--panel); color: var(--accent); opacity: 0; pointer-events: none; }

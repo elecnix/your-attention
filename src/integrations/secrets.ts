@@ -2,9 +2,11 @@
 // stays in this process, so only the session that asked can open the answer. Each value opens in memory into the
 // session's grant store, and the harness adds it to the environment of each command it starts while the grant lives.
 // Nothing here writes a value to a file, and the model gets the variable's name, never the value or a path.
-import { GRANT_DEFAULT_MS, GRANT_IDLE_MS, type AccessGrant, type Candidate, type SecretQuery } from '../core/secret-sources.ts';
+import { GRANT_MAX_MS, type AccessGrant, type Candidate, type SecretQuery } from '../core/secret-sources.ts';
 import { isOtpApproval } from '../core/otp.ts';
 import { isSealed, newSealKeys, openSealed, sealedFields } from '../core/sealed.ts';
+import { SealKeyStore } from './seal-keys.ts';
+import { TYPED_RETENTION_MS } from '../core/secret-records.ts';
 import type { Answer, Card, SecretInfo } from '../core/types.ts';
 import { addToPlacements, placementValues } from '../core/widgets.ts';
 import { Grants, postedAfter, type CardRef } from '../secrets/grant.ts';
@@ -62,12 +64,35 @@ const isAccessGrant = (v: unknown): v is AccessGrant => {
   return typeof g['grant'] === 'string' && typeof g['until'] === 'number' && typeof g['case'] === 'string' && isSealed(g['sealed']);
 };
 
+/** How long a value the person typed stays with the session, by default. A grant has no idle window, so a session that
+ * pauses for a review between two commands keeps it. Eight hours covers a working day of steps with review pauses
+ * between them, so the person types a key once per day of work rather than once per step, and the key still ends the
+ * same day it was given. */
+export const SECRET_MAX_AGE_MS = 8 * 60 * 60_000;
+
+/** The max age a session gives its typed values: `YOUR_ATTENTION_SECRET_MAX_AGE`, as minutes (`90m`) or hours (`2h`, or
+ * a bare number), capped at the inbox's 24-hour ceiling. A value it cannot read leaves the default. */
+export function secretMaxAge(env: NodeJS.ProcessEnv = process.env): number {
+  const m = /^\s*(\d+(?:\.\d+)?)\s*(m|h)?\s*$/i.exec(env['YOUR_ATTENTION_SECRET_MAX_AGE'] ?? '');
+  if (!m) return SECRET_MAX_AGE_MS;
+  // Rounded, since a fraction such as 2.3 hours is not a whole number of milliseconds in floating point, and the inbox takes only one.
+  const ms = Math.round(Number(m[1]) * (m[2]?.toLowerCase() === 'm' ? 60_000 : 60 * 60_000));
+  return ms > 0 ? Math.min(ms, GRANT_MAX_MS) : SECRET_MAX_AGE_MS;
+}
+
+/** How long a card's seal key waits on disk for the card's answer, so a channel of the session that starts after a
+ * restart still opens it. */
+export const SEAL_KEY_TTL_MS = 7 * 24 * 60 * 60_000;
+
 export class SecretRequests {
   // card id -> the private keys of its posts, newest first. A revision makes a new key, and an answer sealed for an
   // earlier version still opens.
   private readonly keys = new Map<string, CryptoKey[]>();
-  /** ticket -> the card whose answer gave it, so card_otp knows before redeeming whether this session can open the code. */
-  private readonly tickets = new Map<string, string>();
+  /** The same keys on disk, for a channel of the session that starts after this one ended. None without a key folder. */
+  private readonly store: SealKeyStore | undefined;
+  /** ticket -> the card whose answer gave it and that card's agent, so card_otp knows before redeeming whether this
+   * session can open the code. */
+  private readonly tickets = new Map<string, { card: string; agent: string }>();
   private readonly grants: Grants;
   private readonly redactor = new Redactor();
   private readonly now: () => number;
@@ -86,17 +111,27 @@ export class SecretRequests {
    * value back after the person declined, revoked or let the newer one end. */
   private readonly decided = new Map<string, CardRef>();
 
-  constructor(now: () => number = Date.now) {
+  /** `keyDir` keeps each card's private key on disk as well as in memory, so an answer that reaches a later channel of
+   * the same session, after a reboot, a resume or a plugin restart, still opens. */
+  /** How long a value the person typed stays with this session, which `card_post` states on each secret card so the
+   * inbox's record ends with the grant. */
+  readonly maxAgeMs: number;
+
+  /** `keyDir` keeps each card's private key on disk as well as in memory. `maxAgeMs` is how long a value the person typed
+   * stays, at most the inbox's 24-hour ceiling. */
+  constructor(now: () => number = Date.now, opts: { keyDir?: string; maxAgeMs?: number } = {}) {
     this.now = now;
     this.grants = new Grants(now);
+    this.maxAgeMs = Math.min(Math.round(opts.maxAgeMs ?? SECRET_MAX_AGE_MS), GRANT_MAX_MS);
+    this.store = opts.keyDir ? new SealKeyStore(opts.keyDir, now, SEAL_KEY_TTL_MS) : undefined;
   }
 
   /** Fill the public key into each secret and secret_access widget the body places, with one key pair for the card.
    * A secret_access placement without `candidates` gets the candidates `lookup` finds for its `query`, or for its name
    * when it gives no query. `keep` holds the private key under the posted card's id, with the moment the card was
    * posted, which is the identity of any value its answer brings. */
-  async prepare(body: string | undefined, lookup?: (query: SecretQuery) => Promise<{ candidates: Candidate[] }>): Promise<{ body: string | undefined; count: number; keep: (id: string, at?: number) => void }> {
-    if (body === undefined || !/\bwidget\s+(secret(_access)?|otp)\b/.test(body)) return { body, count: 0, keep: () => {} };
+  async prepare(body: string | undefined, lookup?: (query: SecretQuery) => Promise<{ candidates: Candidate[] }>): Promise<{ body: string | undefined; count: number; keep: (id: string, at?: number, agent?: string) => Promise<void> }> {
+    if (body === undefined || !/\bwidget\s+(secret(_access)?|otp)\b/.test(body)) return { body, count: 0, keep: async () => {} };
     const asks = placementValues(body, 'secret_access');
     const found: (string | undefined)[] = [];
     for (const vars of asks) {
@@ -140,17 +175,21 @@ export class SecretRequests {
       return { publicKey: key };
     });
     const count = sealedOnly.count + access.count + codes.count;
-    if (!count) return { body, count: 0, keep: () => {} };
+    if (!count) return { body, count: 0, keep: async () => {} };
     return {
       body: codes.body,
       count,
-      keep: (id, at = this.now()) => {
+      keep: async (id, at = this.now(), agent) => {
         this.remember(id, privateKey);
         for (const a of asked) {
           const list = this.asked.get(a.name) ?? [];
           const entry = { card: id, at, order: ++this.posted, ...(a.purpose ? { purpose: a.purpose } : {}) };
           this.asked.set(a.name, [entry, ...list.filter((e) => e.card !== id)].sort((x, y) => y.order - x.order));
         }
+        // The key goes to disk once the card is posted, so an answer that reaches a later channel of the session opens.
+        // A disk that fails leaves the key in this channel's memory, and the card is posted either way, so the agent still
+        // learns its id.
+        if (agent) await this.store?.save(agent, id, privateKey).catch(() => false);
       },
     };
   }
@@ -158,8 +197,8 @@ export class SecretRequests {
   /** Whether this process posted the card, so an answer to it can become a grant here. Two channels of one session follow
    * the same stream, and only the one that posted the card can open it: the other must not take the socket its commands
    * read, since it holds none of the values in the answer. */
-  canOpenCard(id: string): boolean {
-    return (this.keys.get(id)?.length ?? 0) > 0;
+  canOpenCard(id: string, agent?: string): boolean {
+    return (this.keys.get(id)?.length ?? 0) > 0 || (agent !== undefined && (this.store?.has(agent, id) ?? false));
   }
 
   /** Keep the private key of a card's post, newest first, so an answer sealed for an earlier version still opens. */
@@ -184,7 +223,10 @@ export class SecretRequests {
     for (const field of card.otp ?? []) {
       const v = answer.values[field];
       if (isOtpApproval(v)) {
-        this.tickets.set(v.ticket, card.id);
+        this.tickets.set(v.ticket, { card: card.id, agent: card.agent });
+        // The ack that follows this answer deletes the key on disk, and card_otp redeems only after it, so a channel
+        // that started after the post takes the key into memory now.
+        await this.recall(card.id, card.agent);
         continue;
       }
       // A decline, or a card that came back with no decision on this field, ends the ask: a later command that reads
@@ -239,7 +281,7 @@ export class SecretRequests {
         continue;
       }
       if (!ENV_NAME.test(name)) { lines.push(`The person sent ${name} on card ${card.id}, but a shell variable can't take that name. Ask again with a name of letters, digits and underscores.`); continue; }
-      const plain = await this.open(card.id, sealed);
+      const plain = await this.open(card.id, sealed, card.agent);
       if (plain === undefined && overruled) {
         lines.push(`The person sent ${name} on card ${card.id}, but this session no longer has the key to open it, and card ${overruled.card} already decided that name after this one. This answer changes nothing. Ask again on a card posted now if you still need ${name}.`);
         continue;
@@ -255,7 +297,9 @@ export class SecretRequests {
       const now = this.now();
       // A value typed on the card lasts an hour from the person's answer, as a grant with the default ceiling does. A
       // clock that runs behind the inbox's never makes the hour start later than now.
-      const until = access ? access.until : Math.min(answer.savedAt ?? now, now) + GRANT_DEFAULT_MS;
+      // A typed value lasts the max age the card was posted with, the same clock the inbox gives its record. A card posted
+      // before cards stated one keeps the record's old hour.
+      const until = access ? access.until : Math.min(answer.savedAt ?? now, now) + Math.min(card.secretMaxAge ?? TYPED_RETENTION_MS, GRANT_MAX_MS);
       // An answer can reach the session after its ceiling, such as one queued while the session was away. An expired
       // answer is no decision against the name, so a live grant another card gave for it stays.
       if (until <= now) {
@@ -279,7 +323,8 @@ export class SecretRequests {
         agent: card.agent,
         value: plain,
         until,
-        idleMs: GRANT_IDLE_MS,
+        // No idle window: a pause between two commands, such as a review, never ends the grant.
+        idleMs: Number.POSITIVE_INFINITY,
         now,
         card: ref.card,
         askedAt: ref.askedAt,
@@ -371,9 +416,24 @@ export class SecretRequests {
     }
   }
 
-  /** Drops every request `card` made, for a card the agent closed or answered for good. */
+  /** Drops every request `card` made, for a card the agent closed or answered for good, and its key on disk. */
   forgetCard(card: string): void {
     for (const name of [...this.asked.keys()]) this.forget(name, card);
+    this.store?.delete(card);
+  }
+
+  /** End this session's grant of `name` now, for an agent that is done with it. Answers the card whose answer gave the
+   * value, or undefined when no live grant held the name. A command that reads the name afterwards hears it ended. */
+  revokeName(agent: string, name: string): { card: string } | undefined {
+    const held = this.grants.grant(agent, name);
+    if (!held || !this.grants.end(agent, name)) return undefined;
+    return { card: held.card };
+  }
+
+  /** The session read the answer to `card`, so no later channel needs its key. This channel keeps it in memory, which an
+   * answer the person sends again still opens. */
+  consumed(card: string): void {
+    this.store?.delete(card);
   }
 
   /** Drops the request `card` made for `name`, and no other card's. */
@@ -386,19 +446,19 @@ export class SecretRequests {
   /** Whether this session received the answer that gave `ticket` and still holds its card's key, so a redemption would
    * open. A session that restarted lost both, and redeeming would spend the ticket on a code it cannot read. */
   canOpenTicket(ticket: string): boolean {
-    const card = this.tickets.get(ticket);
-    return card !== undefined && (this.keys.get(card)?.length ?? 0) > 0;
+    const held = this.tickets.get(ticket);
+    return held !== undefined && this.canOpenCard(held.card, held.agent);
   }
 
   /** Open a one-time code the inbox sealed to a card's key, and hold it as a grant of `name` until the end of the
    * code's step, so the next command gets it as $NAME. The line for the model names the variable and the deadline,
    * never the code or a path. Undefined when this session no longer has the card's key. */
   async holdCode(card: string, agent: string, name: string, sealed: Parameters<typeof openSealed>[1], until: number): Promise<string | undefined> {
-    const plain = await this.open(card, sealed);
+    const plain = await this.open(card, sealed, agent);
     if (plain === undefined) return undefined;
     const now = this.now();
     const ref = this.ref(name, { id: card, createdAt: now });
-    this.grants.hold({ name, agent, value: plain, until, idleMs: GRANT_IDLE_MS, now, card, askedAt: ref.askedAt, order: ref.order });
+    this.grants.hold({ name, agent, value: plain, until, idleMs: Number.POSITIVE_INFINITY, now, card, askedAt: ref.askedAt, order: ref.order });
     // The name was asked for on this card, so a command that reads it after the step says the grant ended, not that the
     // session still waits.
     this.granted.set(name, ref);
@@ -480,10 +540,21 @@ export class SecretRequests {
     return !this.redactor.empty;
   }
 
-  private async open(id: string, sealed: Parameters<typeof openSealed>[1]): Promise<string | undefined> {
+  private async open(id: string, sealed: Parameters<typeof openSealed>[1], agent?: string): Promise<string | undefined> {
     for (const key of this.keys.get(id) ?? []) {
       try { return await openSealed(key, sealed); } catch { /* sealed for another version's key */ }
     }
+    for (const key of agent ? await this.recall(id, agent) : []) {
+      try { return await openSealed(key, sealed); } catch { /* sealed for another version's key */ }
+    }
     return undefined;
+  }
+
+  /** The keys of `id` that a channel which started after the one that posted the card reads from disk, kept in memory
+   * from then on, so they outlast the file the ack deletes. */
+  private async recall(id: string, agent: string): Promise<CryptoKey[]> {
+    const kept = await this.store?.load(agent, id) ?? [];
+    if (kept.length) this.keys.set(id, [...(this.keys.get(id) ?? []), ...kept].slice(0, 10));
+    return kept;
   }
 }

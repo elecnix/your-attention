@@ -224,6 +224,8 @@ export class Grants {
   /** What a card's answer may say about a grant: the case id and both clocks, never the value. */
   describe(grant: Grant): string {
     const until = new Date(grant.until).toISOString().slice(0, 16).replace('T', ' ');
+    // A grant with no idle window lasts until its ceiling, the session's end or a revoke, so the line names only those.
+    if (!Number.isFinite(grant.idleMs)) return `${grant.name} is available to this session until ${until} UTC, or until the session ends or the grant is revoked (case ${grant.caseId}).`;
     const idle = Math.round(grant.idleMs / 60_000);
     return `${grant.name} is available to this session until ${until} UTC, and dies after ${idle} min unused (case ${grant.caseId}).`;
   }

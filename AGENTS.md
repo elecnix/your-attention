@@ -1,6 +1,6 @@
 # Agent instructions
 
-Your Attention is one inbox where coding agents ask a person questions as cards, and each answer goes back to the agent that asked. Read [PRINCIPLES.md](PRINCIPLES.md) and [SPEC.md](SPEC.md) before you change anything.
+Your Attention is one inbox where coding agents ask a person questions as cards, and each answer goes back to the agent that asked. Read [PRINCIPLES.md](PRINCIPLES.md) and [SPEC.md](SPEC.md) before you change anything. [docs/architecture.md](docs/architecture.md) gives the concepts, the boundaries between them and the four tests a new feature must pass.
 
 ## Check every change against the principles
 
@@ -162,8 +162,12 @@ flowchart TB
   FT -- "new tab and its assets: GET /v1/files/ticket/path" --> LF
   LF -- "sandboxed" --> BROWSER
   subgraph SESSION["agent session: memory only"]
-    GR["grants: each value with its idle window, ceiling and case id"]
+    GR["grants: each value with its deadline and case id, until the session ends, a revoke or the deadline"]
   end
+  subgraph SEALKEYS["agent session's machine: ~/.your-attention/seal-keys, files 0600 in folders 0700"]
+    SK["each secret card's private seal key, until the session reads the answer, the agent closes the card or 7 days pass"]
+  end
+  SESSION -- "card_post: the card's private key, read back by a channel of the same session after a restart" --> SEALKEYS
   CMD["the shell of one command"]
   INBOX -- "agent stream: a value sealed to the card's key" --> GR
   GR -- "pi: spawn environment, or the socket when another extension owns its bash. Claude Code: Unix socket 0600, one-time token, through the hooks its plugin registers. opencode: shell.env. A session whose harness carries none of these keeps the value in that conversation, and the answer says so" --> CMD

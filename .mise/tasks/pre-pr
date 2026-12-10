@@ -69,7 +69,7 @@ gate() {
 	printf '\n\033[1m== %s\033[0m\n   $ %s\n' "$name" "$*"
 	last_status=0
 	"$@" || last_status=$?
-	local took=$(($SECONDS - started))
+	local took=$((SECONDS - started))
 	if ((last_status == 0)); then
 		record "$name" pass "${took}s"
 		printf '   \033[32mpass\033[0m (%ss)\n' "$took"
@@ -133,8 +133,9 @@ gate "browser (chromium)" npx playwright install chromium
 gate "browser (stories)" npm run storybook:build
 gate "browser (tests)" npm run test:browser
 
-# 6. the prose job. Its file list and its error floor come from prose.yml;
-# CLAUDE.md is a symlink to AGENTS.md, so the same text is read.
+# 6. the prose workflow. Its vale job runs scripts/check-prose-docs.sh, and
+# its pr-body-check job runs scripts/test-check-pr-body-prose.sh: the same
+# scripts run here.
 if ! command -v vale >/dev/null 2>&1; then
 	record "prose (vendored styles)" fail "vale is not installed"
 	failed=$((failed + 1))
@@ -152,14 +153,16 @@ else
 fi
 
 if ((vale_ready)); then
-	gate "prose (documents)" vale --minAlertLevel=error README.md AGENTS.md PRINCIPLES.md SPEC.md
+	gate "prose (documents)" scripts/check-prose-docs.sh
+	gate "prose (body check under any file name)" scripts/test-check-pr-body-prose.sh
 
-	# 7. the pr-body job: gh-pr-body-action runs this with prose-fail: 'true'
-	# at MinAlertLevel = warning, so errors and warnings both fail it.
+	# 7. the pr-body job runs scripts/check-pr-body-prose.sh on the body, and
+	# it fails on a warning as well as an error.
 	printf '\n   strict body check: neither errors nor warnings may be reported\n'
 	strict_body_gate "$body_path"
 else
 	skip "prose (documents)" "$vale_reason"
+	skip "prose (body check under any file name)" "$vale_reason"
 	skip "pr body ($(basename "$body_path"))" "$vale_reason"
 fi
 

@@ -73,6 +73,8 @@ export function App() {
   const terms = React.useMemo(() => searchTerms(query), [query]);
   // Where focus was before the shortcut moved it, so Escape can give it back.
   const beforeSearchRef = React.useRef(null);
+  // The search shortcut ended focus mode, so the field takes focus once the queue shows again.
+  const searchAfterFocusRef = React.useRef(false);
   const [up, setUp] = React.useState(false);
   // When the last state request answered. The pill calls the inbox reconnecting while this stays fresh, and
   // unreachable only once even the plain requests stop arriving.
@@ -98,7 +100,7 @@ export function App() {
   const focusRef = React.useRef(null);
   // Skip for now for the key, while a card is on screen: the button's own handler, or nothing without a card.
   const skipRef = React.useRef(null);
-  // Steps to the card before or after the one on screen in focus mode, and answers whether the page took the key.
+  // Steps to the card before or after the one on screen, and answers whether the page took the key.
   const stepRef = React.useRef(null);
   // The last time the person pressed a key, the pointer or a field, so a failed answer puts its card back only while they
   // have not moved on to reading or typing on the card it opened.
@@ -367,13 +369,13 @@ export function App() {
   // button's tooltip names the key, and a key pressed in a field belongs to the field.
   React.useEffect(() => bindSkipKey(document, IS_MAC, () => skipRef.current && skipRef.current()), []);
 
-  // In focus mode, Command+J on a Mac or Control+J elsewhere opens the card before the one on screen, and Command+K or
-  // Control+K the card after it. Outside focus mode the keys go on, so Command+K still focuses the search field. This
-  // binding comes before the search shortcut's, which leaves a key this one took.
-  React.useEffect(() => bindCardStepKeys(document, IS_MAC, (step) => !!stepRef.current && stepRef.current(step)), []);
+  // Alt+↑ opens the card before the one on screen and Alt+↓ the card after it, as `CARD_STEP_KEYS` in shortcuts.js
+  // spells them, in focus mode and outside it. A key pressed in a field belongs to the field.
+  React.useEffect(() => bindCardStepKeys(document, (step) => !!stepRef.current && stepRef.current(step)), []);
 
   // Command+K on a Mac, Control+K elsewhere, focuses the search field from anywhere on the page, a field of the card included.
-  // The other modifier is left alone: Control+K on a Mac deletes to the end of the line in a text field.
+  // The other modifier is left alone: Control+K on a Mac deletes to the end of the line in a text field. Focus mode hides
+  // the field, so there the key ends focus as Escape does, and the field takes focus once the queue shows again.
   React.useEffect(() => {
     const key = (e) => {
       if (e.defaultPrevented || e.key.toLowerCase() !== 'k' || (IS_MAC ? !e.metaKey || e.ctrlKey : !e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.isComposing) return;
@@ -381,6 +383,7 @@ export function App() {
       if (!field) return;
       e.preventDefault();
       if (document.activeElement !== field) beforeSearchRef.current = document.activeElement;
+      if (focusModeRef.current) { searchAfterFocusRef.current = true; leaveFocusRef.current(); return; }
       field.focus();
       field.select();
     };
@@ -620,12 +623,18 @@ export function App() {
     document.body.classList.toggle('focus-mode', !!focusMode);
     const to = scrollAfterFocusRef.current;
     scrollAfterFocusRef.current = null;
-    if (!to) return;
-    const card = document.querySelector('.focus-card');
-    if (to.cardShare !== undefined) { if (card) window.scrollTo(0, card.getBoundingClientRect().top + window.scrollY + to.cardShare * card.offsetHeight); return; }
-    const queue = document.querySelector('.queue');
-    if (queue) queue.scrollTop = to.queueY;
-    window.scrollTo(0, to.pageY);
+    if (to && to.cardShare !== undefined) {
+      const card = document.querySelector('.focus-card');
+      if (card) window.scrollTo(0, card.getBoundingClientRect().top + window.scrollY + to.cardShare * card.offsetHeight);
+    } else if (to) {
+      const queue = document.querySelector('.queue');
+      if (queue) queue.scrollTop = to.queueY;
+      window.scrollTo(0, to.pageY);
+    }
+    // The search shortcut ended focus: the field shows again, and takes focus without moving the scroll just restored.
+    const field = searchRef.current;
+    if (!focusMode && searchAfterFocusRef.current && field) { field.focus({ preventScroll: true }); field.select(); }
+    searchAfterFocusRef.current = false;
   }, [!!focusMode]);
 
   // The key skips the card on screen, and the sign-in, lock and loading screens hold none: they clear the handler the
@@ -746,7 +755,7 @@ export function App() {
   leaveFocusRef.current = leaveFocus;
   toggleFocusRef.current = () => (focusModeRef.current ? leaveFocus() : enterFocus());
   // Focus belongs to the page, not to one card: an answer, Skip, a dismissal, a link to another card and the back button
-  // move to that card and keep focus on. Only the focus button, its shortcut and Escape end it.
+  // move to that card and keep focus on. Only the focus button, its shortcut, Escape and the search shortcut end it.
 
   // Each card you open is a step in the browser's history, so back and forward move between them.
   const go = (id) => {
@@ -764,14 +773,13 @@ export function App() {
   const skip = () => { pinnedRef.current = null; go(next(current && current.id)); };
   // The shortcut runs the same handler, and a page with no card on screen has nothing to skip.
   skipRef.current = current ? skip : null;
-  // In focus mode the step keys take the key even at either end of the queue, where they open nothing, so the browser's
-  // own Command+J never opens its downloads over the card. Outside focus mode they leave it to the search shortcut.
-  stepRef.current = (step) => {
-    if (!focusModeRef.current) return false;
-    const id = current ? beside(order, current.id, step) : null;
+  // The step keys take the key whenever a card is open, even at either end of the queue, where they open nothing, so the
+  // page never scrolls under the card the person stays on. With no card open the key goes on to the browser.
+  stepRef.current = current ? (step) => {
+    const id = beside(order, current.id, step);
     if (id) { pinnedRef.current = null; go(id); }
     return true;
-  };
+  } : null;
   // Open the card after the answered one, and say which card that was, for a caller that may have to come back.
   const moveOn = (id) => {
     // The queue of the draw the person answered in: the reply may already have moved their card to the outbox, and the
@@ -950,10 +958,12 @@ export function App() {
       h(Icon, { name: icon, tip, cls: `s ${s}`, color }));
   };
   // A group heading is a button: a triangle at the left of its name opens or collapses the group, and a collapsed
-  // group keeps its heading and its count while its cards hide.
+  // group keeps its heading and its count while its cards hide. A collapsed group that holds a card new since the page
+  // opened shows the card's own new label once on its heading, never a count of new cards.
   const group = (title, items, empty, cls, action, collapseId, key = title, note) => {
     const shut = !!collapseId && collapsedGroups.has(collapseId);
     if (terms.length && !items.length) return null;
+    const hidesNew = shut && items.some((c) => fresh[c.id]);
     return h(React.Fragment, { key },
       // A group heading folds like the Agents section above it, so both share the fold-heading rules; the level tells
       // the section apart from the groups of cards it holds.
@@ -961,7 +971,8 @@ export function App() {
         collapseId
           ? h('button', { type: 'button', className: 'fold', 'aria-expanded': !shut, onClick: () => toggleGroup(collapseId) },
             h('span', { className: 'fold-tri', 'aria-hidden': 'true' }, '▸'),
-            h('span', { className: 'fold-name' }, title, shut && items.length > 0 && ` (${items.length})`))
+            h('span', { className: 'fold-name' }, title, shut && items.length > 0 && ` (${items.length})`),
+            hidesNew && h('span', { className: 'new' }, 'new'))
           : title,
         action),
       note && h('p', { className: 'note ok agent-sent', role: 'status' }, note),

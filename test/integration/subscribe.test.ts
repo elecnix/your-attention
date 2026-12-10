@@ -13,19 +13,37 @@ import { recordingFetch, type RecordedCall } from '../fetch-calls.ts';
 
 interface Run { code: number; out: string; err: string }
 
-/** Run the CLI as an agent of the inbox, with its home as the machine's inbox home. It runs without blocking the inbox in this process. */
-function cli(home: string, args: string[], env: Record<string, string> = {}): Promise<Run> {
-  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-subscribe-user-'));
-  const vars: NodeJS.ProcessEnv = { ...process.env, HOME: sandbox, USERPROFILE: sandbox, YOUR_ATTENTION_HOME: home, ...env };
-  return new Promise<Run>((resolve) => {
-    execFile(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'src/cli.ts'), ...args], { env: vars, encoding: 'utf8' }, (error, stdout, stderr) => {
-      fs.rmSync(sandbox, { recursive: true, force: true });
+/** How long one run of the CLI may take. A run takes about 2 seconds on a Windows runner, so this is generous. */
+const CHILD_MS = 30_000;
+/** How long one test may take: several CLI runs and a few waits, each well inside it. */
+const TEST_MS = 90_000;
+
+/** Run a child process and settle with what it printed. A child that hasn't exited after `timeoutMs` is killed, and the
+ * run fails with an error that names its command, so a stuck child fails its own test within seconds instead of holding
+ * the whole job until the runner cancels it. */
+function run(file: string, args: string[], opts: { env?: NodeJS.ProcessEnv; stdin?: string; timeoutMs?: number } = {}): Promise<Run> {
+  const timeoutMs = opts.timeoutMs ?? CHILD_MS;
+  return new Promise<Run>((resolve, reject) => {
+    const child = execFile(file, args, { env: opts.env ?? process.env, encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL' }, (error, stdout, stderr) => {
+      if (error && error.killed) {
+        reject(new Error(`${[file, ...args].join(' ')} did not exit within ${timeoutMs} ms. It printed: ${stdout}${stderr}`));
+        return;
+      }
       resolve({ code: error ? 1 : 0, out: stdout, err: stderr });
     });
+    if (opts.stdin !== undefined) child.stdin?.end(opts.stdin);
   });
 }
 
-describe('your-attention subscribe', () => {
+/** Run the CLI as an agent of the inbox, with its home as the machine's inbox home. It runs without blocking the inbox in this process. */
+function cli(home: string, args: string[], env: Record<string, string> = {}, stdin?: string): Promise<Run> {
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-subscribe-user-'));
+  const vars: NodeJS.ProcessEnv = { ...process.env, HOME: sandbox, USERPROFILE: sandbox, YOUR_ATTENTION_HOME: home, ...env };
+  return run(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'src/cli.ts'), ...args], { env: vars, ...(stdin === undefined ? {} : { stdin }) })
+    .finally(() => fs.rmSync(sandbox, { recursive: true, force: true }));
+}
+
+describe('your-attention subscribe', { timeout: TEST_MS }, () => {
   it('asks the owner, sends each answer once approved, shows in status, and stops on unsubscribe', async () => {
     // The inbox calls https only, so the test takes the calls in place of the network.
     const calls: RecordedCall[] = [];
@@ -74,11 +92,7 @@ describe('your-attention subscribe', () => {
       fs.writeFileSync(urlFile, 'https://hooks.example.com/abc/secret-path\n');
       const r = await cli(h.home, ['subscribe', '--agent', 'from-file', '--webhook-file', urlFile, '--header-file', file], agent);
       assert.equal(r.code, 0, r.err);
-      const piped = await new Promise<Run>((resolve) => {
-        const child = execFile(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'src/cli.ts'), 'subscribe', '--agent', 'from-stdin', '--webhook', 'https://hooks.example.com/abc', '--header-file', '-'],
-          { env: { ...process.env, YOUR_ATTENTION_HOME: h.home, ...agent }, encoding: 'utf8' }, (error, stdout, stderr) => resolve({ code: error ? 1 : 0, out: stdout, err: stderr }));
-        child.stdin?.end('Authorization: Bearer from-stdin\n');
-      });
+      const piped = await cli(h.home, ['subscribe', '--agent', 'from-stdin', '--webhook', 'https://hooks.example.com/abc', '--header-file', '-'], agent, 'Authorization: Bearer from-stdin\n');
       assert.equal(piped.code, 0, piped.err);
       const subs = h.server.inbox.listSubscriptions({ token: '', role: 'owner' });
       assert.deepEqual(subs.map((s) => [s.agent, s.headers]).sort(), [['from-file', ['Authorization', 'X-Team']], ['from-stdin', ['Authorization']]]);
@@ -129,5 +143,13 @@ describe('your-attention subscribe', () => {
     } finally {
       await h.stop();
     }
+  });
+});
+
+describe('a child process of these tests', { timeout: TEST_MS }, () => {
+  it('that never exits fails within seconds, and the failure names its command', async () => {
+    const began = Date.now();
+    await assert.rejects(run(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { timeoutMs: 1000 }), /setInterval.*did not exit within 1000 ms/);
+    assert.ok(Date.now() - began < 10_000, `it took ${Date.now() - began} ms`);
   });
 });

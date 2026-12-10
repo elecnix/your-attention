@@ -381,8 +381,6 @@ export const isRunValue = (v) => !!v && typeof v === 'object' && !Array.isArray(
 
 // A secret_access field: SecretAccess(name, publicKey, candidates). The person grants one candidate, declines, or types
 // a value that the client seals. SPEC.md#the-secret_access-widget states the values.
-/** The idle window of a grant, which each use restarts, as src/core/secret-sources.ts states it. */
-export const GRANT_IDLE_MS = 15 * 60_000;
 const GRANT_DEFAULT_MS = 60 * 60_000;
 const GRANT_MAX_MS = 24 * 60 * 60_000;
 /** The ceilings a card offers: how long a grant lasts at most, whatever its use. */
