@@ -111,8 +111,9 @@ export function cardOrigin(card, presence = {}, chip = '') {
   const from = stated && stated.toLowerCase() !== name.toLowerCase() ? stated : '';
   const said = (part) => saysPart(`${chip} ${from}`, part);
   const rest = (part) => part && !said(part) ? part : '';
-  // A pi name that starts with its handle keeps the part the handle left out, when the chip names the handle alone.
-  const named = name && !said(name) && handle && said(handle) && name.toLowerCase().startsWith(handle.toLowerCase())
+  // A pi name that starts with its handle keeps the part the handle left out, since either the chip or this line names
+  // the handle already.
+  const named = name && !said(name) && handle && name.toLowerCase().startsWith(handle.toLowerCase())
     ? name.slice(handle.length).replace(/^[\s:·—-]+/, '').trim() : rest(name);
   const where = [rest(handle), named, rest(String(o.harness || '').trim()), rest(String(o.host || '').trim())].filter(Boolean);
   const workspace = String(o.herdrWorkspace || '').trim();

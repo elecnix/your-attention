@@ -42,6 +42,11 @@ describe("the card header's origin", () => {
     assert.deepEqual(o.where, ['cc-keen-serval-92', 'main-9c', 'claude-code', 'hawthorne']);
   });
 
+  it('names a pi session once on a handed-over card: the handle, then what its name adds', () => {
+    const o = cardOrigin(card({ harness: 'pi', handle: 'ripe-snake-11', name: 'ripe-snake-11: the task', host: 'laptop' }, undefined, 'claude:lead'), {}, 'release lead');
+    assert.deepEqual(o.where, ['ripe-snake-11', 'the task', 'pi', 'laptop']);
+  });
+
   it('says nothing for a card the person wrote', () => {
     assert.deepEqual(cardOrigin(card(undefined), {}, 'claude:s1'), { from: '', where: [], cwd: '', herdr: '' });
   });

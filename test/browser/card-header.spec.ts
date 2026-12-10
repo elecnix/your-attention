@@ -68,10 +68,13 @@ test('each icon names its action, shows a tooltip on hover and on keyboard focus
   for (const name of ['Open session', 'Forward to another agent', 'Hand over to another agent']) {
     const button = actions(page).getByRole('button', { name, exact: true });
     await expect(button).toHaveAttribute('data-tip', name);
+    // The stylesheet gives the bubble its content only on hover and on keyboard focus, so `none` means no bubble.
     const tip = () => button.evaluate((e) => getComputedStyle(e, '::after').content);
+    expect(await tip()).toBe('none');
     await button.hover();
     await expect.poll(tip).toContain(name);
     await page.mouse.move(0, 0);
+    await expect.poll(tip).toBe('none');
     await button.focus();
     await page.keyboard.press('Shift+Tab');
     await page.keyboard.press('Tab');
