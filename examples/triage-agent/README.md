@@ -76,13 +76,14 @@ You don't need a config file. With `--config FILE`, the agent reads FILE. Withou
 | `prVerdict.timeoutMs` | `300000` | how long the PR-verdict command may run, since it calls GitHub |
 | `prStatus` | on | the one-off gh monitor check on the pull requests the card names, or `false` to turn it off |
 | `prStatus.gh` | `["gh"]` | the gh program, then any flags before its own, such as `["/opt/homebrew/bin/gh"]` |
-| `prStatus.timeoutMs` | `30000` | how long the whole check may take, its two gh calls together |
+| `prStatus.timeoutMs` | `30000` | how long the whole check may take, its gh calls together: two, or three on a card with a merge option |
 | `policy.valeErrors` | `block` | what a vale error does: `block`, `advise` or `ignore` |
 | `policy.valeWarnings` | `advise` | what a vale warning does |
 | `policy.classifierMissingContext` | `block` | what a `MISSING_CONTEXT` answer does |
 | `policy.linksNotClickable` | `block` | what a pull-request reference or an address the page draws as dead text does |
 | `policy.prVerdictBlockBelow` | `0.5` | the confidence, from 0 to 1, below which a verdict outside `acceptVerdicts` blocks the card |
 | `policy.prStatusBroken` | `block` | what a merge conflict, or a failing check the ruleset requires, does |
+| `policy.prStatusRunning` | `block` | what a check that has not finished does, on a card with a merge option |
 | `policy.prStatusChangesRequested` | `advise` | what a review that requests changes does |
 | `maxReturns` | `3` | how many times one card goes back before its next attempt passes with advice |
 | `stateFile` | `~/.local/state/your-attention/triage-example.json` | the return counts and the bypass codes |
