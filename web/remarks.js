@@ -4,11 +4,10 @@
 // handles stay in charge, and the icon sits below them, so a thumb never fights a handle.
 import { h, store } from './env.js';
 import { markAt, nestedMarks } from './mark-pick.js';
+import { cutQuote, headOf, shownQuote, tailOf } from './answers.js';
 
 const { React } = window.__OpenUI;
 
-/** The longest quote the inbox stores, which the page cuts the same way. */
-export const MAX_QUOTE = 200;
 /** The longest remark, which the inbox refuses past this and the form's text box caps. */
 export const MAX_REMARK = 1000;
 /** Where a selection may start and end: the card's own words, wherever the page draws them. */
@@ -24,8 +23,9 @@ const NONE = [];
 const LABEL = 'Comment on the selected text';
 /** What the form calls itself when it changes a remark the list already holds, before the quote it names. */
 const EDIT_LABEL = 'Edit the comment on';
-/** A quote as a button names it: whole when it is short, and cut where it would make the name too long to hear. */
-const quoteName = (quote) => ` "${quote.length > 40 ? `${quote.slice(0, 40)}…` : quote}"`;
+/** A quote as a button names it: on one line, whole when it is short, and cut where it would make the name too long to
+ * hear. */
+const quoteName = (quote) => { const line = quote.replace(/\s+/g, ' '); return ` "${line.length > 40 ? `${headOf(line, 40)}…` : line}"`; };
 
 export const remarksKey = (id) => `remarks:${id}`;
 
@@ -35,13 +35,22 @@ export function readRemarks(id) {
   const list = store.get(remarksKey(id));
   if (!Array.isArray(list)) return [];
   return list.filter((r) => r && typeof r.quote === 'string' && typeof r.text === 'string' && r.quote && r.text)
-    .map((r) => ({ quote: r.quote, ...context(r), text: r.text }));
+    .map((r) => ({ ...anchorOf(r), text: r.text }));
 }
 
 /** The words around a quote, as a remark keeps them: only the sides it has. */
 const context = (r) => ({
   ...(typeof r.prefix === 'string' && r.prefix ? { prefix: r.prefix } : {}),
   ...(typeof r.suffix === 'string' && r.suffix ? { suffix: r.suffix } : {}),
+});
+
+/** What a remark keeps of the selection it is about: the quote, or its two ends and the count between them, the words
+ * around it, and its place on the card. */
+const anchorOf = (r) => ({
+  quote: r.quote,
+  ...(typeof r.quoteEnd === 'string' && r.quoteEnd && Number.isInteger(r.omitted) ? { quoteEnd: r.quoteEnd, omitted: r.omitted } : {}),
+  ...context(r),
+  ...(r.where && typeof r.where === 'object' && typeof r.where.field === 'string' ? { where: r.where } : {}),
 });
 
 export function writeRemarks(id, list) {
@@ -69,10 +78,6 @@ function writeDraft(id, saved) {
 /** Forget the remarks a card waited with, and the one it was typing: its answer carried them, or it closed. */
 export const clearRemarks = (id) => { store.del(remarksKey(id)); store.del(draftKey(id)); };
 
-/** A selection as the inbox stores it: one line of plain text, since a selection spans the line breaks the page wrapped it
- * at, and no longer than a quote it keeps. */
-export const quoteOf = (text) => String(text || '').replace(/\s+/g, ' ').trim().slice(0, MAX_QUOTE);
-
 const coarse = () => (typeof matchMedia === 'function' ? matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0 : false);
 
 /** The element a range end sits in, or undefined for one the page does not treat as the card's text. */
@@ -95,9 +100,8 @@ function anchorIn(box) {
   // A link is not the remark's subject: a drag over a link's own text offers no icon, and no release over it is taken.
   const link = start.closest('a');
   if (link && link === end.closest('a')) return undefined;
-  const quote = quoteOf(selection.toString());
-  if (!quote) return undefined;
-  const around = contextOf(box, range);
+  const around = selectionOf(box, range);
+  if (!around) return undefined;
   const rects = [...range.getClientRects()].filter((r) => r.width > 0 || r.height > 0);
   const last = rects[rects.length - 1] || range.getBoundingClientRect();
   const frame = box.getBoundingClientRect();
@@ -106,7 +110,6 @@ function anchorIn(box) {
   const gap = coarse() ? 34 : 14;
   const width = Math.min(360, frame.width - 8);
   return {
-    quote,
     ...around,
     size,
     left: clamp(last.right - frame.left - size / 2, 2, frame.width - size - 2),
@@ -129,75 +132,202 @@ const MARK_SENT_INNER = 'remark-sent-inner';
 /** The most characters of the card's text a remark keeps on each side of its quote, as the inbox does. */
 export const MAX_CONTEXT = 32;
 /** The block that wraps a line of text: two text nodes in different blocks have a line break between them, which a
- * selection reads as whitespace, and two nodes in one block, such as the words around a code span, have none. */
+ * quote keeps, and two nodes in one block, such as the words around a code span, have none. */
 const BLOCK = 'p, li, td, th, h1, h2, h3, h4, h5, h6, pre, blockquote, .card-title, .card-text, .recommendation, .card-body, .body-source';
+const CELL = 'td, th';
+const HEADING = 'h1, h2, h3, h4, h5, h6';
+/** The longest heading or column name a remark's place keeps, as the inbox does. */
+const MAX_PLACE_TEXT = 120;
 
-/** The card's words as one line, with whitespace read as one space as a quote reads it, and the node and offset each of its
- * characters came from. A space between two blocks points at the first character after it. */
+/** The part of the card a text node belongs to, and the name a remark's place gives it. Card text drawn inside the body or
+ * the recommendation belongs to them, so the nearest of the parts that hold others is looked for first. */
+function partOf(el) {
+  const title = el.closest('.card-title');
+  if (title) return { root: title, field: 'title' };
+  const recommendation = el.closest('.recommendation');
+  if (recommendation) return { root: recommendation, field: 'recommendation' };
+  const body = el.closest('.card-body, .body-source');
+  if (body) return { root: body, field: 'body' };
+  const text = el.closest('.card-text');
+  return text ? { root: text, field: 'text' } : undefined;
+}
+
+/** The card's words as a quote reads them, with the node and offset each character came from. Spaces read as one space.
+ * Where the words cross from one block, list item or table row to the next, they take one line break, and between two
+ * cells of one table row they take ` | `. A code block keeps its own lines. Each character also says which part of the
+ * card it is in, and whether the page added it as a separator. The page writes a quote with this function, and finds the
+ * quote again with it, so both read the same text. */
 function cardText(box) {
   const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
   let text = '';
   const at = [];
-  let gap = false;
+  const parts = [];
+  const added = [];
+  let space = '';
   let block = null;
+  let cell = null;
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const el = node.parentElement;
     if (!el || !el.closest(TEXT) || el.closest(NOT_TEXT) || el.closest(NOT_CURRENT)) continue;
     const here = el.closest(BLOCK);
-    if (block && here !== block) gap = true;
-    block = here;
+    const inCell = el.closest(CELL);
+    const code = !!el.closest('pre');
+    const part = partOf(el)?.root ?? null;
     const s = node.textContent || '';
     for (let i = 0; i < s.length; i++) {
-      if (/\s/.test(s[i])) { gap = true; continue; }
-      if (gap && text) { text += ' '; at.push([node, i]); }
-      gap = false;
+      if (s[i] === '\n' && code) { space = '\n'; continue; }
+      if (/\s/.test(s[i])) { if (!space) space = ' '; continue; }
+      let gap = space;
+      if (block && here !== block) {
+        // Two cells of one row stay on one line, a cell's own paragraphs stay on its line, and any other block starts one.
+        gap = cell && inCell && cell !== inCell && cell.parentElement === inCell.parentElement ? ' | ' : cell && cell === inCell ? ' ' : '\n';
+      }
+      // A separator between two parts of the card belongs to neither, so no context runs across it.
+      const gapPart = parts[parts.length - 1] === part ? part : null;
+      if (text && gap) for (const c of gap) { text += c; at.push([node, i]); parts.push(gapPart); added.push(true); }
+      space = '';
+      block = here;
+      cell = inCell;
       text += s[i];
       at.push([node, i]);
+      parts.push(part);
+      added.push(false);
     }
   }
-  return { text, at };
+  return { text, at, parts, added };
 }
 
-/** The words just before and just after a selection, as the W3C text quote selector keeps them: they tell apart two
- * places where the card says the same words. They come from the part of the card the selection starts in, such as its
- * title or its text, so the context never runs on into the form the page draws under a card's words. */
-function contextOf(box, range) {
-  const region = textAt(range.startContainer, box)?.closest(TEXT) ?? box;
-  const { text, at } = cardText(region);
+/** An element's words on one line, as a heading or a column name reads in a remark's place. */
+const lineOf = (el) => (el ? headOf((el.textContent || '').replace(/\s+/g, ' ').trim(), MAX_PLACE_TEXT) : '');
+
+/** A table cell's row, counted from 1 below the header, and the header text of its column. A cell of the header row has
+ * no row. */
+function cellPlace(cell) {
+  const tr = cell.parentElement;
+  const table = cell.closest('table');
+  if (!tr || !table) return {};
+  const isHeader = (row) => row.parentElement?.tagName === 'THEAD' || [...row.cells].every((c) => c.tagName === 'TH');
+  const rows = [...table.rows];
+  const header = table.tHead?.rows[0] ?? (rows[0] && isHeader(rows[0]) ? rows[0] : undefined);
+  const column = lineOf(header?.cells[[...tr.cells].indexOf(cell)]);
+  const body = rows.filter((r) => !isHeader(r));
+  const row = body.indexOf(tr) + 1;
+  return { ...(row > 0 ? { row } : {}), ...(column ? { column } : {}) };
+}
+
+/** Where a selection is on the card: the part, the nearest heading above it in that part, the block it starts in, and for
+ * a table, the row and column it starts and ends in. */
+function placeOfSelection(startNode, endNode) {
+  const el = startNode.parentElement;
+  const part = el && partOf(el);
+  if (!part) return undefined;
+  const where = { field: part.field };
+  const above = [...part.root.querySelectorAll(HEADING)].filter((hd) => !hd.contains(el) && !hd.closest(NOT_CURRENT) && (hd.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
+  const under = lineOf(above[above.length - 1]);
+  if (under) where.under = under;
+  const cell = el.closest(CELL);
+  if (cell) {
+    where.kind = 'table';
+    Object.assign(where, cellPlace(cell));
+    const endCell = endNode.parentElement?.closest(CELL);
+    if (endCell && endCell !== cell && endCell.closest('table') === cell.closest('table')) {
+      const end = cellPlace(endCell);
+      // A selection that starts in the header row ends in a body row past it.
+      if (end.row !== undefined && (where.row === undefined || end.row > where.row)) where.rowEnd = end.row;
+      if (where.column !== undefined && end.column !== undefined && end.column !== where.column) where.columnEnd = end.column;
+    }
+  } else if (el.closest('pre')) where.kind = 'code';
+  else if (el.closest(HEADING)) where.kind = 'heading';
+  else if (el.closest('li')) where.kind = 'list';
+  else where.kind = 'paragraph';
+  return where;
+}
+
+/** A selection as a remark keeps it: the quote as cardText reads it, cut as the inbox cuts a long one, the words just
+ * before and just after it, as the W3C text quote selector keeps them, and where on the card it is. The context comes from
+ * the part of the card each end is in, such as its title or its text, so it never runs on into the form the page draws
+ * under a card's words, and the suffix follows the real end of the selection, past any cut. */
+function selectionOf(box, range) {
+  const { text, at, parts, added } = cardText(box);
   let first = -1;
   let last = -1;
   for (let i = 0; i < at.length; i++) {
+    if (added[i]) continue;
     const [node, offset] = at[i];
     // A character is in the selection when both of its edges are.
-    if (range.comparePoint(node, offset) === 0 && range.comparePoint(node, offset + 1) === 0 && text[i] !== ' ') {
+    if (range.comparePoint(node, offset) === 0 && range.comparePoint(node, offset + 1) === 0) {
       if (first < 0) first = i;
       last = i;
     }
   }
-  if (first < 0) return {};
-  return context({ prefix: text.slice(Math.max(0, first - MAX_CONTEXT), first), suffix: text.slice(last + 1, last + 1 + MAX_CONTEXT) });
+  if (first < 0) return undefined;
+  let from = first;
+  while (from > 0 && first - from < MAX_CONTEXT && parts[from - 1] === parts[first]) from--;
+  let to = last + 1;
+  while (to < text.length && to - last - 1 < MAX_CONTEXT && parts[to] === parts[last]) to++;
+  const where = placeOfSelection(at[first][0], at[last][0]);
+  return {
+    ...cutQuote(text.slice(first, last + 1)),
+    // A cut at either far edge keeps no half of a surrogate pair, as a quote's cut keeps none.
+    ...context({ prefix: tailOf(text.slice(from, first), MAX_CONTEXT), suffix: headOf(text.slice(last + 1, to), MAX_CONTEXT) }),
+    ...(where ? { where } : {}),
+  };
 }
 
 /** How many characters two strings share, reading from their ends or their starts. */
 const sharedEnd = (a, b) => { let n = 0; while (n < a.length && n < b.length && a[a.length - 1 - n] === b[b.length - 1 - n]) n++; return n; };
 const sharedStart = (a, b) => { let n = 0; while (n < a.length && n < b.length && a[n] === b[n]) n++; return n; };
 
+/** Every place a remark's words stand in `text`, as the index of their first character and of the one past their last. A
+ * cut quote stands where its first part does, with its last part exactly the omitted count later. */
+function placesOf(text, remark) {
+  const out = [];
+  const { quote, quoteEnd, omitted } = remark;
+  for (let i = text.indexOf(quote); i >= 0; i = text.indexOf(quote, i + 1)) {
+    if (!quoteEnd) { out.push([i, i + quote.length]); continue; }
+    const tail = i + quote.length + omitted;
+    if (text.startsWith(quoteEnd, tail)) out.push([i, tail + quoteEnd.length]);
+  }
+  return out;
+}
+
+/** A text with each separator the page adds read as one space, as a page before line breaks and cells wrote a quote, with
+ * the index in `text` each of its characters came from. */
+function flattened(text, added) {
+  let flat = '';
+  const from = [];
+  for (let i = 0; i < text.length; i++) {
+    if (added[i] && (flat.endsWith(' ') || !flat)) continue;
+    flat += added[i] ? ' ' : text[i];
+    from.push(i);
+  }
+  return { flat, from };
+}
+
 /** The words a remark quotes where the card draws them now, as a Range, or undefined when the card no longer says them.
  * When the card says them more than once, the place whose words around it match the remark's context wins, and the first
- * place wins a tie. Whitespace counts as one space, as it does in the quote. */
+ * place wins a tie. The card's words are read as the page wrote the quote. A remark a page wrote before quotes kept their
+ * lines and cells reads them as spaces, so its words are looked for in the card read that way too, and its context decides
+ * between the two readings as it decides between two places in one. */
 export function rangeOf(box, remark) {
-  const { quote, prefix = '', suffix = '' } = typeof remark === 'string' ? { quote: remark } : remark;
-  if (!quote) return undefined;
-  const { text, at } = cardText(box);
-  let best = -1;
+  const r = typeof remark === 'string' ? { quote: remark } : remark;
+  if (!r.quote) return undefined;
+  const { prefix = '', suffix = '' } = r;
+  const { text, at, added } = cardText(box);
+  const { flat, from } = flattened(text, added);
+  // Each reading: the text the quote is looked for in, and the index in `text` of each of its characters.
+  const readings = [{ source: text, to: (i) => i }, { source: flat, to: (i) => from[i] }];
+  let best;
   let score = -1;
-  for (let i = text.indexOf(quote); i >= 0; i = text.indexOf(quote, i + 1)) {
-    const fit = sharedEnd(text.slice(0, i), prefix) + sharedStart(text.slice(i + quote.length), suffix);
-    if (fit > score) { best = i; score = fit; }
+  for (const { source, to } of readings) {
+    for (const [s, e] of placesOf(source, r)) {
+      const fit = sharedEnd(source.slice(0, s), prefix) + sharedStart(source.slice(e), suffix);
+      if (fit > score) { best = [to(s), to(e - 1)]; score = fit; }
+    }
   }
-  if (best < 0) return undefined;
-  const [sn, so] = at[best];
-  const [en, eo] = at[best + quote.length - 1];
+  if (!best) return undefined;
+  const [sn, so] = at[best[0]];
+  const [en, eo] = at[best[1]];
   const range = document.createRange();
   range.setStart(sn, so);
   range.setEnd(en, eo + 1);
@@ -252,25 +382,9 @@ function sameMark(a, b) {
 }
 
 
-/** What the card says now: the words the person can select, without the page's own parts. A remark keeps its quote, so
- * the page compares the quote with this text to say whether the words it names are still on the card. The history is not
- * the card: a revision that removed the words still shows them in its diff, and the person's own answer quotes them. */
+/** The parts of the page that are not the card as it reads now. The history is not the card: a revision that removed the
+ * words still shows them in its diff, and the person's own answer quotes them. */
 const NOT_CURRENT = '.anchors, details.earlier, .changes, .receipt, .note, .meta, .tags, .origin, .from, .chain, .reply-msg, .followup';
-function drawnTexts(box) {
-  const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
-  // Two readings of the same text. A selection across an inline element, such as the words around a code span, keeps the
-  // nodes' own spacing, so the tight reading matches it. A selection across two paragraphs holds the page's whitespace
-  // between them, so the spaced reading matches that one. Every word counts, not the first 200: only a quote is capped.
-  let tight = '';
-  let spaced = '';
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (node.parentElement && node.parentElement.closest(NOT_CURRENT)) continue;
-    tight += node.textContent ?? '';
-    spaced += `${node.textContent} `;
-  }
-  const one = (text) => text.replace(/\s+/g, ' ').trim();
-  return [one(tight), one(spaced)];
-}
 
 /** The remarks of a card, and the icon and form over a selection that adds one. `sent` holds the remarks of the answer the
  * card already has, which the card lists under the text like the waiting ones. `enabled` is false once the card closed or
@@ -310,8 +424,8 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
     const measure = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        const drawn = drawnTexts(box);
-        const next = all.map((r) => !drawn.some((text) => text.includes(r.quote)));
+        // The page finds a remark's words as it finds them to underline them, so the card reads the same text both times.
+        const next = all.map((r) => !rangeOf(box, r));
         // The same answer keeps the old array, so a mutation elsewhere on the card redraws nothing here.
         setAway((old) => (old.length === next.length && old.every((v, i) => v === next[i]) ? old : next));
       });
@@ -514,14 +628,14 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
     if (!mayOpen() || !list[i]) return;
     setViewing(-1);
     setText(list[i].text);
-    setDraft({ quote: list[i].quote, edit: i, text: list[i].text });
+    setDraft({ ...anchorOf(list[i]), edit: i, text: list[i].text });
   };
   const add = (remark) => {
     if (!draft) return;
     const words = remark.trim();
     if (!words) return;
     const next = draft.edit === undefined
-      ? [...list, { quote: draft.quote, ...context(draft), text: words }]
+      ? [...list, { ...anchorOf(draft), text: words }]
       : list.map((r, j) => (j === draft.edit ? { ...r, text: words } : r));
     writeRemarks(card.id, next);
     // An edited remark is not a typed remark waiting for its words, so it leaves any stored draft as it was.
@@ -546,7 +660,7 @@ export function Anchors({ card, boxRef, enabled, resetAt = 0, sent = NONE }) {
 
   const editing = draft?.edit;
   const formProps = draft ? {
-    quote: draft.quote, draft: draft.text, onAdd: add, onClose: () => close('person'),
+    quote: shownQuote(draft), draft: draft.text, onAdd: add, onClose: () => close('person'),
     // The form keeps its own text, and the card keeps what it read: a removal that moves the form to another item draws it
     // again with what the person has typed so far. A typed remark waits for its words; an edit keeps the stored draft.
     onType: (v) => {
@@ -694,7 +808,7 @@ export function AnchorList({ list, away = [], onRemove, onEdit, editing, form, h
     list.map((r, i) => h('div', { className: 'anchor-item', key: `${i}:${r.quote}` },
       i === editing && form
         ? form
-        : [h('div', { className: 'anchor-quote', key: 'quote' }, r.quote),
+        : [h('div', { className: 'anchor-quote', key: 'quote' }, shownQuote(r)),
           h('div', { className: 'anchor-text', key: 'text' }, r.text),
           away[i] && h('div', { className: 'anchor-gone', key: 'gone' }, 'These words are no longer on the card. Your comment keeps the quote, and the agent reads it with the text it was about.')],
       h('div', { className: 'anchor-actions' },

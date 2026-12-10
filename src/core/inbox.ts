@@ -28,7 +28,7 @@ import { generateVapid, sendPush, b64urlDecode, type Vapid } from './webpush.ts'
 import { DEFAULT_MAX_TAG_CHARS, MAX_PULL_REQUESTS, MAX_TAG_CHARS_LIMIT, MAX_TAGS, MIN_TAG_CHARS, RESUME_MODES, STREAM_VERSION, tagLimit } from './types.ts';
 import { UNKNOWN_BUILD, type Build, type InboxKind } from './version.ts';
 import type {
-  Reassignment, AgentEvent, AnchoredComment, Answer, AnswerEvent, Approval, ApprovalPlace, ApprovalResult, AskQuestion, Broadcast, Card, CardGuidance, CardState, CardVersion, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
+  Reassignment, AgentEvent, AnchoredComment, Answer, RemarkBlock, RemarkPlace, AnswerEvent, Approval, ApprovalPlace, ApprovalResult, AskQuestion, Broadcast, Card, CardGuidance, CardState, CardVersion, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
   Attachment, NewAttachment, SentImage, Option, PersonPresence, Pin, PinChange, PresenceOrigin, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, ResumeMode, Role, SentCard, Settings, Subscription, TagCount, Template, Token, CardKind, SpawnerRow, SpawnerSeen, StartRequest, StartView, StartWhy,
   FeedbackFinding, FeedbackVerdict, LateAnswer, OpenCards, Sealed, TriageFeedback, TriagePushback, SecretInfo, SecretRecord, CardReplace, ReturnNotice,
 } from './types.ts';
@@ -372,8 +372,18 @@ const RETURN_NOTICE_LIMIT = 10;
 const MAX_FINDINGS = 20;
 const MAX_FINDING_COMMENT_CHARS = 1000;
 const MAX_FINDING_QUOTE_CHARS = 300;
-/** The longest anchor a remark quotes, in characters. A longer selection still anchors to the words it starts with. */
-export const MAX_ANCHORED_QUOTE_CHARS = 200;
+/** The longest quote a remark keeps whole, in characters. A longer one keeps its first and last QUOTE_SIDE_CHARS, and the
+ * count of the characters between them. web/answers.js cuts the same way on the page. */
+export const MAX_ANCHORED_QUOTE_CHARS = 2000;
+const QUOTE_SIDE_CHARS = 1000;
+/** The longest heading or column name a remark's place keeps. */
+const MAX_PLACE_TEXT_CHARS = 120;
+/** The longest field id a remark's place names. */
+const MAX_PLACE_FIELD_CHARS = 64;
+/** The highest table row a remark's place names. */
+const MAX_PLACE_ROW = 100_000;
+const PLACE_KINDS = new Set<string>(['paragraph', 'heading', 'list', 'table', 'code']);
+const PLACE_KEYS = new Set<string>(['field', 'under', 'kind', 'row', 'column', 'rowEnd', 'columnEnd']);
 /** The most characters of context a remark keeps on each side of its quote. */
 export const MAX_ANCHORED_CONTEXT_CHARS = 32;
 /** The longest remark the person writes about a quote. */
@@ -5711,8 +5721,9 @@ function cappedText(v: unknown, max: number, field: string): string | undefined 
   return text || undefined;
 }
 
-/** The remarks an answer carries, each with the text it is about. A selection spans the line breaks the page wrapped it
- * at, so the quote reads as one line of the text the person selected, and a longer quote keeps the words it starts with. */
+/** The remarks an answer carries, each with the text it is about. The quote keeps the line breaks where the selection
+ * crossed from one block to the next and collapses other whitespace, and a longer quote keeps its two ends and says how
+ * much it left out between them. */
 function anchoredComments(v: unknown): AnchoredComment[] | undefined {
   if (v === undefined || v === null) return undefined;
   if (!Array.isArray(v)) throw new InboxError(400, 'comments must be a list of {quote, text}');
@@ -5720,25 +5731,112 @@ function anchoredComments(v: unknown): AnchoredComment[] | undefined {
   const out = v.map((c, i): AnchoredComment => {
     const o = (c && typeof c === 'object' && !Array.isArray(c) ? c : {}) as Record<string, unknown>;
     const at = `comment ${i + 1}`;
-    const quote = String(o['quote'] ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_ANCHORED_QUOTE_CHARS);
-    if (!quote) throw new InboxError(400, `${at}: quote is the text the person selected, and it is required`);
+    const cut = quoteParts(o, at);
     const text = String(o['text'] ?? '').trim();
     if (!text) throw new InboxError(400, `${at}: text is what the person said about the quote, and it is required`);
     if (text.length > MAX_ANCHORED_TEXT_CHARS) throw new InboxError(400, `${at}: text must be at most ${MAX_ANCHORED_TEXT_CHARS} characters`);
     // The words around the quote tell two places with the same words apart. Each side keeps the characters nearest the
-    // quote, and the space at its edge, which is part of the context.
-    const context = (v: unknown) => (typeof v === 'string' ? v.replace(/\s+/g, ' ') : '');
-    const prefix = context(o['prefix']).slice(-MAX_ANCHORED_CONTEXT_CHARS);
-    const suffix = context(o['suffix']).slice(0, MAX_ANCHORED_CONTEXT_CHARS);
-    return { quote, ...(prefix ? { prefix } : {}), ...(suffix ? { suffix } : {}), text };
+    // quote, and the space or line break at its edge, which is part of the context.
+    const context = (v: unknown) => (typeof v === 'string' ? plainLines(v) : '');
+    const prefix = tailOf(context(o['prefix']), MAX_ANCHORED_CONTEXT_CHARS);
+    const suffix = headOf(context(o['suffix']), MAX_ANCHORED_CONTEXT_CHARS);
+    const where = o['where'] === undefined ? undefined : remarkPlace(o['where'], `${at}: where`);
+    return { ...cut, ...(prefix ? { prefix } : {}), ...(suffix ? { suffix } : {}), ...(where ? { where } : {}), text };
   });
   return out.length ? out : undefined;
+}
+
+/** Text as a quote keeps it: spaces and tabs read as one space, and a run of line breaks, with the spaces around them, as
+ * one line break. */
+function plainLines(text: string): string {
+  return text.replace(/\r\n?/g, '\n').replace(/[^\S\n]+/g, ' ').replace(/ ?\n[\n ]*/g, '\n');
+}
+
+/** A remark's quote, whole up to MAX_ANCHORED_QUOTE_CHARS, or its two ends and the count between them. The page sends a
+ * long selection already cut; the inbox cuts one a client sent whole, and moves what a side holds past its share into the
+ * count, so no path keeps a cut quote without saying how much it left out. */
+function quoteParts(o: Record<string, unknown>, at: string): Pick<AnchoredComment, 'quote' | 'quoteEnd' | 'omitted'> {
+  const quote = plainLines(String(o['quote'] ?? '')).trim();
+  if (!quote) throw new InboxError(400, `${at}: quote is the text the person selected, and it is required`);
+  const hasEnd = o['quoteEnd'] !== undefined;
+  const omitted = o['omitted'];
+  if (!hasEnd) {
+    if (omitted !== undefined) throw new InboxError(400, `${at}: omitted counts the characters between quote and quoteEnd, so it comes only with quoteEnd`);
+    if (quote.length <= MAX_ANCHORED_QUOTE_CHARS) return { quote };
+    const head = headOf(quote, QUOTE_SIDE_CHARS);
+    const tail = tailOf(quote, QUOTE_SIDE_CHARS);
+    return { quote: head, quoteEnd: tail, omitted: quote.length - head.length - tail.length };
+  }
+  if (typeof omitted !== 'number' || !Number.isSafeInteger(omitted) || omitted < 1) throw new InboxError(400, `${at}: omitted must be the number of characters between quote and quoteEnd, at least 1`);
+  const end = plainLines(String(o['quoteEnd'] ?? '')).trimEnd();
+  if (!end) throw new InboxError(400, `${at}: quoteEnd is the end of a cut quote, and it cannot be empty`);
+  const head = headOf(quote, QUOTE_SIDE_CHARS);
+  const tail = tailOf(end, QUOTE_SIDE_CHARS);
+  return { quote: head, quoteEnd: tail, omitted: omitted + (quote.length - head.length) + (end.length - tail.length) };
+}
+
+/** The first `n` code units of a text, or one fewer where the last would be the first half of a surrogate pair, so a cut
+ * never splits a character such as an emoji. web/answers.js cuts the same way. */
+function headOf(text: string, n: number): string {
+  const c = text.charCodeAt(n - 1);
+  return text.slice(0, c >= 0xd800 && c <= 0xdbff ? n - 1 : n);
+}
+
+/** The last `n` code units of a text, or one fewer where the first would be the second half of a surrogate pair. */
+function tailOf(text: string, n: number): string {
+  const c = text.charCodeAt(text.length - n);
+  return c >= 0xdc00 && c <= 0xdfff ? text.slice(text.length - n + 1) : text.slice(-n);
+}
+
+/** Where on the card a remark is, as the page read it. Every key is checked, so the agent's line names only what the page
+ * could say. */
+function remarkPlace(v: unknown, at: string): RemarkPlace {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new InboxError(400, `${at} must be an object with field, and optionally under, kind, row, column, rowEnd and columnEnd`);
+  const o = v as Record<string, unknown>;
+  for (const key of Object.keys(o)) if (!PLACE_KEYS.has(key)) throw new InboxError(400, `${at}.${key} is not a key a remark's place takes`);
+  const words = (key: string, max: number): string | undefined => {
+    if (o[key] === undefined) return undefined;
+    if (typeof o[key] !== 'string') throw new InboxError(400, `${at}.${key} must be text`);
+    const text = o[key].replace(/\s+/g, ' ').trim();
+    if (text.length > max) throw new InboxError(400, `${at}.${key} must be at most ${max} characters`);
+    return text || undefined;
+  };
+  const row = (key: string, min: number): number | undefined => {
+    if (o[key] === undefined) return undefined;
+    const n = o[key];
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < min || n > MAX_PLACE_ROW) throw new InboxError(400, `${at}.${key} must be a whole number from ${min} to ${MAX_PLACE_ROW}`);
+    return n;
+  };
+  const field = words('field', MAX_PLACE_FIELD_CHARS);
+  if (!field || !/^[\w.:-]+$/.test(field)) throw new InboxError(400, `${at}.field must name the part of the card: title, text, recommendation, body, or the name of a form or a field`);
+  const kind = o['kind'];
+  if (kind !== undefined && (typeof kind !== 'string' || !PLACE_KINDS.has(kind))) throw new InboxError(400, `${at}.kind must be one of ${[...PLACE_KINDS].join(', ')}`);
+  const place: RemarkPlace = { field };
+  const under = words('under', MAX_PLACE_TEXT_CHARS);
+  if (under) place.under = under;
+  if (kind !== undefined) place.kind = kind as RemarkBlock;
+  const first = row('row', 1);
+  const column = words('column', MAX_PLACE_TEXT_CHARS);
+  const last = row('rowEnd', 1);
+  const columnEnd = words('columnEnd', MAX_PLACE_TEXT_CHARS);
+  // A row and a column are a table's, and an end is past its start.
+  for (const [key, value] of [['row', first], ['column', column], ['rowEnd', last], ['columnEnd', columnEnd]] as const) {
+    if (value !== undefined && kind !== 'table') throw new InboxError(400, `${at}.${key} comes only with kind table`);
+  }
+  // A selection that starts in the header row has no row, and may still end in a row below it.
+  if (last !== undefined && first !== undefined && last <= first) throw new InboxError(400, `${at}.rowEnd must be past row`);
+  if (columnEnd !== undefined && (column === undefined || columnEnd === column)) throw new InboxError(400, `${at}.columnEnd must follow column, and differ from it`);
+  if (first !== undefined) place.row = first;
+  if (column) place.column = column;
+  if (last !== undefined) place.rowEnd = last;
+  if (columnEnd) place.columnEnd = columnEnd;
+  return place;
 }
 
 /** What the search index reads of an answer besides its values: the comment, and each remark with the text it is about. */
 function answerWords(answer: Answer | undefined): string {
   if (!answer) return '';
-  return [answer.comment, ...(answer.comments ?? []).flatMap((c) => [c.quote, c.text])].filter(Boolean).join('\n');
+  return [answer.comment, ...(answer.comments ?? []).flatMap((c) => [c.quote, c.quoteEnd, c.where?.under, c.text])].filter(Boolean).join('\n');
 }
 
 /** What a caller hears when it tries to write the inbox's priority tag, or to filter on a value that is not a level.
