@@ -75,8 +75,8 @@ describe('the token', () => {
     }
   });
   it('is on the steps that call Cloudflare', () => {
-    for (const name of ['prepare', 'deploy', 'set the inbox address key', 'measure', 'delete the staging resources']) {
-      const step = steps().find((x) => x.includes(`name: ${name}`) || x.includes(name))!;
+    for (const name of ['delete what an earlier run left, and prepare the staging resources', 'deploy the staging Worker', 'set the inbox address key of the staging Worker', 'measure', 'delete the staging resources']) {
+      const step = steps().find((x) => x.split('\n')[0] === `name: ${name}`)!;
       assert.ok(step, name);
       assert.match(step, /CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.CLOUDFLARE_MEASURE_TOKEN \}\}/, name);
     }

@@ -38,7 +38,9 @@ export interface SocketFacts {
 
 /** True when the ref's client handles the frame: a socket message of type locked opens the inbox. */
 export function clientHandlesFrame(source: string): boolean {
-  return /\.type\s*===\s*'locked'/.test(source) && /sendKept|again\s*!==\s*undefined/.test(source);
+  const q = `['"\`]locked['"\`]`;
+  const compares = new RegExp(`\\.type\\s*===?\\s*${q}|${q}\\s*===?\\s*[\\w.?]*\\.type`).test(source);
+  return compares && /sendKept|again\s*!==\s*undefined/.test(source);
 }
 
 const EXPIRES_AFTER_MS = 40_000;

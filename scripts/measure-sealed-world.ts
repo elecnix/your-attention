@@ -21,7 +21,7 @@ export function socketWorld(d: Deps, inbox: Inbox, o: Options, Client: ClientCla
     sleep: d.sleep,
     lock: () => lock(inbox, d, true, idleMs),
     mark: async (id) => { await inbox.call('GET', '/v1/info', undefined, undefined, id); },
-    originSeen: async (name) => { const j = (await inbox.call('GET', `/v1/agents?q=${encodeURIComponent(name)}`)).json; return Array.isArray(j) ? j.length > 0 : Array.isArray(j?.agents) && j.agents.length > 0; },
+    originSeen: async (name) => { const j = (await inbox.call('GET', `/v1/agents?q=${encodeURIComponent(name)}`)).json; const rows: unknown[] = Array.isArray(j) ? j : Array.isArray(j?.agents) ? j.agents : []; return rows.some((r) => JSON.stringify(r).includes(name)); },
     open: async () => { await inbox.call('POST', '/v1/key/open', { key: o.key }); },
     info: async () => ({ locked: (await inbox.call('GET', '/v1/info')).json?.locked === true }),
     postCard: async (id, agent, expiresAt) => { await inbox.call('POST', '/v1/cards', { id, agent, title: `Socket check ${id}`, text: 'generated', ...(expiresAt === undefined ? {} : { expiresAt }) }); },

@@ -97,6 +97,8 @@ describe('the frame checks', () => {
 describe('what the ref\'s client does', () => {
   it('is detected from its source, and a client without the handling is reported as not run', () => {
     assert.equal(clientHandlesFrame("if (ev?.type === 'locked') { const again = last; sendKept(x); }"), true);
+    assert.equal(clientHandlesFrame('if (ev?.type === "locked") { const again = last; sendKept(x); }'), true);
+    assert.equal(clientHandlesFrame("if ('locked' === ev.type) { sendKept(x); }"), true);
     assert.equal(clientHandlesFrame('class Client { stream() {} }'), false);
     assert.deepEqual(notRun('x').map((r) => r.status), ['not run', 'not run']);
   });

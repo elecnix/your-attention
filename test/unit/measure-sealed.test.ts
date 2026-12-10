@@ -15,7 +15,7 @@ describe('the staging configuration', () => {
   it('names a Worker of its own and shares no production resource', () => {
     assert.equal(config.name, 'your-attention-measure-4242');
     const text = JSON.stringify(config);
-    for (const name of productionNames(base)) assert.ok(!text.includes(JSON.stringify(name).slice(1, -1)) || name === config.name, `the staging config names ${name}`);
+    for (const name of productionNames(base)) assert.ok(!text.includes(JSON.stringify(name)), `the staging config names ${name}`);
     assert.equal(config.r2_buckets, undefined);
     assert.equal(config.analytics_engine_datasets, undefined);
     assert.equal(config.kv_namespaces[0].id, 'abc123');

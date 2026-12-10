@@ -89,3 +89,15 @@ describe('the sweep of leftovers', () => {
     assert.deepEqual(await sweep(a), { deleted: [], left: [] });
   });
 });
+
+describe('a list of many pages', () => {
+  it('finds a namespace on a later page, so a teardown never reports it gone while it stays', async () => {
+    const page1 = Array.from({ length: 100 }, (_, i) => ({ id: `n${i}`, title: `other-${i}` }));
+    const { a, calls } = account((m, u) => {
+      if (m === 'GET' && u.includes('/storage/kv/namespaces?')) return { status: 200, body: u.includes('page=2') ? { result: [{ id: 'mine', title: 'your-attention-measure-9' }], result_info: { total_pages: 2 } } : { result: page1, result_info: { total_pages: 2 } } };
+      return { status: 200 };
+    });
+    assert.match(await deleteNamespace(a, 'your-attention-measure-9'), /the KV namespace your-attention-measure-9/);
+    assert.ok(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/mine')));
+  });
+});

@@ -19,6 +19,20 @@ async function api(a: Account, method: string, path: string, body?: string, type
   return { status: res.status, json };
 }
 
+/** Every page of a list route. Cloudflare answers `result_info.total_pages`, and a short page also ends the list. */
+async function listAll(a: Account, path: string, what: string): Promise<any[]> {
+  const out: any[] = [];
+  for (let page = 1; page <= 100; page++) {
+    const r = await api(a, 'GET', `${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`);
+    if (r.status !== 200) fail(what, r);
+    const rows = (r.json?.result ?? []) as any[];
+    out.push(...rows);
+    const pages = Number(r.json?.result_info?.total_pages);
+    if (rows.length < 100 || (Number.isFinite(pages) && page >= pages)) return out;
+  }
+  throw new Error(`${what}: more than 100 pages, which this job does not follow`);
+}
+
 const fail = (what: string, r: { status: number; json: any }): never => {
   // The message holds the status and Cloudflare's own error text, never a request header.
   const why = (r.json?.errors ?? []).map((e: { message?: string }) => e.message).join('; ');
@@ -42,9 +56,7 @@ export async function putInvite(a: Account, namespaceId: string, code: string, n
 /** Deletes a namespace this run made, found by its title, and says what happened. */
 export async function deleteNamespace(a: Account, title: string): Promise<string> {
   assertStagingName(title);
-  const list = await api(a, 'GET', `/storage/kv/namespaces?per_page=100&order=title&direction=asc`);
-  if (list.status !== 200) fail('listing KV namespaces', list);
-  const found = (list.json.result as { id: string; title: string }[]).filter((n) => n.title === title);
+  const found = ((await listAll(a, '/storage/kv/namespaces?order=title&direction=asc', 'listing KV namespaces')) as { id: string; title: string }[]).filter((n) => n.title === title);
   if (!found.length) return `no KV namespace ${title}, already gone`;
   for (const n of found) {
     const r = await api(a, 'DELETE', `/storage/kv/namespaces/${n.id}`);
@@ -87,11 +99,10 @@ export async function plan(a: Account): Promise<string> {
 export async function sweep(a: Account): Promise<{ deleted: string[]; left: string[] }> {
   const scripts = await api(a, 'GET', '/workers/scripts');
   if (scripts.status !== 200) fail('listing Workers', scripts);
-  const spaces = await api(a, 'GET', '/storage/kv/namespaces?per_page=100');
-  if (spaces.status !== 200) fail('listing KV namespaces', spaces);
+  const spaces = await listAll(a, '/storage/kv/namespaces', 'listing KV namespaces');
   const names = new Set<string>([
     ...((scripts.json.result ?? []) as { id?: string }[]).map((s) => s.id ?? ''),
-    ...((spaces.json.result ?? []) as { title?: string }[]).map((n) => n.title ?? ''),
+    ...(spaces as { title?: string }[]).map((n) => n.title ?? ''),
   ].filter((n) => n.startsWith(STAGING_PREFIX)));
   const deleted: string[] = [];
   const left: string[] = [];
