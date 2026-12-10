@@ -219,7 +219,7 @@ interface TelemetryStatus { enabled: boolean; notified: boolean; notice: boolean
 /** Read or change the usage setting of the inbox on this machine. */
 async function telemetry(body?: { enabled?: boolean; notified?: boolean; resetId?: boolean }): Promise<TelemetryStatus> {
   const { url, owner } = localServer();
-  const res = await fetch(`${url}/v1/telemetry`, { method: body ? 'PUT' : 'GET', headers: { authorization: `Bearer ${owner}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }).catch(() => undefined);
+  const res = await inboxFetch({ url, token: owner }, '/v1/telemetry', { method: body ? 'PUT' : 'GET', headers: { authorization: `Bearer ${owner}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }).catch(() => undefined);
   if (!res) fail('No inbox runs on this machine. Start one with `your-attention serve`.');
   if (!res.ok) fail(`The inbox answered ${res.status}: ${((await res.json().catch(() => ({}))) as { error?: string }).error ?? ''}`);
   return (await res.json()) as TelemetryStatus;
@@ -337,7 +337,7 @@ async function networkFor(target: { url: string; token: string }, local: boolean
   } catch {
     return [];
   }
-  const res = await fetch(`${target.url}/v1/addresses`, { headers: { authorization: `Bearer ${target.token}` }, signal: AbortSignal.timeout(2000) }).catch(() => undefined);
+  const res = await inboxFetch(target, '/v1/addresses', { headers: { authorization: `Bearer ${target.token}` }, signal: AbortSignal.timeout(2000) }).catch(() => undefined);
   if (!res?.ok) return [];
   const { addresses } = (await res.json().catch(() => ({}))) as { addresses?: unknown };
   return Array.isArray(addresses) ? addresses.filter((a): a is string => typeof a === 'string' && a !== '') : [];
@@ -452,7 +452,7 @@ switch (command) {
       }
     }
     const { url, owner } = localServer();
-    const res = await fetch(`${url}/v1/shutdown`, { method: 'POST', headers: { authorization: `Bearer ${owner}` } }).catch(() => undefined);
+    const res = await inboxFetch({ url, token: owner }, '/v1/shutdown', { method: 'POST', headers: { authorization: `Bearer ${owner}` } }).catch(() => undefined);
     if (!res) {
       fs.rmSync(path.join(homeDir(), 'server.json'), { force: true });
       fail('No inbox runs on this machine. Start one with `your-attention serve`.');
@@ -762,7 +762,7 @@ switch (command) {
     parseCommand(command, { args: rest, options: command === 'reset' ? { yes: { type: 'boolean' } } : {} });
     if (command === 'reset' && !rest.includes('--yes')) fail('reset removes every card, answer and file, and cannot be undone. Run `your-attention reset --yes` to confirm, or `your-attention clear` to clear only the cards you dealt with.');
     const { url, owner } = localServer();
-    const res = await fetch(`${url}/v1/${command === 'clear' ? 'archive' : 'reset'}`, { method: 'POST', headers: { authorization: `Bearer ${owner}`, 'content-type': 'application/json' }, body: JSON.stringify(command === 'reset' ? { confirm: 'reset' } : {}) }).catch(() => undefined);
+    const res = await inboxFetch({ url, token: owner }, `/v1/${command === 'clear' ? 'archive' : 'reset'}`, { method: 'POST', headers: { authorization: `Bearer ${owner}`, 'content-type': 'application/json' }, body: JSON.stringify(command === 'reset' ? { confirm: 'reset' } : {}) }).catch(() => undefined);
     if (!res) fail('No inbox runs on this machine. Start one with `your-attention start`.');
     const body = (await res.json().catch(() => ({}))) as { archived?: number; removed?: number; error?: string };
     if (!res.ok) fail(`The inbox refused: ${body.error ?? res.status}`);

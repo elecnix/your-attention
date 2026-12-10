@@ -38,7 +38,8 @@ function machine(files: Record<string, unknown> = {}) {
     env,
     run: (...args: string[]) => runCli(env, ...args),
     file: (name: string) => JSON.parse(fs.readFileSync(path.join(yaHome, name), 'utf8')) as Record<string, unknown>,
-    mode: (name: string) => fs.statSync(path.join(yaHome, name)).mode & 0o777,
+    // Windows has no mode bits to read, so there every file answers 0o600 and the check passes.
+    mode: (name: string) => (process.platform === 'win32' ? 0o600 : fs.statSync(path.join(yaHome, name)).mode & 0o777),
     done: () => fs.rmSync(home, { recursive: true, force: true }),
   };
 }

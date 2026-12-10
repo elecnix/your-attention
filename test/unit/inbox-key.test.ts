@@ -165,7 +165,8 @@ test('an opener prints without its key', () => {
 });
 
 const tmpHome = (): string => fs.mkdtempSync(path.join(os.tmpdir(), 'ya-login-'));
-const mode = (f: string): number => fs.statSync(f).mode & 0o777;
+/** The mode bits of a file. Windows has none to read, so there every file answers 0o600 and the check passes. */
+const mode = (f: string): number => (process.platform === 'win32' ? 0o600 : fs.statSync(f).mode & 0o777);
 
 test('login with the key alone writes it beside each pairing of that inbox, mode 0600, after the inbox accepts it', async () => {
   const stub = await sealedStub({ key: KEY });

@@ -121,3 +121,46 @@ test('the pi extension posts to a locked inbox and gets the answer through a loc
   assert.equal(homeText().includes(KEY), false, 'no log in the home holds the key');
   assert.deepEqual(check(home).stale, [], 'check:secrets passes the home');
 });
+
+test('the OpenCode plugin posts to a locked inbox and gets the answer through a lock, and never writes the key', async () => {
+  const { z } = await import('zod');
+  const { createPlugin } = await import('../../src/integrations/opencode/plugin.ts');
+  const restore = setHome(home);
+  const saved = { url: process.env['YOUR_ATTENTION_URL'], token: process.env['YOUR_ATTENTION_TOKEN'], pane: process.env['HERDR_PANE_ID'] };
+  delete process.env['YOUR_ATTENTION_URL'];
+  delete process.env['YOUR_ATTENTION_TOKEN'];
+  delete process.env['HERDR_PANE_ID'];
+  const prompts: { id: string; text: string }[] = [];
+  const client = {
+    session: {
+      promptAsync: async ({ path: p, body }: { path: { id: string }; body: { parts: { text: string }[] } }) => {
+        prompts.push({ id: p.id, text: body.parts.map((x) => x.text).join('') });
+        return { response: { status: 204 } };
+      },
+      get: async ({ path: p }: { path: { id: string } }) => ({ data: { id: p.id, title: 'Sealed' } }),
+    },
+  };
+  const ctx = { sessionID: 'ses_sealed', messageID: 'm1', agent: 'build', directory: '/repo', worktree: '/repo', abort: new AbortController().signal, metadata: () => {}, ask: async () => {} };
+  let hooks: Awaited<ReturnType<ReturnType<typeof createPlugin>>> | undefined;
+  try {
+    stub.lock();
+    hooks = await createPlugin(z)({ client, directory: '/repo', worktree: '/repo' } as never);
+    const out = await hooks.tool!['card_post']!.execute({ id: 'sealed-oc-1', title: 'Rebase?', options: ['Yes', 'No'] }, ctx as never);
+    assert.match(String(out), /Posted card sealed-oc-1/);
+    await until(async () => ((await h.stored()) as { presence: Record<string, { online: boolean }> }).presence['opencode:ses_sealed']?.online, 10_000, 'the OpenCode session online');
+    stub.lock();
+    await h.owner('POST', '/v1/cards/sealed-oc-1/answer', { values: { choice: 'o1' }, comment: 'yes' });
+    stub.lock();
+    const msg = await until(() => prompts.find((p) => p.text.includes('sealed-oc-1')), 15_000, 'the answer through the lock');
+    assert.match(msg.text, /choice: Yes/);
+    assert.equal(JSON.stringify([out, prompts]).includes(KEY), false, 'no tool result or message holds the key');
+  } finally {
+    await hooks?.dispose?.();
+    for (const [k, v] of [['YOUR_ATTENTION_URL', saved.url], ['YOUR_ATTENTION_TOKEN', saved.token], ['HERDR_PANE_ID', saved.pane]] as const) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+    restore();
+  }
+  assert.equal(homeText().includes(KEY), false, 'no log in the home holds the key');
+  assert.deepEqual(check(home).stale, [], 'check:secrets passes the home');
+});
