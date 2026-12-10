@@ -181,9 +181,9 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
 }
 
 /** How long the inbox waits for this agent: the slowest check at its full timeout, since they run at once, and ten
- * seconds to spare. */
+ * seconds to spare. The classifier counts twice, because a decision card gets a second run after the first. */
 export function hookTimeoutMs(cfg: ExampleConfig): number {
-  return Math.min(Math.max(cfg.valeTimeoutMs, cfg.classifierTimeoutMs, cfg.prVerdict?.timeoutMs ?? 0, cfg.prStatus === false ? 0 : cfg.prStatus.timeoutMs) + 10_000, 600_000);
+  return Math.min(Math.max(cfg.valeTimeoutMs, 2 * cfg.classifierTimeoutMs, cfg.prVerdict?.timeoutMs ?? 0, cfg.prStatus === false ? 0 : cfg.prStatus.timeoutMs) + 10_000, 600_000);
 }
 
 type Field = { name: string; text: string; markdown: boolean };

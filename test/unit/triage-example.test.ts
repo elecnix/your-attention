@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, it } from 'node:test';
-import { asksToMerge, BYPASS_TAG, CARD_PROMPT, CARD_QUESTION, DECISION_PROMPT, DECISION_QUESTION, cardProse, cardText, checkCard, DEFAULTS, linksCheck, loadConfig, runChecks, runCommand, type ExampleConfig, type RunCommand } from '../../examples/triage-agent/checks.ts';
+import { asksToMerge, BYPASS_TAG, CARD_PROMPT, CARD_QUESTION, DECISION_PROMPT, DECISION_QUESTION, hookTimeoutMs, cardProse, cardText, checkCard, DEFAULTS, linksCheck, loadConfig, runChecks, runCommand, type ExampleConfig, type RunCommand } from '../../examples/triage-agent/checks.ts';
 import { TriageState } from '../../examples/triage-agent/state.ts';
 import { runCardHook } from '../../src/extensions/card-hook.ts';
 import type { Card } from '../../src/core/types.ts';
@@ -551,6 +551,11 @@ describe('the example triage agent reads its local config', () => {
     const ruling = await checkCard(card, config({ classifier: strict.argv }), logger().log);
     assert.equal(ruling.verdict, 'return');
     assert.match(ruling.reason, /The card lacks context the person needs: No goal\./);
+  });
+
+  it('asks the inbox to wait for both classifier runs', () => {
+    assert.equal(hookTimeoutMs({ ...DEFAULTS, classifierTimeoutMs: 150_000 }), 310_000);
+    assert.equal(hookTimeoutMs({ ...DEFAULTS, classifierTimeoutMs: 1_000, valeTimeoutMs: 30_000, prStatus: false }), 40_000);
   });
 
   it('judges an information card with the first prompt alone', async () => {
