@@ -1,0 +1,125 @@
+// An Image in a card body draws an attachment of the card where it sits: uncropped, at its own size, never wider than
+// the column, and with an optional width in pixels. A click opens the same full-screen viewer an attachment opens, the
+// gallery drops the attachment the body already draws, and a picture given by address draws as it did before.
+import { expect, test, type Page } from '@playwright/test';
+import { startInbox, type TestInbox } from './inbox.ts';
+
+let inbox: TestInbox;
+test.beforeEach(async () => { inbox = await startInbox(); });
+test.afterEach(async () => { await inbox.close(); });
+
+/** A PNG of the given size, drawn in the browser: a frame on a gradient, so a crop would show. */
+async function picture(page: Page, width: number, height: number): Promise<string> {
+  await page.goto('about:blank');
+  return page.evaluate(([w, h]) => {
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const g = c.getContext('2d')!;
+    const fill = g.createLinearGradient(0, 0, w, h);
+    fill.addColorStop(0, '#3b4cca'); fill.addColorStop(1, '#6fd3a0');
+    g.fillStyle = fill; g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#ffffff'; g.lineWidth = 8; g.strokeRect(4, 4, w - 8, h - 8);
+    return c.toDataURL('image/png');
+  }, [width, height] as const);
+}
+
+const box = async (locator: ReturnType<Page['locator']>) => (await locator.boundingBox())!;
+
+test('an Image draws its attachment uncropped at its own size, and a width sets it', async ({ page }) => {
+  const src = await picture(page, 640, 400);
+  const body = [
+    'root = Card([qr, wide, tall, tail])',
+    'qr = Image("QR code for the repository", "repo-qr.png", 240)',
+    'wide = Image("The whole screenshot", "wide.png")',
+    'tall = Image("Capped by the column", "tall.png")',
+    'tail = TextContent("The three pictures above come from the card itself.")',
+  ].join('\n');
+  await inbox.agent.post({ id: 'draw', agent: 's-draw', title: 'Pictures in the body', priority: 'now', body, attachments: [
+    { src, name: 'repo-qr.png', alt: 'QR code for the repository' },
+    { src, name: 'wide.png', alt: 'The whole screenshot' },
+    { src, name: 'tall.png', alt: 'Capped by the column' },
+  ] });
+  await inbox.openCard(page, 'Pictures in the body');
+  const images = page.locator('.card-body .body-image img');
+  await expect(images).toHaveCount(3);
+  const column = await box(page.locator('.card-body'));
+  const [qr, wide, tall] = [await box(images.nth(0)), await box(images.nth(1)), await box(images.nth(2))];
+  // The width prop: 240 pixels exactly.
+  expect(qr.width).toBeCloseTo(240, 0);
+  expect(qr.height / qr.width).toBeCloseTo(400 / 640, 2);
+  // No width: its own size, not the gallery's 140-pixel crop, and never past the column.
+  expect(wide.width).toBeCloseTo(Math.min(640, column.width), 0);
+  expect(wide.height / wide.width).toBeCloseTo(400 / 640, 2);
+  for (const b of [qr, wide, tall]) {
+    expect(b.x).toBeGreaterThanOrEqual(column.x - 1);
+    expect(b.x + b.width).toBeLessThanOrEqual(column.x + column.width + 1);
+  }
+  // Uncapped in height: the gallery would set 140, and the body leaves the picture its own ratio.
+  await expect(images.nth(0)).toHaveCSS('object-fit', 'fill');
+  await expect(images.nth(0)).not.toHaveCSS('height', '140px');
+});
+
+test('a click opens the attachment full screen, and Escape gives the card back', async ({ page }) => {
+  const src = await picture(page, 400, 300);
+  await inbox.agent.post({ id: 'zoom', agent: 's-zoom', title: 'Open the picture', priority: 'now',
+    body: 'root = Card([qr])\nqr = Image("QR code for the repository", "repo-qr.png")',
+    attachments: [{ src, name: 'repo-qr.png', alt: 'QR code for the repository' }] });
+  await inbox.openCard(page, 'Open the picture');
+  const opener = page.locator('.body-image .image-open');
+  await expect(opener).toHaveAccessibleName('Open QR code for the repository full screen');
+  const shown = await page.locator('.body-image img').getAttribute('src');
+  await opener.click();
+  const overlay = page.locator('dialog.image-zoom');
+  await expect(overlay).toBeVisible();
+  await expect(overlay.locator('.image-zoomed > img')).toHaveAttribute('src', shown!);
+  await page.keyboard.press('Escape');
+  await expect(overlay).toBeHidden();
+  await expect(opener).toBeFocused();
+});
+
+test('the gallery drops an attachment the body draws, and keeps the others', async ({ page }) => {
+  const src = await picture(page, 300, 200);
+  await inbox.agent.post({ id: 'gal', agent: 's-gal', title: 'One drawn, one left', priority: 'now',
+    body: 'root = Card([qr])\nqr = Image("QR code for the repository", "repo-qr.png")',
+    attachments: [
+      { src, name: 'repo-qr.png', alt: 'QR code for the repository' },
+      { src, name: 'other.png', alt: 'A picture no Image draws' },
+      { src: 'https://example.com/notes.pdf', name: 'notes.pdf' },
+    ] });
+  await inbox.openCard(page, 'One drawn, one left');
+  const gallery = page.locator('.gallery figure');
+  await expect(gallery).toHaveCount(1);
+  await expect(gallery.locator('img')).toHaveAttribute('alt', 'A picture no Image draws');
+});
+
+test('an Image of an address draws as it did, and no gallery appears for it', async ({ page }) => {
+  await inbox.agent.post({ id: 'url', agent: 's-url', title: 'An address', priority: 'now',
+    body: `root = Card([pic])\npic = Image("The inbox icon", ${JSON.stringify(`${inbox.server.url}/icon-192.png`)})` });
+  await inbox.openCard(page, 'An address');
+  const img = page.locator('.card-body img');
+  await expect(img).toHaveAttribute('src', `${inbox.server.url}/icon-192.png`);
+  await expect(img).toHaveAttribute('alt', 'The inbox icon');
+});
+
+test('at 390 pixels in the dark theme every picture fits the card, and nothing scrolls inside it', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  const src = await picture(page, 900, 600);
+  await inbox.agent.post({ id: 'phone', agent: 's-phone', title: 'Pictures on a phone', priority: 'now',
+    body: 'root = Card([qr, wide])\nqr = Image("QR code for the repository", "repo-qr.png", 240)\nwide = Image("The whole screenshot", "wide.png")',
+    attachments: [{ src, name: 'repo-qr.png' }, { src, name: 'wide.png' }] });
+  await inbox.openCard(page, 'Pictures on a phone');
+  const images = page.locator('.card-body .body-image img');
+  await expect(images).toHaveCount(2);
+  const card = page.locator('.focus-card').first();
+  const column = await box(page.locator('.card-body'));
+  for (const img of [await box(images.nth(0)), await box(images.nth(1))]) {
+    expect(img.x).toBeGreaterThanOrEqual(column.x - 1);
+    expect(img.x + img.width).toBeLessThanOrEqual(column.x + column.width + 1);
+  }
+  // Nothing scrolls sideways, inside the card or on the page.
+  const scrolls = await card.evaluate((el) => [el.scrollWidth - el.clientWidth, el.scrollHeight - el.clientHeight]);
+  expect(scrolls[0]).toBeLessThanOrEqual(0);
+  const page_ = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(page_).toBeLessThanOrEqual(0);
+});

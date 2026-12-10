@@ -324,7 +324,56 @@ const ButtonWithSkipKey = (args) => {
   return skip ? h('span', { ref: host, className: 'skip-tip-box' }, h(PlainButton, args)) : h(PlainButton, args);
 };
 
+// A picture in a body: Image(alt, src, width?). A `src` that names a picture among the card's attachments draws that
+// attachment where the Image sits, at its own size and never wider than the column, and opens full screen as a gallery
+// picture does. Any other `src` draws as OpenUI draws it. The card's files come from CardView, and an attachment drawn
+// here leaves the gallery, which asks this store which names a body already shows.
+const CardFiles = React.createContext(null);
+const PlainImage = openuiChatLibrary.components.Image.component;
+const drawnImages = new Map();
+const drawnListeners = new Set();
+const drawnKey = (card) => [...(drawnImages.get(card)?.keys() ?? [])].sort().join('\n');
+function markDrawn(card, name) {
+  const names = drawnImages.get(card) ?? new Map();
+  names.set(name, (names.get(name) ?? 0) + 1);
+  drawnImages.set(card, names);
+  drawnListeners.forEach((f) => f());
+  return () => {
+    const left = (names.get(name) ?? 1) - 1;
+    if (left > 0) names.set(name, left); else names.delete(name);
+    if (!names.size) drawnImages.delete(card);
+    drawnListeners.forEach((f) => f());
+  };
+}
+const subscribeDrawn = (f) => { drawnListeners.add(f); return () => drawnListeners.delete(f); };
+/** The names of the attachments of a card that an Image of its body draws now. */
+function useDrawnImages(card) {
+  const key = React.useSyncExternalStore(subscribeDrawn, () => (card ? drawnKey(card) : ''));
+  return React.useMemo(() => new Set(key ? key.split('\n') : []), [key]);
+}
+function BodyImage(args) {
+  const card = React.useContext(CardFiles);
+  const { alt, src, width } = args.props;
+  const file = card && typeof src === 'string' ? card.files.find((f) => f.name === src && isImage(f.type)) : undefined;
+  if (file) return h(AttachedImage, { card: card.id, file, alt: String(alt ?? ''), width });
+  // A name that is no attachment and no address would draw a broken picture: show its description instead.
+  return typeof src === 'string' && src && !/^(https?:|data:|blob:)/i.test(src) ? h('p', { className: 'muted body-image-missing' }, String(alt ?? '')) : PlainImage(args);
+}
+function AttachedImage({ card, file, alt, width }) {
+  const [open, setOpen] = React.useState(false);
+  const button = React.useRef(null);
+  // Before the first paint, so the gallery never shows the picture the body draws.
+  React.useLayoutEffect(() => markDrawn(card, file.name), [card, file.name]);
+  const px = Number(width) > 0 ? Math.round(Number(width)) : undefined;
+  const title = alt || file.name;
+  return h('span', { className: 'body-image' },
+    h('button', { ref: button, type: 'button', className: 'image-open', title, 'aria-label': `Open ${title} full screen`, onClick: (e) => { e.stopPropagation(); setOpen(true); } },
+      h('img', { src: fileUrl(file), alt: title, ...(px ? { style: { width: `${px}px` } } : {}) })),
+    open ? h(ZoomedImage, { src: fileUrl(file), alt: title, returnFocus: button, onClosed: () => setOpen(false) }) : null);
+}
+
 const library = extendLibrary(openuiChatLibrary, {
+  Image: BodyImage,
   CheckWithText,
   Mermaid: ({ props }) => h(Diagram, { source: String(props.source ?? '') }),
   SecretInput,
@@ -379,8 +428,9 @@ export function CardView({ draftKey, card, onAction, recommendationText }) {
   if (values.length) rec.choice = { values, note: text && recommendationText ? recommendationText(text) : null };
   // A one-time code field shows who asks and which inbox holds the key, which the inbox sets and the agent cannot.
   const otp = { holder: card.otpHolder || '', asker: agentName(card.agent, [card]), host: card.origin?.host || '', version: card.version };
-  return h(React.Fragment, null, checker, h(SecretScope.Provider, { value: card.id }, h(SealedNowhere.Provider, { value: sealedNowhere(card) }, h(OtpScope.Provider, { value: otp }, h(Recommended.Provider, { value: rec },
-    h(CardBody, { draftKey, response: cardSource(fallback !== undefined ? { ...card, body: fallback } : card), broken: fallback !== undefined, onAction }))))));
+  const files = React.useMemo(() => ({ id: card.id, files: card.attachments || [] }), [card.id, card.attachments]);
+  return h(React.Fragment, null, checker, h(CardFiles.Provider, { value: files }, h(SecretScope.Provider, { value: card.id }, h(SealedNowhere.Provider, { value: sealedNowhere(card) }, h(OtpScope.Provider, { value: otp }, h(Recommended.Provider, { value: rec },
+    h(CardBody, { draftKey, response: cardSource(fallback !== undefined ? { ...card, body: fallback } : card), broken: fallback !== undefined, onAction })))))));
 }
 
 function CardBody({ draftKey, response, broken, onAction }) {
@@ -400,7 +450,8 @@ function CardBody({ draftKey, response, broken, onAction }) {
   const zoomImage = (e) => {
     const img = e.target instanceof Element ? e.target.closest('img') : null;
     const src = img && (img.currentSrc || img.getAttribute('src'));
-    if (!src || img.closest('a[href], button, label, [role="radio"], [role="checkbox"], [role="option"]')) return;
+    // An image already open full screen sits in its own dialog, which a click closes.
+    if (!src || img.closest('dialog, a[href], button, label, [role="radio"], [role="checkbox"], [role="option"]')) return;
     e.preventDefault();
     e.stopPropagation();
     setZoom({ src, alt: img.alt, from: { current: img } });
@@ -1463,7 +1514,9 @@ export function LinkedText({ text, byId, open, diagrams = true, files, lookup = 
 
 export const isImage = (t) => /^image\/(png|jpeg|gif|webp)$/.test(t);
 // An agent's URL is used only when it is https: a javascript: or data: link must never reach an href.
-export const fileUrl = (f) => (f.id ? `${BASE}v1/attachments/${encodeURIComponent(f.id)}` : /^https:\/\//i.test(String(f.url || '')) ? f.url : 'about:blank');
+// A stored file has an id, and an address is https. A data: URL comes from a story alone: an attachment a card posts
+// with one is stored as bytes, with an id.
+export const fileUrl = (f) => (f.id ? `${BASE}v1/attachments/${encodeURIComponent(f.id)}` : /^(https:|data:)/i.test(String(f.url || '')) ? f.url : 'about:blank');
 export const sizeText = (n) => (n == null ? '' : n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 
 // One attached file, rendered by its type: Markdown, CSV and JSON in place, PDF in a frame, anything else behind its name.
@@ -1494,8 +1547,10 @@ export function FileView({ file }) {
   return h('div', { className: 'file' }, h('div', { className: 'file-head' }, download, h('span', { className: 'file-size' }, [file.type, sizeText(file.size)].filter(Boolean).join(' · '))), body);
 }
 
-export function Attachments({ files }) {
-  const images = files.filter((f) => isImage(f.type));
+export function Attachments({ files, card }) {
+  const drawn = useDrawnImages(card);
+  // A picture an Image in the card's body draws shows there, and not a second time here.
+  const images = files.filter((f) => isImage(f.type) && !drawn.has(f.name));
   const others = files.filter((f) => !isImage(f.type));
   return h('div', { className: 'attachments' },
     images.length > 0 && h('div', { className: 'gallery' }, images.map((f, i) => h(ImageFigure, { key: i, file: f }))),

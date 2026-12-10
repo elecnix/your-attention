@@ -1141,7 +1141,7 @@ export function App() {
       // The agent's recommendation, drawn by the page on every kind of card, so it reads as the conclusion and never gets lost.
       // When it names one of the options, it sits inside that option instead, so the card says it once.
       current.recommendation && !recommendedOptions(current).inside && h('div', { className: 'recommendation' }, h('strong', { className: 'label' }, 'Recommendation'), recommendationText(current.recommendation)),
-      current.attachments && h(Attachments, { files: current.attachments }),
+      current.attachments && h(Attachments, { files: current.attachments, card: current.id }),
       h(Changes, { card: current }),
       h(TriagePushback, { card: current }),
       // Approvals on a closed card are never sent, so a card closed before a live answer offers none.

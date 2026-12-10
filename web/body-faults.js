@@ -23,6 +23,39 @@ export function bodyFaults(body, parsed) {
   return errors;
 }
 
+/** The pictures a body draws with `Image(alt, src, width?)`, as the parser reads them, wherever they sit in the tree. A
+ * prop that is not a literal, such as a reference the parser could not resolve, reads as undefined. */
+export function bodyImages(parsed) {
+  const found = [];
+  const walk = (node) => {
+    if (Array.isArray(node)) { node.forEach(walk); return; }
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'element' && node.typeName === 'Image') {
+      const p = node.props || {};
+      found.push({ statement: node.statementId || 'root', alt: p.alt, src: p.src, width: p.width });
+    }
+    Object.values(node.type === 'element' ? node.props || {} : node).forEach(walk);
+  };
+  walk(parsed.root);
+  return found;
+}
+
+/** What keeps an Image from drawing a picture, one sentence each. `files` names the pictures among the card's attachments.
+ * A picture is an attachment of the card, named in full, an http(s) address, or an inline data: image, which a body stored
+ * before this check may hold. */
+export function imageFaults(parsed, files) {
+  const have = files.length ? `The card has these pictures: ${files.join(', ')}.` : 'The card has no attachments that are pictures.';
+  const errors = [];
+  for (const { statement, alt, src, width } of bodyImages(parsed)) {
+    const at = `\`${statement}\``;
+    if (typeof alt !== 'string' || !alt.trim()) errors.push(`${at}: an Image needs alt text, the sentence a person who cannot see the picture reads. Write it first: Image("QR code for the repository", "repo-qr.png").`);
+    if (typeof src !== 'string' || !src) errors.push(`${at}: this Image names no picture, so it draws an empty box. Give the name of an attachment as its second argument, or an https address. ${have}`);
+    else if (!files.includes(src) && !/^(https?:\/\/\S+|data:image\/[\w.+-]+)/i.test(src)) errors.push(`${at}: the Image names \`${src}\`, which is no attachment of the card and no http(s) or data: image address. ${have}`);
+    if (width !== undefined && !(typeof width === 'number' && width > 0)) errors.push(`${at}: the width of an Image is a positive number of pixels, such as 240.`);
+  }
+  return errors;
+}
+
 /** Two bodies to draw in place of one with faults. `partial` keeps the statements before the first broken one as the agent
  * wrote them, then the source from it on, and is undefined when its root can't take the source. `whole` is the source alone.
  * The caller draws `partial` when it has no faults of its own, and `whole` otherwise. */

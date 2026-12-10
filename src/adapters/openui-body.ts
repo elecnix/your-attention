@@ -3,15 +3,19 @@
 // error. So the inbox reads each body with the same parser and the page's component list, and refuses one the page would
 // draw only in part. web/body-faults.js reads the parser's result, so the page finds the same faults on an inbox that does not check.
 import { createParser, type Parser } from '@openuidev/lang-core';
-import { bodyFaults, fallbackSources, type Parsed } from '../../web/body-faults.js';
+import { bodyFaults, fallbackSources, imageFaults, type Parsed } from '../../web/body-faults.js';
 import { LIBRARY } from './openui-library.ts';
 
 let parser: Parser | undefined;
 const read = (body: string): Parsed => (parser ??= createParser(LIBRARY as Parameters<typeof createParser>[0], 'root')).parse(body) as Parsed;
 
-/** What keeps the page from drawing all of a body, one sentence each. Empty when the page draws it whole. */
-export function bodyErrors(body: string): string[] {
-  return bodyFaults(body, read(body));
+/** What keeps the page from drawing all of a body, one sentence each. Empty when the page draws it whole. With `pictures`,
+ * the names of the card's attachments that are pictures, it also refuses an Image that draws no picture. A body the inbox
+ * stored earlier is read without them, for the faults of the parser alone. */
+export function bodyErrors(body: string, pictures?: string[]): string[] {
+  const parsed = read(body);
+  const faults = bodyFaults(body, parsed);
+  return pictures && !faults.length ? imageFaults(parsed, pictures) : faults;
 }
 
 /** What the page draws for a body it can't draw whole, which an inbox stored before it checked bodies. */

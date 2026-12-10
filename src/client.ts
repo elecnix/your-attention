@@ -261,7 +261,7 @@ export class Client {
    * took from the agent's default tags, and `openCards` lists the agent's other open cards. */
   /** Post a card. The reply carries `fields`, the IDs of its forms, fields and options at the version saved. */
   async post(card: NewCard): Promise<Card & { warning?: string; inheritedTags?: string[]; openCards?: OpenCards; fields: FieldId[] }> {
-    await this.checkFirst('POST /v1/cards', { card: { ...card, attachments: undefined } });
+    await this.checkFirst('POST /v1/cards', { card: { ...card, attachments: card.attachments?.map(({ src, ...rest }) => ({ ...rest, src: src.replace(/^(data:[^,]*,).*$/s, '$1') })) } });
     const posted = await this.call<Card & { warning?: string; inheritedTags?: string[]; openCards?: OpenCards }>('POST', '/v1/cards', card);
     return { ...posted, fields: cardFields(posted) };
   }
@@ -352,12 +352,12 @@ export class Client {
       .then((i) => i.checks ?? { diagrams: true, body: true }, (e: unknown) => { this.inboxChecks = undefined; throw e; });
     const checks = await this.inboxChecks;
     if (checks.diagrams && checks.body) return;
-    const fields = await this.call<{ text?: string; recommendation?: string; body?: string }>('POST', '/v1/preview', req);
+    const fields = await this.call<{ text?: string; recommendation?: string; body?: string; attachments?: string[] }>('POST', '/v1/preview', req);
     try {
       // Mermaid loads on the first diagram, and the OpenUI parser on the first body.
       const diagrams = findDiagrams(fields);
       if (!checks.diagrams && diagrams.length) await checkDiagrams(diagrams, (await import('./adapters/mermaid.ts')).checkMermaid);
-      const problems = !checks.body && fields.body !== undefined ? (await import('./adapters/openui-body.ts')).bodyErrors(fields.body) : [];
+      const problems = !checks.body && fields.body !== undefined ? (await import('./adapters/openui-body.ts')).bodyErrors(fields.body, fields.attachments ?? []) : [];
       if (problems.length) throw new InboxError(400, bodyProblemsMessage(problems));
     } catch (e) {
       if (e instanceof InboxError) throw new Error(`${route}: ${e.status} ${e.message}`);
