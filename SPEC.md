@@ -18,7 +18,7 @@ A client keeps its stream for as long as its process lives. A status that a late
 
 Each stream sends a `beat` event every 2 seconds, so a client can tell a quiet inbox from a dead one. The inbox reports an agent offline 2 seconds after its last connection closes, so a reconnect or the next poll does not flicker its presence. The inbox keeps an agent's presence row for 30 days after the agent goes offline, and the sweep then deletes it, so `GET /v1/state` does not grow with every session that ever connected. The sweep never deletes the row of an online agent. An agent that reconnects after the prune gets a fresh row, and any answer that waited for it.
 
-`GET /v1/info` returns `{"name":"your-attention","version":"<release>","commit":"<git commit>","kind":"own","protocol":1,"id":"<inbox id>","pair":"/v1/pair","checks":{"diagrams":true,"body":true}}`. Nobody writes either value by hand. `version` names the release that the running package declares in its `package.json`, and `commit` names the source commit of that package, so two builds of one release differ.
+`GET /v1/info` returns `{"name":"your-attention","version":"<release>","commit":"<git commit>","kind":"own","protocol":1,"id":"<inbox id>","pair":"/v1/pair","checks":{"diagrams":true,"body":true},"sealed":false,"locked":false}`. `sealed` and `locked` say whether a hosted inbox keeps its storage sealed and whether it holds its key right now, as [A sealed hosted inbox](#a-sealed-hosted-inbox) describes. Your own inbox answers `false` to both. Nobody writes either value by hand. `version` names the release that the running package declares in its `package.json`, and `commit` names the source commit of that package, so two builds of one release differ.
 
 A checkout reads its own `package.json` and the commit that its `.git/HEAD` names, and a packed install reads the stamp that `npm pack` writes into `dist/build.json`. A release tarball has no `.git`, so it reads the hash that `git archive` writes into `COMMIT`. The hosted inbox reads the `package.json` that wrangler bundled and the commit that the deploy workflow sets, and an inbox that doesn't know its commit leaves `commit` out. `protocol` is the version of the routes, the number in `/v1/`.
 
@@ -114,14 +114,45 @@ On your own inbox, the server writes `owner-token` and `agent-token` to its home
 
 ## Pairing
 
-1. The client sends `POST /v1/pair {name, role}` and gets `{id, code}`, where the code has six digits. A spawner adds `hosts`, the machines it asks to serve: 1 to 16 short host names, as `uname -n` prints them up to the first dot. It may also add `machines`, at most 16 entries. Each entry is a `{host, id}`: the host is one of its hosts, and the id is the 32-hex fingerprint of that machine's key. A start whose card carries that id matches this spawner whatever the machine is called today. Another role that sends `hosts` or `machines` gets 400.
-2. The inbox posts a system card that shows the name, the role and the code, each host a spawner lists, and each machine id beside its host. When the person approves, the token keeps those hosts and ids.
-3. The person checks that both screens show the same code, then picks `approve` or `deny` in the `choice` field.
-4. The client polls `GET /v1/pair/<id>`. It gets `{status:"approved", token}` once, then `{status:"approved"}` after that.
+1. The client sends `POST /v1/pair {name, role}` and gets `{id, code}`, where the code has six digits. A session may also send `publicKey`: the JSON Web Key of the RSA key pair that `newSealKeys` made. Anything other than an RSA public key gets 400. A spawner adds `hosts`, the machines it asks to serve: 1 to 16 short host names, as `uname -n` prints them up to the first dot. It may also add `machines`, at most 16 entries. Each entry is a `{host, id}`: the host is one of its hosts, and the id is the 32-hex fingerprint of that machine's key. A start whose card carries that id matches this spawner whatever the machine is called today. Another role that sends `hosts` or `machines` gets 400.
+2. The inbox posts a system card that shows the name, the role and the code, each host a spawner lists, and each machine id beside its host. When the person approves, the token keeps those hosts and ids. While the request waits, `GET /v1/cards/pair-<id>` gives an owner the card with the session's `publicKey` as a top-level field, which `GET /v1/state` leaves out.
+3. The person checks that both screens show the same code, then picks `approve` or `deny` in the `choice` field. On a sealed inbox, the owner's client puts `key` beside `values` in `POST /v1/cards/pair-<id>/answer`. That `key` is what `sealValue(publicKey, K)` returns for the 43-character text of the inbox key. The inbox moves it to the pairing record, and never stores it in the answer, a remark, the history or a webhook payload. A `key` on a card other than a waiting pairing card that sent a `publicKey` gets 400, and so does a `key` with a choice other than `approve`. An approval without `key` still pairs the session, which then has a token and no key.
+4. The client polls `GET /v1/pair/<id>`. It gets `{status:"approved", token}` once, then `{status:"approved"}` after that. When the approval included a key, that first answer is `{status:"approved", token, key}`, and the key leaves the record with the token.
+
+A pairing request writes a system card, which a sealed inbox seals. So `POST /v1/pair` to a locked inbox answers 428 `{"need":"key"}`, and the request waits until some client has the inbox open, such as the owner's page. The client tries again.
 
 At most 5 requests can wait at a time, and a request that waits 10 minutes expires as denied.
 
 A session uses one credential for all its calls: the tools it calls and the stream it reads its answers from must sign in with the same token. The inbox sends an answer only to a connection of the credential that posted its card, so another client of the same agent never receives it. A card the person posted with an owner credential is the exception: its answer goes to the agent id over any credential, as a card the person sends to an agent does. The answer webhook, the revoke notice, the reassignment notice and the dead-letter list read that same rule. The agent id on the card picks the agent, and its token picks the connections, except that a card the person posted goes to any agent credential. A client's posting token stays with the card until a move gives it to another agent. The move writes the token that agent last connected with, as [A card whose agent retired](#a-card-whose-agent-retired) describes. When the agent has a connection the answer does not go to, the answer records why in `undelivered`, and the inbox's log says it once, so the page shows the reason instead of an `answered` card whose agent hears nothing.
+
+## A sealed hosted inbox
+
+A hosted inbox may keep its storage sealed under one key, `K`, which its clients keep and the inbox never stores. The inbox works on plaintext in memory while a client has it open, and storage only ever holds ciphertext. [docs/hosted-inbox-encryption.md](docs/hosted-inbox-encryption.md) gives the design and what it promises. Your own inbox isn't sealed.
+
+`K` is 32 random bytes, written as 43 characters of base64url. The inbox address ends with it after the `#`, as `https://<host>/i/<id>#k=<key>`.
+
+- `POST /v1/key {key}` seals an inbox that isn't sealed. It takes an owner token, and an agent or extension token gets 403. Within that request the inbox replaces every stored value and its search text with a sealed copy, drops the full-text table and stores a key check. Each file in R2 is sealed next, and the answer is 204. A sealed inbox answers 409, and a key that isn't 43 characters of base64url gets 400.
+- `POST /v1/key/open {key}` opens a sealed inbox, from any token. It answers 204, or 403 for a key that isn't this inbox's, 400 for a key of the wrong form, and 409 on an inbox that isn't sealed. An open inbox answers 204 at once.
+- A route that needs content answers 428 `{"need":"key"}` while the inbox is locked. The client opens it and repeats the request once. A locked inbox still answers `GET /v1/info`, `POST /v1/login` and `POST /v1/key/open`.
+- A WebSocket upgrade to a locked inbox gets the same 428. When the inbox wakes without its key, it closes every open socket with code 4428 and the reason `locked`. No client relies on that code. After a lost stream, a client reads `GET /v1/info`, and when `locked` is `true` it opens the inbox before it connects again.
+
+The inbox holds `K` in memory for as long as it stays awake. A hibernated or restarted inbox starts locked. A write that the inbox can't store also locks it, and the request that made it answers 500. Locking drops the key, the keys derived from it and every opened row, so the next open reads them from storage again.
+
+### Sealed rows and readable rows
+
+Each sealed value is AES-256-GCM under a key that HKDF-SHA-256 derives from `K` with the label `store`. The associated data is the inbox, the collection and the row, so a value moved to another row doesn't open. Files in R2 use the label `file` and their R2 key as associated data, and each file's content type is sealed with its bytes. Each sealed row's id in storage is an HMAC of its own id under the label `row`, so an id such as a template's name doesn't show. The check is an HMAC-SHA-256 of a fixed label under `K`, which refuses a wrong key before anything opens.
+
+The inbox writes each change sealed to storage before it answers the request, and a socket frame about that change waits for the same write ([DP32](PRINCIPLES.md#dp32-all-state-is-in-storage-and-memory-is-a-cache)).
+
+A locked inbox reads token hashes and roles, the inbox id, pairing records, sign-in codes, usage counts and the purge's own records, so none of them is sealed. Of each card it keeps the id, agent id, priority, times, expiry and the ids of its files readable, beside the sealed value. Everything else is sealed: a card's title, text, body, tags, origin and attachment names, an answer's values, comment and remarks, the summaries, templates, widgets, guidance, messages, an agent's presence, webhooks and the push signing key.
+
+A sealed inbox has no full-text table. `GET /v1/search` reads the opened cards in memory and ranks them as the table did.
+
+### A locked inbox
+
+A locked inbox's alarm only purges cards whose time is up, by their readable times, and deletes their files. Work that needs content waits for the next open, such as a webhook retry, a push, or a socket that missed its heartbeat. A locked inbox never arms its alarm for now or for a moment past.
+
+A card whose expiry passes while the inbox is locked closes inside `POST /v1/key/open`, before any route can read it. The sweep runs once for each expiry moment that passed, at that moment, so the card's record shows its own expiry time. The hooks, webhooks and pushes of that close fire at the open.
 
 ## The PIN
 
