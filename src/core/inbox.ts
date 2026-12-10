@@ -5714,7 +5714,7 @@ function headOf(text: string, n: number): string {
 /** The last `n` code units of a text, or one fewer where the first would be the second half of a surrogate pair. */
 function tailOf(text: string, n: number): string {
   const c = text.charCodeAt(text.length - n);
-  return text.length > n && c >= 0xdc00 && c <= 0xdfff ? text.slice(1 - n) : text.slice(-n);
+  return text.length > n && c >= 0xdc00 && c <= 0xdfff ? text.slice(text.length - n + 1) : text.slice(-n);
 }
 
 /** Where on the card a remark is, as the page read it. Every key is checked, so the agent's line names only what the page

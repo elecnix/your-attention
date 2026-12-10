@@ -7,7 +7,7 @@ import { Inbox, InboxError } from '../../src/core/inbox.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import type { AnchoredComment, Answer, AnswerEvent, Card, NewCard } from '../../src/core/types.ts';
 import { summarize } from '../../src/core/summary.ts';
-import { cutQuote, describe as describeForPerson, remarkLine } from '../../web/answers.js';
+import { cutQuote, describe as describeForPerson, headOf, remarkLine, tailOf } from '../../web/answers.js';
 import { matchCard, searchTerms } from '../../web/search.js';
 import { httpInbox, withoutIds } from './fixture.ts';
 
@@ -230,6 +230,13 @@ describe('a remark keeps its whole quote', () => {
     const saved = await stored({ quote: 'Friday', prefix: `😀${'p'.repeat(31)}`, suffix: `${'s'.repeat(31)}😀`, text: 'Emoji at the edge.' });
     assert.equal(saved?.prefix, 'p'.repeat(31));
     assert.equal(saved?.suffix, 's'.repeat(31));
+  });
+
+  it('cuts a head or a tail of any length, down to one code unit, without half of an emoji', () => {
+    assert.equal(tailOf('x😀', 1), '');
+    assert.equal(tailOf('x😀', 2), '😀');
+    assert.equal(headOf('😀x', 1), '');
+    assert.equal(headOf('😀x', 2), '😀');
   });
 
   it('cuts on the page the same way the inbox cuts', () => {
