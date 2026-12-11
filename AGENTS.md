@@ -81,7 +81,7 @@ In this order, the first line that has both values decides:
 
 Owner commands read `owner.json`, then `client.json`. A browser does not read those files: it needs the token of a pairing, and an unlock token when the inbox has a PIN.
 
-A harness reads this at session start, so a running session keeps the inbox it began with. Configure one inbox per machine ([DP42](PRINCIPLES.md#dp42-one-inbox-for-all-agents)). Two of them send cards where the person is not looking, and `your-attention status` shows the wiring.
+A harness reads this at session start, so a running session keeps the inbox it began with. The Claude Code channel reads `server.json` again every ten seconds, so a session there follows an address that a serve restart or a network change writes, while a pairing in `client.json` or `YOUR_ATTENTION_URL` still decides which inbox it is. Configure one inbox per machine ([DP42](PRINCIPLES.md#dp42-one-inbox-for-all-agents)). Two of them send cards where the person is not looking, and `your-attention status` shows the wiring.
 
 ## Trust boundaries
 
