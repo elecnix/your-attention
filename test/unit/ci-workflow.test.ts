@@ -73,6 +73,19 @@ describe('the jobs that run the test suites', () => {
     assert.match(shards, /shard: \[1, 2, 3\]/, 'the shard count is the same on every run');
     assert.match(shards, /YOUR_ATTENTION_SHARD: \$\{\{ matrix\.shard \}\}\/3/, 'the runner is told which shard it runs');
   });
+
+  it('splits the browser suite into a stable number of shards behind a gate that carries the required name', () => {
+    const [job, shards] = jobsRunning('test:browser')[0] ?? ['', ''];
+    assert.equal(jobsRunning('test:browser').length, 1, 'one job runs the browser suite, in shards');
+    assert.match(line(shards, 'name'), /^browser shard \$\{\{ matrix\.shard \}\}\/3$/, 'each shard is named by its number out of three');
+    assert.match(shards, /shard: \[1, 2, 3\]/, 'the shard count is the same on every run');
+    assert.match(commands(shards), /npm run test:browser -- --shard=\$\{\{ matrix\.shard \}\}\/3/, 'Playwright is told which shard it runs, so the shards together run every spec once');
+    const gate = jobs.find(([, block]) => line(block, 'name') === 'browser')?.[1] ?? '';
+    assert.ok(gate, 'no job carries the required context `browser`, so the ruleset would wait for a check that never reports');
+    assert.equal(line(gate, 'needs'), job, 'the gate depends on every shard');
+    assert.equal(line(gate, 'if'), 'always()', 'the gate is skipped when a shard fails, so it cannot report it');
+    assert.match(commands(gate), new RegExp(`test "\\$\\{\\{ needs\\.${job}\\.result \\}\\}" = success`), 'the gate has no step that fails on a failed shard');
+  });
 });
 
 // Issue #379: the ubuntu cell of the integration job logged `ok 57 - your-attention secret age # SKIP age, age-keygen,

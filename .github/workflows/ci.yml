@@ -63,10 +63,17 @@ jobs:
       - name: Durable Object and Worker tests
         run: npm run test:cloudflare
 
-  browser:
-    # Playwright on the page, with two people in two browser contexts, and every Storybook story.
+  browser-shard:
+    # Playwright on the page, with two people in two browser contexts, and every Storybook story. 572 tests on two
+    # workers took 7.2 minutes in one job, so the suite runs in three shards, each a full job with its own build of the
+    # stories and its own teardown. `--shard` splits by spec file, so together the shards run every spec once.
+    name: browser shard ${{ matrix.shard }}/3
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
         with:
@@ -105,7 +112,7 @@ jobs:
         run: npm run check:secrets
 
       - name: browser tests
-        run: npm run test:browser
+        run: npm run test:browser -- --shard=${{ matrix.shard }}/3
       - name: keep the traces of a failed run
         # #281: Playwright's trace holds what the page did and what each request returned, which is the only record of a
         # connection that reset. The job throws it away without this step, so a rare failure costs a whole rerun and
@@ -113,10 +120,22 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1  # v4.6.1
         with:
-          name: browser-traces-${{ github.run_id }}-${{ github.run_attempt }}
+          name: browser-traces-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
           path: test-results
           retention-days: 7
           if-no-files-found: ignore
+
+  browser:
+    # The ruleset of main requires the context `browser`. This job carries that name and passes only when every shard
+    # passed, so the ruleset needs no change and a failed shard still blocks the merge.
+    name: browser
+    needs: browser-shard
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: every shard passed
+        run: test "${{ needs.browser-shard.result }}" = success
 
   test-unit:
     # Run 46196732013: the Windows job spent 12m22s here, after 52s of checkout, setup-node and npm ci, so 20 minutes
