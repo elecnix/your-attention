@@ -48,7 +48,8 @@ describe('the jobs that run the test suites', () => {
   });
 
   it('cancels an older run of a pull request only, so a merge commit keeps its verdict', () => {
-    assert.match(CI, /concurrency:\n {2}group: \$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}\n {2}cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/, 'a push to main cancels the run of the merge before it, which the release tags');
+    assert.match(CI, /cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/, 'a push to main cancels the run of the merge before it, which the release tags');
+    assert.match(CI, /group: \$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}-\$\{\{ github\.event_name == 'push' && github\.run_id \|\| 'pull-request' \}\}/, 'a pending run of main waits behind a newer one in the same group, and GitHub cancels it');
   });
 
   it('names each job by the context the ruleset of main requires', () => {
