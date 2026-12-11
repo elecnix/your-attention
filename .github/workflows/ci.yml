@@ -8,10 +8,21 @@ on:
 permissions:
   contents: read
 
+# A push to a pull request makes the older run's verdict moot, so that is where a run is cancelled. A push to main is
+# not: a release tags a merge commit, and a cancelled run leaves that commit without a verdict. GitHub also cancels a
+# pending run when a newer one enters its group, so a push to main takes a group of its own and never waits behind
+# another. Every job here is a required check in the ruleset of main, so the workflow has no path filter: a skipped
+# required check blocks the merge.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'push' && github.run_id || 'pull-request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # Each job has a timeout-minutes ceiling that fits its own work, so a hung job fails there instead of at GitHub's
 # 6-hour limit. The unit and integration suites run as separate jobs because one suite's duration must not decide
 # whether the other gets a budget: on Windows the unit suite alone has taken 12m22s, which left integration 3m18s of
 # a shared 15 minutes (issue #259). A job's name is a required check in the ruleset of main, so a rename changes both.
+# The Windows unit suite reached the 20-minute cap twice, at 19m15s on a fast runner, so Windows runs it in three
+# shards and `test-unit-windows-gate` carries the required name.
 jobs:
   typecheck:
     name: typecheck (${{ matrix.checker }})
@@ -109,14 +120,14 @@ jobs:
 
   test-unit:
     # Run 46196732013: the Windows job spent 12m22s here, after 52s of checkout, setup-node and npm ci, so 20 minutes
-    # keeps half again as much time as the slowest measurement.
+    # keeps half again as much time as the slowest measurement. Windows runs its own sharded job below.
     name: test (unit, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
         with:
@@ -129,13 +140,48 @@ jobs:
       # The passphrase tests of the secret age suites need age 1.3 or later and age-plugin-batchpass (#334), which
       # neither image holds, so they would skip there and test nothing.
       - name: install age 1.4 and age-plugin-batchpass, for the secret age suites
-        if: matrix.os != 'windows-latest'
         uses: ./.github/actions/setup-age
       - name: unit tests
-        run: npm run test:unit -- ${{ matrix.os != 'windows-latest' && format('--test-reporter=tap --test-reporter-destination={0}/unit.tap --test-reporter=spec --test-reporter-destination=stdout', runner.temp) || '' }}
+        run: npm run test:unit -- --test-reporter=tap --test-reporter-destination=${{ runner.temp }}/unit.tap --test-reporter=spec --test-reporter-destination=stdout
       - name: the secret age suites ran, rather than skipped
-        if: matrix.os != 'windows-latest'
         run: node --disable-warning=ExperimentalWarning scripts/require-suites.ts "${{ runner.temp }}/unit.tap" "reading an age file" "the age source"
+
+  test-unit-windows:
+    # The whole tier took 19m15s on a fast Windows runner and hit the 20-minute cap on later heads. Three shards of
+    # files balanced by size, `YOUR_ATTENTION_SHARD` counts from 1 and the runner splits by file, so the shards
+    # together run the tier once.
+    name: test (unit, windows-latest) shard ${{ matrix.shard }}/3
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      YOUR_ATTENTION_SHARD: ${{ matrix.shard }}/3
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: unit tests
+        run: npm run test:unit
+
+  test-unit-windows-gate:
+    # The ruleset of main requires the context `test (unit, windows-latest)`. This job carries that name and passes
+    # only when every shard passed, so the ruleset needs no change and a failed shard still blocks the merge.
+    name: test (unit, windows-latest)
+    needs: test-unit-windows
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: every shard passed
+        run: test "${{ needs.test-unit-windows.result }}" = success
 
   test-integration:
     # The same run measured 1m40s of integration tests on Windows, so 10 minutes leaves room for a slow runner and a
