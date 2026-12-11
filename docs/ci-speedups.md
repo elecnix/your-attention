@@ -84,6 +84,24 @@ Savings are minutes off the critical path of one run unless the item says otherw
 
 A catch-up with `main` restarts every check. If the ruleset requires a branch to be up to date, a merge queue would run the checks once per queued change and remove the manual catch-up. That is a repository setting for the owner. I did not look at the ruleset, so I do not know whether it applies here.
 
-## Expected result
+## Results of the first runs
+
+Measured on 2026-12-11, on the pull requests of these changes.
+
+| Change | Run | Result |
+| -- | -- | -- |
+| Browser in three shards | 48848985323 | Shards took 3m42, 3m58 and 3m00, with a 4 second gate. The job took 8.9 minutes at the median before, so it saves about 4.5 minutes. |
+| macOS unit in two shards | 48848991348 | Shards took 1m35 and 4m18, with a 9 second gate, against 6.9 minutes. The split is by file size and uneven, so the saving is about 2 minutes today. |
+| `cancel-in-progress` on dupdelta | none | A cancelled run shows on the next push. |
+
+The whole run did not get shorter. It took 8.2 and 9.0 minutes in those two runs, because the Windows unit shards finish last. One of the three Windows shards takes 5 to 8 minutes and the other two take about 1.5 minutes, and the slow one changes from run to run (461, 419, 403 and 466 seconds in runs 48841266697, 48843570260, 48849228639 and 48855049070). A rerun of the slow shard on the same files took 424 seconds again, and every file in it runs about ten times slower than in a quick shard.
+
+Weights do not predict it. A table of seconds per file from Linux did not help, and neither did one from Windows (run 48855049070: 466, 91 and 85 seconds). The seconds of a file depend on the shard around it. The pull request with those weights is open and held, as the record.
+
+The cause is not Windows Defender. A sampler on the three shards of run 48859151477, kept as the `windows-samples-n` artifacts, shows the slow shard at about 28 percent of the processor in total, a disk that is idle, `node` using 0.3 to 1.2 processor seconds in each three second sample, and `MsMpEng` using 0.03 processor seconds in four minutes. The slow shard is waiting, and a timer or a connection that times out is a better suspect than a scan. Finding which test waits is the next step, and it needs a timestamp on each test that waits longer than a second.
+
+Until that wait goes, a run takes about 6 to 7 minutes, the time of the one slow Windows shard.
+
+## Estimate before the runs
 
 With items 1 to 3, the slowest job would be about 4.5 minutes, set by the Windows shards. The macOS shards take 4.3, the `browser` shards 4 and Ubuntu unit 3.5. Run wall time falls from about 8.5 minutes to about 5, a saving of about 3.5 minutes on top of the 10 or so minutes that #555 already took off. Cutting the unit tier below that needs a smaller slow file, such as `triage-example`, and a profile of what it waits for.
