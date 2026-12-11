@@ -492,3 +492,14 @@ function waitForInbox(): void {
 
 if (inbox) listen(inbox);
 else waitForInbox();
+
+// A session outlives the inbox's address. A serve restart can rewrite server.json with the address it serves now, and
+// Claude Code never restarts a channel the session already loaded, so a client built at startup keeps calling an address
+// that no longer answers. Each attempt of the stream, and every tool call, reads the client's links, so a re-read here
+// moves this session to where the inbox answers now (#546).
+const followInbox = setInterval(() => {
+  const config = loadConfig();
+  if (!config || !inbox) return;
+  if (inbox.follow(config)) log('the inbox moved to', config.url, 'so this session follows it');
+}, 10_000);
+followInbox.unref?.();

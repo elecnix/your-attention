@@ -157,8 +157,8 @@ export class Client {
   /** The link in use. */
   url: string;
   /** Every link to the same inbox, tried in order. */
-  readonly urls: string[];
-  private readonly token: string;
+  urls: string[];
+  private token: string;
   private inboxId: string | undefined;
   /** Answers already handed to the agent, so one that arrives over two links counts once. */
   private readonly seen = new Set<string>();
@@ -171,6 +171,24 @@ export class Client {
 
   /** The deadline every request without its own signal takes. */
   private readonly deadlineMs: number | undefined;
+
+  /**
+   * Move this client to the inbox a config names, for a session that outlives an address change: the inbox rewrites
+   * `server.json` with the address it serves now, and a running stream or tool call reads this client's links at each
+   * attempt. A config that names the same address and token changes nothing, and answers false, and so does one that
+   * names another inbox: a pairing's id and `server.json`'s absence of one must agree with what this client began with,
+   * so an address change never carries a session to a second inbox.
+   */
+  follow(config: ClientConfig): boolean {
+    if (config.id !== this.inboxId) return false;
+    const urls = [config.url, ...(config.urls ?? [])].map((u) => u.replace(/\/$/, ''));
+    if (config.token === this.token && urls.join(',') === this.urls.join(',')) return false;
+    this.token = config.token;
+    this.urls = urls;
+    this.url = urls[0] ?? '';
+    this.inboxId = config.id;
+    return true;
+  }
 
   constructor(config: ClientConfig) {
     this.urls = [config.url, ...(config.urls ?? [])].map((u) => u.replace(/\/$/, ''));

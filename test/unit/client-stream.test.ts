@@ -114,3 +114,55 @@ describe('a stream answered with 401', () => {
     assert.match(String(refused), /401/, `expected the client to stop on 401, got ${refused}`);
   });
 });
+
+describe('a session that outlives its inbox address', () => {
+  /** An inbox that answers the event stream and holds it open until `end`, as a live inbox does. */
+  async function holdingInbox(): Promise<{ url: string; hits: string[]; end: () => void }> {
+    const hits: string[] = [];
+    let held: http.ServerResponse | undefined;
+    const server = http.createServer((req, res) => {
+      const path = new URL(req.url ?? '/', 'http://inbox').pathname;
+      hits.push(path);
+      if (path === '/v1/info') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"name":"your-attention","protocol":1,"id":"inbox-a"}');
+        return;
+      }
+      if (path === '/v1/stream') {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.write('data: {"type":"hello","guidance":1,"at":1}\n\n');
+        held = res;
+        return;
+      }
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end('{"error":"not found"}');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    return {
+      url: `http://127.0.0.1:${port}`,
+      hits,
+      end: () => { held?.end(); held = undefined; void server.close(); },
+    };
+  }
+
+  it('follows the config to a new address on its next attempt, and only when the config differs', async () => {
+    const first = await holdingInbox();
+    const second = await fakeInbox(410);
+    const client = new Client({ url: first.url, token: TOKEN });
+    const control = new AbortController();
+    const stream = client.stream('claude:test', () => {}, control.signal, 'sse').catch(() => {});
+    for (let i = 0; i < 200 && !first.hits.includes('/v1/stream'); i++) await sleep(10);
+    assert.ok(first.hits.includes('/v1/stream'), 'the stream runs on the first address');
+    assert.equal(client.follow({ url: first.url, token: TOKEN }), false, 'a config that names the same inbox changes nothing');
+    assert.equal(client.follow({ url: second.url, token: TOKEN, id: 'inbox-b' }), false, 'a config that names another inbox changes nothing');
+    assert.equal(client.follow({ url: second.url, token: TOKEN }), true, 'a new address moves the client');
+    assert.equal(client.url, second.url);
+    first.end();
+    for (let i = 0; i < 400 && !second.hits.includes('/v1/stream'); i++) await sleep(10);
+    control.abort();
+    await stream;
+    await second.close();
+    assert.ok(second.hits.includes('/v1/stream'), `the next attempt goes to the new address, got ${second.hits.join(', ')}`);
+  });
+});
