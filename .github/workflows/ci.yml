@@ -148,7 +148,7 @@ jobs:
 
   test-unit-windows:
     # The whole tier took 19m15s on a fast Windows runner and hit the 20-minute cap on later heads. Three shards of
-    # files balanced by size, `YOUR_ATTENTION_SHARD` counts from 1 and the runner splits by file, so the shards
+    # files balanced by measured seconds (`scripts/unit-weights.json`), `YOUR_ATTENTION_SHARD` counts from 1 and the runner splits by file, so the shards
     # together run the tier once.
     name: test (unit, windows-latest) shard ${{ matrix.shard }}/3
     runs-on: windows-latest

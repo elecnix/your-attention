@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { shardsOf } from '../../scripts/unit-shards.ts';
+import { globSync } from 'node:fs';
+import { shardsOf, unitWeights } from '../../scripts/unit-shards.ts';
 
 let dir = '';
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-shards-')); });
@@ -41,5 +42,40 @@ describe('splitting the unit tier into shards', () => {
   it('refuses a count that cannot be a shard', () => {
     const files = makeFiles([1]);
     for (const count of [0, -1, 1.5]) assert.throws(() => shardsOf(files, count), /whole number/);
+  });
+
+  it('splits by measured seconds when it has them, though the files are the same size', () => {
+    const files = makeFiles([10, 10, 10, 10, 10, 10, 10]);
+    const weights = { [files[0]!]: 60, ...Object.fromEntries(files.slice(1).map((file) => [file, 10])) };
+    const loads = shardsOf(files, 2, weights).map((shard) => shard.reduce((sum, file) => sum + weights[file]!, 0));
+    assert.deepEqual(loads, [60, 60], 'the slow file takes a shard of its own, and the six quick ones share the other');
+  });
+
+  it('weighs a file the table lacks by its size, at the rate of the files the table has', () => {
+    const [a, b, fresh] = makeFiles([100, 100, 500]);
+    const shards = shardsOf([a!, b!, fresh!], 2, { [a!]: 10, [b!]: 10 });
+    assert.deepEqual(shards.find((shard) => shard.includes(fresh!)), [fresh], 'a 500-byte file is worth 50 seconds at 10 seconds per 100 bytes, more than the two known files together');
+  });
+
+  it('ignores a table entry whose file is gone', () => {
+    const files = makeFiles([10, 10]);
+    assert.deepEqual(shardsOf(files, 2, { [path.join(dir, 'gone.test.ts')]: 99 }).flat().sort(), [...files].sort());
+  });
+});
+
+describe('the checked-in weights of the unit tier', () => {
+  const files = globSync('test/unit/**/*.test.ts');
+  const weights = unitWeights();
+
+  it('keep three shards within 15 percent of one another, by the seconds they hold', () => {
+    const loads = shardsOf(files, 3).map((shard) => shard.reduce((sum, file) => sum + (weights[file.replaceAll('\\', '/')] ?? 0), 0));
+    const mean = loads.reduce((sum, load) => sum + load, 0) / loads.length;
+    assert.ok(mean > 0, 'the table holds no unit file');
+    assert.ok(Math.max(...loads) <= mean * 1.15, `shard loads ${loads.map((load) => load.toFixed(1)).join(', ')} s, mean ${mean.toFixed(1)} s`);
+  });
+
+  it('name most of the unit files, so a stale table cannot pass for a measured one', () => {
+    const known = files.filter((file) => weights[file.replaceAll('\\', '/')] !== undefined).length;
+    assert.ok(known >= files.length * 0.9, `the table names ${known} of ${files.length} unit files; run scripts/measure-unit-weights.ts`);
   });
 });
