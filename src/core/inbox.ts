@@ -16,7 +16,7 @@ import { endReason, endSecret, initialCeiling, isGrantValue, MAX_RETENTION_MS, n
 import { MAX_DIAGRAMS, bodyProblemsMessage, checkDiagrams, diagramMessage, findDiagrams, requireChecked, type CheckedDiagrams, type DiagramCheck } from './diagrams.ts';
 import { BUILTIN_WIDGETS, distinctWidgets, expandWidgets, fill, placementMessage, placementsIn, respond, type WidgetSource } from './widgets.ts';
 import { WAITING_STATES, cardState, isWaiting, recipient } from './card-state.ts';
-import { LiveIndexStorage, revokedUnannounced, type LiveCard } from './live.ts';
+import { clockOf, earlier, LiveIndexStorage, revokedUnannounced, type LiveCard, type LiveClock } from './live.ts';
 import { PinLock } from './pin.ts';
 import { PasskeyLock } from './passkey.ts';
 import { pairingHosts, pairingMachines, shortHostName, Spawners } from './spawners.ts';
@@ -655,6 +655,8 @@ export const readsSomething = (c: NewCard): boolean =>
 
 export class Inbox {
   private readonly store: Storage;
+  /** The same storage, as the live index that also records its earliest clock. */
+  private readonly live: LiveIndexStorage;
   /** The summaries of the cards on show, written beside each card: a change to the tag limit writes them again. */
   private readonly summaries: SummarizedStorage;
   private readonly blobs: BlobStore;
@@ -735,7 +737,8 @@ export class Inbox {
     // Each write to a card or an answer also writes the card's summary, which GET /v1/state reads, and the card's row in
     // the live index, which every reader of live work reads instead of the whole history.
     this.summaries = new SummarizedStorage(store);
-    this.store = new LiveIndexStorage(this.summaries);
+    this.live = new LiveIndexStorage(this.summaries);
+    this.store = this.live;
     this.now = now;
     this.blobs = blobs;
     this.uploadLimit = opts.uploadLimitBytes;
@@ -809,12 +812,10 @@ export class Inbox {
     for (const p of this.store.list<Pairing>('pairings')) {
       times.push({ kind: 'pairing', at: p.status === 'pending' || p.secret ? p.createdAt + PAIRING_TTL_MS : p.createdAt + PAIRING_KEEP_MS });
     }
-    // The cards that still wait on a clock, and not the cards already answered, acknowledged or cleared. The row holds
-    // the moment itself, so the earliest deadline costs no read of a card.
-    for (const l of this.store.list<LiveCard>('live')) {
-      if (l.triage) times.push({ kind: 'triage', at: l.triage });
-      if (l.expiry) times.push({ kind: 'expiry', at: l.expiry });
-    }
+    // The earliest clock of the cards that still wait on one, which the live index records, so this reads no row while
+    // the record stands.
+    const clock = this.liveClock();
+    if (clock) times.push({ kind: clock.kind, at: clock.at });
     const oldest = this.purgeQueue()[0];
     if (oldest) times.push(this.purgeDeadline(oldest.since));
     const closes = this.store.get<PendingCloses>('meta', NOTICE_CLOSES);
@@ -959,9 +960,13 @@ export class Inbox {
 
   /** A client asks to pair. The person sees a system card with the code. A spawner names the hosts it asks to serve,
    * and the card shows each one. */
-  requestPairing(name: string, role: Role, hosts?: unknown, machines?: unknown): Pairing {
+  requestPairing(name: string, role: Role, hosts?: unknown, machines?: unknown, publicKey?: unknown): Pairing {
     const clean = String(name || '').trim().slice(0, 80);
     if (!clean) throw new InboxError(400, 'name is required');
+    if (publicKey !== undefined) {
+      if (!publicKey || typeof publicKey !== 'object' || Array.isArray(publicKey)) throw new InboxError(400, 'publicKey must be the JSON Web Key that newSealKeys makes');
+      checkPublicKey('a pairing request', JSON.stringify(publicKey));
+    }
     if (role !== 'agent' && role !== 'owner' && role !== 'extension' && role !== 'spawner') throw new InboxError(400, 'role must be agent, owner, extension or spawner');
     if (role !== 'spawner' && (hosts !== undefined || machines !== undefined)) throw new InboxError(400, 'only a spawner pairs with hosts and machines');
     let served: string[] | undefined;
@@ -972,7 +977,7 @@ export class Inbox {
     }
     const pending = this.store.list<Pairing>('pairings').filter((p) => p.status === 'pending');
     if (pending.length >= MAX_PENDING_PAIRINGS) throw new InboxError(429, 'too many pairing requests are waiting');
-    const pairing: Pairing = { id: randomId(8), name: clean, role, code: pairingCode(), status: 'pending', createdAt: this.now(), ...(served ? { hosts: served } : {}), ...(ids?.length ? { machines: ids } : {}) };
+    const pairing: Pairing = { id: randomId(8), name: clean, role, code: pairingCode(), status: 'pending', createdAt: this.now(), ...(served ? { hosts: served } : {}), ...(ids?.length ? { machines: ids } : {}), ...(publicKey !== undefined ? { publicKey: publicKey as JsonWebKey } : {}) };
     // The request shows as a card, so it needs room before it counts as waiting.
     this.makeRoom(`pair-${pairing.id}`);
     this.store.put('pairings', pairing.id, pairing);
@@ -993,17 +998,35 @@ export class Inbox {
     return pairing;
   }
 
-  /** The client collects its token. The secret is returned once. */
-  collectPairing(id: string): { status: Pairing['status']; token?: string } {
+  /** The client collects its token, and the inbox key the approval sealed to it when there is one. Both are returned
+   * once. */
+  collectPairing(id: string): { status: Pairing['status']; token?: string; key?: Sealed } {
     const p = this.store.get<Pairing>('pairings', id);
     if (!p) throw new InboxError(404, 'unknown pairing');
     if (p.status !== 'approved' || !p.secret) return { status: p.status };
-    const { secret, ...rest } = p;
+    const { secret, key, ...rest } = p;
     this.store.put('pairings', id, rest);
-    return { status: p.status, token: secret };
+    return { status: p.status, token: secret, ...(key ? { key } : {}) };
   }
 
-  private async resolvePairing(card: Card, answer: Answer): Promise<void> {
+  /** The public key a pending pairing sent, which the owner's client seals the inbox key to. */
+  pairingPublicKey(cardId: string): JsonWebKey | undefined {
+    if (!cardId.startsWith('pair-')) return undefined;
+    const p = this.store.get<Pairing>('pairings', cardId.slice('pair-'.length));
+    return p?.status === 'pending' ? p.publicKey : undefined;
+  }
+
+  /** Check the sealed inbox key an approval carries: only on a pending pairing card whose session sent a public key, and
+   * only with approve. */
+  private checkPairingKey(card: Card, key: unknown, values: Record<string, unknown> | undefined): Sealed {
+    const p = card.kind === 'system' && card.id.startsWith('pair-') ? this.store.get<Pairing>('pairings', card.id.slice('pair-'.length)) : undefined;
+    if (!p || p.status !== 'pending' || !p.publicKey) throw new InboxError(400, 'key goes only with the approval of a pending pairing whose session sent a public key');
+    if ([values?.['choice']].flat()[0] !== 'approve') throw new InboxError(400, 'key goes only with the choice approve');
+    if (!isSealed(key)) throw new InboxError(400, 'key must be the inbox key sealed to the pairing\'s public key with sealValue');
+    return key;
+  }
+
+  private async resolvePairing(card: Card, answer: Answer, key?: Sealed): Promise<void> {
     const id = card.id.slice('pair-'.length);
     const p = this.store.get<Pairing>('pairings', id);
     if (!p || p.status !== 'pending') return;
@@ -1013,7 +1036,8 @@ export class Inbox {
       this.store.put<Pairing>('pairings', id, { ...p, status: 'approved' });
       // The person approved this client on an unlocked page, and its token stays on that machine.
       const { secret } = await this.createToken(p.name, p.role, { pinExempt: p.role === 'owner', hosts: p.hosts, ...(p.machines?.length ? { machines: p.machines } : {}) });
-      this.store.put<Pairing>('pairings', id, { ...p, status: 'approved', secret });
+      // The sealed inbox key lands with the token, so no collect ever reads one without the other.
+      this.store.put<Pairing>('pairings', id, { ...p, status: 'approved', secret, ...(key ? { key } : {}) });
       this.closeAs(card, 'resolved', `Paired ${p.name}.`);
     } else {
       this.store.put<Pairing>('pairings', id, { ...p, status: 'denied' });
@@ -3331,8 +3355,10 @@ export class Inbox {
 
   // ---- answers ----
 
-  async answer(id: string, input: { values?: Record<string, unknown>; comment?: string; comments?: AnchoredComment[]; delivery?: Delivery; version?: number; images?: (NewAttachment & { field?: string })[]; by?: Caller; revokeSecrets?: string[] }): Promise<Answer> {
+  async answer(id: string, input: { values?: Record<string, unknown>; comment?: string; comments?: AnchoredComment[]; delivery?: Delivery; version?: number; images?: (NewAttachment & { field?: string })[]; by?: Caller; revokeSecrets?: string[]; pairingKey?: unknown }): Promise<Answer> {
     const posted = this.getCard(id);
+    // The inbox key sealed to a pairing session goes to its record, never into the answer, a remark, the history or a webhook.
+    const pairingKey = input.pairingKey === undefined ? undefined : this.checkPairingKey(posted, input.pairingKey, input.values);
     // The version the person read decides the IDs the agent gets back with each value, so it must be one the card had.
     const version = Number(input.version ?? posted.version);
     if (!Number.isInteger(version) || version < 1 || version > posted.version) throw new InboxError(400, `version must be a version the card had, from 1 to ${posted.version}`);
@@ -3503,7 +3529,7 @@ export class Inbox {
     // The sentences the person approved go into their panes before the agent reads this answer, so the answer the agent
     // reads carries what became of each one. A late answer types nothing, as the inbox drops its approvals.
     if (card.kind !== 'system' && input.by) await this.sendApprovals(input.by, id);
-    if (card.kind === 'system' && card.id.startsWith('pair-')) await this.resolvePairing(card, answer);
+    if (card.kind === 'system' && card.id.startsWith('pair-')) await this.resolvePairing(card, answer, pairingKey);
     else if (card.kind === 'system' && card.requireCard) this.resolveRequireCard(card, answer);
     else if (card.kind === 'system' && card.broadcast) this.resolveBroadcast(card, answer);
     else if (card.kind === 'system' && card.id.startsWith('priorities-')) this.resolvePriorityProposal(card, answer);
@@ -5167,31 +5193,7 @@ export class Inbox {
         for (const image of sent.images ?? []) void this.blobs.delete(image.id ?? '');
       }
     }
-    // The cards a clock still ends, which is the rows that carry one, and not every card the inbox has kept.
-    for (const row of this.store.list<LiveCard>('live')) {
-      if (row.triage === undefined && row.expiry === undefined) continue;
-      const card = this.store.get<Card>('cards', row.id);
-      if (!card) continue;
-      const t = card.triage;
-      if (t?.state === 'pending' && t.deadline && t.deadline <= now) {
-        const late = (t.waiting ?? []).join(', ') || 'triage';
-        const { advice = [], ...rest } = t;
-        // The wait is the deadline the inbox set when it called the extensions, so the notice names the same
-        // duration the person would get by asking the extension for its timeout. The run's own span is what the
-        // sweep measured, which is longer when the alarm that resolves the deadline ran late.
-        const within = waitText(t.deadline - t.at);
-        const tookMs = now - t.at;
-        const triage = t.policy === 'fail-closed'
-          ? { ...rest, state: 'held' as const, reason: `${late} did not answer within ${within}, and its policy holds the card.`, waiting: [], at: now, tookMs, timedOut: true as const }
-          : { ...rest, state: 'passed' as const, reason: `${late} did not answer within ${within}, so the card went through.`, waiting: [], at: now, tookMs, timedOut: true as const };
-        const shown = this.passWithAdvice({ ...card, triage }, triage.state === 'passed' ? advice : []);
-        this.emit({ type: 'change', card: card.id });
-        if (shown.first) this.pushNew(shown.card);
-      }
-      if (card.expiresAt && card.expiresAt <= now && !card.closed && !this.store.get('answers', card.id)) {
-        this.closeAs(card, 'expired', 'The agent stopped waiting for an answer.');
-      }
-    }
+    this.expireDue();
     for (const p of this.store.list<Pairing>('pairings')) {
       if (now - p.createdAt >= PAIRING_KEEP_MS) {
         // A day later, the request and its card go, so pairing requests cannot pile up.
@@ -5213,6 +5215,65 @@ export class Inbox {
       this.store.put<Pairing>('pairings', p.id, { ...p, status: 'denied' });
       const card = this.store.get<Card>('cards', `pair-${p.id}`);
       if (card && !card.closed) this.closeAs(card, 'resolved', 'The pairing request expired.');
+    }
+  }
+
+  /** End what a card's clock ends: a triage that waited too long, and a card past its expiry with no answer. The sweep
+   * calls it, and so does a sealed hosted inbox at its open, at each expiry moment that passed while it was locked. */
+  expireDue(onError?: (card: string, error: unknown) => void): void {
+    const now = this.now();
+    // No clock of any card comes before the earliest one, so while it is ahead there is nothing to read.
+    if (!this.clockDue(now)) return;
+    // The cards a clock still ends, which is the rows that carry one, and not every card the inbox has kept. Each card
+    // this ends drops the record, so the next reader records the clocks that are left.
+    for (const row of this.store.list<LiveCard>('live')) {
+      // The row holds each moment, so a card whose clocks are still ahead costs no read. A reader of every card, such
+      // as an open, hands one failure to `onError` and goes on to the next card, so one card cannot hold back another.
+      if ((row.triage ?? Infinity) <= now || (row.expiry ?? Infinity) <= now) {
+        try { this.expireCard(row.id, now); } catch (e) { if (!onError) throw e; onError(row.id, e); }
+      }
+    }
+  }
+
+  /** Whether a card clock has come due by `now`. */
+  clockDue(now: number): boolean {
+    const clock = this.liveClock();
+    return clock !== null && clock.at <= now;
+  }
+
+  /** The earliest clock of every live row, which the live index records. When nothing is recorded, this reads every row
+   * once and records it. */
+  private liveClock(): LiveClock | null {
+    const known = this.live.clock();
+    if (known !== undefined) return known;
+    let next: LiveClock | null = null;
+    for (const row of this.store.list<LiveCard>('live')) next = earlier(next, clockOf(row));
+    this.live.settleClock(next);
+    return next;
+  }
+
+  /** End what the clocks of one card end at `now`. */
+  private expireCard(id: string, now: number): void {
+    const card = this.store.get<Card>('cards', id);
+    if (!card) return;
+    const t = card.triage;
+    if (t?.state === 'pending' && t.deadline && t.deadline <= now) {
+      const late = (t.waiting ?? []).join(', ') || 'triage';
+      const { advice = [], ...rest } = t;
+      // The wait is the deadline the inbox set when it called the extensions, so the notice names the same
+      // duration the person would get by asking the extension for its timeout. The run's own span is what the
+      // sweep measured, which is longer when the alarm that resolves the deadline ran late.
+      const within = waitText(t.deadline - t.at);
+      const tookMs = now - t.at;
+      const triage = t.policy === 'fail-closed'
+        ? { ...rest, state: 'held' as const, reason: `${late} did not answer within ${within}, and its policy holds the card.`, waiting: [], at: now, tookMs, timedOut: true as const }
+        : { ...rest, state: 'passed' as const, reason: `${late} did not answer within ${within}, so the card went through.`, waiting: [], at: now, tookMs, timedOut: true as const };
+      const shown = this.passWithAdvice({ ...card, triage }, triage.state === 'passed' ? advice : []);
+      this.emit({ type: 'change', card: card.id });
+      if (shown.first) this.pushNew(shown.card);
+    }
+    if (card.expiresAt && card.expiresAt <= now && !card.closed && !this.store.get('answers', card.id)) {
+      this.closeAs(card, 'expired', 'The agent stopped waiting for an answer.');
     }
   }
 

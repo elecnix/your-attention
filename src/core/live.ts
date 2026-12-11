@@ -81,6 +81,28 @@ export function liveOf(card: Card, answer: Answer | undefined): LiveCard | undef
   return live ? row : undefined;
 }
 
+/** The earliest clock one live row holds: when its triage stops waiting, or when it expires, and the card it ends. */
+export interface LiveClock { kind: 'triage' | 'expiry'; at: number; id: string }
+
+/** The earlier of two clocks, either of which may be missing. */
+export function earlier(a: LiveClock | null, b: LiveClock | null): LiveClock | null {
+  if (!a) return b;
+  if (!b) return a;
+  return b.at < a.at ? b : a;
+}
+
+/** The earliest clock of one row, or null when no clock ends its card. */
+export function clockOf(row: LiveCard | undefined): LiveClock | null {
+  const triage = row?.triage ? { kind: 'triage' as const, at: row.triage, id: row.id } : null;
+  const expiry = row?.expiry ? { kind: 'expiry' as const, at: row.expiry, id: row.id } : null;
+  return earlier(triage, expiry);
+}
+
+/** The key of the earliest clock of every live row. A write that brings a clock before it records that one. A write
+ * that moves the recorded card's clock later, or ends it, drops the record, and the next reader reads every row once
+ * and records it again. So the record is the exact earliest whenever it is there. */
+const LIVE_CLOCK = 'live-clock';
+
 /** The key that says the index was built for this store. A store that predates it is migrated once, at the first Inbox
  * that opens it: the rows live in the same storage as the cards, so a restart or a hibernation finds them where it left
  * them, and only a store without them pays for the sweep that builds them. */
@@ -99,6 +121,8 @@ export class LiveIndexStorage implements Storage {
     this.inner = inner;
     if (inner.bytes) this.bytes = () => inner.bytes?.() ?? 0;
     if ((inner.get<{ version?: number }>('meta', LIVE_INDEX)?.version ?? 0) >= LIVE_INDEX_VERSION) return;
+    // The rows the migration writes move the clock from none to their earliest.
+    this.settleClock(null);
     // Every card of a store from before the index, one row each. The answers are read one at a time, as the migration of
     // `SummarizedStorage` reads them, so this is a pass over the cards and not a pass per card over everything.
     for (const card of inner.list<Card>('cards')) this.write(card.id, card, inner.get<Answer>('answers', card.id));
@@ -111,6 +135,27 @@ export class LiveIndexStorage implements Storage {
     const row = card ? liveOf(card, answer) : undefined;
     if (row) this.inner.put('live', id, row);
     else this.inner.delete('live', id);
+    const known = this.clock();
+    if (known === undefined) return;
+    const clock = clockOf(row);
+    if (clock && (!known || clock.at < known.at)) this.settleClock(clock);
+    else if (known && known.id === id && (!clock || clock.at > known.at)) this.forgetClock();
+  }
+
+  /** The earliest clock of every live row: null when no row holds a clock, and undefined when nothing is recorded, which
+   * the next reader of every row records. */
+  clock(): LiveClock | null | undefined {
+    return this.inner.get<{ next: LiveClock | null }>('meta', LIVE_CLOCK)?.next;
+  }
+
+  /** Drop the record, so the next reader reads every row. */
+  forgetClock(): void {
+    this.inner.delete('meta', LIVE_CLOCK);
+  }
+
+  /** Record the earliest clock a read of every row found. */
+  settleClock(next: LiveClock | null): void {
+    this.inner.put('meta', LIVE_CLOCK, { next });
   }
 
   get<T>(collection: Collection, id: string): T | undefined { return this.inner.get<T>(collection, id); }

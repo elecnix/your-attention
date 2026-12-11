@@ -93,6 +93,8 @@ export interface Policy {
   linksNotClickable: Level;
   /** A card that describes every topic first and asks about each one afterwards. */
   topicsApartFromQuestions: Level;
+  /** A card that answers a triage finding in its own text, after triage pushed back on it. */
+  answersTriageInCard: Level;
   /** A verdict the PR-verdict command does not accept blocks the card below this confidence, and is advice from it up. */
   prVerdictBlockBelow: number;
   /** A pull request that conflicts with its base, or fails a check its ruleset requires, blocks the card. */
@@ -132,7 +134,7 @@ export interface ExampleConfig {
 
 export const DEFAULTS: ExampleConfig = {
   vale: ['vale'], classifier: ['pr-context-classifier'], valeTimeoutMs: 30_000, classifierTimeoutMs: 150_000, reader: DEFAULT_READER,
-  policy: { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'block', linksNotClickable: 'block', topicsApartFromQuestions: 'block', prVerdictBlockBelow: 0.5, prStatusBroken: 'block', prStatusRunning: 'block', prStatusChangesRequested: 'advise' },
+  policy: { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'block', linksNotClickable: 'block', topicsApartFromQuestions: 'block', answersTriageInCard: 'block', prVerdictBlockBelow: 0.5, prStatusBroken: 'block', prStatusRunning: 'block', prStatusChangesRequested: 'advise' },
   prStatus: { gh: ['gh'], timeoutMs: 30_000 },
   maxReturns: 3,
   stateFile: path.join(os.homedir(), '.local', 'state', 'your-attention', 'triage-example.json'),
@@ -175,7 +177,7 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
   if (raw['valeTimeoutMs'] !== undefined) cfg.valeTimeoutMs = ms('valeTimeoutMs', raw['valeTimeoutMs']);
   if (raw['classifierTimeoutMs'] !== undefined) cfg.classifierTimeoutMs = ms('classifierTimeoutMs', raw['classifierTimeoutMs'], 2);
   const policy = (raw['policy'] ?? {}) as Record<string, unknown>;
-  for (const k of ['valeErrors', 'valeWarnings', 'classifierMissingContext', 'linksNotClickable', 'topicsApartFromQuestions', 'prStatusBroken', 'prStatusRunning', 'prStatusChangesRequested'] as const) if (policy[k] !== undefined) cfg.policy[k] = level(`policy.${k}`, policy[k]);
+  for (const k of ['valeErrors', 'valeWarnings', 'classifierMissingContext', 'linksNotClickable', 'topicsApartFromQuestions', 'answersTriageInCard', 'prStatusBroken', 'prStatusRunning', 'prStatusChangesRequested'] as const) if (policy[k] !== undefined) cfg.policy[k] = level(`policy.${k}`, policy[k]);
   if (policy['prVerdictBlockBelow'] !== undefined) {
     const t = policy['prVerdictBlockBelow'];
     cfg.policy.prVerdictBlockBelow = typeof t === 'number' && t >= 0 && t <= 1 ? t : bad('policy.prVerdictBlockBelow must be a number from 0 to 1');
@@ -783,11 +785,20 @@ function bodySequence(body: string): { kind: string; text: string }[] {
   });
 }
 
+/** Words with which a card answers triage: the name of a check here, triage and what it did, or a pushback. */
+const TRIAGE_ANSWER = /\bPR[- ]verdict\b|\bcard classifier\b|\btriage (?:sent|returned|returns|pushed|rejects?|rejected|flagged|advised|asked|says|said|wants|wanted)\b|\bpush(?:ed)? ?back\b/i;
+
 /** A card with several questions keeps each topic beside its question, so the person reads it once, top down. The
  * check finds the card that describes every topic first and asks about each one afterwards: a long text above two or
  * more questions, or a body that draws all its prose before all its forms. Pure, like the Links check. */
-export function layoutCheck(card: Card, cfg: ExampleConfig): CheckReport {
+export function layoutCheck(card: Card, cfg: ExampleConfig, pushedBack = (card.pushback?.length ?? 0) > 0): CheckReport {
   const lines: string[] = [];
+  // The person never sees what triage told the agent, so a card that argues with it reads as half a conversation.
+  // Only a card triage pushed back on is checked: any other card may be about triage itself.
+  const answers = pushedBack ? [['text', card.text ?? ''], ['recommendation', card.recommendation ?? ''], ['body', card.body ?? '']].flatMap(([field, text]) => {
+    const found = TRIAGE_ANSWER.exec(text!);
+    return found ? [`${field}: the card answers a triage finding ("${found[0]}"). The person never saw that finding, so the card must stand without it. Take that passage out, and say what you think of the finding with card_triage_feedback.`] : [];
+  }) : [];
   const fix = (unit: string): string => `so the person reads every topic before the first ${unit} and goes back up for each one.`;
   const questions = card.questions ?? [];
   const opening = shownChars(card.text ?? '');
@@ -805,13 +816,13 @@ export function layoutCheck(card: Card, cfg: ExampleConfig): CheckReport {
       lines.push(`body: the card draws ${forms.length} forms after ${before} characters of text, ${fix('form')} Place each form right after the text it is about, as in root = Card([topicA, formA, topicB, formB]).`);
     }
   }
-  return { check: 'Layout', sections: section('Layout', cfg.policy.topicsApartFromQuestions, lines) };
+  return { check: 'Layout', sections: [...section('Layout', cfg.policy.topicsApartFromQuestions, lines), ...section('Layout', cfg.policy.answersTriageInCard, answers)] };
 }
 
 /** Run all six checks at once. A check that cannot run, or that throws, reports why and finds nothing, and the
  * others keep their findings. The Links and Layout checks run no command, so they always have their findings: one message lists
  * them beside what vale, the classifier, the PR-verdict command and the PR status check found. */
-export async function runChecks(card: Card, cfg: ExampleConfig, run: RunCommand = runCommand, signal?: AbortSignal): Promise<CheckReport[]> {
+export async function runChecks(card: Card, cfg: ExampleConfig, run: RunCommand = runCommand, signal?: AbortSignal, pushedBack?: boolean): Promise<CheckReport[]> {
   const guard = (check: CheckName, report: Promise<CheckReport>): Promise<CheckReport> =>
     report.catch((e: Error) => ({ check, sections: [], skipped: `${check} failed (${e.message})` }));
   return Promise.all([
@@ -822,7 +833,7 @@ export async function runChecks(card: Card, cfg: ExampleConfig, run: RunCommand 
     // The Links check runs no command, so it answers before the guard could see a promise: the thunk keeps a throw
     // inside the guard, as it is for the checks above.
     guard('Links', (async () => linksCheck(card, cfg))()),
-    guard('Layout', (async () => layoutCheck(card, cfg))()),
+    guard('Layout', (async () => layoutCheck(card, cfg, pushedBack))()),
   ]);
 }
 
@@ -879,7 +890,9 @@ export async function checkCard(card: Card, cfg: ExampleConfig, log: (...a: unkn
     note = `The ${BYPASS_TAG} code on this card is not valid: ${used.why}, so triage checked the card.`;
   }
   const checksStarted = Date.now();
-  const reports = await runChecks(card, cfg, opts.run ?? runCommand, opts.signal);
+  // A card posted again after a return is a new card, and the state knows the chain it continues.
+  const pushedBack = (card.pushback?.length ?? 0) > 0 || state.returns(state.chainOf(card)) > 0;
+  const reports = await runChecks(card, cfg, opts.run ?? runCommand, opts.signal, pushedBack);
   checksMs = Date.now() - checksStarted;
   checks = reports.map((r) => ({
     name: r.check,

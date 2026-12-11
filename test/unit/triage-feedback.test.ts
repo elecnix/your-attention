@@ -86,7 +86,7 @@ describe('advice on a passed card', () => {
     assert.equal(inbox.getCard('c1').pushback?.[0]?.feedback?.verdict, 'disagree');
   });
 
-  it('ends its notice with one sentence that points to card_triage_feedback', async () => {
+  it('ends its notice with a pointer to card_triage_feedback and a rule to keep the answer out of the card', async () => {
     const { events, post, verdict } = await setup();
     await post({ id: 'c1', title: 'Ship it?' });
     verdict('c1', 'pass', '', 'Say what the export does today.');
@@ -94,12 +94,13 @@ describe('advice on a passed card', () => {
     assert.ok(ev);
     const text = describeAdvice(ev);
     assert.match(text, /card_triage_feedback/);
-    assert.equal(text.split('decide.')[1]!.trim().split('. ').length, 1, 'one sentence follows the old notice');
+    assert.equal(text.split('decide.')[1]!.trim().split('. ').length, 2, 'two sentences follow the old notice');
+    assert.match(text, /Answer triage there and never in the card: the person did not see this notice, so the card must stand on its own and say nothing of it\.$/);
   });
 });
 
 describe('the returned event', () => {
-  it('names the extension, and its notice ends with one sentence that points to card_triage_feedback', async () => {
+  it('names the extension, and its notice ends with a pointer to card_triage_feedback and a rule to keep the answer out of the card', async () => {
     const { events, post, verdict } = await setup();
     await post({ id: 'c1', title: 'Ship it?' });
     verdict('c1', 'return', 'The card states no goal.');
@@ -109,7 +110,8 @@ describe('the returned event', () => {
     const text = describeReturned(ev);
     assert.ok(text.startsWith('Triage sent back card c1 ("Ship it?"): The card states no goal. Revise it with card_patch or post a better card. '), text);
     assert.match(text, /card_triage_feedback/);
-    assert.equal(text.split('card_patch')[1]!.split('. ').length, 2, 'one sentence follows the old notice');
+    assert.equal(text.split('card_patch')[1]!.split('. ').length, 3, 'two sentences follow the old notice');
+    assert.match(text, /Answer triage there and never in the card: the person did not see this notice, so the card must stand on its own and say nothing of it\.$/);
   });
 
   it('says nothing about feedback when the inbox page sent the card back', () => {

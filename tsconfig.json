@@ -17,5 +17,5 @@
     "resolveJsonModule": true
   },
   "include": ["src", "test", "bin", "scripts/*.ts", "examples"],
-  "exclude": ["src/cloudflare", "test/cloudflare/alarm.test.ts", "test/cloudflare/object.test.ts", "test/cloudflare/object-harness.ts", "test/cloudflare/otp-sealed.test.ts", "test/cloudflare/collector.test.ts", "test/cloudflare/scan-bounds.test.ts", "test/cloudflare/spawner.test.ts"]
+  "exclude": ["src/cloudflare", "test/cloudflare/alarm.test.ts", "test/cloudflare/object.test.ts", "test/cloudflare/object-harness.ts", "test/cloudflare/otp-sealed.test.ts", "test/cloudflare/collector.test.ts", "test/cloudflare/scan-bounds.test.ts", "test/cloudflare/spawner.test.ts", "test/cloudflare/sealed.test.ts", "test/cloudflare/memory-search.test.ts", "test/cloudflare/row-seal.test.ts"]
 }

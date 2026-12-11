@@ -880,14 +880,14 @@ class TransportRefused extends Error {
 export function describeReturned(ev: Extract<AgentEvent, { type: 'returned' }>): string {
   const notice = `${ev.by ?? 'Triage'} sent back card ${ev.card.id} ("${ev.card.title}"): ${ev.reason} Revise it with card_patch or post a better card.`;
   // Only a triage extension's return takes feedback, so only its notice asks for it.
-  return ev.extension ? `${notice} If this pushback was wrong, or right only in part, say so with card_triage_feedback, so the person can tune the gate.` : notice;
+  return ev.extension ? `${notice} If this pushback was wrong, or right only in part, say so with card_triage_feedback, so the person can tune the gate. Answer triage there and never in the card: the person did not see this notice, so the card must stand on its own and say nothing of it.` : notice;
 }
 
 /** What an integration tells the agent about advice that triage gave on a card it let through to the person. */
 export function describeAdvice(ev: Extract<AgentEvent, { type: 'advice' }>): string {
   // Advice comes only from a triage extension's pass, and the inbox records it as a pushback entry, so every advice
   // notice can take feedback. A return can come from the inbox page as well, which is why describeReturned checks.
-  return `${ev.by ?? 'Triage'} let card ${ev.card.id} ("${ev.card.title}") through to the person, with advice for this card and the next ones: ${ev.advice} The card is with the person now, so revise it with card_patch only if the advice changes what the person needs to decide. If this advice was wrong, or right only in part, say so with card_triage_feedback, so the person can tune the gate.`;
+  return `${ev.by ?? 'Triage'} let card ${ev.card.id} ("${ev.card.title}") through to the person, with advice for this card and the next ones: ${ev.advice} The card is with the person now, so revise it with card_patch only if the advice changes what the person needs to decide. If this advice was wrong, or right only in part, say so with card_triage_feedback, so the person can tune the gate. Answer triage there and never in the card: the person did not see this notice, so the card must stand on its own and say nothing of it.`;
 }
 
 /** What an integration tells the agent about a card the person sent it from the inbox page. It asks for no answer:
