@@ -168,8 +168,29 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: probe the machine beside the tests
+        # Diagnostic for #561: one shard of three runs ten times slower than the others, and the processor, the disk and
+        # Defender were not the cause. The probe times a lookup, a connection, small files, a process start and a fixed
+        # loop every five seconds, from its own process, and the readings stay as an artifact. It reads nothing of the
+        # repository and changes no setting.
+        shell: pwsh
+        run: |
+          $p = Start-Process node -ArgumentList 'scripts/windows-probe.ts' -RedirectStandardOutput "$env:RUNNER_TEMP/probe.csv" -PassThru -NoNewWindow
+          $p.Id | Out-File "$env:RUNNER_TEMP/probe.pid"
       - name: unit tests
         run: npm run test:unit
+      - name: stop the probe
+        if: always()
+        shell: pwsh
+        run: Stop-Process -Id (Get-Content "$env:RUNNER_TEMP/probe.pid") -ErrorAction SilentlyContinue
+      - name: keep the readings
+        if: always()
+        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1  # v4.6.1
+        with:
+          name: windows-probe-${{ matrix.shard }}
+          path: ${{ runner.temp }}/probe.csv
+          retention-days: 14
+          if-no-files-found: warn
 
   test-unit-windows-gate:
     # The ruleset of main requires the context `test (unit, windows-latest)`. This job carries that name and passes

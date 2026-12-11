@@ -73,6 +73,14 @@ describe('the jobs that run the test suites', () => {
     assert.match(shards, /shard: \[1, 2, 3\]/, 'the shard count is the same on every run');
     assert.match(shards, /YOUR_ATTENTION_SHARD: \$\{\{ matrix\.shard \}\}\/3/, 'the runner is told which shard it runs');
   });
+
+  it('probes the Windows runner beside the unit shards and keeps the readings, to tell a slow machine from a slow test process', () => {
+    const [, shards] = jobsRunning('test:unit').find(([name]) => name === 'test-unit-windows') ?? ['', ''];
+    const run = commands(shards);
+    assert.match(run, /scripts\/windows-probe\.ts/, 'no step runs the probe');
+    assert.match(run, /Stop-Process -Id/, 'the probe is never stopped by its pid');
+    assert.match(run, /name: windows-probe-\$\{\{ matrix\.shard \}\}/, 'the readings are not kept');
+  });
 });
 
 // Issue #379: the ubuntu cell of the integration job logged `ok 57 - your-attention secret age # SKIP age, age-keygen,
