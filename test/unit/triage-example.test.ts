@@ -249,12 +249,30 @@ describe('the example triage agent asks a PR-verdict command about a pull reques
     for (const c of [card, opts('Hold', 'Close it'), opts('Run the emergency step'), { ...card, title: 'Merge freeze: hold the release?' }]) assert.ok(!asksToMerge(c), c.title);
   });
 
+  it('judges the pull request a card names in pullRequests, with no pr tag', async () => {
+    const verdict = stub('verdict', print(pushback));
+    const ruling = await checkCard({ ...mergeCard, ...aboutPr.field }, config(withVerdict(verdict.argv)), logger().log);
+    assert.equal(ruling.verdict, 'return');
+    assert.deepEqual(verdict.calls().map((c) => c.argv), [['https://github.com/acme/api/pull/42', '--json']]);
+    assert.match(ruling.reason, /PUSHBACK for acme\/api#42/);
+  });
+
+  it('judges each pull request of a card that names several, once each', async () => {
+    const verdict = stub('verdict', `const web = process.argv[2].endsWith('/7'); process.stdout.write(JSON.stringify(web ? ${JSON.stringify(accept)} : ${JSON.stringify(pushback)}));`);
+    const both: Card = { ...mergeCard, ...aboutPr.tag, pullRequests: [{ owner: 'acme', repo: 'api', number: 42 }, { owner: 'acme', repo: 'web', number: 7 }] };
+    const ruling = await checkCard(both, config(withVerdict(verdict.argv)), logger().log);
+    assert.equal(ruling.verdict, 'return');
+    assert.deepEqual(verdict.calls().map((c) => c.argv[0]).sort(), ['https://github.com/acme/api/pull/42', 'https://github.com/acme/web/pull/7']);
+    assert.match(ruling.reason, /PUSHBACK for acme\/api#42/);
+    assert.doesNotMatch(ruling.reason, /for acme\/web#7/, 'an accepted pull request adds nothing to the notice');
+  });
+
   it('skips the check on a card without a pr tag, and never runs the command', async () => {
     const verdict = stub('verdict', print(pushback));
     const { log, lines } = logger();
     assert.equal((await checkCard({ ...card, tags: { pr: 'not a pull request' } }, config(withVerdict(verdict.argv)), log)).verdict, 'pass');
     assert.equal(verdict.calls().length, 0);
-    assert.match(lines.join('\n'), /no pr tag of the form owner\/repo#number/);
+    assert.match(lines.join('\n'), /PR verdict did not run: the card names no pull request/);
   });
 
   it('passes a card whose pull request the command calls ACCEPT, and asks with the URL and --json', async () => {
