@@ -74,14 +74,13 @@ describe('the checked-in weights of the unit tier', () => {
 
     it(`keep three shards within 15 percent of one another on ${platform}, by the seconds they hold`, () => {
       const loads = shardsOf(files, 3, weights).map((shard) => shard.reduce((sum, file) => sum + (weights[file.replaceAll('\\', '/')] ?? 0), 0));
-      const mean = loads.reduce((sum, load) => sum + load, 0) / loads.length;
-      assert.ok(mean > 0, `the table holds no unit file for ${platform}`);
-      assert.ok(Math.max(...loads) <= mean * 1.15, `shard loads ${loads.map((load) => load.toFixed(1)).join(', ')} s, mean ${mean.toFixed(1)} s`);
+      assert.ok(Math.min(...loads) > 0, `the table gives a shard no seconds on ${platform}`);
+      assert.ok(Math.max(...loads) - Math.min(...loads) <= Math.max(...loads) * 0.15, `shard loads ${loads.map((load) => load.toFixed(1)).join(', ')} s differ by more than 15 percent`);
     });
 
-    it(`name most of the unit files on ${platform}, so a stale table cannot pass for a measured one`, () => {
-      const known = files.filter((file) => weights[file.replaceAll('\\', '/')] !== undefined).length;
-      assert.ok(known >= files.length * 0.9, `the table names ${known} of ${files.length} unit files on ${platform}; regenerate it with scripts/unit-weights-from-times.ts`);
+    it(`name every unit file on ${platform}, so a table that a new file outran does not pass for a measured one`, () => {
+      const missing = files.filter((file) => weights[file.replaceAll('\\', '/')] === undefined);
+      assert.deepEqual(missing, [], `the table has no seconds on ${platform} for these files; download the unit-times artifacts of a CI run and run scripts/unit-weights-from-times.ts ${platform}`);
     });
   }
 
@@ -95,20 +94,22 @@ describe('turning the timings of a run into weights', () => {
   const line = (file: string, ms: number): string => JSON.stringify({ file, name: 'a suite', ms });
 
   it('adds up the top-level suites of each file, and reads a path from any checkout', () => {
-    const root = path.resolve('.');
-    const times = [line(path.join(root, 'test/unit/a.test.ts'), 1500), line(path.join(root, 'test/unit/a.test.ts'), 700), line(path.join(root, 'test/unit/b.test.ts'), 40)].join('\n');
-    assert.deepEqual(weightsFromTimes(times, root), { 'test/unit/a.test.ts': 2.2, 'test/unit/b.test.ts': 0.1 });
+    const times = [line('/home/runner/work/x/x/test/unit/a.test.ts', 1500), line('D:\\a\\x\\x\\test\\unit\\a.test.ts', 700), line('/Users/runner/x/test/unit/b.test.ts', 40)].join('\n');
+    assert.deepEqual(weightsFromTimes(times), { 'test/unit/a.test.ts': 2.2, 'test/unit/b.test.ts': 0.1 });
   });
 
   it('adds the shards of one platform together, and leaves the other platforms of the table alone', () => {
-    const root = path.resolve('.');
-    const shardOne = line(path.join(root, 'test/unit/a.test.ts'), 3000);
-    const shardTwo = line(path.join(root, 'test/unit/b.test.ts'), 2000);
-    const table = mergeSection({ linux: { 'test/unit/a.test.ts': 9 } }, 'win32', [shardOne, shardTwo], root);
+    const shardOne = line('/w/test/unit/a.test.ts', 3000);
+    const shardTwo = line('/w/test/unit/b.test.ts', 2000);
+    const table = mergeSection({ linux: { 'test/unit/a.test.ts': 9 } }, 'win32', [shardOne, shardTwo]);
     assert.deepEqual(table, { linux: { 'test/unit/a.test.ts': 9 }, win32: { 'test/unit/a.test.ts': 3, 'test/unit/b.test.ts': 2 } });
   });
 
   it('refuses a report with no timing, so an empty run cannot wipe a platform', () => {
-    assert.throws(() => mergeSection({}, 'win32', ['', '\n'], path.resolve('.')), /no timing/);
+    assert.throws(() => mergeSection({}, 'win32', ['', '\n']), /no timing/);
+  });
+
+  it('refuses a timing that names no unit file, rather than writing a path nothing reads', () => {
+    assert.throws(() => weightsFromTimes(line('/w/test/integration/a.test.ts', 10)), /no file of test\/unit/);
   });
 });
