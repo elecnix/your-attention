@@ -12,6 +12,7 @@
 // Every check fails open: when a command is missing, exits with an error, runs out of time or prints something
 // unreadable, that check has no findings, and the agent logs why.
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -27,6 +28,43 @@ import { TriageState } from './state.ts';
 export const VALE_INI = path.join(import.meta.dirname, 'vale', '.vale.ini');
 export const CARD_PROMPT = path.join(import.meta.dirname, 'card-prompt.md');
 export const CARD_QUESTION = 'Can the person do what this card asks of them from the card alone, without opening the agent\'s session, its code or its diff?';
+/** The prompt that judges a decision card, and the question that goes with it. The card prompt knows both kinds of card
+ * and finds the kind; on a decision card this prompt, which knows that kind alone, gives the verdict. */
+export const DECISION_PROMPT = path.join(import.meta.dirname, 'decision-prompt.md');
+/** What the prompts say of the person who reads the cards, until the config names a file that says more. Both prompts
+ * place it where they write `{{reader}}`. */
+export const DEFAULT_READER = 'The person works with coding agents and knows common software terms. The person knows this project only through what the card says.';
+/** The longest description the agent accepts, in characters. It goes into the system message of every classifier run. */
+const MAX_READER_CHARS = 2000;
+
+/** Where this process keeps its filled prompts: a directory of its own that only its user can open, so that no other
+ * user of the machine can put a prompt of their choosing there. */
+let promptDir: string | undefined;
+
+/** The prompt file to give the classifier: `template` with the description of the person in the place of `{{reader}}`.
+ * The classifier reads a prompt from a file, so the agent writes the filled prompt under the temporary directory, named
+ * by its content. It reads the file back before each use, and writes it again when a sweep of that directory took it or
+ * when its content is no longer the prompt. */
+export function promptFile(template: string, reader: string): string {
+  const text = fs.readFileSync(template, 'utf8').replace('{{reader}}', () => reader);
+  promptDir ??= fs.mkdtempSync(path.join(os.tmpdir(), 'your-attention-triage-'));
+  const file = path.join(promptDir, `${createHash('sha256').update(text).digest('hex').slice(0, 16)}-${path.basename(template)}`);
+  let current: string | undefined;
+  try {
+    current = fs.readFileSync(file, 'utf8');
+  } catch {
+    current = undefined;
+  }
+  if (current !== text) {
+    fs.mkdirSync(promptDir, { recursive: true, mode: 0o700 });
+    const draft = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(draft, text, { mode: 0o600 });
+    fs.renameSync(draft, file);
+  }
+  return file;
+}
+
+export const DECISION_QUESTION = 'Can the person make the decision this card asks for from the card alone, without opening the agent\'s session, its code or its diff?';
 
 export interface PrVerdictConfig {
   /** The command and its first arguments. The check appends the pull request's URL and --json. */
@@ -68,6 +106,9 @@ export interface ExampleConfig {
   classifier: string[];
   valeTimeoutMs: number;
   classifierTimeoutMs: number;
+  /** Who reads the cards, in the words the classifier prompts give the model: what the person does and what they
+   * already know. The config names a file that holds it, in `readerFile`. */
+  reader: string;
   prVerdict?: PrVerdictConfig;
   /** The one-off gh monitor check on the pull requests the card names, or false to turn it off. */
   prStatus: PrStatusConfig | false;
@@ -84,7 +125,7 @@ export interface ExampleConfig {
 }
 
 export const DEFAULTS: ExampleConfig = {
-  vale: ['vale'], classifier: ['pr-context-classifier'], valeTimeoutMs: 30_000, classifierTimeoutMs: 150_000,
+  vale: ['vale'], classifier: ['pr-context-classifier'], valeTimeoutMs: 30_000, classifierTimeoutMs: 150_000, reader: DEFAULT_READER,
   policy: { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'block', linksNotClickable: 'block', prVerdictBlockBelow: 0.5, prStatusBroken: 'block', prStatusRunning: 'block', prStatusChangesRequested: 'advise' },
   prStatus: { gh: ['gh'], timeoutMs: 30_000 },
   maxReturns: 3,
@@ -117,14 +158,15 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
   const strings = (name: string, v: unknown): string[] =>
     Array.isArray(v) && v.length > 0 && v.every((s) => typeof s === 'string') ? v : bad(`${name} must be a list of strings, such as ["vale"]`);
   // The inbox waits at most ten minutes for a verdict, and the agent keeps ten seconds of that to answer.
-  const ms = (name: string, v: unknown): number => typeof v !== 'number' || v <= 0 ? bad(`${name} must be a positive number of milliseconds`)
-    : v > 590_000 ? bad(`${name} must be at most 590000 ms, since the inbox waits at most 600000 ms for a verdict`) : v;
+  // The classifier may run twice on one card, so its limit is half of the others'.
+  const ms = (name: string, v: unknown, runs = 1): number => typeof v !== 'number' || v <= 0 ? bad(`${name} must be a positive number of milliseconds`)
+    : v > 590_000 / runs ? bad(`${name} must be at most ${590_000 / runs} ms, since the inbox waits at most 600000 ms for a verdict${runs > 1 ? ` and the check may run ${runs} times` : ''}`) : v;
   const level = (name: string, v: unknown): Level => v === 'block' || v === 'advise' || v === 'ignore' ? v : bad(`${name} must be block, advise or ignore`);
   const cfg: ExampleConfig = { ...DEFAULTS, policy: { ...DEFAULTS.policy } };
   if (raw['vale'] !== undefined) cfg.vale = strings('vale', raw['vale']);
   if (raw['classifier'] !== undefined) cfg.classifier = strings('classifier', raw['classifier']);
   if (raw['valeTimeoutMs'] !== undefined) cfg.valeTimeoutMs = ms('valeTimeoutMs', raw['valeTimeoutMs']);
-  if (raw['classifierTimeoutMs'] !== undefined) cfg.classifierTimeoutMs = ms('classifierTimeoutMs', raw['classifierTimeoutMs']);
+  if (raw['classifierTimeoutMs'] !== undefined) cfg.classifierTimeoutMs = ms('classifierTimeoutMs', raw['classifierTimeoutMs'], 2);
   const policy = (raw['policy'] ?? {}) as Record<string, unknown>;
   for (const k of ['valeErrors', 'valeWarnings', 'classifierMissingContext', 'linksNotClickable', 'prStatusBroken', 'prStatusRunning', 'prStatusChangesRequested'] as const) if (policy[k] !== undefined) cfg.policy[k] = level(`policy.${k}`, policy[k]);
   if (policy['prVerdictBlockBelow'] !== undefined) {
@@ -149,6 +191,22 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
   if (stateFile !== undefined) cfg.stateFile = stateFile;
   const logFile = pathField('logFile');
   if (logFile !== undefined) cfg.logFile = logFile;
+  const readerFile = pathField('readerFile');
+  if (readerFile !== undefined) {
+    // A relative path starts at the config file, so the two files can move together.
+    const at = path.resolve(path.dirname(file), readerFile);
+    let text: string;
+    try {
+      text = fs.readFileSync(at, 'utf8').trim();
+    } catch (e) {
+      return bad(`readerFile ${at} cannot be read (${(e as Error).message})`);
+    }
+    if (!text) return bad(`readerFile ${at} is empty: describe the person who reads the cards, or remove the field`);
+    if (text.length > MAX_READER_CHARS) return bad(`readerFile ${at} is ${text.length} characters, and the most is ${MAX_READER_CHARS}`);
+    // The classifier reads its prompt from a fence, which a fence in the description would close early.
+    if (text.includes('```')) return bad(`readerFile ${at} must not contain a code fence`);
+    cfg.reader = text;
+  }
   // The card prompt had a step that asked the card to explain names, with these two fields. The step is gone, and a
   // config written for it still loads.
   const retired = [raw['knownNames'] !== undefined && 'knownNames', policy['classifierNames'] !== undefined && 'policy.classifierNames'].filter((f) => f !== false);
@@ -177,9 +235,9 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
 }
 
 /** How long the inbox waits for this agent: the slowest check at its full timeout, since they run at once, and ten
- * seconds to spare. */
+ * seconds to spare. The classifier counts twice, because a decision card gets a second run after the first. */
 export function hookTimeoutMs(cfg: ExampleConfig): number {
-  return Math.min(Math.max(cfg.valeTimeoutMs, cfg.classifierTimeoutMs, cfg.prVerdict?.timeoutMs ?? 0, cfg.prStatus === false ? 0 : cfg.prStatus.timeoutMs) + 10_000, 600_000);
+  return Math.min(Math.max(cfg.valeTimeoutMs, 2 * cfg.classifierTimeoutMs, cfg.prVerdict?.timeoutMs ?? 0, cfg.prStatus === false ? 0 : cfg.prStatus.timeoutMs) + 10_000, 600_000);
 }
 
 type Field = { name: string; text: string; markdown: boolean };
@@ -406,14 +464,23 @@ export async function valeCheck(card: Card, cfg: ExampleConfig, run: RunCommand 
 interface Classification { verdict: string; rationale?: string; clarifyingQuestions?: string[] }
 
 export async function classifierCheck(card: Card, cfg: ExampleConfig, run: RunCommand = runCommand, signal?: AbortSignal): Promise<CheckReport> {
-  const result = await ask('classifier', [...cfg.classifier, '-p', CARD_PROMPT, '-q', CARD_QUESTION, '-'], cardText(card), cfg.classifierTimeoutMs, [0], (out) => {
+  const classify = (prompt: string, question: string): ReturnType<typeof ask<Classification>> => ask('classifier', [...cfg.classifier, '-p', prompt, '-q', question, '-'], cardText(card), cfg.classifierTimeoutMs, [0], (out) => {
     const c = JSON.parse(out) as Classification;
     if (c.verdict !== 'COMPLETE' && c.verdict !== 'MISSING_CONTEXT') return undefined;
     if (c.rationale !== undefined && typeof c.rationale !== 'string') return undefined;
     if (c.clarifyingQuestions !== undefined && !isStrings(c.clarifyingQuestions)) return undefined;
     return c;
   }, run, signal);
-  if ('skipped' in result) return { check: 'Card classifier', sections: [], skipped: result.skipped };
+  const first = await classify(promptFile(CARD_PROMPT, cfg.reader), CARD_QUESTION);
+  if ('skipped' in first) return { check: 'Card classifier', sections: [], skipped: first.skipped };
+  // The card prompt begins its rationale with the kind it found. Its verdict stands for an information card. A decision
+  // card goes to the decision prompt, and when that one cannot answer, the first answer is still a judgment of the card.
+  // A rationale that names no kind at its start keeps the first verdict too, since the card prompt judges both kinds.
+  let result = first;
+  if (/^\W*decision[\s-]+card/i.test(first.rationale ?? '')) {
+    const second = await classify(promptFile(DECISION_PROMPT, cfg.reader), DECISION_QUESTION);
+    if (!('skipped' in second)) result = second;
+  }
   const questions = result.clarifyingQuestions ?? [];
   const detail = { classifier: { verdict: result.verdict, rationale: result.rationale ?? '', questions } };
   if (result.verdict === 'COMPLETE') return { check: 'Card classifier', sections: [], detail };
@@ -421,33 +488,38 @@ export async function classifierCheck(card: Card, cfg: ExampleConfig, run: RunCo
   return { check: 'Card classifier', sections: section('Card classifier', cfg.policy.classifierMissingContext, [why, ...questions.map((q) => `- ${q}`)]), detail };
 }
 
-const PR_TAG = /^([\w.-]+)\/([\w.-]+)#(\d+)$/;
-
 interface PrVerdict { verdict: string; confidence_accept?: number; items?: { direction?: string; effect_label?: string; text?: string; action?: string | null }[] }
 
+/** Judges each pull request the card names, in `pullRequests` or in its pr tag, all at once. A pull request the
+ * command accepts adds nothing to the notice. The log keeps the verdict that weighs most against a merge. */
 export async function prVerdictCheck(card: Card, cfg: ExampleConfig, run: RunCommand = runCommand, signal?: AbortSignal): Promise<CheckReport> {
   if (!cfg.prVerdict) return { check: 'PR verdict', sections: [], skipped: 'PR verdict is off: the local config names no command' };
-  const m = PR_TAG.exec(card.tags?.['pr'] ?? '');
-  if (!m) return { check: 'PR verdict', sections: [], skipped: 'PR verdict did not run: the card has no pr tag of the form owner/repo#number' };
-  const [, owner, repo, number] = m;
-  const pr = `${owner}/${repo}#${number}`;
+  const prs = cardPullRequests(card, { tag: true });
+  if (!prs.length) return { check: 'PR verdict', sections: [], skipped: 'PR verdict did not run: the card names no pull request' };
   const { command, acceptVerdicts, timeoutMs } = cfg.prVerdict;
-  const result = await ask('PR verdict', [...command, `https://github.com/${owner}/${repo}/pull/${number}`, '--json'], '', timeoutMs, 'any', (out) => {
+  const answers = await Promise.all(prs.map(async (pr) => ({ pr: prRef(pr), result: await ask('PR verdict', [...command, prAddress(pr), '--json'], '', timeoutMs, 'any', (out) => {
     const v = JSON.parse(out) as PrVerdict;
     if (typeof v.verdict !== 'string') return undefined;
     if (v.confidence_accept !== undefined && typeof v.confidence_accept !== 'number') return undefined;
     if (v.items !== undefined && !(Array.isArray(v.items) && v.items.every((i) => typeof i === 'object' && i !== null))) return undefined;
     return v;
-  }, run, signal);
-  if ('skipped' in result) return { check: 'PR verdict', sections: [], skipped: result.skipped };
-  const confidence = result.confidence_accept;
-  const detail = { prVerdict: { pr, verdict: result.verdict, ...(confidence === undefined ? {} : { confidence }) } };
-  if (acceptVerdicts.includes(result.verdict)) return { check: 'PR verdict', sections: [], detail };
-  const level: Level = confidence === undefined || confidence < cfg.policy.prVerdictBlockBelow ? 'block' : 'advise';
-  const lines = [
-    `The PR-verdict command answered ${result.verdict} for ${pr}, not ${acceptVerdicts.join(' or ')}. Its confidence that the pull request merges as it stands is ${confidence === undefined ? 'unknown' : `${Math.round(confidence * 100)} in 100`}.`,
+  }, run, signal) })));
+  const judged = answers.flatMap(({ pr, result }) => ('skipped' in result ? [] : [{ pr, result }]));
+  const skipped = answers.flatMap(({ result }) => ('skipped' in result ? [result.skipped] : []));
+  // A command that answered for no pull request found nothing, and the check says why.
+  if (!judged.length) return { check: 'PR verdict', sections: [], skipped: skipped[0]! };
+  const against = judged.filter(({ result }) => !acceptVerdicts.includes(result.verdict));
+  // An unknown confidence weighs most, then the lowest one.
+  const weight = (c: number | undefined): number => c ?? -1;
+  const worst = [...(against.length ? against : judged)].sort((a, b) => weight(a.result.confidence_accept) - weight(b.result.confidence_accept))[0]!;
+  const confidence = worst.result.confidence_accept;
+  const detail = { prVerdict: { pr: worst.pr, verdict: worst.result.verdict, ...(confidence === undefined ? {} : { confidence }) } };
+  if (!against.length) return { check: 'PR verdict', sections: [], detail };
+  const level: Level = against.some(({ result }) => result.confidence_accept === undefined || result.confidence_accept < cfg.policy.prVerdictBlockBelow) ? 'block' : 'advise';
+  const lines = against.flatMap(({ pr, result }) => [
+    `The PR-verdict command answered ${result.verdict} for ${pr}, not ${acceptVerdicts.join(' or ')}. Its confidence that the pull request merges as it stands is ${result.confidence_accept === undefined ? 'unknown' : `${Math.round(result.confidence_accept * 100)} in 100`}.`,
     ...(result.items ?? []).filter((i) => i.direction === 'toward_pushback').map((i) => `- ${i.action ?? i.text ?? ''}${i.effect_label ? ` (${i.effect_label})` : ''}`),
-  ];
+  ]);
   return { check: 'PR verdict', sections: section('PR verdict', ...mergeLevel(card, level, lines)), detail };
 }
 
