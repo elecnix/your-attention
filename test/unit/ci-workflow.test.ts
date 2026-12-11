@@ -55,7 +55,10 @@ describe('the jobs that run the test suites', () => {
     assert.equal(line(jobsRunning('test:integration')[0]![1], 'name'), 'test (integration, ${{ matrix.os }})');
     const gate = jobs.find(([job]) => job === 'test-unit-windows-gate')?.[1] ?? '';
     assert.equal(line(gate, 'name'), 'test (unit, windows-latest)', 'the gate carries the required Windows context');
-    assert.equal(line(gate, 'needs'), 'test-unit-windows', 'the gate passes only when every shard did');
+    assert.equal(line(gate, 'needs'), 'test-unit-windows', 'the gate depends on every shard');
+    // A job whose needs failed is skipped unless it says `always()`, and a skipped required check never turns red.
+    assert.equal(line(gate, 'if'), 'always()', 'the gate is skipped when a shard fails, so it cannot report it');
+    assert.match(commands(gate), /test "\$\{\{ needs\.test-unit-windows\.result \}\}" = success/, 'the gate has no step that fails on a failed shard');
   });
 
   it('splits the Windows unit suite into a stable number of shards that each take a name of their own', () => {
