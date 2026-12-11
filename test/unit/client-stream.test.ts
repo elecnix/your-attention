@@ -15,22 +15,32 @@ interface FakeInbox {
   hits: string[];
   /** The address of each socket the client asked to open, with its query string. */
   upgraded: string[];
+  /** End the event stream a `hold` inbox keeps open, as a live inbox ending its stream does. */
+  end(): void;
   close(): Promise<void>;
 }
 
 /**
  * An inbox that refuses the socket upgrade and answers its event stream with `status`, the way a hosted
- * inbox answers `/v1/stream` with 410. Every request is recorded by path.
+ * inbox answers `/v1/stream` with 410. Every request is recorded by path. With `hold`, the stream opens and stays
+ * open until `end`, as a live inbox's does.
  */
-async function fakeInbox(status: number): Promise<FakeInbox> {
+async function fakeInbox(status: number, opts: { hold?: boolean } = {}): Promise<FakeInbox> {
   const hits: string[] = [];
   const upgraded: string[] = [];
+  let held: http.ServerResponse | undefined;
   const server = http.createServer((req, res) => {
     const path = new URL(req.url ?? '/', 'http://inbox').pathname;
     hits.push(path);
     if (path === '/v1/info') {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end('{"name":"your-attention","protocol":1}');
+      return;
+    }
+    if ((path === '/v1/stream' || path === '/v1/poll') && opts.hold) {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write('data: {"type":"hello","guidance":1,"at":1}\n\n');
+      held = res;
       return;
     }
     if (path === '/v1/stream' || path === '/v1/poll') {
@@ -49,6 +59,7 @@ async function fakeInbox(status: number): Promise<FakeInbox> {
     url: `http://127.0.0.1:${port}`,
     hits,
     upgraded,
+    end: () => { held?.end(); held = undefined; },
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
 }
@@ -116,38 +127,8 @@ describe('a stream answered with 401', () => {
 });
 
 describe('a session that outlives its inbox address', () => {
-  /** An inbox that answers the event stream and holds it open until `end`, as a live inbox does. */
-  async function holdingInbox(): Promise<{ url: string; hits: string[]; end: () => void }> {
-    const hits: string[] = [];
-    let held: http.ServerResponse | undefined;
-    const server = http.createServer((req, res) => {
-      const path = new URL(req.url ?? '/', 'http://inbox').pathname;
-      hits.push(path);
-      if (path === '/v1/info') {
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end('{"name":"your-attention","protocol":1,"id":"inbox-a"}');
-        return;
-      }
-      if (path === '/v1/stream') {
-        res.writeHead(200, { 'content-type': 'text/event-stream' });
-        res.write('data: {"type":"hello","guidance":1,"at":1}\n\n');
-        held = res;
-        return;
-      }
-      res.writeHead(404, { 'content-type': 'application/json' });
-      res.end('{"error":"not found"}');
-    });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const { port } = server.address() as AddressInfo;
-    return {
-      url: `http://127.0.0.1:${port}`,
-      hits,
-      end: () => { held?.end(); held = undefined; void server.close(); },
-    };
-  }
-
   it('follows the config to a new address on its next attempt, and only when the config differs', async () => {
-    const first = await holdingInbox();
+    const first = await fakeInbox(200, { hold: true });
     const second = await fakeInbox(410);
     const client = new Client({ url: first.url, token: TOKEN });
     const control = new AbortController();
@@ -159,6 +140,7 @@ describe('a session that outlives its inbox address', () => {
     assert.equal(client.follow({ url: second.url, token: TOKEN }), true, 'a new address moves the client');
     assert.equal(client.url, second.url);
     first.end();
+    await first.close();
     for (let i = 0; i < 400 && !second.hits.includes('/v1/stream'); i++) await sleep(10);
     control.abort();
     await stream;
