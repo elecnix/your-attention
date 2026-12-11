@@ -937,6 +937,10 @@ export function App() {
   // The inbox asked this session for a card, and this one answers. A card the session chose to send carries no mark, so
   // the chip says why this card is here. It stays quieter than the priority beside it.
   const askedChip = () => h('span', { className: 'asked', title: 'The inbox asked this session for a card, and this one answers. A card the session chose to send carries no mark.' }, 'Asked for');
+  // A card shows its new label while it arrived since the page opened and still waits for the person. An answer ends the
+  // wait at the click, whether the card was clicked or opened by the answer to the card before it, so the label leaves it
+  // then. A card handed to another agent is not waiting for the person either.
+  const isFresh = (c) => !!fresh[c.id] && waiting(st(c)) && !handedOver(c, read);
   const item = (c, dim) => {
     const s = st(c);
     // A card the person handed to another agent moved to that agent, so it raises no hand and shows no level: the person is
@@ -953,7 +957,7 @@ export function App() {
     const color = icon === hand ? (levels.find((l) => l.id === levelOf(c)) || {}).color : undefined;
     const snippet = (matches.get(c.id) || {}).snippet;
     return h('button', { key: c.id, className: `q${current && current.id === c.id ? ' focus' : ''}${dim ? ' dim' : ''}`, onClick: () => open(c.id) },
-      h('span', { className: 't' }, h('span', { className: 't-title' }, marked(c.title)), fresh[c.id] && h('span', { className: 'new' }, 'new'), waiting(s) && !handed && groupBy !== 'priority' && prio, c.asked && askedChip(),
+      h('span', { className: 't' }, h('span', { className: 't-title' }, marked(c.title)), isFresh(c) && h('span', { className: 'new' }, 'new'), waiting(s) && !handed && groupBy !== 'priority' && prio, c.asked && askedChip(),
         snippet && h('span', { className: 'snippet' }, h('span', { className: 'snippet-label' }, `${snippet.label}: `), snippet.before, h('mark', null, snippet.hit), snippet.after)),
       h(Icon, { name: icon, tip, cls: `s ${s}`, color }));
   };
@@ -963,7 +967,7 @@ export function App() {
   const group = (title, items, empty, cls, action, collapseId, key = title, note) => {
     const shut = !!collapseId && collapsedGroups.has(collapseId);
     if (terms.length && !items.length) return null;
-    const hidesNew = shut && items.some((c) => fresh[c.id]);
+    const hidesNew = shut && items.some(isFresh);
     return h(React.Fragment, { key },
       // A group heading folds like the Agents section above it, so both share the fold-heading rules; the level tells
       // the section apart from the groups of cards it holds.
