@@ -2967,9 +2967,10 @@ export class Inbox {
   }
 
   /** What a stream's hello says of the guidance: the newest version, and whether the person asked to wake sessions for it. */
-  private guidanceHello(): { version: number; wake: boolean } {
+  private guidanceHello(): { guidance: number; guidanceWake: boolean } {
     const g = this.guidance();
-    return { version: g.version, wake: g.wake === true };
+    // `guidance` stays the number every released client compares, and `guidanceWake` is the new sibling.
+    return { guidance: g.version, guidanceWake: g.wake === true };
   }
 
   /** Attach the newest guidance to an event that tells an agent something, when a version waits for that agent. The
@@ -4834,7 +4835,7 @@ export class Inbox {
     this.setPresence(agent, true, opts.channelOff, opts.origin, caller.token);
     // A session that connects ends every start request still open for it: it came back.
     this.spawners.connected(agent);
-    if (!opts.resumed) send({ type: 'hello', agent, version: STREAM_VERSION, guidance: this.guidanceHello() });
+    if (!opts.resumed) send({ type: 'hello', agent, version: STREAM_VERSION, ...this.guidanceHello() });
     // A revoke the agent missed goes before anything else, so its session ends the grant before its next command.
     this.sendRevokes(agent);
     // The same for a secret that ended while no stream was open.
@@ -4872,7 +4873,7 @@ export class Inbox {
     const before = this.store.get<Presence>('presence', agent);
     this.putPresence(agent, { consulting: true, online: before?.online ?? false, lastSeen: before?.lastSeen ?? this.now() });
     this.emit({ type: 'presence', agent, online: this.isOnline(agent) });
-    if (!resumed) send({ type: 'hello', agent, version: 1, guidance: this.guidanceHello() });
+    if (!resumed) send({ type: 'hello', agent, version: 1, ...this.guidanceHello() });
     return () => {
       const s = this.consults.get(agent);
       if (!s?.delete(send)) return;

@@ -73,12 +73,12 @@ describe('guidance that does not wake a session', () => {
     const heard: AgentEvent[] = [];
     s.inbox.connect(agent, 'late', (e) => heard.push(e));
     const hello = heard.find((e) => e.type === 'hello');
-    assert.deepEqual(hello?.type === 'hello' ? hello.guidance : undefined, { version: s.inbox.guidance().version, wake: true });
+    assert.deepEqual(hello?.type === 'hello' ? [hello.guidance, hello.guidanceWake] : undefined, [s.inbox.guidance().version, true]);
     await approve(s, {}, 'Another.');
     const again: AgentEvent[] = [];
     s.inbox.connect(agent, 'later', (e) => again.push(e));
     const next = again.find((e) => e.type === 'hello');
-    assert.deepEqual(next?.type === 'hello' ? next.guidance : undefined, { version: s.inbox.guidance().version, wake: false });
+    assert.deepEqual(next?.type === 'hello' ? [next.guidance, next.guidanceWake] : undefined, [s.inbox.guidance().version, false]);
   });
 });
 
@@ -158,12 +158,31 @@ describe('the next message carries the queued guidance', () => {
     assert.equal(ofType(s.events, 'card')[1]?.guidance, undefined, 'the acknowledgment ended the queue');
   });
 
-  it('never rides on a hello', async () => {
+  it('never rides on a hello, whose guidance stays the version number', async () => {
     const s = setup();
     await approve(s, { agents: ['claude:s1'] });
     s.connect('claude:s1');
     const hello = s.events.find((e) => e.type === 'hello');
-    assert.ok(hello && !('guidance' in hello && (hello.guidance as unknown as { text?: string }).text));
+    assert.equal(typeof (hello?.type === 'hello' ? hello.guidance : undefined), 'number');
+  });
+
+  it('keeps a client of the previous release fetching: its comparison on two hellos of this inbox still finds the newer version', async () => {
+    // The comparison src/client.ts made before this change, kept verbatim: the first hello sets the version the client
+    // starts from, and a later hello fetches when it names a newer one. It reads `hello.guidance` as a number.
+    const released = (known: number | undefined, ev: { guidance: number }): { known: number | undefined; fetch: boolean } => {
+      if (known === undefined) return { known: ev.guidance, fetch: false };
+      return { known, fetch: !(ev.guidance <= known) };
+    };
+    const s = setup();
+    s.inbox.connect(agent, 'old', (e) => s.events.push(e));
+    await approve(s, {}, 'Queued rule.');
+    s.inbox.connect(agent, 'old', (e) => s.events.push(e));
+    const hellos = s.events.filter((e): e is Extract<AgentEvent, { type: 'hello' }> => e.type === 'hello');
+    assert.equal(hellos.length, 2);
+    const first = released(undefined, hellos[0]!);
+    assert.equal(first.fetch, false);
+    assert.equal(first.known, hellos[0]!.guidance);
+    assert.equal(released(first.known, hellos[1]!).fetch, true, 'the newer version makes the released client fetch');
   });
 });
 

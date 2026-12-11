@@ -360,7 +360,6 @@ export interface GuidanceQueued {
 }
 
 
-
 /** A tag value and how many cards carry it, as GET /v1/guidance counts them. */
 export interface TagValueCount {
   value: string;
@@ -898,7 +897,7 @@ export interface SentCard {
 }
 
 export type AgentEvent =
-  | { type: 'hello'; agent: string; version: number; guidance: { version: number; wake: boolean } | number }
+  | { type: 'hello'; agent: string; version: number; guidance: number; guidanceWake?: boolean }
   | AnswerEvent
   | { type: 'guidance'; id: string; guidance: Guidance }
   /** The settings a session reads changed, with the values in force: the require-a-card rule, and how long a tag may be.

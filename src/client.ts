@@ -603,8 +603,9 @@ export class Client {
       // wakes is fetched here, and one that doesn't waits for the next message the agent gets. An inbox of an earlier
       // release sends the version alone, which always fetches.
       if (ev.type !== 'hello') return;
-      const version = typeof ev.guidance === 'number' ? ev.guidance : ev.guidance.version;
-      const wake = typeof ev.guidance === 'number' ? true : ev.guidance.wake;
+      const version = ev.guidance;
+      // An inbox of an earlier release names no `guidanceWake`, and its update always wakes.
+      const wake = ev.guidanceWake ?? true;
       const known = this.helloSeen.get(agent);
       // The first hello of this process sets the version it starts from.
       if (known === undefined) { this.helloSeen.set(agent, version); return; }
