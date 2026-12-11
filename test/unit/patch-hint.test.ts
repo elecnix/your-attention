@@ -10,7 +10,7 @@ function makeInbox() {
 }
 
 describe('a patch whose old text is missing', () => {
-  it('names the closest stored lines instead of only counting zero', () => {
+  it('names the closest stored lines instead of only counting zero', async () => {
     const { inbox, owner } = makeInbox();
     inbox.postCard(owner, {
       id: 'c1', agent: 's1', title: 'Plan',
@@ -24,7 +24,7 @@ describe('a patch whose old text is missing', () => {
     );
   });
 
-  it('says so when nothing stored shares a word, and points at reading the card', () => {
+  it('says so when nothing stored shares a word, and points at reading the card', async () => {
     const { inbox, owner } = makeInbox();
     inbox.postCard(owner, { id: 'c1', agent: 's1', title: 'Plan', text: 'Use SQLite.' });
     assert.throws(
@@ -33,10 +33,53 @@ describe('a patch whose old text is missing', () => {
     );
   });
 
-  it('does not name lines when the old text is merely repeated', () => {
+  it('does not name lines when the old text is merely repeated', async () => {
     const { inbox, owner } = makeInbox();
     inbox.postCard(owner, { id: 'c1', agent: 's1', title: 'Plan', text: 'a = 1\na = 1' });
     assert.throws(() => inbox.patchCard(owner, 'c1', [{ old: 'a = 1', new: 'a = 2' }]), (e: unknown) => e instanceof InboxError
       && e.status === 409 && /occurs 2 times in text, and it must occur once$/.test(e.message));
+  });
+});
+
+describe('a patch of a card the person answered', () => {
+  const answered = async () => {
+    const { inbox, owner } = makeInbox();
+    inbox.postCard(owner, { id: 'c1', agent: 's1', title: 'Merge it?', text: 'Old text.', recommendation: 'Yes.' });
+    await inbox.answer('c1', { comment: 'Yes.' });
+    return { inbox, owner };
+  };
+  const sentence = (id: string) => `Card ${id} already has the person's answer, so a change to it reaches no one. Post a new card with follows: "${id}" to ask the person again.`;
+
+  for (const [field, old] of [['text', 'Old'], ['title', 'Merge'], ['recommendation', 'Yes'], ['html', 'x']] as const) {
+    it(`answers 409 for an edit of ${field}, with the sentence that names the card and follows`, async () => {
+      const { inbox, owner } = await answered();
+      assert.throws(() => inbox.patchCard(owner, 'c1', [{ old, new: 'New' }], field), (e: unknown) => e instanceof InboxError && e.status === 409 && e.message === sentence('c1'));
+    });
+  }
+
+  it('answers 409 for an edit of a body', async () => {
+    const { inbox, owner } = makeInbox();
+    inbox.postCard(owner, { id: 'b1', agent: 's1', title: 'Pick', body: 'Text("Old")' });
+    await inbox.answer('b1', { comment: 'ok' });
+    assert.throws(() => inbox.patchCard(owner, 'b1', [{ old: 'Old', new: 'New' }]), (e: unknown) => e instanceof InboxError && e.status === 409 && e.message === sentence('b1'));
+  });
+
+  it('still takes a patch of pullRequests alone', async () => {
+    const { inbox, owner } = await answered();
+    const card = inbox.patchCard(owner, 'c1', [], undefined, undefined, [{ owner: 'o', repo: 'r', number: 7 }]);
+    assert.deepEqual(card.pullRequests, [{ owner: 'o', repo: 'r', number: 7 }]);
+    assert.equal(card.text, 'Old text.');
+  });
+
+  it('refuses an edit that comes with pullRequests', async () => {
+    const { inbox, owner } = await answered();
+    assert.throws(() => inbox.patchCard(owner, 'c1', [{ old: 'Old', new: 'New' }], undefined, undefined, { owner: 'o', repo: 'r', number: 7 }), (e: unknown) => e instanceof InboxError && e.status === 409);
+  });
+
+  it('takes every patch of a card nobody answered', async () => {
+    const { inbox, owner } = makeInbox();
+    inbox.postCard(owner, { id: 'c2', agent: 's1', title: 'Merge it?', text: 'Old text.' });
+    assert.equal(inbox.patchCard(owner, 'c2', [{ old: 'Old', new: 'New' }]).text, 'New text.');
+    assert.equal(inbox.patchCard(owner, 'c2', [{ old: 'Merge', new: 'Ship' }], 'title').title, 'Ship it?');
   });
 });

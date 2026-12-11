@@ -32,9 +32,10 @@ describe('revising a sent card', () => {
     assert.match(revised.warning ?? '', /not notified/);
     assert.match(revised.warning ?? '', /won't answer it again/);
     assert.match(revised.warning ?? '', /follows: "c1"/);
-    const patched = await agent.patch('c1', [{ old: 'New', new: 'Newer' }]);
-    assert.equal(patched.text, 'Newer text.');
-    assert.match(patched.warning ?? '', /already answered/);
+    await assert.rejects(() => agent.patch('c1', [{ old: 'New', new: 'Newer' }]), /Card c1 already has the person's answer, so a change to it reaches no one\. Post a new card with follows: "c1" to ask the person again\./);
+    const prs = await agent.patch('c1', [], undefined, [{ owner: 'o', repo: 'r', number: 7 }]);
+    assert.equal(prs.text, 'New text.');
+    assert.match(prs.warning ?? '', /already answered/);
   });
 
   it('warns for a closed card too', async () => {
@@ -47,9 +48,7 @@ describe('revising a sent card', () => {
     const ctx: ToolContext = { inbox: agent, secrets: new SecretRequests(), agent: 's1', arrival: 'in this session', origin: async () => undefined };
     await runTool(ctx, 'card_post', { id: 'c3', title: 'Rename it?', text: 'A card.' });
     await owner.answer('c3', { comment: 'No.' });
-    const reply = await runTool(ctx, 'card_patch', { card_id: 'c3', edits: [{ old: 'Rename', new: 'Really rename' }], field: 'title' });
-    assert.match(reply, /version 2/);
-    assert.match(reply, /already answered/);
+    await assert.rejects(() => runTool(ctx, 'card_patch', { card_id: 'c3', edits: [{ old: 'Rename', new: 'Really rename' }], field: 'title' }), /follows: "c3"/);
     assert.match(await runTool(ctx, 'card_post', { id: 'c3', title: 'Really rename it now?', text: 'A card.' }), /already answered/);
   });
 });
