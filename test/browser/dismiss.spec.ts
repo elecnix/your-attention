@@ -28,10 +28,10 @@ test('a comment and a pick are recorded, then Dismiss moves the card to Sent and
   expect(stored.card.closed?.kind).toBe('dismissed');
   expect(stored.card.closed?.draft?.comment).toBe('Changed my mind about this.');
   expect(stored.answer).toBeUndefined();
-  // The agent's stream heard no answer, no event and no new turn.
+  // The agent's stream heard no answer, no event and no new turn. The guidance a new session gets as it starts is not one.
   await page.waitForTimeout(1500);
   // A beat is the stream saying it is alive, so it is not the leak this test looks for.
-  expect(heard.events.filter((e) => e.type !== 'hello' && (e.type as string) !== 'beat')).toEqual([]);
+  expect(heard.events.filter((e) => e.type !== 'hello' && (e.type as string) !== 'beat' && e.type !== 'guidance')).toEqual([]);
 });
 
 test('a card stored with replies lists no Agent replied group, and dismissing it keeps the replies', async ({ page }) => {

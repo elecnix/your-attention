@@ -17,7 +17,8 @@ function wholeLines(out: string): string[] {
 
 /** The first line of a card event. A watcher prints `hello` when its stream opens, and again after a reconnect. */
 async function firstCardEvent(seen: { out: string }): Promise<Record<string, unknown>> {
-  const line = await until(() => wholeLines(seen.out).find((l) => !l.includes('"type":"hello"')));
+  // A session the inbox has not seen before is handed the newest guidance as it starts, which is not the line these tests wait for.
+  const line = await until(() => wholeLines(seen.out).find((l) => !l.includes('"type":"hello"') && !l.includes('"type":"guidance"')));
   return JSON.parse(line) as Record<string, unknown>;
 }
 
