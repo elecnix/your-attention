@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { AgentEvent } from '../../src/core/types.ts';
-import { agent, owner, setup } from './fixture.ts';
+import { agent, httpInbox, owner, setup } from './fixture.ts';
 
 type Fixture = ReturnType<typeof setup>;
 
@@ -242,5 +242,22 @@ describe('the invariant', () => {
     s.inbox.ack(agent, 'c-old');
     const next = await answerOne(s, 'claude:s1', 'c-new');
     assert.match(next.guidance?.text ?? '', /Second rule\./);
+  });
+});
+
+describe('GET /v1/guidance?agent=', () => {
+  it('ends the record of an agent that names itself, and of no other', async () => {
+    const h = await httpInbox();
+    const events: AgentEvent[] = [];
+    // Alice is connected under another token than the two the HTTP handler knows.
+    h.inbox.connect(agent, 'alice', (e) => events.push(e));
+    const base = h.inbox.guidance().text;
+    const card = h.inbox.proposeGuidance([{ old: base.split('\n')[0]!, new: `${base.split('\n')[0]}\nOne more.` }], 'Adds a rule.', { caller: agent, agent: 'proposer' });
+    await h.inbox.answer(card.id, { values: { choice: 'approve', agents: ['alice'] }, by: owner });
+    // Another agent's token names alice: the read answers, and her record stays.
+    assert.equal((await h.call('GET', '/v1/guidance?agent=alice', { token: h.agentB })).status, 200);
+    h.inbox.postCard(agent, { id: 'c-a', agent: 'alice', title: 'Which?' });
+    await h.inbox.answer('c-a', { values: {} });
+    assert.ok((events.find((e) => e.type === 'answer') as Extract<AgentEvent, { type: 'answer' }> | undefined)?.guidance, 'her next message still carries the update');
   });
 });
