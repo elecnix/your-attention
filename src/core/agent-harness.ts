@@ -5,7 +5,7 @@ const PREFIXES: Record<string, string> = { 'claude-code': 'claude', pi: 'pi', op
 
 /** The word a harness's agent ids start with, before the colon and the session. */
 export function agentPrefixOf(harness: string): string {
-  return PREFIXES[harness] ?? harness;
+  return Object.hasOwn(PREFIXES, harness) ? PREFIXES[harness]! : harness;
 }
 
 /** The origin fields that decide which agent a card's origin describes. */

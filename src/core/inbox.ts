@@ -1053,7 +1053,7 @@ export class Inbox {
     // its origin still describes the session that posted it, unless it names the card's agent, so the agent's presence
     // row says where to start.
     const posted = originNamesAgent(card.origin, card.agent) || !card.reassignedFrom?.length ? card.origin : undefined;
-    const named = (posted ?? presence?.origin)?.harness;
+    const named = posted?.harness ?? presence?.origin?.harness;
     const harness = named ? agentPrefixOf(named) : (card.agent.includes(':') ? agentPrefixOf(card.agent.slice(0, card.agent.indexOf(':'))) : undefined);
     const session = posted?.session ?? presence?.origin?.session ?? (card.agent.includes(':') ? card.agent.slice(card.agent.indexOf(':') + 1) : undefined);
     const host = posted?.host ?? presence?.origin?.host;

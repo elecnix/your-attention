@@ -114,5 +114,7 @@ describe('the agent id prefix of each harness', () => {
   it('keeps a harness the table does not list as its own prefix', () => {
     assert.equal(agentPrefixOf('cli'), 'cli');
     assert.equal(originNamesAgent({ harness: 'cli' }, 'cli:x'), false, 'an origin without a session names no agent');
+    for (const inherited of ['toString', 'constructor', '__proto__']) assert.equal(agentPrefixOf(inherited), inherited, 'a name the object inherits is not a row of the table');
+    assert.equal(originNamesAgent({ harness: 'toString', session: 's1' }, 'toString:s1'), true);
   });
 });
