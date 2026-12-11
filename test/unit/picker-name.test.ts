@@ -40,7 +40,7 @@ describe('an agent picker row', () => {
 
 describe('an agent picker row for a session that posted a card', () => {
   it("reads the folder from the newest card, since presence keeps no cwd", () => {
-    const cards = [{ agent: 'claude:s1', createdAt: 1, origin: { cwd: '/home/n/Source/x/main' } }] as unknown as CardSummary[];
+    const cards = [{ agent: 'claude:s1', createdAt: 1, origin: { cwd: '/home/n/Source/x/main', session: 's1' } }] as unknown as CardSummary[];
     assert.equal(pickerName('claude:s1', cards, presence({ name: 'main-9c', handle: 'cc-rustic-lark-57' })), 'cc-rustic-lark-57');
   });
 });
@@ -49,5 +49,12 @@ describe('an agent picker row for a session that was handed a card', () => {
   it("ignores the folder of a card that moved to it, which carries the poster's origin", () => {
     const moved = { agent: 'claude:s1', createdAt: 9, origin: { cwd: '/home/n/Source/x/main', session: 'other' } } as unknown as CardSummary;
     assert.equal(pickerName('claude:s1', [moved], presence({ name: 'main-9c', handle: 'cc-rustic-lark-57' })), 'main-9c (cc-rustic-lark-57)');
+  });
+});
+
+describe('an agent picker row for a session that a command line posted a card for', () => {
+  it("ignores the folder of a card with no session, which names the command's own directory", () => {
+    const cli = { agent: 'claude:s1', createdAt: 9, origin: { cwd: '/home/n/Source/x/main' } } as unknown as CardSummary;
+    assert.equal(pickerName('claude:s1', [cli], presence({ name: 'main-9c', handle: 'cc-rustic-lark-57' })), 'main-9c (cc-rustic-lark-57)');
   });
 });

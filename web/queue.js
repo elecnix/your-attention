@@ -72,11 +72,11 @@ export function pickerName(id, cards, presence = {}) {
   const handle = (origin.handle || '').trim();
   const name = (origin.name || '').trim();
   if (!handle) return name || id;
-  // Presence keeps no cwd, so the newest card of this agent says which folder the session runs in. With none, the name counts as chosen.
+  // Presence keeps no cwd, so the newest card that carries this session says which folder it runs in. A card with no session came from a command line and names that command's directory. With none, the name counts as chosen.
   let cwd = origin.cwd || '';
   if (!cwd) {
     let at = -Infinity;
-    for (const c of cardsNaming(id, cards)) if (c.origin.cwd && (c.createdAt || 0) >= at) { cwd = c.origin.cwd; at = c.createdAt || 0; }
+    for (const c of cardsNaming(id, cards)) if (c.origin.session && c.origin.cwd && (c.createdAt || 0) >= at) { cwd = c.origin.cwd; at = c.createdAt || 0; }
   }
   if (!name || isFolderName(name, cwd)) return handle;
   if (name.toLowerCase().startsWith(handle.toLowerCase())) return name;
