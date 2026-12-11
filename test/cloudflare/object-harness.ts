@@ -4,6 +4,16 @@
 // imports these, so the stand-ins live in one place.
 import { DatabaseSync } from 'node:sqlite';
 
+/** The `sql` of a Durable Object's storage, over a SQLite database in memory. */
+export function sqlOn(db: DatabaseSync = new DatabaseSync(':memory:'), read: (rows: number, query: string, bound: unknown[]) => void = () => {}) {
+  return { exec: (q: string, ...b: unknown[]) => {
+    const stmt = db.prepare(q);
+    const rows = /^\s*select/i.test(q) ? stmt.all(...(b as never[])) as Record<string, unknown>[] : (stmt.run(...(b as never[])), []);
+    read(rows.length, q, b);
+    return { toArray: () => rows };
+  } };
+}
+
 export class FakeSocket {
   sent: string[] = [];
   attachment: unknown;
@@ -38,10 +48,14 @@ const { InboxObject } = await import('../../src/cloudflare/inbox-object.ts');
 
 export type Obj = InstanceType<typeof InboxObject>;
 
+/** A statement the storage raises on instead of running, as a failed storage call does. `sql` matches the statement,
+ * `bound` names values it must bind, and `times` counts how many matching calls fail, all of them when absent. */
+export interface Fault { sql: RegExp; bound?: unknown[]; times?: number }
+
 /** One inbox's stand-in runtime. `db` is the object's SQLite database, which an operator holding the storage reads.
  * `extra` is read at each `make()`, so a test may change the environment before the next hibernation. With `listClosing`,
  * `getWebSockets()` keeps listing a socket the object closed, as the platform does until the client answers the close. */
-export function runtime(extra: Record<string, unknown> = {}, opts: { listClosing?: boolean } = {}) {
+export function runtime(extra: Record<string, unknown> = {}, opts: { listClosing?: boolean; faults?: Fault[] } = {}) {
   const db = new DatabaseSync(':memory:');
   const sockets: FakeSocket[] = [];
   const socketTags = new Map<FakeSocket, string[]>();
@@ -49,17 +63,21 @@ export function runtime(extra: Record<string, unknown> = {}, opts: { listClosing
   let alarm: number | undefined;
   /** The rows the object's SELECT statements returned, which is how much of its storage it read. */
   let rowsRead = 0;
+  /** The rows of the `live` collection those statements returned. */
+  let liveRead = 0;
   const waits: Promise<unknown>[] = [];
   const ctx = {
     waitUntil: (p: Promise<unknown>) => { waits.push(p); },
     id: { toString: () => 'object-1' },
     storage: {
       // Like SqlStorage.exec: the statement runs at once, and the cursor holds its rows.
+      // A fault raises before the statement runs, and the reader counts only statements that returned rows.
       sql: { exec: (q: string, ...b: unknown[]) => {
-        const stmt = db.prepare(q);
-        const rows = /^\s*select/i.test(q) ? stmt.all(...(b as never[])) as Record<string, unknown>[] : (stmt.run(...(b as never[])), []);
-        rowsRead += rows.length;
-        return { toArray: () => rows };
+        // A regex with the `g` flag advances its lastIndex on every test, so the match uses a copy without it.
+        const matches = (f: Fault) => new RegExp(f.sql.source, f.sql.flags.replace('g', '')).test(q);
+        const fault = (opts.faults ?? []).find((f) => matches(f) && (f.bound ?? []).every((v) => b.includes(v)) && (f.times ?? 1) > 0);
+        if (fault) { if (fault.times !== undefined) fault.times--; throw new Error('a storage call failed, for a test'); }
+        return sqlOn(db, (n, query, bound) => { rowsRead += n; if (/\bdocs\b/.test(query) && bound.includes('live')) liveRead += n; }).exec(q, ...b);
       } },
       setAlarm: async (t: number) => { alarm = t; },
     },
@@ -75,12 +93,20 @@ export function runtime(extra: Record<string, unknown> = {}, opts: { listClosing
       get: async (k: string) => { const b = blobs.get(k); return b ? { arrayBuffer: async () => b.bytes.slice().buffer, httpMetadata: { contentType: b.type } } : null; },
       // R2 answers later, so a delete nobody awaits leaves the file in place when the caller returns.
       delete: async (k: string) => { await new Promise((r) => setImmediate(r)); blobs.delete(k); },
+      // One object a page, so a caller that follows the cursor is the only one that sees every object.
+      list: async ({ prefix, cursor }: { prefix: string; cursor?: string }) => {
+        const keys = [...blobs.keys()].filter((k) => k.startsWith(prefix)).sort();
+        const at = cursor ? keys.indexOf(cursor) + 1 : 0;
+        const objects = keys.slice(at, at + 1).map((key) => ({ key }));
+        const more = at + 1 < keys.length;
+        return { objects, truncated: more, ...(more ? { cursor: keys[at] } : {}) };
+      },
     },
   };
   const make = () => new InboxObject(ctx as never, { ...env, ...extra } as never);
   // The platform clears an alarm when it fires, so `take` hands the moment over and leaves none set.
   const take = () => { const at = alarm; alarm = undefined; return at; };
-  return { make, sockets, blobs, db, alarm: () => alarm, take, waits, rowsRead: () => rowsRead };
+  return { make, sockets, blobs, db, alarm: () => alarm, take, waits, rowsRead: () => rowsRead, liveRead: () => liveRead };
 }
 
 export async function call(obj: Obj, method: string, path: string, token?: string, body?: unknown) {

@@ -1,6 +1,6 @@
 # Example triage agent
 
-This folder is a triage extension you can copy and change. Like `your-attention triage`, it connects to the inbox on the `card.created` hook, so it checks each new card before the person sees it. It runs five checks on every card in parallel, and gives the agent every finding in one notice, so one revision can fix them all. Unlike the built-in triage, it runs commands you install yourself. You can read each check in [checks.ts](checks.ts).
+This folder is a triage extension you can copy and change. Like `your-attention triage`, it connects to the inbox on the `card.created` hook, so it checks each new card before the person sees it. It runs six checks on every card in parallel, and gives the agent every finding in one notice, so one revision can fix them all. Unlike the built-in triage, it runs commands you install yourself. You can read each check in [checks.ts](checks.ts).
 
 ```mermaid
 flowchart LR
@@ -33,6 +33,8 @@ Each finding either blocks the card or is advice, by the policy in your local co
 4. **The PR status check** asks the pull request how it stands at the moment triage decides, not when the card was written. It runs `gh monitor https://github.com/owner/repo/pull/N --once --events conflict,new-failing-checks,review-changes-requested`, which reads the pull request once and exits, and it reads the pull requests in the card's `pullRequests` field and in its `pr` tag. A merge conflict with the base branch, or a failing check that the ruleset requires, blocks the card. A failing check the ruleset does not require, and each review that requests changes, is advice. The second read, `gh pr checks --required`, tells the two kinds of failing check apart, and when it cannot answer the failing checks still reach the agent as advice. On a card with a merge option, a third read, `gh pr checks`, lists the checks that have not finished. One running check blocks the card, since a merge card says the pull request is ready before its checks do, and the finding lists each check. `policy.prStatusRunning` makes it `advise` or `ignore`, and a card with no merge option skips this read. The first read takes nothing but those three kinds of event, so a comment on the pull request never appears as a finding. It runs only when `gh`, with the [gh-monitor extension](https://github.com/elecnix/gh-monitor), is installed, and by default `gh` from your `PATH`.
 
 5. **The Links check** is pure: it doesn't run a command, and it reads the card with the page's own Markdown renderer, [web/markdown.js](../../web/markdown.js), so the check and the page cannot disagree about what draws as a link. It reads the card's title and text, its recommendation, each option's label and description, and each question with its options. A pull-request reference such as `acme/api#42`, inside backticks as well, is not a link, and the finding gives its field, the exact text, and the `[acme/api#42](https://github.com/acme/api/pull/42)` that links it. An address inside an inline code span draws as code, so the fix moves it out of the span; the check skips fenced blocks, since a command with a URL belongs in code on purpose. A Markdown link whose target is not an `http`, `https` or `mailto` address shows only its label, so the fix is an address the person can open. The title, an option's description and an approval's label draw no Markdown, so the check reads them as written: a reference, a Markdown link or a URL there gets a finding that puts the link in the card's text. A card about a pull request, by its `pullRequests` field or its `pr` tag, needs one link that opens it, since the page draws no link from the tag. By default a finding blocks the card, and `policy.linksNotClickable` makes it `advise` or `ignore`.
+
+6. **The Layout check** is pure too. A card with several questions keeps each topic beside its question, so the person reads the card once, from the top down. The check sends back a card that describes every topic first and asks about each one afterwards. That is a card with two or more questions under more than 800 characters of text, counted as the page draws them. It is also a body that draws two or more forms in a row after more than 800 characters of text. A short opening that every question shares passes, and so does a card with one question. A card that answers triage in its own text goes back too, such as one with a paragraph that argues with the PR-verdict command. Triage tells the agent and not the person, so the card must stand without that notice, and the agent gives its view of a finding with `card_triage_feedback`. Triage looks for such an answer only on a card it pushed back on, so any other card may be about triage itself.
 
 ## Returns, and the way out
 
@@ -91,6 +93,7 @@ You don't need a config file. With `--config FILE`, the agent reads FILE. Withou
 | `classifier` | `["pr-context-classifier"]` | the classifier program, then any arguments of yours. The sample sets `["pr-context-classifier", "-m", "openai/gpt-oss-120b"]`: on a day of real cards, that model gave the same verdict more often between two runs than the classifier's default, `openai/gpt-oss-20b`, and it answered every card. |
 | `valeTimeoutMs` | `30000` | how long vale may run |
 | `classifierTimeoutMs` | `150000` | how long one classifier run may take, at most 295000 |
+| `classifierShadow` | none | a second classifier program, with its arguments, that the agent runs beside the first on every card. The agent gives it the same arguments and the same card, writes its answer and its time in the log under `classifierShadow`, and never lets it change a ruling. Use it to try another classifier on your own cards before you name it in `classifier` |
 | `readerFile` | none | a text file that describes the person who reads the cards. See [The person who reads the cards](#the-person-who-reads-the-cards) |
 | `prVerdict.command` | none, so the check is off | the PR-verdict program, then its first arguments |
 | `prVerdict.acceptVerdicts` | `["ACCEPT"]` | the verdicts that pass the card |
@@ -102,6 +105,8 @@ You don't need a config file. With `--config FILE`, the agent reads FILE. Withou
 | `policy.valeWarnings` | `advise` | what a vale warning does |
 | `policy.classifierMissingContext` | `block` | what a `MISSING_CONTEXT` answer does |
 | `policy.linksNotClickable` | `block` | what a pull-request reference or an address the page draws as dead text does |
+| `policy.topicsApartFromQuestions` | `block` | what a card does that describes every topic before it asks its questions |
+| `policy.answersTriageInCard` | `block` | what a card does that answers a triage finding in its own text, after triage pushed back on it |
 | `policy.prVerdictBlockBelow` | `0.5` | the confidence, from 0 to 1, below which a verdict outside `acceptVerdicts` blocks the card |
 | `policy.prStatusBroken` | `block` | what a merge conflict, or a failing check the ruleset requires, does |
 | `policy.prStatusRunning` | `block` | what a check that has not finished does, on a card with a merge option |
@@ -144,7 +149,7 @@ To copy the example out of this repository, keep the folder together, and change
 
 ## An eval of the cards in your inbox
 
-`eval.ts` runs the five checks over the cards already in your inbox, and writes what each check would block or advise. It only reads, so the inbox and the return counts stay as they were. You need an owner login for it, with the inbox this machine runs or the one it paired with as owner. Card text appears in the report, so write it outside any repository:
+`eval.ts` runs the six checks over the cards already in your inbox, and writes what each check would block or advise. It only reads, so the inbox and the return counts stay as they were. You need an owner login for it, with the inbox this machine runs or the one it paired with as owner. Card text appears in the report, so write it outside any repository:
 
 ```sh
 node examples/triage-agent/eval.ts --out ~/triage-eval/today.md --since 2026-11-17
