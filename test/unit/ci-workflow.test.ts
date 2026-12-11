@@ -127,8 +127,10 @@ describe('every workflow of a pull request', () => {
   it('names a concurrency group that cancels the older run, so a push does not pay for the run it replaced', () => {
     const dir = new URL('../../.github/workflows/', import.meta.url);
     for (const name of fs.readdirSync(dir).filter((file) => file.endsWith('.yml'))) {
-      const workflow = fs.readFileSync(new URL(name, dir), 'utf8');
-      assert.match(workflow, /^concurrency:\n(?: {2}.*\n)*? {2}cancel-in-progress: /m, `${name} has no concurrency group with a cancel-in-progress line`);
+      const workflow = fs.readFileSync(new URL(name, dir), 'utf8').replace(/\r\n/g, '\n');
+      if (!/^on:\n(?:.*\n)*?  pull_request(?:_target)?:/m.test(workflow)) continue;
+      // `true`, or an expression such as ci.yml's, which cancels on a pull request only. A `false` turns the cancel off.
+      assert.match(workflow, /^concurrency:\n(?: {2}.*\n)*? {2}cancel-in-progress: (?:true|\$\{\{ .*pull_request.* \}\})$/m, `${name} runs on a pull request and does not cancel the older run of a push`);
     }
   });
 });
