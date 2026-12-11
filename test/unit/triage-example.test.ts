@@ -901,8 +901,10 @@ describe('the example triage agent checks that each topic sits with its question
   });
 
   it('counts the text the page draws, not the Markdown source of a link', () => {
-    const linked = `${'[the run](https://ci.example.test/a/very/long/address/that/the/page/never/shows) '.repeat(40)}`;
+    const linked = `${'[the run](https://ci.example.test/a/very/long/address/that/the/page/never/shows) '.repeat(20)}`;
     assert.deepEqual(layout({ text: linked, questions: two }), []);
+    assert.match(layout({ text: '[the nightly export run of the reporting job](https://ci.example.test/run) '.repeat(20), questions: two })[0] ?? '', /2 questions after \d+ characters/, 'the label of a link counts');
+    assert.match(layout({ text: `\`\`\`\n${'x'.repeat(900)}\n\`\`\``, questions: two })[0] ?? '', /2 questions after 9\d\d characters/, 'a fenced block counts');
   });
 
   it('sends back a body that draws all its prose before all its forms', () => {

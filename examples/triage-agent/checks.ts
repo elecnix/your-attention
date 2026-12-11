@@ -743,10 +743,12 @@ export function linksCheck(card: Card, cfg: ExampleConfig): CheckReport {
  * for an opening that every question shares, and not for the context of each one. */
 export const OPENING_MAX_CHARS = 800;
 
-/** How many characters of `text` the page draws: the address of a link and the marks of the Markdown do not count. */
+/** How many characters of `text` the page draws: every string the renderer puts on the page, a link's label and a
+ * fenced block included. The address of a link and the marks of the Markdown do not count. */
 function shownChars(text: string): number {
-  const d = drawn(text);
-  return [...d.plain, ...d.code].join('').length;
+  const h = (_type: string, _props: Record<string, unknown> | null, ...children: unknown[]): unknown[] => children;
+  const count = (node: unknown): number => (typeof node === 'string' ? node.length : Array.isArray(node) ? node.reduce<number>((sum, n) => sum + count(n), 0) : 0);
+  return count(renderMarkdown(h, text, {}));
 }
 
 /** The statements that `root = Card([...])` places, in the order the page draws them, each with the component it
