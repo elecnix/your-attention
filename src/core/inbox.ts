@@ -2947,7 +2947,7 @@ export class Inbox {
     this.store.put('meta', 'guidance', guidance);
     this.reshowEditProposals();
     // The agents the answer reaches: the ticked ones, or when it names none, every agent the inbox knows, which is each
-    // presence row, online or not. A session with no row yet reads the newest guidance when it starts.
+    // presence row, online or not. A session that starts later reads the newest guidance when it calls card_guidance.
     const connected = new Set<string>();
     for (const k of this.agents.keys()) connected.add(k.slice(k.indexOf('\n') + 1));
     const known = new Set<string>(connected);
@@ -2970,11 +2970,10 @@ export class Inbox {
   }
 
   /** What a stream's hello says of the guidance: the newest version, and whether the person asked to wake sessions for it. */
-  private guidanceHello(fresh = false): { guidance: number; guidanceWake: boolean; guidanceFresh?: true } {
+  private guidanceHello(): { guidance: number; guidanceWake: boolean } {
     const g = this.guidance();
-    // `guidance` stays the number every released client compares, and `guidanceWake` is the new sibling. An agent id the
-    // inbox has no presence row for is a session that starts now, and `guidanceFresh` tells its client to read the newest.
-    return { guidance: g.version, guidanceWake: g.wake === true, ...(fresh ? { guidanceFresh: true as const } : {}) };
+    // `guidance` stays the number every released client compares, and `guidanceWake` is the new sibling.
+    return { guidance: g.version, guidanceWake: g.wake === true };
   }
 
   /** Attach the newest guidance to an event that tells an agent something, when a version waits for that agent. The
@@ -4836,11 +4835,10 @@ export class Inbox {
     this.usage.saw('agents', agent);
     if (instance) this.usage.saw('instances', instance);
     if (caller.token) this.usage.saw('tokens', caller.token);
-    const fresh = !this.store.get<Presence>('presence', agent);
     this.setPresence(agent, true, opts.channelOff, opts.origin, caller.token);
     // A session that connects ends every start request still open for it: it came back.
     this.spawners.connected(agent);
-    if (!opts.resumed) send({ type: 'hello', agent, version: STREAM_VERSION, ...this.guidanceHello(fresh) });
+    if (!opts.resumed) send({ type: 'hello', agent, version: STREAM_VERSION, ...this.guidanceHello() });
     // A revoke the agent missed goes before anything else, so its session ends the grant before its next command.
     this.sendRevokes(agent);
     // The same for a secret that ended while no stream was open.

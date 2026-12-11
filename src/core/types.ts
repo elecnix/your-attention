@@ -897,7 +897,7 @@ export interface SentCard {
 }
 
 export type AgentEvent =
-  | { type: 'hello'; agent: string; version: number; guidance: number; guidanceWake?: boolean; guidanceFresh?: true }
+  | { type: 'hello'; agent: string; version: number; guidance: number; guidanceWake?: boolean }
   | AnswerEvent
   | { type: 'guidance'; id: string; guidance: Guidance }
   /** The settings a session reads changed, with the values in force: the require-a-card rule, and how long a tag may be.

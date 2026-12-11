@@ -231,17 +231,6 @@ describe('agents the inbox knows but that are offline', () => {
     s.inbox.sweep();
     assert.equal((s.inbox as unknown as { store: { get(c: string, id: string): unknown } }).store.get('guidanceq', 'claude:gone'), undefined);
   });
-
-  it('marks the hello of an agent with no presence row as fresh, and a returning agent\'s as not', () => {
-    const s = setup();
-    const first: AgentEvent[] = [];
-    s.inbox.connect(agent, 'claude:new', (e) => first.push(e))();
-    const again: AgentEvent[] = [];
-    s.inbox.connect(agent, 'claude:new', (e) => again.push(e));
-    const hello = (evs: AgentEvent[]) => evs.find((e): e is Extract<AgentEvent, { type: 'hello' }> => e.type === 'hello');
-    assert.equal(hello(first)?.guidanceFresh, true);
-    assert.equal(hello(again)?.guidanceFresh, undefined);
-  });
 });
 
 describe('a high update', () => {

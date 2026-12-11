@@ -620,12 +620,7 @@ export class Client {
       const wake = ev.guidanceWake ?? true;
       const known = this.helloSeen.get(agent);
       // The first hello of this process sets the version it starts from.
-      if (known === undefined) {
-        this.helloSeen.set(agent, version);
-        // A session the inbox has not seen before reads the newest guidance as it starts, whether or not that update wakes.
-        if (ev.guidanceFresh) await this.fetchGuidance(agent, onEvent, 0);
-        return;
-      }
+      if (known === undefined) { this.helloSeen.set(agent, version); return; }
       if (version <= known) return;
       // A queued update waits for the next message, which carries it. A later hello still names the newest version.
       if (!wake) { this.helloSeen.set(agent, version); return; }
