@@ -81,6 +81,14 @@ describe('the jobs that run the test suites', () => {
     assert.match(run, /Stop-Process -Id/, 'the probe is never stopped by its pid');
     assert.match(run, /name: windows-probe-\$\{\{ matrix\.shard \}\}/, 'the readings are not kept');
   });
+
+  it('runs the files of the slow Windows shard as eight groups of their own, each with the event-loop delay recorded', () => {
+    const [, groups] = jobs.find(([name]) => name === 'test-unit-windows-groups') ?? ['', ''];
+    assert.match(groups, /group: \[1, 2, 3, 4, 5, 6, 7, 8\]/, 'the diagnostic does not cut the slow shard into eight groups');
+    assert.match(commands(groups), /scripts\/windows-group\.ts \$\{\{ matrix\.group \}\} 8/, 'a group does not name its files');
+    assert.match(commands(groups), /--import \.\/scripts\/loop-delay\.ts/, 'a group does not record the event-loop delay');
+    assert.match(commands(groups), /name: windows-group-\$\{\{ matrix\.group \}\}/, 'the readings are not kept');
+  });
 });
 
 // Issue #379: the ubuntu cell of the integration job logged `ok 57 - your-attention secret age # SKIP age, age-keygen,

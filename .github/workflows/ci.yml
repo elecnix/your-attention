@@ -193,6 +193,50 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+  test-unit-windows-groups:
+    # Diagnostic for #561, removed with #567: the 65 files of the slow Windows shard, cut into eight groups that each run
+    # in a job and a process of their own, with the timing of each file and how late the event loop ran. A group that is
+    # slow holds the file that makes the shard slow, and no slow group means the slowness needs the whole shard.
+    name: windows group ${{ matrix.group }}/8
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: the files of this group
+        shell: pwsh
+        env:
+          LOOP_DELAY_OUT: ${{ runner.temp }}/loop-delay.json
+        run: |
+          $files = node scripts/windows-group.ts ${{ matrix.group }} 8
+          $files | Out-File "$env:RUNNER_TEMP/files.txt"
+          $started = Get-Date
+          node --disable-warning=ExperimentalWarning scripts/node-test.ts --experimental-test-isolation=none --import ./scripts/loop-delay.ts --test-reporter=tap --test-reporter-destination=stdout -- $files
+          $code = $LASTEXITCODE
+          "wall_seconds $([int]((Get-Date) - $started).TotalSeconds)" | Out-File "$env:RUNNER_TEMP/wall.txt"
+          exit $code
+      - name: keep the readings of the group
+        if: always()
+        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1  # v4.6.1
+        with:
+          name: windows-group-${{ matrix.group }}
+          path: |
+            ${{ runner.temp }}/loop-delay.json
+            ${{ runner.temp }}/wall.txt
+            ${{ runner.temp }}/files.txt
+          retention-days: 14
+          if-no-files-found: warn
+
   test-unit-windows-gate:
     # The ruleset of main requires the context `test (unit, windows-latest)`. This job carries that name and passes
     # only when every shard passed, so the ruleset needs no change and a failed shard still blocks the merge.
