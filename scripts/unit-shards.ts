@@ -6,9 +6,12 @@
 // A given tree always splits the same way, and a test can call the same function.
 import fs from 'node:fs';
 
-/** Seconds per unit file, keyed by repository-relative path with forward slashes. */
-export function unitWeights(): Record<string, number> {
-  return JSON.parse(fs.readFileSync(new URL('./unit-weights.json', import.meta.url), 'utf8')) as Record<string, number>;
+/** Seconds per unit file on one platform, keyed by repository-relative path with forward slashes. A runner's seconds
+ * differ from another's, because the age suites skip on Windows and a process starts slower there, so the table has a
+ * section per `process.platform` and a platform without one reads the `linux` section. */
+export function unitWeights(platform: string = process.platform): Record<string, number> {
+  const table = JSON.parse(fs.readFileSync(new URL('./unit-weights.json', import.meta.url), 'utf8')) as Record<string, Record<string, number>>;
+  return table[platform] ?? table['linux'] ?? {};
 }
 
 /** The table's key for a file: the path as given, or with forward slashes when a Windows checkout gave backslashes. */

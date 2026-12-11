@@ -142,13 +142,21 @@ jobs:
       - name: install age 1.4 and age-plugin-batchpass, for the secret age suites
         uses: ./.github/actions/setup-age
       - name: unit tests
-        run: npm run test:unit -- --test-reporter=tap --test-reporter-destination=${{ runner.temp }}/unit.tap --test-reporter=spec --test-reporter-destination=stdout
+        run: npm run test:unit -- --test-reporter=tap --test-reporter-destination=${{ runner.temp }}/unit.tap --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/unit-timing-reporter.ts --test-reporter-destination=${{ runner.temp }}/unit-times.jsonl
+      - name: keep the timing of each file, for the weights that split the tier
+        if: always()
+        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1  # v4.6.1
+        with:
+          name: unit-times-${{ matrix.os == 'macos-latest' && 'darwin' || 'linux' }}
+          path: ${{ runner.temp }}/unit-times.jsonl
+          retention-days: 14
+          if-no-files-found: warn
       - name: the secret age suites ran, rather than skipped
         run: node --disable-warning=ExperimentalWarning scripts/require-suites.ts "${{ runner.temp }}/unit.tap" "reading an age file" "the age source"
 
   test-unit-windows:
     # The whole tier took 19m15s on a fast Windows runner and hit the 20-minute cap on later heads. Three shards of
-    # files balanced by measured seconds (`scripts/unit-weights.json`), `YOUR_ATTENTION_SHARD` counts from 1 and the runner splits by file, so the shards
+    # files balanced by the seconds each took on that runner (`scripts/unit-weights.json`), `YOUR_ATTENTION_SHARD` counts from 1 and the runner splits by file, so the shards
     # together run the tier once.
     name: test (unit, windows-latest) shard ${{ matrix.shard }}/3
     runs-on: windows-latest
@@ -169,7 +177,15 @@ jobs:
           cache: npm
       - run: npm ci
       - name: unit tests
-        run: npm run test:unit
+        run: npm run test:unit -- --test-reporter=tap --test-reporter-destination=stdout --test-reporter=./scripts/unit-timing-reporter.ts --test-reporter-destination=${{ runner.temp }}/unit-times.jsonl
+      - name: keep the timing of each file, for the weights that split the tier
+        if: always()
+        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1  # v4.6.1
+        with:
+          name: unit-times-win32-${{ matrix.shard }}
+          path: ${{ runner.temp }}/unit-times.jsonl
+          retention-days: 14
+          if-no-files-found: warn
 
   test-unit-windows-gate:
     # The ruleset of main requires the context `test (unit, windows-latest)`. This job carries that name and passes

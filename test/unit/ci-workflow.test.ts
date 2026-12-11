@@ -73,6 +73,13 @@ describe('the jobs that run the test suites', () => {
     assert.match(shards, /shard: \[1, 2, 3\]/, 'the shard count is the same on every run');
     assert.match(shards, /YOUR_ATTENTION_SHARD: \$\{\{ matrix\.shard \}\}\/3/, 'the runner is told which shard it runs');
   });
+
+  it('keeps the timing of each unit file of every unit job, which the table that splits the tier is made from', () => {
+    for (const [job, block] of jobsRunning('test:unit')) {
+      assert.match(commands(block), /--test-reporter=\.\/scripts\/unit-timing-reporter\.ts --test-reporter-destination=.*unit-times\.jsonl/, `${job} writes no timing for scripts/unit-weights-from-times.ts to read`);
+      assert.match(commands(block), /uses: actions\/upload-artifact@[0-9a-f]{40}[\s\S]*name: unit-times-/, `${job} keeps no timing as an artifact`);
+    }
+  });
 });
 
 // Issue #379: the ubuntu cell of the integration job logged `ok 57 - your-attention secret age # SKIP age, age-keygen,
