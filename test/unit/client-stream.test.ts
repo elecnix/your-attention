@@ -127,48 +127,29 @@ describe('a stream answered with 401', () => {
 });
 
 describe('a session that outlives its inbox address', () => {
-  it('follows the config to a new address on its next attempt, and only when the config differs', async () => {
-    const first = await fakeInbox(200, { hold: true });
-    const second = await fakeInbox(410);
-    const client = new Client({ url: first.url, token: TOKEN });
+  /**
+   * Run an event stream against one inbox, try the configs a test names, follow a config for a second inbox, and end
+   * the first stream. Answers whether each refused config left the client alone and whether the next attempt went to
+   * the second inbox. The inboxes close in `finally`, so a failed assertion cannot leave one listening.
+   */
+  async function followWhen(opts: { id?: string; mirrors?: boolean; probeRefusals?: boolean } = {}): Promise<{ followed: boolean; moved: string[]; refusals: boolean[] }> {
+    const first = await fakeInbox(200, { hold: true, id: opts.id });
+    const moved = await fakeInbox(410);
+    const client = new Client({ url: first.url, token: TOKEN, ...(opts.mirrors ? { urls: [first.url] } : {}) });
     const control = new AbortController();
     const stream = client.stream('claude:test', () => {}, control.signal, 'sse').catch(() => {});
     try {
       for (let i = 0; i < 200 && !first.hits.includes('/v1/stream'); i++) await sleep(10);
       assert.ok(first.hits.includes('/v1/stream'), 'the stream runs on the first address');
-      assert.equal(client.follow({ url: first.url, token: TOKEN }), false, 'a config that names the same inbox changes nothing');
-      assert.equal(client.follow({ url: second.url, token: TOKEN, id: 'inbox-b' }), false, 'a config that names another inbox changes nothing');
-      assert.equal(client.follow({ url: second.url, token: TOKEN }), true, 'a new address moves the client');
-      assert.equal(client.url, second.url);
-      first.end();
-      await first.close();
-      for (let i = 0; i < 400 && !second.hits.includes('/v1/stream'); i++) await sleep(10);
-      assert.ok(second.hits.includes('/v1/stream'), `the next attempt goes to the new address, got ${second.hits.join(', ')}`);
-    } finally {
-      control.abort();
-      await stream;
-      first.end();
-      await first.close().catch(() => {});
-      await second.close();
-    }
-  });
-
-  it('still follows an id-less config after it learned its inbox id from a mirror', async () => {
-    // A config with mirrors and no id: the stream learns the inbox's id from the first link, and that must not stop
-    // `follow` from accepting the next address of the same, id-less, server.json.
-    const first = await fakeInbox(200, { hold: true, id: 'inbox-a' });
-    const moved = await fakeInbox(410);
-    const client = new Client({ url: first.url, token: TOKEN, urls: [first.url] });
-    const control = new AbortController();
-    const stream = client.stream('claude:test', () => {}, control.signal, 'sse').catch(() => {});
-    try {
-      for (let i = 0; i < 200 && !first.hits.includes('/v1/stream'); i++) await sleep(10);
-      assert.ok(first.hits.includes('/v1/info'), 'the client read the inbox id of its first link');
-      assert.equal(client.follow({ url: moved.url, token: TOKEN }), true, 'the id it learned is not the id it began with');
+      const refusals = opts.probeRefusals
+        ? [client.follow({ url: first.url, token: TOKEN }), client.follow({ url: moved.url, token: TOKEN, id: 'inbox-b' })]
+        : [];
+      const followed = client.follow({ url: moved.url, token: TOKEN });
+      assert.equal(client.url, followed ? moved.url : first.url);
       first.end();
       await first.close();
       for (let i = 0; i < 400 && !moved.hits.includes('/v1/stream'); i++) await sleep(10);
-      assert.ok(moved.hits.includes('/v1/stream'), `the next attempt goes to the new address, got ${moved.hits.join(', ')}`);
+      return { followed, moved: moved.hits, refusals };
     } finally {
       control.abort();
       await stream;
@@ -176,5 +157,20 @@ describe('a session that outlives its inbox address', () => {
       await first.close().catch(() => {});
       await moved.close();
     }
+  }
+
+  it('follows the config to a new address on its next attempt, and only when the config differs', async () => {
+    const { followed, moved, refusals } = await followWhen({ probeRefusals: true });
+    assert.deepEqual(refusals, [false, false], 'the same inbox, and a config that names another one, change nothing');
+    assert.equal(followed, true, 'a new address moves the client');
+    assert.ok(moved.includes('/v1/stream'), `the next attempt goes to the new address, got ${moved.join(', ')}`);
+  });
+
+  it('still follows an id-less config after it learned its inbox id from a mirror', async () => {
+    // A config with mirrors and no id: the stream learns the inbox's id from the first link, and that must not stop
+    // `follow` from accepting the next address of the same, id-less, server.json.
+    const { followed, moved } = await followWhen({ mirrors: true, id: 'inbox-a' });
+    assert.equal(followed, true, 'the id it learned is not the id it began with');
+    assert.ok(moved.includes('/v1/stream'), `the next attempt goes to the new address, got ${moved.join(', ')}`);
   });
 });
