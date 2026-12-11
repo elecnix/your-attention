@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { Card } from '../../src/core/types.ts';
-import { cardPullRequests, monitorEvents, prAddress, prRef, readPullRequestStatus, requiredFailing, STATUS_EVENTS, type GhRun } from '../../src/extensions/pull-request-status.ts';
+import { cardPullRequests, monitorEvents, prAddress, prRef, readPullRequestStatus, requiredFailing, runningChecks, STATUS_EVENTS, type GhRun } from '../../src/extensions/pull-request-status.ts';
 
 const pr = { owner: 'acme', repo: 'api', number: 42 };
 const card: Card = { id: 'c1', agent: 's1', kind: 'ask', priority: 'soon', deliver: 'stream', version: 1, createdAt: 1, updatedAt: 1, replies: [], title: 'Merge it?' };
@@ -82,6 +82,19 @@ describe('a one-off status check', () => {
 });
 
 describe('the required checks among the failing ones', () => {
+  it('counts a check as running only while it has no completion time', async () => {
+    const list = [
+      { name: 'unit', bucket: 'pending', completedAt: '0001-01-01T00:00:00Z' },
+      { name: 'e2e', bucket: 'pending' },
+      // GitHub can keep the status of a finished run at in_progress, which gh reads as pending.
+      { name: 'gate', bucket: 'pending', completedAt: '2026-01-05T10:16:43Z' },
+      { name: 'lint', bucket: 'pass', completedAt: '2026-01-05T10:00:00Z' },
+    ];
+    const { run, calls } = runner(() => ({ code: 8, stdout: JSON.stringify(list) }));
+    assert.deepEqual(await runningChecks(pr, { run }), ['unit', 'e2e']);
+    assert.deepEqual(calls, [['gh', 'pr', 'checks', 'https://github.com/acme/api/pull/42', '--json', 'name,bucket,completedAt']]);
+  });
+
   it('keeps a failing check only when the pull request requires it and it still fails', async () => {
     const { run, calls } = runner(() => ({ code: 0, stdout: JSON.stringify([{ name: 'test', bucket: 'fail' }, { name: 'lint', bucket: 'pending' }, { name: 'build', bucket: 'pass' }]) }));
     assert.deepEqual(await requiredFailing(pr, ['test', 'lint', 'preview'], { run }), ['test']);

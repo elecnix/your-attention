@@ -488,33 +488,38 @@ export async function classifierCheck(card: Card, cfg: ExampleConfig, run: RunCo
   return { check: 'Card classifier', sections: section('Card classifier', cfg.policy.classifierMissingContext, [why, ...questions.map((q) => `- ${q}`)]), detail };
 }
 
-const PR_TAG = /^([\w.-]+)\/([\w.-]+)#(\d+)$/;
-
 interface PrVerdict { verdict: string; confidence_accept?: number; items?: { direction?: string; effect_label?: string; text?: string; action?: string | null }[] }
 
+/** Judges each pull request the card names, in `pullRequests` or in its pr tag, all at once. A pull request the
+ * command accepts adds nothing to the notice. The log keeps the verdict that weighs most against a merge. */
 export async function prVerdictCheck(card: Card, cfg: ExampleConfig, run: RunCommand = runCommand, signal?: AbortSignal): Promise<CheckReport> {
   if (!cfg.prVerdict) return { check: 'PR verdict', sections: [], skipped: 'PR verdict is off: the local config names no command' };
-  const m = PR_TAG.exec(card.tags?.['pr'] ?? '');
-  if (!m) return { check: 'PR verdict', sections: [], skipped: 'PR verdict did not run: the card has no pr tag of the form owner/repo#number' };
-  const [, owner, repo, number] = m;
-  const pr = `${owner}/${repo}#${number}`;
+  const prs = cardPullRequests(card, { tag: true });
+  if (!prs.length) return { check: 'PR verdict', sections: [], skipped: 'PR verdict did not run: the card names no pull request' };
   const { command, acceptVerdicts, timeoutMs } = cfg.prVerdict;
-  const result = await ask('PR verdict', [...command, `https://github.com/${owner}/${repo}/pull/${number}`, '--json'], '', timeoutMs, 'any', (out) => {
+  const answers = await Promise.all(prs.map(async (pr) => ({ pr: prRef(pr), result: await ask('PR verdict', [...command, prAddress(pr), '--json'], '', timeoutMs, 'any', (out) => {
     const v = JSON.parse(out) as PrVerdict;
     if (typeof v.verdict !== 'string') return undefined;
     if (v.confidence_accept !== undefined && typeof v.confidence_accept !== 'number') return undefined;
     if (v.items !== undefined && !(Array.isArray(v.items) && v.items.every((i) => typeof i === 'object' && i !== null))) return undefined;
     return v;
-  }, run, signal);
-  if ('skipped' in result) return { check: 'PR verdict', sections: [], skipped: result.skipped };
-  const confidence = result.confidence_accept;
-  const detail = { prVerdict: { pr, verdict: result.verdict, ...(confidence === undefined ? {} : { confidence }) } };
-  if (acceptVerdicts.includes(result.verdict)) return { check: 'PR verdict', sections: [], detail };
-  const level: Level = confidence === undefined || confidence < cfg.policy.prVerdictBlockBelow ? 'block' : 'advise';
-  const lines = [
-    `The PR-verdict command answered ${result.verdict} for ${pr}, not ${acceptVerdicts.join(' or ')}. Its confidence that the pull request merges as it stands is ${confidence === undefined ? 'unknown' : `${Math.round(confidence * 100)} in 100`}.`,
+  }, run, signal) })));
+  const judged = answers.flatMap(({ pr, result }) => ('skipped' in result ? [] : [{ pr, result }]));
+  const skipped = answers.flatMap(({ result }) => ('skipped' in result ? [result.skipped] : []));
+  // A command that answered for no pull request found nothing, and the check says why.
+  if (!judged.length) return { check: 'PR verdict', sections: [], skipped: skipped[0]! };
+  const against = judged.filter(({ result }) => !acceptVerdicts.includes(result.verdict));
+  // An unknown confidence weighs most, then the lowest one.
+  const weight = (c: number | undefined): number => c ?? -1;
+  const worst = [...(against.length ? against : judged)].sort((a, b) => weight(a.result.confidence_accept) - weight(b.result.confidence_accept))[0]!;
+  const confidence = worst.result.confidence_accept;
+  const detail = { prVerdict: { pr: worst.pr, verdict: worst.result.verdict, ...(confidence === undefined ? {} : { confidence }) } };
+  if (!against.length) return { check: 'PR verdict', sections: [], detail };
+  const level: Level = against.some(({ result }) => result.confidence_accept === undefined || result.confidence_accept < cfg.policy.prVerdictBlockBelow) ? 'block' : 'advise';
+  const lines = against.flatMap(({ pr, result }) => [
+    `The PR-verdict command answered ${result.verdict} for ${pr}, not ${acceptVerdicts.join(' or ')}. Its confidence that the pull request merges as it stands is ${result.confidence_accept === undefined ? 'unknown' : `${Math.round(result.confidence_accept * 100)} in 100`}.`,
     ...(result.items ?? []).filter((i) => i.direction === 'toward_pushback').map((i) => `- ${i.action ?? i.text ?? ''}${i.effect_label ? ` (${i.effect_label})` : ''}`),
-  ];
+  ]);
   return { check: 'PR verdict', sections: section('PR verdict', ...mergeLevel(card, level, lines)), detail };
 }
 
