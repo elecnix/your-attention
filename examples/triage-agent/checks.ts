@@ -792,8 +792,8 @@ function bodySequence(body: string): { kind: string; text: string }[] {
 
 /** Words with which a card answers triage: what a check said or ran, what triage did to this card, or a pushback. A
  * card that only names triage or a check, such as a list of repositories or a lesson about triage, has none of them. */
-/** What a check does to a card, in the words a card uses to answer it. */
-const CHECK_VERB = 'says|said|asked|advises?|advised|wants|wanted|sent|returned|flag(?:s|ged)';
+/** What a check does to a card, in the words a card uses to answer it: each verb in the present and in the past. */
+const CHECK_VERB = 'says|said|asks|asked|advises|advised|wants|wanted|sends|sent|returns|returned|flags|flagged|rejects|rejected';
 const TRIAGE_ANSWER = new RegExp(
   [
     String.raw`\bPR[- ]verdict(?: \w+){0,2} (?:${CHECK_VERB}|still|run|ran|advice|findings?|answered|flag|pushback|accept)\b`,

@@ -975,7 +975,7 @@ describe('the example triage agent checks that each topic sits with its question
       'The skill now says that a card that triage sent back may be posted again in its short form.',
       'The agent built the pr-verdict merge classifier, which runs on its own.',
     ]) assert.deepEqual(layout({ text, ...pushedBack }), [], text);
-    for (const text of ['**Since triage returned it.** The description now covers each file.', 'PR-verdict run at aa0ad23: 71 in 100.', 'The wording avoids that, because triage rejects it.', 'The card classifier asked for a goal.', 'Triage pushed back on this card, but the fix stands.', 'Triage sent back the card for its opening.', 'The PR-verdict advised against merging.', 'The card classifier advises a goal.', 'PR verdict wanted a test.']) {
+    for (const text of ['**Since triage returned it.** The description now covers each file.', 'PR-verdict run at aa0ad23: 71 in 100.', 'The wording avoids that, because triage rejects it.', 'The card classifier asked for a goal.', 'Triage pushed back on this card, but the fix stands.', 'Triage sent back the card for its opening.', 'The PR-verdict advised against merging.', 'The card classifier advises a goal.', 'PR verdict wanted a test.', 'The card classifier asks which branch to deploy.', 'The card classifier sends it back.', 'PR verdict returns a low score.']) {
       assert.equal(layout({ text, ...pushedBack }).length, 1, text);
     }
   });
