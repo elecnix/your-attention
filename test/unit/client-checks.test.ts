@@ -119,6 +119,10 @@ describe('checks on the client', () => {
     const { hosted } = await setup();
     const there = await refusal(hosted.client.post({ id: 'junk', agent: 's', title: 'Junk', attachments: [null as unknown as { src: string }] }));
     assert.match(there, /^POST \/v1\/cards: 400 .*attachment.*must be an object with src/);
+    // An attachments that is one object, and no list, reaches the inbox too, which refuses it.
+    const shape = await refusal(hosted.client.post({ id: 'shape', agent: 's', title: 'Shape', attachments: { src: 'https://example.com/a.png' } as unknown as { src: string }[] }));
+    assert.match(shape, /^POST \/v1\/cards: 400 /);
+    assert.doesNotMatch(shape, /TypeError/);
   });
 
   it('leaves an answered card alone', async () => {
