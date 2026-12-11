@@ -44,3 +44,10 @@ describe('an agent picker row for a session that posted a card', () => {
     assert.equal(pickerName('claude:s1', cards, presence({ name: 'main-9c', handle: 'cc-rustic-lark-57' })), 'cc-rustic-lark-57');
   });
 });
+
+describe('an agent picker row for a session that was handed a card', () => {
+  it("ignores the folder of a card that moved to it, which carries the poster's origin", () => {
+    const moved = { agent: 'claude:s1', createdAt: 9, origin: { cwd: '/home/n/Source/x/main', session: 'other' } } as unknown as CardSummary;
+    assert.equal(pickerName('claude:s1', [moved], presence({ name: 'main-9c', handle: 'cc-rustic-lark-57' })), 'main-9c (cc-rustic-lark-57)');
+  });
+});

@@ -37,17 +37,24 @@ function originOf(id, cards, presence) {
   const reported = presence[id] && presence[id].origin;
   if (ownName(reported)) return reported;
   let best = null;
-  // A card that moved to this agent carries the origin of the session that posted it, which names another agent. An origin
-  // that says its session names this agent when the session is the one in the agent's id, `claude:<session>` for a Claude
-  // Code origin whose harness is `claude-code`, so a card handed back keeps the name. Without a session, a whole card's
-  // first move names its poster. A summary carries only the last move, and a move to this agent then says the origin is
-  // another's: a card this agent proposed keeps naming it after a move, and a retirement that no ancestor took has no `to`.
+  for (const c of cardsNaming(id, cards)) if (ownName(c.origin) && (!best || c.createdAt > best.createdAt)) best = c;
+  return best ? best.origin : null;
+}
+
+/**
+ * The cards whose origin describes this agent's own session. A card that moved to this agent carries the origin of the
+ * session that posted it, which names another agent. An origin that says its session names this agent when the session is
+ * the one in the agent's id, `claude:<session>` for a Claude Code origin whose harness is `claude-code`, so a card handed
+ * back keeps the name. Without a session, a whole card's first move names its poster. A summary carries only the last
+ * move, and a move to this agent then says the origin is another's: a card this agent proposed keeps naming it after a
+ * move, and a retirement that no ancestor took has no `to`.
+ */
+function cardsNaming(id, cards) {
   const session = id.includes(':') ? id.slice(id.indexOf(':') + 1) : '';
   const moved = (c) => [...(c.reassignedFrom || []), ...(c.lastReassignment ? [c.lastReassignment] : [])].some((m) => m && m.to === id);
   const names = (c) => c.origin.session ? c.origin.session === session
     : c.reassignedFrom && c.reassignedFrom.length && !c.proposedBy ? c.reassignedFrom[0].from === id : !moved(c);
-  for (const c of cards) if ((c.proposedBy || c.agent) === id && c.origin && names(c) && ownName(c.origin) && (!best || c.createdAt > best.createdAt)) best = c;
-  return best ? best.origin : null;
+  return cards.filter((c) => (c.proposedBy || c.agent) === id && c.origin && names(c));
 }
 
 /** Whether a session name is the folder name Claude Code gave it: the last part of the cwd, with or without `-xx`. */
@@ -69,7 +76,7 @@ export function pickerName(id, cards, presence = {}) {
   let cwd = origin.cwd || '';
   if (!cwd) {
     let at = -Infinity;
-    for (const c of cards) if (c.agent === id && c.origin && c.origin.cwd && (c.createdAt || 0) >= at) { cwd = c.origin.cwd; at = c.createdAt || 0; }
+    for (const c of cardsNaming(id, cards)) if (c.origin.cwd && (c.createdAt || 0) >= at) { cwd = c.origin.cwd; at = c.createdAt || 0; }
   }
   if (!name || isFolderName(name, cwd)) return handle;
   if (name.toLowerCase().startsWith(handle.toLowerCase())) return name;
