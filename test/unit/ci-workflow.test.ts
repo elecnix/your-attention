@@ -128,9 +128,11 @@ describe('every workflow of a pull request', () => {
     const dir = new URL('../../.github/workflows/', import.meta.url);
     for (const name of fs.readdirSync(dir).filter((file) => file.endsWith('.yml'))) {
       const workflow = fs.readFileSync(new URL(name, dir), 'utf8').replace(/\r\n/g, '\n');
-      if (!/^on:\n(?:.*\n)*?  pull_request(?:_target)?:/m.test(workflow)) continue;
-      // `true`, or an expression such as ci.yml's, which cancels on a pull request only. A `false` turns the cancel off.
-      assert.match(workflow, /^concurrency:\n(?: {2}.*\n)*? {2}cancel-in-progress: (?:true|\$\{\{ .*pull_request.* \}\})$/m, `${name} runs on a pull request and does not cancel the older run of a push`);
+      // A trigger written as a list on the `on:` line, or as a key below it.
+      if (!/^on:(?:[^\n]*\bpull_request(?:_target)?\b|\n(?:.*\n)*? {2}pull_request(?:_target)?:)/m.test(workflow)) continue;
+      // `true`, or the one expression ci.yml uses, which cancels on a pull request and keeps a push to main. Any other
+      // expression could cancel the wrong event, and `false` turns the cancel off.
+      assert.match(workflow, /^concurrency:\n(?: {2}.*\n)*? {2}cancel-in-progress: (?:true|\$\{\{ github\.event_name == 'pull_request' \}\})$/m, `${name} runs on a pull request and does not cancel the older run of a push`);
     }
   });
 });
