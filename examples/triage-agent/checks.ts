@@ -12,6 +12,7 @@
 // Every check fails open: when a command is missing, exits with an error, runs out of time or prints something
 // unreadable, that check has no findings, and the agent logs why.
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -30,6 +31,28 @@ export const CARD_QUESTION = 'Can the person do what this card asks of them from
 /** The prompt that judges a decision card, and the question that goes with it. The card prompt knows both kinds of card
  * and finds the kind; on a decision card this prompt, which knows that kind alone, gives the verdict. */
 export const DECISION_PROMPT = path.join(import.meta.dirname, 'decision-prompt.md');
+/** What the prompts say of the person who reads the cards, until the config names a file that says more. Both prompts
+ * place it where they write `{{reader}}`. */
+export const DEFAULT_READER = 'The person works with coding agents and knows common software terms. The person knows this project only through what the card says.';
+/** The longest description the agent accepts, in characters. It goes into the system message of every classifier run. */
+const MAX_READER_CHARS = 2000;
+
+/** The prompt file to give the classifier: `template` with the description of the person in the place of `{{reader}}`.
+ * The classifier reads a prompt from a file, so the agent writes the filled prompt under the temporary directory, named
+ * by its content. It writes the file again when a sweep of that directory took it. */
+export function promptFile(template: string, reader: string): string {
+  const text = fs.readFileSync(template, 'utf8').replace('{{reader}}', () => reader);
+  const dir = path.join(os.tmpdir(), 'your-attention-triage');
+  const file = path.join(dir, `${createHash('sha256').update(text).digest('hex').slice(0, 16)}-${path.basename(template)}`);
+  if (!fs.existsSync(file)) {
+    fs.mkdirSync(dir, { recursive: true });
+    const draft = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(draft, text);
+    fs.renameSync(draft, file);
+  }
+  return file;
+}
+
 export const DECISION_QUESTION = 'Can the person make the decision this card asks for from the card alone, without opening the agent\'s session, its code or its diff?';
 
 export interface PrVerdictConfig {
@@ -72,6 +95,9 @@ export interface ExampleConfig {
   classifier: string[];
   valeTimeoutMs: number;
   classifierTimeoutMs: number;
+  /** Who reads the cards, in the words the classifier prompts give the model: what the person does and what they
+   * already know. The config names a file that holds it, in `readerFile`. */
+  reader: string;
   prVerdict?: PrVerdictConfig;
   /** The one-off gh monitor check on the pull requests the card names, or false to turn it off. */
   prStatus: PrStatusConfig | false;
@@ -88,7 +114,7 @@ export interface ExampleConfig {
 }
 
 export const DEFAULTS: ExampleConfig = {
-  vale: ['vale'], classifier: ['pr-context-classifier'], valeTimeoutMs: 30_000, classifierTimeoutMs: 150_000,
+  vale: ['vale'], classifier: ['pr-context-classifier'], valeTimeoutMs: 30_000, classifierTimeoutMs: 150_000, reader: DEFAULT_READER,
   policy: { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'block', linksNotClickable: 'block', prVerdictBlockBelow: 0.5, prStatusBroken: 'block', prStatusRunning: 'block', prStatusChangesRequested: 'advise' },
   prStatus: { gh: ['gh'], timeoutMs: 30_000 },
   maxReturns: 3,
@@ -154,6 +180,22 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
   if (stateFile !== undefined) cfg.stateFile = stateFile;
   const logFile = pathField('logFile');
   if (logFile !== undefined) cfg.logFile = logFile;
+  const readerFile = pathField('readerFile');
+  if (readerFile !== undefined) {
+    // A relative path starts at the config file, so the two files can move together.
+    const at = path.resolve(path.dirname(file), readerFile);
+    let text: string;
+    try {
+      text = fs.readFileSync(at, 'utf8').trim();
+    } catch (e) {
+      return bad(`readerFile ${at} cannot be read (${(e as Error).message})`);
+    }
+    if (!text) return bad(`readerFile ${at} is empty: describe the person who reads the cards, or remove the field`);
+    if (text.length > MAX_READER_CHARS) return bad(`readerFile ${at} is ${text.length} characters, and the most is ${MAX_READER_CHARS}`);
+    // The classifier reads its prompt from a fence, which a fence in the description would close early.
+    if (text.includes('```')) return bad(`readerFile ${at} must not contain a code fence`);
+    cfg.reader = text;
+  }
   // The card prompt had a step that asked the card to explain names, with these two fields. The step is gone, and a
   // config written for it still loads.
   const retired = [raw['knownNames'] !== undefined && 'knownNames', policy['classifierNames'] !== undefined && 'policy.classifierNames'].filter((f) => f !== false);
@@ -418,14 +460,14 @@ export async function classifierCheck(card: Card, cfg: ExampleConfig, run: RunCo
     if (c.clarifyingQuestions !== undefined && !isStrings(c.clarifyingQuestions)) return undefined;
     return c;
   }, run, signal);
-  const first = await classify(CARD_PROMPT, CARD_QUESTION);
+  const first = await classify(promptFile(CARD_PROMPT, cfg.reader), CARD_QUESTION);
   if ('skipped' in first) return { check: 'Card classifier', sections: [], skipped: first.skipped };
   // The card prompt begins its rationale with the kind it found. Its verdict stands for an information card. A decision
   // card goes to the decision prompt, and when that one cannot answer, the first answer is still a judgment of the card.
   // A rationale that names no kind at its start keeps the first verdict too, since the card prompt judges both kinds.
   let result = first;
   if (/^\W*decision[\s-]+card/i.test(first.rationale ?? '')) {
-    const second = await classify(DECISION_PROMPT, DECISION_QUESTION);
+    const second = await classify(promptFile(DECISION_PROMPT, cfg.reader), DECISION_QUESTION);
     if (!('skipped' in second)) result = second;
   }
   const questions = result.clarifyingQuestions ?? [];

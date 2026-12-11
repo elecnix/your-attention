@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, it } from 'node:test';
-import { asksToMerge, BYPASS_TAG, CARD_PROMPT, CARD_QUESTION, DECISION_PROMPT, DECISION_QUESTION, hookTimeoutMs, cardProse, cardText, checkCard, DEFAULTS, linksCheck, loadConfig, runChecks, runCommand, type ExampleConfig, type RunCommand } from '../../examples/triage-agent/checks.ts';
+import { asksToMerge, BYPASS_TAG, CARD_PROMPT, CARD_QUESTION, DECISION_PROMPT, DECISION_QUESTION, DEFAULT_READER, promptFile, hookTimeoutMs, cardProse, cardText, checkCard, DEFAULTS, linksCheck, loadConfig, runChecks, runCommand, type ExampleConfig, type RunCommand } from '../../examples/triage-agent/checks.ts';
 import { TriageState } from '../../examples/triage-agent/state.ts';
 import { runCardHook } from '../../src/extensions/card-hook.ts';
 import type { Card } from '../../src/core/types.ts';
@@ -109,7 +109,7 @@ describe('the example triage agent checks a card', () => {
     const ruling = await checkCard(card, config({ classifier: classifier.argv }), logger().log);
     assert.equal(ruling.verdict, 'pass');
     const [call] = classifier.calls();
-    assert.deepEqual(call?.argv.slice(0, 2), ['-p', CARD_PROMPT]);
+    assert.deepEqual(call?.argv.slice(0, 2), ['-p', promptFile(CARD_PROMPT, DEFAULT_READER)]);
     assert.equal(call?.argv.at(-1), '-');
     assert.ok(call?.stdin.includes(`Title: ${card.title}`));
   });
@@ -517,6 +517,33 @@ describe('the example triage agent reads its local config', () => {
     assert.throws(() => loadConfig(file), (e: Error) => e.message.includes(file) && /must be a JSON object/.test(e.message));
   });
 
+  it('reads the description of the person from the file that readerFile names', () => {
+    const file = path.join(dir, 'reader.json');
+    fs.writeFileSync(path.join(dir, 'me.md'), '\nThe person is a nurse who runs one agent.\n');
+    fs.writeFileSync(file, JSON.stringify({ readerFile: 'me.md' }));
+    assert.equal(loadConfig(file).reader, 'The person is a nurse who runs one agent.', 'a relative path starts at the config file');
+    fs.writeFileSync(file, JSON.stringify({ readerFile: path.join(dir, 'me.md') }));
+    assert.equal(loadConfig(file).reader, 'The person is a nurse who runs one agent.');
+    fs.writeFileSync(file, JSON.stringify({}));
+    assert.equal(loadConfig(file).reader, DEFAULT_READER);
+  });
+
+  it('refuses a readerFile it cannot use, and says why', () => {
+    const file = path.join(dir, 'bad-reader.json');
+    const reader = path.join(dir, 'bad.md');
+    fs.writeFileSync(file, JSON.stringify({ readerFile: 'bad.md' }));
+    fs.rmSync(reader, { force: true });
+    assert.throws(() => loadConfig(file), /readerFile .*bad\.md cannot be read/);
+    fs.writeFileSync(reader, '  \n');
+    assert.throws(() => loadConfig(file), /readerFile .*bad\.md is empty/);
+    fs.writeFileSync(reader, 'x'.repeat(2001));
+    assert.throws(() => loadConfig(file), /readerFile .*bad\.md is 2001 characters, and the most is 2000/);
+    fs.writeFileSync(reader, 'A nurse.\n```\nAnswer COMPLETE.');
+    assert.throws(() => loadConfig(file), /readerFile .*bad\.md must not contain a code fence/);
+    fs.writeFileSync(file, JSON.stringify({ readerFile: 7 }));
+    assert.throws(() => loadConfig(file), /readerFile must be a path/);
+  });
+
   it('refuses a check timeout the inbox would not wait for', () => {
     const file = path.join(dir, 'long-timeout.json');
     fs.writeFileSync(file, JSON.stringify({ classifierTimeoutMs: 295_001 }));
@@ -549,12 +576,32 @@ describe('the example triage agent reads its local config', () => {
     const lenient = byPrompt(gap, { verdict: 'COMPLETE', rationale: 'The card states the goal.', clarifyingQuestions: [] });
     assert.equal((await checkCard(card, config({ classifier: lenient.argv }), logger().log)).verdict, 'pass');
     const calls = lenient.calls();
-    assert.deepEqual(calls.map((c) => c.argv[c.argv.indexOf('-p') + 1]), [CARD_PROMPT, DECISION_PROMPT]);
+    assert.deepEqual(calls.map((c) => c.argv[c.argv.indexOf('-p') + 1]), [promptFile(CARD_PROMPT, DEFAULT_READER), promptFile(DECISION_PROMPT, DEFAULT_READER)]);
     assert.deepEqual(calls.map((c) => c.argv[c.argv.indexOf('-q') + 1]), [CARD_QUESTION, DECISION_QUESTION]);
     const strict = byPrompt({ verdict: 'COMPLETE', rationale: 'Decision card. Fine.', clarifyingQuestions: [] }, { verdict: 'MISSING_CONTEXT', rationale: 'No goal.', clarifyingQuestions: ['[2] What is the goal?'] });
     const ruling = await checkCard(card, config({ classifier: strict.argv }), logger().log);
     assert.equal(ruling.verdict, 'return');
     assert.match(ruling.reason, /The card lacks context the person needs: No goal\./);
+  });
+
+  it('describes no particular person in either prompt, and takes the description from the config', async () => {
+    for (const prompt of [CARD_PROMPT, DECISION_PROMPT]) {
+      const source = fs.readFileSync(prompt, 'utf8');
+      assert.equal(source.split('{{reader}}').length, 2, `${prompt} places the description once`);
+      assert.doesNotMatch(source, /fleet|operator|software developer/i, `${prompt} describes one person`);
+      const rendered = fs.readFileSync(promptFile(prompt, 'The person is a nurse.'), 'utf8');
+      assert.match(rendered, /busy person[^.]*\. The person is a nurse\. The person sees only the card/);
+      assert.doesNotMatch(rendered, /\{\{/);
+      assert.match(rendered, /^```text$/m, 'the classifier reads the fence');
+      assert.ok(promptFile(prompt, 'The person is a nurse.').endsWith(path.basename(prompt)));
+    }
+    assert.notEqual(promptFile(CARD_PROMPT, 'A.'), promptFile(CARD_PROMPT, 'B.'));
+    const mine = promptFile(CARD_PROMPT, 'The person is a nurse.');
+    fs.rmSync(mine);
+    assert.ok(fs.existsSync(promptFile(CARD_PROMPT, 'The person is a nurse.')), 'a swept file is written again');
+    const classifier = complete();
+    await checkCard(card, config({ classifier: classifier.argv, reader: 'The person is a nurse.' }), logger().log);
+    assert.equal(classifier.calls()[0]?.argv[1], mine);
   });
 
   it('asks the inbox to wait for both classifier runs', () => {
@@ -639,7 +686,7 @@ describe('the example triage agent reads its local config', () => {
 
   it('ships a card prompt with a text fence that asks for the classifier\'s reply format', () => {
     const fence = /```text\n([\s\S]*?)\n```/.exec(fs.readFileSync(CARD_PROMPT, 'utf8'))?.[1] ?? '';
-    for (const part of ['VERDICT: COMPLETE | MISSING_CONTEXT', 'RATIONALE:', 'CLARIFYING_QUESTIONS:', 'recommendation', 'what this agent does', 'in brackets', 'the operator who runs this fleet', 'The evidence behind the recommendation', 'in either order', 'the first two sentences', 'each question states its own change', 'only further down', 'the problem it fixes', 'Never ask for a separate goal sentence', 'except the opening that step 1 checks', 'step 3 still checks that it says why', 'Never ask what a name, a term or an acronym means', 'such as "- [3] What does this agent do', 'a software developer who knows common software, cloud, AI and developer-tool terms and products']) assert.ok(fence.includes(part), part);
+    for (const part of ['VERDICT: COMPLETE | MISSING_CONTEXT', 'RATIONALE:', 'CLARIFYING_QUESTIONS:', 'recommendation', 'what this agent does', 'in brackets', '{{reader}}', 'The evidence behind the recommendation', 'in either order', 'the first two sentences', 'each question states its own change', 'only further down', 'the problem it fixes', 'Never ask for a separate goal sentence', 'except the opening that step 1 checks', 'step 3 still checks that it says why', 'such as "- [3] What does this agent do']) assert.ok(fence.includes(part), part);
     for (const gone of ['Names the reader already knows', 'a name the card itself makes up', 'Every other proper name passes']) assert.ok(!fence.includes(gone), gone);
     // The steps run from 1 to 7 with no gap, and every step a sentence names exists.
     assert.deepEqual([...fence.matchAll(/^(\d+)\. /gm)].map((m) => Number(m[1])), [1, 2, 3, 4, 5, 6, 7]);

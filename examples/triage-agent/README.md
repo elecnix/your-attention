@@ -61,6 +61,26 @@ The classifier finds its own key, and this agent never reads it. The classifier 
 {"keyCommand": "cat ~/.secrets/openrouter-key"}
 ```
 
+## The person who reads the cards
+
+The classifier judges a card for one reader, and what that reader already knows changes the verdict. When a card leaves a service name unexplained, it is complete for the person who runs that service and incomplete for anyone else.
+
+Without a description, both prompts use this one: "The person works with coding agents and knows common software terms. The person knows this project only through what the card says."
+
+Write your own in a text file and name the file in `readerFile`:
+
+```json
+{"readerFile": "reader.md"}
+```
+
+Relative paths start at the directory of the config file, and `~/` is your home directory. Write the file in the third person, as sentences that begin with "The person", because the agent puts it into the prompt as it is. Say what the person does, what they already know, and what a card never needs to explain to them. A description can be as short as this one:
+
+```text
+The person is a site reliability engineer who runs the payment services these agents work on, and who knows each service and each on-call role by name. Never ask what a service name means.
+```
+
+Keep the file under 2,000 characters, with no code fence in it. The agent reads the file once at startup, so restart it after an edit.
+
 ## The local config
 
 You don't need a config file. With `--config FILE`, the agent reads FILE. Without the flag, it reads the file that `YOUR_ATTENTION_TRIAGE_EXAMPLE_CONFIG` gives, and then `~/.config/your-attention/triage-example.json`. Keep the file on your machine, outside the repository, because the PR-verdict command is your own tool. With none, it runs `vale` and `pr-context-classifier` from your `PATH`, and the PR-verdict check stays off. [triage-example.sample.json](triage-example.sample.json) lists every field:
@@ -71,6 +91,7 @@ You don't need a config file. With `--config FILE`, the agent reads FILE. Withou
 | `classifier` | `["pr-context-classifier"]` | the classifier program, then any arguments of yours. The sample sets `["pr-context-classifier", "-m", "openai/gpt-oss-120b"]`: on a day of real cards, that model gave the same verdict more often between two runs than the classifier's default, `openai/gpt-oss-20b`, and it answered every card. |
 | `valeTimeoutMs` | `30000` | how long vale may run |
 | `classifierTimeoutMs` | `150000` | how long one classifier run may take, at most 295000 |
+| `readerFile` | none | a text file that describes the person who reads the cards. See [The person who reads the cards](#the-person-who-reads-the-cards) |
 | `prVerdict.command` | none, so the check is off | the PR-verdict program, then its first arguments |
 | `prVerdict.acceptVerdicts` | `["ACCEPT"]` | the verdicts that pass the card |
 | `prVerdict.timeoutMs` | `300000` | how long the PR-verdict command may run, since it calls GitHub |
