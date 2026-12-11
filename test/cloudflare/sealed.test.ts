@@ -20,8 +20,11 @@ function dump(rt: ReturnType<typeof runtime>): string {
   const rows = tables.flatMap(({ name }) => {
     try { return [name, JSON.stringify(rt.db.prepare(`SELECT * FROM "${name}"`).all())]; } catch { return [name]; }
   });
+  // A table's dump holds each row's value as a JSON string, so its inner quotes arrive escaped. The values are read as
+  // the text they are as well, which is what a search for a field name like `"d":"` needs.
+  const values = (rt.db.prepare('SELECT value FROM docs').all() as { value: string }[]).map((r) => r.value);
   const files = [...rt.blobs.entries()].map(([k, v]) => `${k} ${v.type} ${Buffer.from(v.bytes).toString('latin1')}`);
-  return [...rows, ...files].join('\n');
+  return [...rows, ...values, ...files].join('\n');
 }
 
 /** The readable fields SPEC.md lists under "Sealed rows and readable rows", by where they sit. A field a change adds
