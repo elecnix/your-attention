@@ -1761,18 +1761,21 @@ export function BroadcastForm({ card, cards = [], presence = {}, guidance, onDon
   const [allOn, setAllOn] = React.useState(true);
   const [flipped, setFlipped] = React.useState(() => new Set());
   const ticked = (a) => allOn !== flipped.has(a);
-  const picked = online.filter(ticked);
+  // An agent the person unticked stays in the list after it goes offline, unticked and marked offline, so the choice stays
+  // on screen and can be undone. Ticking it again drops the row, since an agent that left and is ticked has nothing to show.
+  const listed = [...online, ...(allOn ? [...flipped].filter((a) => !online.includes(a)).sort() : [])];
+  const picked = listed.filter(ticked);
   // Every listed agent ticked is the answer of everyone the inbox knows, offline ones included, so it names none.
   const allTicked = allOn && flipped.size === 0;
   // Ticking or unticking the last agent by hand sets the mode as the All agents box would, so a newcomer joins the same way.
   const toggle = (a) => {
     const n = new Set(flipped);
     n.has(a) ? n.delete(a) : n.add(a);
-    const count = online.filter((x) => allOn !== n.has(x)).length;
-    if (count === 0 || count === online.length) { setAllOn(count > 0); setFlipped(new Set()); } else setFlipped(n);
+    const count = listed.filter((x) => allOn !== n.has(x)).length;
+    if (count === 0 || count === listed.length) { setAllOn(count > 0); setFlipped(new Set()); } else setFlipped(n);
   };
   const allRef = React.useRef(null);
-  React.useEffect(() => { if (allRef.current) allRef.current.indeterminate = picked.length > 0 && picked.length < online.length; });
+  React.useEffect(() => { if (allRef.current) allRef.current.indeterminate = picked.length > 0 && picked.length < listed.length; });
   // The comment draft belongs to the card, as on an HTML card.
   const draftKey = `draft:${card.id}:comment`;
   const [comment, setComment] = React.useState(() => store.get(draftKey) || '');
@@ -1830,15 +1833,15 @@ export function BroadcastForm({ card, cards = [], presence = {}, guidance, onDon
     !noDiff && same > 0 && h('button', { type: 'button', className: 'link', onClick: () => setWhole((w) => !w) }, whole ? 'Hide the unchanged lines' : `Show the full text (${same} unchanged line${same === 1 ? '' : 's'})`),
     h('fieldset', { className: 'agents' },
       h('legend', null, `Send to ${online.length} online agent${online.length === 1 ? '' : 's'}`),
-      online.length > 1 && h('label', { className: 'all' },
-        h('input', { type: 'checkbox', ref: allRef, checked: picked.length === online.length, onChange: () => { setAllOn(picked.length < online.length); setFlipped(new Set()); } }), 'All agents'),
-      online.map((a) => {
+      listed.length > 1 && h('label', { className: 'all' },
+        h('input', { type: 'checkbox', ref: allRef, checked: picked.length === listed.length, onChange: () => { setAllOn(picked.length < listed.length); setFlipped(new Set()); } }), 'All agents'),
+      listed.map((a) => {
         const pane = paneOf(a);
         return h('div', { key: a, className: 'agent' },
-          h('label', null, h('input', { type: 'checkbox', checked: ticked(a), onChange: () => toggle(a) }), agentName(a, cards, presence)),
+          h('label', null, h('input', { type: 'checkbox', checked: ticked(a), onChange: () => toggle(a) }), agentName(a, cards, presence) + (online.includes(a) ? '' : ' (offline)')),
           pane && chip(pane));
       }),
-      h('span', { className: 'hint' }, 'Agents that are offline are not listed. With every listed agent ticked, they get the update with their next message. Otherwise they read it when they call card_guidance.'),
+      h('span', { className: 'hint' }, 'Agents that are offline are not listed, unless you unticked them. With every listed agent ticked, they get the update with their next message. Otherwise they read it when they call card_guidance.'),
       h('label', { className: 'wake' },
         h('input', { type: 'checkbox', checked: wake, onChange: (e) => setWake(e.target.checked) }), 'Wake idle sessions to send this now'),
       h('span', { className: 'hint' }, 'Unchecked, no session wakes: each agent gets the update with the next message it receives, such as an answer or a card. Checked, every session you picked hears it at once.')),

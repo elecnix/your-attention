@@ -41,8 +41,8 @@ export function terminalSource(c: Card, cards: CardSummary[], online: string[] =
     return [
       'root = Card([f])',
       `f = Form("broadcast", b, [${agents.length ? 'fa, ' : ''}fh, fw, fc])`,
-      ...(agents.length ? [`fa = FormControl(${J(`Send to ${agents.length} online agent${agents.length === 1 ? '' : 's'}`)}, CheckBoxGroup("agents", [${agents.map((a) => `CheckBoxItem(${J(agentName(a, cards, presence))}, "", ${J(a)}, true)`).join(', ')}]))`] : []),
-      `fh = TextContent(${J(`${agents.length ? '' : 'Send to 0 online agents. '}Agents that are offline are not listed. With every listed agent ticked, they get the update with their next message. Otherwise they read it when they call card_guidance.`)})`,
+      ...(agents.length ? [`fa = FormControl(${J(`Send to ${agents.filter((a) => presence[a]?.online).length} online agent${agents.filter((a) => presence[a]?.online).length === 1 ? '' : 's'}`)}, CheckBoxGroup("agents", [${agents.map((a) => `CheckBoxItem(${J(agentName(a, cards, presence) + (presence[a]?.online ? '' : ' (offline)'))}, "", ${J(a)}, true)`).join(', ')}]))`] : []),
+      `fh = TextContent(${J(`${agents.length ? '' : 'Send to 0 online agents. '}Agents that are offline are not listed, unless you unticked them. With every listed agent ticked, they get the update with their next message. Otherwise they read it when they call card_guidance.`)})`,
       `fw = FormControl("Wake idle sessions to send this now", CheckBoxGroup("wake", [CheckBoxItem("Unchecked, no session wakes: each agent gets the update with its next message", "", "wake", false)]))`,
       `fc = FormControl("Comment", TextArea("comment", ${J(c.broadcast.from ? 'Anything to tell the agent that proposed it?' : 'Anything to add?')}, 3))`,
       buttons([['Approve and send', 'approve', 'primary'], ['Reject', 'reject', 'secondary'], ['Skip for now', 'skip', 'secondary']]),
@@ -57,6 +57,15 @@ export function terminalSource(c: Card, cards: CardSummary[], online: string[] =
     ].join('\n');
   }
   return cardSource(c);
+}
+
+/**
+ * The agents a guidance card lists: those online now, and each agent the person unticked that has since gone offline, so
+ * the choice stays on screen and can be undone.
+ */
+export function listedAgents(s: Pick<InboxState, 'presence'>, picked: Record<string, boolean> = {}): string[] {
+  const online = onlineAgents(s);
+  return [...online, ...Object.keys(picked).filter((a) => picked[a] === false && !online.includes(a)).sort()];
 }
 
 /** The agents online now, as a guidance card lists them. */
@@ -367,7 +376,7 @@ export class CardView {
       doc.para([{ text: `The agent already holds ${sanitize(r.secret.name)} from "${sanitize(from)}" until ${time(r.secret.expiresAt)}: a value you send here replaces it.`, style: st.warn }]);
     }
 
-    const result = parse(terminalSource(card.bodyFallback ? { ...card, body: card.bodyFallback.body } : card, s.cards, onlineAgents(s), s.presence));
+    const result = parse(terminalSource(card.bodyFallback ? { ...card, body: card.bodyFallback.body } : card, s.cards, listedAgents(s, (this.store.get('broadcast', 'agents') ?? {}) as Record<string, boolean>), s.presence));
     if (!result) doc.para([{ text: 'Loading the form…', style: st.dim }]);
     else {
       this.renderer = new BodyRenderer(doc, ctx);

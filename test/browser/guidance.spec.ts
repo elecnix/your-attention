@@ -118,7 +118,7 @@ test('the card lists only the agents online now, all ticked, out of many that co
   await expect(agents.locator('legend')).toHaveText('Send to 3 online agents');
   await expect(agents.locator('.agent input[type=checkbox]')).toHaveCount(3);
   await expect(agents.locator('.agent input[type=checkbox]:checked')).toHaveCount(3);
-  await expect(agents).toContainText('Agents that are offline are not listed. With every listed agent ticked, they get the update with their next message. Otherwise they read it when they call card_guidance.');
+  await expect(agents).toContainText('Agents that are offline are not listed, unless you unticked them. With every listed agent ticked, they get the update with their next message. Otherwise they read it when they call card_guidance.');
   await expect(agents).not.toContainText('s-gone-');
   // The proposing agent's message says why, above the diff.
   await expect(page.locator('.broadcast .broadcast-message')).toHaveText('Adds a rule the last four cards needed.');
@@ -140,6 +140,23 @@ test('unticking one agent sends the ticked ones, so an offline agent is not queu
   await page.getByRole('button', { name: 'Approve and send' }).click();
   await expect.poll(async () => (await inbox.state()).answers[card.id]?.values['agents']).toEqual(['s-t-1']);
   live.forEach((l) => l.stop());
+});
+
+test('an agent unticked and then offline stays listed, unticked and marked offline, and the answer excludes it', async ({ page }) => {
+  const live = ['s-u-1', 's-u-2'].map((a) => inbox.listen(a));
+  const presence = async () => ((await inbox.state()) as unknown as { presence: Record<string, { online: boolean }> }).presence;
+  await expect.poll(async () => Object.entries(await presence()).filter(([a, p]) => a.startsWith('s-u-') && p.online).length).toBe(2);
+  const card = await inbox.agent.proposeGuidance('Always attach a screenshot.', { message: 'Adds a rule.', agent: 's-u-1' });
+  await inbox.open(page);
+  const row = page.locator('.broadcast .agent', { hasText: 's-u-2' });
+  await row.locator('input[type=checkbox]').uncheck();
+  live[1]!.stop();
+  await expect.poll(async () => (await presence())['s-u-2']?.online).toBe(false);
+  await expect(row).toContainText('(offline)');
+  await expect(row.locator('input[type=checkbox]')).not.toBeChecked();
+  await page.getByRole('button', { name: 'Approve and send' }).click();
+  await expect.poll(async () => (await inbox.state()).answers[card.id]?.values['agents']).toEqual(['s-u-1']);
+  live[0]!.stop();
 });
 
 test('one checkbox sets whether the update wakes idle sessions: unchecked by default, and its label says what unchecked means', async ({ page }) => {
