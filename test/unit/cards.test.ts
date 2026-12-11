@@ -299,7 +299,7 @@ describe('guidance', () => {
     const card = inbox.proposeGuidance('Always include a diff.', 'Adds a rule the last four cards needed.');
     assert.equal(card.broadcast?.agents, undefined, 'the page lists the online agents from live presence');
     assert.equal(inbox.guidance().version, DEFAULT_GUIDANCE_VERSION, 'nothing changes before approval');
-    await inbox.answer(card.id, { values: { choice: 'approve', agents: ['s1'] } });
+    await inbox.answer(card.id, { values: { choice: 'approve', agents: ['s1'], wake: true } });
     assert.equal(inbox.guidance().text, 'Always include a diff.');
     assert.equal(a.filter((e) => e.type === 'guidance').length, 1);
     assert.equal(b.filter((e) => e.type === 'guidance').length, 0);
@@ -376,7 +376,7 @@ describe('guidance', () => {
     for (const a of ['s1', 's2', 's3']) inbox.connect(agent, a, (e) => heard[a]!.push(e));
     const card = inbox.proposeGuidance('Always include a diff.', 'Adds a rule the last four cards needed.', { caller: agent, agent: 's1' });
     assert.equal(inbox.getCard(card.id).broadcast?.agents, undefined, 'the stored card keeps no list of agents');
-    await inbox.answer(card.id, { values: { choice: 'approve', agents: ['s1', 's2', 'gone-0'] } });
+    await inbox.answer(card.id, { values: { choice: 'approve', agents: ['s1', 's2', 'gone-0'], wake: true } });
     assert.deepEqual(Object.entries(heard).map(([a, evs]) => [a, evs.filter((e) => e.type === 'guidance').length]), [['s1', 1], ['s2', 1], ['s3', 0]]);
     assert.equal(JSON.stringify(inbox.getCard(card.id)).includes('gone-'), false, 'nothing about the offline agents is stored on the card');
   });
@@ -386,7 +386,7 @@ describe('guidance', () => {
     const heard: AgentEvent[] = [];
     const card = inbox.proposeGuidance('Always include a diff.', 'Adds a rule the last four cards needed.');
     inbox.connect(agent, 'late', (e) => heard.push(e));
-    await inbox.answer(card.id, { values: { choice: 'approve' } });
+    await inbox.answer(card.id, { values: { choice: 'approve', wake: true } });
     assert.equal(heard.filter((e) => e.type === 'guidance').length, 1);
   });
 

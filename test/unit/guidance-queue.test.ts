@@ -1,0 +1,321 @@
+// An update to the guidance wakes no session unless the person asks. It waits in a queue for each agent it reaches,
+// and rides in the same event as the next message that agent gets: an answer, a card the person sent, a return, advice
+// or a notice about a card that changed hands. The agent's acknowledgment of that message ends the queue, so a socket
+// that died with the event loses nothing.
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import type { AgentEvent } from '../../src/core/types.ts';
+import { agent, httpInbox, owner, setup } from './fixture.ts';
+
+type Fixture = ReturnType<typeof setup>;
+
+/** Approve a proposal of one new rule, with the checkbox as the page sends it. */
+async function approve(s: Fixture, values: Record<string, unknown>, rule = 'Name the repository.'): Promise<void> {
+  const base = s.inbox.guidance().text;
+  const card = s.inbox.proposeGuidance([{ old: base.split('\n')[0]!, new: `${base.split('\n')[0]}\n${rule}` }], 'Adds a rule.', { caller: agent, agent: 'proposer' });
+  await s.inbox.answer(card.id, { values: { choice: 'approve', ...values }, by: owner });
+}
+
+const ofType = <T extends AgentEvent['type']>(events: AgentEvent[], type: T): Extract<AgentEvent, { type: T }>[] => events.filter((e): e is Extract<AgentEvent, { type: T }> => e.type === type);
+
+/** Post a card as `who`, answer it as the person, and return the answer events `who` received. */
+async function answerOne(s: Fixture, who: string, id: string): Promise<Extract<AgentEvent, { type: 'answer' }>> {
+  s.inbox.postCard(agent, { id, agent: who, title: 'Which one?' });
+  await s.inbox.answer(id, { values: {}, comment: 'go' });
+  const got = ofType(s.events, 'answer').find((e) => e.card.id === id);
+  assert.ok(got, 'the answer reached the stream');
+  return got;
+}
+
+describe('guidance that does not wake a session', () => {
+  it('sends no event to a connected agent when the approval asks no wake', async () => {
+    const s = setup();
+    s.connect('claude:s1');
+    await approve(s, { agents: ['claude:s1'] });
+    assert.equal(ofType(s.events, 'guidance').length, 0, 'a low update wakes nobody');
+  });
+
+  it('says in its outcome how many agents it queued for, and that each gets it with its next message', async () => {
+    const s = setup();
+    s.connect('claude:s1');
+    s.connect('claude:s2');
+    const base = s.inbox.guidance().text;
+    const card = s.inbox.proposeGuidance([{ old: base.split('\n')[0]!, new: `${base.split('\n')[0]}\nOne more.` }], 'Adds a rule.', { caller: agent, agent: 'proposer' });
+    await s.inbox.answer(card.id, { values: { choice: 'approve' }, by: owner });
+    const version = s.inbox.guidance().version;
+    assert.equal(s.inbox.getCard(card.id).closed?.outcome, `Queued guidance version ${version} for 2 agents: each gets it with its next message.`);
+  });
+
+  it('says it sent the update now when the person asked to wake sessions', async () => {
+    const s = setup();
+    s.connect('claude:s1');
+    const base = s.inbox.guidance().text;
+    const card = s.inbox.proposeGuidance([{ old: base.split('\n')[0]!, new: `${base.split('\n')[0]}\nOne more.` }], 'Adds a rule.', { caller: agent, agent: 'proposer' });
+    await s.inbox.answer(card.id, { values: { choice: 'approve', wake: true }, by: owner });
+    assert.equal(s.inbox.getCard(card.id).closed?.outcome, `Sent guidance version ${s.inbox.guidance().version} to 1 agent now.`);
+    assert.equal(ofType(s.events, 'guidance').length, 1);
+  });
+
+  it('wakes only when wake is true: no value, false, and the string "true" all queue', async () => {
+    for (const values of [{}, { wake: false }, { wake: 'true' }, { wake: ['true'] }]) {
+      const s = setup();
+      s.connect('claude:s1');
+      await approve(s, values);
+      assert.equal(ofType(s.events, 'guidance').length, 0, JSON.stringify(values));
+      assert.notEqual(s.inbox.guidance().wake, true, JSON.stringify(values));
+    }
+  });
+
+  it('stores wake with the version, and the hello says whether the newest version wakes', async () => {
+    const s = setup();
+    await approve(s, { wake: true });
+    assert.equal(s.inbox.guidance().wake, true);
+    const heard: AgentEvent[] = [];
+    s.inbox.connect(agent, 'late', (e) => heard.push(e));
+    const hello = heard.find((e) => e.type === 'hello');
+    assert.deepEqual(hello?.type === 'hello' ? [hello.guidance, hello.guidanceWake] : undefined, [s.inbox.guidance().version, true]);
+    await approve(s, {}, 'Another.');
+    const again: AgentEvent[] = [];
+    s.inbox.connect(agent, 'later', (e) => again.push(e));
+    const next = again.find((e) => e.type === 'hello');
+    assert.deepEqual(next?.type === 'hello' ? [next.guidance, next.guidanceWake] : undefined, [s.inbox.guidance().version, false]);
+  });
+});
+
+describe('the next message carries the queued guidance', () => {
+  it('rides in the same answer event, with the newest text', async () => {
+    const s = setup();
+    s.connect('claude:s1');
+    await approve(s, { agents: ['claude:s1'] });
+    const got = await answerOne(s, 'claude:s1', 'c-bundle');
+    assert.equal(got.guidance?.version, s.inbox.guidance().version);
+    assert.match(got.guidance?.text ?? '', /Name the repository\./);
+    assert.equal(ofType(s.events, 'guidance').length, 0, 'never as a second event');
+  });
+
+  it('carries only the newest version when two updates queued', async () => {
+    const s = setup();
+    s.connect('claude:s1');
+    await approve(s, { agents: ['claude:s1'] }, 'First rule.');
+    await approve(s, { agents: ['claude:s1'] }, 'Second rule.');
+    const got = await answerOne(s, 'claude:s1', 'c-two');
+    assert.ok(/First rule\./.test(got.guidance?.text ?? '') && /Second rule\./.test(got.guidance?.text ?? ''));
+    assert.equal(got.guidance?.version, s.inbox.guidance().version);
+  });
+
+  it('carries it again until the agent acknowledges the message, then never again', async () => {
+    const s = setup();
+    s.connect('claude:s1');
+    await approve(s, { agents: ['claude:s1'] });
+    const first = await answerOne(s, 'claude:s1', 'c-one');
+    assert.ok(first.guidance);
+    // A second message before any acknowledgment still carries it: the socket may have died with the first.
+    const second = await answerOne(s, 'claude:s1', 'c-two');
+    assert.equal(second.guidance?.version, first.guidance.version);
+    // An acknowledgment of a message that carried nothing clears nothing, and one of a carrier clears the queue.
+    s.inbox.ack(agent, 'c-one');
+    const third = await answerOne(s, 'claude:s1', 'c-three');
+    assert.equal(third.guidance, undefined);
+  });
+
+  it('keeps the queue when only an older message that carried nothing is acknowledged', async () => {
+    const s = setup();
+    s.connect('claude:s1');
+    s.inbox.postCard(agent, { id: 'c-early', agent: 'claude:s1', title: 'Early' });
+    await s.inbox.answer('c-early', { values: {}, comment: 'go' });
+    await approve(s, { agents: ['claude:s1'] });
+    s.inbox.ack(agent, 'c-early');
+    const got = await answerOne(s, 'claude:s1', 'c-after');
+    assert.ok(got.guidance, 'the early message carried no guidance, so its acknowledgment ends nothing');
+  });
+
+  it('queues for a picked agent that is offline, and delivers it with that agent\'s first message', async () => {
+    const s = setup();
+    await approve(s, { agents: ['claude:away'] });
+    s.connect('claude:away');
+    assert.equal(ofType(s.events, 'guidance').length, 0, 'connecting wakes nothing');
+    const got = await answerOne(s, 'claude:away', 'c-away');
+    assert.ok(got.guidance);
+  });
+
+  it('leaves an agent that was not picked alone', async () => {
+    const s = setup();
+    s.connect('claude:other');
+    await approve(s, { agents: ['claude:picked'] });
+    const got = await answerOne(s, 'claude:other', 'c-other');
+    assert.equal(got.guidance, undefined);
+  });
+
+  it('gives an offline agent that was not picked nothing, even after it connects', async () => {
+    const s = setup();
+    await approve(s, { agents: ['claude:picked'] });
+    s.connect('claude:unpicked');
+    const got = await answerOne(s, 'claude:unpicked', 'c-unpicked');
+    assert.equal(got.guidance, undefined);
+    assert.equal(ofType(s.events, 'guidance').length, 0);
+  });
+
+  it('carries it on a card the person sent', async () => {
+    const s = setup();
+    s.connect('claude:s1');
+    await approve(s, { agents: ['claude:s1'] });
+    await s.inbox.sendCard(owner, { agent: 'claude:s1', text: 'Rebase before you deploy.' });
+    const card = ofType(s.events, 'card')[0];
+    assert.equal(card?.guidance?.version, s.inbox.guidance().version);
+    s.inbox.ackSent(agent, card!.card.id, { agent: 'claude:s1' });
+    await s.inbox.sendCard(owner, { agent: 'claude:s1', text: 'And push it.' });
+    assert.equal(ofType(s.events, 'card')[1]?.guidance, undefined, 'the acknowledgment ended the queue');
+  });
+
+  it('never rides on a hello, whose guidance stays the version number', async () => {
+    const s = setup();
+    await approve(s, { agents: ['claude:s1'] });
+    s.connect('claude:s1');
+    const hello = s.events.find((e) => e.type === 'hello');
+    assert.equal(typeof (hello?.type === 'hello' ? hello.guidance : undefined), 'number');
+  });
+
+  it('keeps a client of the previous release fetching: its comparison on two hellos of this inbox still finds the newer version', async () => {
+    // The comparison src/client.ts made before this change, kept verbatim: the first hello sets the version the client
+    // starts from, and a later hello fetches when it names a newer one. It reads `hello.guidance` as a number.
+    const released = (known: number | undefined, ev: { guidance: number }): { known: number | undefined; fetch: boolean } => {
+      if (known === undefined) return { known: ev.guidance, fetch: false };
+      return { known, fetch: !(ev.guidance <= known) };
+    };
+    const s = setup();
+    s.inbox.connect(agent, 'old', (e) => s.events.push(e));
+    await approve(s, {}, 'Queued rule.');
+    s.inbox.connect(agent, 'old', (e) => s.events.push(e));
+    const hellos = s.events.filter((e): e is Extract<AgentEvent, { type: 'hello' }> => e.type === 'hello');
+    assert.equal(hellos.length, 2);
+    const first = released(undefined, hellos[0]!);
+    assert.equal(first.fetch, false);
+    assert.equal(first.known, hellos[0]!.guidance);
+    assert.equal(released(first.known, hellos[1]!).fetch, true, 'the newer version makes the released client fetch');
+  });
+});
+
+describe('agents the inbox knows but that are offline', () => {
+  /** An agent that connected and left, so the inbox keeps its presence row. */
+  const seenOnce = (s: Fixture, id: string): void => { s.inbox.connect(agent, id, () => {})(); };
+
+  it('queues for an offline agent with a presence row when the answer names no agents, and delivers with its next message', async () => {
+    const s = setup();
+    seenOnce(s, 'claude:gone');
+    await approve(s, {});
+    assert.equal(ofType(s.events, 'guidance').length, 0);
+    s.connect('claude:gone');
+    assert.equal(ofType(s.events, 'guidance').length, 0, 'connecting wakes nothing');
+    const got = await answerOne(s, 'claude:gone', 'c-gone');
+    assert.ok(got.guidance, 'the first message after it connects carries the update');
+  });
+
+  it('gives an offline agent left unticked in a partial pick nothing', async () => {
+    const s = setup();
+    seenOnce(s, 'claude:gone');
+    await approve(s, { agents: ['claude:other'] });
+    s.connect('claude:gone');
+    const got = await answerOne(s, 'claude:gone', 'c-unticked');
+    assert.equal(got.guidance, undefined);
+  });
+
+  it('drops a record with the presence row it belongs to', async () => {
+    const s = setup();
+    seenOnce(s, 'claude:gone');
+    await approve(s, {});
+    assert.ok((s.inbox as unknown as { store: { get(c: string, id: string): unknown } }).store.get('guidanceq', 'claude:gone'));
+    // The first sweep ends the presence after its grace, the second deletes the row of an agent gone this long.
+    s.clock.advance(40 * 24 * 3600 * 1000);
+    s.inbox.sweep();
+    s.clock.advance(40 * 24 * 3600 * 1000);
+    s.inbox.sweep();
+    assert.equal((s.inbox as unknown as { store: { get(c: string, id: string): unknown } }).store.get('guidanceq', 'claude:gone'), undefined);
+  });
+
+  it('marks the hello of an agent with no presence row as fresh, and a returning agent\'s as not', () => {
+    const s = setup();
+    const first: AgentEvent[] = [];
+    s.inbox.connect(agent, 'claude:new', (e) => first.push(e))();
+    const again: AgentEvent[] = [];
+    s.inbox.connect(agent, 'claude:new', (e) => again.push(e));
+    const hello = (evs: AgentEvent[]) => evs.find((e): e is Extract<AgentEvent, { type: 'hello' }> => e.type === 'hello');
+    assert.equal(hello(first)?.guidanceFresh, true);
+    assert.equal(hello(again)?.guidanceFresh, undefined);
+  });
+});
+
+describe('a high update', () => {
+  it('goes to the connected agents at once, and clears what was queued for them', async () => {
+    const s = setup();
+    s.connect('claude:s1');
+    await approve(s, { agents: ['claude:s1'] }, 'Queued rule.');
+    await approve(s, { agents: ['claude:s1'], wake: true }, 'Urgent rule.');
+    assert.equal(ofType(s.events, 'guidance').length, 1);
+    const got = await answerOne(s, 'claude:s1', 'c-high');
+    assert.equal(got.guidance, undefined, 'the agent already heard the newest version');
+  });
+});
+
+describe('reading the guidance', () => {
+  it('always answers the newest, and an agent that reads it holds it', async () => {
+    const s = setup();
+    s.connect('claude:s1');
+    await approve(s, { agents: ['claude:s1'] });
+    const read = s.inbox.cardGuidance('claude:s1');
+    assert.match(read.text, /Name the repository\./);
+    const got = await answerOne(s, 'claude:s1', 'c-read');
+    assert.equal(got.guidance, undefined, 'no copy follows a read');
+  });
+
+  it('answers the newest to a caller that names no agent, and leaves the queue', async () => {
+    const s = setup();
+    s.connect('claude:s1');
+    await approve(s, { agents: ['claude:s1'] });
+    assert.match(s.inbox.cardGuidance().text, /Name the repository\./);
+    const got = await answerOne(s, 'claude:s1', 'c-anon');
+    assert.ok(got.guidance);
+  });
+});
+
+describe('the invariant', () => {
+  it('never moves a picked agent past what it was sent: an acknowledgment of a message the queue never rode on changes nothing', async () => {
+    const s = setup();
+    s.connect('claude:s1');
+    await approve(s, { agents: ['claude:s1'] });
+    // The queue has not been sent yet, so an acknowledgment of any card cannot end it.
+    s.inbox.postCard(agent, { id: 'c-x', agent: 'claude:s9', title: 'Elsewhere' });
+    await s.inbox.answer('c-x', { values: {} });
+    s.inbox.ack(agent, 'c-x');
+    const got = await answerOne(s, 'claude:s1', 'c-y');
+    assert.ok(got.guidance);
+  });
+
+  it('a newer approval resets the carriers, so the acknowledgment of an older one clears nothing', async () => {
+    const s = setup();
+    s.connect('claude:s1');
+    await approve(s, { agents: ['claude:s1'] }, 'First rule.');
+    const old = await answerOne(s, 'claude:s1', 'c-old');
+    assert.ok(old.guidance);
+    await approve(s, { agents: ['claude:s1'] }, 'Second rule.');
+    s.inbox.ack(agent, 'c-old');
+    const next = await answerOne(s, 'claude:s1', 'c-new');
+    assert.match(next.guidance?.text ?? '', /Second rule\./);
+  });
+});
+
+describe('GET /v1/guidance?agent=', () => {
+  it('ends the record of an agent that names itself, and of no other', async () => {
+    const h = await httpInbox();
+    const events: AgentEvent[] = [];
+    // Alice is connected under another token than the two the HTTP handler knows.
+    h.inbox.connect(agent, 'alice', (e) => events.push(e));
+    const base = h.inbox.guidance().text;
+    const card = h.inbox.proposeGuidance([{ old: base.split('\n')[0]!, new: `${base.split('\n')[0]}\nOne more.` }], 'Adds a rule.', { caller: agent, agent: 'proposer' });
+    await h.inbox.answer(card.id, { values: { choice: 'approve', agents: ['alice'] }, by: owner });
+    // Another agent's token names alice: the read answers, and her record stays.
+    assert.equal((await h.call('GET', '/v1/guidance?agent=alice', { token: h.agentB })).status, 200);
+    h.inbox.postCard(agent, { id: 'c-a', agent: 'alice', title: 'Which?' });
+    await h.inbox.answer('c-a', { values: {} });
+    assert.ok((events.find((e) => e.type === 'answer') as Extract<AgentEvent, { type: 'answer' }> | undefined)?.guidance, 'her next message still carries the update');
+  });
+});

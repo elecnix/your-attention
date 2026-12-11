@@ -313,7 +313,8 @@ describe('a guidance card', () => {
     const { text, s } = draw(proposal, presence);
     const shown = text();
     assert.match(shown, /Send to 2 online agents/);
-    assert.match(shown, /Offline agents get the new guidance when they reconnect, or when they\s+call card_guidance\./);
+    assert.match(shown, /Agents\s+that\s+are\s+offline\s+are\s+not\s+listed\./);
+    assert.match(shown, /Wake idle sessions to send this now/);
     assert.doesNotMatch(shown, /gone-/);
     assert.deepEqual(onlineAgents(s), ['s1', 's2'], 'the answer goes to these, less any the person unticks');
   });

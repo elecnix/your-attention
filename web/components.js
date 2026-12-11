@@ -1821,6 +1821,8 @@ export function BroadcastForm({ card, cards = [], presence = {}, guidance, onDon
   const [flipped, setFlipped] = React.useState(() => new Set());
   const ticked = (a) => allOn !== flipped.has(a);
   const picked = online.filter(ticked);
+  // Every listed agent ticked is the answer of everyone the inbox knows, offline ones included, so it names none.
+  const allTicked = allOn && flipped.size === 0;
   // Ticking or unticking the last agent by hand sets the mode as the All agents box would, so a newcomer joins the same way.
   const toggle = (a) => {
     const n = new Set(flipped);
@@ -1834,6 +1836,8 @@ export function BroadcastForm({ card, cards = [], presence = {}, guidance, onDon
   const draftKey = `draft:${card.id}:comment`;
   const [comment, setComment] = React.useState(() => store.get(draftKey) || '');
   const [whole, setWhole] = React.useState(false);
+  // Unticked, the update waits and goes out with each agent's next message. Ticked, it wakes idle sessions now.
+  const [wake, setWake] = React.useState(false);
   const [error, setError] = React.useState(null);
   const current = guidance || b.base || { text: '', version: 0 };
   // A proposal of edits arrives with its text derived from the guidance stored now, so only a whole new text can miss
@@ -1850,7 +1854,7 @@ export function BroadcastForm({ card, cards = [], presence = {}, guidance, onDon
   async function send(choice) {
     setError(null);
     try {
-      const res = await api(`${BASE}v1/cards/${card.id}/answer`, { values: { choice, agents: picked }, comment: comment.trim() });
+      const res = await api(`${BASE}v1/cards/${card.id}/answer`, { values: allTicked ? { choice, wake } : { choice, agents: picked, wake }, comment: comment.trim() });
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.status);
       store.del(draftKey);
       onDone();
@@ -1893,7 +1897,10 @@ export function BroadcastForm({ card, cards = [], presence = {}, guidance, onDon
           h('label', null, h('input', { type: 'checkbox', checked: ticked(a), onChange: () => toggle(a) }), agentName(a, cards, presence)),
           pane && chip(pane));
       }),
-      h('span', { className: 'hint' }, 'Offline agents get the new guidance when they reconnect, or when they call card_guidance.')),
+      h('span', { className: 'hint' }, 'Agents that are offline are not listed. With every listed agent ticked, they get the update with their next message. Otherwise they read it when they call card_guidance.'),
+      h('label', { className: 'wake' },
+        h('input', { type: 'checkbox', checked: wake, onChange: (e) => setWake(e.target.checked) }), 'Wake idle sessions to send this now'),
+      h('span', { className: 'hint' }, 'Unchecked, no session wakes: each agent gets the update with the next message it receives, such as an answer or a card. Checked, every session you picked hears it at once.')),
     h('div', { className: 'html-answer' },
       h('label', null, 'Comment', h('textarea', { rows: 3, value: comment, placeholder: b.from ? 'Anything to tell the agent that proposed it?' : 'Anything to add?', onChange: (e) => { setComment(e.target.value); store.set(draftKey, e.target.value); } })),
       h('div', { className: 'html-answer-actions' },

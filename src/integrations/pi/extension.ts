@@ -4,7 +4,7 @@
 import os from 'node:os';
 import { machineOriginOrNone } from '../../node/machine-key.ts';
 import { Type } from 'typebox';
-import { Client, describeAdvice, describeAnswer, describeHandedOver, describeOpenCards, describeReassigned, describeReturned, describeSentCard, loadConfig, NO_INBOX, waitForConfig } from '../../client.ts';
+import { Client, describeAdvice, describeAnswer, describeBundledGuidance, describeHandedOver, describeOpenCards, describeReassigned, describeReturned, describeSentCard, loadConfig, NO_INBOX, waitForConfig } from '../../client.ts';
 import type { NewCard } from '../../core/types.ts';
 import { sealedFields } from '../../core/sealed.ts';
 import { herdrPlace, workspaceWatch } from '../herdr/place.ts';
@@ -297,7 +297,7 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
         const received = await secrets.receiveDetail(ev.card, ev.answer, delivery?.state);
         let sealed = received.text;
         if (received.granted.length && delivery?.text) sealed += `\n${delivery.text}`;
-        const what = `The person answered card "${ev.card.title}" (id ${ev.card.id}):\n${describeAnswer(ev.card, ev.answer, await saveAnswerImages(client, agent, ev.answer))}${sealed ? `\n${sealed}` : ''}${describeOpenCards(ev.openCards)}`;
+        const what = `The person answered card "${ev.card.title}" (id ${ev.card.id}):\n${describeAnswer(ev.card, ev.answer, await saveAnswerImages(client, agent, ev.answer))}${sealed ? `\n${sealed}` : ''}${describeOpenCards(ev.openCards)}${describeBundledGuidance(ev.guidance)}`;
         const text = `[your-attention answer ${ev.id}] ${what}`;
         // Steer by default; a follow-up queues behind the turn when the person asked for one. pi ignores the choice while
         // nothing streams, and a turn that starts in the meantime needs one.

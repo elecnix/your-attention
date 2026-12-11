@@ -6,7 +6,7 @@
 // The plugin takes that Zod as an argument, so this package needs no Zod of its own.
 import os from 'node:os';
 import { machineOriginOrNone } from '../../node/machine-key.ts';
-import { Client, describeAdvice, describeAnswer, describeHandedOver, describeOpenCards, describeReassigned, describeReturned, describeSentCard, loadConfig, NO_INBOX, waitForConfig } from '../../client.ts';
+import { Client, describeAdvice, describeAnswer, describeBundledGuidance, describeHandedOver, describeOpenCards, describeReassigned, describeReturned, describeSentCard, loadConfig, NO_INBOX, waitForConfig } from '../../client.ts';
 import type { AgentEvent, Origin } from '../../core/types.ts';
 import { herdrPlace, workspaceWatch } from '../herdr/place.ts';
 import { runTool } from '../run-tool.ts';
@@ -155,7 +155,7 @@ export function createPlugin(z: unknown) {
         if (ev.type !== 'answer') return;
         pending.set(ev.id, () => box.ack(ev.card.id).then(() => secrets.consumed(ev.card.id)));
         const sealed = await secrets.receive(ev.card, ev.answer);
-        const what = `The person answered card "${ev.card.title}" (id ${ev.card.id}):\n${describeAnswer(ev.card, ev.answer, await saveAnswerImages(box, agentOf(session), ev.answer))}${sealed ? `\n${sealed}` : ''}${describeOpenCards(ev.openCards)}`;
+        const what = `The person answered card "${ev.card.title}" (id ${ev.card.id}):\n${describeAnswer(ev.card, ev.answer, await saveAnswerImages(box, agentOf(session), ev.answer))}${sealed ? `\n${sealed}` : ''}${describeOpenCards(ev.openCards)}${describeBundledGuidance(ev.guidance)}`;
         await send(session, `[your-attention answer ${ev.id}] ${what}`);
       }, stop.signal, 'auto', { origin: () => ({ harness: 'opencode', session, host: os.hostname(), ...machineOriginOrNone(), herdrPane: process.env['HERDR_PANE_ID'], ...(workspaceOf() ? { herdrWorkspace: workspaceOf() } : {}) }) }).catch(() => {});
     };

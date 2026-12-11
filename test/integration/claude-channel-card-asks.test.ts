@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { Client as McpClient } from '@modelcontextprotocol/sdk/client/index.js';
+import { Client } from '../../src/client.ts';
 import { connectChannel } from './channel-harness.ts';
 import { callAt, start, until, type Harness } from './harness.ts';
 
@@ -27,6 +28,12 @@ const channel = (): Promise<McpClient> => connectChannel(h, SESSION, { YOUR_ATTE
 
 before(async () => {
   h = await start();
+  // The inbox hands a session it has not seen before the newest guidance as it starts, and that push would count as
+  // activity. This session was seen once already, so its channel starts quiet, as a resumed one does.
+  const first = h.listen(new Client({ url: h.server.url, token: h.agentToken }), `claude:${SESSION}`);
+  await until(() => first.events.find((e) => e.type === 'hello'));
+  first.stop();
+  await first.ended;
   file = path.join(h.home, 'claude', `${SESSION}.card-ask`);
   mcp = await channel();
 });
