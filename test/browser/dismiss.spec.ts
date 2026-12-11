@@ -10,6 +10,10 @@ const cardDetail = (id: string) => inbox.detail(id);
 
 test('a comment and a pick are recorded, then Dismiss moves the card to Sent and tells the agent nothing', async ({ page }) => {
   const heard = inbox.listen('s-dismiss');
+  // A session the inbox has not seen before is handed the newest guidance as it starts. The stream must have it before
+  // the card is posted, so that everything it hears afterwards is what the dismissal leaks.
+  await expect.poll(() => heard.events.some((e) => e.type === 'guidance')).toBe(true);
+  const atStart = heard.events.length;
   await inbox.agent.post({ id: 'plan', agent: 's-dismiss', title: 'Pick a plan', text: 'Pick the size that fits.', priority: 'now', options: [{ id: 'o1', label: 'Small' }, { id: 'o2', label: 'Large' }] });
   await inbox.open(page);
   await page.locator('.q', { hasText: 'Pick a plan' }).click();
@@ -28,10 +32,10 @@ test('a comment and a pick are recorded, then Dismiss moves the card to Sent and
   expect(stored.card.closed?.kind).toBe('dismissed');
   expect(stored.card.closed?.draft?.comment).toBe('Changed my mind about this.');
   expect(stored.answer).toBeUndefined();
-  // The agent's stream heard no answer, no event and no new turn. The guidance a new session gets as it starts is not one.
+  // The agent's stream heard no answer, no event and no new turn.
   await page.waitForTimeout(1500);
   // A beat is the stream saying it is alive, so it is not the leak this test looks for.
-  expect(heard.events.filter((e) => e.type !== 'hello' && (e.type as string) !== 'beat' && e.type !== 'guidance')).toEqual([]);
+  expect(heard.events.slice(atStart).filter((e) => e.type !== 'hello' && (e.type as string) !== 'beat')).toEqual([]);
 });
 
 test('a card stored with replies lists no Agent replied group, and dismissing it keeps the replies', async ({ page }) => {
