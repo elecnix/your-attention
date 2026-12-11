@@ -501,7 +501,7 @@ describe('the example triage agent reads its local config', () => {
     const file = path.join(dir, 'policy.json');
     fs.writeFileSync(file, JSON.stringify({ policy: { classifierMissingContext: 'advise', linksNotClickable: 'advise', prVerdictBlockBelow: 0.3 }, maxReturns: 5 }));
     const cfg = loadConfig(file);
-    assert.deepEqual(cfg.policy, { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'advise', linksNotClickable: 'advise', topicsApartFromQuestions: 'block', answersTriageInCard: 'block', prVerdictBlockBelow: 0.3, prStatusBroken: 'block', prStatusRunning: 'block', prStatusChangesRequested: 'advise' });
+    assert.deepEqual(cfg.policy, { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'advise', linksNotClickable: 'advise', topicsApartFromQuestions: 'block', answersTriageInCard: 'block', titleTooLong: 'block', prVerdictBlockBelow: 0.3, prStatusBroken: 'block', prStatusRunning: 'block', prStatusChangesRequested: 'advise' });
     assert.equal(cfg.maxReturns, 5);
   });
 
@@ -958,12 +958,41 @@ describe('the example triage agent checks that each topic sits with its question
     const pushedBack = { pushback: [{ id: 'p1', at: 1, kind: 'advice', by: 'Triage', reason: 'PR verdict, advice:\nPUSHBACK' }] } as Partial<Card>;
     const lines = layout({ text: `Merge the hourly spend post. ${answer}`, ...pushedBack });
     assert.equal(lines.length, 1);
-    assert.match(lines[0]!, /^text: the card answers a triage finding \("PR-verdict"\)\. The person never saw that finding, so the card must stand without it\. Take that passage out, and say what you think of the finding with card_triage_feedback\.$/);
+    assert.match(lines[0]!, /^text: the card answers a triage finding \("PR-verdict tool still says"\)\. The person never saw that finding, so the card must stand without it\. Take that passage out, and say what you think of the finding with card_triage_feedback\.$/);
     assert.match(layout({ text: 'Merge it.', body: `root = Card([v])\nv = TextContent(${JSON.stringify(answer)})`, ...pushedBack })[0] ?? '', /^body: the card answers a triage finding/);
-    assert.match(layout({ text: 'Triage sent this card back for its opening, which now says what changes.', ...pushedBack })[0] ?? '', /\("Triage sent"\)/);
-    assert.match(layout({ text: 'This answers the pushback on the earlier version.', ...pushedBack })[0] ?? '', /\("pushback"\)/);
+    assert.match(layout({ text: 'Triage sent this card back for its opening, which now says what changes.', ...pushedBack })[0] ?? '', /\("Triage sent this card"\)/);
+    assert.match(layout({ text: 'This answers the pushback on the earlier version.', ...pushedBack })[0] ?? '', /\("the pushback"\)/);
     assert.deepEqual(layout({ text: `Merge the hourly spend post. ${answer}` }), [], 'a card triage never pushed back on may be about triage');
     assert.deepEqual(layout({ text: 'Merge the hourly spend post. The verdict of the review is in.', ...pushedBack }), []);
+  });
+
+  it('leaves alone a pushed-back card that only names triage or a check, without answering one', () => {
+    const pushedBack = { pushback: [{ id: 'p1', at: 1, kind: 'returned', by: 'Triage', reason: 'Vale, must fix:\nx' }] } as Partial<Card>;
+    for (const text of [
+      'These repositories moved: `avatar`, `pr-verdict`, `terraform-github-config`.',
+      '| w7V:p1 | PR Verdict | idle |',
+      'On Monday triage sent the watcher\'s sign-in card back three times.',
+      'The skill now says that a card that triage sent back may be posted again in its short form.',
+      'The agent built the pr-verdict merge classifier, which runs on its own.',
+    ]) assert.deepEqual(layout({ text, ...pushedBack }), [], text);
+    for (const text of ['**Since triage returned it.** The description now covers each file.', 'PR-verdict run at aa0ad23: 71 in 100.', 'The wording avoids that, because triage rejects it.', 'The card classifier asked for a goal.', 'Triage pushed back on this card, but the fix stands.', 'Triage sent back the card for its opening.', 'The PR-verdict advised against merging.', 'The card classifier advises a goal.', 'PR verdict wanted a test.', 'The card classifier asks which branch to deploy.', 'The card classifier sends it back.', 'PR verdict returns a low score.']) {
+      assert.equal(layout({ text, ...pushedBack }).length, 1, text);
+    }
+  });
+
+  it('sends back a title too long to be a headline', async () => {
+    const long = 'Merge the hourly spend post to the monitoring channel, reusing the cost-drift roles, after the second review of the scheduled job and its permissions';
+    assert.equal(long.length > 120, true);
+    const lines = layout({ title: long });
+    assert.equal(lines.length, 1);
+    assert.match(lines[0]!, /^title: the title has 1\d\d characters, and the person reads it as a headline\. Keep it to at most 120 characters that say the topic, and move the rest into the first sentence of the text\.$/);
+    assert.deepEqual(layout({ title: long.slice(0, 120) }), []);
+    assert.deepEqual(layout({ title: long }, { titleMaxChars: 200 }), []);
+    assert.equal(layout({ title: 'Fix `runCommand()` now' }, { titleMaxChars: 20 }).length, 1, 'the page draws a title as written, so its marks count');
+    assert.deepEqual(layout({ title: 'Fix `runCommand()` now' }, { titleMaxChars: 22 }), []);
+    const ruling = await checkCard({ ...card, title: long }, config({ policy: { ...DEFAULTS.policy, titleTooLong: 'advise' } }), logger().log);
+    assert.equal(ruling.verdict, 'pass');
+    assert.match(ruling.advice ?? '', /Layout, advice:\ntitle: the title has/);
   });
 
   it('knows a card posted again after a return, and checks it for an answer to triage', async () => {
@@ -1040,6 +1069,58 @@ describe('the example triage agent limits the returns of one card', () => {
     await checkCard(card, cfg, logger().log, { state: new TriageState(file) });
     assert.match((await checkCard(card, cfg, logger().log, { state: new TriageState(file) })).reason, /return 3 of 3/);
     if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  });
+});
+
+describe('the example triage agent keeps to the findings of its first notice', () => {
+  const finds = (steps: string[]): string[] => stub('classifier', print({ verdict: 'MISSING_CONTEXT', rationale: 'Parts are missing.', clarifyingQuestions: steps.map((s) => `[${s}] What about step ${s}?`) })).argv;
+
+  it('gives a classifier finding as advice when the earlier return of the card never raised it', async () => {
+    const state = new TriageState(undefined);
+    const first = await checkCard(card, config({ classifier: finds(['3', '5']) }), logger().log, { state });
+    assert.equal(first.verdict, 'return');
+    assert.match(first.reason, /Fix everything below in one revision/);
+    const repeated = await checkCard(card, config({ classifier: finds(['5']) }), logger().log, { state });
+    assert.equal(repeated.verdict, 'return', 'a finding the agent left unfixed still sends the card back');
+    const late = await checkCard(card, config({ classifier: finds(['2']) }), logger().log, { state });
+    assert.equal(late.verdict, 'pass', 'a finding that neither earlier notice had comes too late to block');
+    assert.match(late.advice ?? '', /Card classifier, advice:\n[^\n]*\n- \[2\] What about step 2\?/);
+    assert.match(late.reason, /raised only findings that its last return did not have, so they are advice/);
+  });
+
+  it('counts only the steps its notice showed, so a step the notice cut is still new to the agent', async () => {
+    const state = new TriageState(undefined);
+    const many = ['1', '1', '1', '1', '1', '1', '1', '1', '1', '1', '1', '7'];
+    const first = await checkCard(card, config({ classifier: finds(many) }), logger().log, { state });
+    assert.match(first.reason, /- and 1 more/);
+    assert.doesNotMatch(first.reason, /step 7/);
+    const hidden = await checkCard(card, config({ classifier: finds(['7']) }), logger().log, { state });
+    assert.equal(hidden.verdict, 'pass', 'the agent never read step 7');
+  });
+
+  it('forgets the steps of an earlier return when a later return cites none', () => {
+    const state = new TriageState(undefined);
+    const chain = state.chainOf(card);
+    state.recordReturn(chain, card, ['3']);
+    state.recordReturn(chain, card);
+    assert.deepEqual(state.lastSteps(chain), []);
+  });
+
+  it('still sends back a new finding of a check that reads the card without a model', async () => {
+    const state = new TriageState(undefined);
+    assert.equal((await checkCard(card, config({ classifier: finds(['3']) }), logger().log, { state })).verdict, 'return');
+    const broken = await checkCard({ ...card, text: `${card.text} See acme/api#42.` }, config({}), logger().log, { state });
+    assert.equal(broken.verdict, 'return');
+    assert.match(broken.reason, /Links, must fix:/);
+  });
+
+  it('keeps the steps of the last return in the state file', () => {
+    const file = path.join(dir, `steps-${n++}.json`);
+    const state = new TriageState(file);
+    const chain = state.chainOf(card);
+    assert.equal(state.lastSteps(chain), undefined);
+    state.recordReturn(chain, card, ['3', '5']);
+    assert.deepEqual(new TriageState(file).lastSteps(chain), ['3', '5']);
   });
 });
 
