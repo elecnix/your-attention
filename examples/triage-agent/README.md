@@ -93,6 +93,7 @@ You don't need a config file. With `--config FILE`, the agent reads FILE. Withou
 | `classifier` | `["pr-context-classifier"]` | the classifier program, then any arguments of yours. The sample sets `["pr-context-classifier", "-m", "openai/gpt-oss-120b"]`: on a day of real cards, that model gave the same verdict more often between two runs than the classifier's default, `openai/gpt-oss-20b`, and it answered every card. |
 | `valeTimeoutMs` | `30000` | how long vale may run |
 | `classifierTimeoutMs` | `150000` | how long one classifier run may take, at most 295000 |
+| `classifierShadow` | none | a second classifier program, with its arguments, that the agent runs beside the first on every card. The agent gives it the same arguments and the same card, writes its answer and its time in the log under `classifierShadow`, and never lets it change a ruling. Use it to try another classifier on your own cards before you name it in `classifier` |
 | `readerFile` | none | a text file that describes the person who reads the cards. See [The person who reads the cards](#the-person-who-reads-the-cards) |
 | `prVerdict.command` | none, so the check is off | the PR-verdict program, then its first arguments |
 | `prVerdict.acceptVerdicts` | `["ACCEPT"]` | the verdicts that pass the card |

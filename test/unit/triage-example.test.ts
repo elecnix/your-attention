@@ -602,6 +602,39 @@ describe('the example triage agent reads its local config', () => {
     assert.match(ruling.reason, /The card lacks context the person needs: No goal\./);
   });
 
+  it('runs a second classifier beside the first, logs its answer, and never lets it change the ruling', async () => {
+    const strict = stub('shadow', print({ verdict: 'MISSING_CONTEXT', rationale: 'No goal.', clarifyingQuestions: ['What is the goal?'] }));
+    const reports = await runChecks(card, config({ classifierShadow: strict.argv }));
+    const report = reports.find((r) => r.check === 'Card classifier')!;
+    assert.deepEqual(report.sections, [], 'the second classifier sends no card back');
+    assert.equal(report.detail?.classifier?.verdict, 'COMPLETE');
+    const shadow = report.detail?.classifierShadow;
+    assert.deepEqual({ verdict: shadow?.verdict, rationale: shadow?.rationale, questions: shadow?.questions }, { verdict: 'MISSING_CONTEXT', rationale: 'No goal.', questions: ['What is the goal?'] });
+    assert.equal(typeof shadow?.ms, 'number');
+    const call = strict.calls()[0]!;
+    assert.deepEqual([call.argv[call.argv.indexOf('-p') + 1], call.argv[call.argv.indexOf('-q') + 1], call.argv.at(-1)], [promptFile(CARD_PROMPT, DEFAULT_READER), CARD_QUESTION, '-']);
+    assert.match(call.stdin, /Title: /);
+    assert.equal((await checkCard(card, config({ classifierShadow: strict.argv }), logger().log)).verdict, 'pass');
+  });
+
+  it('logs why the second classifier gave no answer, and keeps the first one', async () => {
+    const reports = await runChecks(card, config({ classifierShadow: [missing] }));
+    const report = reports.find((r) => r.check === 'Card classifier')!;
+    assert.equal(report.skipped, undefined);
+    assert.equal(report.detail?.classifier?.verdict, 'COMPLETE');
+    assert.match(report.detail?.classifierShadow?.skipped ?? '', /^second classifier /);
+    const without = (await runChecks(card, config({}))).find((r) => r.check === 'Card classifier')!;
+    assert.equal(without.detail?.classifierShadow, undefined);
+  });
+
+  it('reads the second classifier from the config', () => {
+    const file = path.join(dir, `shadow-${n++}.json`);
+    fs.writeFileSync(file, JSON.stringify({ classifierShadow: ['my-classifier', '--fast'] }));
+    assert.deepEqual(loadConfig(file).classifierShadow, ['my-classifier', '--fast']);
+    fs.writeFileSync(file, JSON.stringify({ classifierShadow: 'my-classifier' }));
+    assert.throws(() => loadConfig(file), /classifierShadow/);
+  });
+
   it('describes no particular person in either prompt, and takes the description from the config', async () => {
     for (const prompt of [CARD_PROMPT, DECISION_PROMPT]) {
       const source = fs.readFileSync(prompt, 'utf8');

@@ -109,6 +109,9 @@ export interface ExampleConfig {
   classifier: string[];
   valeTimeoutMs: number;
   classifierTimeoutMs: number;
+  /** A second classifier, run beside the first on every card with the same arguments. The log keeps its answer, and
+   * it never changes a ruling: it is how you try another classifier on your own cards before you switch to it. */
+  classifierShadow?: string[];
   /** Who reads the cards, in the words the classifier prompts give the model: what the person does and what they
    * already know. The config names a file that holds it, in `readerFile`. */
   reader: string;
@@ -168,6 +171,7 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
   const cfg: ExampleConfig = { ...DEFAULTS, policy: { ...DEFAULTS.policy } };
   if (raw['vale'] !== undefined) cfg.vale = strings('vale', raw['vale']);
   if (raw['classifier'] !== undefined) cfg.classifier = strings('classifier', raw['classifier']);
+  if (raw['classifierShadow'] !== undefined) cfg.classifierShadow = strings('classifierShadow', raw['classifierShadow']);
   if (raw['valeTimeoutMs'] !== undefined) cfg.valeTimeoutMs = ms('valeTimeoutMs', raw['valeTimeoutMs']);
   if (raw['classifierTimeoutMs'] !== undefined) cfg.classifierTimeoutMs = ms('classifierTimeoutMs', raw['classifierTimeoutMs'], 2);
   const policy = (raw['policy'] ?? {}) as Record<string, unknown>;
@@ -387,6 +391,8 @@ export interface CheckReport {
   detail?: {
     vale?: { rule: string; severity: string }[];
     classifier?: { verdict: string; rationale: string; questions: string[] };
+    /** What the second classifier answered and how long it took, or why it gave no answer. */
+    classifierShadow?: { verdict?: string; rationale?: string; questions?: string[]; ms: number; skipped?: string };
     prVerdict?: { pr: string; verdict: string; confidence?: number };
     prStatus?: { pr: string; conflict: boolean; failing: string[]; required: string[]; changesRequested: string[] }[];
   };
@@ -467,25 +473,36 @@ export async function valeCheck(card: Card, cfg: ExampleConfig, run: RunCommand 
 interface Classification { verdict: string; rationale?: string; clarifyingQuestions?: string[] }
 
 export async function classifierCheck(card: Card, cfg: ExampleConfig, run: RunCommand = runCommand, signal?: AbortSignal): Promise<CheckReport> {
-  const classify = (prompt: string, question: string): ReturnType<typeof ask<Classification>> => ask('classifier', [...cfg.classifier, '-p', prompt, '-q', question, '-'], cardText(card), cfg.classifierTimeoutMs, [0], (out) => {
+  const classify = (prompt: string, question: string, command = cfg.classifier, label = 'classifier'): ReturnType<typeof ask<Classification>> => ask(label, [...command, '-p', prompt, '-q', question, '-'], cardText(card), cfg.classifierTimeoutMs, [0], (out) => {
     const c = JSON.parse(out) as Classification;
     if (c.verdict !== 'COMPLETE' && c.verdict !== 'MISSING_CONTEXT') return undefined;
     if (c.rationale !== undefined && typeof c.rationale !== 'string') return undefined;
     if (c.clarifyingQuestions !== undefined && !isStrings(c.clarifyingQuestions)) return undefined;
     return c;
   }, run, signal);
+  // The second classifier starts with the first and gets the card prompt and its question, so a program that ignores
+  // the prompt and one that reads it both work. Its answer goes to the log alone.
+  const started = Date.now();
+  const second = cfg.classifierShadow && classify(promptFile(CARD_PROMPT, cfg.reader), CARD_QUESTION, cfg.classifierShadow, 'second classifier').then((s) => {
+    const ms = Date.now() - started;
+    return 'skipped' in s ? { ms, skipped: s.skipped } : { verdict: s.verdict, rationale: s.rationale ?? '', questions: s.clarifyingQuestions ?? [], ms };
+  });
   const first = await classify(promptFile(CARD_PROMPT, cfg.reader), CARD_QUESTION);
-  if ('skipped' in first) return { check: 'Card classifier', sections: [], skipped: first.skipped };
+  if ('skipped' in first) {
+    const classifierShadow = await second;
+    return { check: 'Card classifier', sections: [], skipped: first.skipped, ...(classifierShadow ? { detail: { classifierShadow } } : {}) };
+  }
   // The card prompt begins its rationale with the kind it found. Its verdict stands for an information card. A decision
   // card goes to the decision prompt, and when that one cannot answer, the first answer is still a judgment of the card.
   // A rationale that names no kind at its start keeps the first verdict too, since the card prompt judges both kinds.
   let result = first;
   if (/^\W*decision[\s-]+card/i.test(first.rationale ?? '')) {
-    const second = await classify(promptFile(DECISION_PROMPT, cfg.reader), DECISION_QUESTION);
-    if (!('skipped' in second)) result = second;
+    const decision = await classify(promptFile(DECISION_PROMPT, cfg.reader), DECISION_QUESTION);
+    if (!('skipped' in decision)) result = decision;
   }
   const questions = result.clarifyingQuestions ?? [];
-  const detail = { classifier: { verdict: result.verdict, rationale: result.rationale ?? '', questions } };
+  const classifierShadow = await second;
+  const detail = { classifier: { verdict: result.verdict, rationale: result.rationale ?? '', questions }, ...(classifierShadow ? { classifierShadow } : {}) };
   if (result.verdict === 'COMPLETE') return { check: 'Card classifier', sections: [], detail };
   const why = `The card lacks context the person needs: ${result.rationale ?? ''}`.trim();
   return { check: 'Card classifier', sections: section('Card classifier', cfg.policy.classifierMissingContext, [why, ...questions.map((q) => `- ${q}`)]), detail };
