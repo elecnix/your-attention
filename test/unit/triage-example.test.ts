@@ -975,7 +975,7 @@ describe('the example triage agent checks that each topic sits with its question
       'The skill now says that a card that triage sent back may be posted again in its short form.',
       'The agent built the pr-verdict merge classifier, which runs on its own.',
     ]) assert.deepEqual(layout({ text, ...pushedBack }), [], text);
-    for (const text of ['**Since triage returned it.** The description now covers each file.', 'PR-verdict run at aa0ad23: 71 in 100.', 'The wording avoids that, because triage rejects it.', 'The card classifier asked for a goal.']) {
+    for (const text of ['**Since triage returned it.** The description now covers each file.', 'PR-verdict run at aa0ad23: 71 in 100.', 'The wording avoids that, because triage rejects it.', 'The card classifier asked for a goal.', 'Triage pushed back on this card, but the fix stands.', 'Triage sent back the card for its opening.']) {
       assert.equal(layout({ text, ...pushedBack }).length, 1, text);
     }
   });
@@ -988,7 +988,8 @@ describe('the example triage agent checks that each topic sits with its question
     assert.match(lines[0]!, /^title: the title has 1\d\d characters, and the person reads it as a headline\. Keep it to at most 120 characters that say the topic, and move the rest into the first sentence of the text\.$/);
     assert.deepEqual(layout({ title: long.slice(0, 120) }), []);
     assert.deepEqual(layout({ title: long }, { titleMaxChars: 200 }), []);
-    assert.deepEqual(layout({ title: `[${long.slice(0, 100)}](https://example.test/a/very/long/address/that/the/page/never/shows)` }), [], 'the address of a link is not part of the headline');
+    assert.equal(layout({ title: 'Fix `runCommand()` now' }, { titleMaxChars: 20 }).length, 1, 'the page draws a title as written, so its marks count');
+    assert.deepEqual(layout({ title: 'Fix `runCommand()` now' }, { titleMaxChars: 22 }), []);
     const ruling = await checkCard({ ...card, title: long }, config({ policy: { ...DEFAULTS.policy, titleTooLong: 'advise' } }), logger().log);
     assert.equal(ruling.verdict, 'pass');
     assert.match(ruling.advice ?? '', /Layout, advice:\ntitle: the title has/);

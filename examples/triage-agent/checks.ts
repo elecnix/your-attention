@@ -792,7 +792,7 @@ function bodySequence(body: string): { kind: string; text: string }[] {
 
 /** Words with which a card answers triage: what a check said or ran, what triage did to this card, or a pushback. A
  * card that only names triage or a check, such as a list of repositories or a lesson about triage, has none of them. */
-const TRIAGE_ANSWER = /\bPR[- ]verdict(?: \w+){0,2} (?:says|said|still|run|ran|advice|findings?|answered|flag(?:s|ged)?|pushback|accept)\b|\bcard classifier (?:says|said|asked|flag(?:s|ged)|wants|wanted|sent|returned)\b|\btriage (?:sent|returned|pushed|rejects?|rejected|flag(?:s|ged)) (?:it|this card|the card|the first card)\b|\b(?:this|the|that|a) pushback\b/i;
+const TRIAGE_ANSWER = /\bPR[- ]verdict(?: \w+){0,2} (?:says|said|still|run|ran|advice|findings?|answered|flag(?:s|ged)?|pushback|accept)\b|\bcard classifier (?:says|said|asked|flag(?:s|ged)|wants|wanted|sent|returned)\b|\btriage (?:sent|returned|pushed|rejects?|rejected|flag(?:s|ged))(?: back)?(?: on)? (?:it|this card|the card|the first card)\b|\b(?:this|the|that|a) pushback\b/i;
 
 /** A card with several questions keeps each topic beside its question, so the person reads it once, top down. The
  * check finds the card that describes every topic first and asks about each one afterwards: a long text above two or
@@ -822,7 +822,8 @@ export function layoutCheck(card: Card, cfg: ExampleConfig, pushedBack = (card.p
       lines.push(`body: the card draws ${forms.length} forms after ${before} characters of text, ${fix('form')} Place each form right after the text it is about, as in root = Card([topicA, formA, topicB, formB]).`);
     }
   }
-  const title = shownChars(card.title ?? '');
+  // The page draws a title as written, so every character of it counts, the marks of Markdown included.
+  const title = [...(card.title ?? '').trim()].length;
   const headline = title > cfg.titleMaxChars ? [`title: the title has ${title} characters, and the person reads it as a headline. Keep it to at most ${cfg.titleMaxChars} characters that say the topic, and move the rest into the first sentence of the text.`] : [];
   return { check: 'Layout', sections: [...section('Layout', cfg.policy.topicsApartFromQuestions, lines), ...section('Layout', cfg.policy.answersTriageInCard, answers), ...section('Layout', cfg.policy.titleTooLong, headline)] };
 }
