@@ -501,7 +501,7 @@ describe('the example triage agent reads its local config', () => {
     const file = path.join(dir, 'policy.json');
     fs.writeFileSync(file, JSON.stringify({ policy: { classifierMissingContext: 'advise', linksNotClickable: 'advise', prVerdictBlockBelow: 0.3 }, maxReturns: 5 }));
     const cfg = loadConfig(file);
-    assert.deepEqual(cfg.policy, { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'advise', linksNotClickable: 'advise', topicsApartFromQuestions: 'block', prVerdictBlockBelow: 0.3, prStatusBroken: 'block', prStatusRunning: 'block', prStatusChangesRequested: 'advise' });
+    assert.deepEqual(cfg.policy, { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'advise', linksNotClickable: 'advise', topicsApartFromQuestions: 'block', answersTriageInCard: 'block', prVerdictBlockBelow: 0.3, prStatusBroken: 'block', prStatusRunning: 'block', prStatusChangesRequested: 'advise' });
     assert.equal(cfg.maxReturns, 5);
   });
 
@@ -951,6 +951,28 @@ describe('the example triage agent checks that each topic sits with its question
     assert.match(lines[0]!, /^body: the card draws 2 forms after 1\d\d\d characters of text, so the person reads every topic before the first form and goes back up for each one\. Place each form right after the text it is about, as in root = Card\(\[topicA, formA, topicB, formB\]\)\.$/);
     assert.deepEqual(layout({ text: 'Two settings need a decision.', body: body('intro, a, more, b') }), [], 'each form follows its own text');
     assert.deepEqual(layout({ text: 'Two settings need a decision.', body: body('intro, more, a') }), [], 'one form has nothing to go back for');
+  });
+
+  it('sends back a card that answers a triage finding in its own text, once triage has pushed back on it', async () => {
+    const answer = 'The PR-verdict tool still says PUSHBACK, on items this agent traced to its inputs.';
+    const pushedBack = { pushback: [{ id: 'p1', at: 1, kind: 'advice', by: 'Triage', reason: 'PR verdict, advice:\nPUSHBACK' }] } as Partial<Card>;
+    const lines = layout({ text: `Merge the hourly spend post. ${answer}`, ...pushedBack });
+    assert.equal(lines.length, 1);
+    assert.match(lines[0]!, /^text: the card answers a triage finding \("PR-verdict"\)\. The person never saw that finding, so the card must stand without it\. Take that passage out, and say what you think of the finding with card_triage_feedback\.$/);
+    assert.match(layout({ text: 'Merge it.', body: `root = Card([v])\nv = TextContent(${JSON.stringify(answer)})`, ...pushedBack })[0] ?? '', /^body: the card answers a triage finding/);
+    assert.match(layout({ text: 'Triage sent this card back for its opening, which now says what changes.', ...pushedBack })[0] ?? '', /\("Triage sent"\)/);
+    assert.match(layout({ text: 'This answers the pushback on the earlier version.', ...pushedBack })[0] ?? '', /\("pushback"\)/);
+    assert.deepEqual(layout({ text: `Merge the hourly spend post. ${answer}` }), [], 'a card triage never pushed back on may be about triage');
+    assert.deepEqual(layout({ text: 'Merge the hourly spend post. The verdict of the review is in.', ...pushedBack }), []);
+  });
+
+  it('knows a card posted again after a return, and checks it for an answer to triage', async () => {
+    const state = new TriageState(undefined);
+    const cfg = config({ classifier: stub('classifier', print({ verdict: 'MISSING_CONTEXT', rationale: 'No goal.', clarifyingQuestions: [] })).argv });
+    assert.equal((await checkCard({ ...card, id: 'first' }, cfg, logger().log, { state })).verdict, 'return');
+    const again = await checkCard({ ...card, id: 'second', follows: 'first', text: `${card.text} The card classifier asked for a goal, and triage sent the first card back.` }, { ...cfg, classifier: complete().argv }, logger().log, { state });
+    assert.equal(again.verdict, 'return');
+    assert.match(again.reason, /Layout, must fix:\ntext: the card answers a triage finding/);
   });
 
   it('follows the local policy, and blocks by default', async () => {
