@@ -856,12 +856,14 @@ export async function runChecks(card: Card, cfg: ExampleConfig, run: RunCommand 
   ]);
 }
 
-/** The steps the classifier cited in its questions, such as "3" for "[3] What does this agent do?". A question with
+/** The steps the classifier cited in the questions its notice printed, such as "3" for "[3] What does this agent do?". A question with
  * no step counts as one unnamed step, so two notices without steps still compare as the same finding. */
 function classifierSteps(reports: CheckReport[]): string[] {
   const report = reports.find((r) => r.check === 'Card classifier');
   if (!report?.sections.length) return [];
-  const steps = (report.detail?.classifier?.questions ?? []).map((q) => /^\s*\[(\w+)\]/.exec(q)?.[1] ?? '?');
+  // Only the questions the notice printed count: a question it cut is one the agent never read.
+  const shown = report.sections.flatMap((s) => s.lines).filter((l) => l.startsWith('- ') && !/^- and \d+ more$/.test(l));
+  const steps = shown.map((l) => /^- \s*\[(\w+)\]/.exec(l)?.[1] ?? '?');
   return [...new Set(steps.length ? steps : ['?'])];
 }
 

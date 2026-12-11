@@ -89,18 +89,19 @@ export class TriageState {
     return this.data.chains[chain]?.returns ?? 0;
   }
 
-  /** Count a return, and give the agent a new code that lets one of its cards skip triage once. */
   /** The classifier steps that the last return of a chain cited, or undefined when no return recorded any. */
   lastSteps(chain: string): string[] | undefined {
     const steps = this.data.chains[chain]?.steps;
     return Array.isArray(steps) && steps.every((s) => typeof s === 'string') ? steps : undefined;
   }
 
-  recordReturn(chain: string, card: { id: string; agent: string }, steps?: string[]): { returns: number; code: string } {
+  /** Count a return with the classifier steps it cited, and give the agent a new code that lets one of its cards
+   * skip triage once. */
+  recordReturn(chain: string, card: { id: string; agent: string }, steps: string[] = []): { returns: number; code: string } {
     const c = this.data.chains[chain];
     if (!c) throw new Error(`no chain ${chain}`);
     c.returns += 1;
-    if (steps) c.steps = steps;
+    c.steps = steps;
     c.at = this.now();
     const code = `tb-${crypto.randomBytes(16).toString('base64url')}`;
     this.data.bypass[code] = { agent: card.agent, card: card.id, issuedAt: this.now() };

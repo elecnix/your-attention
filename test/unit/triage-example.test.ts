@@ -1088,6 +1088,24 @@ describe('the example triage agent keeps to the findings of its first notice', (
     assert.match(late.reason, /raised only findings that its last return did not have, so they are advice/);
   });
 
+  it('counts only the steps its notice showed, so a step the notice cut is still new to the agent', async () => {
+    const state = new TriageState(undefined);
+    const many = ['1', '1', '1', '1', '1', '1', '1', '1', '1', '1', '1', '7'];
+    const first = await checkCard(card, config({ classifier: finds(many) }), logger().log, { state });
+    assert.match(first.reason, /- and 1 more/);
+    assert.doesNotMatch(first.reason, /step 7/);
+    const hidden = await checkCard(card, config({ classifier: finds(['7']) }), logger().log, { state });
+    assert.equal(hidden.verdict, 'pass', 'the agent never read step 7');
+  });
+
+  it('forgets the steps of an earlier return when a later return cites none', () => {
+    const state = new TriageState(undefined);
+    const chain = state.chainOf(card);
+    state.recordReturn(chain, card, ['3']);
+    state.recordReturn(chain, card);
+    assert.deepEqual(state.lastSteps(chain), []);
+  });
+
   it('still sends back a new finding of a check that reads the card without a model', async () => {
     const state = new TriageState(undefined);
     assert.equal((await checkCard(card, config({ classifier: finds(['3']) }), logger().log, { state })).verdict, 'return');
