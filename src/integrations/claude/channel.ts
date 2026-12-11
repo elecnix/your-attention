@@ -501,8 +501,10 @@ else waitForInbox();
 // client.json that appears mid-session names another inbox, which the person pairs on purpose and no restart follows.
 let configSource = started?.source;
 const followInbox = setInterval(() => {
-  const config = loadConfig();
-  if (!config || !inbox || config.source !== configSource) return;
+  // The session's own source, not the first one `loadConfig` answers: a pairing written mid-session outranks
+  // server.json, and the session still belongs to the inbox it began with.
+  const config = configSource === undefined ? undefined : loadConfig(undefined, { only: configSource });
+  if (!config || !inbox) return;
   if (inbox.follow(config)) log('the inbox moved to', config.url, 'so this session follows it');
 }, 10_000);
 followInbox.unref?.();

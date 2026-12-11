@@ -36,6 +36,17 @@ describe('the inbox a client uses', () => {
     assert.deepEqual(loadConfig(home), { url: 'http://local', token: 'ta', source: 'server.json' });
   });
 
+  it('reads one source alone, for a session that follows the one it began with', () => {
+    fs.writeFileSync(path.join(home, 'client.json'), '{"url":"http://paired","token":"t1"}');
+    fs.writeFileSync(path.join(home, 'server.json'), '{"url":"http://local"}');
+    fs.writeFileSync(path.join(home, 'agent-token'), 'ta');
+    assert.deepEqual(loadConfig(home, { only: 'server.json' }), { url: 'http://local', token: 'ta', source: 'server.json' }, 'a pairing does not outrank the source the session began on');
+    assert.deepEqual(loadConfig(home, { only: 'client.json' }), { url: 'http://paired', token: 't1', source: 'client.json' });
+    assert.equal(loadConfig(home, { only: 'YOUR_ATTENTION_URL' }), undefined);
+    fs.rmSync(path.join(home, 'client.json'));
+    assert.equal(loadConfig(home, { only: 'client.json' }), undefined, 'a source with no file answers nothing');
+  });
+
   it('answers nothing for a file it cannot use, rather than failing on it', () => {
     // Each of these parsed to something a client would have failed on: a missing field, a URL of 42, `undefined.replace`.
     for (const text of ['{', 'null', '42', '{"url":42}', '{}', '{"url":"http://x"}', '{"url":"","token":"t"}', '']) {

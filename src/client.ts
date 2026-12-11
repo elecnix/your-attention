@@ -72,10 +72,14 @@ export function loadExtensionConfig(home = homeDir()): ClientConfig | undefined 
   }
 }
 
-export function loadConfig(home = homeDir()): ClientConfig | undefined {
+/** The inbox a client uses, in the documented order. `only` names one source, for a running client that follows the
+ * source it began with even after a pairing in a preferred source appears: `YOUR_ATTENTION_URL`, `client.json` or
+ * `server.json`. */
+export function loadConfig(home = homeDir(), opts: { only?: string } = {}): ClientConfig | undefined {
+  const from = (source: string): boolean => opts.only === undefined || opts.only === source;
   const url = process.env['YOUR_ATTENTION_URL'];
   const token = process.env['YOUR_ATTENTION_TOKEN'];
-  if (url && token) return { url, token, source: 'YOUR_ATTENTION_URL' };
+  if (url && token && from('YOUR_ATTENTION_URL')) return { url, token, source: 'YOUR_ATTENTION_URL' };
   const read = (f: string): string | undefined => {
     try { return fs.readFileSync(path.join(home, f), 'utf8').trim(); } catch { return undefined; }
   };
@@ -98,9 +102,9 @@ export function loadConfig(home = homeDir()): ClientConfig | undefined {
     return { url, token, ...(mirrors.length ? { urls: mirrors } : {}), ...(typeof id === 'string' ? { id } : {}) };
   };
   const paired = usable(read('client.json') === undefined ? undefined : parse(read('client.json')));
-  if (paired) return { ...paired, source: 'client.json' };
+  if (paired && from('client.json')) return { ...paired, source: 'client.json' };
   const server = usable({ url: (parse(read('server.json')) as { url?: unknown } | undefined)?.url, token: read('agent-token') });
-  if (server) return { ...server, source: 'server.json' };
+  if (server && from('server.json')) return { ...server, source: 'server.json' };
   return undefined;
 }
 
