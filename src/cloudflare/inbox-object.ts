@@ -10,7 +10,7 @@ import { spawnerSocket, type SpawnerSocket } from '../core/spawners.ts';
 import { dataPoint } from '../core/telemetry.ts';
 import type { PresenceOrigin, Role, SpawnerHello } from '../core/types.ts';
 import { notifies } from '../../web/queue.js';
-import { DurableSqlStorage, R2Blobs } from './storage.ts';
+import { SealedBlobs, SealedStorage } from './sealed-storage.ts';
 import { sealedOtpKeys } from './otp-keys.ts';
 import type { Env } from './worker.ts';
 
@@ -82,6 +82,9 @@ const MAX_SPAWNER_SOCKETS = 32;
 /** A stamp of the object's own ping clock re-writes the socket's attachment at most this often. A page
  * pings every 2 seconds and the deadline is minutes away, so a finer stamp buys nothing. */
 const PING_STAMP_MS = 10_000;
+/** The frame a locked inbox sends on a socket: to a client message it cannot serve, and once when its alarm finds
+ * content work it cannot do. It holds no content. A client that gets it opens the inbox, and sends its message again. */
+export const LOCKED_FRAME = '{"type":"locked"}';
 
 /** Read a numeric limit from the environment. */
 function limit(value: string | undefined): number | undefined {
@@ -120,8 +123,14 @@ export class RegistryObject {
 export class InboxObject {
   private readonly ctx: DurableObjectState;
   private readonly env: Env;
-  private readonly inbox: Inbox;
-  private readonly handle: (req: Request) => Promise<Response>;
+  /** The inbox, built again when a locked inbox opens, so its migrations and its memory start from the opened rows. */
+  private inbox: Inbox;
+  private handle: (req: Request) => Promise<Response>;
+  /** The storage, sealed when the inbox is, with the key and the opened rows in memory only. */
+  private readonly vault: SealedStorage;
+  private readonly blobs: SealedBlobs;
+  /** The moment the inbox reads as now, set while the open replays the expiries a locked inbox could not write. */
+  private clock: number | undefined;
   private readonly sockets = new Map<WebSocket, Conn>();
   /** When the last alarm ran, how many alarm runs this minute, and the minute a storm was last logged for. */
   private lastAlarmRun: number | undefined;
@@ -137,37 +146,130 @@ export class InboxObject {
   constructor(ctx: DurableObjectState, env: Env) {
     this.ctx = ctx;
     this.env = env;
-    const storage = new DurableSqlStorage(ctx.storage.sql);
-    this.inbox = new Inbox(storage, Date.now, new R2Blobs(env.FILES, ctx.id.toString()), {
-      build: workerBuild(env.COMMIT),
+    this.vault = new SealedStorage(ctx.storage.sql, ctx.id.toString());
+    this.blobs = new SealedBlobs(env.FILES, ctx.id.toString(), this.vault);
+    this.inbox = this.vault.tolerate(() => this.makeInbox());
+    this.handle = this.makeHandler();
+    // Heartbeats get their answer without waking the object.
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'));
+    // Each socket here was open before the object hibernated, and its client already got its hello. A locked inbox
+    // keeps them connected and attaches them when a client opens it.
+    if (!this.vault.locked) for (const ws of ctx.getWebSockets()) this.attach(ws, true);
+  }
+
+  private makeInbox(): Inbox {
+    return new Inbox(this.vault, () => this.clock ?? Date.now(), this.blobs, {
+      build: workerBuild(this.env.COMMIT),
       // The Worker serves the hosted service and, in single mode, one person's own inbox. A client reads which from
       // GET /v1/info before it sends a one-time code key, which only a hosted inbox seals.
-      kind: env.MODE === 'hosted' ? 'hosted' : 'own',
+      kind: this.env.MODE === 'hosted' ? 'hosted' : 'own',
       keepPresence: true,
       // One-time code keys, sealed under the opening secret a person's client holds: the inbox stores only ciphertext
       // it cannot open, and a code needs a client that holds the secret online. The Worker secret OTP_KEY_SECRET opens
       // nothing here.
-      otpKeys: sealedOtpKeys(storage),
+      otpKeys: sealedOtpKeys(this.vault),
       // A redemption waits on a device inside the request, so the alarm is set when that wait registers its deadline.
       onAlarmNeeded: () => { void this.schedule(); },
-      uploadLimitBytes: uploadLimit(env.UPLOAD_LIMIT_BYTES),
-      storageLimitBytes: limit(env.STORAGE_LIMIT_BYTES),
-      shownCardLimit: limit(env.SHOWN_CARDS_LIMIT),
-      attachmentReadsPerDay: limit(env.ATTACHMENT_READS_PER_DAY),
+      uploadLimitBytes: uploadLimit(this.env.UPLOAD_LIMIT_BYTES),
+      storageLimitBytes: limit(this.env.STORAGE_LIMIT_BYTES),
+      shownCardLimit: limit(this.env.SHOWN_CARDS_LIMIT),
+      attachmentReadsPerDay: limit(this.env.ATTACHMENT_READS_PER_DAY),
       // A request gets 10 ms of CPU time on the Workers Free plan, too little to parse a large body or a diagram.
       // So the posting client checks them, and the page reports what it cannot draw. See SPEC.md, "Checks on the client".
       clientChecks: true,
       // The hosted service always counts usage. A single-inbox deployment sends nothing.
-      usageAlwaysOn: env.MODE === 'hosted',
+      usageAlwaysOn: this.env.MODE === 'hosted',
       // The page's own rule for which cards notify, so a push follows what the open page would do.
       pushRule: (state, card, collapsed, clock) => notifies(state, card, collapsed, (state.settings || {}).groupBy || 'none', (state.settings || {}).pins || [], clock),
     });
+  }
+
+  private makeHandler(): (req: Request) => Promise<Response> {
     // Open requests keep the object awake and billed, so events go over hibernating WebSockets only.
-    this.handle = createHandler(this.inbox, { heartbeatMs: 2000, streams: false, telemetry: { source: 'hosted', destination: 'the operator of this hosted service', blocked: () => this.usageBlocked() } });
-    // Heartbeats get their answer without waking the object.
-    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'));
-    // Each socket here was open before the object hibernated, and its client already got its hello.
-    for (const ws of ctx.getWebSockets()) this.attach(ws, true);
+    return createHandler(this.inbox, {
+      heartbeatMs: 2000,
+      streams: false,
+      telemetry: { source: 'hosted', destination: 'the operator of this hosted service', blocked: () => this.usageBlocked() },
+      seal: { status: () => ({ sealed: this.vault.sealed, locked: this.vault.locked }), seal: (key) => this.sealWith(key), open: (key) => this.openWith(key) },
+    });
+  }
+
+  /** Seal an inbox that is not sealed: its rows in this request, then its files. */
+  private async sealWith(key: Uint8Array<ArrayBuffer>): Promise<boolean> {
+    if (!(await this.vault.seal(key))) return false;
+    await this.blobs.sealExisting();
+    return true;
+  }
+
+  /** Open a locked inbox: the keys and the key check, and no row. Its inbox is built again, the sockets that stayed
+   * connected through the lock are attached, and the cards whose expiry passed while it was locked expire now, each at
+   * its own moment, before any route reads them. */
+  private async openWith(key: Uint8Array<ArrayBuffer>): Promise<boolean> {
+    // Two opens can overlap at the await inside `vault.open`: only the one that unlocked the store builds the inbox and
+    // attaches the sockets, so a socket never stays on an inbox that another open replaced.
+    const opened = await this.vault.open(key);
+    if (opened !== 'opened') return opened === 'open';
+    this.ctx.storage.sql.exec("DELETE FROM seal WHERE k IN ('told', 'retry')");
+    this.inbox = this.makeInbox();
+    this.handle = this.makeHandler();
+    for (const ws of this.ctx.getWebSockets()) if (ws.readyState === SOCKET_OPEN && !this.sockets.has(ws)) this.attach(ws, true);
+    const failed = this.expireMissed();
+    if (failed.length) {
+      // A card whose expiry work threw keeps its deadline. This open is the run that left it, so the request's own
+      // schedule finds it stuck and keeps the retry, instead of arming for the moment already past.
+      this.lastAlarmRun = Date.now();
+      await this.schedule(this.lastAlarmRun);
+    }
+    if (this.vault.filesPending()) this.ctx.waitUntil?.(this.blobs.sealExisting().catch(() => {}));
+    return true;
+  }
+
+  /** End what each card clock that passed while the inbox was locked ends, at its own moment, and answer the ids of the
+   * cards whose work threw. The `live` rows are readable, so this opens only the rows of the cards whose clock passed,
+   * and while the earliest clock the live index records is still ahead it reads no row at all. */
+  private expireMissed(): string[] {
+    const now = Date.now();
+    if (!this.inbox.clockDue(now)) return [];
+    const due = [...new Set(this.vault.list<{ expiry?: number; triage?: number }>('live').flatMap((l) => [l.expiry, l.triage]).filter((t): t is number => typeof t === 'number' && t <= now))].sort((a, b) => a - b);
+    const failed = new Set<string>();
+    try {
+      for (const t of due) {
+        this.clock = t;
+        this.inbox.expireDue((card, error) => {
+          failed.add(card);
+          console.log(JSON.stringify({ event: 'expiry-failed', card, at: t, error: (error as Error)?.message || String(error) }));
+        });
+      }
+    } finally {
+      this.clock = undefined;
+    }
+    return [...failed];
+  }
+
+  /** The next moment an open inbox has content work, which a locked alarm reads to know when to tell the sockets. */
+  private noteContentDeadline(deadlines: { kind: string; at: number }[]): void {
+    if (!this.vault.sealed) return;
+    const content = deadlines.filter((d) => d.kind !== 'purge' && d.kind !== 'socket').map((d) => d.at);
+    if (content.length) this.ctx.storage.sql.exec("INSERT INTO seal (k, v) VALUES ('work', ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", String(Math.min(...content)));
+    else this.ctx.storage.sql.exec("DELETE FROM seal WHERE k = 'work'");
+  }
+
+  private sealNote(k: string): string | undefined {
+    const row = this.ctx.storage.sql.exec('SELECT v FROM seal WHERE k = ?', k).toArray()[0];
+    return row ? String(row['v']) : undefined;
+  }
+
+  /** A locked inbox whose content work came due tells each socket once, until the inbox is opened and locked again. An
+   * open that landed during the alarm's purge has already attached the sockets, so the tell stands down. */
+  private tellLocked(now: number): void {
+    if (!this.vault.locked) return;
+    const work = Number(this.sealNote('work'));
+    if (!Number.isFinite(work) || work > now || this.sealNote('told') !== undefined) return;
+    this.ctx.storage.sql.exec("INSERT INTO seal (k, v) VALUES ('told', '1') ON CONFLICT (k) DO UPDATE SET v = excluded.v");
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws.readyState !== SOCKET_OPEN) continue;
+      try { ws.send(LOCKED_FRAME); } catch { /* closing already */ }
+    }
   }
 
   /** `resumed` is set for a socket the object rebuilds after waking, as opposed to one it just accepted. */
@@ -238,9 +340,12 @@ export class InboxObject {
    * that sends a request every 100 ms must not push a due alarm out of reach. The alarm is never armed for a moment
    * already past: a deadline that is due is armed for now, which the platform runs at once. */
   private async schedule(runAt?: number): Promise<void> {
+    if (this.vault.locked) return this.scheduleLocked();
     this.sendUsage();
     const now = Date.now();
-    const deadlines = this.inbox.deadlines();
+    // On a sealed inbox the purge's deadline reads the readable times of the summaries, and opens none of them.
+    const deadlines = this.vault.skim(() => this.inbox.deadlines());
+    this.noteContentDeadline(deadlines);
     for (const ws of this.ctx.getWebSockets()) if (ws.readyState === SOCKET_OPEN) deadlines.push({ kind: 'socket', at: this.socketDeadline(ws, now) });
     // A deadline that had passed when the last run started, and is still there, did not clear. A request looks for one
     // only when that run left one, so a deadline a request adds in the past still runs at once.
@@ -258,6 +363,52 @@ export class InboxObject {
     // would move a due alarm out of reach, and the socket it should close would stay open.
     const at = Math.max(Math.min(...candidates), (this.lastAlarmRun ?? -Infinity) + ALARM_FLOOR_MS, now);
     await this.ctx.storage.setAlarm(at);
+  }
+
+  /** A locked inbox's alarm: the next purge, and the moment content work comes due while the sockets have not been
+   * told, which waits for the next open. It is never armed for now or for a moment past, so a deadline it cannot
+   * finish never wakes the object at once again. A deadline before now did not clear, whether a purge or the tell, so
+   * it waits ALARM_RETRY_MS, as an awake inbox's does, and not the floor. The moment it waits for is kept in the seal
+   * record, so an eviction does not lose it and a request cannot push it out. */
+  private async scheduleLocked(): Promise<void> {
+    // An open that landed during the alarm leaves the awake path to arm the next run.
+    if (!this.vault.locked) return this.schedule();
+    const now = Date.now();
+    const times = this.vault.tolerate(() => this.inbox.deadlines()).filter((d) => d.kind === 'purge').map((d) => d.at);
+    const work = Number(this.sealNote('work'));
+    if (Number.isFinite(work) && this.sealNote('told') === undefined) times.push(work);
+    if (!times.length) return this.forgetRetry();
+    const past = times.filter((t) => t < now);
+    let retry = this.retryMoment();
+    if (!past.length) this.forgetRetry();
+    // A retry that has arrived stays where it is: the platform runs that alarm now, and a request at this instant does
+    // not push it out by a minute.
+    else if (retry === undefined || retry < now) {
+      retry = now + ALARM_RETRY_MS;
+      this.noteRetry(retry);
+    }
+    const candidates = [...times.filter((t) => t >= now), ...(past.length ? [retry!] : [])];
+    await this.ctx.storage.setAlarm(Math.max(Math.min(...candidates), (this.lastAlarmRun ?? -Infinity) + ALARM_FLOOR_MS, now));
+  }
+
+  /** The moment a stuck deadline waits for, which the seal record keeps across an eviction. */
+  private retryMoment(): number | undefined {
+    const at = Number(this.sealNote('retry'));
+    return Number.isFinite(at) ? at : undefined;
+  }
+
+  private noteRetry(at: number): void {
+    this.ctx.storage.sql.exec("INSERT INTO seal (k, v) VALUES ('retry', ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", String(at));
+  }
+
+  private forgetRetry(): void {
+    this.ctx.storage.sql.exec("DELETE FROM seal WHERE k = 'retry'");
+  }
+
+  /** The purge of a locked inbox. Its record deletes run before its first await, so they all run inside `tolerate`; the
+   * file deletes that follow touch R2 alone. */
+  private lockedPurge(): Promise<unknown> {
+    return this.vault.tolerate(() => this.inbox.purge());
   }
 
   /** Say in the log that a run left deadlines overdue, and how many runs in a row did. One line a run at most, and a
@@ -319,6 +470,8 @@ export class InboxObject {
       return Response.json({ owner: secret, unlock: await this.inbox.pin.issue(token.id) });
     }
     if (url.pathname === '/v1/ws' && req.headers.get('upgrade')?.toLowerCase() === 'websocket') {
+      // A locked inbox serves no socket: the client opens it with POST /v1/key/open and connects again.
+      if (this.vault.locked) return Response.json({ need: 'key', error: 'this inbox is locked: open it with its key at POST /v1/key/open' }, { status: 428 });
       if (url.searchParams.get('page') === '1') {
         // The page signs in with its cookie, which the browser sends with the upgrade.
         const auth = req.headers.get('authorization');
@@ -393,6 +546,11 @@ export class InboxObject {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (this.vault.locked) {
+      // The socket stays: its client opens the inbox and sends the message again.
+      try { ws.send(LOCKED_FRAME); } catch { /* closing already */ }
+      return;
+    }
     const conn = this.sockets.get(ws) ?? this.attach(ws, true);
     const spawner = 'hello' in conn ? conn : undefined;
     const agent = 'origin' in conn ? conn : undefined;
@@ -442,6 +600,17 @@ export class InboxObject {
     const runAt = Date.now();
     this.lastAlarmRun = runAt;
     this.countRun(runAt);
+    if (this.vault.locked) {
+      // A locked inbox purges by the readable times, tells the sockets once when content work came due, and leaves
+      // that work, and the liveness of each socket, for the next open.
+      try {
+        await this.stage('purge', () => this.lockedPurge());
+        await this.stage('tell', () => this.tellLocked(runAt));
+      } finally {
+        await this.scheduleLocked();
+      }
+      return;
+    }
     try {
       await this.stage('sweep', () => this.inbox.sweep());
       await this.stage('purge', () => this.inbox.purge());

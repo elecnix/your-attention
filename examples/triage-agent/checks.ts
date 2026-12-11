@@ -1,4 +1,4 @@
-// The checks of the example triage agent. It runs all five on every card, at the same time, and gives every finding
+// The checks of the example triage agent. It runs all six on every card, at the same time, and gives every finding
 // in one notice, so an agent fixes everything in one more turn:
 //   1. vale, on the card's prose, with the rules in ./vale;
 //   2. pr-context-classifier, with the card prompt in ./card-prompt.md;
@@ -6,6 +6,7 @@
 //   4. PR status, a one-off `gh monitor --once` check on the pull requests the card names, so a verdict at posting
 //      time rests on the pull request as it stands now;
 //   5. links, on every field the person reads, so each pull-request reference and each address renders as a link.
+//   6. layout, so a card with several questions keeps each topic beside its question.
 // The local policy says which findings block the card (it goes back to its agent) and which are advice (the card goes
 // to the person, and the agent gets the advice). After `maxReturns` returns of one card, the next attempt passes,
 // with its findings as advice. Every return notice carries a code that lets one card of that agent skip triage once.
@@ -90,6 +91,10 @@ export interface Policy {
   classifierMissingContext: Level;
   /** A pull-request reference or an address the page draws as dead text blocks the card, by default. */
   linksNotClickable: Level;
+  /** A card that describes every topic first and asks about each one afterwards. */
+  topicsApartFromQuestions: Level;
+  /** A card that answers a triage finding in its own text, after triage pushed back on it. */
+  answersTriageInCard: Level;
   /** A verdict the PR-verdict command does not accept blocks the card below this confidence, and is advice from it up. */
   prVerdictBlockBelow: number;
   /** A pull request that conflicts with its base, or fails a check its ruleset requires, blocks the card. */
@@ -106,6 +111,9 @@ export interface ExampleConfig {
   classifier: string[];
   valeTimeoutMs: number;
   classifierTimeoutMs: number;
+  /** A second classifier, run beside the first on every card with the same arguments. The log keeps its answer, and
+   * it never changes a ruling: it is how you try another classifier on your own cards before you switch to it. */
+  classifierShadow?: string[];
   /** Who reads the cards, in the words the classifier prompts give the model: what the person does and what they
    * already know. The config names a file that holds it, in `readerFile`. */
   reader: string;
@@ -126,7 +134,7 @@ export interface ExampleConfig {
 
 export const DEFAULTS: ExampleConfig = {
   vale: ['vale'], classifier: ['pr-context-classifier'], valeTimeoutMs: 30_000, classifierTimeoutMs: 150_000, reader: DEFAULT_READER,
-  policy: { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'block', linksNotClickable: 'block', prVerdictBlockBelow: 0.5, prStatusBroken: 'block', prStatusRunning: 'block', prStatusChangesRequested: 'advise' },
+  policy: { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'block', linksNotClickable: 'block', topicsApartFromQuestions: 'block', answersTriageInCard: 'block', prVerdictBlockBelow: 0.5, prStatusBroken: 'block', prStatusRunning: 'block', prStatusChangesRequested: 'advise' },
   prStatus: { gh: ['gh'], timeoutMs: 30_000 },
   maxReturns: 3,
   stateFile: path.join(os.homedir(), '.local', 'state', 'your-attention', 'triage-example.json'),
@@ -165,10 +173,11 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
   const cfg: ExampleConfig = { ...DEFAULTS, policy: { ...DEFAULTS.policy } };
   if (raw['vale'] !== undefined) cfg.vale = strings('vale', raw['vale']);
   if (raw['classifier'] !== undefined) cfg.classifier = strings('classifier', raw['classifier']);
+  if (raw['classifierShadow'] !== undefined) cfg.classifierShadow = strings('classifierShadow', raw['classifierShadow']);
   if (raw['valeTimeoutMs'] !== undefined) cfg.valeTimeoutMs = ms('valeTimeoutMs', raw['valeTimeoutMs']);
   if (raw['classifierTimeoutMs'] !== undefined) cfg.classifierTimeoutMs = ms('classifierTimeoutMs', raw['classifierTimeoutMs'], 2);
   const policy = (raw['policy'] ?? {}) as Record<string, unknown>;
-  for (const k of ['valeErrors', 'valeWarnings', 'classifierMissingContext', 'linksNotClickable', 'prStatusBroken', 'prStatusRunning', 'prStatusChangesRequested'] as const) if (policy[k] !== undefined) cfg.policy[k] = level(`policy.${k}`, policy[k]);
+  for (const k of ['valeErrors', 'valeWarnings', 'classifierMissingContext', 'linksNotClickable', 'topicsApartFromQuestions', 'answersTriageInCard', 'prStatusBroken', 'prStatusRunning', 'prStatusChangesRequested'] as const) if (policy[k] !== undefined) cfg.policy[k] = level(`policy.${k}`, policy[k]);
   if (policy['prVerdictBlockBelow'] !== undefined) {
     const t = policy['prVerdictBlockBelow'];
     cfg.policy.prVerdictBlockBelow = typeof t === 'number' && t >= 0 && t <= 1 ? t : bad('policy.prVerdictBlockBelow must be a number from 0 to 1');
@@ -371,7 +380,7 @@ async function ask<T>(label: string, argv: string[], input: string, timeoutMs: n
 
 const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === 'string');
 
-export type CheckName = 'Vale' | 'Card classifier' | 'PR verdict' | 'PR status' | 'Links';
+export type CheckName = 'Vale' | 'Card classifier' | 'PR verdict' | 'PR status' | 'Links' | 'Layout';
 
 /** Findings of one check at one level, as lines of the notice. */
 export interface Section { check: CheckName; level: 'block' | 'advise'; lines: string[] }
@@ -384,6 +393,8 @@ export interface CheckReport {
   detail?: {
     vale?: { rule: string; severity: string }[];
     classifier?: { verdict: string; rationale: string; questions: string[] };
+    /** What the second classifier answered and how long it took, or why it gave no answer. */
+    classifierShadow?: { verdict?: string; rationale?: string; questions?: string[]; ms: number; skipped?: string };
     prVerdict?: { pr: string; verdict: string; confidence?: number };
     prStatus?: { pr: string; conflict: boolean; failing: string[]; required: string[]; changesRequested: string[] }[];
   };
@@ -464,25 +475,36 @@ export async function valeCheck(card: Card, cfg: ExampleConfig, run: RunCommand 
 interface Classification { verdict: string; rationale?: string; clarifyingQuestions?: string[] }
 
 export async function classifierCheck(card: Card, cfg: ExampleConfig, run: RunCommand = runCommand, signal?: AbortSignal): Promise<CheckReport> {
-  const classify = (prompt: string, question: string): ReturnType<typeof ask<Classification>> => ask('classifier', [...cfg.classifier, '-p', prompt, '-q', question, '-'], cardText(card), cfg.classifierTimeoutMs, [0], (out) => {
+  const classify = (prompt: string, question: string, command = cfg.classifier, label = 'classifier'): ReturnType<typeof ask<Classification>> => ask(label, [...command, '-p', prompt, '-q', question, '-'], cardText(card), cfg.classifierTimeoutMs, [0], (out) => {
     const c = JSON.parse(out) as Classification;
     if (c.verdict !== 'COMPLETE' && c.verdict !== 'MISSING_CONTEXT') return undefined;
     if (c.rationale !== undefined && typeof c.rationale !== 'string') return undefined;
     if (c.clarifyingQuestions !== undefined && !isStrings(c.clarifyingQuestions)) return undefined;
     return c;
   }, run, signal);
+  // The second classifier starts with the first and gets the card prompt and its question, so a program that ignores
+  // the prompt and one that reads it both work. Its answer goes to the log alone.
+  const started = Date.now();
+  const second = cfg.classifierShadow && classify(promptFile(CARD_PROMPT, cfg.reader), CARD_QUESTION, cfg.classifierShadow, 'second classifier').then((s) => {
+    const ms = Date.now() - started;
+    return 'skipped' in s ? { ms, skipped: s.skipped } : { verdict: s.verdict, rationale: s.rationale ?? '', questions: s.clarifyingQuestions ?? [], ms };
+  });
   const first = await classify(promptFile(CARD_PROMPT, cfg.reader), CARD_QUESTION);
-  if ('skipped' in first) return { check: 'Card classifier', sections: [], skipped: first.skipped };
+  if ('skipped' in first) {
+    const classifierShadow = await second;
+    return { check: 'Card classifier', sections: [], skipped: first.skipped, ...(classifierShadow ? { detail: { classifierShadow } } : {}) };
+  }
   // The card prompt begins its rationale with the kind it found. Its verdict stands for an information card. A decision
   // card goes to the decision prompt, and when that one cannot answer, the first answer is still a judgment of the card.
   // A rationale that names no kind at its start keeps the first verdict too, since the card prompt judges both kinds.
   let result = first;
   if (/^\W*decision[\s-]+card/i.test(first.rationale ?? '')) {
-    const second = await classify(promptFile(DECISION_PROMPT, cfg.reader), DECISION_QUESTION);
-    if (!('skipped' in second)) result = second;
+    const decision = await classify(promptFile(DECISION_PROMPT, cfg.reader), DECISION_QUESTION);
+    if (!('skipped' in decision)) result = decision;
   }
   const questions = result.clarifyingQuestions ?? [];
-  const detail = { classifier: { verdict: result.verdict, rationale: result.rationale ?? '', questions } };
+  const classifierShadow = await second;
+  const detail = { classifier: { verdict: result.verdict, rationale: result.rationale ?? '', questions }, ...(classifierShadow ? { classifierShadow } : {}) };
   if (result.verdict === 'COMPLETE') return { check: 'Card classifier', sections: [], detail };
   const why = `The card lacks context the person needs: ${result.rationale ?? ''}`.trim();
   return { check: 'Card classifier', sections: section('Card classifier', cfg.policy.classifierMissingContext, [why, ...questions.map((q) => `- ${q}`)]), detail };
@@ -736,10 +758,71 @@ export function linksCheck(card: Card, cfg: ExampleConfig): CheckReport {
   return { check: 'Links', sections: section('Links', cfg.policy.linksNotClickable, lines) };
 }
 
-/** Run all five checks at once. A check that cannot run, or that throws, reports why and finds nothing, and the
- * others keep their findings. The Links check runs no command, so it always has its findings: one message lists
+/** The most text, in characters as the page draws them, that a card may put above two or more questions. It is room
+ * for an opening that every question shares, and not for the context of each one. */
+export const OPENING_MAX_CHARS = 800;
+
+/** How many characters of `text` the page draws: every string the renderer puts on the page, a link's label and a
+ * fenced block included. The address of a link and the marks of the Markdown do not count. */
+function shownChars(text: string): number {
+  const h = (_type: string, _props: Record<string, unknown> | null, ...children: unknown[]): unknown[] => children;
+  const count = (node: unknown): number => (typeof node === 'string' ? node.length : Array.isArray(node) ? node.reduce<number>((sum, n) => sum + count(n), 0) : 0);
+  return count(renderMarkdown(h, text, {}));
+}
+
+/** The statements that `root = Card([...])` places, in the order the page draws them, each with the component it
+ * builds and, for a TextContent, its text. */
+function bodySequence(body: string): { kind: string; text: string }[] {
+  const root = /^root\s*=\s*Card\(\s*\[([^\]]*)\]/m.exec(body);
+  if (!root) return [];
+  return root[1]!.split(',').map((n) => n.trim()).filter(Boolean).map((name) => {
+    const made = new RegExp(`^${name.replace(/[^\w]/g, '\\$&')}\\s*=\\s*(\\w+)\\(\\s*("(?:[^"\\\\]|\\\\.)*")?`, 'm').exec(body);
+    let text = '';
+    try {
+      if (made?.[1] === 'TextContent' && made[2]) text = String(JSON.parse(made[2]));
+    } catch { /* A string the check cannot read counts as no text. */ }
+    return { kind: made?.[1] ?? '', text };
+  });
+}
+
+/** Words with which a card answers triage: the name of a check here, triage and what it did, or a pushback. */
+const TRIAGE_ANSWER = /\bPR[- ]verdict\b|\bcard classifier\b|\btriage (?:sent|returned|returns|pushed|rejects?|rejected|flagged|advised|asked|says|said|wants|wanted)\b|\bpush(?:ed)? ?back\b/i;
+
+/** A card with several questions keeps each topic beside its question, so the person reads it once, top down. The
+ * check finds the card that describes every topic first and asks about each one afterwards: a long text above two or
+ * more questions, or a body that draws all its prose before all its forms. Pure, like the Links check. */
+export function layoutCheck(card: Card, cfg: ExampleConfig, pushedBack = (card.pushback?.length ?? 0) > 0): CheckReport {
+  const lines: string[] = [];
+  // The person never sees what triage told the agent, so a card that argues with it reads as half a conversation.
+  // Only a card triage pushed back on is checked: any other card may be about triage itself.
+  const answers = pushedBack ? [['text', card.text ?? ''], ['recommendation', card.recommendation ?? ''], ['body', card.body ?? '']].flatMap(([field, text]) => {
+    const found = TRIAGE_ANSWER.exec(text!);
+    return found ? [`${field}: the card answers a triage finding ("${found[0]}"). The person never saw that finding, so the card must stand without it. Take that passage out, and say what you think of the finding with card_triage_feedback.`] : [];
+  }) : [];
+  const fix = (unit: string): string => `so the person reads every topic before the first ${unit} and goes back up for each one.`;
+  const questions = card.questions ?? [];
+  const opening = shownChars(card.text ?? '');
+  if (questions.length >= 2 && opening > OPENING_MAX_CHARS) {
+    lines.push(`text: the card asks ${questions.length} questions after ${opening} characters of text, ${fix('question')} Keep the text to an opening of at most ${OPENING_MAX_CHARS} characters, and move what each question needs into that question's own text.`);
+  }
+  const sequence = bodySequence(card.body ?? '');
+  const forms = sequence.flatMap((s, i) => (s.kind === 'Form' ? [i] : []));
+  if (forms.length >= 2) {
+    const first = forms[0]!;
+    // Forms that follow one another with nothing between them have no text of their own.
+    const together = forms.every((at, i) => i === 0 || at === forms[i - 1]! + 1);
+    const before = sequence.slice(0, first).reduce((sum, s) => sum + shownChars(s.text), 0);
+    if (together && before > OPENING_MAX_CHARS) {
+      lines.push(`body: the card draws ${forms.length} forms after ${before} characters of text, ${fix('form')} Place each form right after the text it is about, as in root = Card([topicA, formA, topicB, formB]).`);
+    }
+  }
+  return { check: 'Layout', sections: [...section('Layout', cfg.policy.topicsApartFromQuestions, lines), ...section('Layout', cfg.policy.answersTriageInCard, answers)] };
+}
+
+/** Run all six checks at once. A check that cannot run, or that throws, reports why and finds nothing, and the
+ * others keep their findings. The Links and Layout checks run no command, so they always have their findings: one message lists
  * them beside what vale, the classifier, the PR-verdict command and the PR status check found. */
-export async function runChecks(card: Card, cfg: ExampleConfig, run: RunCommand = runCommand, signal?: AbortSignal): Promise<CheckReport[]> {
+export async function runChecks(card: Card, cfg: ExampleConfig, run: RunCommand = runCommand, signal?: AbortSignal, pushedBack?: boolean): Promise<CheckReport[]> {
   const guard = (check: CheckName, report: Promise<CheckReport>): Promise<CheckReport> =>
     report.catch((e: Error) => ({ check, sections: [], skipped: `${check} failed (${e.message})` }));
   return Promise.all([
@@ -750,6 +833,7 @@ export async function runChecks(card: Card, cfg: ExampleConfig, run: RunCommand 
     // The Links check runs no command, so it answers before the guard could see a promise: the thunk keeps a throw
     // inside the guard, as it is for the checks above.
     guard('Links', (async () => linksCheck(card, cfg))()),
+    guard('Layout', (async () => layoutCheck(card, cfg, pushedBack))()),
   ]);
 }
 
@@ -806,7 +890,9 @@ export async function checkCard(card: Card, cfg: ExampleConfig, log: (...a: unkn
     note = `The ${BYPASS_TAG} code on this card is not valid: ${used.why}, so triage checked the card.`;
   }
   const checksStarted = Date.now();
-  const reports = await runChecks(card, cfg, opts.run ?? runCommand, opts.signal);
+  // A card posted again after a return is a new card, and the state knows the chain it continues.
+  const pushedBack = (card.pushback?.length ?? 0) > 0 || state.returns(state.chainOf(card)) > 0;
+  const reports = await runChecks(card, cfg, opts.run ?? runCommand, opts.signal, pushedBack);
   checksMs = Date.now() - checksStarted;
   checks = reports.map((r) => ({
     name: r.check,
