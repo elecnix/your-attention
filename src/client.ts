@@ -170,6 +170,9 @@ export class Client {
   /** The id the config this client was built from named, if any. `inboxId` may be learned later from a link, so this
    * one alone says which inbox the client began with, and `follow` compares against it. */
   private readonly pairedId: string | undefined;
+  /** Counts the times `follow` moved this client. A call or a stream attempt that began before a move does not write
+   * its old link back into `url` when it ends. */
+  private urlEpoch = 0;
   /** Answers already handed to the agent, so one that arrives over two links counts once. */
   private readonly seen = new Set<string>();
   /** This process, the same across reconnects, so the inbox sends a restarted agent the answers its earlier process never read. */
@@ -196,6 +199,7 @@ export class Client {
     this.token = config.token;
     this.urls = urls;
     this.url = urls[0] ?? '';
+    this.urlEpoch++;
     return true;
   }
 
@@ -230,6 +234,7 @@ export class Client {
     const headers: Record<string, string> = { authorization: `Bearer ${this.token}`, 'content-type': 'application/json' };
     if (method !== 'GET') headers['x-message-id'] = crypto.randomUUID();
     let lastError: unknown;
+    const epoch = this.urlEpoch;
     for (const url of [this.url, ...this.urls.filter((u) => u !== this.url)]) {
       let res: Response;
       try {
@@ -239,7 +244,7 @@ export class Client {
         lastError = e;
         continue;
       }
-      this.url = url;
+      if (epoch === this.urlEpoch) this.url = url;
       const data = (await res.json().catch(() => ({}))) as T & { error?: string };
       if (!res.ok) throw new Error(`${method} ${route}: ${res.status} ${data.error ?? ''}`.trim());
       return data;
@@ -271,6 +276,7 @@ export class Client {
   /** The bytes of a file on a card this client posted, such as an image the person pasted into an answer. */
   async attachment(id: string): Promise<Uint8Array<ArrayBuffer>> {
     let lastError: unknown;
+    const epoch = this.urlEpoch;
     for (const url of [this.url, ...this.urls.filter((u) => u !== this.url)]) {
       try {
         if (url !== this.url && !(await this.sameInbox(url))) continue;
@@ -609,11 +615,12 @@ export class Client {
     };
     try {
       while (!signal.aborted) {
+        const epoch = this.urlEpoch;
         const url = this.urls[link % this.urls.length] ?? this.url;
         let wait = 1000;
         try {
           if (this.urls.length > 1 && !(await this.sameInbox(url))) throw new Error('another inbox');
-          this.url = url;
+          if (epoch === this.urlEpoch) this.url = url;
           // The event stream is a fallback for a link whose socket does not open, and only until it refuses.
           const overStream = transport === 'sse' || (transport === 'auto' && noSocket.has(url) && !noStream.has(url));
           let ran = true;

@@ -174,3 +174,30 @@ describe('a session that outlives its inbox address', () => {
     assert.ok(moved.includes('/v1/stream'), `the next attempt goes to the new address, got ${moved.join(', ')}`);
   });
 });
+
+describe('a call that was in flight when the inbox moved', () => {
+  it('does not write the old address back when it ends', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const server = http.createServer(async (req, res) => {
+      if ((req.url ?? '').startsWith('/v1/unread')) await gate;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"unread":0,"cards":[]}');
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const { port } = server.address() as AddressInfo;
+    const first = `http://127.0.0.1:${port}`;
+    const client = new Client({ url: first, token: TOKEN });
+    try {
+      const pending = client.unread();
+      await sleep(50);
+      assert.equal(client.follow({ url: 'http://127.0.0.1:9', token: TOKEN }), true, 'the inbox moved while the call waited');
+      release();
+      await pending;
+      assert.equal(client.url, 'http://127.0.0.1:9', 'the call that ended afterwards left the new address alone');
+    } finally {
+      release();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+});
