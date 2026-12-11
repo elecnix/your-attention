@@ -21,7 +21,7 @@ A decision card is complete when it gives the person these parts:
 - The goal: why the change matters, such as the problem it fixes or what it achieves.
 - The options the agent weighed. Each option says, in its own description, what this agent does if the person picks it, for example "This agent reruns the deploy."
 - The evidence behind the recommendation: what the agent measured, read, or ran, with the numbers or names it found.
-- A recommendation: which option the agent picks, marked either by its line in the options ending in `(recommended)` or by a recommendation that begins with that option's label, and the reasons for it.
+- A recommendation, when the card offers more than one option: which option the agent picks, marked either by its line in the options ending in `(recommended)` or by a recommendation that begins with that option's label, and the reasons for it.
 Scale the bar to the decision: a yes-or-no question about a one-line change needs one clear sentence per part, while a change of behavior needs its cause and its effect.
 
 Before you decide on a decision card, work through these steps:
