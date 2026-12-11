@@ -95,6 +95,8 @@ export interface Policy {
   topicsApartFromQuestions: Level;
   /** A card that answers a triage finding in its own text, after triage pushed back on it. */
   answersTriageInCard: Level;
+  /** A title longer than `titleMaxChars`. */
+  titleTooLong: Level;
   /** A verdict the PR-verdict command does not accept blocks the card below this confidence, and is advice from it up. */
   prVerdictBlockBelow: number;
   /** A pull request that conflicts with its base, or fails a check its ruleset requires, blocks the card. */
@@ -111,6 +113,8 @@ export interface ExampleConfig {
   classifier: string[];
   valeTimeoutMs: number;
   classifierTimeoutMs: number;
+  /** The most characters a title may have, as the page draws it. The person reads the title as a headline. */
+  titleMaxChars: number;
   /** A second classifier, run beside the first on every card with the same arguments. The log keeps its answer, and
    * it never changes a ruling: it is how you try another classifier on your own cards before you switch to it. */
   classifierShadow?: string[];
@@ -133,8 +137,8 @@ export interface ExampleConfig {
 }
 
 export const DEFAULTS: ExampleConfig = {
-  vale: ['vale'], classifier: ['pr-context-classifier'], valeTimeoutMs: 30_000, classifierTimeoutMs: 150_000, reader: DEFAULT_READER,
-  policy: { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'block', linksNotClickable: 'block', topicsApartFromQuestions: 'block', answersTriageInCard: 'block', prVerdictBlockBelow: 0.5, prStatusBroken: 'block', prStatusRunning: 'block', prStatusChangesRequested: 'advise' },
+  vale: ['vale'], classifier: ['pr-context-classifier'], valeTimeoutMs: 30_000, classifierTimeoutMs: 150_000, titleMaxChars: 120, reader: DEFAULT_READER,
+  policy: { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'block', linksNotClickable: 'block', topicsApartFromQuestions: 'block', answersTriageInCard: 'block', titleTooLong: 'block', prVerdictBlockBelow: 0.5, prStatusBroken: 'block', prStatusRunning: 'block', prStatusChangesRequested: 'advise' },
   prStatus: { gh: ['gh'], timeoutMs: 30_000 },
   maxReturns: 3,
   stateFile: path.join(os.homedir(), '.local', 'state', 'your-attention', 'triage-example.json'),
@@ -173,11 +177,12 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
   const cfg: ExampleConfig = { ...DEFAULTS, policy: { ...DEFAULTS.policy } };
   if (raw['vale'] !== undefined) cfg.vale = strings('vale', raw['vale']);
   if (raw['classifier'] !== undefined) cfg.classifier = strings('classifier', raw['classifier']);
+  if (raw['titleMaxChars'] !== undefined) cfg.titleMaxChars = typeof raw['titleMaxChars'] === 'number' && Number.isInteger(raw['titleMaxChars']) && raw['titleMaxChars'] > 0 ? raw['titleMaxChars'] : bad('titleMaxChars must be a positive whole number');
   if (raw['classifierShadow'] !== undefined) cfg.classifierShadow = strings('classifierShadow', raw['classifierShadow']);
   if (raw['valeTimeoutMs'] !== undefined) cfg.valeTimeoutMs = ms('valeTimeoutMs', raw['valeTimeoutMs']);
   if (raw['classifierTimeoutMs'] !== undefined) cfg.classifierTimeoutMs = ms('classifierTimeoutMs', raw['classifierTimeoutMs'], 2);
   const policy = (raw['policy'] ?? {}) as Record<string, unknown>;
-  for (const k of ['valeErrors', 'valeWarnings', 'classifierMissingContext', 'linksNotClickable', 'topicsApartFromQuestions', 'answersTriageInCard', 'prStatusBroken', 'prStatusRunning', 'prStatusChangesRequested'] as const) if (policy[k] !== undefined) cfg.policy[k] = level(`policy.${k}`, policy[k]);
+  for (const k of ['valeErrors', 'valeWarnings', 'classifierMissingContext', 'linksNotClickable', 'topicsApartFromQuestions', 'answersTriageInCard', 'titleTooLong', 'prStatusBroken', 'prStatusRunning', 'prStatusChangesRequested'] as const) if (policy[k] !== undefined) cfg.policy[k] = level(`policy.${k}`, policy[k]);
   if (policy['prVerdictBlockBelow'] !== undefined) {
     const t = policy['prVerdictBlockBelow'];
     cfg.policy.prVerdictBlockBelow = typeof t === 'number' && t >= 0 && t <= 1 ? t : bad('policy.prVerdictBlockBelow must be a number from 0 to 1');
@@ -785,8 +790,9 @@ function bodySequence(body: string): { kind: string; text: string }[] {
   });
 }
 
-/** Words with which a card answers triage: the name of a check here, triage and what it did, or a pushback. */
-const TRIAGE_ANSWER = /\bPR[- ]verdict\b|\bcard classifier\b|\btriage (?:sent|returned|returns|pushed|rejects?|rejected|flagged|advised|asked|says|said|wants|wanted)\b|\bpush(?:ed)? ?back\b/i;
+/** Words with which a card answers triage: what a check said or ran, what triage did to this card, or a pushback. A
+ * card that only names triage or a check, such as a list of repositories or a lesson about triage, has none of them. */
+const TRIAGE_ANSWER = /\bPR[- ]verdict(?: \w+){0,2} (?:says|said|still|run|ran|advice|findings?|answered|flag(?:s|ged)?|pushback|accept)\b|\bcard classifier (?:says|said|asked|flag(?:s|ged)|wants|wanted|sent|returned)\b|\btriage (?:sent|returned|pushed|rejects?|rejected|flag(?:s|ged)) (?:it|this card|the card|the first card)\b|\b(?:this|the|that|a) pushback\b/i;
 
 /** A card with several questions keeps each topic beside its question, so the person reads it once, top down. The
  * check finds the card that describes every topic first and asks about each one afterwards: a long text above two or
@@ -816,7 +822,9 @@ export function layoutCheck(card: Card, cfg: ExampleConfig, pushedBack = (card.p
       lines.push(`body: the card draws ${forms.length} forms after ${before} characters of text, ${fix('form')} Place each form right after the text it is about, as in root = Card([topicA, formA, topicB, formB]).`);
     }
   }
-  return { check: 'Layout', sections: [...section('Layout', cfg.policy.topicsApartFromQuestions, lines), ...section('Layout', cfg.policy.answersTriageInCard, answers)] };
+  const title = shownChars(card.title ?? '');
+  const headline = title > cfg.titleMaxChars ? [`title: the title has ${title} characters, and the person reads it as a headline. Keep it to at most ${cfg.titleMaxChars} characters that say the topic, and move the rest into the first sentence of the text.`] : [];
+  return { check: 'Layout', sections: [...section('Layout', cfg.policy.topicsApartFromQuestions, lines), ...section('Layout', cfg.policy.answersTriageInCard, answers), ...section('Layout', cfg.policy.titleTooLong, headline)] };
 }
 
 /** Run all six checks at once. A check that cannot run, or that throws, reports why and finds nothing, and the
@@ -835,6 +843,15 @@ export async function runChecks(card: Card, cfg: ExampleConfig, run: RunCommand 
     guard('Links', (async () => linksCheck(card, cfg))()),
     guard('Layout', (async () => layoutCheck(card, cfg, pushedBack))()),
   ]);
+}
+
+/** The steps the classifier cited in its questions, such as "3" for "[3] What does this agent do?". A question with
+ * no step counts as one unnamed step, so two notices without steps still compare as the same finding. */
+function classifierSteps(reports: CheckReport[]): string[] {
+  const report = reports.find((r) => r.check === 'Card classifier');
+  if (!report?.sections.length) return [];
+  const steps = (report.detail?.classifier?.questions ?? []).map((q) => /^\s*\[(\w+)\]/.exec(q)?.[1] ?? '?');
+  return [...new Set(steps.length ? steps : ['?'])];
 }
 
 /** The text of every section, check by check, the blocking findings of a check before its advice. */
@@ -901,13 +918,21 @@ export async function checkCard(card: Card, cfg: ExampleConfig, log: (...a: unkn
     ...(r.detail !== undefined ? { detail: r.detail } : {}),
   }));
   for (const r of reports) if (r.skipped) log(card.id, `${r.skipped}, so this check found nothing.`);
-  const sections = reports.flatMap((r) => r.sections);
+  const chain = state.chainOf(card);
+  // The first notice asks the agent to fix everything in one revision, so it has to hold everything. The classifier
+  // is a model and can raise on a second reading what it let pass on the first. Such a late finding is advice: it
+  // blocks only when the last return cited one of its steps. The other checks read the card without a model, so a
+  // new finding of theirs comes from a change in the card.
+  const cited = classifierSteps(reports);
+  const prior = state.returns(chain) > 0 ? state.lastSteps(chain) : undefined;
+  const late = prior !== undefined && cited.length > 0 && !cited.some((s) => prior.includes(s));
+  const sections = reports.flatMap((r) => r.sections).map((s): Section => (late && s.check === 'Card classifier' ? { ...s, level: 'advise' } : s));
+  if (late) note = [note, 'The card classifier raised only findings that its last return did not have, so they are advice.'].filter(Boolean).join(' ');
   const blocking = sections.some((s) => s.level === 'block');
   if (opts.signal?.aborted) return answer({ verdict: 'pass', reason: 'The triage agent stopped, so the card went through.' });
   if (!sections.length) return answer({ verdict: 'pass', reason: note || 'Every check that ran passed the card.' });
-  const chain = state.chainOf(card);
   if (blocking && state.returns(chain) < cfg.maxReturns) {
-    const { returns, code: next } = state.recordReturn(chain, card);
+    const { returns, code: next } = state.recordReturn(chain, card, cited);
     logWriteError();
     const head = [note, 'Triage sent this card back. Fix everything below in one revision, then post the card again.'].filter(Boolean).join('\n');
     const tail = [
