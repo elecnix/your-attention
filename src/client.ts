@@ -24,6 +24,9 @@ export interface ClientConfig {
   urls?: string[];
   /** The inbox id from GET /v1/info. Pairing saves it. Without it, the client learns it from the first link only. */
   id?: string;
+  /** The file or variable this config came from, as `loadConfig` fills it in: `YOUR_ATTENTION_URL`, `client.json` or
+   * `server.json`. A running client follows an address change only within the source it began with. */
+  source?: string;
   /** How long a request waits for an answer when its caller gives no signal of its own. A hook that must never hold a
    * session sets it: a link that accepts and never answers would otherwise keep it waiting for ever. */
   deadlineMs?: number;
@@ -60,7 +63,7 @@ export function inboxKindOf(info: InboxInfo | undefined): InboxKind {
 export function loadExtensionConfig(home = homeDir()): ClientConfig | undefined {
   const url = process.env['YOUR_ATTENTION_URL'];
   const token = process.env['YOUR_ATTENTION_TOKEN'];
-  if (url && token) return { url, token };
+  if (url && token) return { url, token, source: 'YOUR_ATTENTION_URL' };
   try {
     const server = JSON.parse(fs.readFileSync(path.join(home, 'server.json'), 'utf8')) as { url: string };
     return { url: server.url, token: fs.readFileSync(path.join(home, 'extension-token'), 'utf8').trim() };
@@ -69,10 +72,14 @@ export function loadExtensionConfig(home = homeDir()): ClientConfig | undefined 
   }
 }
 
-export function loadConfig(home = homeDir()): ClientConfig | undefined {
+/** The inbox a client uses, in the documented order. `only` names one source, for a running client that follows the
+ * source it began with even after a pairing in a preferred source appears: `YOUR_ATTENTION_URL`, `client.json` or
+ * `server.json`. */
+export function loadConfig(home = homeDir(), opts: { only?: string } = {}): ClientConfig | undefined {
+  const from = (source: string): boolean => opts.only === undefined || opts.only === source;
   const url = process.env['YOUR_ATTENTION_URL'];
   const token = process.env['YOUR_ATTENTION_TOKEN'];
-  if (url && token) return { url, token };
+  if (url && token && from('YOUR_ATTENTION_URL')) return { url, token, source: 'YOUR_ATTENTION_URL' };
   const read = (f: string): string | undefined => {
     try { return fs.readFileSync(path.join(home, f), 'utf8').trim(); } catch { return undefined; }
   };
@@ -95,9 +102,9 @@ export function loadConfig(home = homeDir()): ClientConfig | undefined {
     return { url, token, ...(mirrors.length ? { urls: mirrors } : {}), ...(typeof id === 'string' ? { id } : {}) };
   };
   const paired = usable(read('client.json') === undefined ? undefined : parse(read('client.json')));
-  if (paired) return paired;
+  if (paired && from('client.json')) return { ...paired, source: 'client.json' };
   const server = usable({ url: (parse(read('server.json')) as { url?: unknown } | undefined)?.url, token: read('agent-token') });
-  if (server) return server;
+  if (server && from('server.json')) return { ...server, source: 'server.json' };
   return undefined;
 }
 
@@ -157,9 +164,15 @@ export class Client {
   /** The link in use. */
   url: string;
   /** Every link to the same inbox, tried in order. */
-  readonly urls: string[];
-  private readonly token: string;
+  urls: string[];
+  private token: string;
   private inboxId: string | undefined;
+  /** The id the config this client was built from named, if any. `inboxId` may be learned later from a link, so this
+   * one alone says which inbox the client began with, and `follow` compares against it. */
+  private readonly pairedId: string | undefined;
+  /** Counts the times `follow` moved this client. A call or a stream attempt that began before a move does not write
+   * its old link back into `url` when it ends. */
+  private urlEpoch = 0;
   /** Answers already handed to the agent, so one that arrives over two links counts once. */
   private readonly seen = new Set<string>();
   /** This process, the same across reconnects, so the inbox sends a restarted agent the answers its earlier process never read. */
@@ -172,11 +185,30 @@ export class Client {
   /** The deadline every request without its own signal takes. */
   private readonly deadlineMs: number | undefined;
 
+  /**
+   * Move this client to the inbox a config names, for a session that outlives an address change: the inbox rewrites
+   * `server.json` with the address it serves now, and a running stream or tool call reads this client's links at each
+   * attempt. A config that names the same address and token changes nothing, and answers false, and so does one that
+   * names another inbox: a pairing's id and `server.json`'s absence of one must agree with what this client began with,
+   * so an address change never carries a session to a second inbox.
+   */
+  follow(config: ClientConfig): boolean {
+    if (config.id !== this.pairedId) return false;
+    const urls = [config.url, ...(config.urls ?? [])].map((u) => u.replace(/\/$/, ''));
+    if (config.token === this.token && urls.join(',') === this.urls.join(',')) return false;
+    this.token = config.token;
+    this.urls = urls;
+    this.url = urls[0] ?? '';
+    this.urlEpoch++;
+    return true;
+  }
+
   constructor(config: ClientConfig) {
     this.urls = [config.url, ...(config.urls ?? [])].map((u) => u.replace(/\/$/, ''));
     this.url = this.urls[0] ?? '';
     this.token = config.token;
     this.inboxId = config.id;
+    this.pairedId = config.id;
     this.deadlineMs = config.deadlineMs;
   }
 
@@ -202,6 +234,7 @@ export class Client {
     const headers: Record<string, string> = { authorization: `Bearer ${this.token}`, 'content-type': 'application/json' };
     if (method !== 'GET') headers['x-message-id'] = crypto.randomUUID();
     let lastError: unknown;
+    const epoch = this.urlEpoch;
     for (const url of [this.url, ...this.urls.filter((u) => u !== this.url)]) {
       let res: Response;
       try {
@@ -211,7 +244,7 @@ export class Client {
         lastError = e;
         continue;
       }
-      this.url = url;
+      if (epoch === this.urlEpoch) this.url = url;
       const data = (await res.json().catch(() => ({}))) as T & { error?: string };
       if (!res.ok) throw new Error(`${method} ${route}: ${res.status} ${data.error ?? ''}`.trim());
       return data;
@@ -243,6 +276,7 @@ export class Client {
   /** The bytes of a file on a card this client posted, such as an image the person pasted into an answer. */
   async attachment(id: string): Promise<Uint8Array<ArrayBuffer>> {
     let lastError: unknown;
+    const epoch = this.urlEpoch;
     for (const url of [this.url, ...this.urls.filter((u) => u !== this.url)]) {
       try {
         if (url !== this.url && !(await this.sameInbox(url))) continue;
@@ -583,11 +617,12 @@ export class Client {
     };
     try {
       while (!signal.aborted) {
+        const epoch = this.urlEpoch;
         const url = this.urls[link % this.urls.length] ?? this.url;
         let wait = 1000;
         try {
           if (this.urls.length > 1 && !(await this.sameInbox(url))) throw new Error('another inbox');
-          this.url = url;
+          if (epoch === this.urlEpoch) this.url = url;
           // The event stream is a fallback for a link whose socket does not open, and only until it refuses.
           const overStream = transport === 'sse' || (transport === 'auto' && noSocket.has(url) && !noStream.has(url));
           let ran = true;
