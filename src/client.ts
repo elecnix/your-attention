@@ -295,7 +295,10 @@ export class Client {
    * took from the agent's default tags, and `openCards` lists the agent's other open cards. */
   /** Post a card. The reply carries `fields`, the IDs of its forms, fields and options at the version saved. */
   async post(card: NewCard): Promise<Card & { warning?: string; inheritedTags?: string[]; openCards?: OpenCards; fields: FieldId[] }> {
-    await this.checkFirst('POST /v1/cards', { card: { ...card, attachments: undefined } });
+    // A data: payload is left out of the preview, which only needs the names, and an entry that is no object spreads to
+    // nothing here so the inbox refuses it in its own words rather than this line throwing.
+    const attachments = Array.isArray(card.attachments) ? card.attachments.map((a) => ({ ...a, src: typeof a?.src === 'string' ? a.src.replace(/^(data:[^,]*,).*$/s, '$1') : a?.src })) : card.attachments;
+    await this.checkFirst('POST /v1/cards', { card: { ...card, attachments } });
     const posted = await this.call<Card & { warning?: string; inheritedTags?: string[]; openCards?: OpenCards }>('POST', '/v1/cards', card);
     return { ...posted, fields: cardFields(posted) };
   }
@@ -386,12 +389,17 @@ export class Client {
       .then((i) => i.checks ?? { diagrams: true, body: true }, (e: unknown) => { this.inboxChecks = undefined; throw e; });
     const checks = await this.inboxChecks;
     if (checks.diagrams && checks.body) return;
-    const fields = await this.call<{ text?: string; recommendation?: string; body?: string }>('POST', '/v1/preview', req);
+    const fields = await this.call<{ text?: string; recommendation?: string; body?: string; attachments?: ({ name: string; type: string } | string)[] }>('POST', '/v1/preview', req);
     try {
       // Mermaid loads on the first diagram, and the OpenUI parser on the first body.
       const diagrams = findDiagrams(fields);
       if (!checks.diagrams && diagrams.length) await checkDiagrams(diagrams, (await import('./adapters/mermaid.ts')).checkMermaid);
-      const problems = !checks.body && fields.body !== undefined ? (await import('./adapters/openui-body.ts')).bodyErrors(fields.body) : [];
+      // A reply the inbox did not shape as a list is read as no list, so the Image name check waits for one that it did.
+      // An entry that names nothing is dropped, as the other lists this file reads drop what they cannot use.
+      const attached = Array.isArray(fields.attachments)
+        ? fields.attachments.flatMap((a) => (typeof a === 'string' ? [{ name: a, type: 'image/*' }] : a && typeof a.name === 'string' && typeof a.type === 'string' ? [{ name: a.name, type: a.type }] : []))
+        : undefined;
+      const problems = !checks.body && fields.body !== undefined ? (await import('./adapters/openui-body.ts')).bodyErrors(fields.body, attached) : [];
       if (problems.length) throw new InboxError(400, bodyProblemsMessage(problems));
     } catch (e) {
       if (e instanceof InboxError) throw new Error(`${route}: ${e.status} ${e.message}`);
