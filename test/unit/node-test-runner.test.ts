@@ -9,6 +9,7 @@ import { nestedNode } from '../nested-node.ts';
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const runner = path.join(ROOT, 'scripts', 'node-test.ts');
 const run = (...args: string[]) => nestedNode([runner, ...args]);
+const runShard = (shard: string, ...args: string[]) => nestedNode([runner, ...args], undefined, { YOUR_ATTENTION_SHARD: shard });
 
 describe('the test runner', () => {
   it('fails when a pattern selects no test file', () => {
@@ -43,6 +44,33 @@ describe('the test runner', () => {
 
   it('runs the tests a pattern selects', () => {
     const result = run('--test-reporter=tap', '--', 'test/unit/age.test.ts');
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^# pass [1-9]/m);
+  });
+
+  it('runs only the files of the shard it is given, and the shards add up to the whole', () => {
+    const patterns = ['test/unit/age.test.ts', 'test/unit/unit-shards.test.ts'];
+    const count = (stdout: string): number => Number(/^# tests (\d+)/m.exec(stdout)?.[1] ?? '0');
+    const whole = count(run('--test-reporter=tap', '--', ...patterns).stdout);
+    const first = count(runShard('1/2', '--test-reporter=tap', '--', ...patterns).stdout);
+    const second = count(runShard('2/2', '--test-reporter=tap', '--', ...patterns).stdout);
+    assert.ok(whole > 1, `the two files hold ${whole} tests, too few to split`);
+    assert.ok(first > 0 && first < whole, `shard 1/2 ran ${first} of ${whole} tests`);
+    assert.ok(second > 0 && second < whole, `shard 2/2 ran ${second} of ${whole} tests`);
+    assert.equal(first + second, whole, 'the shards ran a test twice, or left one out');
+  });
+
+  it('fails a shard value it cannot read, and a shard that selects no file', () => {
+    const malformed = runShard('one of two', '--', 'test/unit/age.test.ts');
+    assert.equal(malformed.status, 2);
+    assert.match(malformed.stderr, /YOUR_ATTENTION_SHARD must be index\/count/);
+    const empty = runShard('3/3', '--', 'test/unit/age.test.ts');
+    assert.equal(empty.status, 1);
+    assert.match(empty.stderr, /selects no test file/);
+  });
+
+  it('takes an empty shard as no shard at all', () => {
+    const result = nestedNode([runner, '--test-reporter=tap', '--', 'test/unit/age.test.ts'], undefined, { YOUR_ATTENTION_SHARD: '' });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /^# pass [1-9]/m);
   });

@@ -22,13 +22,16 @@ describe('the jobs that run the test suites', () => {
   it('runs the unit suite and the integration suite as separate jobs, on every system', () => {
     const unit = jobsRunning('test:unit');
     const integration = jobsRunning('test:integration');
-    assert.equal(unit.length, 1, 'one job runs the unit suite');
+    assert.equal(unit.length, 2, 'the unit suite runs in the ubuntu and macOS job and in the Windows shards');
     assert.equal(integration.length, 1, 'one job runs the integration suite');
     for (const [job, block] of jobs) {
       assert.ok(!(block.includes('npm run test:unit') && block.includes('npm run test:integration')),
         `${job} runs both suites, so the slower one decides whether the other gets a budget`);
     }
-    for (const [job, block] of [...unit, ...integration]) {
+    assert.match(unit[0]![1], /os: \[ubuntu-latest, macos-latest\]/, 'the first unit job covers ubuntu and macOS');
+    assert.match(unit[1]![1], /runs-on: windows-latest/, 'the sharded unit job covers Windows');
+    assert.equal(integration.length, 1);
+    for (const [job, block] of integration) {
       assert.match(block, /os: \[ubuntu-latest, macos-latest, windows-latest\]/, `${job} covers the three systems`);
     }
   });
@@ -46,9 +49,21 @@ describe('the jobs that run the test suites', () => {
 
   it('names each job by the context the ruleset of main requires', () => {
     // A renamed job goes on reporting, under a name the ruleset does not list, so it drops out of protection with no
-    // check turning red. The name and the required checks change in the same commit.
+    // check turning red. The name and the required checks change in the same commit, so the Windows shards keep a gate
+    // job under the required name.
     assert.equal(line(jobsRunning('test:unit')[0]![1], 'name'), 'test (unit, ${{ matrix.os }})');
     assert.equal(line(jobsRunning('test:integration')[0]![1], 'name'), 'test (integration, ${{ matrix.os }})');
+    const gate = jobs.find(([job]) => job === 'test-unit-windows-gate')?.[1] ?? '';
+    assert.equal(line(gate, 'name'), 'test (unit, windows-latest)', 'the gate carries the required Windows context');
+    assert.equal(line(gate, 'needs'), 'test-unit-windows', 'the gate passes only when every shard did');
+  });
+
+  it('splits the Windows unit suite into a stable number of shards that each take a name of their own', () => {
+    const [job, shards] = jobsRunning('test:unit').find(([name]) => name === 'test-unit-windows') ?? ['', ''];
+    assert.ok(job, 'no job shards the Windows unit suite');
+    assert.match(line(shards, 'name'), /^test \(unit, windows-latest\) shard \$\{\{ matrix\.shard \}\}\/3$/, 'each shard is named by its number out of three');
+    assert.match(shards, /shard: \[1, 2, 3\]/, 'the shard count is the same on every run');
+    assert.match(shards, /YOUR_ATTENTION_SHARD: \$\{\{ matrix\.shard \}\}\/3/, 'the runner is told which shard it runs');
   });
 });
 
@@ -71,11 +86,11 @@ describe('the secret age suites run on ubuntu and macOS rather than skipping', (
   });
 
   it('installs age 1.3 or later with age-plugin-batchpass on ubuntu and macOS, and no stand-in plugin, which the suite makes for itself', () => {
-    // #334: the passphrase path needs age-plugin-batchpass, which no image holds, so both cells install it.
-    for (const [job, block] of [['integration', integration], ['unit', unit]] as const) {
-      assert.match(commands(block), /if: matrix\.os != 'windows-latest'\n {8}uses: \.\/\.github\/actions\/setup-age\n/,
-        `the ${job} job does not install age with age-plugin-batchpass on ubuntu and macOS, so its passphrase tests skip there`);
-    }
+    // #334: the passphrase path needs age-plugin-batchpass, which no image holds, so both cells install it. The unit
+    // job runs on ubuntu and macOS only, so the step needs no condition there.
+    assert.match(commands(unit), /uses: \.\/\.github\/actions\/setup-age\n/, 'the unit job does not install age with age-plugin-batchpass, so its passphrase tests skip there');
+    assert.match(commands(integration), /if: matrix\.os != 'windows-latest'\n {8}uses: \.\/\.github\/actions\/setup-age\n/,
+      'the integration job does not install age with age-plugin-batchpass on ubuntu and macOS, so its passphrase tests skip there');
     // A plugin on the PATH would let the suite pass wherever the machine has one, which is the state #379 fixed.
     assert.doesNotMatch(commands(integration), /age-plugin-se/,
       'a step puts a stand-in age-plugin-se on the PATH, so the suite stops proving it brings its own');

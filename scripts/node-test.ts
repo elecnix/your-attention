@@ -12,6 +12,7 @@ import fs, { globSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { check, homeOf } from './secret-files.ts';
+import { shardsOf } from './unit-shards.ts';
 
 const args = process.argv.slice(2);
 const split = args.indexOf('--');
@@ -29,12 +30,35 @@ if (empty.length > 0) {
   process.exit(1);
 }
 
-const run = spawnSync(process.execPath, ['--test', ...flags, ...patterns], { stdio: 'inherit', env: testEnv() });
+// `YOUR_ATTENTION_SHARD=2/3` runs one shard of the files the patterns select, so a CI matrix can spread one tier across
+// several runners. The split is by file, so a shard never runs a test twice or leaves one out.
+// An empty value means no shard, so a test that spawns this runner can clear an inherited one.
+const shard = process.env['YOUR_ATTENTION_SHARD']?.trim() || undefined;
+const selected = shard === undefined ? patterns : shardFiles(patterns, shard);
+
+const run = spawnSync(process.execPath, ['--test', ...flags, ...selected], { stdio: 'inherit', env: testEnv() });
 if (run.error) throw run.error;
 // A suite that failed already says why, so its status stands and this report is a second line in the log.
 const leftover = stale();
 if (run.status !== 0) process.exit(run.status);
 process.exit(leftover > 0 ? 1 : 0);
+
+/** The files of one shard, named by `YOUR_ATTENTION_SHARD` as `index/count` counting from 1. Every selected file lands
+ * in exactly one shard, and a shard that would run nothing is an error like an empty pattern. */
+function shardFiles(input: string[], value: string): string[] {
+  const [index = 0, count = 0] = value.split('/').map((part) => Number(part));
+  if (!Number.isInteger(index) || !Number.isInteger(count) || count < 1 || index < 1 || index > count) {
+    console.error(`node-test: YOUR_ATTENTION_SHARD must be index/count with 1 <= index <= count, not ${JSON.stringify(value)}`);
+    process.exit(2);
+  }
+  const files = [...new Set(input.flatMap((pattern) => globSync(pattern)))].sort();
+  const mine = shardsOf(files, count)[index - 1] ?? [];
+  if (mine.length === 0) {
+    console.error(`node-test: shard ${index}/${count} selects no test file, so this run would test nothing`);
+    process.exit(1);
+  }
+  return mine;
+}
 
 // A test that resolves a home for itself must not find the real one. The suite gets a folder of its own here, and
 // `stale` reads it afterwards: a plaintext secret file in it is a test that wrote a value to disk instead of into the
