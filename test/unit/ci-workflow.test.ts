@@ -122,3 +122,13 @@ describe('the secret age suites run on ubuntu and macOS rather than skipping', (
       'no step fails the job when the secret age suite skips');
   });
 });
+
+describe('every workflow of a pull request', () => {
+  it('names a concurrency group that cancels the older run, so a push does not pay for the run it replaced', () => {
+    const dir = new URL('../../.github/workflows/', import.meta.url);
+    for (const name of fs.readdirSync(dir).filter((file) => file.endsWith('.yml'))) {
+      const workflow = fs.readFileSync(new URL(name, dir), 'utf8');
+      assert.match(workflow, /^concurrency:\n(?: {2}.*\n)*? {2}cancel-in-progress: /m, `${name} has no concurrency group with a cancel-in-progress line`);
+    }
+  });
+});
