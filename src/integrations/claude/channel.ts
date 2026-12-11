@@ -503,3 +503,4 @@ const followInbox = setInterval(() => {
   if (inbox.follow(config)) log('the inbox moved to', config.url, 'so this session follows it');
 }, 10_000);
 followInbox.unref?.();
+stop.signal.addEventListener('abort', () => clearInterval(followInbox), { once: true });
