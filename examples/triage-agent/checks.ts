@@ -37,17 +37,28 @@ export const DEFAULT_READER = 'The person works with coding agents and knows com
 /** The longest description the agent accepts, in characters. It goes into the system message of every classifier run. */
 const MAX_READER_CHARS = 2000;
 
+/** Where this process keeps its filled prompts: a directory of its own that only its user can open, so that no other
+ * user of the machine can put a prompt of their choosing there. */
+let promptDir: string | undefined;
+
 /** The prompt file to give the classifier: `template` with the description of the person in the place of `{{reader}}`.
  * The classifier reads a prompt from a file, so the agent writes the filled prompt under the temporary directory, named
- * by its content. It writes the file again when a sweep of that directory took it. */
+ * by its content. It reads the file back before each use, and writes it again when a sweep of that directory took it or
+ * when its content is no longer the prompt. */
 export function promptFile(template: string, reader: string): string {
   const text = fs.readFileSync(template, 'utf8').replace('{{reader}}', () => reader);
-  const dir = path.join(os.tmpdir(), 'your-attention-triage');
-  const file = path.join(dir, `${createHash('sha256').update(text).digest('hex').slice(0, 16)}-${path.basename(template)}`);
-  if (!fs.existsSync(file)) {
-    fs.mkdirSync(dir, { recursive: true });
+  promptDir ??= fs.mkdtempSync(path.join(os.tmpdir(), 'your-attention-triage-'));
+  const file = path.join(promptDir, `${createHash('sha256').update(text).digest('hex').slice(0, 16)}-${path.basename(template)}`);
+  let current: string | undefined;
+  try {
+    current = fs.readFileSync(file, 'utf8');
+  } catch {
+    current = undefined;
+  }
+  if (current !== text) {
+    fs.mkdirSync(promptDir, { recursive: true, mode: 0o700 });
     const draft = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(draft, text);
+    fs.writeFileSync(draft, text, { mode: 0o600 });
     fs.renameSync(draft, file);
   }
   return file;
