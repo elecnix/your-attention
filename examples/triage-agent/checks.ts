@@ -1,4 +1,4 @@
-// The checks of the example triage agent. It runs all five on every card, at the same time, and gives every finding
+// The checks of the example triage agent. It runs all six on every card, at the same time, and gives every finding
 // in one notice, so an agent fixes everything in one more turn:
 //   1. vale, on the card's prose, with the rules in ./vale;
 //   2. pr-context-classifier, with the card prompt in ./card-prompt.md;
@@ -6,6 +6,7 @@
 //   4. PR status, a one-off `gh monitor --once` check on the pull requests the card names, so a verdict at posting
 //      time rests on the pull request as it stands now;
 //   5. links, on every field the person reads, so each pull-request reference and each address renders as a link.
+//   6. layout, so a card with several questions keeps each topic beside its question.
 // The local policy says which findings block the card (it goes back to its agent) and which are advice (the card goes
 // to the person, and the agent gets the advice). After `maxReturns` returns of one card, the next attempt passes,
 // with its findings as advice. Every return notice carries a code that lets one card of that agent skip triage once.
@@ -90,6 +91,8 @@ export interface Policy {
   classifierMissingContext: Level;
   /** A pull-request reference or an address the page draws as dead text blocks the card, by default. */
   linksNotClickable: Level;
+  /** A card that describes every topic first and asks about each one afterwards. */
+  topicsApartFromQuestions: Level;
   /** A verdict the PR-verdict command does not accept blocks the card below this confidence, and is advice from it up. */
   prVerdictBlockBelow: number;
   /** A pull request that conflicts with its base, or fails a check its ruleset requires, blocks the card. */
@@ -126,7 +129,7 @@ export interface ExampleConfig {
 
 export const DEFAULTS: ExampleConfig = {
   vale: ['vale'], classifier: ['pr-context-classifier'], valeTimeoutMs: 30_000, classifierTimeoutMs: 150_000, reader: DEFAULT_READER,
-  policy: { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'block', linksNotClickable: 'block', prVerdictBlockBelow: 0.5, prStatusBroken: 'block', prStatusRunning: 'block', prStatusChangesRequested: 'advise' },
+  policy: { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'block', linksNotClickable: 'block', topicsApartFromQuestions: 'block', prVerdictBlockBelow: 0.5, prStatusBroken: 'block', prStatusRunning: 'block', prStatusChangesRequested: 'advise' },
   prStatus: { gh: ['gh'], timeoutMs: 30_000 },
   maxReturns: 3,
   stateFile: path.join(os.homedir(), '.local', 'state', 'your-attention', 'triage-example.json'),
@@ -168,7 +171,7 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
   if (raw['valeTimeoutMs'] !== undefined) cfg.valeTimeoutMs = ms('valeTimeoutMs', raw['valeTimeoutMs']);
   if (raw['classifierTimeoutMs'] !== undefined) cfg.classifierTimeoutMs = ms('classifierTimeoutMs', raw['classifierTimeoutMs'], 2);
   const policy = (raw['policy'] ?? {}) as Record<string, unknown>;
-  for (const k of ['valeErrors', 'valeWarnings', 'classifierMissingContext', 'linksNotClickable', 'prStatusBroken', 'prStatusRunning', 'prStatusChangesRequested'] as const) if (policy[k] !== undefined) cfg.policy[k] = level(`policy.${k}`, policy[k]);
+  for (const k of ['valeErrors', 'valeWarnings', 'classifierMissingContext', 'linksNotClickable', 'topicsApartFromQuestions', 'prStatusBroken', 'prStatusRunning', 'prStatusChangesRequested'] as const) if (policy[k] !== undefined) cfg.policy[k] = level(`policy.${k}`, policy[k]);
   if (policy['prVerdictBlockBelow'] !== undefined) {
     const t = policy['prVerdictBlockBelow'];
     cfg.policy.prVerdictBlockBelow = typeof t === 'number' && t >= 0 && t <= 1 ? t : bad('policy.prVerdictBlockBelow must be a number from 0 to 1');
@@ -371,7 +374,7 @@ async function ask<T>(label: string, argv: string[], input: string, timeoutMs: n
 
 const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === 'string');
 
-export type CheckName = 'Vale' | 'Card classifier' | 'PR verdict' | 'PR status' | 'Links';
+export type CheckName = 'Vale' | 'Card classifier' | 'PR verdict' | 'PR status' | 'Links' | 'Layout';
 
 /** Findings of one check at one level, as lines of the notice. */
 export interface Section { check: CheckName; level: 'block' | 'advise'; lines: string[] }
@@ -736,8 +739,58 @@ export function linksCheck(card: Card, cfg: ExampleConfig): CheckReport {
   return { check: 'Links', sections: section('Links', cfg.policy.linksNotClickable, lines) };
 }
 
-/** Run all five checks at once. A check that cannot run, or that throws, reports why and finds nothing, and the
- * others keep their findings. The Links check runs no command, so it always has its findings: one message lists
+/** The most text, in characters as the page draws them, that a card may put above two or more questions. It is room
+ * for an opening that every question shares, and not for the context of each one. */
+export const OPENING_MAX_CHARS = 800;
+
+/** How many characters of `text` the page draws: the address of a link and the marks of the Markdown do not count. */
+function shownChars(text: string): number {
+  const d = drawn(text);
+  return [...d.plain, ...d.code].join('').length;
+}
+
+/** The statements that `root = Card([...])` places, in the order the page draws them, each with the component it
+ * builds and, for a TextContent, its text. */
+function bodySequence(body: string): { kind: string; text: string }[] {
+  const root = /^root\s*=\s*Card\(\s*\[([^\]]*)\]/m.exec(body);
+  if (!root) return [];
+  return root[1]!.split(',').map((n) => n.trim()).filter(Boolean).map((name) => {
+    const made = new RegExp(`^${name.replace(/[^\w]/g, '\\$&')}\\s*=\\s*(\\w+)\\(\\s*("(?:[^"\\\\]|\\\\.)*")?`, 'm').exec(body);
+    let text = '';
+    try {
+      if (made?.[1] === 'TextContent' && made[2]) text = String(JSON.parse(made[2]));
+    } catch { /* A string the check cannot read counts as no text. */ }
+    return { kind: made?.[1] ?? '', text };
+  });
+}
+
+/** A card with several questions keeps each topic beside its question, so the person reads it once, top down. The
+ * check finds the card that describes every topic first and asks about each one afterwards: a long text above two or
+ * more questions, or a body that draws all its prose before all its forms. Pure, like the Links check. */
+export function layoutCheck(card: Card, cfg: ExampleConfig): CheckReport {
+  const lines: string[] = [];
+  const fix = (unit: string): string => `so the person reads every topic before the first ${unit} and goes back up for each one.`;
+  const questions = card.questions ?? [];
+  const opening = shownChars(card.text ?? '');
+  if (questions.length >= 2 && opening > OPENING_MAX_CHARS) {
+    lines.push(`text: the card asks ${questions.length} questions after ${opening} characters of text, ${fix('question')} Keep the text to an opening of at most ${OPENING_MAX_CHARS} characters, and move what each question needs into that question's own text.`);
+  }
+  const sequence = bodySequence(card.body ?? '');
+  const forms = sequence.flatMap((s, i) => (s.kind === 'Form' ? [i] : []));
+  if (forms.length >= 2) {
+    const first = forms[0]!;
+    // Forms that follow one another with nothing between them have no text of their own.
+    const together = forms.every((at, i) => i === 0 || at === forms[i - 1]! + 1);
+    const before = sequence.slice(0, first).reduce((sum, s) => sum + shownChars(s.text), 0);
+    if (together && before > OPENING_MAX_CHARS) {
+      lines.push(`body: the card draws ${forms.length} forms after ${before} characters of text, ${fix('form')} Place each form right after the text it is about, as in root = Card([topicA, formA, topicB, formB]).`);
+    }
+  }
+  return { check: 'Layout', sections: section('Layout', cfg.policy.topicsApartFromQuestions, lines) };
+}
+
+/** Run all six checks at once. A check that cannot run, or that throws, reports why and finds nothing, and the
+ * others keep their findings. The Links and Layout checks run no command, so they always have their findings: one message lists
  * them beside what vale, the classifier, the PR-verdict command and the PR status check found. */
 export async function runChecks(card: Card, cfg: ExampleConfig, run: RunCommand = runCommand, signal?: AbortSignal): Promise<CheckReport[]> {
   const guard = (check: CheckName, report: Promise<CheckReport>): Promise<CheckReport> =>
@@ -750,6 +803,7 @@ export async function runChecks(card: Card, cfg: ExampleConfig, run: RunCommand 
     // The Links check runs no command, so it answers before the guard could see a promise: the thunk keeps a throw
     // inside the guard, as it is for the checks above.
     guard('Links', (async () => linksCheck(card, cfg))()),
+    guard('Layout', (async () => layoutCheck(card, cfg))()),
   ]);
 }
 
