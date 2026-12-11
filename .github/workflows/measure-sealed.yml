@@ -1,0 +1,175 @@
+name: measure-sealed
+
+# Run by hand from the Actions tab, to measure a ref before it merges (#534). It deploys the Worker of that ref under a
+# name of its own, your-attention-measure-<run>, with its own Durable Object namespace and its own KV namespace, and
+# deletes both at the end, also when a step failed. It never names, binds or routes to the production Worker, so it
+# shares nothing with deploy-cloudflare.yml.
+#
+# Three jobs keep the ref's code away from the token. `build` runs the ref's install and build with no secret, and
+# uploads the built Worker, the page and the ref's wrangler.jsonc as data. `measure` holds the token, checks out only
+# this workflow's own commit, downloads that artifact, and runs no install, build or script of the ref. `finish` deletes
+# what the run made. It needs, in the "cloudflare" environment:
+#   secret    CLOUDFLARE_MEASURE_TOKEN: Workers Scripts Write, Workers Tail Read, Workers KV Storage Write and Account
+#             Analytics Read, used by this workflow only
+#   secret    CLOUDFLARE_ACCOUNT_ID
+#   variable  WORKERS_SUBDOMAIN, the account's workers.dev subdomain
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: The branch, tag or commit to measure
+        type: string
+        required: true
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: measure-sealed
+  cancel-in-progress: true
+
+jobs:
+  # No secret and no environment: the ref's install scripts, build and bundling run here, and can read nothing worth taking.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      commit: ${{ steps.commit.outputs.commit }}
+    defaults:
+      run:
+        working-directory: target
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
+        with:
+          ref: ${{ inputs.ref }}
+          path: target
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5.0.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: target/package-lock.json
+      - name: install the ref
+        run: npm ci
+      - name: name the commit
+        id: commit
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: build the ref's page
+        run: npm run cloudflare:build
+      - name: bundle the ref's Worker
+        run: |
+          node_modules/.bin/wrangler deploy --dry-run --outdir "$RUNNER_TEMP/measured/dist" < /dev/null
+          cp -r .cloudflare/assets "$RUNNER_TEMP/measured/assets"
+          cp wrangler.jsonc "$RUNNER_TEMP/measured/wrangler.jsonc"
+      - uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1  # v4.6.1
+        with:
+          name: measured-${{ github.run_id }}
+          path: ${{ runner.temp }}/measured
+          # "Re-run failed jobs" skips `build`, so `measure` downloads the first attempt's artifact, and a rerun of `build` replaces it.
+          overwrite: true
+          retention-days: 1
+          if-no-files-found: error
+
+  # The token job. It checks out this workflow's own commit and nothing of the ref, installs only that commit's tools, and
+  # deploys the bundle that `build` made. The artifact is data: no step here runs a script, an install or a build of it.
+  measure:
+    needs: build
+    # The token jobs run this workflow's own commit, so only the default branch may start them: a dispatch from any other
+    # branch would run that branch's scripts with the token. The ref to measure is the `ref` input.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: cloudflare
+    timeout-minutes: 60
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+      WORKERS_SUBDOMAIN: ${{ vars.WORKERS_SUBDOMAIN }}
+      MEASURE_REF: ${{ inputs.ref }}
+      GITHUB_SHA_MEASURED: ${{ needs.build.outputs.commit }}
+      MEASURE_WRANGLER: ${{ github.workspace }}/node_modules/.bin/wrangler
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: install the tools of this workflow's commit
+        run: npm ci
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: measured-${{ github.run_id }}
+          path: measured
+      - name: check the credentials
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_MEASURE_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          missing=""
+          [ -n "$CLOUDFLARE_API_TOKEN" ] || missing="$missing CLOUDFLARE_MEASURE_TOKEN"
+          [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || missing="$missing CLOUDFLARE_ACCOUNT_ID"
+          [ -n "$WORKERS_SUBDOMAIN" ] || missing="$missing WORKERS_SUBDOMAIN"
+          if [ -n "$missing" ]; then echo "::error::the cloudflare environment lacks:$missing"; exit 1; fi
+      - name: delete what an earlier run left, and prepare the staging resources
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_MEASURE_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/measure-sealed.ts prepare
+      - name: deploy the staging Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_MEASURE_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          node scripts/measure-sealed.ts check
+          if ! "$MEASURE_WRANGLER" deploy -c wrangler.measure.jsonc --var MODE:hosted --var "COMMIT:${GITHUB_SHA_MEASURED}" > deploy.log 2>&1; then
+            tail -30 deploy.log
+            exit 1
+          fi
+          grep -E "Uploaded|Deployed|Current Version" deploy.log || true
+      - name: set the inbox address key of the staging Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_MEASURE_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          node scripts/measure-sealed.ts check
+          node scripts/measure-sealed.ts secret | "$MEASURE_WRANGLER" secret put INBOX_ID_SECRET -c wrangler.measure.jsonc
+      - name: measure
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_MEASURE_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/measure-sealed.ts run
+      # A second dispatch cancels this run, and GitHub starts no pending job of a cancelled run, `finish` included. A
+      # step under always() still runs while the job is cancelled, so the run deletes what it made before it ends.
+      - name: delete the staging resources of this job
+        if: always()
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_MEASURE_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/measure-sealed.ts teardown
+
+  # Deletes what the run made when `measure` failed, timed out or lost its runner. A cancelled run starts no pending job,
+  # so `measure` also ends with the same step, and the next run's sweep covers a run that neither reached. It needs only
+  # the run id, so it holds no state of that job, and it checks out only this workflow's own commit.
+  finish:
+    needs: [build, measure]
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: cloudflare
+    timeout-minutes: 10
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5.0.0
+        with:
+          node-version: 22
+      - name: delete the staging resources
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_MEASURE_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/measure-sealed.ts teardown
