@@ -175,7 +175,8 @@ jobs:
         # repository and changes no setting.
         shell: pwsh
         run: |
-          $p = Start-Process node -ArgumentList 'scripts/windows-probe.ts' -RedirectStandardOutput "$env:RUNNER_TEMP/probe.csv" -PassThru -NoNewWindow
+          $out = "$env:RUNNER_TEMP/probe.csv"
+          $p = Start-Process pwsh -ArgumentList '-NoProfile','-Command',"node scripts/windows-probe.ts *>> '$out'" -PassThru
           $p.Id | Out-File "$env:RUNNER_TEMP/probe.pid"
       - name: unit tests
         run: npm run test:unit
