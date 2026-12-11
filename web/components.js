@@ -352,6 +352,10 @@ const subscribeDrawn = (f) => { drawnListeners.add(f); return () => drawnListene
 /** The names of the attachments of a card that an Image of its body draws now. */
 function useDrawnImages(card) {
   const key = React.useSyncExternalStore(subscribeDrawn, () => (card ? drawnKey(card) : ''));
+  const [, bump] = React.useReducer((n) => n + 1, 0);
+  // The body marks its pictures in a layout effect that runs before this one, while the subscription React makes is
+  // passive, so without this the gallery would draw a picture the body drew for the frame before the subscription.
+  React.useLayoutEffect(() => { if ((card ? drawnKey(card) : '') !== key) bump(); });
   return React.useMemo(() => new Set(key ? key.split('\n') : []), [key]);
 }
 function BodyImage(args) {
