@@ -5,10 +5,14 @@ name: measure-sealed
 # deletes both at the end, also when a step failed. It never names, binds or routes to the production Worker, so it
 # shares nothing with deploy-cloudflare.yml.
 #
-# Three jobs keep the ref's code away from the token. `build` runs the ref's install and build with no secret, and
-# uploads the built Worker, the page and the ref's wrangler.jsonc as data. `measure` holds the token, checks out only
-# this workflow's own commit, downloads that artifact, and runs no install, build or script of the ref. `finish` deletes
-# what the run made. It needs, in the "cloudflare" environment:
+# Four jobs keep the ref's code away from the token. `build` runs the ref's install and build with no secret, and
+# uploads the built Worker, the page and the ref's wrangler.jsonc as data. `socket` runs the ref's own client against a
+# staging inbox, on a runner with no Cloudflare token, and keeps the private key of its hand-off in the memory of one
+# process. `measure` holds the token, checks out only this workflow's own commit, downloads the build artifact and
+# runs no install, build or script of the ref. `finish` judges the socket checks and deletes what the run made. The two
+# long jobs start together and pass data through artifacts: `socket` publishes a public key, `measure` seals the owner
+# token and the inbox key of a staging inbox to it, and each waits for the other's artifact with a deadline. It needs,
+# in the "cloudflare" environment:
 #   secret    CLOUDFLARE_MEASURE_TOKEN: Workers Scripts Write, Workers Tail Read, Workers KV Storage Write and Account
 #             Analytics Read, used by this workflow only
 #   secret    CLOUDFLARE_ACCOUNT_ID
@@ -23,7 +27,9 @@ on:
         default: main
 
 permissions:
+  # `actions: read` lets the two jobs that wait for an artifact list and download the artifacts of this run, and nothing else.
   contents: read
+  actions: read
 
 concurrency:
   group: measure-sealed
@@ -72,6 +78,62 @@ jobs:
           overwrite: true
           retention-days: 1
           if-no-files-found: error
+
+  # The ref's own client runs here, on a runner with no Cloudflare token and no environment. The private key of the hand-off
+  # exists only in the memory of the holder process this job starts, and the checks run in a child that holds the box
+  # and never the key. The ref installs nothing here: its client loads with no dependency.
+  socket:
+    # It waits for the box of the measure job, which starts only from the default branch.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # The box exists only after `build` (20 minutes at most) and the install, deploy and tail of `measure`, so the wait for it
+    # is 35 minutes and the job's limit leaves room for the checks that follow.
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
+        with:
+          ref: ${{ inputs.ref }}
+          path: target
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5.0.0
+        with:
+          node-version: 22
+      - name: start the process that holds the private key
+        run: |
+          mkdir -p "$RUNNER_TEMP/socket"
+          setsid nohup node scripts/measure-sealed.ts socket-holder > "$RUNNER_TEMP/holder.log" 2>&1 < /dev/null &
+          for _ in $(seq 1 60); do
+            if [ -s "$RUNNER_TEMP/socket/public/public.pem" ]; then exit 0; fi
+            sleep 1
+          done
+          echo "::error::the holder process wrote no public key within a minute"
+          exit 1
+      - uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1  # v4.6.1
+        with:
+          name: socket-key-${{ github.run_id }}
+          path: ${{ runner.temp }}/socket/public
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
+      - name: wait for the sealed box of the measure job
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/wait-artifact.sh "socket-box-${GITHUB_RUN_ID}" "$RUNNER_TEMP/socket/peer" 35 measure
+      - name: run the socket checks
+        run: node scripts/measure-sealed.ts socket-run
+        env:
+          MEASURE_REF: ${{ inputs.ref }}
+      - uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1  # v4.6.1
+        if: always()
+        with:
+          name: socket-facts-${{ github.run_id }}
+          path: ${{ runner.temp }}/socket/facts
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: ignore
 
   # The token job. It checks out this workflow's own commit and nothing of the ref, installs only that commit's tools, and
   # deploys the bundle that `build` made. The artifact is data: no step here runs a script, an install or a build of it.
@@ -136,11 +198,37 @@ jobs:
         run: |
           node scripts/measure-sealed.ts check
           node scripts/measure-sealed.ts secret | "$MEASURE_WRANGLER" secret put INBOX_ID_SECRET -c wrangler.measure.jsonc
+      - name: start the tail of the staging Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_MEASURE_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/measure-sealed.ts tail-start
+      - name: wait for the public key of the socket job
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/wait-artifact.sh "socket-key-${GITHUB_RUN_ID}" "$RUNNER_TEMP/peer" 10 socket
+      - name: seal the socket inbox to that key
+        run: node scripts/measure-sealed.ts socket-box
+      - uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1  # v4.6.1
+        with:
+          name: socket-box-${{ github.run_id }}
+          path: ${{ runner.temp }}/box
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
       - name: measure
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_MEASURE_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: node scripts/measure-sealed.ts run
+      - uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1  # v4.6.1
+        if: always()
+        with:
+          name: socket-tail-${{ github.run_id }}
+          path: ${{ runner.temp }}/tail-out
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: ignore
       # A second dispatch cancels this run, and GitHub starts no pending job of a cancelled run, `finish` included. A
       # step under always() still runs while the job is cancelled, so the run deletes what it made before it ends.
       - name: delete the staging resources of this job
@@ -154,7 +242,7 @@ jobs:
   # so `measure` also ends with the same step, and the next run's sweep covers a run that neither reached. It needs only
   # the run id, so it holds no state of that job, and it checks out only this workflow's own commit.
   finish:
-    needs: [build, measure]
+    needs: [build, socket, measure]
     if: always() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: cloudflare
@@ -168,7 +256,23 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5.0.0
         with:
           node-version: 22
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        continue-on-error: true
+        with:
+          name: socket-facts-${{ github.run_id }}
+          path: socket-facts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        continue-on-error: true
+        with:
+          name: socket-tail-${{ github.run_id }}
+          path: socket-tail
+      - name: judge the socket checks
+        env:
+          GITHUB_SHA_MEASURED: ${{ needs.build.outputs.commit }}
+          MEASURE_REF: ${{ inputs.ref }}
+        run: node scripts/measure-sealed.ts judge
       - name: delete the staging resources
+        if: always()
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_MEASURE_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

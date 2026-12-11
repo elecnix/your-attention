@@ -69,8 +69,8 @@ describe('the run', () => {
     const src = fs.readFileSync(new URL('../../scripts/measure-sealed.ts', import.meta.url), 'utf8');
     const from = src.indexOf('async function run()');
     const run = src.slice(from, src.indexOf('\n}\n', from));
-    assert.match(run, /try \{[\s\S]*await Promise\.all\(\[measure\([\s\S]*\} finally \{\s*tail\.kill\(\);\s*\}/);
-    assert.equal([...run.matchAll(/tail\.kill\(\)/g)].length, 1);
+    assert.match(run, /try \{[\s\S]*await Promise\.all\(\[measure\([\s\S]*\} finally \{\s*stopTail\(\);\s*\}/);
+    assert.equal([...run.matchAll(/stopTail\(\)/g)].length, 1);
   });
 });
 
@@ -205,7 +205,7 @@ describe('the tail', () => {
   });
   it('writes its output to a file and drops its errors, never to the job log', () => {
     const src = fs.readFileSync(new URL('../../scripts/measure-sealed.ts', import.meta.url), 'utf8');
-    assert.match(src, /stdio: \['ignore', fs\.openSync\(tailLog, 'w'\), 'ignore'\]/);
-    assert.doesNotMatch(src, /console\.log\([^)]*(tailLog|readFileSync\(tailLog)/);
+    assert.match(src, /stdio: \['ignore', fs\.openSync\(TAIL_LOG\(\), 'w'\), 'ignore'\]/);
+    assert.doesNotMatch(src, /console\.log\([^)]*(tailLog|TAIL_LOG|readFileSync\(tailLog)/);
   });
 });

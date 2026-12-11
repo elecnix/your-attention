@@ -3,6 +3,11 @@
 //   check      refuses a wrangler.measure.jsonc that names production, and runs before each wrangler call
 //   secret     prints the staging Worker's INBOX_ID_SECRET, for `wrangler secret put`
 //   run        times the inboxes, reads the CPU from the Worker's tail, writes the summary and sets the exit code
+//   tail-start starts the tail of the staging Worker in the background, before anything calls it
+//   socket-box seals the address, owner token and key of a staging inbox to the public key of the socket job
+//   socket-holder, socket-run and socket-checks run in the socket job, which holds no Cloudflare token: the holder keeps
+//              the private key, the run step streams what the holder prints, and the checks run the ref's client
+//   judge      reads the socket job's facts and the measure job's tail, and decides criteria 15 and 16
 //   teardown   deletes the Worker and the KV namespace, from the run id alone, so it runs in a job of its own
 // The Cloudflare token reaches this process as CLOUDFLARE_API_TOKEN, in a job that checks out only this workflow's own
 // commit and runs nothing from the measured ref: the ref's Worker arrives built, in measured/. Nothing here prints the
@@ -13,7 +18,11 @@ import fs from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { cpuLimit, createNamespace, deleteNamespace, deleteWorker, plan, putInvite, sweep, type Account } from './measure-sealed-cf.ts';
 import { assertGeneratedConfig, CARDS, STAGING_PREFIX, joinCpu, parseTail, productionNames, readJsonc, redact, stagingConfig, summarize, tailArgs, verdict, withCpu, type Sample } from './measure-sealed-lib.ts';
-import { createInbox, measure, seed, type Deps, type Inbox, type Options } from './measure-sealed-run.ts';
+import { createInbox, Inbox, measure, seed, type Deps, type Options } from './measure-sealed-run.ts';
+import { readPublicKey, seal } from './measure-sealed-box.ts';
+import { holder, stream } from './measure-sealed-holder.ts';
+import { clientHandlesFrame, EXPECTED, judgeSocket, notPassing, parseFactsFile, parseRequestsFile, parseTailRequests, runSocketChecks, socketTable, type FactsFile, type SocketResult } from './measure-sealed-socket.ts';
+import { loadClient, socketWorld } from './measure-sealed-world.ts';
 
 const env = (name: string): string => {
   const v = process.env[name];
@@ -23,6 +32,10 @@ const env = (name: string): string => {
 const mask = (v: string): void => console.log(`::add-mask::${v}`);
 const STATE = (): string => `${env('RUNNER_TEMP')}/measure-state.json`;
 const CONFIG = 'wrangler.measure.jsonc';
+const TAIL_LOG = (): string => `${env('RUNNER_TEMP')}/tail.jsonl`;
+const TAIL_PID = (): string => `${env('RUNNER_TEMP')}/tail.pid`;
+/** How long the timing waits for the socket job's last marker after its own work ends. */
+const SOCKET_WAIT_MS = 10 * 60_000;
 const account = (): Account => ({ fetch, accountId: env('CLOUDFLARE_ACCOUNT_ID'), token: env('CLOUDFLARE_API_TOKEN') });
 const runName = (): string => `${STAGING_PREFIX}${`${env('GITHUB_RUN_ID')}${process.env['GITHUB_RUN_ATTEMPT'] ?? '1'}`.replace(/[^a-z0-9]/g, '')}`;
 const production = (): string[] => productionNames(readJsonc(fs.readFileSync('wrangler.jsonc', 'utf8')));
@@ -66,11 +79,9 @@ async function run(): Promise<void> {
   const secrets = [s.invite, s.inboxIdSecret, s.key, process.env['CLOUDFLARE_API_TOKEN'] ?? ''];
   const d: Deps = { fetch, sleep: (ms) => delay(ms), now: () => performance.now(), log: (l) => console.log(redact(l, secrets)) };
 
-  // The tail starts first, so it holds an event for every request below. Its output goes to a file and never to the log,
-  // since an event can hold a request address, and stderr is dropped for the same reason.
-  const tailLog = `${env('RUNNER_TEMP')}/tail.jsonl`;
-  const tail = spawn(env('MEASURE_WRANGLER'), tailArgs(s.name), { stdio: ['ignore', fs.openSync(tailLog, 'w'), 'ignore'] });
-  await delay(15000);
+  // The tail started in the step before this one, so it holds an event for every request below. Its output goes to a file and
+  // never to the log, since an event can hold a request address.
+  const tailLog = TAIL_LOG();
 
   // A failed measurement still ends the tail, so no process keeps streaming into the rest of the job.
   let sealed!: Inbox;
@@ -83,10 +94,18 @@ async function run(): Promise<void> {
     if (sealedRes.status !== 204) throw new Error(`sealing the inbox answered ${sealedRes.status}`);
     d.log('sealed one inbox of 2,000 cards');
     await Promise.all([measure(sealed, d, o, true), measure(plain, d, o, false)]);
+
+    // The socket job runs while the timing does. The tail stays up until its last marker request shows, or the wait ends.
+    const sawSocket = await waitForMarker(tailLog, 'socket-done', SOCKET_WAIT_MS);
+    summary(sawSocket ? 'The socket job reported that it ended.' : `The socket job's last marker request did not reach the tail within ${SOCKET_WAIT_MS / 60000} minutes, so its checks fail or read as not run.`);
     await delay(15000);
   } finally {
-    tail.kill();
+    stopTail();
   }
+  const reduced = `${env('RUNNER_TEMP')}/tail-out`;
+  fs.mkdirSync(reduced, { recursive: true });
+  // Only what the judge reads: method, path without its query, the measure id, and whether the request upgrades to a socket.
+  fs.writeFileSync(`${reduced}/requests.json`, JSON.stringify(parseTailRequests(fs.readFileSync(tailLog, 'utf8'))));
   const cpu = joinCpu(parseTail(fs.readFileSync(tailLog, 'utf8')));
   const samples: Sample[] = withCpu([...sealed.ids, ...plain.ids], cpu);
   const acct = account();
@@ -96,6 +115,126 @@ async function run(): Promise<void> {
     swept: s.swept, commit: process.env['GITHUB_SHA_MEASURED'] ?? '', toolCommit: process.env['GITHUB_SHA'] ?? '', ref: process.env['MEASURE_REF'] ?? '', verdict: result,
   }));
   if (!result.pass) { console.log(`::error::${result.reasons.join('; ')}`); process.exitCode = 1; }
+}
+
+/** Starts the tail of the staging Worker in its own process, and leaves it running across the steps of the job. */
+async function tailStart(): Promise<void> {
+  check();
+  const s = state();
+  const child = spawn(env('MEASURE_WRANGLER'), tailArgs(s.name), { stdio: ['ignore', fs.openSync(TAIL_LOG(), 'w'), 'ignore'], detached: true });
+  child.unref();
+  fs.writeFileSync(TAIL_PID(), String(child.pid), { mode: 0o600 });
+  await delay(15000);
+  console.log(`tailing ${s.name}`);
+}
+
+/** Stops the tail this job started, by the pid it recorded and never by name. */
+function stopTail(): void {
+  try { process.kill(Number(fs.readFileSync(TAIL_PID(), 'utf8'))); } catch { /* it already ended */ }
+}
+
+/** Waits until a request with this measure id shows in the tail file, or the time runs out. */
+async function waitForMarker(file: string, id: string, ms: number): Promise<boolean> {
+  for (let waited = 0; waited <= ms; waited += 10_000) {
+    if (parseTailRequests(fs.readFileSync(file, 'utf8')).some((r) => r.id === id)) return true;
+    await delay(10_000);
+  }
+  return false;
+}
+
+/** Makes a small sealed inbox for the socket job, and seals its address, owner token and key to that job's public key. */
+async function socketBox(): Promise<void> {
+  const s = state();
+  const o: Options = { base: `https://${s.name}.${env('WORKERS_SUBDOMAIN')}.workers.dev`, invite: s.invite, key: s.key };
+  const d: Deps = { fetch, sleep: (ms) => delay(ms), now: () => performance.now(), log: (l) => console.log(redact(l, [s.invite, s.inboxIdSecret, s.key])) };
+  // A missing or odd public key stops the job here, with a sentence, before any inbox exists.
+  const publicKey = readPublicKey(readOrUndefined(`${env('RUNNER_TEMP')}/peer/public.pem`));
+  const inbox = await createInbox(d, o, 'socket');
+  const sealedRes = await inbox.call('POST', '/v1/key', { key: s.key });
+  if (sealedRes.status !== 204) throw new Error(`sealing the socket inbox answered ${sealedRes.status}`);
+  const { url, token } = inbox.endpoint();
+  fs.mkdirSync(`${env('RUNNER_TEMP')}/box`, { recursive: true });
+  fs.writeFileSync(`${env('RUNNER_TEMP')}/box/box.json`, JSON.stringify(seal(publicKey, { url, token, key: s.key })));
+  console.log('sealed the address, owner token and key of the socket inbox to the public key of the socket job');
+}
+
+const readOrUndefined = (file: string): string | undefined => { try { return fs.readFileSync(file, 'utf8'); } catch { return undefined; } };
+const SOCKET_DIR = (): string => `${env('RUNNER_TEMP')}/socket`;
+
+/** The socket job's process that holds the private key. Its output goes to a file, and the run step streams what it chooses to send. */
+async function socketHolder(): Promise<void> {
+  await holder({
+    dir: SOCKET_DIR(), connectMs: 70 * 60_000, boxMs: 60_000,
+    run: (box, line) => new Promise<number>((resolve) => {
+      // The child holds the box and no key. It gets no token of this repository and no variable beyond these.
+      const child = spawn(process.execPath, ['scripts/measure-sealed.ts', 'socket-checks'], {
+        env: { PATH: process.env['PATH'] ?? '', HOME: process.env['HOME'] ?? '', SOCKET_URL: box.url, SOCKET_TOKEN: box.token, SOCKET_KEY: box.key, SOCKET_DIR: SOCKET_DIR(), TARGET_DIR: 'target' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      child.stdout.on('data', (b) => line(String(b)));
+      child.stderr.on('data', (b) => line(String(b)));
+      child.on('close', (code) => resolve(code ?? 1));
+      child.on('error', (e) => { line(`the checks did not start: ${e.message}\n`); resolve(1); });
+    }),
+  });
+}
+
+/** The step of the socket job that shows what the holder prints, and fails when the holder or its box is missing. */
+async function socketRun(): Promise<void> {
+  if (!readOrUndefined(`${SOCKET_DIR()}/peer/box.json`)?.trim()) throw new Error('the measure job published no ciphertext, so the socket checks have no inbox to run against');
+  process.exitCode = await stream(SOCKET_DIR(), (l) => console.log(l));
+}
+
+/** Runs the ref's shared client against the staging inbox. It holds the box and never the key, and no Cloudflare token exists on this runner. */
+async function socketChecks(): Promise<void> {
+  const url = env('SOCKET_URL'); const token = env('SOCKET_TOKEN'); const key = env('SOCKET_KEY');
+  const dir = env('SOCKET_DIR'); const target = env('TARGET_DIR');
+  const d: Deps = { fetch, sleep: (ms) => delay(ms), now: () => performance.now(), log: (l) => console.log(redact(l, [token, key])) };
+  const inbox = new Inbox(d, url, token, 'socket', [token, key]);
+  const file: FactsFile = { frames: false, facts: [] };
+  let failed = false;
+  try {
+    file.frames = clientHandlesFrame(fs.readFileSync(`${target}/src/client.ts`, 'utf8'));
+    if (file.frames) {
+      let Client: Awaited<ReturnType<typeof loadClient>>;
+      try { Client = await loadClient(`${target}/src/client.ts`); } catch (e) {
+        // The socket job runs no npm ci. A dependency the client imports shows here, with its name in the message.
+        file.loadError = redact((e as Error).message, [token, key]);
+        console.log(`the ref's client failed to load: ${file.loadError}`);
+        process.exitCode = 1;
+        return;
+      }
+      const r = await inbox.call('POST', '/v1/key/open', { key });
+      if (r.status !== 204) throw new Error(`opening the socket inbox answered ${r.status}`);
+      file.facts = await runSocketChecks(socketWorld(d, inbox, { base: url, invite: '', key }, Client));
+      failed = file.facts.some((f) => f.problems.length > 0);
+      for (const f of file.facts) for (const p of f.problems) console.log(`criterion ${f.name}, ${f.window.name}: ${p}`);
+    } else console.log("the ref's client does not handle the locked frame, so the checks did not run");
+  } catch (e) {
+    failed = true;
+    console.log(`the socket checks stopped: ${redact((e as Error).message, [token, key])}`);
+  } finally {
+    fs.mkdirSync(`${dir}/facts`, { recursive: true });
+    fs.writeFileSync(`${dir}/facts/facts.json`, JSON.stringify(file));
+    // The measure job keeps its tail up until this request shows.
+    await inbox.call('GET', '/v1/info', undefined, undefined, 'socket-done').catch(() => undefined);
+  }
+  process.exitCode = failed ? 1 : 0;
+}
+
+/** Decides criteria 15 and 16: the tail of the measure job counts the opens and the upgrades, and the socket job's facts can only fail a check. */
+function judge(): void {
+  const commit = process.env['GITHUB_SHA_MEASURED'] ?? 'unknown';
+  let results: SocketResult[];
+  try {
+    const file = parseFactsFile(readOrUndefined('socket-facts/facts.json'));
+    results = judgeSocket(file, file.frames ? parseRequestsFile(readOrUndefined('socket-tail/requests.json')) : []);
+  } catch (e) {
+    results = EXPECTED.map((x) => ({ name: x.name, check: x.check, status: 'fail' as const, why: (e as Error).message }));
+  }
+  summary(socketTable(results, commit, commit, process.env['MEASURE_REF'] ?? ''));
+  const failed = notPassing(results);
+  if (failed.length) { console.log(`::error::${failed.map((r) => `criterion ${r.name}, ${r.check} (${r.status}): ${r.why}`).join('; ')}`); process.exitCode = 1; }
 }
 
 async function teardown(): Promise<void> {
@@ -114,6 +253,12 @@ const command = process.argv[2];
 if (command === 'prepare') await prepare();
 else if (command === 'check') check();
 else if (command === 'secret') process.stdout.write(state().inboxIdSecret);
+else if (command === 'tail-start') await tailStart();
+else if (command === 'socket-box') await socketBox();
 else if (command === 'run') await run();
+else if (command === 'socket-holder') await socketHolder();
+else if (command === 'socket-run') await socketRun();
+else if (command === 'socket-checks') await socketChecks();
+else if (command === 'judge') judge();
 else if (command === 'teardown') await teardown();
-else { console.error('usage: measure-sealed.ts prepare|check|secret|run|teardown'); process.exitCode = 2; }
+else { console.error('usage: measure-sealed.ts prepare|check|secret|tail-start|socket-box|run|socket-holder|socket-run|socket-checks|judge|teardown'); process.exitCode = 2; }

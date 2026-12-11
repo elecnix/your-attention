@@ -54,8 +54,8 @@ function credentialLeaks(block: string): string[] {
 }
 
 describe('the jobs', () => {
-  it('are build, measure and finish, so no other job escapes the checks below', () => {
-    assert.deepEqual([...jobs.keys()], ['build', ...TOKEN_JOBS]);
+  it('are build, socket, measure and finish, so no other job escapes the checks below', () => {
+    assert.deepEqual([...jobs.keys()], ['build', 'socket', ...TOKEN_JOBS]);
   });
 });
 
@@ -71,16 +71,18 @@ describe('the triggers', () => {
     for (const n of TOKEN_JOBS) assert.match(job(n), /environment: cloudflare/, n);
   });
   it('only reads the repository, and no job asks for more', () => {
-    assert.deepEqual(workflowPermissions(WORKFLOW), ['contents: read']);
+    assert.deepEqual(workflowPermissions(WORKFLOW), ['contents: read', 'actions: read']);
     assert.match('    permissions: write-all\n    steps:\n', /(^|\n) {4}permissions:/, 'the pattern sees a block written as the first key');
     for (const [name, block] of jobs) assert.doesNotMatch(block, /(^|\n) {4}permissions:/, `${name}: a job-level block would override the workflow's`);
   });
-  it('fails the permissions check on an extra scope, such as id-token: write', () => {
-    assert.deepEqual(workflowPermissions(WORKFLOW.replace('permissions:\n  contents: read\n', 'permissions:\n  contents: read\n  id-token: write\n')), ['contents: read', 'id-token: write']);
-    assert.notDeepEqual(workflowPermissions(WORKFLOW.replace('contents: read', 'contents: write')), ['contents: read']);
-    assert.deepEqual(workflowPermissions(WORKFLOW.replace('\npermissions:\n  contents: read\n', '\n')), [], 'a missing block is no pass');
-    assert.deepEqual(workflowPermissions(WORKFLOW.replace('permissions:\n  contents: read\n', 'permissions:\n  contents: read\n\n  # a note\n  id-token: write\n')), ['contents: read', 'id-token: write'], 'a blank line hides nothing');
-    assert.deepEqual(workflowPermissions(WORKFLOW.replace('permissions:\n  contents: read\n', 'permissions:\n  contents: read\n# a note at column 0\n  id-token: write\n')), ['contents: read', 'id-token: write'], 'a comment at column 0 hides nothing');
+  it('fails the permissions check on an extra scope, such as id-token: write, and on a write scope', () => {
+    const base = ['contents: read', 'actions: read'];
+    const withBlock = (lines: string): string => WORKFLOW.replace('permissions:\n  # `actions: read` lets the two jobs that wait for an artifact list and download the artifacts of this run, and nothing else.\n  contents: read\n  actions: read\n', `permissions:\n${lines}`);
+    assert.deepEqual(workflowPermissions(withBlock('  contents: read\n  actions: read\n')), base);
+    for (const bad of ['  contents: read\n  actions: read\n  id-token: write\n', '  contents: write\n  actions: read\n', '  contents: read\n  actions: write\n', '  contents: read\n', '  contents: read\n  actions: read\n\n  # a note\n  id-token: write\n', '  contents: read\n  actions: read\n# a note at column 0\n  id-token: write\n']) {
+      assert.notDeepEqual(workflowPermissions(withBlock(bad)), base, bad);
+    }
+    assert.deepEqual(workflowPermissions(withBlock('')), [], 'a missing block is no pass');
   });
 });
 
@@ -168,6 +170,7 @@ const ALLOWED_RUN: RegExp[] = [
   /^node scripts\/measure-sealed\.ts [a-z-]+( \| "\$MEASURE_WRANGLER" secret put INBOX_ID_SECRET -c wrangler\.measure\.jsonc)?$/,
   /^missing=""$/, /^\[ -n "\$[A-Z_]+" \] \|\| missing="\$missing [A-Z_]+"$/, /^if \[ -n "\$missing" \]; then echo "::error::[^"]*"; exit 1; fi$/,
   /^if ! "\$MEASURE_WRANGLER" deploy -c wrangler\.measure\.jsonc --var MODE:hosted --var "COMMIT:\$\{GITHUB_SHA_MEASURED\}" > deploy\.log 2>&1; then$/,
+  /^bash scripts\/wait-artifact\.sh "socket-key-\$\{GITHUB_RUN_ID\}" "\$RUNNER_TEMP\/peer" \d+ socket$/,
   /^tail -30 deploy\.log$/, /^exit 1$/, /^fi$/, /^grep -E "[^"]*" deploy\.log \|\| true$/,
 ];
 
@@ -189,6 +192,7 @@ describe('the token', () => {
   });
   it('starts only from the default branch, so a dispatch from another branch never runs its scripts with the token', () => {
     assert.match(job('measure'), /(^|\n) {4}if: github\.ref == 'refs\/heads\/main'\n/);
+    assert.match(job('socket'), /(^|\n) {4}if: github\.ref == 'refs\/heads\/main'\n/);
     assert.match(job('finish'), /(^|\n) {4}if: always\(\) && github\.ref == 'refs\/heads\/main'\n/);
   });
   it('flags every spelling of a shell trace', () => {
@@ -230,10 +234,11 @@ describe('the token', () => {
     assert.match('        with:\n          repository: other/repo\n', /ref:|path:|repository:/);
     assert.match('    steps:\n      - uses: actions/checkout@x\n        with:\n          repository: other/repo\n', /\n\s+(ref|repository):/);
   });
-  it('checks out the ref in the build job alone', () => {
+  it('checks out the ref in the build and socket jobs alone, and no job with the token does', () => {
     const checkouts = (n: string): number => [...job(n).matchAll(/uses: actions\/checkout@/g)].length;
     assert.equal(checkouts('build'), 1);
-    assert.match(job('build'), /ref: \$\{\{ inputs\.ref \}\}/);
+    assert.equal(checkouts('socket'), 2, 'the workflow\'s own commit and the ref');
+    for (const n of ['build', 'socket']) assert.match(job(n), /ref: \$\{\{ inputs\.ref \}\}/, n);
     for (const n of TOKEN_JOBS) assert.equal(checkouts(n), 1, n);
     for (const n of TOKEN_JOBS) {
       const block = job(n);
@@ -254,7 +259,50 @@ describe('the token', () => {
     const up = /upload-artifact@[^\n]*\n\s+with:\n\s+name: ([^\n]+)/.exec(job('build'))![1];
     const down = /download-artifact@[^\n]*\n\s+with:\n\s+name: ([^\n]+)/.exec(job())![1];
     assert.equal(up, down);
-    assert.match(job('measure'), /needs: build/);
+    assert.match(job('measure'), /(^|\n) {4}needs: build\n/, 'measure waits for build alone, never for the socket job');
+    assert.doesNotMatch(job('build') + job('socket'), /(^|\n) {4}needs:/, 'build and socket depend on nothing, so they start together');
+  });
+});
+
+describe('the socket job', () => {
+  const socket = (): string => job('socket');
+  it('holds no Cloudflare token, no secret, no environment and no output', () => {
+    assert.doesNotMatch(socket(), /secrets\.|CLOUDFLARE_|environment:|\n {4}outputs:/);
+    assert.equal(jobLevelEnv(socket()).trim(), '', 'a job-level env would reach the step that runs the ref\'s client');
+    assert.match(jobLevelEnv('    steps:\n      - run: x\n    env:\n      GH_TOKEN: ${{ github.token }}\n'), /GH_TOKEN/);
+    assert.deepEqual(credentialLeaks(socket()), []);
+  });
+  it('installs nothing and runs only the measuring script, the wait script and the holder', () => {
+    const run = commands(socket());
+    assert.doesNotMatch(run, /\bnpm\b|\bnpx\b|\bpnpm\b|\byarn\b/);
+    for (const m of run.matchAll(/\bnode (\S+)( \S+)?/g)) assert.match(`${m[1]}${m[2] ?? ''}`, /^scripts\/measure-sealed\.ts (socket-holder|socket-run)$/, m[0]);
+    for (const m of run.matchAll(/\bbash (\S+)/g)) assert.equal(m[1], 'scripts/wait-artifact.sh');
+  });
+  it('gives the run\'s own token to the wait step alone, and reads nothing of the ref in a script', () => {
+    for (const n of ['socket', 'measure']) for (const step of stepsOf(job(n))) {
+      if (/GH_TOKEN/.test(step)) assert.match(step, /wait-artifact\.sh/, `${n}: ${step.split('\n')[0]}`);
+      if (/wait-artifact\.sh/.test(step)) assert.match(step, /GH_TOKEN: \$\{\{ github\.token \}\}/, n);
+    }
+    assert.doesNotMatch(commands(socket()), /target\//, 'the ref is read by the client of the checks, never named in a command of the workflow');
+  });
+  it('uploads the public key and the facts, and nothing else', () => {
+    const uploads = [...socket().matchAll(/upload-artifact@[^\n]*\n(?:\s+if: [^\n]*\n)?\s+with:\n\s+name: ([^\n]+)\n\s+path: ([^\n]+)/g)].map((m) => [m[1], m[2]]);
+    assert.deepEqual(uploads, [['socket-key-${{ github.run_id }}', '${{ runner.temp }}/socket/public'], ['socket-facts-${{ github.run_id }}', '${{ runner.temp }}/socket/facts']]);
+  });
+  it('waits for the box of the measure job under the name that job uploads it, and the measure job for the key', () => {
+    const box = /name: (socket-box-[^\n]+)\n\s+path: \$\{\{ runner\.temp \}\}\/box/.exec(job('measure'))![1]!;
+    assert.equal(box, 'socket-box-${{ github.run_id }}');
+    assert.match(socket(), /wait-artifact\.sh "socket-box-\$\{GITHUB_RUN_ID\}" "\$RUNNER_TEMP\/socket\/peer" \d+ measure/);
+    assert.match(job('measure'), /wait-artifact\.sh "socket-key-\$\{GITHUB_RUN_ID\}" "\$RUNNER_TEMP\/peer" \d+ socket/);
+    const minutes = (n: string): number => Number(/timeout-minutes: (\d+)/.exec(job(n))![1]);
+    const boxWait = Number(/socket-box-[^\n]*" \d+/.exec(job('socket'))![0].match(/(\d+)$/)![1]);
+    assert.ok(boxWait >= minutes('build') + 10, 'the box wait outlasts the build job and the first steps of the measure job');
+    assert.ok(boxWait + 15 <= minutes('socket'), 'the socket job has time for its checks after the box arrives');
+    for (const m of WORKFLOW.matchAll(/wait-artifact\.sh "[^"]+" "[^"]+" (\d+)/g)) assert.ok(Number(m[1]) > 0 && Number(m[1]) <= minutes('socket'), `a bounded wait: ${m[0]}`);
+  });
+  it('keeps the tail up through the socket window: the tail starts before the box is published', () => {
+    before(job('measure'), 'measure-sealed.ts tail-start', 'name: seal the socket inbox');
+    before(job('measure'), 'name: seal the socket inbox', 'measure-sealed.ts run');
   });
 });
 
@@ -303,11 +351,11 @@ describe('where the scripts come from', () => {
 });
 
 describe('the end of the run', () => {
-  it('deletes what it made in a job that runs after a failure or a timeout of measure, and does nothing else', () => {
+  it('judges the socket checks and deletes what the run made, in a job that runs after a failure or a timeout of measure', () => {
     const finish = job('finish');
-    assert.match(finish, /needs: \[build, measure\]/);
+    assert.match(finish, /needs: \[build, socket, measure\]/);
     assert.match(finish, /\n {4}if: always\(\)/);
-    assert.deepEqual(commands(finish).match(/node scripts\/measure-sealed\.ts \w+/g), ['node scripts/measure-sealed.ts teardown']);
+    assert.deepEqual(commands(finish).match(/node scripts\/measure-sealed\.ts [\w-]+/g), ['node scripts/measure-sealed.ts judge', 'node scripts/measure-sealed.ts teardown']);
   });
   it('also tears down as the last step of measure, under always(), since a cancelled run may never reach finish', () => {
     const steps = stepsOf(job('measure'));
