@@ -25,15 +25,15 @@ describe('the inbox a client uses', () => {
     withFile('client.json', '{"url":"http://paired","token":"t1"}');
     process.env['YOUR_ATTENTION_URL'] = 'http://env';
     process.env['YOUR_ATTENTION_TOKEN'] = 't2';
-    assert.deepEqual(loadConfig(home), { url: 'http://env', token: 't2' });
+    assert.deepEqual(loadConfig(home), { url: 'http://env', token: 't2', source: 'YOUR_ATTENTION_URL' });
   });
 
   it('takes an agent pairing, then the inbox this machine serves', () => {
-    assert.deepEqual(withFile('client.json', '{"url":"http://paired","token":"t1"}'), { url: 'http://paired', token: 't1' });
+    assert.deepEqual(withFile('client.json', '{"url":"http://paired","token":"t1"}'), { url: 'http://paired', token: 't1', source: 'client.json' });
     fs.rmSync(path.join(home, 'client.json'));
     fs.writeFileSync(path.join(home, 'server.json'), '{"url":"http://local"}');
     withFile('agent-token', 'ta');
-    assert.deepEqual(loadConfig(home), { url: 'http://local', token: 'ta' });
+    assert.deepEqual(loadConfig(home), { url: 'http://local', token: 'ta', source: 'server.json' });
   });
 
   it('answers nothing for a file it cannot use, rather than failing on it', () => {
@@ -51,7 +51,7 @@ describe('waiting for an inbox', () => {
     // The first read finds nothing, and the wait goes on until the inbox writes its files.
     fs.writeFileSync(path.join(home, 'server.json'), '{"url":"http://local"}');
     fs.writeFileSync(path.join(home, 'agent-token'), 'ta');
-    assert.deepEqual(await waiting, { url: 'http://local', token: 'ta' });
+    assert.deepEqual(await waiting, { url: 'http://local', token: 'ta', source: 'server.json' });
   });
 
   it('ends with nothing when its signal aborts, so a session that shuts down leaves no timer behind', async () => {
@@ -86,10 +86,10 @@ describe('a pairing file that carries more than an address', () => {
     const withUrls = (urls: unknown) => withFile('client.json', JSON.stringify({ url: 'http://a', token: 't', urls }));
     for (const bad of ['nope', [42], [null], {}]) {
       const config = withUrls(bad);
-      assert.deepEqual(config, { url: 'http://a', token: 't' }, `urls holding ${JSON.stringify(bad)}`);
+      assert.deepEqual(config, { url: 'http://a', token: 't', source: 'client.json' }, `urls holding ${JSON.stringify(bad)}`);
       assert.doesNotThrow(() => new Client(config), 'a client built from it');
     }
-    assert.deepEqual(withUrls(['http://b', 42, '']), { url: 'http://a', token: 't', urls: ['http://b'] }, 'the strings it can use');
+    assert.deepEqual(withUrls(['http://b', 42, '']), { url: 'http://a', token: 't', urls: ['http://b'], source: 'client.json' }, 'the strings it can use');
   });
 });
 
