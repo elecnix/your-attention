@@ -162,6 +162,16 @@ test('a picture drawn by name inside an option card keeps the option\'s click', 
   await expect(option).toHaveAttribute('aria-checked', 'true');
 });
 
+test('a stored scheme-relative address still draws, as it did before the check', async ({ page }) => {
+  await inbox.agent.post({ id: 'cdn', agent: 's-cdn', title: 'A picture on a CDN', priority: 'now' });
+  const store = inbox.server.inbox['store'];
+  const address = inbox.server.url.replace(/^http:/, '');
+  store.put('cards', 'cdn', { ...store.get<Card>('cards', 'cdn')!, body: `root = Card([a])\na = Image("The inbox icon", "${address}/icon-192.png")` });
+  await inbox.openCard(page, 'A picture on a CDN');
+  await expect(page.locator('.card-body img')).toHaveAttribute('src', `${address}/icon-192.png`);
+  await expect(page.locator('.body-image-missing')).toHaveCount(0);
+});
+
 test('a cleared card shows the picture its body drew, because the cleared view draws no body', async ({ page }) => {
   const src = await picture(page, 300, 200);
   await inbox.agent.post({ id: 'gone', agent: 's-gone', title: 'Cleared with a picture', priority: 'now',

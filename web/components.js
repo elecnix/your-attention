@@ -364,7 +364,7 @@ function BodyImage(args) {
   const file = card && typeof src === 'string' ? card.files.find((f) => f.name === src && isImage(f.type)) : undefined;
   if (file) return h(AttachedImage, { card: card.id, file, alt: String(alt ?? ''), width });
   // A name that is no attachment and no address would draw a broken picture: show its description instead.
-  return typeof src === 'string' && src && !/^(https?:|data:|blob:)/i.test(src) ? h('p', { className: 'muted body-image-missing' }, String(alt ?? '')) : h(PlainImage, args);
+  return typeof src === 'string' && src && !/^(https?:|data:|blob:|\/\/)/i.test(src) ? h('p', { className: 'muted body-image-missing' }, String(alt ?? '')) : h(PlainImage, args);
 }
 // A picture is drawn as a plain image, as OpenUI draws an address, so the click that opens the viewer is CardBody's own and
 // a picture inside a control, such as an option card's, keeps that control's click.
