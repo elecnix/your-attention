@@ -115,6 +115,12 @@ describe('checks on the client', () => {
     assert.deepEqual(hosted.routes.filter((r) => r === 'POST /v1/cards').length, 1, 'only the card whose picture it has reached the inbox');
   });
 
+  it('sends an attachment entry that is no object, and lets the inbox refuse it in its own words', async () => {
+    const { hosted } = await setup();
+    const there = await refusal(hosted.client.post({ id: 'junk', agent: 's', title: 'Junk', attachments: [null as unknown as { src: string }] }));
+    assert.match(there, /^POST \/v1\/cards: 400 .*attachment.*must be an object with src/);
+  });
+
   it('leaves an answered card alone', async () => {
     const { hosted } = await setup();
     await (await fetch(`http://${hosted.host}/v1/cards`, { method: 'POST', headers: { authorization: `Bearer ${hosted.agent}` }, body: JSON.stringify({ id: 'a', agent: 's', title: 'A', text: BROKEN }) })).json();
