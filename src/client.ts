@@ -24,6 +24,9 @@ export interface ClientConfig {
   urls?: string[];
   /** The inbox id from GET /v1/info. Pairing saves it. Without it, the client learns it from the first link only. */
   id?: string;
+  /** The file or variable this config came from, as `loadConfig` fills it in: `YOUR_ATTENTION_URL`, `client.json` or
+   * `server.json`. A running client follows an address change only within the source it began with. */
+  source?: string;
   /** How long a request waits for an answer when its caller gives no signal of its own. A hook that must never hold a
    * session sets it: a link that accepts and never answers would otherwise keep it waiting for ever. */
   deadlineMs?: number;
@@ -60,7 +63,7 @@ export function inboxKindOf(info: InboxInfo | undefined): InboxKind {
 export function loadExtensionConfig(home = homeDir()): ClientConfig | undefined {
   const url = process.env['YOUR_ATTENTION_URL'];
   const token = process.env['YOUR_ATTENTION_TOKEN'];
-  if (url && token) return { url, token };
+  if (url && token) return { url, token, source: 'YOUR_ATTENTION_URL' };
   try {
     const server = JSON.parse(fs.readFileSync(path.join(home, 'server.json'), 'utf8')) as { url: string };
     return { url: server.url, token: fs.readFileSync(path.join(home, 'extension-token'), 'utf8').trim() };
@@ -72,7 +75,7 @@ export function loadExtensionConfig(home = homeDir()): ClientConfig | undefined 
 export function loadConfig(home = homeDir()): ClientConfig | undefined {
   const url = process.env['YOUR_ATTENTION_URL'];
   const token = process.env['YOUR_ATTENTION_TOKEN'];
-  if (url && token) return { url, token };
+  if (url && token) return { url, token, source: 'YOUR_ATTENTION_URL' };
   const read = (f: string): string | undefined => {
     try { return fs.readFileSync(path.join(home, f), 'utf8').trim(); } catch { return undefined; }
   };
@@ -95,9 +98,9 @@ export function loadConfig(home = homeDir()): ClientConfig | undefined {
     return { url, token, ...(mirrors.length ? { urls: mirrors } : {}), ...(typeof id === 'string' ? { id } : {}) };
   };
   const paired = usable(read('client.json') === undefined ? undefined : parse(read('client.json')));
-  if (paired) return paired;
+  if (paired) return { ...paired, source: 'client.json' };
   const server = usable({ url: (parse(read('server.json')) as { url?: unknown } | undefined)?.url, token: read('agent-token') });
-  if (server) return server;
+  if (server) return { ...server, source: 'server.json' };
   return undefined;
 }
 
@@ -160,6 +163,9 @@ export class Client {
   urls: string[];
   private token: string;
   private inboxId: string | undefined;
+  /** The id the config this client was built from named, if any. `inboxId` may be learned later from a link, so this
+   * one alone says which inbox the client began with, and `follow` compares against it. */
+  private readonly pairedId: string | undefined;
   /** Answers already handed to the agent, so one that arrives over two links counts once. */
   private readonly seen = new Set<string>();
   /** This process, the same across reconnects, so the inbox sends a restarted agent the answers its earlier process never read. */
@@ -180,13 +186,12 @@ export class Client {
    * so an address change never carries a session to a second inbox.
    */
   follow(config: ClientConfig): boolean {
-    if (config.id !== this.inboxId) return false;
+    if (config.id !== this.pairedId) return false;
     const urls = [config.url, ...(config.urls ?? [])].map((u) => u.replace(/\/$/, ''));
     if (config.token === this.token && urls.join(',') === this.urls.join(',')) return false;
     this.token = config.token;
     this.urls = urls;
     this.url = urls[0] ?? '';
-    this.inboxId = config.id;
     return true;
   }
 
@@ -195,6 +200,7 @@ export class Client {
     this.url = this.urls[0] ?? '';
     this.token = config.token;
     this.inboxId = config.id;
+    this.pairedId = config.id;
     this.deadlineMs = config.deadlineMs;
   }
 
