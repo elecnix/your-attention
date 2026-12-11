@@ -886,6 +886,22 @@ describe('who a card is from', () => {
 });
 
 describe('card_read', () => {
+  it('returns the answer and its remarks, so a session that did not post the card reads them', async () => {
+    // A Cairn worker posts a card and ends; the planner that reads it later shares the inbox token, so the inbox lets
+    // it read the card and its answer, and this tool must show that answer rather than the reconnect sentence alone.
+    const { runTool } = await import('../../src/integrations/run-tool.ts');
+    const { SecretRequests } = await import('../../src/integrations/secrets.ts');
+    const { Client } = await import('../../src/client.ts');
+    const { inbox, agent, owner } = setup();
+    inbox.postCard(agent, { id: 'c1', agent: 'claude:poster', title: 'Which staging key?', text: 'The measurement needs one.' });
+    await inbox.answer('c1', { comment: 'Use the deepseek key, in the vault.', comments: [{ quote: 'staging key', text: 'the one from last week' }], by: owner });
+    const detail = inbox.cardDetail('c1');
+    const read = await runTool({ inbox: { get: async () => ({ card: detail.card, state: detail.state, answer: detail.answer }) } as never, secrets: new SecretRequests(), agent: 'claude:reader', origin: async () => undefined, arrival: 'as a test' as const }, 'card_read', { card_id: 'c1' });
+    assert.match(read, /state answered/);
+    assert.match(read, /Use the deepseek key, in the vault\./);
+    assert.match(read, /the one from last week/);
+  });
+
   it('returns the stored text, the version and the earlier-version count', async () => {
     const { runTool } = await import('../../src/integrations/run-tool.ts');
     const { SecretRequests } = await import('../../src/integrations/secrets.ts');

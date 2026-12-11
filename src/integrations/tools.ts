@@ -106,7 +106,7 @@ export const cardTools: CardTool[] = [
   },
   {
     name: 'card_read',
-    description: 'Read one of your cards as the inbox stores it: the current title, text, body or html, status, version, and how many earlier versions exist. card_patch matches against exactly this text, so read the card before patching it instead of trusting the payload you remember sending.',
+    description: 'Read one of your cards as the inbox stores it: the current title, text, body or html, status, version, how many earlier versions exist, and once the person answered, the answer with its comment and remarks. card_patch matches against exactly this text, so read the card before patching it instead of trusting the payload you remember sending. A card another session posted is readable when that session shares this inbox token, as the sessions of one machine do, so a card whose poster has ended still gives its answer here.',
     schema: { type: 'object', properties: { card_id: { type: 'string' } }, required: ['card_id'] },
   },
   {
