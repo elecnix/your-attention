@@ -11,18 +11,19 @@ export function unitWeights(): Record<string, number> {
   return JSON.parse(fs.readFileSync(new URL('./unit-weights.json', import.meta.url), 'utf8')) as Record<string, number>;
 }
 
-const keyOf = (file: string): string => file.replaceAll('\\', '/');
+/** The table's key for a file: the path as given, or with forward slashes when a Windows checkout gave backslashes. */
+const weightOf = (weights: Record<string, number>, file: string): number | undefined => weights[file] ?? weights[file.replaceAll('\\', '/')];
 
 /** Split `files` into `shards` groups that carry about the same total weight. Every file lands in exactly one group,
  * and each group is sorted, so a log lists its files the same way on every run. */
 export function shardsOf(files: string[], shards: number, weights: Record<string, number> = unitWeights()): string[][] {
   if (!Number.isInteger(shards) || shards < 1) throw new Error(`shards must be a whole number of at least 1, not ${shards}`);
   const sizes = files.map((file) => ({ file, size: fs.statSync(file).size }));
-  const known = sizes.filter(({ file }) => weights[keyOf(file)] !== undefined);
+  const known = sizes.filter(({ file }) => weightOf(weights, file) !== undefined);
   const knownSize = known.reduce((sum, { size }) => sum + size, 0);
-  const secondsPerByte = knownSize > 0 ? known.reduce((sum, { file }) => sum + weights[keyOf(file)]!, 0) / knownSize : 1;
+  const secondsPerByte = knownSize > 0 ? known.reduce((sum, { file }) => sum + weightOf(weights, file)!, 0) / knownSize : 1;
   const sized = sizes
-    .map(({ file, size }) => ({ file, size: weights[keyOf(file)] ?? size * secondsPerByte }))
+    .map(({ file, size }) => ({ file, size: weightOf(weights, file) ?? size * secondsPerByte }))
     .sort((a, b) => b.size - a.size || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
   const groups: string[][] = Array.from({ length: shards }, () => []);
   const load = new Array<number>(shards).fill(0);
