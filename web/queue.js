@@ -21,8 +21,8 @@ const groupId = (kind, ...parts) => [kind, ...parts.map(idPart)].join(': ');
 // directory plus two characters, so every session in a `main` checkout carries the same `main-9c`. A pi session names
 // itself after its handle already, `ripe-snake-11: the task`, so its handle alone would say less than that name does.
 function ownName(origin) {
-  const handle = (origin && origin.handle || '').trim();
-  const name = (origin && origin.name || '').trim();
+  const handle = String(origin && origin.handle || '').trim();
+  const name = String(origin && origin.name || '').trim();
   if (handle && name.toLowerCase().startsWith(handle.toLowerCase())) return name;
   return handle || name;
 }
@@ -69,8 +69,8 @@ function isFolderName(name, cwd) {
 export function pickerName(id, cards, presence = {}) {
   const origin = originOf(id, cards, presence);
   if (!origin) return id;
-  const handle = (origin.handle || '').trim();
-  const name = (origin.name || '').trim();
+  const handle = String(origin.handle || '').trim();
+  const name = String(origin.name || '').trim();
   if (!handle) return name || id;
   // Presence keeps no cwd, so the newest card that carries this session says which folder it runs in. A card from the command line names that command's directory. With none, the name counts as chosen.
   let cwd = origin.cwd || '';

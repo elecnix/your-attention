@@ -58,3 +58,9 @@ describe('an agent picker row for a session that a command line posted a card fo
     assert.equal(pickerName('claude:s1', [cli], presence({ name: 'main-9c', handle: 'cc-rustic-lark-57' })), 'main-9c (cc-rustic-lark-57)');
   });
 });
+
+describe('an agent picker row whose origin reports a number', () => {
+  it('reads the number as text and does not throw', () => {
+    assert.equal(pickerName('claude:s1', [], presence({ name: 42 as unknown as string, handle: 'cc-rustic-lark-57' })), '42 (cc-rustic-lark-57)');
+  });
+});
