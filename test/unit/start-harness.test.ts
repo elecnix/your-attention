@@ -7,29 +7,17 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { agentPrefixOf, originNamesAgent } from '../../src/core/agent-harness.ts';
 import { Inbox, type Caller } from '../../src/core/inbox.ts';
-import { spawnerSocket } from '../../src/core/spawners.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
+import { openSpawner } from '../fixtures/spawner.ts';
 
 const owner: Caller = { token: 'to', role: 'owner' };
 const agent: Caller = { token: 'ta', role: 'agent' };
-
-class FakeWs {
-  sent: Record<string, unknown>[] = [];
-  send(text: string) { this.sent.push(JSON.parse(text) as Record<string, unknown>); }
-  close() {}
-  of(type: string) { return this.sent.filter((f) => f['type'] === type); }
-}
 
 /** An inbox with a spawner on hawthorne that starts claude and pi sessions, as Bellwether's says hello. */
 async function withSpawner() {
   let now = 1_800_000_000_000;
   const inbox = new Inbox(new MemoryStorage(), () => now++, new MemoryBlobs());
-  const ws = new FakeWs();
-  const p = inbox.requestPairing('bellwether', 'spawner', ['hawthorne']);
-  await inbox.answer(`pair-${p.id}`, { values: { choice: 'approve' }, by: owner });
-  const token = await inbox.authenticate(inbox.collectPairing(p.id).token ?? '');
-  const conn = spawnerSocket(inbox, 'sp1', ws, { token: token!.id, role: token!.role });
-  await conn.message(JSON.stringify({ type: 'spawner-hello', protocol: 1, self: 'hawthorne', hosts: ['hawthorne'], harnesses: ['claude', 'pi'], capabilities: ['resume'] }));
+  const { ws } = await openSpawner(inbox, { hosts: ['hawthorne'] });
   return { inbox, ws };
 }
 
