@@ -409,7 +409,7 @@ export const DEFAULT_PRIORITIES: PriorityLevel[] = [
  * the bottom of the queue. No caller and no default tag sets it, and the filter takes a level of this inbox as its value. */
 export const PRIORITY_TAG = 'priority';
 /** The version of `DEFAULT_GUIDANCE`. It moves whenever that text changes, so a client reads the words it has not seen. */
-export const DEFAULT_GUIDANCE_VERSION = 9;
+export const DEFAULT_GUIDANCE_VERSION = 10;
 export const DEFAULT_GUIDANCE = [
   'On a card, "you" is the person who reads it. Write about yourself in the third person, as "this agent" or the name in `from`, never "I" or "we", so the person always knows who acts.',
   'Sign each card with `from`: your agent handle and your role, such as "cc-keen-serval-92, the release agent", or the pi name such as "ripe-snake-11". Use your session name only when you have no handle, and never alone: it is drawn from the working directory, so every session started in `main` shares one. When you leave `from` out, the card shows your handle and your herdr tab instead.',
@@ -417,6 +417,7 @@ export const DEFAULT_GUIDANCE = [
   'State the goal, the options you weighed, the evidence, and your recommendation.',
   'Shape the answer options to the question. The person may leave any field empty.',
   'Put each question next to the field that answers it. One question uses options. Two or more questions use questions, each with its own text and options, and never one options list after all the text. The page draws each question as its own section with a comment field. A question that needs a table or a widget beside it uses a form in the body.',
+  'Keep each topic in one place. The person reads a card once, from the top down. With two or more questions, the card text is a short opening that every question shares, and what one question needs goes in that question\'s own text. In a body, place each form right after the text it is about. Never describe every topic first and ask about each one afterwards.',
   'Explain each option inside it, in its description: what this agent does if the person picks it, such as "This agent reruns the deploy." Never list the options with their explanations in the text.',
   'Mark the option this agent recommends with recommended: true, and put only the reasons in the recommendation. The page shows them inside that option, so the person reads the pick once.',
   'Never list questions in the text with the answers at the bottom. Write what you will check yourself as statements, not questions.',

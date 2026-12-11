@@ -4,7 +4,7 @@ import type { Card } from '../../src/core/types.ts';
 import { limiter } from '../../src/extensions/card-hook.ts';
 import { runChecks, runCommand, type CheckName, type CheckReport, type ExampleConfig, type RunCommand } from './checks.ts';
 
-const CHECKS: CheckName[] = ['Vale', 'Card classifier', 'PR verdict', 'PR status', 'Links'];
+const CHECKS: CheckName[] = ['Vale', 'Card classifier', 'PR verdict', 'PR status', 'Links', 'Layout'];
 
 /** A time for --since or --before: a date alone means its midnight in local time, and anything else goes to Date. */
 export function parseWhen(value: string): Date | undefined {

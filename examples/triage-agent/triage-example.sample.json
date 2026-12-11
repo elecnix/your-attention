@@ -16,6 +16,7 @@
     "valeErrors": "block",
     "valeWarnings": "advise",
     "classifierMissingContext": "block",
+    "topicsApartFromQuestions": "block",
     "prVerdictBlockBelow": 0.5,
     "prStatusBroken": "block",
     "prStatusRunning": "block",
