@@ -98,9 +98,11 @@ The whole run did not get shorter. It took 8.2 and 9.0 minutes in those two runs
 
 Weights do not predict it. A table of seconds per file from Linux did not help, and neither did one from Windows (run 48855049070: 466, 91 and 85 seconds). The seconds of a file depend on the shard around it. The pull request with those weights is open and held, as the record.
 
-The cause is not Windows Defender. A sampler on the three shards of run 48859151477, kept as the `windows-samples-n` artifacts, shows the slow shard at about 28 percent of the processor in total, a disk that is idle, `node` using 0.3 to 1.2 processor seconds in each three second sample, and `MsMpEng` using 0.03 processor seconds in four minutes. The slow shard is waiting, and a timer or a connection that times out is a better suspect than a scan. Finding which test waits is the next step, and it needs a timestamp on each test that waits longer than a second.
+The cause is not Windows Defender. A sampler on the three shards of run 48859151477, kept as the `windows-samples-n` artifacts, shows the slow shard at about 28 percent of the processor in total, a disk that is idle, `node` using 0.3 to 1.2 processor seconds in each three second sample, and `MsMpEng` using 0.03 processor seconds in four minutes. The slow shard waits, and no test is to blame. A probe beside the tests (run 48862997065 and the group run of the closed #567) read a localhost lookup of 0.7 milliseconds, a connection of 1.2 milliseconds, small files in 21 milliseconds and a started `node` in 51 milliseconds on the slow shard, the same as on the quick ones. The files of that shard, cut into eight groups of about nine and run as eight processes, took 1 to 11 seconds each and delayed the event loop by at most 118 milliseconds. In the same run the slow shard was another one, so the slowness moves between runs with an identical split.
 
-Until that wait goes, a run takes about 6 to 7 minutes, the time of the one slow Windows shard.
+The finding is a long-lived Windows test process of about 65 files, whose slowness moves between runs and never appears in short processes. Its cause is unknown. The pull request that runs the Windows tier as twelve groups of about sixteen files tests that finding, and it reports its own numbers.
+
+Until the Windows split changes, a run takes about 6 to 7 minutes, the time of the one slow Windows shard.
 
 ## Estimate before the runs
 
