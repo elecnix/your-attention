@@ -3,7 +3,7 @@
 // last saw it. Only presence says an agent is connected, so an agent that went offline reads as offline, whatever its
 // cards say. The list groups the agents by workspace, so a person picks a whole workspace or one agent in it.
 import { cardAge } from './age.js';
-import { agentName } from './queue.js';
+import { pickerName } from './queue.js';
 
 /** The agent id the inbox itself posts under, which is no session to send a card to. */
 const SYSTEM_AGENT = 'system';
@@ -33,7 +33,7 @@ export function agentList(state, now = Date.now()) {
     const reported = (p && p.origin) || {};
     rows.push({
       id,
-      name: agentName(id, cards, presence),
+      name: pickerName(id, cards, presence),
       cwd: reported.cwd || newestOrigin(cards, id, 'cwd'),
       // A pane is where a connection reported its session, so only presence knows one.
       pane: (p && p.origin && p.origin.herdrPane) || null,

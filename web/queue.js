@@ -28,8 +28,14 @@ function ownName(origin) {
 }
 
 export function agentName(id, cards, presence = {}) {
-  const reported = ownName(presence[id] && presence[id].origin);
-  if (reported) return reported;
+  const origin = originOf(id, cards, presence);
+  return origin ? ownName(origin) : id;
+}
+
+/** The origin that names an agent: what its connection reports, else its newest card's. Null when none names it. */
+function originOf(id, cards, presence) {
+  const reported = presence[id] && presence[id].origin;
+  if (ownName(reported)) return reported;
   let best = null;
   // A card that moved to this agent carries the origin of the session that posted it, which names another agent. An origin
   // that says its session names this agent when the session is the one in the agent's id, `claude:<session>` for a Claude
@@ -41,7 +47,33 @@ export function agentName(id, cards, presence = {}) {
   const names = (c) => c.origin.session ? c.origin.session === session
     : c.reassignedFrom && c.reassignedFrom.length && !c.proposedBy ? c.reassignedFrom[0].from === id : !moved(c);
   for (const c of cards) if ((c.proposedBy || c.agent) === id && c.origin && names(c) && ownName(c.origin) && (!best || c.createdAt > best.createdAt)) best = c;
-  return best ? ownName(best.origin) : id;
+  return best ? best.origin : null;
+}
+
+/** Whether a session name is the folder name Claude Code gave it: the last part of the cwd, with or without `-xx`. */
+function isFolderName(name, cwd) {
+  const folder = String(cwd || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop().toLowerCase();
+  if (!folder) return false;
+  const n = name.toLowerCase();
+  return n === folder || new RegExp(`^${folder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-[a-z0-9]{2}$`).test(n);
+}
+
+/** An agent's label in a picker: `First Mate (cc-rustic-lark-57)`, so a person tells sessions apart and finds the handle. */
+export function pickerName(id, cards, presence = {}) {
+  const origin = originOf(id, cards, presence);
+  if (!origin) return id;
+  const handle = (origin.handle || '').trim();
+  const name = (origin.name || '').trim();
+  if (!handle) return name || id;
+  // Presence keeps no cwd, so the newest card of this agent says which folder the session runs in. With none, the name counts as chosen.
+  let cwd = origin.cwd || '';
+  if (!cwd) {
+    let at = -Infinity;
+    for (const c of cards) if (c.agent === id && c.origin && c.origin.cwd && (c.createdAt || 0) >= at) { cwd = c.origin.cwd; at = c.createdAt || 0; }
+  }
+  if (!name || isFolderName(name, cwd)) return handle;
+  if (name.toLowerCase().startsWith(handle.toLowerCase())) return name;
+  return `${name} (${handle})`;
 }
 
 /** Whether `text` says `part` whole: `pi` is not said by `spider`, and `ya-363` is said inside a longer line. */
