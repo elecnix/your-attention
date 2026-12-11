@@ -326,7 +326,7 @@ describe('the pi extension', () => {
     const proposed = await h.owner('POST', '/v1/guidance', { replace_all_with: 'Show the link, not the number.', message: 'One rule the last cards needed.' });
     assert.equal(proposed.status, 201);
     const { id } = (await proposed.json()) as { id: string };
-    assert.equal((await h.owner('POST', `/v1/cards/${id}/answer`, { values: { choice: 'approve', agents: ['pi:pi-session-1'] } })).status, 200);
+    assert.equal((await h.owner('POST', `/v1/cards/${id}/answer`, { values: { choice: 'approve', agents: ['pi:pi-session-1'], wake: true } })).status, 200);
     const note = await until(() => announced.find((n) => n.message.content.includes('Show the link, not the number.')));
     assert.equal(note.message.customType, 'your-attention');
     assert.equal(note.message.display, true, 'the person sees the announcement in the transcript');

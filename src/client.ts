@@ -10,7 +10,7 @@ import { bodyProblemsMessage, checkDiagrams, findDiagrams } from './core/diagram
 import { InboxError, type SearchFilters, type SearchPage, type TriageFeedbackRecord } from './core/inbox.ts';
 import { isSealed, secretAccesses } from './core/sealed.ts';
 import type { AccessGrant, Candidate, SecretQuery, SourceInfo } from './core/secret-sources.ts';
-import type { AgentEvent, Answer, Card, CardGuidance, CardReplace, CardState, CloseKind, DefaultTags, DefaultTagsWrite, FeedbackFinding, FeedbackVerdict, GuidanceEdit, NewCard, OpenCards, Origin, PublicSubscription, PullRequest, Sealed, SecretInfo, SentCard, StartView, Template } from './core/types.ts';
+import type { AgentEvent, Answer, Card, CardGuidance, CardReplace, CardState, CloseKind, DefaultTags, DefaultTagsWrite, FeedbackFinding, FeedbackVerdict, Guidance, GuidanceEdit, NewCard, OpenCards, Origin, PublicSubscription, PullRequest, Sealed, SecretInfo, SentCard, StartView, Template } from './core/types.ts';
 import type { InboxKind } from './core/version.ts';
 import { homeDir } from './node/home.ts';
 import { questionLines, remarkLine } from '../web/answers.js';
@@ -179,6 +179,9 @@ export class Client {
   readonly instance = crypto.randomUUID();
   /** The newest guidance version each agent of this process has seen, from a hello or a guidance event. */
   private readonly guidanceSeen = new Map<string, number>();
+  /** The newest version a hello named, which decides whether a later hello needs a fetch. A queued update changes it
+   * without reaching `guidanceSeen`, because the message that carries it has not arrived yet. */
+  private readonly helloSeen = new Map<string, number>();
   /** What the inbox checks itself, from GET /v1/info. An inbox from before the field checks everything. */
   private inboxChecks: Promise<{ diagrams: boolean; body: boolean }> | undefined;
 
@@ -420,7 +423,7 @@ export class Client {
   saveTemplate(name: string, source: string, feedback?: string, extra: { agent?: string } = {}): Promise<Template> { return this.call('POST', '/v1/templates', { name, source, feedback, ...extra }); }
   saveWidget(name: string, source: string, feedback?: string, extra: { when?: string; response?: string; agent?: string } = {}): Promise<Template> { return this.call('POST', '/v1/widgets', { name, source, feedback, ...extra }); }
   /** The card guidance: the editable text, the catalog of widgets an agent can place, and the tags in use. */
-  guidance(): Promise<CardGuidance> { return this.call('GET', '/v1/guidance'); }
+  guidance(agent?: string): Promise<CardGuidance> { return this.call('GET', `/v1/guidance${agent ? `?agent=${encodeURIComponent(agent)}` : ''}`); }
   /** Propose new guidance as `agent`, which receives the person's answer and comment on the card. A list of edits
    * changes the passages it names; a string replaces every rule, sent under both names so an inbox from before
    * replace_all_with still reads it. `origin` is where the agent runs, which the card shows. */
@@ -583,20 +586,37 @@ export class Client {
     const deliver = async (ev: AgentEvent): Promise<void> => {
       if (!this.fresh(ev)) return;
       // Record a guidance version before the handler runs, so a fetch that a hello started never hands over older text.
-      if (ev.type === 'guidance') this.guidanceSeen.set(agent, Math.max(this.guidanceSeen.get(agent) ?? 0, ev.guidance.version));
+      if (ev.type === 'guidance') {
+        this.guidanceSeen.set(agent, Math.max(this.guidanceSeen.get(agent) ?? 0, ev.guidance.version));
+        this.helloSeen.set(agent, Math.max(this.helloSeen.get(agent) ?? 0, ev.guidance.version));
+      }
+      // Guidance that rode with a message is shown once per version: a message sent again before it was acknowledged
+      // carries the same version, and the session has it already.
+      if (ev.type !== 'hello' && ev.type !== 'guidance' && 'guidance' in ev && ev.guidance) {
+        const g = ev.guidance;
+        if (g.version <= (this.guidanceSeen.get(agent) ?? 0)) ev = { ...ev, guidance: undefined } as AgentEvent;
+        else { this.guidanceSeen.set(agent, g.version); this.helloSeen.set(agent, Math.max(this.helloSeen.get(agent) ?? 0, g.version)); }
+      }
       await onEvent(ev);
-      // The inbox sends guidance events only to agents online at the approval. A hello on a reconnect carries the
-      // current version, so an agent that was away when the person approved a newer one fetches it and gets it here.
+      // The inbox sends guidance events only to agents online at the approval, and only for an update the person asked
+      // to wake sessions for. A hello on a reconnect carries the newest version and whether it wakes: a newer one that
+      // wakes is fetched here, and one that doesn't waits for the next message the agent gets. An inbox of an earlier
+      // release sends the version alone, which always fetches.
       if (ev.type !== 'hello') return;
-      const known = this.guidanceSeen.get(agent);
+      const version = typeof ev.guidance === 'number' ? ev.guidance : ev.guidance.version;
+      const wake = typeof ev.guidance === 'number' ? true : ev.guidance.wake;
+      const known = this.helloSeen.get(agent);
       // The first hello of this process sets the version it starts from.
-      if (known === undefined) { this.guidanceSeen.set(agent, ev.guidance); return; }
-      if (ev.guidance <= known) return;
+      if (known === undefined) { this.helloSeen.set(agent, version); return; }
+      if (version <= known) return;
+      // A queued update waits for the next message, which carries it. A later hello still names the newest version.
+      if (!wake) { this.helloSeen.set(agent, version); return; }
       try {
         const g = await this.guidance();
         // A guidance event may have arrived while the fetch ran: hand over the fetched text only when it is newer still.
         if (g.version <= (this.guidanceSeen.get(agent) ?? 0)) return;
         this.guidanceSeen.set(agent, g.version);
+        this.helloSeen.set(agent, Math.max(this.helloSeen.get(agent) ?? 0, g.version));
         await onEvent({ type: 'guidance', id: `hello-${g.version}`, guidance: { text: g.text, version: g.version, at: g.at } });
       } catch { /* the next hello tries again, and the agent can read the guidance with card_guidance */ }
     };
@@ -870,13 +890,27 @@ class TransportRefused extends Error {
 /** Plain text for an answer, as an agent reads it. */
 /** What an integration tells the agent about a card that triage or the inbox page sent back. */
 export function describeReturned(ev: Extract<AgentEvent, { type: 'returned' }>): string {
+  return `${describeReturnedAlone(ev)}${describeBundledGuidance(ev.guidance)}`;
+}
+
+function describeReturnedAlone(ev: Extract<AgentEvent, { type: 'returned' }>): string {
   const notice = `${ev.by ?? 'Triage'} sent back card ${ev.card.id} ("${ev.card.title}"): ${ev.reason} Revise it with card_patch or post a better card.`;
   // Only a triage extension's return takes feedback, so only its notice asks for it.
   return ev.extension ? `${notice} If this pushback was wrong, or right only in part, say so with card_triage_feedback, so the person can tune the gate.` : notice;
 }
 
+/** The guidance that rode with a message, as a paragraph to add to that message: the person approved it without asking
+ * to wake anyone, so it arrives here, in the same message as what the agent needed to hear. */
+export function describeBundledGuidance(g: Guidance | undefined): string {
+  return g ? `\n\nThe person approved new card guidance, version ${g.version}. It comes with this message. Follow it from now on:\n${g.text}` : '';
+}
+
 /** What an integration tells the agent about advice that triage gave on a card it let through to the person. */
 export function describeAdvice(ev: Extract<AgentEvent, { type: 'advice' }>): string {
+  return `${describeAdviceAlone(ev)}${describeBundledGuidance(ev.guidance)}`;
+}
+
+function describeAdviceAlone(ev: Extract<AgentEvent, { type: 'advice' }>): string {
   // Advice comes only from a triage extension's pass, and the inbox records it as a pushback entry, so every advice
   // notice can take feedback. A return can come from the inbox page as well, which is why describeReturned checks.
   return `${ev.by ?? 'Triage'} let card ${ev.card.id} ("${ev.card.title}") through to the person, with advice for this card and the next ones: ${ev.advice} The card is with the person now, so revise it with card_patch only if the advice changes what the person needs to decide. If this advice was wrong, or right only in part, say so with card_triage_feedback, so the person can tune the gate.`;
@@ -886,6 +920,10 @@ export function describeAdvice(ev: Extract<AgentEvent, { type: 'advice' }>): str
  * the agent replies with a card of its own, and the person finds it in the queue. An image the card carries is listed
  * with the address that answers while its ticket lasts, resolved against the inbox `base`. */
 export function describeSentCard(ev: Extract<AgentEvent, { type: 'card' }>, base?: string): string {
+  return `${describeSentCardAlone(ev, base)}${describeBundledGuidance(ev.guidance)}`;
+}
+
+function describeSentCardAlone(ev: Extract<AgentEvent, { type: 'card' }>, base?: string): string {
   const text = ev.card.text ? `:\n${ev.card.text}` : '.';
   const images = (ev.card.images ?? []).map((image) => {
     // A hosted inbox lives under its own path, so the card's root-relative path is resolved against the inbox's own
@@ -906,6 +944,10 @@ export function describeSentCard(ev: Extract<AgentEvent, { type: 'card' }>, base
 
 /** The one line a session hears when the inbox gives it a card whose agent retired, or one the person handed over. */
 export function describeReassigned(ev: Extract<AgentEvent, { type: 'reassigned' }>): string {
+  return `${describeReassignedAlone(ev)}${describeBundledGuidance(ev.guidance)}`;
+}
+
+function describeReassignedAlone(ev: Extract<AgentEvent, { type: 'reassigned' }>): string {
   if (ev.by === 'person') {
     // The note the person wrote with the hand-over rides on the move it belongs to, and this line carries it so the
     // agent reads what they wanted to say without asking for anything.
@@ -920,6 +962,10 @@ export function describeReassigned(ev: Extract<AgentEvent, { type: 'reassigned' 
  * that goes elsewhere. A forward tells it nothing: the card it holds never moves, so a copy of it belongs to the person
  * and the session keeps its answer. */
 export function describeHandedOver(ev: Departure): string {
+  return `${describeHandedOverAlone(ev)}${describeBundledGuidance(ev.guidance)}`;
+}
+
+function describeHandedOverAlone(ev: Departure): string {
   return `The person handed card ${ev.card.id} ("${ev.card.title}") from this session over to ${ev.to}, so the answer goes there now. Stop waiting for it: do not patch or close the card, and post a new card, with follows: "${ev.card.id}", if its question needs you again.`;
 }
 

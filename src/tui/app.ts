@@ -151,7 +151,8 @@ export async function runTui(opts: TuiOptions): Promise<number> {
       }
       const picked = (view.store.get('broadcast', 'agents') ?? {}) as Record<string, boolean>;
       const comment = String(view.store.get('broadcast', 'comment') ?? '').trim();
-      body = { values: { choice: msg === 'approve' ? 'approve' : 'reject', agents: (m.state ? onlineAgents(m.state) : []).filter((a) => picked[a] ?? true) }, comment };
+      const wake = ((view.store.get('broadcast', 'wake') ?? {}) as Record<string, boolean>)['wake'] === true;
+      body = { values: { choice: msg === 'approve' ? 'approve' : 'reject', agents: (m.state ? onlineAgents(m.state) : []).filter((a) => picked[a] ?? true), wake }, comment };
     } else {
       try {
         body = { ...(await view.sealedAnswer()), version: c.version };

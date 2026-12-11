@@ -13,7 +13,7 @@ import path from 'node:path';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { Client, describeAdvice, describeAnswer, describeHandedOver, describeOpenCards, describeReassigned, describeReturned, describeSentCard, loadConfig, NO_INBOX, waitForConfig } from '../../client.ts';
+import { Client, describeAdvice, describeAnswer, describeBundledGuidance, describeHandedOver, describeOpenCards, describeReassigned, describeReturned, describeSentCard, loadConfig, NO_INBOX, waitForConfig } from '../../client.ts';
 import { sealedFields } from '../../core/sealed.ts';
 import { saveAnswerImages } from '../images.ts';
 import { SecretRequests, type GrantDelivery, secretMaxAge } from '../secrets.ts';
@@ -461,7 +461,7 @@ function listen(client: Client): void {
     const received = await secrets.receiveDetail(card, answer, delivery?.state);
     let sealed = received.text;
     if (received.granted.length && delivery?.text) sealed += `\n${delivery.text}`;
-    const body = `${head}${urgency}\n${describeAnswer(card, answer, await saveAnswerImages(client, agent, answer))}${sealed ? `\n${sealed}` : ''}${describeOpenCards(ev.openCards)}`;
+    const body = `${head}${urgency}\n${describeAnswer(card, answer, await saveAnswerImages(client, agent, answer))}${sealed ? `\n${sealed}` : ''}${describeOpenCards(ev.openCards)}${describeBundledGuidance(ev.guidance)}`;
     // A newer answer to the same card replaces the one the channel is still trying to deliver.
     for (const [older, push] of pending) if (push.card === card.id && !push.notice) pending.delete(older);
     const ack = (): Promise<void> => need().ack(card.id).then(() => { log('read', card.id); secrets.consumed(card.id); void clearNotSeen(card.id); }, (e: Error) => log('ack failed:', e.message));

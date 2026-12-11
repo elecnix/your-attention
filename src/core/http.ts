@@ -583,7 +583,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     }
     if (a === 'guidance') {
       // The text is the guidance alone: the catalog and the tag values come in fields of their own, built on this read.
-      if (method === 'GET') return json(inbox.cardGuidance());
+      if (method === 'GET') return json(inbox.cardGuidance(me.role === 'agent' ? url.searchParams.get('agent') ?? undefined : undefined));
       if (method === 'POST') {
         // Edits are the usual proposal. A whole text goes under replace_all_with, and `text` is its older name.
         const g = (await readJson<{ edits?: unknown; replace_all_with?: string; text?: string; message?: string; agent?: string; origin?: unknown }>(req)) ?? {};

@@ -28,7 +28,7 @@ import { generateVapid, sendPush, b64urlDecode, type Vapid } from './webpush.ts'
 import { DEFAULT_MAX_TAG_CHARS, MAX_PULL_REQUESTS, MAX_TAG_CHARS_LIMIT, MAX_TAGS, MIN_TAG_CHARS, RESUME_MODES, STREAM_VERSION, tagLimit } from './types.ts';
 import { UNKNOWN_BUILD, type Build, type InboxKind } from './version.ts';
 import type {
-  Reassignment, AgentEvent, AnchoredComment, Answer, RemarkBlock, RemarkPlace, AnswerEvent, Approval, ApprovalPlace, ApprovalResult, AskQuestion, Broadcast, Card, CardGuidance, CardState, CardVersion, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
+  Reassignment, AgentEvent, GuidanceQueued, AnchoredComment, Answer, RemarkBlock, RemarkPlace, AnswerEvent, Approval, ApprovalPlace, ApprovalResult, AskQuestion, Broadcast, Card, CardGuidance, CardState, CardVersion, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
   Attachment, NewAttachment, SentImage, Option, PersonPresence, Pin, PinChange, PresenceOrigin, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, ResumeMode, Role, SentCard, Settings, Subscription, TagCount, Template, Token, CardKind, SpawnerRow, SpawnerSeen, StartRequest, StartView, StartWhy,
   FeedbackFinding, FeedbackVerdict, LateAnswer, OpenCards, Sealed, TriageFeedback, TriagePushback, SecretInfo, SecretRecord, CardReplace, ReturnNotice,
 } from './types.ts';
@@ -1429,13 +1429,13 @@ export class Inbox {
         // The sender and the extension come from the notice alone. `card.triage.by` names the extensions that screened the card
         // on card.created, which is a different fact: an extension on card.changed that returns a card triage passed is not
         // triage, and a card triage skipped has no extension at all.
-        const ev: AgentEvent = {
+        const ev: AgentEvent = this.bundle(agent, {
           // The id names the return, not the send, so a session that reconnects before acknowledging reads the verdict once:
           // a client drops an event id it has already delivered, as it drops a copy of an answer.
           type: 'returned', id: returnEventId(card.id, notice.at), at: notice.at, card: publicCard(card), reason: notice.reason ?? card.closed?.outcome ?? '',
           ...(notice.by ? { by: notice.by } : {}), ...(notice.extension ? { extension: notice.extension } : {}),
           ...(notice.pushback ? { pushback: notice.pushback } : {}),
-        };
+        }, `returned:${card.id}`);
         for (const send of subs) send(ev);
       }
     }
@@ -1568,7 +1568,8 @@ export class Inbox {
     const shown = card.triage?.state === 'passed' ? this.reached(withAdvice) : { card: withAdvice, first: false };
     this.store.put('cards', card.id, shown.card);
     for (const r of records) {
-      const ev: AgentEvent = { type: 'advice', id: randomId(6), card: publicCard(shown.card), advice: r.reason, by: r.by, pushback: r.id };
+      // Advice has no acknowledgment, so it carries the guidance without ever clearing the queue.
+      const ev: AgentEvent = this.bundle(card.agent, { type: 'advice', id: randomId(6), card: publicCard(shown.card), advice: r.reason, by: r.by, pushback: r.id });
       for (const send of this.streamsUnder(card.agent, card.token)) send(ev);
     }
     return shown;
@@ -2782,7 +2783,9 @@ export class Inbox {
 
   /** The guidance as an agent reads it: the text once, then the widget catalog and the tag values in use, each built
    * from what the inbox has now, so neither one is ever stored in the text or printed twice. */
-  cardGuidance(): CardGuidance {
+  cardGuidance(reader?: string): CardGuidance {
+    // An agent that reads the newest guidance holds it, so no queued copy follows it.
+    if (reader) this.store.delete('guidanceq', reader);
     const g = this.guidance();
     const widgets = this.widgetCatalog();
     const tags = this.tagsInUse();
@@ -2939,9 +2942,20 @@ export class Inbox {
     // A card kept before this change may hold nothing but the catalog or the tag lines, and storing that would leave
     // every agent reading a blank guidance. The approval changes nothing instead, and the card says so.
     if (!text) return 'Rejected: that text was only the widget catalog or the tag lines, so the guidance did not change.';
-    const guidance: Guidance = { text, version: this.guidance().version + 1, at: this.now() };
+    const wake = [answer.values['wake']].flat()[0] === true;
+    const guidance: Guidance = { text, version: this.guidance().version + 1, at: this.now(), ...(wake ? { wake: true } : {}) };
     this.store.put('meta', 'guidance', guidance);
     this.reshowEditProposals();
+    // The agents the answer reaches: the ticked ones, or every connected one when it names none.
+    const connected = new Set<string>();
+    for (const k of this.agents.keys()) connected.add(k.slice(k.indexOf('\n') + 1));
+    const targets = picked ? [...picked] : [...connected];
+    if (!wake) {
+      // A low update wakes nothing. Each picked agent, online or not, gets it with its next message.
+      for (const agent of targets) this.store.put<GuidanceQueued>('guidanceq', agent, { agent, pending: guidance.version });
+      return `Queued guidance version ${guidance.version} for ${targets.length} agent${targets.length === 1 ? '' : 's'}: each gets it with its next message.`;
+    }
+    for (const agent of targets) this.store.delete('guidanceq', agent);
     let sent = 0;
     for (const [k, subs] of this.agents) {
       const agent = k.slice(k.indexOf('\n') + 1);
@@ -2949,7 +2963,34 @@ export class Inbox {
       for (const send of subs) send({ type: 'guidance', id: randomId(6), guidance });
       sent++;
     }
-    return `Sent guidance version ${guidance.version} to ${sent} connected agent${sent === 1 ? '' : 's'}. The others get it when they connect.`;
+    return `Sent guidance version ${guidance.version} to ${sent} agent${sent === 1 ? '' : 's'} now.`;
+  }
+
+  /** What a stream's hello says of the guidance: the newest version, and whether the person asked to wake sessions for it. */
+  private guidanceHello(): { version: number; wake: boolean } {
+    const g = this.guidance();
+    return { version: g.version, wake: g.wake === true };
+  }
+
+  /** Attach the newest guidance to an event that tells an agent something, when a version waits for that agent. The
+   * event carries it in the same delivery, and the record stays until the agent acknowledges that event, so a socket
+   * that died with it loses nothing. An event with no acknowledgment passes no `key` and clears nothing. */
+  private bundle<E extends AgentEvent>(agent: string, ev: E, key?: string): E {
+    const queued = this.store.get<GuidanceQueued>('guidanceq', agent);
+    if (!queued) return ev;
+    const guidance = this.guidance();
+    const by = key && !queued.by?.includes(key) ? [...(queued.by ?? []), key] : queued.by;
+    this.store.put<GuidanceQueued>('guidanceq', agent, { agent, pending: queued.pending, sent: guidance.version, ...(by ? { by } : {}) });
+    return { ...ev, guidance };
+  }
+
+  /** An agent acknowledged the event named by `key`. When that event carried the newest guidance queued for it, the
+   * queue is done. A newer approval resets the record, so an acknowledgment of an older carrier clears nothing. */
+  private guidanceCarried(key: string): void {
+    for (const queued of this.store.list<GuidanceQueued>('guidanceq')) {
+      // Done only when the acknowledged event carried the version: nothing moves past what the agent was sent.
+      if (queued.sent !== undefined && queued.by?.includes(key)) this.store.delete('guidanceq', queued.agent);
+    }
   }
 
   /** The title, text preview, clear time and outcome of each card the caller may read, by id, for the card links on screen.
@@ -3231,7 +3272,7 @@ export class Inbox {
       if (!WAITING_STATES.has(cardState(card, this.store.get<Answer>('answers', card.id)))) continue;
       const sent: Card = last.noticeSentAt !== undefined ? card : { ...card, reassignedFrom: [...card.reassignedFrom!.slice(0, -1), { ...last, noticeSentAt: this.now() }] };
       if (sent !== card) this.store.put('cards', card.id, sent);
-      const ev: AgentEvent = { type: 'reassigned', id: randomId(6), card: publicCard(sent), from: last.from, why: last.why, at: last.at, ...(last.by ? { by: last.by } : {}) };
+      const ev: AgentEvent = this.bundle(agent, { type: 'reassigned', id: randomId(6), card: publicCard(sent), from: last.from, why: last.why, at: last.at, ...(last.by ? { by: last.by } : {}) }, `reassigned:${card.id}`);
       for (const send of subs) send(ev);
     }
   }
@@ -3266,7 +3307,7 @@ export class Inbox {
       this.store.put('cards', card.id, sent);
       for (const { entry, subs } of sends) {
         const moved = kept.get(entry)!;
-        const ev: AgentEvent = { type: 'handed-over', id: randomId(6), card: publicCard(sent), from: moved.from, to: moved.to!, at: moved.at };
+        const ev: AgentEvent = this.bundle(moved.from, { type: 'handed-over', id: randomId(6), card: publicCard(sent), from: moved.from, to: moved.to!, at: moved.at }, `handed-over:${card.id}`);
         for (const send of subs) send(ev);
       }
     }
@@ -3281,6 +3322,7 @@ export class Inbox {
     const entry = card.reassignedFrom?.find((r) => r.at === at && r.by === 'person' && r.to !== undefined);
     if (!entry) throw new InboxError(404, 'no notice of a hand-over at that time for this card');
     if (caller.role !== 'owner' && !this.tokenCarriesAs(entry.fromToken ?? '', caller.token)) throw new InboxError(403, 'another client held this card');
+    this.guidanceCarried(`handed-over:${id}`);
     if (entry.leftReadAt !== undefined) return publicCard(card);
     const next: Card = { ...card, reassignedFrom: card.reassignedFrom!.map((r) => (r === entry ? { ...r, leftReadAt: this.now() } : r)) };
     this.store.put('cards', id, next);
@@ -3298,6 +3340,7 @@ export class Inbox {
     if (!notice) throw new InboxError(404, 'no notice of a return at that time for this card');
     // The verdict reached the session that posted the card, so that session clears it, whichever agent holds the card now.
     if (caller.role !== 'owner' && !this.tokenCarriesAs(notice.token ?? card.token ?? '', caller.token)) throw new InboxError(403, 'another client holds this card');
+    this.guidanceCarried(`returned:${id}`);
     if (notice.readAt !== undefined) return publicCard(card);
     const next: Card = { ...card, returnNotices: (card.returnNotices ?? []).map((n) => (n.at === at ? { ...n, readAt: this.now() } : n)) };
     this.store.put('cards', id, next);
@@ -3313,6 +3356,7 @@ export class Inbox {
     const card = this.carried(caller, id);
     const last = card.reassignedFrom?.at(-1);
     if (!card.reassignedFrom?.some((r) => r.to && r.at === at)) throw new InboxError(404, 'no notice of a change of hands at that time for this card');
+    this.guidanceCarried(`reassigned:${id}`);
     if (!last || last.at !== at || last.noticeReadAt !== undefined) return publicCard(card);
     const next: Card = { ...card, reassignedFrom: [...card.reassignedFrom!.slice(0, -1), { ...last, noticeReadAt: this.now() }] };
     this.store.put('cards', id, next);
@@ -4359,6 +4403,7 @@ export class Inbox {
     this.carried(caller, id);
     const answer = this.store.get<Answer>('answers', id);
     if (!answer) throw new InboxError(404, 'no answer for this card');
+    this.guidanceCarried(`answer:${id}`);
     if (!answer.readAt) {
       const next = { ...answer, readAt: this.now(), deliveredAt: answer.deliveredAt ?? this.now() };
       this.store.put('answers', id, next);
@@ -4716,6 +4761,7 @@ export class Inbox {
     if (caller.role !== 'agent') throw new InboxError(403, 'only an agent acknowledges a card the person sent it');
     const sent = this.store.get<SentCard>('sent', id);
     if (!sent || sent.agent !== String(input?.agent ?? '')) throw new InboxError(404, 'no card the person sent to that agent has this id');
+    this.guidanceCarried(`card:${id}`);
     if (!waitingSent(sent)) return sent;
     const next: SentCard = { ...sent, deliveredAt: sent.deliveredAt ?? this.now(), readAt: this.now() };
     this.store.put<SentCard>('sent', id, next);
@@ -4752,7 +4798,7 @@ export class Inbox {
           url: `${SENT_IMAGE_PATH}/${encodeURIComponent(record.id)}/${encodeURIComponent(id ?? '')}?ticket=${encodeURIComponent(ticket ?? '')}`,
         }));
       }
-      const event: AgentEvent = { type: 'card', id: record.id, card, sentAt: record.sentAt, ...(record.forwardOf ? { forwardOf: record.forwardOf } : {}) };
+      const event: AgentEvent = this.bundle(agent, { type: 'card', id: record.id, card, sentAt: record.sentAt, ...(record.forwardOf ? { forwardOf: record.forwardOf } : {}) }, `card:${record.id}`);
       for (const send of sends) send(event);
     }
   }
@@ -4788,7 +4834,7 @@ export class Inbox {
     this.setPresence(agent, true, opts.channelOff, opts.origin, caller.token);
     // A session that connects ends every start request still open for it: it came back.
     this.spawners.connected(agent);
-    if (!opts.resumed) send({ type: 'hello', agent, version: STREAM_VERSION, guidance: this.guidance().version });
+    if (!opts.resumed) send({ type: 'hello', agent, version: STREAM_VERSION, guidance: this.guidanceHello() });
     // A revoke the agent missed goes before anything else, so its session ends the grant before its next command.
     this.sendRevokes(agent);
     // The same for a secret that ended while no stream was open.
@@ -4826,7 +4872,7 @@ export class Inbox {
     const before = this.store.get<Presence>('presence', agent);
     this.putPresence(agent, { consulting: true, online: before?.online ?? false, lastSeen: before?.lastSeen ?? this.now() });
     this.emit({ type: 'presence', agent, online: this.isOnline(agent) });
-    if (!resumed) send({ type: 'hello', agent, version: 1, guidance: this.guidance().version });
+    if (!resumed) send({ type: 'hello', agent, version: 1, guidance: this.guidanceHello() });
     return () => {
       const s = this.consults.get(agent);
       if (!s?.delete(send)) return;
@@ -4992,7 +5038,7 @@ export class Inbox {
       if (recipient(card, answer) !== agent || !this.tokenCarries(card, token)) continue;
       const next: Answer = { ...answer, deliveredTo: [...(answer.deliveredTo ?? []), instance] };
       this.store.put('answers', answer.card, next);
-      send({ type: 'answer', id: randomId(6), card: publicCard(card), answer: next, openCards: this.openCards(card.token ?? '', agent, card.id) });
+      send(this.bundle(agent, { type: 'answer', id: randomId(6), card: publicCard(card), answer: next, openCards: this.openCards(card.token ?? '', agent, card.id) }, `answer:${card.id}`));
     }
   }
 
@@ -5022,7 +5068,7 @@ export class Inbox {
       delete next.undelivered;
       delete next.held;
       this.store.put('answers', answer.card, next);
-      const ev: AgentEvent = { type: 'answer', id: randomId(6), card: publicCard(card), answer: next, openCards: this.openCards(card.token ?? '', agent, card.id) };
+      const ev: AgentEvent = this.bundle(agent, { type: 'answer', id: randomId(6), card: publicCard(card), answer: next, openCards: this.openCards(card.token ?? '', agent, card.id) }, `answer:${card.id}`);
       for (const send of subs) send(ev);
       this.emit({ type: 'change', card: card.id });
     }

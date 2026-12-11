@@ -118,7 +118,7 @@ test('the card lists only the agents online now, all ticked, out of many that co
   await expect(agents.locator('legend')).toHaveText('Send to 3 online agents');
   await expect(agents.locator('.agent input[type=checkbox]')).toHaveCount(3);
   await expect(agents.locator('.agent input[type=checkbox]:checked')).toHaveCount(3);
-  await expect(agents).toContainText('Offline agents get the new guidance when they reconnect, or when they call card_guidance.');
+  await expect(agents).toContainText('An agent that is offline gets the new guidance with its first message after it connects, or when it calls card_guidance.');
   await expect(agents).not.toContainText('s-gone-');
   // The proposing agent's message says why, above the diff.
   await expect(page.locator('.broadcast .broadcast-message')).toHaveText('Adds a rule the last four cards needed.');
@@ -126,6 +126,24 @@ test('the card lists only the agents online now, all ticked, out of many that co
   await expect(agents.locator('legend')).toHaveText('Send to 2 online agents', { timeout: 10_000 });
   await page.getByRole('button', { name: 'Approve and send' }).click();
   await expect.poll(async () => (await inbox.state()).answers[card.id]?.values['agents']).toEqual(['s-on-1', 's-on-2']);
+});
+
+test('one checkbox sets whether the update wakes idle sessions: unchecked by default, and its label says what unchecked means', async ({ page }) => {
+  inbox.listen('s-wake');
+  const presence = async () => ((await inbox.state()) as unknown as { presence: Record<string, { online: boolean }> }).presence;
+  await expect.poll(async () => presence().then((p) => p['s-wake']?.online)).toBe(true);
+  const first = await inbox.agent.proposeGuidance('Always attach a screenshot.', { message: 'Adds a rule.', agent: 's-wake' });
+  await inbox.open(page);
+  const wake = page.getByLabel('Wake idle sessions to send this now');
+  await expect(wake).not.toBeChecked();
+  await expect(page.locator('.broadcast')).toContainText('Unchecked, no session wakes: each agent gets the update with the next message it receives');
+  await page.getByRole('button', { name: 'Approve and send' }).click();
+  await expect.poll(async () => (await inbox.state()).answers[first.id]?.values['wake']).toBe(false);
+  const second = await inbox.agent.proposeGuidance('Always attach two screenshots.', { message: 'Adds a stronger rule.', agent: 's-wake' });
+  await inbox.open(page);
+  await page.getByLabel('Wake idle sessions to send this now').check();
+  await page.getByRole('button', { name: 'Approve and send' }).click();
+  await expect.poll(async () => (await inbox.state()).answers[second.id]?.values['wake']).toBe(true);
 });
 
 test('one toggle unticks every agent, a newcomer joins unticked, and the toggle shows a partial pick', async ({ page }) => {

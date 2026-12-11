@@ -345,7 +345,21 @@ export interface Guidance {
   text: string;
   version: number;
   at: number;
+  /** The person asked to wake idle sessions to send this version now. Absent and false mean it waits for each agent's
+   * next message. */
+  wake?: boolean;
 }
+
+/** What waits for one agent: the version the person queued for it, the version its newest message carried, and the
+ * messages that carried it, which clear the record when the agent acknowledges one. */
+export interface GuidanceQueued {
+  agent: string;
+  pending: number;
+  sent?: number;
+  by?: string[];
+}
+
+
 
 /** A tag value and how many cards carry it, as GET /v1/guidance counts them. */
 export interface TagValueCount {
@@ -857,6 +871,8 @@ export interface AnswerEvent {
   answer: Answer;
   /** The other cards of the same agent and token that it still waits on, so the agent sees what remains. */
   openCards?: OpenCards;
+  /** The guidance version queued for this agent, which rides with the answer so a session reads one message. */
+  guidance?: Guidance;
 }
 
 /** A card the person sent to an agent, kept until a connection for that agent takes it. */
@@ -882,7 +898,7 @@ export interface SentCard {
 }
 
 export type AgentEvent =
-  | { type: 'hello'; agent: string; version: number; guidance: number }
+  | { type: 'hello'; agent: string; version: number; guidance: { version: number; wake: boolean } | number }
   | AnswerEvent
   | { type: 'guidance'; id: string; guidance: Guidance }
   /** The settings a session reads changed, with the values in force: the require-a-card rule, and how long a tag may be.
@@ -893,13 +909,13 @@ export type AgentEvent =
   /** `at` is the moment of the return this notice tells of, which an acknowledgment names. It is the notice's own return,
    * not the card's newest close, since a card handed over and returned again has a later close than the return a session
    * is reading. */
-  | { type: 'returned'; id: string; at: number; card: Card; reason: string; by?: string; extension?: string; pushback?: string }
+  | { type: 'returned'; id: string; at: number; card: Card; reason: string; by?: string; extension?: string; pushback?: string; guidance?: Guidance }
   /** A triage extension passed this agent's card to the person, with advice for the agent. `by` names the extension, and
    * `pushback` is the id of the record the card keeps, which a client uses to deliver one judgement once. */
-  | { type: 'advice'; id: string; card: Card; advice: string; by: string; pushback?: string }
+  | { type: 'advice'; id: string; card: Card; advice: string; by: string; pushback?: string; guidance?: Guidance }
   /** A card the person sent to this agent, as the panel in the page sends it. `forwardOf` is on a copy the person
    * forwarded: the card it carries, which stays with its own agent. */
-  | { type: 'card'; id: string; card: Card; sentAt: number; forwardOf?: { id: string; agent: string; title: string } }
+  | { type: 'card'; id: string; card: Card; sentAt: number; forwardOf?: { id: string; agent: string; title: string }; guidance?: Guidance }
   /** The person revoked the grant of a secret_access field. `case` is the grant's case id. An inbox keeps a revoke for
    * an agent with no open stream, and sends it first when one opens. */
   | { type: 'revoke'; id: string; card: Card; field: string; case: string }
@@ -909,12 +925,12 @@ export type AgentEvent =
   | { type: 'secret'; id: string; secret: SecretInfo; reason: 'revoked' | 'forgotten' | 'expired' }
   /** The inbox gave this agent a card whose agent retired, because this agent is its nearest living ancestor, or the
    * person handed it over. `by` is `person` when the person chose this agent. */
-  | { type: 'reassigned'; id: string; card: Card; from: string; why: string; at: number; by?: 'person' }
+  | { type: 'reassigned'; id: string; card: Card; from: string; why: string; at: number; by?: 'person'; guidance?: Guidance }
   /** The person handed this agent's card over to `to`, so the card and its answer are no longer this session's. */
-  | { type: 'handed-over'; id: string; card: Card; from: string; to: string; at: number }
+  | { type: 'handed-over'; id: string; card: Card; from: string; to: string; at: number; guidance?: Guidance }
   /** The same notice from an inbox of an earlier release, which called the move a forward. A client treats the two as
    * one notice, and acknowledges this one under this name, so a session paired to an older inbox still hears the move. */
-  | { type: 'forwarded'; id: string; card: Card; from: string; to: string; at: number };
+  | { type: 'forwarded'; id: string; card: Card; from: string; to: string; at: number; guidance?: Guidance };
 
 /** What pages receive. They refetch state on "change". A page that holds a device's key also receives that device's
  * code requests. */

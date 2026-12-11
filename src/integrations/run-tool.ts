@@ -208,7 +208,7 @@ export async function runTool(ctx: ToolContext, name: string, args: Record<strin
         const deprecated = args['replace_all_with'] === undefined ? ' propose is deprecated: use edits, or replace_all_with for a whole new text.' : '';
         return `Proposed a whole new guidance text on card ${card.id}. It replaces every rule. ${after}${deprecated}`;
       }
-      const g = await inbox.guidance();
+      const g = await inbox.guidance(ctx.agent);
       // The tags other cards set go last, one line per key, so the agent reuses a value instead of inventing one.
       const tags = (g.tags ?? []).map((t) => `\`${t.key}\` = ${t.values.map((v) => `${v.value} (${v.count})`).join(', ')}.`);
       // The text arrives without the catalog or the tag lines, so each widget prints once, below the marker that says
