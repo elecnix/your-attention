@@ -423,6 +423,18 @@ export class Client {
   saveTemplate(name: string, source: string, feedback?: string, extra: { agent?: string } = {}): Promise<Template> { return this.call('POST', '/v1/templates', { name, source, feedback, ...extra }); }
   saveWidget(name: string, source: string, feedback?: string, extra: { when?: string; response?: string; agent?: string } = {}): Promise<Template> { return this.call('POST', '/v1/widgets', { name, source, feedback, ...extra }); }
   /** The card guidance: the editable text, the catalog of widgets an agent can place, and the tags in use. */
+  /** Fetch the newest guidance and hand it to the agent as a `guidance` event, unless a newer one arrived meanwhile. */
+  private async fetchGuidance(agent: string, onEvent: (ev: AgentEvent) => void | Promise<void>, after: number): Promise<void> {
+    try {
+      const g = await this.guidance();
+      // A guidance event may have arrived while the fetch ran: hand over the fetched text only when it is newer still.
+      if (g.version <= Math.max(after, this.guidanceSeen.get(agent) ?? 0)) return;
+      this.guidanceSeen.set(agent, g.version);
+      this.helloSeen.set(agent, Math.max(this.helloSeen.get(agent) ?? 0, g.version));
+      await onEvent({ type: 'guidance', id: `hello-${g.version}`, guidance: { text: g.text, version: g.version, at: g.at } });
+    } catch { /* the next hello tries again, and the agent can read the guidance with card_guidance */ }
+  }
+
   guidance(agent?: string): Promise<CardGuidance> { return this.call('GET', `/v1/guidance${agent ? `?agent=${encodeURIComponent(agent)}` : ''}`); }
   /** Propose new guidance as `agent`, which receives the person's answer and comment on the card. A list of edits
    * changes the passages it names; a string replaces every rule, sent under both names so an inbox from before
@@ -608,18 +620,16 @@ export class Client {
       const wake = ev.guidanceWake ?? true;
       const known = this.helloSeen.get(agent);
       // The first hello of this process sets the version it starts from.
-      if (known === undefined) { this.helloSeen.set(agent, version); return; }
+      if (known === undefined) {
+        this.helloSeen.set(agent, version);
+        // A session the inbox has not seen before reads the newest guidance as it starts, whether or not that update wakes.
+        if (ev.guidanceFresh) await this.fetchGuidance(agent, onEvent, 0);
+        return;
+      }
       if (version <= known) return;
       // A queued update waits for the next message, which carries it. A later hello still names the newest version.
       if (!wake) { this.helloSeen.set(agent, version); return; }
-      try {
-        const g = await this.guidance();
-        // A guidance event may have arrived while the fetch ran: hand over the fetched text only when it is newer still.
-        if (g.version <= (this.guidanceSeen.get(agent) ?? 0)) return;
-        this.guidanceSeen.set(agent, g.version);
-        this.helloSeen.set(agent, Math.max(this.helloSeen.get(agent) ?? 0, g.version));
-        await onEvent({ type: 'guidance', id: `hello-${g.version}`, guidance: { text: g.text, version: g.version, at: g.at } });
-      } catch { /* the next hello tries again, and the agent can read the guidance with card_guidance */ }
+      await this.fetchGuidance(agent, onEvent, known);
     };
     // A retry after a failure waits longer each time, so an inbox that is down, or that refuses a transport,
     // is not woken once a second forever. A transport that ran to its end resets the count.

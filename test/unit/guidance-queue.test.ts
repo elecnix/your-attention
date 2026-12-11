@@ -146,6 +146,15 @@ describe('the next message carries the queued guidance', () => {
     assert.equal(got.guidance, undefined);
   });
 
+  it('gives an offline agent that was not picked nothing, even after it connects', async () => {
+    const s = setup();
+    await approve(s, { agents: ['claude:picked'] });
+    s.connect('claude:unpicked');
+    const got = await answerOne(s, 'claude:unpicked', 'c-unpicked');
+    assert.equal(got.guidance, undefined);
+    assert.equal(ofType(s.events, 'guidance').length, 0);
+  });
+
   it('carries it on a card the person sent', async () => {
     const s = setup();
     s.connect('claude:s1');
@@ -183,6 +192,55 @@ describe('the next message carries the queued guidance', () => {
     assert.equal(first.fetch, false);
     assert.equal(first.known, hellos[0]!.guidance);
     assert.equal(released(first.known, hellos[1]!).fetch, true, 'the newer version makes the released client fetch');
+  });
+});
+
+describe('agents the inbox knows but that are offline', () => {
+  /** An agent that connected and left, so the inbox keeps its presence row. */
+  const seenOnce = (s: Fixture, id: string): void => { s.inbox.connect(agent, id, () => {})(); };
+
+  it('queues for an offline agent with a presence row when the answer names no agents, and delivers with its next message', async () => {
+    const s = setup();
+    seenOnce(s, 'claude:gone');
+    await approve(s, {});
+    assert.equal(ofType(s.events, 'guidance').length, 0);
+    s.connect('claude:gone');
+    assert.equal(ofType(s.events, 'guidance').length, 0, 'connecting wakes nothing');
+    const got = await answerOne(s, 'claude:gone', 'c-gone');
+    assert.ok(got.guidance, 'the first message after it connects carries the update');
+  });
+
+  it('gives an offline agent left unticked in a partial pick nothing', async () => {
+    const s = setup();
+    seenOnce(s, 'claude:gone');
+    await approve(s, { agents: ['claude:other'] });
+    s.connect('claude:gone');
+    const got = await answerOne(s, 'claude:gone', 'c-unticked');
+    assert.equal(got.guidance, undefined);
+  });
+
+  it('drops a record with the presence row it belongs to', async () => {
+    const s = setup();
+    seenOnce(s, 'claude:gone');
+    await approve(s, {});
+    assert.ok((s.inbox as unknown as { store: { get(c: string, id: string): unknown } }).store.get('guidanceq', 'claude:gone'));
+    // The first sweep ends the presence after its grace, the second deletes the row of an agent gone this long.
+    s.clock.advance(40 * 24 * 3600 * 1000);
+    s.inbox.sweep();
+    s.clock.advance(40 * 24 * 3600 * 1000);
+    s.inbox.sweep();
+    assert.equal((s.inbox as unknown as { store: { get(c: string, id: string): unknown } }).store.get('guidanceq', 'claude:gone'), undefined);
+  });
+
+  it('marks the hello of an agent with no presence row as fresh, and a returning agent\'s as not', () => {
+    const s = setup();
+    const first: AgentEvent[] = [];
+    s.inbox.connect(agent, 'claude:new', (e) => first.push(e))();
+    const again: AgentEvent[] = [];
+    s.inbox.connect(agent, 'claude:new', (e) => again.push(e));
+    const hello = (evs: AgentEvent[]) => evs.find((e): e is Extract<AgentEvent, { type: 'hello' }> => e.type === 'hello');
+    assert.equal(hello(first)?.guidanceFresh, true);
+    assert.equal(hello(again)?.guidanceFresh, undefined);
   });
 });
 

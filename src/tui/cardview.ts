@@ -42,7 +42,7 @@ export function terminalSource(c: Card, cards: CardSummary[], online: string[] =
       'root = Card([f])',
       `f = Form("broadcast", b, [${agents.length ? 'fa, ' : ''}fh, fw, fc])`,
       ...(agents.length ? [`fa = FormControl(${J(`Send to ${agents.length} online agent${agents.length === 1 ? '' : 's'}`)}, CheckBoxGroup("agents", [${agents.map((a) => `CheckBoxItem(${J(agentName(a, cards, presence))}, "", ${J(a)}, true)`).join(', ')}]))`] : []),
-      `fh = TextContent(${J(`${agents.length ? '' : 'Send to 0 online agents. '}An agent that is offline gets the new guidance with its first message after it connects, or when it calls card_guidance.`)})`,
+      `fh = TextContent(${J(`${agents.length ? '' : 'Send to 0 online agents. '}Agents that are offline are not listed. With every listed agent ticked, they get the update with their next message. Otherwise they read it when they call card_guidance.`)})`,
       `fw = FormControl("Wake idle sessions to send this now", CheckBoxGroup("wake", [CheckBoxItem("Unchecked, no session wakes: each agent gets the update with its next message", "", "wake", false)]))`,
       `fc = FormControl("Comment", TextArea("comment", ${J(c.broadcast.from ? 'Anything to tell the agent that proposed it?' : 'Anything to add?')}, 3))`,
       buttons([['Approve and send', 'approve', 'primary'], ['Reject', 'reject', 'secondary'], ['Skip for now', 'skip', 'secondary']]),

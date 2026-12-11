@@ -38,4 +38,15 @@ describe('guidance for an agent that was offline', () => {
     assert.equal(second.events.filter((e) => e.type === 'guidance').length, 0);
     second.stop();
   });
+
+  it('hands a session that the inbox has not seen before the newest guidance as it starts, whether or not the update wakes', async () => {
+    const client = new Client({ url: h.server.url, token: h.agentToken });
+    const card = await client.proposeGuidance('Name the repository on every card.', { message: 'Adds a rule.', agent: 's-proposer' });
+    await h.owner('POST', `/v1/cards/${card.id}/answer`, { values: { choice: 'approve' } });
+    const fresh = h.listen(client, 's-just-started');
+    const ev = await until(() => fresh.events.find((e) => e.type === 'guidance'));
+    assert.ok(ev.type === 'guidance');
+    assert.match(ev.guidance.text, /Name the repository on every card\./);
+    fresh.stop();
+  });
 });

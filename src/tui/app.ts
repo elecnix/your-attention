@@ -152,7 +152,10 @@ export async function runTui(opts: TuiOptions): Promise<number> {
       const picked = (view.store.get('broadcast', 'agents') ?? {}) as Record<string, boolean>;
       const comment = String(view.store.get('broadcast', 'comment') ?? '').trim();
       const wake = ((view.store.get('broadcast', 'wake') ?? {}) as Record<string, boolean>)['wake'] === true;
-      body = { values: { choice: msg === 'approve' ? 'approve' : 'reject', agents: (m.state ? onlineAgents(m.state) : []).filter((a) => picked[a] ?? true), wake }, comment };
+      const online = m.state ? onlineAgents(m.state) : [];
+      const ticked = online.filter((a) => picked[a] ?? true);
+      // Every listed agent ticked is the answer of everyone the inbox knows, offline ones included, so it names none.
+      body = { values: { choice: msg === 'approve' ? 'approve' : 'reject', ...(ticked.length === online.length ? {} : { agents: ticked }), wake }, comment };
     } else {
       try {
         body = { ...(await view.sealedAnswer()), version: c.version };

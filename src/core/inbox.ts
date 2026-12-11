@@ -2946,10 +2946,13 @@ export class Inbox {
     const guidance: Guidance = { text, version: this.guidance().version + 1, at: this.now(), ...(wake ? { wake: true } : {}) };
     this.store.put('meta', 'guidance', guidance);
     this.reshowEditProposals();
-    // The agents the answer reaches: the ticked ones, or every connected one when it names none.
+    // The agents the answer reaches: the ticked ones, or when it names none, every agent the inbox knows, which is each
+    // presence row, online or not. A session with no row yet reads the newest guidance when it starts.
     const connected = new Set<string>();
     for (const k of this.agents.keys()) connected.add(k.slice(k.indexOf('\n') + 1));
-    const targets = picked ? [...picked] : [...connected];
+    const known = new Set<string>(connected);
+    for (const row of this.store.list<Presence>('presence')) if (row.agent !== 'system') known.add(row.agent);
+    const targets = picked ? [...picked] : [...known];
     if (!wake) {
       // A low update wakes nothing. Each picked agent, online or not, gets it with its next message.
       for (const agent of targets) this.store.put<GuidanceQueued>('guidanceq', agent, { agent, pending: guidance.version });
@@ -2967,10 +2970,11 @@ export class Inbox {
   }
 
   /** What a stream's hello says of the guidance: the newest version, and whether the person asked to wake sessions for it. */
-  private guidanceHello(): { guidance: number; guidanceWake: boolean } {
+  private guidanceHello(fresh = false): { guidance: number; guidanceWake: boolean; guidanceFresh?: true } {
     const g = this.guidance();
-    // `guidance` stays the number every released client compares, and `guidanceWake` is the new sibling.
-    return { guidance: g.version, guidanceWake: g.wake === true };
+    // `guidance` stays the number every released client compares, and `guidanceWake` is the new sibling. An agent id the
+    // inbox has no presence row for is a session that starts now, and `guidanceFresh` tells its client to read the newest.
+    return { guidance: g.version, guidanceWake: g.wake === true, ...(fresh ? { guidanceFresh: true as const } : {}) };
   }
 
   /** Attach the newest guidance to an event that tells an agent something, when a version waits for that agent. The
@@ -4832,10 +4836,11 @@ export class Inbox {
     this.usage.saw('agents', agent);
     if (instance) this.usage.saw('instances', instance);
     if (caller.token) this.usage.saw('tokens', caller.token);
+    const fresh = !this.store.get<Presence>('presence', agent);
     this.setPresence(agent, true, opts.channelOff, opts.origin, caller.token);
     // A session that connects ends every start request still open for it: it came back.
     this.spawners.connected(agent);
-    if (!opts.resumed) send({ type: 'hello', agent, version: STREAM_VERSION, ...this.guidanceHello() });
+    if (!opts.resumed) send({ type: 'hello', agent, version: STREAM_VERSION, ...this.guidanceHello(fresh) });
     // A revoke the agent missed goes before anything else, so its session ends the grant before its next command.
     this.sendRevokes(agent);
     // The same for a secret that ended while no stream was open.
@@ -5175,6 +5180,8 @@ export class Inbox {
       } else if (!p.online && now - (p.leftAt ?? p.lastSeen) >= PRESENCE_KEEP_MS) {
         // The row of an agent gone this long only makes GET /v1/state bigger. A reconnect writes a fresh one.
         this.store.delete('presence', p.agent);
+        // A queued update goes with the row, so the queue never outgrows presence.
+        this.store.delete('guidanceq', p.agent);
       }
     }
     // Download counts from earlier days go.
