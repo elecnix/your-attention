@@ -392,7 +392,10 @@ export class Client {
       const diagrams = findDiagrams(fields);
       if (!checks.diagrams && diagrams.length) await checkDiagrams(diagrams, (await import('./adapters/mermaid.ts')).checkMermaid);
       // A reply the inbox did not shape as a list is read as no list, so the Image name check waits for one that it did.
-      const attached = Array.isArray(fields.attachments) ? fields.attachments.map((a) => (typeof a === 'string' ? { name: a, type: 'image/*' } : a)) : undefined;
+      // An entry that names nothing is dropped, as the other lists this file reads drop what they cannot use.
+      const attached = Array.isArray(fields.attachments)
+        ? fields.attachments.flatMap((a) => (typeof a === 'string' ? [{ name: a, type: 'image/*' }] : a && typeof a.name === 'string' && typeof a.type === 'string' ? [{ name: a.name, type: a.type }] : []))
+        : undefined;
       const problems = !checks.body && fields.body !== undefined ? (await import('./adapters/openui-body.ts')).bodyErrors(fields.body, attached) : [];
       if (problems.length) throw new InboxError(400, bodyProblemsMessage(problems));
     } catch (e) {
