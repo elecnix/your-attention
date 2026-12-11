@@ -80,6 +80,14 @@ describe('the jobs that run the test suites', () => {
       assert.match(commands(block), /uses: actions\/upload-artifact@[0-9a-f]{40}[\s\S]*name: unit-times-/, `${job} keeps no timing as an artifact`);
     }
   });
+
+  it('samples the Windows runner while a unit shard runs, and keeps the samples, to tell a slow shard from a quick one', () => {
+    const [, shards] = jobsRunning('test:unit').find(([name]) => name === 'test-unit-windows') ?? ['', ''];
+    const run = commands(shards);
+    assert.match(run, /scripts\/windows-sampler\.ps1/, 'no step samples the machine');
+    assert.match(run, /Stop-Process -Id/, 'the sampler is never stopped by its pid');
+    assert.match(run, /name: windows-samples-\$\{\{ matrix\.shard \}\}/, 'the samples are not kept');
+  });
 });
 
 // Issue #379: the ubuntu cell of the integration job logged `ok 57 - your-attention secret age # SKIP age, age-keygen,

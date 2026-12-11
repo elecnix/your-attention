@@ -176,8 +176,27 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: sample the machine while the shard runs
+        # Diagnostic for #561: one shard of three runs ten times slower than the others, and this records processor, disk
+        # and the busiest processes, Defender's MsMpEng included, so a reviewer can weigh the cause. It reads only.
+        shell: pwsh
+        run: |
+          $p = Start-Process pwsh -ArgumentList '-NoProfile','-File','scripts/windows-sampler.ps1','-Out',"$env:RUNNER_TEMP/samples.csv" -PassThru
+          $p.Id | Out-File "$env:RUNNER_TEMP/sampler.pid"
       - name: unit tests
         run: npm run test:unit -- --test-reporter=tap --test-reporter-destination=stdout --test-reporter=./scripts/unit-timing-reporter.ts --test-reporter-destination=${{ runner.temp }}/unit-times.jsonl
+      - name: stop the sampler
+        if: always()
+        shell: pwsh
+        run: Stop-Process -Id (Get-Content "$env:RUNNER_TEMP/sampler.pid") -ErrorAction SilentlyContinue
+      - name: keep the samples
+        if: always()
+        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1  # v4.6.1
+        with:
+          name: windows-samples-${{ matrix.shard }}
+          path: ${{ runner.temp }}/samples.csv
+          retention-days: 14
+          if-no-files-found: warn
       - name: keep the timing of each file, for the weights that split the tier
         if: always()
         uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1  # v4.6.1
