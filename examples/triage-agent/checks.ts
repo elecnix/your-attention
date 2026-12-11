@@ -792,7 +792,17 @@ function bodySequence(body: string): { kind: string; text: string }[] {
 
 /** Words with which a card answers triage: what a check said or ran, what triage did to this card, or a pushback. A
  * card that only names triage or a check, such as a list of repositories or a lesson about triage, has none of them. */
-const TRIAGE_ANSWER = /\bPR[- ]verdict(?: \w+){0,2} (?:says|said|still|run|ran|advice|findings?|answered|flag(?:s|ged)?|pushback|accept)\b|\bcard classifier (?:says|said|asked|flag(?:s|ged)|wants|wanted|sent|returned)\b|\btriage (?:sent|returned|pushed|rejects?|rejected|flag(?:s|ged))(?: back)?(?: on)? (?:it|this card|the card|the first card)\b|\b(?:this|the|that|a) pushback\b/i;
+/** What a check does to a card, in the words a card uses to answer it. */
+const CHECK_VERB = 'says|said|asked|advises?|advised|wants|wanted|sent|returned|flag(?:s|ged)';
+const TRIAGE_ANSWER = new RegExp(
+  [
+    String.raw`\bPR[- ]verdict(?: \w+){0,2} (?:${CHECK_VERB}|still|run|ran|advice|findings?|answered|flag|pushback|accept)\b`,
+    String.raw`\bcard classifier (?:${CHECK_VERB})\b`,
+    String.raw`\btriage (?:sent|returned|pushed|rejects?|rejected|flag(?:s|ged))(?: back)?(?: on)? (?:it|this card|the card|the first card)\b`,
+    String.raw`\b(?:this|the|that|a) pushback\b`,
+  ].join('|'),
+  'i',
+);
 
 /** A card with several questions keeps each topic beside its question, so the person reads it once, top down. The
  * check finds the card that describes every topic first and asks about each one afterwards: a long text above two or
