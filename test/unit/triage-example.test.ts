@@ -722,7 +722,7 @@ describe('the example triage agent reads its local config', () => {
     assert.ok(fence.includes("A recommendation whose text begins with the option's label marks it too, and that is another way to write it, never a requirement."), 'step 5 calls the label-leading recommendation an alternative');
     // The parts list a strict reviewer reads first has to accept the same two forms, or a card marked by the label alone
     // passes step 5 and fails the definition above it.
-    assert.ok(fence.includes("- A recommendation: which option the agent picks, marked either by its line in the options ending in `(recommended)` or by a recommendation that begins with that option's label, and the reasons for it."), 'the completeness bullet accepts both marks');
+    assert.ok(fence.includes("- A recommendation, when the card offers more than one option: which option the agent picks, marked either by its line in the options ending in `(recommended)` or by a recommendation that begins with that option's label, and the reasons for it."), 'the completeness bullet accepts both marks');
   });
 
   it('renders the mark the prompt names, on a card whose only mark is the flag', () => {
