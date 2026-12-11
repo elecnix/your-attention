@@ -8,11 +8,12 @@ on:
 permissions:
   contents: read
 
-# A push to a pull request makes the older run's verdict moot. Every job here is a required check in the ruleset of
-# main, so the workflow has no path filter: a skipped required check blocks the merge.
+# A push to a pull request makes the older run's verdict moot, so that is where a run is cancelled. A push to main is
+# not: a release tags a merge commit, and a cancelled run leaves that commit without a verdict. Every job here is a
+# required check in the ruleset of main, so the workflow has no path filter: a skipped required check blocks the merge.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Each job has a timeout-minutes ceiling that fits its own work, so a hung job fails there instead of at GitHub's
 # 6-hour limit. The unit and integration suites run as separate jobs because one suite's duration must not decide

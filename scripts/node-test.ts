@@ -51,7 +51,9 @@ function shardFiles(input: string[], value: string): string[] {
     console.error(`node-test: YOUR_ATTENTION_SHARD must be index/count with 1 <= index <= count, not ${JSON.stringify(value)}`);
     process.exit(2);
   }
-  const files = [...new Set(input.flatMap((pattern) => globSync(pattern)))].sort();
+  // A pattern may name a directory, which `node --test` would run whole. A shard needs files, so a directory expands
+  // into the test files below it, and a directory that holds none is the empty shard the next check reports.
+  const files = [...new Set(input.flatMap((pattern) => globSync(pattern).flatMap((file) => (fs.statSync(file).isDirectory() ? globSync(`${file}/**/*.test.ts`) : [file]))))].sort();
   const mine = shardsOf(files, count)[index - 1] ?? [];
   if (mine.length === 0) {
     console.error(`node-test: shard ${index}/${count} selects no test file, so this run would test nothing`);

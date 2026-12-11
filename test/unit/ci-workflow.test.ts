@@ -47,6 +47,10 @@ describe('the jobs that run the test suites', () => {
     }
   });
 
+  it('cancels an older run of a pull request only, so a merge commit keeps its verdict', () => {
+    assert.match(CI, /concurrency:\n {2}group: \$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}\n {2}cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/, 'a push to main cancels the run of the merge before it, which the release tags');
+  });
+
   it('names each job by the context the ruleset of main requires', () => {
     // A renamed job goes on reporting, under a name the ruleset does not list, so it drops out of protection with no
     // check turning red. The name and the required checks change in the same commit, so the Windows shards keep a gate

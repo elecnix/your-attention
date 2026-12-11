@@ -60,6 +60,16 @@ describe('the test runner', () => {
     assert.equal(first + second, whole, 'the shards ran a test twice, or left one out');
   });
 
+  it('expands a directory into its test files when it shards', () => {
+    const count = (stdout: string): number => Number(/^# tests (\d+)/m.exec(stdout)?.[1] ?? '0');
+    const first = runShard('1/2', '--test-reporter=tap', '--', 'test/fixtures/shard');
+    const second = runShard('2/2', '--test-reporter=tap', '--', 'test/fixtures/shard');
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(second.status, 0, second.stderr);
+    assert.equal(count(first.stdout), 1, 'the first shard runs one file of the folder');
+    assert.equal(count(second.stdout), 1, 'the second shard runs the other file');
+  });
+
   it('fails a shard value it cannot read, and a shard that selects no file', () => {
     const malformed = runShard('one of two', '--', 'test/unit/age.test.ts');
     assert.equal(malformed.status, 2);
