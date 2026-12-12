@@ -14,6 +14,18 @@ const NO_SENDER = 'this inbox does not send approvals: only an inbox on the comp
 
 const asks = (input: unknown): boolean => input !== undefined && input !== null;
 
+/** The refusal of an answer to a version whose sentences the person did not read. The inbox writes it itself. */
+const CHANGED = 'the card changed after you answered it: answer it again to send this';
+
+/** Why a send failed, as the agent's line says it: one of the fixed clauses, with nothing quoted. A sender's message may
+ * quote the sentence, respaced or cut, so no rewrite of it is safe. The raw message goes to the log and the result. */
+function failure(error: string): string {
+  if (error === CHANGED) return CHANGED;
+  if (/^herdr has no pane /.test(error)) return 'no pane';
+  if (/^the input box in pane \S+ (holds a draft|still shows)/.test(error)) return 'the input box held text';
+  return 'the inbox could not type it';
+}
+
 /** What herdr said about a pane, as short strings, or undefined when it said nothing. */
 function cleanPlace(place: unknown): ApprovalPlace | undefined {
   if (!place || typeof place !== 'object') return undefined;
@@ -110,7 +122,7 @@ export const approvals: Capability = {
       const r = results[i];
       if (values[`approval_${i}`] !== true || (r && !('error' in r))) return;
       // The person read other sentences on the version they answered, so the inbox sends none of the new ones.
-      if (version !== card.version) { results[i] = { error: 'the card changed after you answered it: answer it again to send this', version: card.version }; return; }
+      if (version !== card.version) { results[i] = { error: CHANGED, version: card.version }; return; }
       const claim = randomId();
       results[i] = { sendingAt: context.now(), claim, version: card.version };
       claimed.push({ index: i, claim });
@@ -132,6 +144,7 @@ export const approvals: Capability = {
             result = { sentAt: context.now() };
           } catch (e) {
             result = { error: e instanceof Error ? e.message : String(e) };
+            context.log(`approval ${i + 1} of card ${card.id} not typed into pane ${a.pane}: ${result.error}`);
           }
           const current = answer.read();
           const held = current?.approvalResults?.[i];
@@ -151,20 +164,24 @@ export const approvals: Capability = {
   // An approval is a yes or a no, and what became of it: observers may see both.
   redact: (_field, value) => value,
 
+  // The line names the approval by the agent's own label, never by the sentence. The line can reach the session as plain
+  // text, and a model could read its own sentence there as the person speaking.
   describe(card, field, answer) {
     if (!card.approvals?.length) return undefined;
     const i = Number(field.slice('approval_'.length));
     const a = card.approvals[i];
     if (!a) return '';
     const r = answer.approvalResults?.[i];
+    // The line holds neither the sentence nor the label, both the agent's words: the channel may type it into the pane,
+    // and a model could read them there as the person speaking. No string comparison would keep a label safe.
     // Only a recorded send reads as sent: an answer with no result entry says nothing about the pane.
     const done = answer.late ? 'not sent, because the card was closed when the person answered'
       : !answer.values[field] ? 'not approved'
-      : r && 'sentAt' in r ? 'approved, and the inbox typed it into the pane as the person\'s message'
-      : r && 'error' in r ? `approved, but not sent: ${r.error}`
+      : r && 'sentAt' in r ? `approved, and the inbox typed your sentence into the pane at ${new Date(r.sentAt).toISOString().slice(11, 16)} UTC`
+      : r && 'error' in r ? `approved, but not sent: ${failure(r.error)}`
       : r && 'sendingAt' in r ? 'approved, and the inbox is typing it into the pane now'
       : 'approved, but the inbox recorded no send';
-    return `Approval ${i + 1} for pane ${a.pane}, "${a.text}": ${done}`;
+    return `Approval ${i + 1} for pane ${a.pane}: ${done}.`;
   },
 
   // A sentence typed into a pane cannot be taken back, and one not typed yet is already on its way.
