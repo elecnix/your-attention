@@ -76,7 +76,7 @@ for (const { picks, stored, banner, tagged, stripIds, ...card } of LABEL_ONLY) {
   });
 }
 
-test('a card stored without ids keeps its label answer when the agent patches it', async ({ page }) => {
+test('a card stored without ids keeps its label answer, and a patch of it is refused', async ({ page }) => {
   await inbox.agent.post({ id: 'patched', agent: 's-patched', title: 'Ship the release?', text: 'The build is green.', options: [{ label: 'Leave it' }, { label: 'Go ahead' }], priority: 'now' });
   stripOptionIds('patched');
   await inbox.open(page);
@@ -89,10 +89,11 @@ test('a card stored without ids keeps its label answer when the agent patches it
   await page.reload();
   await expect(page.locator('.focus-card .card-title')).toHaveText('Ship the release?');
   await expect(page.locator('.note.ok')).toContainText('Your answer: Go ahead');
-  await inbox.agent.patch('patched', [{ old: 'build is', new: 'build is still' }]);
-  await expect.poll(async () => (await inbox.state()).cards.find((c) => c.id === 'patched')?.text).toContain('build is still');
-  // The stored card keeps its options without ids, and the label answer still shows on the card.
-  expect((await inbox.state()).cards.find((c) => c.id === 'patched')?.options?.map((o) => o.id)).toEqual([undefined, undefined]);
+  // The inbox refuses the patch, so the card and the answer on it stay as the person left them.
+  await expect(inbox.agent.patch('patched', [{ old: 'build is', new: 'build is still' }])).rejects.toThrow(/follows: "patched"/);
+  const kept = (await inbox.state()).cards.find((c) => c.id === 'patched');
+  expect(kept?.text).toBe('The build is green.');
+  expect(kept?.options?.map((o) => o.id)).toEqual([undefined, undefined]);
   await expect(page.locator('.note.ok')).toContainText('Your answer: Go ahead');
 });
 

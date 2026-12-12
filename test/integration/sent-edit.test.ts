@@ -1,5 +1,5 @@
-// An agent may revise a card the person already answered or that is closed. The card stays in the person's Sent list,
-// so the person is not told and won't answer it again, and the agent hears that with the revision.
+// An agent may revise a closed card nobody answered. Once the person answered, a repost and a patch of the card are
+// refused, and only its pull requests may still change, with a warning that the person won't see the revision.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -22,19 +22,18 @@ const owner = {
 };
 
 describe('revising a sent card', () => {
-  it('saves the revision of an answered card and warns that the person will not see it or answer again', async () => {
+  it('refuses a repost and a patch of an answered card, and warns for a patch of its pull requests alone', async () => {
     await agent.post({ id: 'c1', agent: 's1', title: 'Merge it?', text: 'Old text.' });
     assert.equal((await agent.post({ id: 'c1', agent: 's1', title: 'Merge it?', text: 'Still open.' })).warning, undefined);
     await owner.answer('c1', { comment: 'Yes.' });
-    const revised = await agent.post({ id: 'c1', agent: 's1', title: 'Merge it?', text: 'New text.' });
-    assert.equal(revised.text, 'New text.');
-    assert.match(revised.warning ?? '', /already answered/);
-    assert.match(revised.warning ?? '', /not notified/);
-    assert.match(revised.warning ?? '', /won't answer it again/);
-    assert.match(revised.warning ?? '', /follows: "c1"/);
-    const patched = await agent.patch('c1', [{ old: 'New', new: 'Newer' }]);
-    assert.equal(patched.text, 'Newer text.');
-    assert.match(patched.warning ?? '', /already answered/);
+    const sentence = /Card c1 already has the person's answer, so the person will not see a change to it\. Post a new card with follows: "c1" to ask the person again\./;
+    await assert.rejects(() => agent.post({ id: 'c1', agent: 's1', title: 'Merge it?', text: 'New text.' }), sentence);
+    const followUp = await agent.post({ id: 'c1b', agent: 's1', title: 'Merge it now?', follows: 'c1' });
+    assert.equal(followUp.follows, 'c1');
+    await assert.rejects(() => agent.patch('c1', [{ old: 'New', new: 'Newer' }]), /Card c1 already has the person's answer, so the person will not see a change to it\. Post a new card with follows: "c1" to ask the person again\./);
+    const prs = await agent.patch('c1', [], undefined, [{ owner: 'o', repo: 'r', number: 7 }]);
+    assert.equal(prs.text, 'Still open.');
+    assert.match(prs.warning ?? '', /already answered/);
   });
 
   it('warns for a closed card too', async () => {
@@ -43,13 +42,12 @@ describe('revising a sent card', () => {
     assert.match((await agent.post({ id: 'c2', agent: 's1', title: 'Ship it?', text: 'Again.' })).warning ?? '', /closed/);
   });
 
-  it('passes the warning to the agent in the tool reply', async () => {
+  it('passes the refusal, and the warning for a pull requests patch, to the agent through the tools', async () => {
     const ctx: ToolContext = { inbox: agent, secrets: new SecretRequests(), agent: 's1', arrival: 'in this session', origin: async () => undefined };
     await runTool(ctx, 'card_post', { id: 'c3', title: 'Rename it?', text: 'A card.' });
     await owner.answer('c3', { comment: 'No.' });
-    const reply = await runTool(ctx, 'card_patch', { card_id: 'c3', edits: [{ old: 'Rename', new: 'Really rename' }], field: 'title' });
-    assert.match(reply, /version 2/);
-    assert.match(reply, /already answered/);
-    assert.match(await runTool(ctx, 'card_post', { id: 'c3', title: 'Really rename it now?', text: 'A card.' }), /already answered/);
+    await assert.rejects(() => runTool(ctx, 'card_patch', { card_id: 'c3', edits: [{ old: 'Rename', new: 'Really rename' }], field: 'title' }), /follows: "c3"/);
+    await assert.rejects(() => runTool(ctx, 'card_post', { id: 'c3', title: 'Really rename it now?', text: 'A card.' }), /follows: "c3"/);
+    assert.match(await runTool(ctx, 'card_patch', { card_id: 'c3', pullRequests: [{ owner: 'o', repo: 'r', number: 7 }] }), /already answered/);
   });
 });
