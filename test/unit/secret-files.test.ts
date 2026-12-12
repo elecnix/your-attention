@@ -169,6 +169,12 @@ describe('the inbox key in a home', () => {
     assert.deepEqual(checked({ ...pairing('client.json'), 'secrets/left-over': `x ${KEY} y` }).stale.filter((s) => s.kind === 'inbox key outside its pairing'), []);
   });
 
+  it('finds the key of a pairing file that does not parse, so a copy of it in a log is still reported', () => {
+    // The JSON is broken, but the 43 characters of the key are in it: the scan takes them from the text.
+    const r = checked({ 'client.json': `{"url": "https://a", "token": "t", "key": "${KEY}",}`, 'logs/leak.log': `x ${KEY} y` });
+    assert.deepEqual(r.stale.map((s) => [s.file, s.kind]), [['logs/leak.log', 'inbox key outside its pairing']]);
+  });
+
   it('reports a keyless pairing file that other users can read, since the file holds the key once this machine pairs', { skip: process.platform === 'win32' ? 'mode bits do not stop this user from reading' : false }, () => {
     assert.deepEqual(checked({ 'client.json': JSON.stringify({ url: 'https://a', token: 't' }) }, { 'client.json': 0o644 }).stale.map((s) => [s.file, s.kind]), [['client.json', 'inbox key file mode']]);
   });

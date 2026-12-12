@@ -196,8 +196,10 @@ export function keyFindings(home: string): StaleFile[] {
     const wide = process.platform !== 'win32' && mode !== 0o600;
     let key: unknown;
     try { key = (JSON.parse(text) as { key?: unknown }).key; } catch {
-      // A file that does not parse may still hold the key, so a mode others can read is reported, and nothing else is.
+      // A file that does not parse may still hold the key: a mode others can read is reported, and every 43-character
+      // base64url text in it that is a key joins the scan, so a copy of it elsewhere in the home is found too.
       if (wide) found.push({ file: name, kind: 'inbox key file mode', why: `it does not parse, so the check cannot tell it holds no key, and mode ${mode.toString(8)} lets other users read whatever it holds` });
+      for (const m of text.matchAll(/[A-Za-z0-9_-]{43}/g)) if (isInboxKey(m[0])) keys.add(m[0]);
       continue;
     }
     // The mode is reported whether or not the key is there yet: the file holds it once this machine pairs with a sealed

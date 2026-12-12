@@ -69,12 +69,33 @@ function code(text: string, { strings = false }: { strings?: boolean } = {}): st
     }
     close();
   };
+  // A `/` starts a regex literal where an expression can begin, and its quotes and backticks are not string delimiters.
+  const regexCanStart = (): boolean => {
+    const before = out.slice(0, i).join('').trimEnd();
+    if (before === '') return true;
+    const last = before[before.length - 1]!;
+    if ('(,=:[!&|?{};'.includes(last)) return true;
+    return /(?:^|\s)(?:return|typeof|case|of|in|new|delete|void|throw)$/.test(before);
+  };
+  const regexEnd = (from: number): number => {
+    let inClass = false;
+    for (let k = from + 1; k < text.length; k++) {
+      const ch = text[k];
+      if (ch === '\\') { k++; continue; }
+      if (ch === '\n') return k;
+      if (ch === '[') inClass = true;
+      else if (ch === ']') inClass = false;
+      else if (ch === '/' && !inClass) return k + 1;
+    }
+    return text.length;
+  };
   while (i < text.length) {
     const c = text[i];
     const inExpression = templates.length > 0 && templates[templates.length - 1]! > 0;
     if (c === '\\') i += 2;
     else if (c === '/' && text[i + 1] === '/') { const end = text.indexOf('\n', i); blank(i, end < 0 ? text.length : end); i = end < 0 ? text.length : end; }
     else if (c === '/' && text[i + 1] === '*') { const end = text.indexOf('*/', i + 2); const stop = end < 0 ? text.length : end + 2; blank(i, stop); i = stop; }
+    else if (c === '/' && regexCanStart()) { const stop = regexEnd(i); blank(i, stop); i = stop; }
     else if (c === "'" || c === '"') quoted(c);
     else if (c === '`') { templates.push(0); i++; template(); }
     else if (inExpression && c === '{') { templates[templates.length - 1]!++; i++; }
@@ -132,7 +153,7 @@ function unguardedSockets(text: string): number[] {
     if (/=>/.test(own) && /=/.test(own)) return true;
     const prevStart = bare.lastIndexOf('\n', Math.max(0, lineStart - 2)) + 1;
     const prev = bare.slice(prevStart, Math.max(prevStart, lineStart - 1)).trim();
-    return !prev.endsWith(';') && /=>/.test(prev) && /=/.test(prev);
+    return prev.endsWith('=>');
   }).map((c) => c.line);
 }
 
@@ -192,6 +213,9 @@ test('the check finds a bare call, so an empty list above means something', () =
   // A parenthesis inside a string argument closes nothing, so the call after it is still the call that is read.
   const parens = "await fetch(`${url}/v1/cards`, { body: '(' });\nawait fetch(`${url}/v1/info`);";
   assert.deepEqual(bareCalls(parens), [1]);
+  // A backtick inside a regex literal opens no template, so the call after it is still read.
+  const regex = "const r = text.split(/`/);\nawait fetch(`${url}/v1/state`, { headers });";
+  assert.deepEqual(bareCalls(regex), [2]);
   // A route that merely mentions the info read is not the info read: only the route itself exempts.
   const mention = "await fetch(`${url}/v1/cards?from=/v1/info`, { headers });\nawait fetch(`${url}/v1/info`);";
   assert.deepEqual(bareCalls(mention), [1]);
@@ -226,6 +250,9 @@ test('the socket check refuses a guard far above, or one that an earlier socket 
   // A binding whose arrow starts on the line before the call is still a name, not a call this line makes.
   const wrapped = "const g = () =>\n  opener.openIfLocked(u);\nconst ws = new WebSocket(u);";
   assert.deepEqual(unguardedSockets(wrapped), [3]);
+  // A guard as the first line of an arrow's body is a call the same body makes.
+  const arrowBody = "const connect = async () => {\n  await opener.openIfLocked(url);\n  const ws = new WebSocket(u);\n};";
+  assert.deepEqual(unguardedSockets(arrowBody), []);
   // An arrow defined earlier in the same body says nothing about a guard that runs after it.
   const earlier = "function s() {\n  const f = () => 1;\n  await opener.openIfLocked(url);\n  const ws = new WebSocket(u);\n}";
   assert.deepEqual(unguardedSockets(earlier), []);
