@@ -91,6 +91,15 @@ describe('a carrier and its journal', () => {
     assert.equal(prompts(calls), 1);
   });
 
+  it('skips a line of the journal file that is JSON and not an entry', () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ya-typed-')), 'typed.jsonl');
+    fs.writeFileSync(file, ['123', 'null', '"a string"', '{}', '{"id":7,"state":"sent","at":1}', '{"id":"c1@1#0/x","state":"gone","at":1}', '{"id":"c1@1#0/a","state":"sent","at":2}', ''].join('\n'));
+    const journal = fileJournal(file);
+    assert.equal(journal.find('a')?.at, 2);
+    assert.equal(journal.find('nobody'), undefined);
+    assert.equal(journal.read('c1@1#0/x'), undefined);
+  });
+
   it('keeps its journal in a file only its user reads, across restarts', () => {
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ya-typed-')), 'typed.jsonl');
     const first = fileJournal(file);

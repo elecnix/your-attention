@@ -14,10 +14,10 @@ export function fileJournal(file: string): Journal {
   let text = '';
   try { text = fs.readFileSync(file, 'utf8'); } catch (e) { if ((e as { code?: string }).code !== 'ENOENT') throw e; }
   for (const line of text.split('\n')) {
-    // A line cut short by a crash says nothing, and every other line stands.
+    // A line cut short by a crash, or one that is no entry, says nothing, and every other line stands.
     try {
-      const e = JSON.parse(line) as { id: string; state: 'started' | 'sent'; at: number };
-      held.write(e.id, e.state, e.at);
+      const e = JSON.parse(line) as { id?: unknown; state?: unknown; at?: unknown } | null;
+      if (typeof e?.id === 'string' && (e.state === 'started' || e.state === 'sent') && typeof e.at === 'number') held.write(e.id, e.state, e.at);
     } catch { /* not a whole line */ }
   }
   let torn = text !== '' && !text.endsWith('\n');
