@@ -85,8 +85,6 @@ function code(text: string, { strings = false }: { strings?: boolean } = {}): st
 /** How far above a socket its guard may sit. */
 const GUARD_LINES = 12;
 
-/** The lines of each socket in `text` whose guard does not sit in the lines just above it, in the function that makes
- * it, with no other socket between. */
 /** The starts of the blocks that enclose `at`, innermost first, or none for top-level code. */
 function enclosingAt(text: string, at: number): number[] {
   const enclosing = (from: number): number => {
@@ -103,6 +101,8 @@ function enclosingAt(text: string, at: number): number[] {
   return chain;
 }
 
+/** The lines of each socket in `text` whose guard does not sit in the lines just above it, in a block that still
+ * encloses the socket, with no other socket between. */
 function unguardedSockets(text: string): number[] {
   // The guard has to be code: neither a comment nor a string that names it counts.
   const bare = code(text, { strings: true });
@@ -134,12 +134,16 @@ const across = (find: (text: string) => number[]): string[] =>
  * which a locked inbox answers, may skip the opener; a token can come in a variable, so no other call is trusted. */
 const bareCalls = (text: string): number[] => {
   // Parentheses are counted in code, so a `(` inside a string closes nothing, and the filter reads the text as written,
-  // so a route named in a template still shows.
+  // so the route shows. Only a call whose own route is the info read is exempt: a mention of it anywhere else is not.
   const bare = code(text, { strings: true });
   return calls(bare, /(?<![\w$])(?:[\w$]+\s*\.\s*)*fetch\(/g)
     .filter((c) => {
+      const raw = text.slice(c.start, c.end + 1);
       const head = text.slice(c.start, c.start + c.call.indexOf('(') + 1);
-      return !/(?:^|\.)opener\s*\.\s*fetch\($/.test(head) && !/\/v1\/info\b/.test(text.slice(c.start, c.end + 1));
+      // The route is the first argument, read with its comments blanked, so a comment that names the info read exempts
+      // nothing, and without a query, so `/v1/cards?from=/v1/info` is not one either.
+      const route = (code(text).slice(c.start, c.end + 1).slice(raw.indexOf('(') + 1).split(',')[0] ?? '').replace(/\s*\)\s*$/, '');
+      return !/(?:^|\.)opener\s*\.\s*fetch\($/.test(head) && !/^[^?]*\/v1\/info`?\s*$/.test(route);
     })
     .map((c) => c.line);
 };
@@ -176,6 +180,12 @@ test('the check finds a bare call, so an empty list above means something', () =
   // A parenthesis inside a string argument closes nothing, so the call after it is still the call that is read.
   const parens = "await fetch(`${url}/v1/cards`, { body: '(' });\nawait fetch(`${url}/v1/info`);";
   assert.deepEqual(bareCalls(parens), [1]);
+  // A route that merely mentions the info read is not the info read: only the route itself exempts.
+  const mention = "await fetch(`${url}/v1/cards?from=/v1/info`, { headers });\nawait fetch(`${url}/v1/info`);";
+  assert.deepEqual(bareCalls(mention), [1]);
+  // Neither does a comment that names it.
+  const commentedRoute = "await fetch(`${url}/v1/state` /* /v1/info */, { headers });";
+  assert.deepEqual(bareCalls(commentedRoute), [1]);
 });
 
 test('the socket check refuses a guard far above, or one that an earlier socket already used', () => {
