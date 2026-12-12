@@ -1106,7 +1106,7 @@ export class Inbox {
 
   /** `checked` holds what checkCard found for the card's diagrams. A card with a diagram it does not hold is refused.
    * `opts.revise` marks a patch, which edits one field and keeps the tags the card already carries. */
-  postCard(caller: Caller, input: NewCard, storedFiles?: Set<string>, checked?: CheckedDiagrams, prepared?: Map<Capability, unknown>, opts: { revise?: boolean } = {}): Card {
+  postCard(caller: Caller, input: NewCard, storedFiles?: Set<string>, checked?: CheckedDiagrams, prepared?: Map<Capability, unknown>, opts: { revise?: boolean; client?: boolean } = {}): Card {
     if (!input || typeof input !== 'object') throw new InboxError(400, 'card must be an object');
     const title = String(input.title ?? '').trim();
     if (!title) throw new InboxError(400, 'title is required');
@@ -1132,6 +1132,10 @@ export class Inbox {
 
     const kind = input.kind ?? 'ask';
     if (kind === 'system' && caller.token !== '') throw new InboxError(400, 'a system card from a client asks the inbox for something: send system.type subscribe or unsubscribe');
+    // A client that posts the id of a card with the person's answer revises a card the person never sees again, as a
+    // patch of it would. The check sits with the write: an answer can land while the post's files and checks are awaited.
+    // The inbox's own cards call postCard without `client`.
+    if (opts.client && caller.token !== '' && this.store.get<Answer>('answers', id)) throw new InboxError(409, ANSWERED_PATCH_REFUSAL(id));
     // A secret card that an older inbox stored still takes revisions. A new one is refused.
     const before = this.store.get<Card>('cards', id);
     if (kind === 'secret' && before?.kind !== 'secret') throw new InboxError(400, 'the secret card kind was removed. Place the secret widget in the card body instead: key = widget secret {"name": "API_KEY"}. The card_post tool fills its public key. A session that started before this change must restart to load that tool');
@@ -2136,10 +2140,6 @@ export class Inbox {
    * then the card commits in one synchronous step, and the files it replaced are deleted. */
   async postCardWithFiles(caller: Caller, input: NewCard): Promise<Card> {
     if (!input || typeof input !== 'object') throw new InboxError(400, 'card must be an object');
-    // A client that posts the id of a card with the person's answer revises a card the person never sees again, as a patch of
-    // it would. The inbox's own cards go through postCard and never reach this route.
-    const reposted = typeof input.id === 'string' ? input.id : undefined;
-    if (reposted && caller.token !== '' && this.store.get<Answer>('answers', reposted)) throw new InboxError(409, ANSWERED_PATCH_REFUSAL(reposted));
     // Hold the room this card will take from before the first await, so a post that arrives in between counts it as
     // stored. Without it, both read a store under its limit and both commit past it. The file budget reserves its bytes
     // the same way, and gives them back when the post fails.
@@ -2160,7 +2160,7 @@ export class Inbox {
     for (const c of this.capabilities) if (c.prepare) prepared.set(c, await c.prepare(input, this.machine));
     const checked = await this.checkCard(input);
     const files = input.attachments;
-    if (!Array.isArray(files)) return this.postCard(caller, input, undefined, checked, prepared);
+    if (!Array.isArray(files)) return this.postCard(caller, input, undefined, checked, prepared, { client: true });
     if (files.length > MAX_ATTACHMENTS) throw new InboxError(400, `a card takes at most ${MAX_ATTACHMENTS} attachments`);
     const id = input.id ? String(input.id) : randomId(8);
     // Check the id before it goes into a blob key.
@@ -2172,7 +2172,7 @@ export class Inbox {
     // already had for that address, before the card commits. A post of addresses alone stops here, with the types it
     // learned and no bytes to store.
     const given = await this.typesFromAddresses(files, before);
-    if (!given.some((f) => /^data:/.test(String(f?.src ?? '')))) return this.postCard(caller, { ...input, attachments: given }, undefined, checked, prepared);
+    if (!given.some((f) => /^data:/.test(String(f?.src ?? '')))) return this.postCard(caller, { ...input, attachments: given }, undefined, checked, prepared, { client: true });
     const statedOnData = given.findIndex((f) => f.type !== undefined && /^data:/.test(String(f?.src ?? '')));
     if (statedOnData >= 0) throw new InboxError(400, `attachment ${index(statedOnData)}: a data: URL states its own type: leave type out`);
     const decoded = given.map((f, i) => (/^data:/.test(String(f?.src ?? '')) ? decodeDataUrl(i, f) : undefined));
@@ -2208,7 +2208,7 @@ export class Inbox {
     try {
       // Read the card again right before the commit, with no await between: another update may have landed meanwhile.
       prior = this.store.get<Card>('cards', id);
-      card = this.postCard(caller, { ...input, id, attachments: resolved }, new Set(stored.map((f) => f.id ?? '')), checked, prepared);
+      card = this.postCard(caller, { ...input, id, attachments: resolved }, new Set(stored.map((f) => f.id ?? '')), checked, prepared, { client: true });
     } catch (e) {
       await refund();
       throw e;

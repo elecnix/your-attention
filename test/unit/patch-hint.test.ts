@@ -61,7 +61,7 @@ describe('a patch of a card the person answered', () => {
     const { inbox, owner } = makeInbox();
     inbox.postCard(owner, { id: 'b1', agent: 's1', title: 'Pick', body: 'Text("Old")' });
     await inbox.answer('b1', { comment: 'ok' });
-    assert.throws(() => inbox.patchCard(owner, 'b1', [{ old: 'Old', new: 'New' }]), (e: unknown) => e instanceof InboxError && e.status === 409 && e.message === sentence('b1'));
+    assert.throws(() => inbox.patchCard(owner, 'b1', [{ old: 'Old', new: 'New' }], 'body'), (e: unknown) => e instanceof InboxError && e.status === 409 && e.message === sentence('b1'));
   });
 
   it('still takes a patch of pullRequests alone', async () => {
@@ -81,5 +81,21 @@ describe('a patch of a card the person answered', () => {
     inbox.postCard(owner, { id: 'c2', agent: 's1', title: 'Merge it?', text: 'Old text.' });
     assert.equal(inbox.patchCard(owner, 'c2', [{ old: 'Old', new: 'New' }]).text, 'New text.');
     assert.equal(inbox.patchCard(owner, 'c2', [{ old: 'Merge', new: 'Ship' }], 'title').title, 'Ship it?');
+  });
+});
+
+describe('a repost that the person answers while the inbox prepares it', () => {
+  it('is refused at the write, so the answered card keeps its text', async () => {
+    const { inbox, owner } = makeInbox();
+    inbox.postCard(owner, { id: 'r1', agent: 's1', title: 'Merge it?', text: 'Old text.' });
+    // The answer lands during the diagram check, which the post awaits before it writes.
+    const held = inbox as unknown as { checkCard: (input: unknown) => Promise<unknown> };
+    const check = held.checkCard.bind(inbox);
+    held.checkCard = async (input) => {
+      await inbox.answer('r1', { comment: 'Yes.' });
+      return check(input);
+    };
+    await assert.rejects(inbox.postCardWithFiles(owner, { id: 'r1', agent: 's1', title: 'Merge it?', text: 'New text.' }), (e: unknown) => e instanceof InboxError && e.status === 409);
+    assert.equal(inbox.getCard('r1').text, 'Old text.');
   });
 });
