@@ -17,14 +17,14 @@ The other workflows are not a factor. For pull requests, `dupdelta` takes a medi
 
 ### Time per job
 
-Wall time of successful jobs, in minutes. The Windows shard rows come from two runs and the other rows from 18. A shard row is the slower of the two runs and counts the job, which adds about a minute of setup to the seconds of tests quoted below, because the heavy shard changes index between runs, so the three rows do not describe one shard each.
+Wall time of successful jobs, in minutes. The Windows shard rows come from two runs and the other rows from 18. Each Windows row counts the whole job, which adds about a minute of setup to the seconds of tests quoted below. Exactly one shard per run is slow, and it was a different shard in each run. The quick-shard row is the slower of the two quick shards in the slower run.
 
 | Job | Median | Worst |
 | -- | -- | -- |
 | `test (unit, windows-latest)` before the split | 17.2 | 19.4 |
-| `test (unit, windows-latest)` slowest shard of three | 7.7 | 7.7 |
-| `test (unit, windows-latest)` second shard of three | 7.0 | 7.0 |
-| `test (unit, windows-latest)` quickest shard of three | 2.1 | 2.1 |
+| `test (unit, windows-latest)` slow shard, run 48841266697 | 7.7 | 7.7 |
+| `test (unit, windows-latest)` slow shard, run 48843570260 | 7.0 | 7.0 |
+| `test (unit, windows-latest)` the two quick shards, both runs | 2.1 | 2.1 |
 | `browser` | 8.9 | 10.5 |
 | `test (unit, macos-latest)` | 6.9 | 8.4 |
 | `test (unit, ubuntu-latest)` | 3.5 | 4.2 |
