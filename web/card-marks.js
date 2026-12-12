@@ -54,7 +54,7 @@ export function CardMarks({ card, loaded }) {
 }
 
 /**
- * The presence pill in two words, as `presenceOf` in queue.js words it: `[tone, sentence]`. The sentence is the pill's
+ * The presence pill as a short label, from `presenceOf` in queue.js words it: `[tone, sentence]`. The sentence is the pill's
  * tooltip, and a click or a tap shows it under the row, since a phone has no hover. A sentence with no short label
  * before a colon stays whole in the pill.
  */

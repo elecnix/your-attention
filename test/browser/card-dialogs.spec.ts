@@ -1,6 +1,6 @@
 // A card's content reads as one block: the inbox puts its own parts in the header. The triage mark is a button that opens
 // the triage history and each pushback, a second icon opens what changed, and the presence pill of a card with no session
-// says two words, with the whole sentence on hover and on a tap.
+// gives a short label, with the whole sentence on hover and on a tap.
 import { devices, expect, test, type Page } from '@playwright/test';
 import type { HookEvent } from '../../src/core/hooks.ts';
 import type { Storage } from '../../src/core/storage.ts';
@@ -141,7 +141,7 @@ async function postOrphaned() {
   store.put('cards', 'gone', { ...store.get<Card>('cards', 'gone')!, createdAt: old, updatedAt: old });
 }
 
-test('the pill of an orphaned card says two words, with the sentence on hover and on a click', async ({ page }) => {
+test('the pill of an orphaned card gives a short label, with the sentence on hover and on a click', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'dark' });
   await postOrphaned();
   await inbox.openCard(page, 'Merge the release?');
@@ -211,12 +211,13 @@ test('on a card with options, and one with its own HTML, the approvals sit just 
   expect(ys).toEqual([...ys].sort((a, b) => a - b));
 });
 
-test('a consultation pill says two words, with its sentence on hover', async ({ page }) => {
+test('a consultation pill gives a short label, keeps its dash, with its sentence on hover', async ({ page }) => {
   await inbox.agent.post({ id: 'asked', agent: 'claude:s-ask', title: 'Ship it?' });
   inbox.putPresence({ agent: 'claude:s-ask', online: false, lastSeen: Date.now(), consulting: true });
   await inbox.openCard(page, 'Ship it?');
   const pill = head(page).locator('.pill.consult');
   await expect(pill).toHaveText('In consultation');
+  await expect(pill).toHaveCSS('border-top-style', 'dashed');
   await expect(pill).toHaveAttribute('title', 'Open as a consultation, which never takes the answer: it waits until this session reconnects');
 });
 
