@@ -48,7 +48,11 @@ async function down(): Promise<void> {
   const d = dev;
   dev = undefined;
   if (!d || d.exitCode !== null || d.signalCode !== null) return;
-  await new Promise<void>((r) => { d.once('exit', () => r()); d.kill('SIGTERM'); });
+  // On Windows, wrangler starts workerd as a process of its own, and closing wrangler alone leaves that one holding the
+  // port, so the next up() cannot bind it. `taskkill /T` ends the whole tree there. CI runs this file on Ubuntu only.
+  if (process.platform === 'win32' && d.pid) spawnSync('taskkill', ['/pid', String(d.pid), '/T', '/F'], { stdio: 'ignore' });
+  else d.kill('SIGTERM');
+  await new Promise<void>((r) => { if (d.exitCode !== null) { r(); return; } d.once('exit', () => r()); });
 }
 
 /** A restart: the next object the platform builds has forgotten the key, so a sealed inbox answers locked. */

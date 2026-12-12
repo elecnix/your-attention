@@ -30,6 +30,10 @@ export async function sealedStub(opts: { key: string; sealed?: boolean; relockAf
   const sockets = new Set<net.Socket>();
   const streams = new Set<http.ServerResponse>();
   const pairings: SealedStub['pairings'] = new Map();
+  /** A body that parses to an object, or undefined for one that does not: `null`, a list and a broken text are no object. */
+  const parseObject = (body: string): unknown => {
+    try { const value = JSON.parse(body || '{}') as unknown; return typeof value === 'object' && value !== null && !Array.isArray(value) ? value : undefined; } catch { return undefined; }
+  };
   const stub: SealedStub = {
     url: '',
     calls: [],
@@ -81,7 +85,9 @@ export async function sealedStub(opts: { key: string; sealed?: boolean; relockAf
       if (!sealed) return json(res, 409, { error: 'this inbox is not sealed' });
       // A token the inbox no longer takes opens nothing, as after an address change that paired it again.
       if (opts.openToken !== undefined && req.headers.authorization !== `Bearer ${opts.openToken}`) return json(res, 401, { error: 'unknown token' });
-      const key = (JSON.parse(body || '{}') as { key?: unknown }).key;
+      const parsed = parseObject(body);
+      if (parsed === undefined) return json(res, 400, { error: 'the body must be a JSON object' });
+      const key = (parsed as { key?: unknown }).key;
       if (key !== opts.key) return json(res, 403, { error: 'that key is not this inbox\'s' });
       stub.locked = !!opts.relockAfterOpen;
       if (!stub.locked) for (const r of relays) { for (const f of r.held.splice(0)) r.client.send(f); r.told = false; }
@@ -91,7 +97,9 @@ export async function sealedStub(opts: { key: string; sealed?: boolean; relockAf
     if (opts.other428 && route !== '/v1/info' && route !== '/v1/key/open') return json(res, 428, { need: 'pin' });
     if (stub.locked && route.startsWith('/v1/') && route !== '/v1/info') return json(res, 428, { need: 'key' });
     if (route === '/v1/pair' && req.method === 'POST' && !opts.upstream) {
-      const { name, role, publicKey } = JSON.parse(body || '{}') as { name: string; role: string; publicKey?: JsonWebKey };
+      const parsed = parseObject(body);
+      if (parsed === undefined) return json(res, 400, { error: 'the body must be a JSON object' });
+      const { name, role, publicKey } = parsed as { name: string; role: string; publicKey?: JsonWebKey };
       const id = `p${pairings.size + 1}`;
       pairings.set(id, { name, role, status: 'pending', code: '123456', ...(publicKey ? { publicKey } : {}) });
       return json(res, 200, { id, code: '123456' });
@@ -111,7 +119,9 @@ export async function sealedStub(opts: { key: string; sealed?: boolean; relockAf
       const p = pairings.get(card[1] ?? '');
       if (!p) return json(res, 404, { error: 'no such card' });
       if (!card[2]) return json(res, 200, { card: { id: `pair-${card[1]}`, kind: 'system', title: `Pair ${p.name}`, ...(p.publicKey ? { publicKey: p.publicKey } : {}) }, state: 'open' });
-      const answer = JSON.parse(body || '{}') as { values?: { choice?: unknown }; key?: unknown };
+      const parsed = parseObject(body);
+      if (parsed === undefined) return json(res, 400, { error: 'the body must be a JSON object' });
+      const answer = parsed as { values?: { choice?: unknown }; key?: unknown };
       const choice = [answer.values?.choice].flat()[0];
       if (answer.key !== undefined && (choice !== 'approve' || !p.publicKey)) return json(res, 400, { error: 'a key goes only with the approval of a pairing that sent a public key' });
       if (choice === 'approve') Object.assign(p, { status: 'approved', token: `token-${card[1]}`, ...(answer.key !== undefined ? { key: answer.key } : {}) });

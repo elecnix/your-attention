@@ -218,6 +218,18 @@ test('login with the key alone writes it beside each pairing of that inbox, mode
   }
 });
 
+test('a request whose body parses to null gets a refusal, never a handler that stops answering', async () => {
+  const stub = await sealedStub({ key: KEY });
+  try {
+    stub.locked = false;
+    const res = await fetch(`${stub.url}/v1/key/open`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: 'null' });
+    assert.equal(res.status, 400);
+    await res.body?.cancel();
+  } finally {
+    await stub.close();
+  }
+});
+
 test('login takes a pairing whose token the inbox accepts when the first one it finds is refused', async () => {
   // The inbox takes only the owner token, so client.json's agent token is refused on the open.
   const stub = await sealedStub({ key: KEY, openToken: 'owner-token' });

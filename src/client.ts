@@ -211,10 +211,11 @@ export class Client {
   follow(config: ClientConfig): boolean {
     if (config.id !== this.pairedId) return false;
     const urls = [config.url, ...(config.urls ?? [])].map((u) => u.replace(/\/$/, ''));
-    if (config.token === this.token && urls.join(',') === this.urls.join(',')) return false;
-    // The opener signs in with this client's token, so a move that also changes the token rebuilds it: otherwise the
-    // next lock would open the inbox with the token it had before, and the inbox would refuse it.
-    if (config.token !== this.token) this.opener = this.opener.withToken(config.token, config.key);
+    // A key that appears after the session began, as a pairing writes it, is a move too: the opener held no key.
+    if (config.token === this.token && urls.join(',') === this.urls.join(',') && (config.key === undefined || this.opener.hasKey)) return false;
+    // The opener signs in with this client's token and key, so a move that changes either rebuilds it: otherwise the
+    // next lock would open the inbox with the token or no key it had before.
+    if (config.token !== this.token || config.key !== undefined) this.opener = this.opener.withToken(config.token, config.key ?? undefined);
     this.token = config.token;
     this.urls = urls;
     this.url = urls[0] ?? '';

@@ -117,6 +117,16 @@ test('a message survives a frame between it and the locked frame, and goes again
   }
 });
 
+test('a client that followed before the pairing wrote the key takes the key when it appears', async () => {
+  const c = new Client({ url: stub.url, token: h.agentToken });
+  // The session began before the pairing saved the key, and follows its own source as the file gains it.
+  stub.lock();
+  await assert.rejects(c.list(), KeyMissing);
+  assert.equal(c.follow({ url: stub.url, token: h.agentToken, key: KEY }), true, 'a config that gained only the key is a move');
+  await c.list();
+  assert.equal(stub.locked, false, 'the followed key opened the locked inbox');
+});
+
 test('an info read that never answers ends at its own deadline, even when the caller passes a signal', async () => {
   const hung = await sealedStub({ key: KEY, upstream: h.server.url, infoHang: true });
   try {

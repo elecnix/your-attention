@@ -120,7 +120,12 @@ function unguardedSockets(text: string): number[] {
     const chain = enclosingAt(bare, socket);
     const held = enclosingAt(bare, at);
     const outer = held[0] ?? -1;
-    return outer < 0 ? chain.length > 0 : !chain.includes(outer);
+    if (outer < 0 ? chain.length > 0 : !chain.includes(outer)) return true;
+    // The guard has to be a call this line makes. A guard held in a name, as `const g = () => openIfLocked(u)` writes it,
+    // runs only when something calls `g`, and nothing checks that it does, so it is refused.
+    const blockStart = outer >= 0 ? outer : (bare.lastIndexOf('\n', at) + 1);
+    const bound = bare.slice(blockStart, at);
+    return /=>/.test(bound) && /=/.test(bound);
   }).map((c) => c.line);
 }
 
@@ -208,6 +213,9 @@ test('the socket check refuses a guard far above, or one that an earlier socket 
   // A guard in a sibling arrow that never runs is not this socket's guard.
   const sibling = "const open = () => opener.openIfLocked(url);\nfunction connect() {\n  const ws = new WebSocket(u);\n}";
   assert.deepEqual(unguardedSockets(sibling), [3]);
+  // A guard bound to a name is not a call this line makes, however it is written.
+  const bound = "const g = () => opener.openIfLocked(u);\nconst ws = new WebSocket(u);";
+  assert.deepEqual(unguardedSockets(bound), [2]);
   assert.deepEqual(unguardedSockets(quoted), [2]);
   const templated = "log(`openIfLocked(${url})`);\nconst ws = new WebSocket(u);";
   assert.deepEqual(unguardedSockets(templated), [2]);
