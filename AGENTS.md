@@ -81,7 +81,7 @@ In this order, the first line that has both values decides:
 
 Owner commands read `owner.json`, then `client.json`. A browser does not read those files: it needs the token of a pairing, and an unlock token when the inbox has a PIN.
 
-A harness reads this at session start, so a running session keeps the inbox it began with. Configure one inbox per machine ([DP42](PRINCIPLES.md#dp42-one-inbox-for-all-agents)). Two of them send cards where the person is not looking, and `your-attention status` shows the wiring.
+A harness reads this at session start, so a running session keeps the inbox it began with. The Claude Code channel reads `server.json` again every ten seconds, so a session there follows an address that a serve restart or a network change writes, while a pairing in `client.json` or `YOUR_ATTENTION_URL` still decides which inbox it is. Configure one inbox per machine ([DP42](PRINCIPLES.md#dp42-one-inbox-for-all-agents)). Two of them send cards where the person is not looking, and `your-attention status` shows the wiring.
 
 ## Trust boundaries
 
@@ -95,7 +95,10 @@ flowchart TB
     ET["extension-token: extension"]
   end
   subgraph INBOX["inbox: your own, on a Node server, or hosted on a Durable Object at /i/inbox-id/"]
-    DB[("SHA-256 of each token, SHA-256 of the PIN key, PIN salt, sign-in codes, pairings, answer webhook headers and signing secrets, the VAPID private key, the push subscriptions of the owner's devices, each one-time code key's label, allowlist and SHA-256 checksum, the id of each device that sealed it and the wrap that device made, with its tickets, and each secret record: ciphertext sealed to the session that received it, with its agent, name, deadline and how it ended, each passkey's credential id and public key with the origin it was made on, and one one-time challenge for a passkey sign-in, each spawner token's approved hosts, each spawner's last hello, and each start request with the steps its spawner reported")]
+    DB[("SHA-256 of each token, SHA-256 of the PIN key, PIN salt, sign-in codes, pairings, answer webhook headers and signing secrets, the VAPID private key, the push subscriptions of the owner's devices, each one-time code key's label, allowlist and SHA-256 checksum, the id of each device that sealed it and the wrap that device made, with its tickets, and each secret record: ciphertext sealed to the session that received it, with its agent, name, deadline and how it ended, each passkey's credential id and public key with the origin it was made on, and one one-time challenge for a passkey sign-in, each spawner token's approved hosts, each spawner's last hello, and each start request with the steps its spawner reported. A sealed hosted inbox keeps every content row as AES-256-GCM ciphertext under keys derived from K, an HMAC check of K, and on a pairing record the session's public key and K sealed to it until the session collects its token")]
+  end
+  subgraph OBJMEM["sealed hosted inbox object: memory only"]
+    KM["K, the keys derived from it, and each row a request opened, while a client has the inbox open, until it sleeps"]
   end
   subgraph OTPK["one-time code keys"]
     OK["your own inbox: otp-keys.json, mode 0600, beside owner-token. Hosted: ciphertext under the opening secret a client holds, which the inbox cannot open"]
@@ -132,7 +135,10 @@ flowchart TB
   CLIENT -- "POST /v1/pair: name, role" --> PC["pairing id + 6-digit code: 10 min"]
   PC -- "system card shows the code" --> PERSON
   PERSON -- "approves on a signed-in page" --> INBOX
-  INBOX -- "GET /v1/pair/id: token, once" --> CLIENT
+  INBOX -- "GET /v1/pair/id: token, once, and K sealed to the public key the request sent when the approval carried it" --> CLIENT
+  BROWSER -- "POST /v1/key, owner, once: K, which seals every stored value" --> KM
+  CLIENT -- "POST /v1/key/open: K, from an owner, agent or extension token" --> KM
+  BROWSER -- "inside the pairing approval: K sealed to the session's public key" --> INBOX
   BROWSER -- "PIN key, derived in the tab: POST /v1/unlock" --> INBOX
   PK -- "an assertion over a one-time challenge: POST /v1/unlock/passkey" --> INBOX
   INBOX -- "that challenge, once, for a passkey of its own origin: POST /v1/unlock/passkey/options" --> PK
@@ -198,6 +204,7 @@ flowchart TB
 ```
 
 - pi and Claude Code refuse a command that reads a name their session asked for on a card, while no live grant holds that name, and the refusal reports the card and its purpose. opencode doesn't refuse one yet, and a session there reads the sentence about the grant alone. A command that ran with the variable empty would fail as the tool's own authentication error, which sends its reader after the wrong problem.
+- A sealed hosted inbox holds K in the memory of its object only, and storage, logs and telemetry never get it. The object opens each row when a request reads it and writes each change sealed within the call, and when it sleeps it drops K with every opened row. A locked inbox answers 428 to a route that needs content and keeps its sockets, while its alarm only purges. Every client keeps K, so a revoked token keeps the key it had. [SPEC.md](SPEC.md#a-sealed-hosted-inbox) holds the details.
 - The inbox stores a hash of each token, never the token. Only the machine or tab named in its box holds the secret.
 - An owner token is the only key that signs in a new browser. A browser gets one from a sign-in code, or once from `POST /new`. A sign-in code has a long form for links and an 8-character short form to type. The inbox refuses every short code for 15 minutes after 10 wrong ones. The page removes `#token=` and `#signin=` from the address bar, so a bookmarked address signs nobody in.
 - Losing every owner credential closes the page. A cloud inbox's address does not sign a browser in, its sign-in link works once within five minutes, and an agent token cannot make a sign-in code, so recovery means a new inbox. The cards in the old one remain in a place nobody can open.

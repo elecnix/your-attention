@@ -2,21 +2,18 @@
 // Worker holds. The Worker signs an address and checks it, and the deploy's smoke check mints one to prove the page
 // answers, so both read this file and neither keeps a copy of the rule.
 
-/** Hex digits for `bytes` random bytes. */
-export function hex(bytes: number): string {
-  return [...crypto.getRandomValues(new Uint8Array(bytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
+import { hex, randomId } from '../core/crypto.ts';
 
 /** The 12 hex digits that sign `random`, the first 20 digits of an address. */
 export async function addressTag(secret: string, random: string): Promise<string> {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(random)));
-  return [...mac.slice(0, 6)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return hex(mac.slice(0, 6));
 }
 
 /** A fresh address: 20 hex digits of random, and the 12 digits that sign them. */
 export async function newAddress(secret: string): Promise<string> {
-  const random = hex(10);
+  const random = randomId(10);
   return random + (await addressTag(secret, random));
 }
 

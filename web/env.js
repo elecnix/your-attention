@@ -84,6 +84,11 @@ export const ICONS = {
   circle: ['M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18'],
   // Lucide's focus: the open card's focus mode.
   focus: ['M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6', 'M3 7V5a2 2 0 0 1 2-2h2', 'M17 3h2a2 2 0 0 1 2 2v2', 'M21 17v2a2 2 0 0 1-2 2h-2', 'M7 21H5a2 2 0 0 1-2-2v-2'],
+  // The open card's actions. Lucide's square-terminal opens the card's session, forward sends a copy of the card, and
+  // shuffle, two arrows that cross, moves the card itself to another agent.
+  terminal: ['m7 11 2-2-2-2', 'M11 13h4', 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z'],
+  forward: ['m15 17 5-5-5-5', 'M4 18v-2a4 4 0 0 1 4-4h12'],
+  'hand-over': ['m18 14 4 4-4 4', 'm18 2 4 4-4 4', 'M2 18h1.973a4 4 0 0 0 3.3-1.7l5.454-8.6a4 4 0 0 1 3.3-1.7H22', 'M2 6h1.972a4 4 0 0 1 3.6 2.2', 'M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45'],
   // Lucide's arrow-up and arrow-down: the pair that moves a pinned group up or down the queue.
   'arrow-up': ['M12 19V5', 'm5 12 7-7 7 7'],
   'arrow-down': ['M12 5v14', 'm19 12-7 7-7-7'],

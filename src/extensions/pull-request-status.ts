@@ -139,6 +139,30 @@ export async function readPullRequestStatus(pr: PullRequest, opts: GhOptions = {
 
 const FAILING_BUCKETS = new Set(['fail', 'cancel']);
 
+/** The checks of the pull request that have not finished, by name. gh pr checks exits 8 while one is pending and still
+ * prints its list, so the list is read whatever the exit code. A pull request with no checks runs none. GitHub can keep
+ * the status of a finished run at in_progress, which gh reads as pending, so a check with a completion time has
+ * finished whatever its bucket. gh prints year 1 for a check with no completion time. */
+export async function runningChecks(pr: PullRequest, opts: GhOptions = {}): Promise<string[]> {
+  const res = await (opts.run ?? ghRun)([...(opts.gh ?? ['gh']), 'pr', 'checks', prAddress(pr), '--json', 'name,bucket,completedAt'], opts.signal);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(res.stdout);
+  } catch {
+    if (/no checks reported/i.test(`${res.stderr}\n${res.stdout}`)) return [];
+    const why = (res.stderr.trim() || res.stdout.trim()).slice(0, 300);
+    throw new Error(`gh pr checks exited with ${res.code === null ? 'a signal' : res.code}${why ? `: ${why}` : ''}`);
+  }
+  if (!Array.isArray(parsed)) throw new Error('gh pr checks printed what is not a list of checks');
+  const completed = (at: unknown): boolean => typeof at === 'string' && at !== '' && !at.startsWith('0001-');
+  const names = parsed.flatMap((c) => {
+    if (!c || typeof c !== 'object') return [];
+    const { name, bucket, completedAt } = c as { name?: unknown; bucket?: unknown; completedAt?: unknown };
+    return typeof name === 'string' && bucket === 'pending' && !completed(completedAt) ? [name] : [];
+  });
+  return [...new Set(names)];
+}
+
 /** The failing checks that the pull request requires, among `names`. A failing check that the ruleset does not require
  * blocks no merge, so it is not the card's problem. A repository with no required checks answers none, and gh prints
  * that on stderr as its exit code 1. */

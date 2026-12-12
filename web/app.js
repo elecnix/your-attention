@@ -3,8 +3,8 @@
 import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api, h, notify, report, store, time, unlockToken, withUnlock } from './env.js';
 import { PasskeyForm, PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
-import { ImageZoomHost, ResumeSetting, StartLine, OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardProse, ForwardCard, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardAge, CardTags, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState, waitingAnswer } from './components.js';
-import { after, agentName, beside, attribution, buildQueue, drawnCards, groupByFits, handedOver, movePin, notifies, reassignments, samePin, SECTION_ID, withMoves } from './queue.js';
+import { ImageZoomHost, ResumeSetting, StartLine, OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardHeader, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState, waitingAnswer } from './components.js';
+import { after, agentName, beside, buildQueue, drawnCards, groupByFits, handedOver, movePin, notifies, reassignments, samePin, SECTION_ID, withMoves } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
 import { sweepNotices } from './push.js';
 import { TemplatesLink } from './saved-view.js';
@@ -937,6 +937,10 @@ export function App() {
   // The inbox asked this session for a card, and this one answers. A card the session chose to send carries no mark, so
   // the chip says why this card is here. It stays quieter than the priority beside it.
   const askedChip = () => h('span', { className: 'asked', title: 'The inbox asked this session for a card, and this one answers. A card the session chose to send carries no mark.' }, 'Asked for');
+  // A card shows its new label while it arrived since the page opened and still waits for the person. An answer ends the
+  // wait at the click, whether the card was clicked or opened by the answer to the card before it, so the label leaves it
+  // then. A card handed to another agent is not waiting for the person either.
+  const isFresh = (c) => !!fresh[c.id] && waiting(st(c)) && !handedOver(c, read);
   const item = (c, dim) => {
     const s = st(c);
     // A card the person handed to another agent moved to that agent, so it raises no hand and shows no level: the person is
@@ -953,7 +957,7 @@ export function App() {
     const color = icon === hand ? (levels.find((l) => l.id === levelOf(c)) || {}).color : undefined;
     const snippet = (matches.get(c.id) || {}).snippet;
     return h('button', { key: c.id, className: `q${current && current.id === c.id ? ' focus' : ''}${dim ? ' dim' : ''}`, onClick: () => open(c.id) },
-      h('span', { className: 't' }, h('span', { className: 't-title' }, marked(c.title)), fresh[c.id] && h('span', { className: 'new' }, 'new'), waiting(s) && !handed && groupBy !== 'priority' && prio, c.asked && askedChip(),
+      h('span', { className: 't' }, h('span', { className: 't-title' }, marked(c.title)), isFresh(c) && h('span', { className: 'new' }, 'new'), waiting(s) && !handed && groupBy !== 'priority' && prio, c.asked && askedChip(),
         snippet && h('span', { className: 'snippet' }, h('span', { className: 'snippet-label' }, `${snippet.label}: `), snippet.before, h('mark', null, snippet.hit), snippet.after)),
       h(Icon, { name: icon, tip, cls: `s ${s}`, color }));
   };
@@ -963,7 +967,7 @@ export function App() {
   const group = (title, items, empty, cls, action, collapseId, key = title, note) => {
     const shut = !!collapseId && collapsedGroups.has(collapseId);
     if (terms.length && !items.length) return null;
-    const hidesNew = shut && items.some((c) => fresh[c.id]);
+    const hidesNew = shut && items.some(isFresh);
     return h(React.Fragment, { key },
       // A group heading folds like the Agents section above it, so both share the fold-heading rules; the level tells
       // the section apart from the groups of cards it holds.
@@ -1070,9 +1074,6 @@ export function App() {
     const draftKey = `draft:${current.id}:${current.version}`;
     const backlinks = visible.filter((c) => c.id !== current.id && (c.links || []).includes(current.id));
     const o = current.origin || {};
-    // Who asks: the agent's `from`, else its handle and its herdr tab, else its session name beside what else is known.
-    // The From line and the origin line take the same order, and neither repeats what the other already said.
-    const who = attribution(current, state.presence);
     const recommendationText = (text) => h(LinkedText, { ...links, text, diagrams: current.kind !== 'system', files: current.localFiles ? current.id : undefined });
     // A body's prose draws as the card's text does, and keeps the heading levels it writes, as a body always drew them.
     const proseText = (text) => h(LinkedText, { ...links, text, diagrams: current.kind !== 'system', files: current.localFiles ? current.id : undefined, headings: 0 });
@@ -1082,24 +1083,33 @@ export function App() {
       scrollToRef.current = null;
       requestAnimationFrame(() => el.scrollIntoView({ block: 'start' }));
     } },
-      h('div', { className: 'meta' },
+      // The header: the card's state and its actions, who sent it, and its own tags.
+      h(CardHeader, { key: `head:${current.id}`, card: current, state, lead: h(React.Fragment, null,
         h('span', { className: `prio ${levelOf(current)}`, title: (levels.find((l) => l.id === levelOf(current)) || {}).definition }, label(levelOf(current))),
         current.asked && askedChip(),
         // The tone is namespaced: a bare `done` picked up the app's own `.done` panel rule and its 24px padding.
-        h('span', { className: `triage-dot tone-${triageTone}`, title: triageWhy, role: 'img', 'aria-label': triageWhy }),
+        h('span', { className: `triage-dot tone-${triageTone}`, title: triageWhy, role: 'img', 'aria-label': triageWhy })),
+        status: h(React.Fragment, null,
         current.status && h('span', { className: 'status' }, current.status),
         // An orphaned card's one notice is its presence pill, which says both that the session is not connected
         // and that another session can take the card.
         STATE_LABEL[s] && ['in-triage', 'held'].includes(s) && h('span', { className: 'status warn' }, STATE_LABEL[s]),
-        pres && !current.archivedAt && h('span', { className: `pill small ${pres[0]}` }, pres[1]),
-        h(CardAge, { card: current }),
-        h(FocusToggle, { on: !!focusMode, arrived: arrived.length, onToggle: () => toggleFocusRef.current() })),
+        pres && !current.archivedAt && h('span', { className: `pill small ${pres[0]}` }, pres[1])),
+        focusToggle: h(FocusToggle, { on: !!focusMode, arrived: arrived.length, onToggle: () => toggleFocusRef.current() }),
+        // A card on screen goes to an agent the person picks, whatever state it is in. A forward sends a copy, so it
+        // changes nothing about the card and every card that shows it offers one. A hand-over moves the card itself: a
+        // blocked or dialog card keeps its own session, whose prompt takes the answer, a system card takes none at all,
+        // and a cleared card is no longer the person's to move.
+        forwardable: !current.archivedAt && current.kind !== 'system',
+        movable: !current.archivedAt && current.kind !== 'system' && !current.dialog && current.kind !== 'blocked' && current.deliver !== 'none',
+        onMoved: handedOverTo,
+        onOpenSession: o.herdrPane && current.kind !== 'blocked' ? () => api(`${BASE}v1/cards/${current.id}/open`, {}) : undefined,
+        // A system card an agent asked for names that agent, as the agent's own card does, and the person still answers it.
+        tags: { tags: current.tags, isPinned, onToggle: togglePin, maxChars: (state.settings || {}).maxTagChars, agentPinned: isAgentPinned(current.proposedBy || current.agent) } }),
       // Under the pill, what happens to the answer of a session with no connection, and the command that starts it.
       !current.archivedAt && h(StartLine, { key: current.id, card: current, start: detail.start, presence: state.presence[current.agent], answer: a }),
       // The inbox refused the answer this card sent, and the card came back with what the person typed.
       answerErrors[current.id] && h('div', { className: 'note warn', role: 'alert' }, `Your answer did not reach the inbox: ${answerErrors[current.id]}. What you typed is still on the card.`),
-      // A system card an agent asked for names that agent, as the agent's own card does, and the person still answers it.
-      h(CardTags, { tags: current.tags, isPinned, onToggle: togglePin, maxChars: (state.settings || {}).maxTagChars, agent: current.proposedBy || current.agent, name: agentName(current.proposedBy || current.agent, state.cards, state.presence), agentPinned: isAgentPinned(current.proposedBy || current.agent) }),
       current.triage && current.triage.state === 'passed' && /did not answer|failed/.test(current.triage.reason || '') && h('div', { className: 'note' }, `Triage did not check this card: ${current.triage.reason}`),
       current.triage && ['held', 'returned'].includes(current.triage.state) && h('div', { className: 'note warn' },
         `${current.triage.by || 'An extension'} ${current.triage.state === 'held' ? 'held this card' : 'sent this card back'}: ${current.triage.reason || 'no reason given'}`,
@@ -1107,25 +1117,12 @@ export function App() {
       // A cleared card opens only from a link to it. It shows what it asked, under the line that says how it ended, and
       // takes no answer, since the outbox would never show one.
       current.archivedAt && h('div', { className: 'note' }, `Cleared on ${new Date(current.archivedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}. It takes no answer.`),
-      who.from && h('div', { className: 'from' }, `From ${who.from}`),
       // A card that changed hands says so, each time, with why: one that moved silently would read as the new agent's own.
       // A hand-over the person wrote a note with shows the note under the line, so they read what they said with it.
       reassignments(current, state.cards, state.presence).flatMap((r) => [
         h('div', { className: 'note reassigned', key: `reassigned-${r.at}` }, `${r.text} · ${time(r.at)}`),
         r.note && h('div', { className: 'note hand-over-note-text', key: `hand-over-note-${r.at}` }, r.note),
       ]),
-      // A card on screen goes to an agent the person picks, whatever state it is in. A forward sends a copy, so it
-      // changes nothing about the card and every card that shows it offers one. A hand-over moves the card itself: a
-      // blocked or dialog card keeps its own session, whose prompt takes the answer, a system card takes none at all, and
-      // a cleared card is no longer the person's to move.
-      !current.archivedAt && current.kind !== 'system'
-        && h(ForwardCard, { key: `forward:${current.id}`, card: current, state, movable: !current.dialog && current.kind !== 'blocked' && current.deliver !== 'none', onMoved: handedOverTo }),
-      // The pane button lives on this line, so a card that can open its session draws it even when the From line already
-      // named everything the line would say.
-      (who.where || who.herdr || (o.herdrPane && current.kind !== 'blocked')) && h('div', { className: 'origin' },
-        who.where && h('span', null, who.where),
-        who.herdr && h('span', { className: 'herdr-place' }, `herdr: ${who.herdr}`),
-        o.herdrPane && current.kind !== 'blocked' && h('button', { className: 'btn', onClick: () => api(`${BASE}v1/cards/${current.id}/open`, {}) }, 'Open session')),
       after && h('div', { className: 'chain' }, 'Followed by ', h('a', { onClick: () => open(after.id) }, after.title)),
       // Replies agents sent before linked follow-ups stay on the card. No new reply can appear: a follow-up is a card that follows this one.
       current.replies.slice().reverse().map((r) => h('div', { className: 'reply-msg', key: r.at }, h('b', null, `Agent reply · ${time(r.at)}`), h(LinkedText, { ...links, text: r.text, diagrams: false }))),
@@ -1141,7 +1138,7 @@ export function App() {
       // The agent's recommendation, drawn by the page on every kind of card, so it reads as the conclusion and never gets lost.
       // When it names one of the options, it sits inside that option instead, so the card says it once.
       current.recommendation && !recommendedOptions(current).inside && h('div', { className: 'recommendation' }, h('strong', { className: 'label' }, 'Recommendation'), recommendationText(current.recommendation)),
-      current.attachments && h(Attachments, { files: current.attachments }),
+      current.attachments && h(Attachments, { files: current.attachments, card: current.id }),
       h(Changes, { card: current }),
       h(TriagePushback, { card: current }),
       // Approvals on a closed card are never sent, so a card closed before a live answer offers none.
@@ -1278,7 +1275,7 @@ const FOCUS_SHORTCUT = IS_MAC ? '⌘.' : 'Ctrl+.';
 function FocusToggle({ on, arrived, onToggle }) {
   const waiting = arrived ? `, ${arrived} new card${arrived === 1 ? '' : 's'} waiting` : '';
   const tip = on ? `Leave focus mode${waiting} (${FOCUS_SHORTCUT} or Escape)` : `Turn on focus mode: fill the screen with this card, then with each card you move on to, and hold notifications until you leave (${FOCUS_SHORTCUT})`;
-  return h('button', { type: 'button', className: `icon-btn focus-toggle${on ? ' on' : ''}`, title: tip, 'aria-label': on ? `Leave focus mode${waiting}` : 'Turn on focus mode', 'aria-pressed': on, 'aria-keyshortcuts': IS_MAC ? 'Meta+.' : 'Control+.', onClick: onToggle },
+  return h('button', { type: 'button', className: `icon-btn focus-toggle${on ? ' on' : ''}`, 'data-tip': tip, 'aria-label': on ? `Leave focus mode${waiting}` : 'Turn on focus mode', 'aria-pressed': on, 'aria-keyshortcuts': IS_MAC ? 'Meta+.' : 'Control+.', onClick: onToggle },
     h('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, ICONS.focus.map((d) => h('path', { key: d, d }))),
     on && arrived > 0 && h('span', { className: 'focus-count', 'aria-hidden': 'true' }, arrived > 99 ? '99+' : String(arrived)));
 }

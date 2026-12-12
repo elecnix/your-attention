@@ -104,6 +104,27 @@ describe('checks on the client', () => {
     assert.equal(heard.filter((e) => e.type === 'returned').length, 1);
   });
 
+  it('refuses an Image whose name matches no picture of the card, before it sends the card, and takes one that does', async () => {
+    const { hosted } = await setup();
+    const body = 'root = Card([pic])\npic = Image("QR code for the repository", "repo-qr.png")';
+    const there = await refusal(hosted.client.post({ id: 'img', agent: 's', title: 'Scan', body, attachments: [{ src: 'https://example.com/other.png' }] }));
+    assert.match(there, /^POST \/v1\/cards: 400 .*repo-qr\.png.*other\.png/s);
+    await hosted.client.post({ id: 'img', agent: 's', title: 'Scan', body, attachments: [{ src: 'https://example.com/repo-qr.png' }] });
+    // A patch reads the pictures the posted card holds, which the client never sends again.
+    assert.match(await refusal(hosted.client.patch('img', [{ old: 'repo-qr.png', new: 'gone.png' }])), /gone\.png/);
+    assert.deepEqual(hosted.routes.filter((r) => r === 'POST /v1/cards').length, 1, 'only the card whose picture it has reached the inbox');
+  });
+
+  it('sends an attachment entry that is no object, and lets the inbox refuse it in its own words', async () => {
+    const { hosted } = await setup();
+    const there = await refusal(hosted.client.post({ id: 'junk', agent: 's', title: 'Junk', attachments: [null as unknown as { src: string }] }));
+    assert.match(there, /^POST \/v1\/cards: 400 .*attachment.*must be an object with src/);
+    // An attachments that is one object, and no list, reaches the inbox too, which refuses it.
+    const shape = await refusal(hosted.client.post({ id: 'shape', agent: 's', title: 'Shape', attachments: { src: 'https://example.com/a.png' } as unknown as { src: string }[] }));
+    assert.match(shape, /^POST \/v1\/cards: 400 /);
+    assert.doesNotMatch(shape, /TypeError/);
+  });
+
   it('leaves an answered card alone', async () => {
     const { hosted } = await setup();
     await (await fetch(`http://${hosted.host}/v1/cards`, { method: 'POST', headers: { authorization: `Bearer ${hosted.agent}` }, body: JSON.stringify({ id: 'a', agent: 's', title: 'A', text: BROKEN }) })).json();

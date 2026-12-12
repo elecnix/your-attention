@@ -12,7 +12,7 @@ import { groupCode, readSignIn } from './sign-in.js';
 import { imageSize, naturalSize, zoomSize, zoomedSvg } from './zoom.js';
 import { CEILINGS, DEFAULT_CEILING, clock, DISMISS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, sealedNowhere, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
 
-import { agentName, presenceOf, triageState, waitingAnswer } from './queue.js';
+import { agentName, cardOrigin, presenceOf, splitPath, triageState, waitingAnswer } from './queue.js';
 import { canStart, startLine } from './start-line.js';
 import { agentGroups, agentList, harnessName, searchAgents, visibleAgents, workspaceNotice, withPresence } from './agents.js';
 import { linkOutcome } from './details.js';
@@ -324,7 +324,61 @@ const ButtonWithSkipKey = (args) => {
   return skip ? h('span', { ref: host, className: 'skip-tip-box' }, h(PlainButton, args)) : h(PlainButton, args);
 };
 
+// A picture in a body: Image(alt, src, width?). A `src` that names a picture among the card's attachments draws that
+// attachment where the Image sits, at its own size and never wider than the column, and opens full screen as a gallery
+// picture does. Any other `src` draws as OpenUI draws it. The card's files come from CardView, and an attachment drawn
+// here leaves the gallery, which asks this store which names a body already shows.
+const CardFiles = React.createContext(null);
+const PlainImage = openuiChatLibrary.components.Image.component;
+const drawnImages = new Map();
+const drawnListeners = new Set();
+const drawnKey = (card) => [...(drawnImages.get(card)?.keys() ?? [])].sort().join('\n');
+// An attachment is identified by its id, or by its address when it has none: a legacy card may hold two pictures under
+// one name, and only the file the body drew leaves the gallery.
+const fileKey = (f) => f.id || f.url || f.name;
+function markDrawn(card, name) {
+  const names = drawnImages.get(card) ?? new Map();
+  names.set(name, (names.get(name) ?? 0) + 1);
+  drawnImages.set(card, names);
+  drawnListeners.forEach((f) => f());
+  return () => {
+    const left = (names.get(name) ?? 1) - 1;
+    if (left > 0) names.set(name, left); else names.delete(name);
+    if (!names.size) drawnImages.delete(card);
+    drawnListeners.forEach((f) => f());
+  };
+}
+const subscribeDrawn = (f) => { drawnListeners.add(f); return () => drawnListeners.delete(f); };
+/** The names of the attachments of a card that an Image of its body draws now. */
+function useDrawnImages(card) {
+  const key = React.useSyncExternalStore(subscribeDrawn, () => (card ? drawnKey(card) : ''));
+  const [, bump] = React.useReducer((n) => n + 1, 0);
+  // The body marks its pictures in a layout effect that runs before this one, while the subscription React makes is
+  // passive, so without this the gallery would draw a picture the body drew for the frame before the subscription.
+  React.useLayoutEffect(() => { if ((card ? drawnKey(card) : '') !== key) bump(); });
+  return React.useMemo(() => new Set(key ? key.split('\n') : []), [key]);
+}
+function BodyImage(args) {
+  const card = React.useContext(CardFiles);
+  const { alt, src, width } = args.props;
+  const file = card && typeof src === 'string' ? card.files.find((f) => f.name === src && isImage(f.type)) : undefined;
+  if (file) return h(AttachedImage, { card: card.id, file, alt: String(alt ?? ''), width });
+  // A name that is no attachment and no address would draw a broken picture: show its description instead.
+  return typeof src === 'string' && src && !/^(https?:|data:|blob:|\/\/)/i.test(src) ? h('p', { className: 'muted body-image-missing' }, String(alt ?? '')) : h(PlainImage, args);
+}
+// A picture is drawn as a plain image, as OpenUI draws an address, so the click that opens the viewer is CardBody's own and
+// a picture inside a control, such as an option card's, keeps that control's click.
+function AttachedImage({ card, file, alt, width }) {
+  // Before the first paint, so the gallery never shows the picture the body draws.
+  React.useLayoutEffect(() => markDrawn(card, fileKey(file)), [card, file.id, file.url, file.name]);
+  const px = Number(width) > 0 ? Math.round(Number(width)) : undefined;
+  const title = alt || file.name;
+  return h('span', { className: 'body-image' },
+    h('img', { src: fileUrl(file), alt: title, title, ...(px ? { style: { width: `${px}px` } } : {}) }));
+}
+
 const library = extendLibrary(openuiChatLibrary, {
+  Image: BodyImage,
   CheckWithText,
   Mermaid: ({ props }) => h(Diagram, { source: String(props.source ?? '') }),
   SecretInput,
@@ -379,8 +433,9 @@ export function CardView({ draftKey, card, onAction, recommendationText }) {
   if (values.length) rec.choice = { values, note: text && recommendationText ? recommendationText(text) : null };
   // A one-time code field shows who asks and which inbox holds the key, which the inbox sets and the agent cannot.
   const otp = { holder: card.otpHolder || '', asker: agentName(card.agent, [card]), host: card.origin?.host || '', version: card.version };
-  return h(React.Fragment, null, checker, h(SecretScope.Provider, { value: card.id }, h(SealedNowhere.Provider, { value: sealedNowhere(card) }, h(OtpScope.Provider, { value: otp }, h(Recommended.Provider, { value: rec },
-    h(CardBody, { draftKey, response: cardSource(fallback !== undefined ? { ...card, body: fallback } : card), broken: fallback !== undefined, onAction }))))));
+  const files = React.useMemo(() => ({ id: card.id, files: card.attachments || [] }), [card.id, card.attachments]);
+  return h(React.Fragment, null, checker, h(CardFiles.Provider, { value: files }, h(SecretScope.Provider, { value: card.id }, h(SealedNowhere.Provider, { value: sealedNowhere(card) }, h(OtpScope.Provider, { value: otp }, h(Recommended.Provider, { value: rec },
+    h(CardBody, { draftKey, response: cardSource(fallback !== undefined ? { ...card, body: fallback } : card), broken: fallback !== undefined, onAction })))))));
 }
 
 function CardBody({ draftKey, response, broken, onAction }) {
@@ -400,7 +455,8 @@ function CardBody({ draftKey, response, broken, onAction }) {
   const zoomImage = (e) => {
     const img = e.target instanceof Element ? e.target.closest('img') : null;
     const src = img && (img.currentSrc || img.getAttribute('src'));
-    if (!src || img.closest('a[href], button, label, [role="radio"], [role="checkbox"], [role="option"]')) return;
+    // An image already open full screen sits in its own dialog, which a click closes.
+    if (!src || img.closest('dialog, a[href], button, label, [role="radio"], [role="checkbox"], [role="option"]')) return;
     e.preventDefault();
     e.stopPropagation();
     setZoom({ src, alt: img.alt, from: { current: img } });
@@ -1174,27 +1230,70 @@ export function AgentMessageDialog({ agent, name, onClose, onSent }) {
         h('button', { type: 'button', className: 'btn', onClick: () => ref.current?.close() }, 'Cancel'))));
 }
 
-/** The ways a card goes to an agent the person picks. **Forward** sends a copy with the note they write, and the card
- * stays with its own agent, which keeps the answer. **Hand over** moves the card itself, so its answer goes to the agent
- * they picked, the agent that had it hears that it moved, and the page hands the move to its `onMoved`, which takes the card
- * out of the queue: the caller decides what the page does next, since only it knows what the person was looking at. */
-export function ForwardCard({ card, state, movable = false, onMoved }) {
+/** One icon of the card's action group: its name is its tooltip and its label, as the focus toggle's is. */
+function ActionIcon({ name, icon, onClick, className = '', popup = false }) {
+  return h('button', { type: 'button', className: `icon-btn ${className}`, 'aria-label': name, 'data-tip': name, ...(popup ? { 'aria-haspopup': 'dialog' } : {}), onClick },
+    h('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, ICONS[icon].map((d) => h('path', { key: d, d }))));
+}
+
+/** A folder on the quiet line. A long one shortens its middle and keeps its last two parts, which name the checkout. The
+ * whole path is its tooltip, and a tap shows it whole, since a phone has no hover. */
+function FolderPath({ path }) {
+  const [whole, setWhole] = React.useState(false);
+  const [head, tail] = splitPath(path);
+  return h('button', { type: 'button', className: `cwd${whole ? ' whole' : ''}`, title: path, 'aria-expanded': whole, onClick: () => setWhole(!whole) },
+    head && h('span', { className: 'cwd-head' }, head), h('span', { className: 'cwd-tail' }, tail));
+}
+
+/**
+ * The open card's header, in three rows. The first holds the card's state, `lead`, then its age and one group of icons:
+ * Open session, Forward, Hand over, and `focusToggle` last. An action a card does not offer has no icon. The second row
+ * says who sent the card: the Agent chip, the `from` the agent wrote, and one quiet line with the harness, the machine,
+ * the folder and the place in herdr. The third holds the card's own tags, and a card with none has no third row.
+ *
+ * **Forward** sends a copy with the note the person writes, and the card stays with its own agent, which keeps the
+ * answer. **Hand over** moves the card itself, so its answer goes to the agent they picked, the agent that had it hears
+ * that it moved, and the page hands the move to `onMoved`, which takes the card out of the queue: the caller decides what
+ * the page does next, since only it knows what the person was looking at. `forwardable` and `movable` each say whether the
+ * card offers that action, and `onOpenSession`, when given, opens the card's session in herdr.
+ */
+export function CardHeader({ card, state, lead, status, focusToggle, forwardable = false, movable = false, onMoved, onOpenSession, tags }) {
   const [open, setOpen] = React.useState('');
   const [sent, setSent] = React.useState('');
   const holder = agentName(card.agent, state.cards, state.presence);
+  const agent = card.proposedBy || card.agent;
+  // The card's own origin names its agent too, so a cleared card, which the state no longer lists, keeps that name.
+  // `agentName` skips a card that moved, whose origin names the agent that posted it.
+  const chip = agentName(agent, state.cards.some((c) => c.id === card.id) ? state.cards : [card, ...state.cards], state.presence);
+  const who = cardOrigin(card, state.presence, chip);
+  // Each part is an item of its own that wraps whole, and its separator dot leads it, so the dot of an item that starts a
+  // line falls outside the line's box and never shows.
+  const quiet = [
+    ...who.where.map((part) => h('span', { key: `where-${part}`, className: 'item' }, part)),
+    who.cwd && h('span', { key: 'cwd', className: 'item item-cwd' }, h(FolderPath, { path: who.cwd })),
+    who.herdr && h('span', { key: 'herdr', className: 'item herdr-place' }, `herdr: ${who.herdr}`),
+  ].filter(Boolean);
+  // The card's own tags, without the agent, which leads the second row.
+  const ownTags = Object.values(tags.tags || {}).some((v) => String(v).trim()) && h(CardTags, { ...tags, agent: undefined });
   return h(React.Fragment, null,
-    h('div', { className: 'forward-row' },
-      h('button', {
-        type: 'button', className: 'btn forward-open', 'aria-haspopup': 'dialog',
-        title: `Send a copy of this card to another agent, with a note from you. It stays with ${holder}.`,
-        onClick: () => { setSent(''); setOpen('forward'); },
-      }, 'Forward to another agent'),
-      movable && h('button', {
-        type: 'button', className: 'btn forward-open hand-over-open', 'aria-haspopup': 'dialog',
-        title: `Move this card to another agent, which takes its answer. ${holder} hears that it moved.`,
-        onClick: () => { setSent(''); setOpen('hand-over'); },
-      }, 'Hand over to another agent'),
-      sent && h('span', { className: 'note ok forward-sent', role: 'status' }, sent)),
+    h('div', { className: 'card-head' },
+      // The priority leads the first row and the icons close it. The status, the presence pill and the age sit between
+      // them, and on a phone they take the next line, so what the person reads first is how urgent the card is.
+      h('div', { className: 'head-row meta' },
+        h('div', { className: 'head-lead' }, lead),
+        h('div', { className: 'head-state' }, status, h(CardAge, { card })),
+        h('div', { className: 'card-actions', role: 'group', 'aria-label': 'Card actions' },
+            onOpenSession && h(ActionIcon, { name: 'Open session', icon: 'terminal', className: 'open-session', onClick: onOpenSession }),
+            forwardable && h(ActionIcon, { name: 'Forward to another agent', icon: 'forward', className: 'forward-open', popup: true, onClick: () => { setSent(''); setOpen('forward'); } }),
+            movable && h(ActionIcon, { name: 'Hand over to another agent', icon: 'hand-over', className: 'hand-over-open', popup: true, onClick: () => { setSent(''); setOpen('hand-over'); } }),
+          focusToggle)),
+      h('div', { className: 'head-row head-who' },
+        h('div', { className: 'who-line' },
+          h(AgentMessageChip, { agent, name: chip, pinned: tags.agentPinned, onTogglePin: tags.onToggle }),
+          who.from && h('span', { className: 'from' }, `From ${who.from}`)),
+        quiet.length > 0 && h('div', { className: 'origin' }, h('div', { className: 'origin-items' }, quiet))),
+      ownTags && h('div', { className: 'head-row head-tags' }, ownTags)),
+    sent && h('div', { className: 'note ok forward-sent', role: 'status' }, sent),
     open === 'forward' && h(ForwardDialog, {
       card, state,
       onClose: () => setOpen(''),
@@ -1462,8 +1561,9 @@ export function LinkedText({ text, byId, open, diagrams = true, files, lookup = 
 }
 
 export const isImage = (t) => /^image\/(png|jpeg|gif|webp)$/.test(t);
-// An agent's URL is used only when it is https: a javascript: or data: link must never reach an href.
-export const fileUrl = (f) => (f.id ? `${BASE}v1/attachments/${encodeURIComponent(f.id)}` : /^https:\/\//i.test(String(f.url || '')) ? f.url : 'about:blank');
+// An agent's URL is used only when it is https: a javascript: link must never reach an href. A data: image comes from a
+// story alone, since an attachment a card posts with one is stored as bytes, under an id.
+export const fileUrl = (f) => (f.id ? `${BASE}v1/attachments/${encodeURIComponent(f.id)}` : /^(https:|data:image\/)/i.test(String(f.url || '')) ? f.url : 'about:blank');
 export const sizeText = (n) => (n == null ? '' : n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 
 // One attached file, rendered by its type: Markdown, CSV and JSON in place, PDF in a frame, anything else behind its name.
@@ -1494,8 +1594,10 @@ export function FileView({ file }) {
   return h('div', { className: 'file' }, h('div', { className: 'file-head' }, download, h('span', { className: 'file-size' }, [file.type, sizeText(file.size)].filter(Boolean).join(' · '))), body);
 }
 
-export function Attachments({ files }) {
-  const images = files.filter((f) => isImage(f.type));
+export function Attachments({ files, card }) {
+  const drawn = useDrawnImages(card);
+  // A picture an Image in the card's body draws shows there, and not a second time here.
+  const images = files.filter((f) => isImage(f.type) && !drawn.has(fileKey(f)));
   const others = files.filter((f) => !isImage(f.type));
   return h('div', { className: 'attachments' },
     images.length > 0 && h('div', { className: 'gallery' }, images.map((f, i) => h(ImageFigure, { key: i, file: f }))),

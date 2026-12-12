@@ -1,4 +1,4 @@
-// The checks of the example triage agent. It runs all five on every card, at the same time, and gives every finding
+// The checks of the example triage agent. It runs all six on every card, at the same time, and gives every finding
 // in one notice, so an agent fixes everything in one more turn:
 //   1. vale, on the card's prose, with the rules in ./vale;
 //   2. pr-context-classifier, with the card prompt in ./card-prompt.md;
@@ -6,12 +6,14 @@
 //   4. PR status, a one-off `gh monitor --once` check on the pull requests the card names, so a verdict at posting
 //      time rests on the pull request as it stands now;
 //   5. links, on every field the person reads, so each pull-request reference and each address renders as a link.
+//   6. layout, so a card with several questions keeps each topic beside its question.
 // The local policy says which findings block the card (it goes back to its agent) and which are advice (the card goes
 // to the person, and the agent gets the advice). After `maxReturns` returns of one card, the next attempt passes,
 // with its findings as advice. Every return notice carries a code that lets one card of that agent skip triage once.
 // Every check fails open: when a command is missing, exits with an error, runs out of time or prints something
 // unreadable, that check has no findings, and the agent logs why.
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,13 +22,50 @@ import type { Card } from '../../src/core/types.ts';
 // The page's own Markdown renderer, so the Links check and the page cannot disagree about what draws as a link.
 import { renderMarkdown } from '../../web/markdown.js';
 import type { Ruling } from '../../src/extensions/card-hook.ts';
-import { cardPullRequests, prRef, readPullRequestStatus, requiredFailing } from '../../src/extensions/pull-request-status.ts';
+import { cardPullRequests, prAddress, prRef, readPullRequestStatus, requiredFailing, runningChecks } from '../../src/extensions/pull-request-status.ts';
 import { logRuling, type LoggedCheck, type RulingLine } from './log.ts';
 import { TriageState } from './state.ts';
 
 export const VALE_INI = path.join(import.meta.dirname, 'vale', '.vale.ini');
 export const CARD_PROMPT = path.join(import.meta.dirname, 'card-prompt.md');
 export const CARD_QUESTION = 'Can the person do what this card asks of them from the card alone, without opening the agent\'s session, its code or its diff?';
+/** The prompt that judges a decision card, and the question that goes with it. The card prompt knows both kinds of card
+ * and finds the kind; on a decision card this prompt, which knows that kind alone, gives the verdict. */
+export const DECISION_PROMPT = path.join(import.meta.dirname, 'decision-prompt.md');
+/** What the prompts say of the person who reads the cards, until the config names a file that says more. Both prompts
+ * place it where they write `{{reader}}`. */
+export const DEFAULT_READER = 'The person works with coding agents and knows common software terms. The person knows this project only through what the card says.';
+/** The longest description the agent accepts, in characters. It goes into the system message of every classifier run. */
+const MAX_READER_CHARS = 2000;
+
+/** Where this process keeps its filled prompts: a directory of its own that only its user can open, so that no other
+ * user of the machine can put a prompt of their choosing there. */
+let promptDir: string | undefined;
+
+/** The prompt file to give the classifier: `template` with the description of the person in the place of `{{reader}}`.
+ * The classifier reads a prompt from a file, so the agent writes the filled prompt under the temporary directory, named
+ * by its content. It reads the file back before each use, and writes it again when a sweep of that directory took it or
+ * when its content is no longer the prompt. */
+export function promptFile(template: string, reader: string): string {
+  const text = fs.readFileSync(template, 'utf8').replace('{{reader}}', () => reader);
+  promptDir ??= fs.mkdtempSync(path.join(os.tmpdir(), 'your-attention-triage-'));
+  const file = path.join(promptDir, `${createHash('sha256').update(text).digest('hex').slice(0, 16)}-${path.basename(template)}`);
+  let current: string | undefined;
+  try {
+    current = fs.readFileSync(file, 'utf8');
+  } catch {
+    current = undefined;
+  }
+  if (current !== text) {
+    fs.mkdirSync(promptDir, { recursive: true, mode: 0o700 });
+    const draft = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(draft, text, { mode: 0o600 });
+    fs.renameSync(draft, file);
+  }
+  return file;
+}
+
+export const DECISION_QUESTION = 'Can the person make the decision this card asks for from the card alone, without opening the agent\'s session, its code or its diff?';
 
 export interface PrVerdictConfig {
   /** The command and its first arguments. The check appends the pull request's URL and --json. */
@@ -52,10 +91,18 @@ export interface Policy {
   classifierMissingContext: Level;
   /** A pull-request reference or an address the page draws as dead text blocks the card, by default. */
   linksNotClickable: Level;
+  /** A card that describes every topic first and asks about each one afterwards. */
+  topicsApartFromQuestions: Level;
+  /** A card that answers a triage finding in its own text, after triage pushed back on it. */
+  answersTriageInCard: Level;
+  /** A title longer than `titleMaxChars`. */
+  titleTooLong: Level;
   /** A verdict the PR-verdict command does not accept blocks the card below this confidence, and is advice from it up. */
   prVerdictBlockBelow: number;
   /** A pull request that conflicts with its base, or fails a check its ruleset requires, blocks the card. */
   prStatusBroken: Level;
+  /** A merge card whose pull request still runs checks blocks, by default: the card says ready before the checks do. */
+  prStatusRunning: Level;
   /** A review that asks for changes advises, by default: a reviewer may ask for something the card does not depend on. */
   prStatusChangesRequested: Level;
 }
@@ -66,6 +113,14 @@ export interface ExampleConfig {
   classifier: string[];
   valeTimeoutMs: number;
   classifierTimeoutMs: number;
+  /** The most characters a title may have, as the page draws it. The person reads the title as a headline. */
+  titleMaxChars: number;
+  /** A second classifier, run beside the first on every card with the same arguments. The log keeps its answer, and
+   * it never changes a ruling: it is how you try another classifier on your own cards before you switch to it. */
+  classifierShadow?: string[];
+  /** Who reads the cards, in the words the classifier prompts give the model: what the person does and what they
+   * already know. The config names a file that holds it, in `readerFile`. */
+  reader: string;
   prVerdict?: PrVerdictConfig;
   /** The one-off gh monitor check on the pull requests the card names, or false to turn it off. */
   prStatus: PrStatusConfig | false;
@@ -82,8 +137,8 @@ export interface ExampleConfig {
 }
 
 export const DEFAULTS: ExampleConfig = {
-  vale: ['vale'], classifier: ['pr-context-classifier'], valeTimeoutMs: 30_000, classifierTimeoutMs: 150_000,
-  policy: { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'block', linksNotClickable: 'block', prVerdictBlockBelow: 0.5, prStatusBroken: 'block', prStatusChangesRequested: 'advise' },
+  vale: ['vale'], classifier: ['pr-context-classifier'], valeTimeoutMs: 30_000, classifierTimeoutMs: 150_000, titleMaxChars: 120, reader: DEFAULT_READER,
+  policy: { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'block', linksNotClickable: 'block', topicsApartFromQuestions: 'block', answersTriageInCard: 'block', titleTooLong: 'block', prVerdictBlockBelow: 0.5, prStatusBroken: 'block', prStatusRunning: 'block', prStatusChangesRequested: 'advise' },
   prStatus: { gh: ['gh'], timeoutMs: 30_000 },
   maxReturns: 3,
   stateFile: path.join(os.homedir(), '.local', 'state', 'your-attention', 'triage-example.json'),
@@ -115,16 +170,19 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
   const strings = (name: string, v: unknown): string[] =>
     Array.isArray(v) && v.length > 0 && v.every((s) => typeof s === 'string') ? v : bad(`${name} must be a list of strings, such as ["vale"]`);
   // The inbox waits at most ten minutes for a verdict, and the agent keeps ten seconds of that to answer.
-  const ms = (name: string, v: unknown): number => typeof v !== 'number' || v <= 0 ? bad(`${name} must be a positive number of milliseconds`)
-    : v > 590_000 ? bad(`${name} must be at most 590000 ms, since the inbox waits at most 600000 ms for a verdict`) : v;
+  // The classifier may run twice on one card, so its limit is half of the others'.
+  const ms = (name: string, v: unknown, runs = 1): number => typeof v !== 'number' || v <= 0 ? bad(`${name} must be a positive number of milliseconds`)
+    : v > 590_000 / runs ? bad(`${name} must be at most ${590_000 / runs} ms, since the inbox waits at most 600000 ms for a verdict${runs > 1 ? ` and the check may run ${runs} times` : ''}`) : v;
   const level = (name: string, v: unknown): Level => v === 'block' || v === 'advise' || v === 'ignore' ? v : bad(`${name} must be block, advise or ignore`);
   const cfg: ExampleConfig = { ...DEFAULTS, policy: { ...DEFAULTS.policy } };
   if (raw['vale'] !== undefined) cfg.vale = strings('vale', raw['vale']);
   if (raw['classifier'] !== undefined) cfg.classifier = strings('classifier', raw['classifier']);
+  if (raw['titleMaxChars'] !== undefined) cfg.titleMaxChars = typeof raw['titleMaxChars'] === 'number' && Number.isInteger(raw['titleMaxChars']) && raw['titleMaxChars'] > 0 ? raw['titleMaxChars'] : bad('titleMaxChars must be a positive whole number');
+  if (raw['classifierShadow'] !== undefined) cfg.classifierShadow = strings('classifierShadow', raw['classifierShadow']);
   if (raw['valeTimeoutMs'] !== undefined) cfg.valeTimeoutMs = ms('valeTimeoutMs', raw['valeTimeoutMs']);
-  if (raw['classifierTimeoutMs'] !== undefined) cfg.classifierTimeoutMs = ms('classifierTimeoutMs', raw['classifierTimeoutMs']);
+  if (raw['classifierTimeoutMs'] !== undefined) cfg.classifierTimeoutMs = ms('classifierTimeoutMs', raw['classifierTimeoutMs'], 2);
   const policy = (raw['policy'] ?? {}) as Record<string, unknown>;
-  for (const k of ['valeErrors', 'valeWarnings', 'classifierMissingContext', 'linksNotClickable', 'prStatusBroken', 'prStatusChangesRequested'] as const) if (policy[k] !== undefined) cfg.policy[k] = level(`policy.${k}`, policy[k]);
+  for (const k of ['valeErrors', 'valeWarnings', 'classifierMissingContext', 'linksNotClickable', 'topicsApartFromQuestions', 'answersTriageInCard', 'titleTooLong', 'prStatusBroken', 'prStatusRunning', 'prStatusChangesRequested'] as const) if (policy[k] !== undefined) cfg.policy[k] = level(`policy.${k}`, policy[k]);
   if (policy['prVerdictBlockBelow'] !== undefined) {
     const t = policy['prVerdictBlockBelow'];
     cfg.policy.prVerdictBlockBelow = typeof t === 'number' && t >= 0 && t <= 1 ? t : bad('policy.prVerdictBlockBelow must be a number from 0 to 1');
@@ -147,6 +205,22 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
   if (stateFile !== undefined) cfg.stateFile = stateFile;
   const logFile = pathField('logFile');
   if (logFile !== undefined) cfg.logFile = logFile;
+  const readerFile = pathField('readerFile');
+  if (readerFile !== undefined) {
+    // A relative path starts at the config file, so the two files can move together.
+    const at = path.resolve(path.dirname(file), readerFile);
+    let text: string;
+    try {
+      text = fs.readFileSync(at, 'utf8').trim();
+    } catch (e) {
+      return bad(`readerFile ${at} cannot be read (${(e as Error).message})`);
+    }
+    if (!text) return bad(`readerFile ${at} is empty: describe the person who reads the cards, or remove the field`);
+    if (text.length > MAX_READER_CHARS) return bad(`readerFile ${at} is ${text.length} characters, and the most is ${MAX_READER_CHARS}`);
+    // The classifier reads its prompt from a fence, which a fence in the description would close early.
+    if (text.includes('```')) return bad(`readerFile ${at} must not contain a code fence`);
+    cfg.reader = text;
+  }
   // The card prompt had a step that asked the card to explain names, with these two fields. The step is gone, and a
   // config written for it still loads.
   const retired = [raw['knownNames'] !== undefined && 'knownNames', policy['classifierNames'] !== undefined && 'policy.classifierNames'].filter((f) => f !== false);
@@ -175,9 +249,9 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
 }
 
 /** How long the inbox waits for this agent: the slowest check at its full timeout, since they run at once, and ten
- * seconds to spare. */
+ * seconds to spare. The classifier counts twice, because a decision card gets a second run after the first. */
 export function hookTimeoutMs(cfg: ExampleConfig): number {
-  return Math.min(Math.max(cfg.valeTimeoutMs, cfg.classifierTimeoutMs, cfg.prVerdict?.timeoutMs ?? 0, cfg.prStatus === false ? 0 : cfg.prStatus.timeoutMs) + 10_000, 600_000);
+  return Math.min(Math.max(cfg.valeTimeoutMs, 2 * cfg.classifierTimeoutMs, cfg.prVerdict?.timeoutMs ?? 0, cfg.prStatus === false ? 0 : cfg.prStatus.timeoutMs) + 10_000, 600_000);
 }
 
 type Field = { name: string; text: string; markdown: boolean };
@@ -311,7 +385,7 @@ async function ask<T>(label: string, argv: string[], input: string, timeoutMs: n
 
 const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === 'string');
 
-export type CheckName = 'Vale' | 'Card classifier' | 'PR verdict' | 'PR status' | 'Links';
+export type CheckName = 'Vale' | 'Card classifier' | 'PR verdict' | 'PR status' | 'Links' | 'Layout';
 
 /** Findings of one check at one level, as lines of the notice. */
 export interface Section { check: CheckName; level: 'block' | 'advise'; lines: string[] }
@@ -324,6 +398,8 @@ export interface CheckReport {
   detail?: {
     vale?: { rule: string; severity: string }[];
     classifier?: { verdict: string; rationale: string; questions: string[] };
+    /** What the second classifier answered and how long it took, or why it gave no answer. */
+    classifierShadow?: { verdict?: string; rationale?: string; questions?: string[]; ms: number; skipped?: string };
     prVerdict?: { pr: string; verdict: string; confidence?: number };
     prStatus?: { pr: string; conflict: boolean; failing: string[]; required: string[]; changesRequested: string[] }[];
   };
@@ -348,6 +424,17 @@ export const NOT_A_MERGE_CARD = 'This card offers no option to merge, so this is
  * same finding reaches its agent as advice. */
 function mergeLevel(card: Card, level: Level, lines: string[]): [Level, string[]] {
   return level === 'block' && lines.length > 0 && !asksToMerge(card) ? ['advise', [...lines, NOT_A_MERGE_CARD]] : [level, lines];
+}
+
+/** One section a level, so a check that finds things at the same level in two ways prints one heading for them. */
+function mergeSections(sections: Section[]): Section[] {
+  const out: Section[] = [];
+  for (const s of sections) {
+    const same = out.find((o) => o.level === s.level);
+    if (same) same.lines.push(...s.lines);
+    else out.push({ ...s, lines: [...s.lines] });
+  }
+  return out;
 }
 
 function section(check: CheckName, level: Level, lines: string[]): Section[] {
@@ -393,48 +480,73 @@ export async function valeCheck(card: Card, cfg: ExampleConfig, run: RunCommand 
 interface Classification { verdict: string; rationale?: string; clarifyingQuestions?: string[] }
 
 export async function classifierCheck(card: Card, cfg: ExampleConfig, run: RunCommand = runCommand, signal?: AbortSignal): Promise<CheckReport> {
-  const result = await ask('classifier', [...cfg.classifier, '-p', CARD_PROMPT, '-q', CARD_QUESTION, '-'], cardText(card), cfg.classifierTimeoutMs, [0], (out) => {
+  const classify = (prompt: string, question: string, command = cfg.classifier, label = 'classifier'): ReturnType<typeof ask<Classification>> => ask(label, [...command, '-p', prompt, '-q', question, '-'], cardText(card), cfg.classifierTimeoutMs, [0], (out) => {
     const c = JSON.parse(out) as Classification;
     if (c.verdict !== 'COMPLETE' && c.verdict !== 'MISSING_CONTEXT') return undefined;
     if (c.rationale !== undefined && typeof c.rationale !== 'string') return undefined;
     if (c.clarifyingQuestions !== undefined && !isStrings(c.clarifyingQuestions)) return undefined;
     return c;
   }, run, signal);
-  if ('skipped' in result) return { check: 'Card classifier', sections: [], skipped: result.skipped };
+  // The second classifier starts with the first and gets the card prompt and its question, so a program that ignores
+  // the prompt and one that reads it both work. Its answer goes to the log alone.
+  const started = Date.now();
+  const second = cfg.classifierShadow && classify(promptFile(CARD_PROMPT, cfg.reader), CARD_QUESTION, cfg.classifierShadow, 'second classifier').then((s) => {
+    const ms = Date.now() - started;
+    return 'skipped' in s ? { ms, skipped: s.skipped } : { verdict: s.verdict, rationale: s.rationale ?? '', questions: s.clarifyingQuestions ?? [], ms };
+  });
+  const first = await classify(promptFile(CARD_PROMPT, cfg.reader), CARD_QUESTION);
+  if ('skipped' in first) {
+    const classifierShadow = await second;
+    return { check: 'Card classifier', sections: [], skipped: first.skipped, ...(classifierShadow ? { detail: { classifierShadow } } : {}) };
+  }
+  // The card prompt begins its rationale with the kind it found. Its verdict stands for an information card. A decision
+  // card goes to the decision prompt, and when that one cannot answer, the first answer is still a judgment of the card.
+  // A rationale that names no kind at its start keeps the first verdict too, since the card prompt judges both kinds.
+  let result = first;
+  if (/^\W*decision[\s-]+card/i.test(first.rationale ?? '')) {
+    const decision = await classify(promptFile(DECISION_PROMPT, cfg.reader), DECISION_QUESTION);
+    if (!('skipped' in decision)) result = decision;
+  }
   const questions = result.clarifyingQuestions ?? [];
-  const detail = { classifier: { verdict: result.verdict, rationale: result.rationale ?? '', questions } };
+  const classifierShadow = await second;
+  const detail = { classifier: { verdict: result.verdict, rationale: result.rationale ?? '', questions }, ...(classifierShadow ? { classifierShadow } : {}) };
   if (result.verdict === 'COMPLETE') return { check: 'Card classifier', sections: [], detail };
   const why = `The card lacks context the person needs: ${result.rationale ?? ''}`.trim();
   return { check: 'Card classifier', sections: section('Card classifier', cfg.policy.classifierMissingContext, [why, ...questions.map((q) => `- ${q}`)]), detail };
 }
 
-const PR_TAG = /^([\w.-]+)\/([\w.-]+)#(\d+)$/;
-
 interface PrVerdict { verdict: string; confidence_accept?: number; items?: { direction?: string; effect_label?: string; text?: string; action?: string | null }[] }
 
+/** Judges each pull request the card names, in `pullRequests` or in its pr tag, all at once. A pull request the
+ * command accepts adds nothing to the notice. The log keeps the verdict that weighs most against a merge. */
 export async function prVerdictCheck(card: Card, cfg: ExampleConfig, run: RunCommand = runCommand, signal?: AbortSignal): Promise<CheckReport> {
   if (!cfg.prVerdict) return { check: 'PR verdict', sections: [], skipped: 'PR verdict is off: the local config names no command' };
-  const m = PR_TAG.exec(card.tags?.['pr'] ?? '');
-  if (!m) return { check: 'PR verdict', sections: [], skipped: 'PR verdict did not run: the card has no pr tag of the form owner/repo#number' };
-  const [, owner, repo, number] = m;
-  const pr = `${owner}/${repo}#${number}`;
+  const prs = cardPullRequests(card, { tag: true });
+  if (!prs.length) return { check: 'PR verdict', sections: [], skipped: 'PR verdict did not run: the card names no pull request' };
   const { command, acceptVerdicts, timeoutMs } = cfg.prVerdict;
-  const result = await ask('PR verdict', [...command, `https://github.com/${owner}/${repo}/pull/${number}`, '--json'], '', timeoutMs, 'any', (out) => {
+  const answers = await Promise.all(prs.map(async (pr) => ({ pr: prRef(pr), result: await ask('PR verdict', [...command, prAddress(pr), '--json'], '', timeoutMs, 'any', (out) => {
     const v = JSON.parse(out) as PrVerdict;
     if (typeof v.verdict !== 'string') return undefined;
     if (v.confidence_accept !== undefined && typeof v.confidence_accept !== 'number') return undefined;
     if (v.items !== undefined && !(Array.isArray(v.items) && v.items.every((i) => typeof i === 'object' && i !== null))) return undefined;
     return v;
-  }, run, signal);
-  if ('skipped' in result) return { check: 'PR verdict', sections: [], skipped: result.skipped };
-  const confidence = result.confidence_accept;
-  const detail = { prVerdict: { pr, verdict: result.verdict, ...(confidence === undefined ? {} : { confidence }) } };
-  if (acceptVerdicts.includes(result.verdict)) return { check: 'PR verdict', sections: [], detail };
-  const level: Level = confidence === undefined || confidence < cfg.policy.prVerdictBlockBelow ? 'block' : 'advise';
-  const lines = [
-    `The PR-verdict command answered ${result.verdict} for ${pr}, not ${acceptVerdicts.join(' or ')}. Its confidence that the pull request merges as it stands is ${confidence === undefined ? 'unknown' : `${Math.round(confidence * 100)} in 100`}.`,
+  }, run, signal) })));
+  const judged = answers.flatMap(({ pr, result }) => ('skipped' in result ? [] : [{ pr, result }]));
+  const skipped = answers.flatMap(({ result }) => ('skipped' in result ? [result.skipped] : []));
+  // A command that answered for no pull request found nothing, and the check says why.
+  if (!judged.length) return { check: 'PR verdict', sections: [], skipped: skipped[0]! };
+  const against = judged.filter(({ result }) => !acceptVerdicts.includes(result.verdict));
+  // An unknown confidence weighs most, then the lowest one.
+  const weight = (c: number | undefined): number => c ?? -1;
+  const worst = [...(against.length ? against : judged)].sort((a, b) => weight(a.result.confidence_accept) - weight(b.result.confidence_accept))[0]!;
+  const confidence = worst.result.confidence_accept;
+  const detail = { prVerdict: { pr: worst.pr, verdict: worst.result.verdict, ...(confidence === undefined ? {} : { confidence }) } };
+  if (!against.length) return { check: 'PR verdict', sections: [], detail };
+  const level: Level = against.some(({ result }) => result.confidence_accept === undefined || result.confidence_accept < cfg.policy.prVerdictBlockBelow) ? 'block' : 'advise';
+  const lines = against.flatMap(({ pr, result }) => [
+    `The PR-verdict command answered ${result.verdict} for ${pr}, not ${acceptVerdicts.join(' or ')}. Its confidence that the pull request merges as it stands is ${result.confidence_accept === undefined ? 'unknown' : `${Math.round(result.confidence_accept * 100)} in 100`}.`,
     ...(result.items ?? []).filter((i) => i.direction === 'toward_pushback').map((i) => `- ${i.action ?? i.text ?? ''}${i.effect_label ? ` (${i.effect_label})` : ''}`),
-  ];
+  ]);
   return { check: 'PR verdict', sections: section('PR verdict', ...mergeLevel(card, level, lines)), detail };
 }
 
@@ -450,6 +562,7 @@ export async function prStatusCheck(card: Card, cfg: ExampleConfig, run: RunComm
   const runner = (argv: string[], s?: AbortSignal): Promise<CommandResult> => run(argv, '', timeoutMs, s ?? ends);
   const blocking: string[] = [];
   const advice: string[] = [];
+  const waiting: string[] = [];
   const unread: string[] = [];
   const detail: NonNullable<CheckReport['detail']> = {};
   const seen: { pr: string; conflict: boolean; failing: string[]; required: string[]; changesRequested: string[] }[] = [];
@@ -478,12 +591,18 @@ export async function prStatusCheck(card: Card, cfg: ExampleConfig, run: RunComm
     if (required.length) blocking.push(`- ${ref} fails a check its ruleset requires: ${required.join(', ')}. Fix it, or say why the card can merge anyway.`);
     for (const name of rest) advice.push(`- ${ref} has a failing check the ruleset does not require: ${name}.`);
     for (const message of status.changesRequested) advice.push(`- ${ref}: ${message}`);
+    // Only a merge card says the pull request is ready, so only a merge card pays for this read. When gh cannot list
+    // the checks the card is not held for it: a check that cannot answer finds nothing.
+    if (asksToMerge(card)) {
+      const running = await runningChecks(pr, { gh, run: runner, signal: ends }).catch(() => []);
+      if (running.length) waiting.push(`- ${ref} still runs ${running.length} ${running.length === 1 ? 'check' : 'checks'}: ${running.join(', ')}. Post this card again when they finish, or say why the card cannot wait.`);
+    }
     seen.push({ pr: ref, conflict: status.conflict, failing: status.failingChecks, required, changesRequested: status.changesRequested });
   }
   if (seen.length) detail['prStatus'] = seen;
   return {
     check,
-    sections: [...section(check, ...mergeLevel(card, cfg.policy.prStatusBroken, blocking)), ...section(check, cfg.policy.prStatusChangesRequested, advice)],
+    sections: mergeSections([...section(check, ...mergeLevel(card, cfg.policy.prStatusBroken, blocking)), ...section(check, cfg.policy.prStatusRunning, waiting), ...section(check, cfg.policy.prStatusChangesRequested, advice)]),
     ...(unread.length ? { skipped: `PR status ${unread.join('; ')}` } : {}),
     ...(seen.length ? { detail } : {}),
   };
@@ -508,13 +627,13 @@ function linkFields(card: Card): Field[] {
 
 /** What one field draws, as the page's renderer draws it: its plain text, its inline code spans, and each Markdown
  * link the page turns back into its label alone. A fenced block draws as code on purpose, so it is left out. */
-interface Drawn { plain: string[]; code: string[]; dead: { label: string; target: string }[] }
-type Node = { type: string; children: unknown[] };
+interface Drawn { plain: string[]; code: string[]; dead: { label: string; target: string }[]; links: string[] }
+type Node = { type: string; href?: string; children: unknown[] };
 
 function drawn(text: string): Drawn {
-  const out: Drawn = { plain: [], code: [], dead: [] };
+  const out: Drawn = { plain: [], code: [], dead: [], links: [] };
   // The page's h takes a type, props and children and builds an element. The check records the tree instead.
-  const h = (type: string, _props: Record<string, unknown> | null, ...children: unknown[]): Node => ({ type, children });
+  const h = (type: string, props: Record<string, unknown> | null, ...children: unknown[]): Node => ({ type, ...(typeof props?.['href'] === 'string' ? { href: props['href'] } : {}), children });
   const walk = (nodes: unknown[]): void => {
     let run = '';
     const flush = (): void => { if (run) out.plain.push(run); run = ''; };
@@ -523,11 +642,11 @@ function drawn(text: string): Drawn {
       // An inline run arrives as its own list of children, as React flattens it.
       if (Array.isArray(node)) { flush(); walk(node); continue; }
       if (!node || typeof node !== 'object') continue;
-      const { type, children } = node as Node;
+      const { type, href, children } = node as Node;
       flush();
       if (type === 'pre') continue;
       if (type === 'code') { out.code.push(children.filter((c): c is string => typeof c === 'string').join('')); continue; }
-      if (type === 'a') continue;
+      if (type === 'a') { if (href) out.links.push(href); continue; }
       walk(children);
     }
     flush();
@@ -617,16 +736,112 @@ function linkLines(field: Field): string[] {
   return field.markdown ? markdownLines(field) : literalLines(field);
 }
 
+/** True when a link target opens the pull request at `address`, or a page under it such as its files. The scheme, a
+ * leading www and the letter case are the writer's choice, and GitHub serves them all. */
+function opensPullRequest(href: string, address: string): boolean {
+  let link: URL;
+  try { link = new URL(href); } catch { return false; }
+  const want = new URL(address);
+  const path = link.pathname.toLowerCase();
+  const base = want.pathname.toLowerCase();
+  return /^https?:$/.test(link.protocol) && link.hostname.toLowerCase().replace(/^www\./, '') === want.hostname && (path === base || path.startsWith(`${base}/`));
+}
+
 /** Every pull-request reference and every address on the card must draw as a link. Pure, with no command and no
  * config beyond the policy, because it reads the card with the same renderer the page draws it with. */
 export function linksCheck(card: Card, cfg: ExampleConfig): CheckReport {
-  return { check: 'Links', sections: section('Links', cfg.policy.linksNotClickable, linkFields(card).flatMap(linkLines)) };
+  const fields = linkFields(card);
+  const lines = fields.flatMap(linkLines);
+  // A card about a pull request gives the person a way to open it. The page draws no link from the pr tag, and a
+  // reference that shows as plain text already has its finding above, with the same fix.
+  for (const pr of cardPullRequests(card, { tag: true })) {
+    const [ref, address] = [prRef(pr), prAddress(pr)];
+    // Only a link the page draws opens anything: an address in a fenced block, or in a field that draws no Markdown, does not.
+    const opens = fields.some((f) => f.markdown && drawn(f.text).links.some((href) => opensPullRequest(href, address)));
+    if (!opens && !lines.some((l) => l.split(ref).slice(1).some((rest) => !/^\d/.test(rest)))) lines.push(`text: the card is about ${ref}, and nothing on it opens that pull request. Add [${ref}](${address}).`);
+  }
+  return { check: 'Links', sections: section('Links', cfg.policy.linksNotClickable, lines) };
 }
 
-/** Run all five checks at once. A check that cannot run, or that throws, reports why and finds nothing, and the
- * others keep their findings. The Links check runs no command, so it always has its findings: one message lists
+/** The most text, in characters as the page draws them, that a card may put above two or more questions. It is room
+ * for an opening that every question shares, and not for the context of each one. */
+export const OPENING_MAX_CHARS = 800;
+
+/** How many characters of `text` the page draws: every string the renderer puts on the page, a link's label and a
+ * fenced block included. The address of a link and the marks of the Markdown do not count. */
+function shownChars(text: string): number {
+  const h = (_type: string, _props: Record<string, unknown> | null, ...children: unknown[]): unknown[] => children;
+  const count = (node: unknown): number => (typeof node === 'string' ? node.length : Array.isArray(node) ? node.reduce<number>((sum, n) => sum + count(n), 0) : 0);
+  return count(renderMarkdown(h, text, {}));
+}
+
+/** The statements that `root = Card([...])` places, in the order the page draws them, each with the component it
+ * builds and, for a TextContent, its text. */
+function bodySequence(body: string): { kind: string; text: string }[] {
+  const root = /^root\s*=\s*Card\(\s*\[([^\]]*)\]/m.exec(body);
+  if (!root) return [];
+  return root[1]!.split(',').map((n) => n.trim()).filter(Boolean).map((name) => {
+    const made = new RegExp(`^${name.replace(/[^\w]/g, '\\$&')}\\s*=\\s*(\\w+)\\(\\s*("(?:[^"\\\\]|\\\\.)*")?`, 'm').exec(body);
+    let text = '';
+    try {
+      if (made?.[1] === 'TextContent' && made[2]) text = String(JSON.parse(made[2]));
+    } catch { /* A string the check cannot read counts as no text. */ }
+    return { kind: made?.[1] ?? '', text };
+  });
+}
+
+/** Words with which a card answers triage: what a check said or ran, what triage did to this card, or a pushback. A
+ * card that only names triage or a check, such as a list of repositories or a lesson about triage, has none of them. */
+/** What a check does to a card, in the words a card uses to answer it: each verb in the present and in the past. */
+const CHECK_VERB = 'says|said|asks|asked|advises|advised|wants|wanted|sends|sent|returns|returned|flags|flagged|rejects|rejected';
+const TRIAGE_ANSWER = new RegExp(
+  [
+    String.raw`\bPR[- ]verdict(?: \w+){0,2} (?:${CHECK_VERB}|still|run|ran|advice|findings?|answered|flag|pushback|accept)\b`,
+    String.raw`\bcard classifier (?:${CHECK_VERB})\b`,
+    String.raw`\btriage (?:sent|returned|pushed|rejects?|rejected|flag(?:s|ged))(?: back)?(?: on)? (?:it|this card|the card|the first card)\b`,
+    String.raw`\b(?:this|the|that|a) pushback\b`,
+  ].join('|'),
+  'i',
+);
+
+/** A card with several questions keeps each topic beside its question, so the person reads it once, top down. The
+ * check finds the card that describes every topic first and asks about each one afterwards: a long text above two or
+ * more questions, or a body that draws all its prose before all its forms. Pure, like the Links check. */
+export function layoutCheck(card: Card, cfg: ExampleConfig, pushedBack = (card.pushback?.length ?? 0) > 0): CheckReport {
+  const lines: string[] = [];
+  // The person never sees what triage told the agent, so a card that argues with it reads as half a conversation.
+  // Only a card triage pushed back on is checked: any other card may be about triage itself.
+  const answers = pushedBack ? [['text', card.text ?? ''], ['recommendation', card.recommendation ?? ''], ['body', card.body ?? '']].flatMap(([field, text]) => {
+    const found = TRIAGE_ANSWER.exec(text!);
+    return found ? [`${field}: the card answers a triage finding ("${found[0]}"). The person never saw that finding, so the card must stand without it. Take that passage out, and say what you think of the finding with card_triage_feedback.`] : [];
+  }) : [];
+  const fix = (unit: string): string => `so the person reads every topic before the first ${unit} and goes back up for each one.`;
+  const questions = card.questions ?? [];
+  const opening = shownChars(card.text ?? '');
+  if (questions.length >= 2 && opening > OPENING_MAX_CHARS) {
+    lines.push(`text: the card asks ${questions.length} questions after ${opening} characters of text, ${fix('question')} Keep the text to an opening of at most ${OPENING_MAX_CHARS} characters, and move what each question needs into that question's own text.`);
+  }
+  const sequence = bodySequence(card.body ?? '');
+  const forms = sequence.flatMap((s, i) => (s.kind === 'Form' ? [i] : []));
+  if (forms.length >= 2) {
+    const first = forms[0]!;
+    // Forms that follow one another with nothing between them have no text of their own.
+    const together = forms.every((at, i) => i === 0 || at === forms[i - 1]! + 1);
+    const before = sequence.slice(0, first).reduce((sum, s) => sum + shownChars(s.text), 0);
+    if (together && before > OPENING_MAX_CHARS) {
+      lines.push(`body: the card draws ${forms.length} forms after ${before} characters of text, ${fix('form')} Place each form right after the text it is about, as in root = Card([topicA, formA, topicB, formB]).`);
+    }
+  }
+  // The page draws a title as written, so every character of it counts, the marks of Markdown included.
+  const title = [...(card.title ?? '').trim()].length;
+  const headline = title > cfg.titleMaxChars ? [`title: the title has ${title} characters, and the person reads it as a headline. Keep it to at most ${cfg.titleMaxChars} characters that say the topic, and move the rest into the first sentence of the text.`] : [];
+  return { check: 'Layout', sections: [...section('Layout', cfg.policy.topicsApartFromQuestions, lines), ...section('Layout', cfg.policy.answersTriageInCard, answers), ...section('Layout', cfg.policy.titleTooLong, headline)] };
+}
+
+/** Run all six checks at once. A check that cannot run, or that throws, reports why and finds nothing, and the
+ * others keep their findings. The Links and Layout checks run no command, so they always have their findings: one message lists
  * them beside what vale, the classifier, the PR-verdict command and the PR status check found. */
-export async function runChecks(card: Card, cfg: ExampleConfig, run: RunCommand = runCommand, signal?: AbortSignal): Promise<CheckReport[]> {
+export async function runChecks(card: Card, cfg: ExampleConfig, run: RunCommand = runCommand, signal?: AbortSignal, pushedBack?: boolean): Promise<CheckReport[]> {
   const guard = (check: CheckName, report: Promise<CheckReport>): Promise<CheckReport> =>
     report.catch((e: Error) => ({ check, sections: [], skipped: `${check} failed (${e.message})` }));
   return Promise.all([
@@ -637,7 +852,19 @@ export async function runChecks(card: Card, cfg: ExampleConfig, run: RunCommand 
     // The Links check runs no command, so it answers before the guard could see a promise: the thunk keeps a throw
     // inside the guard, as it is for the checks above.
     guard('Links', (async () => linksCheck(card, cfg))()),
+    guard('Layout', (async () => layoutCheck(card, cfg, pushedBack))()),
   ]);
+}
+
+/** The steps the classifier cited in the questions its notice printed, such as "3" for "[3] What does this agent do?". A question with
+ * no step counts as one unnamed step, so two notices without steps still compare as the same finding. */
+function classifierSteps(reports: CheckReport[]): string[] {
+  const report = reports.find((r) => r.check === 'Card classifier');
+  if (!report?.sections.length) return [];
+  // Only the questions the notice printed count: a question it cut is one the agent never read.
+  const shown = report.sections.flatMap((s) => s.lines).filter((l) => l.startsWith('- ') && !/^- and \d+ more$/.test(l));
+  const steps = shown.map((l) => /^- \s*\[(\w+)\]/.exec(l)?.[1] ?? '?');
+  return [...new Set(steps.length ? steps : ['?'])];
 }
 
 /** The text of every section, check by check, the blocking findings of a check before its advice. */
@@ -693,7 +920,9 @@ export async function checkCard(card: Card, cfg: ExampleConfig, log: (...a: unkn
     note = `The ${BYPASS_TAG} code on this card is not valid: ${used.why}, so triage checked the card.`;
   }
   const checksStarted = Date.now();
-  const reports = await runChecks(card, cfg, opts.run ?? runCommand, opts.signal);
+  // A card posted again after a return is a new card, and the state knows the chain it continues.
+  const pushedBack = (card.pushback?.length ?? 0) > 0 || state.returns(state.chainOf(card)) > 0;
+  const reports = await runChecks(card, cfg, opts.run ?? runCommand, opts.signal, pushedBack);
   checksMs = Date.now() - checksStarted;
   checks = reports.map((r) => ({
     name: r.check,
@@ -702,13 +931,21 @@ export async function checkCard(card: Card, cfg: ExampleConfig, log: (...a: unkn
     ...(r.detail !== undefined ? { detail: r.detail } : {}),
   }));
   for (const r of reports) if (r.skipped) log(card.id, `${r.skipped}, so this check found nothing.`);
-  const sections = reports.flatMap((r) => r.sections);
+  const chain = state.chainOf(card);
+  // The first notice asks the agent to fix everything in one revision, so it has to hold everything. The classifier
+  // is a model and can raise on a second reading what it let pass on the first. Such a late finding is advice: it
+  // blocks only when the last return cited one of its steps. The other checks read the card without a model, so a
+  // new finding of theirs comes from a change in the card.
+  const cited = classifierSteps(reports);
+  const prior = state.returns(chain) > 0 ? state.lastSteps(chain) : undefined;
+  const late = prior !== undefined && cited.length > 0 && !cited.some((s) => prior.includes(s));
+  const sections = reports.flatMap((r) => r.sections).map((s): Section => (late && s.check === 'Card classifier' ? { ...s, level: 'advise' } : s));
+  if (late) note = [note, 'The card classifier raised only findings that its last return did not have, so they are advice.'].filter(Boolean).join(' ');
   const blocking = sections.some((s) => s.level === 'block');
   if (opts.signal?.aborted) return answer({ verdict: 'pass', reason: 'The triage agent stopped, so the card went through.' });
   if (!sections.length) return answer({ verdict: 'pass', reason: note || 'Every check that ran passed the card.' });
-  const chain = state.chainOf(card);
   if (blocking && state.returns(chain) < cfg.maxReturns) {
-    const { returns, code: next } = state.recordReturn(chain, card);
+    const { returns, code: next } = state.recordReturn(chain, card, cited);
     logWriteError();
     const head = [note, 'Triage sent this card back. Fix everything below in one revision, then post the card again.'].filter(Boolean).join('\n');
     const tail = [
