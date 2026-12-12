@@ -8,7 +8,9 @@ import { test } from 'node:test';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 
-/** The code that is not a client of an inbox: the inbox itself, the hosted build, and the opener. */
+/** The code that is not a client of an inbox: the inbox itself, the hosted build, and the opener. `src/inbox-key.ts`
+ * also holds `pairWithInbox`, which is no client either: a pairing has no token or key yet, so it asks `POST /v1/pair`
+ * and reads `GET /v1/pair/<id>` itself and waits for the inbox to be opened. */
 const NOT_A_CLIENT = ['src/core/', 'src/cloudflare/', 'src/node/server.ts', 'src/inbox-key.ts'];
 /** A proxy forwards a client's request as it came, so the client behind it meets the 428 and opens the inbox with its
  * own key. A proxy holds no key, by design. */
@@ -123,8 +125,8 @@ function unguardedSockets(text: string): number[] {
     if (outer < 0 ? chain.length > 0 : !chain.includes(outer)) return true;
     // The guard has to be a call this line makes. A guard held in a name, as `const g = () => openIfLocked(u)` writes it,
     // runs only when something calls `g`, and nothing checks that it does, so it is refused.
-    const blockStart = outer >= 0 ? outer : (bare.lastIndexOf('\n', at) + 1);
-    const bound = bare.slice(blockStart, at);
+    const lineStart = bare.lastIndexOf('\n', at) + 1;
+    const bound = bare.slice(lineStart, at);
     return /=>/.test(bound) && /=/.test(bound);
   }).map((c) => c.line);
 }
@@ -216,6 +218,9 @@ test('the socket check refuses a guard far above, or one that an earlier socket 
   // A guard bound to a name is not a call this line makes, however it is written.
   const bound = "const g = () => opener.openIfLocked(u);\nconst ws = new WebSocket(u);";
   assert.deepEqual(unguardedSockets(bound), [2]);
+  // An arrow defined earlier in the same body says nothing about a guard that runs after it.
+  const earlier = "function s() {\n  const f = () => 1;\n  await opener.openIfLocked(url);\n  const ws = new WebSocket(u);\n}";
+  assert.deepEqual(unguardedSockets(earlier), []);
   assert.deepEqual(unguardedSockets(quoted), [2]);
   const templated = "log(`openIfLocked(${url})`);\nconst ws = new WebSocket(u);";
   assert.deepEqual(unguardedSockets(templated), [2]);
