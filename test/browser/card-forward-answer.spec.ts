@@ -250,6 +250,7 @@ test('a secret field that a revision dropped keeps no answer on the card', async
     await focus(page).getByText('Add the column', { exact: true }).click();
     await send(page, 'Forward', ['Your answers go with the card.'], 'dialog-forward-dropped');
     await expect.poll(() => answers(s.kid.events).length).toBe(1);
+    expect(answers(s.kid.events)[0]!.answer.values).toEqual({ choice: 'add' });
   } finally {
     s.stop();
   }
