@@ -129,6 +129,24 @@ describe('the herdr sidecar', () => {
     } finally { sidecar.stop(); }
   });
 
+  it('ends an answered card whose answer never reached it, when another dialog takes its place', async () => {
+    const fake = fakeHerdr('w1:p12', () => {});
+    const client = new Client({ url: h.server.url, token: h.agentToken });
+    // The stream delivers nothing, as for an answer given while the sidecar was down.
+    client.stream = async () => {};
+    const sidecar = createSidecar(client, fake.herdr, 50);
+    try {
+      await sidecar.tick();
+      const first = await cardFor('w1:p12');
+      await h.owner('POST', `/v1/cards/${first.id}/answer`, { values: { choice: 'o1' }, version: first.version });
+      fake.state.screen = dialog(1, 'rm -rf dist');
+      await sidecar.tick();
+      assert.match(await closedOutcome(first.id), /no key was pressed/);
+      assert.ok(await until(async () => ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.follows === first.id)));
+      assert.deepEqual(fake.keys, []);
+    } finally { sidecar.stop(); }
+  });
+
   it('keeps the card version when a restarted sidecar finds the same dialog', async () => {
     const fake = fakeHerdr('w1:p4', () => {});
     const client = new Client({ url: h.server.url, token: h.agentToken });

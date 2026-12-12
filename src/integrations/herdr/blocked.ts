@@ -99,6 +99,8 @@ export function createSidecar(inbox: Client, herdr: Herdr = runHerdr, settleMs =
   let adopted = false;
   // pane id -> the answered card its next card follows. A dialog that appears after the person answered is a new question.
   const answeredBefore = new Map<string, string>();
+  // The cards whose answer answered() has taken, which it acknowledges and closes itself.
+  const handled = new Set<string>();
 
   const listen = (card: Card): AbortController => {
     const ctl = new AbortController();
@@ -160,6 +162,12 @@ export function createSidecar(inbox: Client, herdr: Herdr = runHerdr, settleMs =
             continue;
           }
           answeredBefore.set(a.pane_id, known.card.id);
+          // An answer the stream has not delivered, such as one given while the sidecar was down, has pressed nothing,
+          // and forgetting the card aborts its stream, so this ends the card.
+          if (!handled.has(known.card.id)) {
+            await inbox.ack(known.card.id).catch(() => {});
+            await inbox.close(known.card.id, 'resolved', 'The dialog changed before your answer arrived, so no key was pressed. A new card shows the current one.', false, `herdr:${a.pane_id}`).catch(() => {});
+          }
           forget(a.pane_id);
         }
         labels ??= Object.fromEntries((JSON.parse(await herdr('tab', 'list')) as { result: { tabs: { tab_id: string; label: string }[] } }).result.tabs.map((t) => [t.tab_id, t.label]));
@@ -190,6 +198,7 @@ export function createSidecar(inbox: Client, herdr: Herdr = runHerdr, settleMs =
     async answered(card, answer) {
       const pane = card.origin?.herdrPane;
       if (!pane || !/^[\w:]+$/.test(pane)) return;
+      handled.add(card.id);
       // Whatever the key does, the person answered this card, so the pane's next dialog is a new question that follows it.
       if (!open.has(pane) || open.get(pane)?.card.id === card.id) answeredBefore.set(pane, card.id);
       const label = card.options?.find((o) => (o.id ?? o.label) === answer.values['choice'])?.label;
