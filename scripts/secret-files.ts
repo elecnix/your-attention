@@ -27,7 +27,7 @@ export interface SecretFile {
 }
 
 /** What a file with no live grant is, as far as its path can say. */
-export type StaleKind = 'pre-#193 leftover' | 'test fixture' | 'unknown layout' | 'inbox key outside its pairing' | 'inbox key file mode' | 'unread by the key scan';
+export type StaleKind = 'pre-#193 leftover' | 'test fixture' | 'unknown layout' | 'inbox key outside its pairing' | 'inbox key file mode' | 'unread by the key scan' | 'linear key file mode';
 
 export interface StaleFile {
   readonly file: string;
@@ -243,9 +243,25 @@ export function homeOf(env: NodeJS.ProcessEnv = process.env): string {
   return env['YOUR_ATTENTION_HOME'] ?? path.join(os.homedir(), '.your-attention');
 }
 
-/** The report lines for one home, and whether anything stale is in it. A home with no `secrets` folder is clean. */
+/** The key files a home may hold in plain text, each one only its user may read. Windows keeps no such mode. */
+const PRIVATE_FILES = ['linear-key'];
+
+export function wideFiles(home: string): StaleFile[] {
+  if (process.platform === 'win32') return [];
+  return PRIVATE_FILES.flatMap((file): StaleFile[] => {
+    const stat = fs.statSync(path.join(home, file), { throwIfNoEntry: false });
+    if (!stat || (stat.mode & 0o077) === 0) return [];
+    const mode = (stat.mode & 0o777).toString(8);
+    return [{ file, kind: 'linear key file mode', why: `it holds the Linear API key with mode ${mode}, and only mode 600 keeps other users out` }];
+  });
+}
+
+/** The report lines for one home, and whether anything is wrong in it. A home with no `secrets` folder, no inbox key
+ * outside its pairing and no key file of a wide mode is clean. */
 export function check(home: string, root: string = path.resolve(import.meta.dirname, '..')): { stale: StaleFile[]; lines: string[] } {
+  const wide = wideFiles(home);
+  const found = fs.existsSync(path.join(home, 'secrets')) ? staleFiles(home, { agents: testAgents(root) }) : [];
   const keys = fs.existsSync(home) ? keyFindings(home) : [];
-  const found = [...(fs.existsSync(path.join(home, 'secrets')) ? staleFiles(home, { agents: testAgents(root) }) : []), ...keys];
-  return { stale: found, lines: found.length === 0 ? [] : report(home, found) };
+  const all = [...found, ...keys, ...wide];
+  return { stale: all, lines: all.length === 0 ? [] : report(home, all) };
 }

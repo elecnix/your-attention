@@ -1892,6 +1892,47 @@ A card that brings its own HTML keeps its marks outside the frame. The frame run
 
 Command+K on a Mac and Control+K elsewhere focus the field and select its text, from anywhere on the page. Focus mode hides the field, so there the key ends focus mode as Escape does, with the card still on screen, and then focuses the field and selects its text. The page takes the key in both modes, so the browser's own Control+K never runs. The open card's fields keep their text. The other modifier does nothing here, because Control+K deletes to the end of the line in a Mac text field. Escape clears the field and gives focus back. The terminal client has no search field yet.
 
+## Link previews
+
+A card links to pull requests, issues and tickets, and the person often wants to know where each one stands before they answer. The page shows that beside the link. The data is private, so a machine client reads it with the credentials of its own computer, and neither the page nor the inbox gets them.
+
+### The route
+
+`POST /v1/previews {links}` takes at most 50 addresses, and answers `{previews}`, one entry for each address that has a preview. It takes the owner's token alone, so an agent or extension token gets 403 and can't use the inbox to read GitHub or Linear. More than 50 links, or a list that holds anything but text, answers 400.
+
+An address has a preview when it is one of these, with or without a further path, query or fragment:
+
+- `https://github.com/<owner>/<repo>/pull/<number>`
+- `https://github.com/<owner>/<repo>/issues/<number>`
+- `https://linear.app/<workspace>/issue/<ticket id>`
+
+The inbox keeps each answer in memory for 90 seconds, and sends the addresses it has no answer for to its machine client in one batch. It never writes an answer to storage or to its log, and a failure logs only the class of the error. An address is left out of `previews` when no client reads its kind, or the client failed.
+
+### The answer
+
+Each entry has the fields of one kind, and the inbox drops any other field and cuts each string to the length below. A client draws every string as text, never as HTML. `updated` is in milliseconds, and a field with no value is left out.
+
+| `kind` | Fields |
+| -- | -- |
+| `pull` | `repository` (140), `number`, `title` (200), `state` (`open`, `draft`, `merged` or `closed`), `author` (60), `base` and `head` (120), `checks` `{state, passed, failed, pending}` with `state` `passing`, `failing` or `pending`, `review` (30), `updated` |
+| `issue` | `repository`, `number`, `title`, `state` (`open` or `closed`), `author`, `labels` (10 of 50), `assignees` (10 of 60), `comments`, `updated` |
+| `linear` | `identifier` (40), `title`, `state`, the name of the workflow state (60), `assignee` (60), `priority` (30), `updated` |
+| none | `unavailable` (120), such as `not found` or `no access` |
+
+A pull request with no checks has no `checks`. `passed` counts successful, neutral and skipped checks. `failed` counts those that failed, timed out, were cancelled or need an action, and `pending` counts the rest.
+
+### The built-in client
+
+`your-attention serve` includes a client for its own computer. It reads GitHub with `gh api graphql`, as `gh` is signed in there, and puts the GitHub links of a batch in one query. The query goes to `gh` on standard input, so no link shows in the process list. It reads Linear's GraphQL API with one query for the tickets of a batch. It sends one request at a time to each.
+
+Built-in Linear previews need a Linear API key on the inbox's computer. It is a credential of that machine, like the sign-in of `gh`. The client takes `LINEAR_API_KEY` from the environment of `serve`, or else the file `linear-key` in the inbox's home, `YOUR_ATTENTION_HOME` or `~/.your-attention`. That file holds the key alone, with mode 0600, and `npm run check:secrets` reports it at any wider mode. The service unit that `your-attention` writes doesn't contain the key. With neither, Linear links have no preview, and the inbox logs one line that says how to turn them on. The client doesn't ask a [secret source](#secret-sources) for it. A ticket link of another workspace than the key's reads `no access`.
+
+The hosted inbox has no built-in client, so its links open without a preview.
+
+### The page
+
+When a card opens, the page requests the previews of its links and of its `pullRequests`, so they are there before the pointer is. After 400 milliseconds of hover on a link, or on keyboard focus, the preview shows from what the page already has. The page then requests that link again, and replaces the preview in place when the answer differs. Tab moves from the link into the preview's own links. The preview closes when the pointer leaves both the link and the preview, or on Escape. A touch doesn't open it, and a link whose answer is `unavailable` shows no preview. A link inside a card's own HTML frame has none either.
+
 ## Discovery
 
 On a LAN the inbox advertises `_cardinbox._tcp` over mDNS, with the TXT record `v=1`, `id=<inbox id>`, `pair=/v1/pair`. `your-attention serve --no-mdns` turns the advertisement off.

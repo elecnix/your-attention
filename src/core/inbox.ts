@@ -13,6 +13,7 @@ import { parse, test as testRule, type Value } from './expr.ts';
 import { HOOK_VERSION, HOOKS, deliverWebhook, isHook, postSigned, waitText, type ExtensionRegistration, type HookEvent, type HookName, type Verdict, type Webhook } from './hooks.ts';
 import { checkPublicKey, isSealed, newSealKeys, oneTimeCodes, openSealed, type OtpField, privilegedActions, type PrivilegedField, sealedFields, sealValue, secretAccesses, secretInputs, withoutSealed } from './sealed.ts';
 import type { TypingClient } from './typing.ts';
+import { Previews, type PreviewClient } from './previews.ts';
 import { AGENT_ID, isOtpApproval, isOtpDecline, isOtpSeal, issueCode, KEK_TEXT, KEY_LABEL, keyChecksum, MINT_MS, openOtpKey, otpLegacyText, readKey, sealOtpKey, STEP_MS, stepOf, TICKET_MS, utc, verifyTotp, type OtpApproval, type OtpKeyInfo, type OtpKeyRecord, type OtpKeyStore, type OtpOpen, type OtpTicket, type StoredOtpKey } from './otp.ts';
 import { commandDifference, machineDifference, maskPassword, MAX_COMMAND_CHARS, MAX_OUTPUT_CHARS, readSeal, type AuditEntry, type BrokerKey, type PrivilegedRun, type PrivilegedRunner } from './privileged.ts';
 import { GRANT_MAX_MS, type AccessGrant, type SecretQuery, type SecretSources, type SourceInfo, type Candidate } from './secret-sources.ts';
@@ -205,6 +206,8 @@ export interface InboxOptions {
   /** The machine client that types approved sentences into herdr panes. Without it, as on the hosted inbox, the inbox takes
    * no card with approvals. */
   typing?: TypingClient | undefined;
+  /** The machine client that reads link previews. Without one, no link has a preview. */
+  previews?: PreviewClient | undefined;
   /** The capabilities whose answers act. The default is every one the inbox has. */
   capabilities?: readonly Capability[] | undefined;
   /** How the inbox calls answer webhooks and push services. The default is the platform's fetch. */
@@ -661,6 +664,8 @@ export class Inbox {
   private readonly clientChecks: boolean;
   private readonly shownCardLimit: number | undefined;
   private readonly now: () => number;
+  /** Link previews, kept in memory only. */
+  readonly previews: Previews;
   private readonly machine: Machine;
   private readonly capabilities: readonly Capability[];
   private readonly secretSources: SecretSources | undefined;
@@ -741,6 +746,7 @@ export class Inbox {
     this.clientChecks = opts.clientChecks === true;
     this.shownCardLimit = opts.shownCardLimit;
     this.machine = { type: opts.typing };
+    this.previews = new Previews(opts.previews, now, opts.notice);
     this.capabilities = opts.capabilities ?? CAPABILITIES;
     this.secretSources = opts.secretSources;
     this.runners = new Map();

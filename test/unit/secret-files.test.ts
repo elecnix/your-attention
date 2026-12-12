@@ -190,3 +190,19 @@ describe('the inbox key in a home', () => {
     assert.deepEqual(checked(pairing('client.json'), { 'client.json': 0o644 }).stale.map((s) => [s.file, s.kind]), [['client.json', 'inbox key file mode']]);
   });
 });
+
+describe('the linear-key file of a home', () => {
+  it('passes at mode 0600, and fails at a wider one without reading it', { skip: process.platform === 'win32' }, () => {
+    const { home: dir, root, done } = home([]);
+    try {
+      const file = path.join(dir, 'linear-key');
+      fs.writeFileSync(file, MARKER, { mode: 0o600 });
+      assert.deepEqual(check(dir, root).stale, []);
+      fs.chmodSync(file, 0o640);
+      const result = check(dir, root);
+      assert.deepEqual(result.stale.map((s) => [s.file, s.kind]), [['linear-key', 'linear key file mode']]);
+      assert.match(result.lines.join('\n'), /only mode 600 keeps other users out/);
+      assert.ok(!result.lines.join('\n').includes(MARKER), 'the report never holds a value');
+    } finally { done(); }
+  });
+});
