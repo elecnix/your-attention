@@ -4,7 +4,7 @@ A person grants a secret in their inbox, and a Bellwether parent hands it to the
 
 Some breaches here are open defects in the code as it stands. One row depends on a placement your-attention doesn't have yet, and two are limits the Bellwether author accepts and documents. The table below says which is which.
 
-Seven more specs cover the inbox's security surface: which token reaches which route, who may pair, what the PIN gates, what an invite buys, which budget a write may spend, what a code needs before it is computed, and who approves a password. Each names the claim it holds or breaks, and the calibration configuration that prices the guard it removes.
+Eight more specs cover the inbox's security surface: which token reaches which route, who may pair, what the PIN gates, what an invite buys, which budget a write may spend, what a code needs before it is computed, and who approves a password, and which send a record describes. Each names the claim it holds or breaks, and the calibration configuration that prices the guard it removes.
 
 Layout and scope follow `bellwether/model`: a spec per subject, a configuration per invariant, `run-all.sh`, `check.sh` with a memory ceiling, and this file with every verdict and the trace behind it. It follows your-attention at `87b1df1`, where #228 and #234 have merged and the security specs were added, and Bellwether at `dcdff9b`, where the sealed relay of issue #209 (pull request #316) and the relay forward of issue #310 (pull request #314) have merged. Each row names the commit it was judged against.
 
@@ -41,6 +41,7 @@ The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 G
 | `Budget.tla` | the storage budget, the file budget and the day's downloads | `WriteBudgetNotExceeded`, `RefusedWriteLeavesNothing`, `RefusedReadSpendsNothing` |
 | `Otp.tla` | the one-time code, from enrollment to a code in an agent's hand, in both deployments | `NoCodeWithoutApproval`, `OneCodePerApproval`, `NoCodeToUnauthorizedAgent`, `NoCodeAfterEnd`, `ApprovalBindsTheKey`, `HostedHoldsNoPlaintext` |
 | `Approve.tla` | a privileged action, its password and its pane | `ApprovalFromPerson`, `OneCommandOnOneMachine`, `PasswordStaysWithTheBroker`, `NoAgentReachesThePane` |
+| `Claim.tla` | one approval sentence on its way to a pane, and the record of what became of it | `SentWasTyped`, `OneSendPerSentence` |
 | `HandOver.tla` | a card that changes hands, by a retirement the watcher plans or by the person handing it over in any state | `AnswerGoesWhereItWasSent`, `HolderIsWhatTheMovesSay`, `MoveReadOnlyByItsHolder`, `NoSilentLoss`, `ChainFromHolder`, `NoAnswerLeftBehind` |
 | `Triage.tla` | the `card.created` hook checking a revision of a card the person already had, and what the person does to it meanwhile: answer it, or dismiss it | `AnsweredStaysWithThePerson`, `AnswerHearsTheFinding`, `DismissalStaysSilent` |
 | `Start.tla` | a start request from the person's act to the spawner's step, across a socket that drops | `OneKeyOneSession`, `LeavesOutboxOnlyAfterFrame` |
@@ -137,6 +138,8 @@ The reading column uses three answers. **Holds in the code** means the shipped c
 | `OneCommandOnOneMachine` |Approve| **Holds**, 41 states | **Holds in the code.** `commandDifference` and `machineDifference` refuse the run on the first differing character. `ApproveNoCheck-OneCommandOnOneMachine` breaks in 11 states without them. |
 | `PasswordStaysWithTheBroker` |Approve| **Holds**, 41 states | **Holds in the code.** The page seals to the key `GET /v1/privileged/key` answers, and `openPrivileged` deletes the field from `values` before it runs anything. `ApproveAgentKey-PasswordStaysWithTheBroker` breaks in 2 states when the page seals to the key on the card. |
 | `NoAgentReachesThePane` |Approve| **Holds**, 41 states | **Holds in the code.** `sendApprovals` returns early unless the answer came from an owner. |
+| `SentWasTyped` |Claim| **Holds**, 44 states | At `5681c21`: **Holds in the code.** Each claim has a random id, and `approvals.decide` writes an outcome only where that id still is. `ClaimBlind-SentWasTyped` breaks in 17 states when a send writes onto whichever claim it finds, as #589 reports. |
+| `OneSendPerSentence` |Claim| **Holds**, 44 states | At `5681c21`: **Holds in the code.** An answer starts no send while the record says the sentence is typed or on its way. `ClaimBlind-OneSendPerSentence` breaks in 25 states, after an earlier send marks the later claim refused. |
 | `OneKeyOneSession` |Start| **Holds**, 29 states | At `4dc104f`: **Holds in the code** with a spawner that keeps the keys it saw, as `examples/spawner/` does and SPEC.md asks. The inbox keeps one request per key and sends again only what has no stored step. `StartNoDedupe-OneKeyOneSession` breaks in 26 states when the spawner keeps no record: a start sent again after a drop starts a second session. |
 | `LeavesOutboxOnlyAfterFrame` |Start| **Holds**, 29 states | At `4dc104f`: **Holds in the code.** `Spawners.frame` writes the step before it answers `ack`, and only a step moves a request out of `stored` and `sent`. `StartDropOnSend-LeavesOutboxOnlyAfterFrame` breaks in 6 states when the send takes the request out of the outbox. |
 | `OnlyThePersonStarts` |Resume| **Holds**, 1,598 states | At `d393a5d`: **Holds in the code.** `askSpawner` runs only inside the owner's answer and forward, and returns unless `resume` is `answer`. `requestStart` answers 403 to every role but the owner and 409 under `off`. `ResumeCommand-` and `ResumeOff-OnlyThePersonStarts` hold under the other two settings. `ResumeAgentAsks-OnlyThePersonStarts` breaks in 4 states when the command takes an agent token, and `ResumeIgnoreSetting-OnlyThePersonStarts` in 2 when the answer asks under `off`. |
@@ -445,6 +448,8 @@ Two more claims are asserted in the code and by the unit tests rather than in th
 
 `Approve.tla` holds at 41 states. Only an owner's answer started a run, the command and the machine that ran were the card's, the password went to the broker alone, and no agent path typed into a pane. Each of the four breaks when its own guard goes: `ApproveAgent-` skips the role check, `ApproveNoCheck-` drops the two comparisons, `ApproveAgentKey-` seals to the card's key, `ApproveKeepPassword-` makes the record keep the password, and `ApproveAgentTypes-` types an agent's sentence into a pane.
 
+`Claim.tla` holds at 44 states. A record that says sent named a sentence that reached the pane, and no sentence was on its way twice. Both break when a send writes onto whichever claim it finds.
+
 ## Configurations
 
 Each row is one file, named without `.cfg`, as `run-all.sh` prints it.
@@ -474,6 +479,10 @@ Each row is one file, named without `.cfg`, as `run-all.sh` prints it.
 | `Budget-RefusedReadSpendsNothing` | **Breaks**, 5 states |
 | `BudgetReserve-WriteBudgetNotExceeded` | **Holds**, 30 states |
 | `Budget-WriteBudgetNotExceeded` | **Breaks**, 6 states |
+| `Claim-OneSendPerSentence` | **Holds**, 44 states |
+| `ClaimBlind-OneSendPerSentence` | **Breaks**, 25 states |
+| `ClaimBlind-SentWasTyped` | **Breaks**, 17 states |
+| `Claim-SentWasTyped` | **Holds**, 44 states |
 | `FreeBypass-FreeEndsActs` | **Breaks**, 9 states |
 | `FreeBypass-FreeEndsReading` | **Breaks**, 10 states |
 | `Free-FreeEndsActs` | **Holds**, 16 states |
