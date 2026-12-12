@@ -295,7 +295,10 @@ export class Client {
    * took from the agent's default tags, and `openCards` lists the agent's other open cards. */
   /** Post a card. The reply carries `fields`, the IDs of its forms, fields and options at the version saved. */
   async post(card: NewCard): Promise<Card & { warning?: string; inheritedTags?: string[]; openCards?: OpenCards; fields: FieldId[] }> {
-    await this.checkFirst('POST /v1/cards', { card: { ...card, attachments: undefined } });
+    // A data: payload is left out of the preview, which only needs the names, and an entry that is no object spreads to
+    // nothing here so the inbox refuses it in its own words rather than this line throwing.
+    const attachments = Array.isArray(card.attachments) ? card.attachments.map((a) => ({ ...a, src: typeof a?.src === 'string' ? a.src.replace(/^(data:[^,]*,).*$/s, '$1') : a?.src })) : card.attachments;
+    await this.checkFirst('POST /v1/cards', { card: { ...card, attachments } });
     const posted = await this.call<Card & { warning?: string; inheritedTags?: string[]; openCards?: OpenCards }>('POST', '/v1/cards', card);
     return { ...posted, fields: cardFields(posted) };
   }
@@ -386,12 +389,17 @@ export class Client {
       .then((i) => i.checks ?? { diagrams: true, body: true }, (e: unknown) => { this.inboxChecks = undefined; throw e; });
     const checks = await this.inboxChecks;
     if (checks.diagrams && checks.body) return;
-    const fields = await this.call<{ text?: string; recommendation?: string; body?: string }>('POST', '/v1/preview', req);
+    const fields = await this.call<{ text?: string; recommendation?: string; body?: string; attachments?: ({ name: string; type: string } | string)[] }>('POST', '/v1/preview', req);
     try {
       // Mermaid loads on the first diagram, and the OpenUI parser on the first body.
       const diagrams = findDiagrams(fields);
       if (!checks.diagrams && diagrams.length) await checkDiagrams(diagrams, (await import('./adapters/mermaid.ts')).checkMermaid);
-      const problems = !checks.body && fields.body !== undefined ? (await import('./adapters/openui-body.ts')).bodyErrors(fields.body) : [];
+      // A reply the inbox did not shape as a list is read as no list, so the Image name check waits for one that it did.
+      // An entry that names nothing is dropped, as the other lists this file reads drop what they cannot use.
+      const attached = Array.isArray(fields.attachments)
+        ? fields.attachments.flatMap((a) => (typeof a === 'string' ? [{ name: a, type: 'image/*' }] : a && typeof a.name === 'string' && typeof a.type === 'string' ? [{ name: a.name, type: a.type }] : []))
+        : undefined;
+      const problems = !checks.body && fields.body !== undefined ? (await import('./adapters/openui-body.ts')).bodyErrors(fields.body, attached) : [];
       if (problems.length) throw new InboxError(400, bodyProblemsMessage(problems));
     } catch (e) {
       if (e instanceof InboxError) throw new Error(`${route}: ${e.status} ${e.message}`);
@@ -872,14 +880,14 @@ class TransportRefused extends Error {
 export function describeReturned(ev: Extract<AgentEvent, { type: 'returned' }>): string {
   const notice = `${ev.by ?? 'Triage'} sent back card ${ev.card.id} ("${ev.card.title}"): ${ev.reason} Revise it with card_patch or post a better card.`;
   // Only a triage extension's return takes feedback, so only its notice asks for it.
-  return ev.extension ? `${notice} If this pushback was wrong, or right only in part, say so with card_triage_feedback, so the person can tune the gate.` : notice;
+  return ev.extension ? `${notice} If this pushback was wrong, or right only in part, say so with card_triage_feedback, so the person can tune the gate. Answer triage there and never in the card: the person did not see this notice, so the card must stand on its own and say nothing of it.` : notice;
 }
 
 /** What an integration tells the agent about advice that triage gave on a card it let through to the person. */
 export function describeAdvice(ev: Extract<AgentEvent, { type: 'advice' }>): string {
   // Advice comes only from a triage extension's pass, and the inbox records it as a pushback entry, so every advice
   // notice can take feedback. A return can come from the inbox page as well, which is why describeReturned checks.
-  return `${ev.by ?? 'Triage'} let card ${ev.card.id} ("${ev.card.title}") through to the person, with advice for this card and the next ones: ${ev.advice} The card is with the person now, so revise it with card_patch only if the advice changes what the person needs to decide. If this advice was wrong, or right only in part, say so with card_triage_feedback, so the person can tune the gate.`;
+  return `${ev.by ?? 'Triage'} let card ${ev.card.id} ("${ev.card.title}") through to the person, with advice for this card and the next ones: ${ev.advice} The card is with the person now, so revise it with card_patch only if the advice changes what the person needs to decide. If this advice was wrong, or right only in part, say so with card_triage_feedback, so the person can tune the gate. Answer triage there and never in the card: the person did not see this notice, so the card must stand on its own and say nothing of it.`;
 }
 
 /** What an integration tells the agent about a card the person sent it from the inbox page. It asks for no answer:

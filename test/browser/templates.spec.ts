@@ -91,3 +91,15 @@ test('says a bad version does not draw, instead of showing a card nobody could p
   await dialog.getByRole('button', { name: /broken/ }).click();
   await expect(dialog.locator('.body-preview-fault')).toContainText('Part of this body does not draw');
 });
+
+test('a template that places an Image draws its sample preview, with no fault', async ({ page }) => {
+  await inbox.agent.saveTemplate('picture', 'root = Card([a])\na = Image("QR code for the repository", {{src}})');
+  await inbox.open(page);
+  const dialog = await openDialog(page, DIALOG);
+  await dialog.getByRole('button', { name: /picture/ }).click();
+  const preview = dialog.locator('.body-preview');
+  // The sample fills the placeholder with its own name, which is no attachment and no address: the preview says so in the
+  // drawing alone, and reports no fault, since a card filling it with a real picture draws.
+  await expect(preview).toContainText('QR code for the repository');
+  await expect(dialog.locator('.body-preview-fault')).toHaveCount(0);
+});

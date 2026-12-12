@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, it } from 'node:test';
-import { asksToMerge, BYPASS_TAG, CARD_PROMPT, CARD_QUESTION, DECISION_PROMPT, DECISION_QUESTION, DEFAULT_READER, promptFile, hookTimeoutMs, cardProse, cardText, checkCard, DEFAULTS, linksCheck, loadConfig, runChecks, runCommand, type ExampleConfig, type RunCommand } from '../../examples/triage-agent/checks.ts';
+import { asksToMerge, BYPASS_TAG, CARD_PROMPT, CARD_QUESTION, DECISION_PROMPT, DECISION_QUESTION, DEFAULT_READER, promptFile, hookTimeoutMs, cardProse, cardText, checkCard, DEFAULTS, layoutCheck, linksCheck, loadConfig, runChecks, runCommand, type ExampleConfig, type RunCommand } from '../../examples/triage-agent/checks.ts';
 import { TriageState } from '../../examples/triage-agent/state.ts';
 import { runCardHook } from '../../src/extensions/card-hook.ts';
 import type { Card } from '../../src/core/types.ts';
@@ -501,7 +501,7 @@ describe('the example triage agent reads its local config', () => {
     const file = path.join(dir, 'policy.json');
     fs.writeFileSync(file, JSON.stringify({ policy: { classifierMissingContext: 'advise', linksNotClickable: 'advise', prVerdictBlockBelow: 0.3 }, maxReturns: 5 }));
     const cfg = loadConfig(file);
-    assert.deepEqual(cfg.policy, { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'advise', linksNotClickable: 'advise', prVerdictBlockBelow: 0.3, prStatusBroken: 'block', prStatusRunning: 'block', prStatusChangesRequested: 'advise' });
+    assert.deepEqual(cfg.policy, { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'advise', linksNotClickable: 'advise', topicsApartFromQuestions: 'block', answersTriageInCard: 'block', titleTooLong: 'block', prVerdictBlockBelow: 0.3, prStatusBroken: 'block', prStatusRunning: 'block', prStatusChangesRequested: 'advise' });
     assert.equal(cfg.maxReturns, 5);
   });
 
@@ -602,6 +602,39 @@ describe('the example triage agent reads its local config', () => {
     assert.match(ruling.reason, /The card lacks context the person needs: No goal\./);
   });
 
+  it('runs a second classifier beside the first, logs its answer, and never lets it change the ruling', async () => {
+    const strict = stub('shadow', print({ verdict: 'MISSING_CONTEXT', rationale: 'No goal.', clarifyingQuestions: ['What is the goal?'] }));
+    const reports = await runChecks(card, config({ classifierShadow: strict.argv }));
+    const report = reports.find((r) => r.check === 'Card classifier')!;
+    assert.deepEqual(report.sections, [], 'the second classifier sends no card back');
+    assert.equal(report.detail?.classifier?.verdict, 'COMPLETE');
+    const shadow = report.detail?.classifierShadow;
+    assert.deepEqual({ verdict: shadow?.verdict, rationale: shadow?.rationale, questions: shadow?.questions }, { verdict: 'MISSING_CONTEXT', rationale: 'No goal.', questions: ['What is the goal?'] });
+    assert.equal(typeof shadow?.ms, 'number');
+    const call = strict.calls()[0]!;
+    assert.deepEqual([call.argv[call.argv.indexOf('-p') + 1], call.argv[call.argv.indexOf('-q') + 1], call.argv.at(-1)], [promptFile(CARD_PROMPT, DEFAULT_READER), CARD_QUESTION, '-']);
+    assert.match(call.stdin, /Title: /);
+    assert.equal((await checkCard(card, config({ classifierShadow: strict.argv }), logger().log)).verdict, 'pass');
+  });
+
+  it('logs why the second classifier gave no answer, and keeps the first one', async () => {
+    const reports = await runChecks(card, config({ classifierShadow: [missing] }));
+    const report = reports.find((r) => r.check === 'Card classifier')!;
+    assert.equal(report.skipped, undefined);
+    assert.equal(report.detail?.classifier?.verdict, 'COMPLETE');
+    assert.match(report.detail?.classifierShadow?.skipped ?? '', /^second classifier /);
+    const without = (await runChecks(card, config({}))).find((r) => r.check === 'Card classifier')!;
+    assert.equal(without.detail?.classifierShadow, undefined);
+  });
+
+  it('reads the second classifier from the config', () => {
+    const file = path.join(dir, `shadow-${n++}.json`);
+    fs.writeFileSync(file, JSON.stringify({ classifierShadow: ['my-classifier', '--fast'] }));
+    assert.deepEqual(loadConfig(file).classifierShadow, ['my-classifier', '--fast']);
+    fs.writeFileSync(file, JSON.stringify({ classifierShadow: 'my-classifier' }));
+    assert.throws(() => loadConfig(file), /classifierShadow/);
+  });
+
   it('describes no particular person in either prompt, and takes the description from the config', async () => {
     for (const prompt of [CARD_PROMPT, DECISION_PROMPT]) {
       const source = fs.readFileSync(prompt, 'utf8');
@@ -687,9 +720,11 @@ describe('the example triage agent reads its local config', () => {
     // the mark itself, as `- <label> (recommended)`, so a model never has to infer it from the recommendation.
     assert.ok(fence.includes("An option is marked recommended when its line in the options reads `- <label> (recommended)`, which is what the agent's `recommended: true` flag renders to, and the flag alone marks it."), 'step 5 names the mark the card text carries');
     assert.ok(fence.includes("A recommendation whose text begins with the option's label marks it too, and that is another way to write it, never a requirement."), 'step 5 calls the label-leading recommendation an alternative');
+    assert.ok(fence.includes("7. Check that the card never asks the person to type, paste or send a message in an agent's session or pane, or to press a key there."), 'a step sends back a card that asks the person to type in a pane');
+    assert.ok(fence.includes('8. Answer COMPLETE only if every check passes.'), 'the last step follows it');
     // The parts list a strict reviewer reads first has to accept the same two forms, or a card marked by the label alone
     // passes step 5 and fails the definition above it.
-    assert.ok(fence.includes("- A recommendation: which option the agent picks, marked either by its line in the options ending in `(recommended)` or by a recommendation that begins with that option's label, and the reasons for it."), 'the completeness bullet accepts both marks');
+    assert.ok(fence.includes("- A recommendation, when the card offers more than one option: which option the agent picks, marked either by its line in the options ending in `(recommended)` or by a recommendation that begins with that option's label, and the reasons for it."), 'the completeness bullet accepts both marks');
   });
 
   it('renders the mark the prompt names, on a card whose only mark is the flag', () => {
@@ -711,9 +746,9 @@ describe('the example triage agent reads its local config', () => {
     const fence = /```text\n([\s\S]*?)\n```/.exec(fs.readFileSync(CARD_PROMPT, 'utf8'))?.[1] ?? '';
     for (const part of ['VERDICT: COMPLETE | MISSING_CONTEXT', 'RATIONALE:', 'CLARIFYING_QUESTIONS:', 'recommendation', 'what this agent does', 'in brackets', '{{reader}}', 'The evidence behind the recommendation', 'in either order', 'the first two sentences', 'each question states its own change', 'only further down', 'the problem it fixes', 'Never ask for a separate goal sentence', 'except the opening that step 1 checks', 'step 3 still checks that it says why', 'such as "- [3] What does this agent do']) assert.ok(fence.includes(part), part);
     for (const gone of ['Names the reader already knows', 'a name the card itself makes up', 'Every other proper name passes']) assert.ok(!fence.includes(gone), gone);
-    // The steps run from 1 to 7 with no gap, and every step a sentence names exists.
-    assert.deepEqual([...fence.matchAll(/^(\d+)\. /gm)].map((m) => Number(m[1])), [1, 2, 3, 4, 5, 6, 7]);
-    for (const m of fence.matchAll(/step (\d+)/g)) assert.ok(Number(m[1]) <= 7, m[0]);
+    // The steps run from 1 to 8 with no gap, and every step a sentence names exists.
+    assert.deepEqual([...fence.matchAll(/^(\d+)\. /gm)].map((m) => Number(m[1])), [1, 2, 3, 4, 5, 6, 7, 8]);
+    for (const m of fence.matchAll(/step (\d+)/g)) assert.ok(Number(m[1]) <= 8, m[0]);
   });
 
   // Agents rated 465 pushbacks, and most of the ones they disputed were lessons, reports and slides judged as decisions.
@@ -724,13 +759,13 @@ describe('the example triage agent reads its local config', () => {
     assert.ok(fence.includes('First, decide what the card asks of the person.'), 'the kind of card comes first');
     assert.ok(fence.includes('- A decision card asks the person to choose between courses of action'), 'a decision card is defined');
     assert.ok(fence.includes('- An information card tells the person something: a lesson, a report, a status'), 'an information card is defined');
-    assert.ok(fence.includes('Judge an information card on that alone, skip steps 1 to 6'), 'an information card skips the decision steps');
+    assert.ok(fence.includes('Judge an information card on that and on step 7 alone, skip steps 1 to 6'), 'an information card skips the decision steps');
     assert.ok(fence.includes('a quiz with a marked answer is no quiz'), 'a quiz needs no recommended answer');
     assert.ok(fence.includes('A section "Body (OpenUI)" is the source of a form the page draws, and it is part of the card'), 'a form in the body counts as questions and options');
     assert.ok(fence.includes('never ask for a fact the card says nobody has'), 'evidence the card says does not exist is not asked for');
     assert.ok(fence.includes('A link to another card, a pull request, a ticket or a page is not such a reference'), 'a link is not a session reference');
     assert.ok(fence.includes('begins with the kind of card you found'), 'the rationale names the kind, so the rulings log shows it');
-    assert.ok(fence.includes('On an information card, which has no steps, start each question with "[I]"'), 'a question on an information card has its own tag');
+    assert.ok(fence.includes('On an information card, start each question with "[I]"'), 'a question on an information card has its own tag');
   });
 });
 
@@ -883,6 +918,106 @@ describe('the example triage agent checks that every reference renders as a link
   });
 });
 
+describe('the example triage agent checks that each topic sits with its question', () => {
+  const layout = (over: Partial<Card>, cfg: Partial<ExampleConfig> = {}): string[] => layoutCheck({ ...card, options: undefined, ...over }, config(cfg)).sections.flatMap((s) => s.lines);
+  const long = 'The export pages on its first failure, and two of the last three pages cleared on their own. '.repeat(10);
+  const two = [{ question: 'Retry the export once?', options: [{ label: 'Yes' }, { label: 'No' }] }, { question: 'Page after the second failure?', options: [{ label: 'Yes' }, { label: 'No' }] }];
+
+  it('sends back a card that describes every topic first and asks about each one afterwards', () => {
+    const lines = layout({ text: long, questions: two });
+    assert.equal(lines.length, 1);
+    assert.match(lines[0]!, /^text: the card asks 2 questions after 9\d\d characters of text, so the person reads every topic before the first question and goes back up for each one\. Keep the text to an opening of at most 800 characters, and move what each question needs into that question's own text\.$/);
+  });
+
+  it('passes a short opening above the questions, and a single question under any text', () => {
+    assert.deepEqual(layout({ text: 'Two settings of the nightly export need a decision.', questions: two.map((q) => ({ ...q, text: long })) }), []);
+    assert.deepEqual(layout({ text: long, questions: [two[0]!] }), []);
+    assert.deepEqual(layout({ text: long, options: [{ label: 'Yes' }] }), []);
+  });
+
+  it('counts the text the page draws, not the Markdown source of a link', () => {
+    const linked = `${'[the run](https://ci.example.test/a/very/long/address/that/the/page/never/shows) '.repeat(20)}`;
+    assert.deepEqual(layout({ text: linked, questions: two }), []);
+    assert.match(layout({ text: '[the nightly export run of the reporting job](https://ci.example.test/run) '.repeat(20), questions: two })[0] ?? '', /2 questions after \d+ characters/, 'the label of a link counts');
+    assert.match(layout({ text: `\`\`\`\n${'x'.repeat(900)}\n\`\`\``, questions: two })[0] ?? '', /2 questions after 9\d\d characters/, 'a fenced block counts');
+  });
+
+  it('sends back a body that draws all its prose before all its forms', () => {
+    const body = (root: string): string => [
+      `root = Card([${root}])`, `intro = TextContent(${JSON.stringify(long)})`, `more = TextContent(${JSON.stringify(long)})`,
+      'none = Buttons([])', 'a = Form("a", none, [fa])', 'b = Form("b", none, [fb])',
+      'fa = FormControl("Retry?", RadioGroup("retry", [RadioItem("Yes", "", "yes")]))', 'fb = FormControl("Page?", RadioGroup("page", [RadioItem("Yes", "", "yes")]))',
+    ].join('\n');
+    const lines = layout({ text: 'Two settings need a decision.', body: body('intro, more, a, b') });
+    assert.equal(lines.length, 1);
+    assert.match(lines[0]!, /^body: the card draws 2 forms after 1\d\d\d characters of text, so the person reads every topic before the first form and goes back up for each one\. Place each form right after the text it is about, as in root = Card\(\[topicA, formA, topicB, formB\]\)\.$/);
+    assert.deepEqual(layout({ text: 'Two settings need a decision.', body: body('intro, a, more, b') }), [], 'each form follows its own text');
+    assert.deepEqual(layout({ text: 'Two settings need a decision.', body: body('intro, more, a') }), [], 'one form has nothing to go back for');
+  });
+
+  it('sends back a card that answers a triage finding in its own text, once triage has pushed back on it', async () => {
+    const answer = 'The PR-verdict tool still says PUSHBACK, on items this agent traced to its inputs.';
+    const pushedBack = { pushback: [{ id: 'p1', at: 1, kind: 'advice', by: 'Triage', reason: 'PR verdict, advice:\nPUSHBACK' }] } as Partial<Card>;
+    const lines = layout({ text: `Merge the hourly spend post. ${answer}`, ...pushedBack });
+    assert.equal(lines.length, 1);
+    assert.match(lines[0]!, /^text: the card answers a triage finding \("PR-verdict tool still says"\)\. The person never saw that finding, so the card must stand without it\. Take that passage out, and say what you think of the finding with card_triage_feedback\.$/);
+    assert.match(layout({ text: 'Merge it.', body: `root = Card([v])\nv = TextContent(${JSON.stringify(answer)})`, ...pushedBack })[0] ?? '', /^body: the card answers a triage finding/);
+    assert.match(layout({ text: 'Triage sent this card back for its opening, which now says what changes.', ...pushedBack })[0] ?? '', /\("Triage sent this card"\)/);
+    assert.match(layout({ text: 'This answers the pushback on the earlier version.', ...pushedBack })[0] ?? '', /\("the pushback"\)/);
+    assert.deepEqual(layout({ text: `Merge the hourly spend post. ${answer}` }), [], 'a card triage never pushed back on may be about triage');
+    assert.deepEqual(layout({ text: 'Merge the hourly spend post. The verdict of the review is in.', ...pushedBack }), []);
+  });
+
+  it('leaves alone a pushed-back card that only names triage or a check, without answering one', () => {
+    const pushedBack = { pushback: [{ id: 'p1', at: 1, kind: 'returned', by: 'Triage', reason: 'Vale, must fix:\nx' }] } as Partial<Card>;
+    for (const text of [
+      'These repositories moved: `avatar`, `pr-verdict`, `terraform-github-config`.',
+      '| w7V:p1 | PR Verdict | idle |',
+      'On Monday triage sent the watcher\'s sign-in card back three times.',
+      'The skill now says that a card that triage sent back may be posted again in its short form.',
+      'The agent built the pr-verdict merge classifier, which runs on its own.',
+    ]) assert.deepEqual(layout({ text, ...pushedBack }), [], text);
+    for (const text of ['**Since triage returned it.** The description now covers each file.', 'PR-verdict run at aa0ad23: 71 in 100.', 'The wording avoids that, because triage rejects it.', 'The card classifier asked for a goal.', 'Triage pushed back on this card, but the fix stands.', 'Triage sent back the card for its opening.', 'The PR-verdict advised against merging.', 'The card classifier advises a goal.', 'PR verdict wanted a test.', 'The card classifier asks which branch to deploy.', 'The card classifier sends it back.', 'PR verdict returns a low score.']) {
+      assert.equal(layout({ text, ...pushedBack }).length, 1, text);
+    }
+  });
+
+  it('sends back a title too long to be a headline', async () => {
+    const long = 'Merge the hourly spend post to the monitoring channel, reusing the cost-drift roles, after the second review of the scheduled job and its permissions';
+    assert.equal(long.length > 120, true);
+    const lines = layout({ title: long });
+    assert.equal(lines.length, 1);
+    assert.match(lines[0]!, /^title: the title has 1\d\d characters, and the person reads it as a headline\. Keep it to at most 120 characters that say the topic, and move the rest into the first sentence of the text\.$/);
+    assert.deepEqual(layout({ title: long.slice(0, 120) }), []);
+    assert.deepEqual(layout({ title: long }, { titleMaxChars: 200 }), []);
+    assert.equal(layout({ title: 'Fix `runCommand()` now' }, { titleMaxChars: 20 }).length, 1, 'the page draws a title as written, so its marks count');
+    assert.deepEqual(layout({ title: 'Fix `runCommand()` now' }, { titleMaxChars: 22 }), []);
+    const ruling = await checkCard({ ...card, title: long }, config({ policy: { ...DEFAULTS.policy, titleTooLong: 'advise' } }), logger().log);
+    assert.equal(ruling.verdict, 'pass');
+    assert.match(ruling.advice ?? '', /Layout, advice:\ntitle: the title has/);
+  });
+
+  it('knows a card posted again after a return, and checks it for an answer to triage', async () => {
+    const state = new TriageState(undefined);
+    const cfg = config({ classifier: stub('classifier', print({ verdict: 'MISSING_CONTEXT', rationale: 'No goal.', clarifyingQuestions: [] })).argv });
+    assert.equal((await checkCard({ ...card, id: 'first' }, cfg, logger().log, { state })).verdict, 'return');
+    const again = await checkCard({ ...card, id: 'second', follows: 'first', text: `${card.text} The card classifier asked for a goal, and triage sent the first card back.` }, { ...cfg, classifier: complete().argv }, logger().log, { state });
+    assert.equal(again.verdict, 'return');
+    assert.match(again.reason, /Layout, must fix:\ntext: the card answers a triage finding/);
+  });
+
+  it('follows the local policy, and blocks by default', async () => {
+    const apart: Card = { ...card, options: undefined, text: long, questions: two };
+    const ruling = await checkCard(apart, config({}), logger().log);
+    assert.equal(ruling.verdict, 'return');
+    assert.match(ruling.reason, /Layout, must fix:\ntext: the card asks 2 questions/);
+    const advised = await checkCard(apart, config({ policy: { ...DEFAULTS.policy, topicsApartFromQuestions: 'advise' } }), logger().log);
+    assert.equal(advised.verdict, 'pass');
+    assert.match(advised.advice ?? '', /Layout, advice:/);
+    assert.equal((await checkCard(apart, config({ policy: { ...DEFAULTS.policy, topicsApartFromQuestions: 'ignore' } }), logger().log)).advice, undefined);
+  });
+});
+
 describe('the example triage agent limits the returns of one card', () => {
   const blocked = (): Partial<ExampleConfig> => ({ classifier: stub('classifier', print({ verdict: 'MISSING_CONTEXT', rationale: 'No goal.', clarifyingQuestions: ['What is the goal?'] })).argv });
 
@@ -936,6 +1071,58 @@ describe('the example triage agent limits the returns of one card', () => {
     await checkCard(card, cfg, logger().log, { state: new TriageState(file) });
     assert.match((await checkCard(card, cfg, logger().log, { state: new TriageState(file) })).reason, /return 3 of 3/);
     if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  });
+});
+
+describe('the example triage agent keeps to the findings of its first notice', () => {
+  const finds = (steps: string[]): string[] => stub('classifier', print({ verdict: 'MISSING_CONTEXT', rationale: 'Parts are missing.', clarifyingQuestions: steps.map((s) => `[${s}] What about step ${s}?`) })).argv;
+
+  it('gives a classifier finding as advice when the earlier return of the card never raised it', async () => {
+    const state = new TriageState(undefined);
+    const first = await checkCard(card, config({ classifier: finds(['3', '5']) }), logger().log, { state });
+    assert.equal(first.verdict, 'return');
+    assert.match(first.reason, /Fix everything below in one revision/);
+    const repeated = await checkCard(card, config({ classifier: finds(['5']) }), logger().log, { state });
+    assert.equal(repeated.verdict, 'return', 'a finding the agent left unfixed still sends the card back');
+    const late = await checkCard(card, config({ classifier: finds(['2']) }), logger().log, { state });
+    assert.equal(late.verdict, 'pass', 'a finding that neither earlier notice had comes too late to block');
+    assert.match(late.advice ?? '', /Card classifier, advice:\n[^\n]*\n- \[2\] What about step 2\?/);
+    assert.match(late.reason, /raised only findings that its last return did not have, so they are advice/);
+  });
+
+  it('counts only the steps its notice showed, so a step the notice cut is still new to the agent', async () => {
+    const state = new TriageState(undefined);
+    const many = ['1', '1', '1', '1', '1', '1', '1', '1', '1', '1', '1', '7'];
+    const first = await checkCard(card, config({ classifier: finds(many) }), logger().log, { state });
+    assert.match(first.reason, /- and 1 more/);
+    assert.doesNotMatch(first.reason, /step 7/);
+    const hidden = await checkCard(card, config({ classifier: finds(['7']) }), logger().log, { state });
+    assert.equal(hidden.verdict, 'pass', 'the agent never read step 7');
+  });
+
+  it('forgets the steps of an earlier return when a later return cites none', () => {
+    const state = new TriageState(undefined);
+    const chain = state.chainOf(card);
+    state.recordReturn(chain, card, ['3']);
+    state.recordReturn(chain, card);
+    assert.deepEqual(state.lastSteps(chain), []);
+  });
+
+  it('still sends back a new finding of a check that reads the card without a model', async () => {
+    const state = new TriageState(undefined);
+    assert.equal((await checkCard(card, config({ classifier: finds(['3']) }), logger().log, { state })).verdict, 'return');
+    const broken = await checkCard({ ...card, text: `${card.text} See acme/api#42.` }, config({}), logger().log, { state });
+    assert.equal(broken.verdict, 'return');
+    assert.match(broken.reason, /Links, must fix:/);
+  });
+
+  it('keeps the steps of the last return in the state file', () => {
+    const file = path.join(dir, `steps-${n++}.json`);
+    const state = new TriageState(file);
+    const chain = state.chainOf(card);
+    assert.equal(state.lastSteps(chain), undefined);
+    state.recordReturn(chain, card, ['3', '5']);
+    assert.deepEqual(new TriageState(file).lastSteps(chain), ['3', '5']);
   });
 });
 
@@ -993,7 +1180,7 @@ describe('the example triage agent logs every ruling as one JSON line', () => {
     assert.deepEqual(entry['returns'], { count: 1, max: 3 });
     assert.equal(typeof entry['ms'], 'number');
     const checks = entry['checks'] as Record<string, any>[];
-    assert.deepEqual(checks.map((c) => c['name']), ['Vale', 'Card classifier', 'PR verdict', 'PR status', 'Links']);
+    assert.deepEqual(checks.map((c) => c['name']), ['Vale', 'Card classifier', 'PR verdict', 'PR status', 'Links', 'Layout']);
     const byName = Object.fromEntries(checks.map((c) => [c['name'], c]));
     assert.deepEqual(byName['Vale']['sections'], []);
     assert.deepEqual(byName['Vale']['detail'], { vale: [] });
