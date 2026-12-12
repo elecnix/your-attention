@@ -911,7 +911,11 @@ export function describeSentCard(ev: Extract<AgentEvent, { type: 'card' }>, base
   const original = ev.forwardOf
     ? `\n\nIt is a copy of card ${ev.forwardOf.id}.${base ? ` That card opens at ${new URL(`#card=${encodeURIComponent(ev.forwardOf.id)}`, `${base.replace(/\/$/, '')}/`).toString()}` : ''}`
     : '';
-  return `The person ${ev.forwardOf ? 'forwarded this session' : 'sent this session'} a card, ${ev.card.id}: "${ev.card.title}"${text}${appendix}${original} Reply with a card of your own if there is something to say, and carry on with what you were doing.`;
+  // The answer the person sent with the copy reads as the agent that wrote the card reads it.
+  const given = ev.answered
+    ? `\n\nThe person answered it, and ${ev.answered.card.agent} received that answer:\n${describeAnswer(ev.answered.card, ev.answered.answer)}`
+    : '';
+  return `The person ${ev.forwardOf ? 'forwarded this session' : 'sent this session'} a card, ${ev.card.id}: "${ev.card.title}"${text}${appendix}${original}${given}\n\nReply with a card of your own if there is something to say, and carry on with what you were doing.`;
 }
 
 /** The one line a session hears when the inbox gives it a card whose agent retired, or one the person handed over. */

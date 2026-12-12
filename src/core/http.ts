@@ -884,7 +884,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
         return new Response(null, { status: 303, headers: { location: `../../files/${t.id}/${encodeURIComponent(t.name)}`, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
       }
       if (method !== 'POST') return json({ error: 'not found' }, 404);
-      const body = await readJson<Record<string, unknown>>(req, c === 'answer' ? BODY_LIMIT.card : BODY_LIMIT.other);
+      // A forward and a hand-over may take the answer with them, images included, so they read as much as an answer does.
+      const body = await readJson<Record<string, unknown>>(req, c === 'answer' || c === 'forward' || c === 'hand-over' ? BODY_LIMIT.card : BODY_LIMIT.other);
       switch (c) {
         case 'file-ticket': {
           owner();
@@ -949,7 +950,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
           return json(publicCard(inbox.reassign(me, b, body ?? {})));
         case 'hand-over':
           // The person hands the card itself to an agent they pick, which takes it and its answer.
-          return json(publicCard(inbox.handOver(me, b, body ?? {})));
+          // With `answer`, the card takes what the person filled in with it.
+          return json(publicCard(body?.['answer'] === undefined ? inbox.handOver(me, b, body ?? {}) : await inbox.handOverWithAnswer(me, b, body)));
         case 'forward':
           // The person forwards a copy of the card to an agent they pick, with the note they write. The card stays with
           // its own agent, which keeps its answer, and nothing tells it the card moved, because nothing moved.

@@ -1,6 +1,6 @@
 // The open card's header, in three rows: the card's state with one group of icons for what the person can do with the
-// card, then who sent it, then the card's own tags. Open session, Forward and Hand over are icons beside the focus toggle,
-// each with a name, a tooltip on hover and on focus, and a target a thumb can hit on a phone.
+// card, then who sent it, then the card's own tags. Open session is an icon beside the focus toggle,
+// with a name, a tooltip on hover and on focus, and a target a thumb can hit on a phone.
 import { devices, expect, test, type Locator, type Page } from '@playwright/test';
 import { herdrStandIn } from './herdr.ts';
 import { startInbox, type TestInbox } from './inbox.ts';
@@ -27,7 +27,7 @@ const head = (page: Page) => page.locator('.focus-card .card-head');
 const actions = (page: Page) => head(page).locator('.card-actions');
 const names = (group: Locator) => group.getByRole('button').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
 
-test('the header draws three rows, and the three actions are icons in one group with the focus toggle', async ({ page }) => {
+test('the header draws three rows, and Open session is an icon in one group with the focus toggle', async ({ page }) => {
   await postFull();
   await inbox.openCard(page, 'Which header layout?');
   const rows = head(page).locator(':scope > .head-row');
@@ -38,7 +38,7 @@ test('the header draws three rows, and the three actions are icons in one group 
   expect(new Set(tops).size).toBe(3);
   for (const row of await rows.all()) expect(await row.evaluate((e) => [...e.querySelectorAll(':scope > *')].every((c) => c.tagName === 'BUTTON'))).toBe(false);
   // The group sits in the first row, in this order, with the focus toggle last.
-  expect(await names(actions(page))).toEqual(['Open session', 'Forward to another agent', 'Hand over to another agent', 'Turn on focus mode']);
+  expect(await names(actions(page))).toEqual(['Open session', 'Turn on focus mode']);
   await expect(rows.first().locator('.card-actions')).toHaveCount(1);
   // No text button for them remains in the header.
   await expect(head(page).locator('.btn')).toHaveCount(0);
@@ -62,10 +62,10 @@ test('a card with no stated from makes up no From line, and one with no tags has
   expect(((await head(page).innerText()).match(/cc-keen-serval-92/g) || []).length).toBe(1);
 });
 
-test('each icon names its action, shows a tooltip on hover and on keyboard focus, and draws a focus ring', async ({ page }) => {
+test('the icon names its action, shows a tooltip on hover and on keyboard focus, and draws a focus ring', async ({ page }) => {
   await postFull();
   await inbox.openCard(page, 'Which header layout?');
-  for (const name of ['Open session', 'Forward to another agent', 'Hand over to another agent']) {
+  for (const name of ['Open session']) {
     const button = actions(page).getByRole('button', { name, exact: true });
     await expect(button).toHaveAttribute('data-tip', name);
     // The stylesheet gives the bubble its content only on hover and on keyboard focus, so `none` means no bubble.
@@ -101,19 +101,9 @@ test("the focus toggle shows the page's own tooltip, like the icons beside it", 
   await expect.poll(tip).toBe('none');
 });
 
-test('the icons open each dialog and the session, by pointer and by keyboard', async ({ page }) => {
+test('the icon opens the session, by pointer and by keyboard', async ({ page }) => {
   await postFull();
   await inbox.openCard(page, 'Which header layout?');
-  for (const [name, dialog] of [['Forward to another agent', 'Forward this card'], ['Hand over to another agent', 'Hand over this card']] as const) {
-    await actions(page).getByRole('button', { name }).click();
-    await expect(page.getByRole('dialog', { name: dialog })).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(page.getByRole('dialog', { name: dialog })).toHaveCount(0);
-    await actions(page).getByRole('button', { name }).focus();
-    await page.keyboard.press('Enter');
-    await expect(page.getByRole('dialog', { name: dialog })).toBeVisible();
-    await page.keyboard.press('Escape');
-  }
   await actions(page).getByRole('button', { name: 'Open session' }).click();
   await expect.poll(focused).toEqual(['agent focus w3:p2']);
   await actions(page).getByRole('button', { name: 'Open session' }).focus();
@@ -121,10 +111,10 @@ test('the icons open each dialog and the session, by pointer and by keyboard', a
   await expect.poll(focused).toEqual(['agent focus w3:p2', 'agent focus w3:p2']);
 });
 
-test('a blocked card offers a forward alone, since its own session takes the answer', async ({ page }) => {
+test('a blocked card keeps the focus toggle alone, since it has no session to open', async ({ page }) => {
   await inbox.agent.post({ id: 'blocked', agent: 'claude:s-blocked', kind: 'blocked', deliver: 'none', title: 'api-tests is waiting for you', screen: 'Allow?\n❯ 1. Yes', origin: ORIGIN });
   await inbox.openCard(page, 'api-tests is waiting for you');
-  expect(await names(actions(page))).toEqual(['Forward to another agent', 'Turn on focus mode']);
+  expect(await names(actions(page))).toEqual(['Turn on focus mode']);
 });
 
 test('a long folder keeps its end, with the whole path in a tooltip and on a tap', async ({ page }) => {

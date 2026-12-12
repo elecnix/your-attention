@@ -3,7 +3,7 @@
 import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api, h, notify, report, store, time, unlockToken, withUnlock } from './env.js';
 import { PasskeyForm, PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
-import { ImageZoomHost, ResumeSetting, StartLine, OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardHeader, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardView, ClosedCard, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, hasCommentField, formValues, presenceOf, recommendedOptions, waitingAnswer } from './components.js';
+import { ImageZoomHost, ResumeSetting, StartLine, OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardHeader, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardView, ClosedCard, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, ForwardDialog, MAX_FORWARD_NOTE, answerValues, approvalValues, forgetComment, forgetDrafts, holdsSealedField, unsentComment, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, hasCommentField, formValues, presenceOf, recommendedOptions, waitingAnswer } from './components.js';
 import { CardMarks, PresencePill } from './card-marks.js';
 import { after, agentName, beside, buildQueue, drawnCards, groupByFits, handedOver, movePin, notifies, reassignments, samePin, SECTION_ID, withMoves } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
@@ -18,6 +18,7 @@ import { IS_MAC, bindCardStepKeys, bindSkipKey, inField } from './shortcuts.js';
 import { Anchors, clearRemarks, readRemarks } from './remarks.js';
 import { settingsWrites } from './settings-writes.js';
 import { answerOpen } from './otp-device.js';
+import { isFilled, offersForward, offersHandOver } from './answers.js';
 
 const { React, createRoot } = window.__OpenUI;
 
@@ -98,6 +99,9 @@ export function App() {
   const movesRef = React.useRef({});
   // The reason the inbox gave for refusing an answer, by card, until the person sends it again.
   const [answerErrors, setAnswerErrors] = React.useState({});
+  // The forward or hand-over whose dialog is open, with the answer it takes along, and what each forwarded card says.
+  const [outgoing, setOutgoing] = React.useState(null);
+  const [forwardNotes, setForwardNotes] = React.useState({});
   const pinnedRef = React.useRef(null);
   const focusRef = React.useRef(null);
   // Skip for now for the key, while a card is on screen: the button's own handler, or nothing without a card.
@@ -872,10 +876,43 @@ export function App() {
     return null;
   };
 
+  // Forward and Hand over take what the person filled in with them, unless a field on the card acts for the asking
+  // session alone: then the answer stays, and the card goes without it.
+  const answerStays = (c) => holdsSealedField(c) || (!c.closed && Object.values(picksOf(c)).some(Boolean)) || (secretMarks[c.id] || []).length > 0;
+  const passOn = (c, mode, values, comment) => {
+    const stays = answerStays(c);
+    const images = pastedImages.payload(c.id);
+    const comments = readRemarks(c.id);
+    const all = { ...values, ...(c.closed ? {} : approvalValues(c, picksOf(c))) };
+    const filled = !!(comment || images.length || comments.length) || isFilled(all);
+    const answer = !stays && filled ? { values: all, comment, ...(comments.length ? { comments } : {}), version: c.version, ...(images.length ? { images } : {}) } : null;
+    // A comment that does not travel in an answer can travel as the note of a hand-over, which starts from it.
+    setOutgoing({ card: c, mode, stays, answer, typed: mode === 'hand-over' && !answer ? unsentComment(c) : '' });
+  };
+  const passedOn = ({ card: c, mode, answer }, name, noted, moved, carried) => {
+    setOutgoing(null);
+    if (answer) {
+      clearPasted(c.id);
+      forgetDrafts(c.id);
+      clearRemarks(c.id);
+    } else if (carried === true) forgetComment(c);
+    // A hand-over moved the card, so it carries the move for the next time the person opens it, and needs no line.
+    if (mode === 'hand-over') return handedOverTo(moved);
+    const holder = agentName(c.agent, state.cards, state.presence);
+    const sent = `Sent a copy to ${name}${noted ? ', with your note' : ''}. `;
+    const gets = c.deliver === 'none' ? 'and sends its answer to no agent' : answer ? 'which received your answer' : 'which still gets its answer';
+    setForwardNotes((all) => ({ ...all, [c.id]: `${sent}The card stays with ${holder}, ${gets}.` }));
+    if (answer) answered(c.id);
+    else { pinnedRef.current = null; go(next(c.id)); }
+    refreshSoonRef.current();
+  };
+
   async function onAction(c, ev) {
     if (ev.humanFriendlyMessage === 'skip' || ev.humanFriendlyMessage === 'Skip for now') return skip();
     const { values: picked, comment } = formValues(ev.formState);
     if (ev.humanFriendlyMessage === 'dismiss') return dismiss(c, answerValues(c, picked), comment);
+    if (ev.humanFriendlyMessage === 'forward') return passOn(c, 'forward', answerValues(c, picked), comment);
+    if (ev.humanFriendlyMessage === 'hand over') return passOn(c, 'hand-over', answerValues(c, picked), comment);
     if (c.kind === 'blocked' && ev.humanFriendlyMessage !== 'send answer') return api(`${BASE}v1/cards/${c.id}/open`, {});
     // The next card opens now, and the answer goes behind it. Nothing the page draws reads the reply.
     const entry = sendCard(c);
@@ -1103,16 +1140,10 @@ export function App() {
         STATE_LABEL[s] && ['in-triage', 'held'].includes(s) && h('span', { className: 'status warn' }, STATE_LABEL[s]),
         pres && !current.archivedAt && h(PresencePill, { pres })),
         focusToggle: h(FocusToggle, { on: !!focusMode, arrived: arrived.length, onToggle: () => toggleFocusRef.current() }),
-        // A card on screen goes to an agent the person picks, whatever state it is in. A forward sends a copy, so it
-        // changes nothing about the card and every card that shows it offers one. A hand-over moves the card itself: a
-        // blocked or dialog card keeps its own session, whose prompt takes the answer, a system card takes none at all,
-        // and a cleared card is no longer the person's to move.
-        forwardable: !current.archivedAt && current.kind !== 'system',
-        movable: !current.archivedAt && current.kind !== 'system' && !current.dialog && current.kind !== 'blocked' && current.deliver !== 'none',
-        onMoved: handedOverTo,
         onOpenSession: o.herdrPane && current.kind !== 'blocked' ? () => api(`${BASE}v1/cards/${current.id}/open`, {}) : undefined,
         // A system card an agent asked for names that agent, as the agent's own card does, and the person still answers it.
         tags: { tags: current.tags, isPinned, onToggle: togglePin, maxChars: (state.settings || {}).maxTagChars, agentPinned: isAgentPinned(current.proposedBy || current.agent) } }),
+      forwardNotes[current.id] && h('div', { className: 'note ok forward-sent', role: 'status' }, forwardNotes[current.id]),
       // Under the pill, what happens to the answer of a session with no connection, and the command that starts it.
       !current.archivedAt && h(StartLine, { key: current.id, card: current, start: detail.start, presence: state.presence[current.agent], answer: a }),
       // The inbox refused the answer this card sent, and the card came back with what the person typed.
@@ -1158,7 +1189,9 @@ export function App() {
         : current.broadcast && !current.closed
         ? h(BroadcastForm, { key: current.id, card: current, cards: state.cards, presence: state.presence, guidance: state.guidance, onDone: skip, onSkip: skip, onDismiss: (comment) => dismiss(current, {}, comment) })
         : current.html !== undefined
-        ? h(HtmlCard, { key: current.id, card: current, beforeComment: approvals, onSkip: skip, allowed: !!(state.settings && state.settings.allowHtml), onAnswer: async (values, comment) => {
+        ? h(HtmlCard, { key: current.id, card: current, beforeComment: approvals, onSkip: skip, answerStays: () => answerStays(current),
+          onForward: offersForward(current) ? (values, comment) => passOn(current, 'forward', values, comment) : undefined,
+          onHandOver: offersHandOver(current) ? (values, comment) => passOn(current, 'hand-over', values, comment) : undefined, allowed: !!(state.settings && state.settings.allowHtml), onAnswer: async (values, comment) => {
           const images = pastedImages.payload(current.id);
           const comments = readRemarks(current.id);
           // The card opens the next one now, as any other card does, and comes back if the inbox refuses.
@@ -1171,7 +1204,7 @@ export function App() {
           clearRemarks(current.id);
           return true;
         }, onDismiss: (values, comment) => dismiss(current, values, comment) })
-        : h(CardProse.Provider, { value: proseText }, h(CardView, { key: `${current.id}:${a ? a.savedAt : 0}:${discarded[current.id] || 0}`, draftKey, card: current, recommendationText, beforeComment: approvals, onAction: (ev) => onAction(current, ev) })),
+        : h(CardProse.Provider, { value: proseText }, h(CardView, { key: `${current.id}:${a ? a.savedAt : 0}:${discarded[current.id] || 0}`, draftKey, card: current, recommendationText, beforeComment: approvals, answerStays: () => answerStays(current), onAction: (ev) => onAction(current, ev) })),
       // The secrets this agent holds, after the form that answers the card and before its receipt: an unchecked one is
       // taken back with that answer.
       !a && !current.archivedAt && h(SecretHoldings, { secrets: heldSecrets, cards: state.cards, marks: revokeSecrets, onMark: (id, on) => markSecret(current.id, id, on) }),
@@ -1199,6 +1232,15 @@ export function App() {
 
   return h(React.Fragment, null,
     h(ImageZoomHost),
+    outgoing && h(ForwardDialog, {
+      card: outgoing.card, state, mode: outgoing.mode, answer: outgoing.answer, stays: outgoing.stays,
+      // The note starts from what the dialog can send, and the dialog says when it cut the comment. The page clears the
+      // answer box only when the whole comment fitted the note.
+      note: outgoing.typed.slice(0, MAX_FORWARD_NOTE), longer: outgoing.typed.length > MAX_FORWARD_NOTE,
+      whole: outgoing.typed.length <= MAX_FORWARD_NOTE,
+      onClose: () => setOutgoing(null),
+      onForwarded: (...result) => passedOn(outgoing, ...result),
+    }),
     h('div', { className: 'bar' }, h('div', { className: 'bar-inner' },
       h('h1', null, 'Your attention'),
       h(NotifyToggle, { collapsed: collapsedGroups }),

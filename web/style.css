@@ -320,6 +320,15 @@
   /* A button takes the browser's own font until a rule gives it one, and the row's line box is what the control height
      counts, so the icon button inherits the row's font before it reads that height. */
   .html-answer-actions .icon-btn { font: inherit; width: var(--control-h); height: var(--control-h); }
+  /* Forward and Hand over sit at the right end of the answer row, against Dismiss: the first of them takes the free space. */
+  .outward-box { display: contents; }
+  /* The answer row's tooltips are a sentence long: they keep the two spaces after a key, and wrap where a phone is narrow. */
+  .openui-buttons button[data-tip]:hover::after, .openui-buttons button[data-tip]:focus-visible::after, .html-answer-actions button[data-tip]:hover::after, .html-answer-actions button[data-tip]:focus-visible::after { white-space: pre-wrap; width: max-content; max-width: min(260px, 70vw); }
+  .openui-buttons .ib-titled button[data-tip]::after, .html-answer-actions .icon-btn[data-tip]::after { left: auto; right: 0; transform: none; }
+  /* Forward and Hand over sit near the card's edge and their tooltip is centred, so it wraps narrower to stay inside. */
+  .openui-buttons .outward-box button[data-tip]::after, .html-answer-actions .outward-box button[data-tip]::after { max-width: min(200px, 60vw); }
+  .openui-buttons .outward-box:not(.outward-box ~ .outward-box) button, .html-answer-actions .outward-box:not(.outward-box ~ .outward-box) button { margin-left: auto; }
+  .openui-buttons .outward-box ~ .ib-titled .icon-btn, .openui-buttons .outward-box ~ .ib-titled button, .html-answer-actions .outward-box ~ .icon-btn { margin-left: 0; }
   .html-answer label { display: grid; gap: 4px; font-size: calc(14px * var(--text-scale)); font-weight: 600; }
   .html-answer textarea,
   .secret input { font: inherit; font-weight: 400; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }

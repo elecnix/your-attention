@@ -97,13 +97,15 @@ test('a card that only uses text then body draws as it did before', async ({ pag
   await expect(lede).toHaveText('The lede, with bold.');
   // Radix numbers the radio buttons it mounts across the page, so those ids differ between runs and say nothing about
   // the card. Skip for now names its key in a tooltip, which reaches the body as an attribute, and the page wraps that
-  // button to write it, while the wrapper draws no box: none of that says anything about the card. Everything else is
-  // compared as it is drawn.
+  // button to write it, while the wrapper draws no box. Forward, Hand over and Dismiss's tooltip belong to the page's
+  // answer row on every card. None of that says anything about the card. Everything else is compared as it is drawn.
   const settled = (html: string) => html.trim()
     .replace(/_r_\d+_/g, '_r_N_')
     .replace(/ aria-keyshortcuts="[^"]*"/g, '')
     .replace(/(<button class="openui-button-base[^"]*") data-tip="[^"]*"/g, '$1')
-    .replace(/<span class="skip-tip-box">([\s\S]*?)<\/span>/g, '$1');
+    .replace(/<span class="skip-tip-box">([\s\S]*?)<\/span>/g, '$1')
+    .replace(/<span class="outward-box">[\s\S]*?<\/span>/g, '')
+    .replace(/ (?:title|data-tip)="Dismiss without telling the agent"/g, '');
   const drawn = await page.locator('.card-body').innerHTML();
   const before = fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'legacy-body.html'), 'utf8');
   expect(settled(drawn)).toBe(settled(before));
