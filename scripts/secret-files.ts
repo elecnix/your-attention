@@ -190,13 +190,20 @@ export function keyFindings(home: string): StaleFile[] {
   const found: StaleFile[] = [];
   for (const name of KEY_FILES) {
     const file = path.join(home, name);
+    let text: string;
+    try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    const mode = fs.statSync(file).mode & 0o777;
+    const wide = process.platform !== 'win32' && mode !== 0o600;
     let key: unknown;
-    try { key = (JSON.parse(fs.readFileSync(file, 'utf8')) as { key?: unknown }).key; } catch { continue; }
+    try { key = (JSON.parse(text) as { key?: unknown }).key; } catch {
+      // A file that does not parse may still hold the key, so a mode others can read is reported, and nothing else is.
+      if (wide) found.push({ file: name, kind: 'inbox key file mode', why: `it does not parse, so the check cannot tell it holds no key, and mode ${mode.toString(8)} lets other users read whatever it holds` });
+      continue;
+    }
     if (!isInboxKey(key)) continue;
     keys.add(key);
-    const mode = fs.statSync(file).mode & 0o777;
     // Windows has no mode bits to read, so the check there is the scan alone.
-    if (process.platform !== 'win32' && mode !== 0o600) found.push({ file: name, kind: 'inbox key file mode', why: `it holds an inbox key with mode ${mode.toString(8)}, and only mode 600 keeps other users out` });
+    if (wide) found.push({ file: name, kind: 'inbox key file mode', why: `it holds an inbox key with mode ${mode.toString(8)}, and only mode 600 keeps other users out` });
   }
   if (keys.size === 0) return found;
   // A file or a folder this user cannot read may hold the key, so the check names it and fails rather than pass it.

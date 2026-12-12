@@ -25,8 +25,8 @@ function sources(dir: string): string[] {
 }
 
 /** Each `fetch(` call in `text`, from the name to its closing parenthesis, with the line it starts on. */
-function calls(text: string, name: RegExp): { line: number; call: string }[] {
-  const found: { line: number; call: string }[] = [];
+function calls(text: string, name: RegExp): { line: number; call: string; start: number; end: number }[] {
+  const found: { line: number; call: string; start: number; end: number }[] = [];
   for (const m of text.matchAll(name)) {
     let depth = 0;
     let end = m.index + m[0].length - 1;
@@ -35,7 +35,7 @@ function calls(text: string, name: RegExp): { line: number; call: string }[] {
       if (c === '(') depth++;
       else if (c === ')' && --depth === 0) break;
     }
-    found.push({ line: text.slice(0, m.index).split('\n').length, call: text.slice(m.index, end + 1) });
+    found.push({ line: text.slice(0, m.index).split('\n').length, call: text.slice(m.index, end + 1), start: m.index, end });
   }
   return found;
 }
@@ -87,25 +87,41 @@ const GUARD_LINES = 12;
 
 /** The lines of each socket in `text` whose guard does not sit in the lines just above it, in the function that makes
  * it, with no other socket between. */
+/** The starts of the blocks that enclose `at`, innermost first, or none for top-level code. */
+function enclosingAt(text: string, at: number): number[] {
+  const enclosing = (from: number): number => {
+    let depth = 0;
+    for (let i = from - 1; i >= 0; i--) {
+      const ch = text[i];
+      if (ch === '}') depth++;
+      else if (ch === '{') { if (depth === 0) return i; depth--; }
+    }
+    return -1;
+  };
+  const chain: number[] = [];
+  for (let b = enclosing(at); b >= 0; b = enclosing(b)) chain.push(b);
+  return chain;
+}
+
 function unguardedSockets(text: string): number[] {
   // The guard has to be code: neither a comment nor a string that names it counts.
   const bare = code(text, { strings: true });
-  const lines = bare.split('\n');
-  return calls(bare, /new WebSocket\(/g).map((c) => c.line).filter((line) => {
-    const above = lines.slice(Math.max(0, line - 1 - GUARD_LINES), line).join('\n');
-    const socket = above.lastIndexOf('new WebSocket(');
-    const guard = above.lastIndexOf('openIfLocked(', socket);
-    if (guard < 0) return true;
-    const between = above.slice(guard, socket);
+  const starts: number[] = [0];
+  for (let i = 0; i < bare.length; i++) if (bare[i] === '\n') starts.push(i + 1);
+  return calls(bare, /new WebSocket\(/g).filter((c) => {
+    const from = starts[Math.max(0, c.line - 1 - GUARD_LINES)] ?? 0;
+    const socket = c.start;
+    const at = bare.lastIndexOf('openIfLocked(', socket);
+    if (at < from || at < 0) return true;
+    const between = bare.slice(at, socket);
     if (between.includes('new WebSocket(')) return true;
-    // The block that holds the guard must still be open at the socket: a brace that closes it ends that function.
-    let depth = 0;
-    for (const ch of between) {
-      if (ch === '{') depth++;
-      else if (ch === '}' && --depth < 0) return true;
-    }
-    return false;
-  });
+    // The guard must sit in a block that still encloses the socket, so its line runs before the socket does: a guard in
+    // a function that closed, or in a sibling arrow that never runs, leaves the socket where it does not reach it.
+    const chain = enclosingAt(bare, socket);
+    const held = enclosingAt(bare, at);
+    const outer = held[0] ?? -1;
+    return outer < 0 ? chain.length > 0 : !chain.includes(outer);
+  }).map((c) => c.line);
 }
 
 const clients = sources('src').filter((f) => !NOT_A_CLIENT.some((p) => f.startsWith(p)) && !PROXIES.includes(f));
@@ -116,10 +132,17 @@ const across = (find: (text: string) => number[]): string[] =>
 
 /** The lines of each `fetch(` in `text` but the opener's own, `opener.fetch(`, whatever object it is called on. Only a read of `/v1/info`, which takes no token and
  * which a locked inbox answers, may skip the opener; a token can come in a variable, so no other call is trusted. */
-const bareCalls = (text: string): number[] =>
-  calls(code(text), /(?<![\w$])(?:[\w$]+\s*\.\s*)*fetch\(/g)
-    .filter((c) => !/(?:^|\.)opener\s*\.\s*fetch\($/.test(c.call.slice(0, c.call.indexOf('(') + 1)) && !/\/v1\/info\b/.test(c.call))
+const bareCalls = (text: string): number[] => {
+  // Parentheses are counted in code, so a `(` inside a string closes nothing, and the filter reads the text as written,
+  // so a route named in a template still shows.
+  const bare = code(text, { strings: true });
+  return calls(bare, /(?<![\w$])(?:[\w$]+\s*\.\s*)*fetch\(/g)
+    .filter((c) => {
+      const head = text.slice(c.start, c.start + c.call.indexOf('(') + 1);
+      return !/(?:^|\.)opener\s*\.\s*fetch\($/.test(head) && !/\/v1\/info\b/.test(text.slice(c.start, c.end + 1));
+    })
     .map((c) => c.line);
+};
 
 /** Bare calls that read `/v1/info` through an address built elsewhere, each with where the address comes from. */
 const INFO_READS: { file: string; call: RegExp; why: string }[] = [
@@ -150,6 +173,9 @@ test('the check finds a bare call, so an empty list above means something', () =
   // A `/*` inside a line comment or a string starts no comment, so the call after it is still read.
   const hidden = "// forwards /v1/* as it came\nconst p = '/*';\nawait fetch(`${url}/v1/state`, { headers });\n/** A doc. */\nconst re = /^https?:\\/\\//;\nawait fetch(`${url}/v1/cards`, { headers });";
   assert.deepEqual(bareCalls(hidden), [3, 6]);
+  // A parenthesis inside a string argument closes nothing, so the call after it is still the call that is read.
+  const parens = "await fetch(`${url}/v1/cards`, { body: '(' });\nawait fetch(`${url}/v1/info`);";
+  assert.deepEqual(bareCalls(parens), [1]);
 });
 
 test('the socket check refuses a guard far above, or one that an earlier socket already used', () => {
@@ -169,6 +195,9 @@ test('the socket check refuses a guard far above, or one that an earlier socket 
   assert.deepEqual(unguardedSockets(commented), [2]);
   // A string that names the guard is not the guard either.
   const quoted = "const why = 'openIfLocked(url) runs first';\nconst ws = new WebSocket(u);";
+  // A guard in a sibling arrow that never runs is not this socket's guard.
+  const sibling = "const open = () => opener.openIfLocked(url);\nfunction connect() {\n  const ws = new WebSocket(u);\n}";
+  assert.deepEqual(unguardedSockets(sibling), [3]);
   assert.deepEqual(unguardedSockets(quoted), [2]);
   const templated = "log(`openIfLocked(${url})`);\nconst ws = new WebSocket(u);";
   assert.deepEqual(unguardedSockets(templated), [2]);
