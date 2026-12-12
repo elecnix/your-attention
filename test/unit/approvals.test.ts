@@ -108,7 +108,7 @@ describe('the send rule', () => {
     const read = events.filter((e) => e.type === 'answer').at(-1);
     assert.ok(read && read.type === 'answer');
     assert.ok('sentAt' in (read.answer.approvalResults?.[0] ?? {}), JSON.stringify(read.answer.approvalResults));
-    assert.match(describeAnswer(read.card, read.answer), /typed your sentence into the pane at \d\d:\d\d\./);
+    assert.match(describeAnswer(read.card, read.answer), /typed your sentence into the pane at \d\d:\d\d UTC\./);
     assert.deepEqual(s.sent, [['w6P:p2', 'Yes, push the tag v1.2.0.']]);
   });
 
@@ -121,7 +121,7 @@ describe('the send rule', () => {
     const read = events.filter((e) => e.type === 'answer').at(-1);
     assert.ok(read && read.type === 'answer');
     assert.deepEqual(read.answer.approvalResults?.[0], { error: 'the input box in w6P:p2 holds a draft', version: 1 });
-    assert.match(describeAnswer(read.card, read.answer), /not sent: the input box in w6P:p2 holds a draft/);
+    assert.match(describeAnswer(read.card, read.answer), /but not sent: the inbox could not type it\./);
   });
 
   it('keeps the claim when a second answer to the same version arrives while the send runs', async () => {
@@ -162,8 +162,8 @@ describe('the send rule', () => {
   it('tells the agent a send only when one was recorded', () => {
     const card = { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval] } as never;
     const said = (a: Record<string, unknown>) => describeAnswer(card, a as never);
-    assert.match(said({ values: { approval_0: true }, approvalResults: [{ sentAt: Date.UTC(2026, 11, 12, 7, 12) }] }), /Approval 1 for pane w6P:p2: approved, and the inbox typed your sentence into the pane at 07:12\.$/m);
-    assert.match(said({ values: { approval_0: true }, approvalResults: [{ error: 'the input box holds a draft' }] }), /but not sent: the input box holds a draft/);
+    assert.match(said({ values: { approval_0: true }, approvalResults: [{ sentAt: Date.UTC(2026, 11, 12, 7, 12) }] }), /Approval 1 for pane w6P:p2: approved, and the inbox typed your sentence into the pane at 07:12 UTC\.$/m);
+    assert.match(said({ values: { approval_0: true }, approvalResults: [{ error: 'the input box holds a draft' }] }), /but not sent: the inbox could not type it\./);
     assert.match(said({ values: { approval_0: true }, approvalResults: [{ sendingAt: 1793760000000 }] }), /typing it into the pane now/);
     assert.doesNotMatch(said({ values: { approval_0: true }, approvalResults: [{ sendingAt: 1793760000000 }] }), /recorded no send/);
     assert.match(said({ values: { approval_0: true } }), /recorded no send/);
@@ -189,6 +189,26 @@ describe('the send rule', () => {
         assert.ok(!said.includes(approval.text), said);
         assert.ok(said.includes(`Approval 1 for pane w6P:p2${named}: `), said);
       }
+    }
+  });
+
+  it('says why a send failed in a fixed clause, and gives the raw message to the log and the result alone', async () => {
+    // Each message a sender raises, or a herdr command that failed with the sentence, respaced and cut, in it.
+    const failures = [
+      ['herdr has no pane w6P:p2', 'no pane'],
+      ['the input box in pane w6P:p2 holds a draft you typed, so nothing was sent: send or clear it, then answer again', 'the input box held text'],
+      ['the input box in pane w6P:p2 still shows the approval sent before, so nothing was sent: once it clears, answer again', 'the input box held text'],
+      ['pane w6P:p2 shows no input box, so nothing was sent', 'the inbox could not type it'],
+      ['Command failed: herdr agent prompt w6P:p2 Yes,  push the tag', 'the inbox could not type it'],
+    ] as const;
+    for (const [message, clause] of failures) {
+      const logged: string[] = [];
+      const inbox = new Inbox(new MemoryStorage(), Date.now, new MemoryBlobs(), { approvals: stub(message), notice: (line) => logged.push(line) });
+      inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval] });
+      const answer = await inbox.answer('c1', { values: { approval_0: true }, version: 1, by: owner });
+      assert.deepEqual(answer.approvalResults?.[0], { error: message, version: 1 });
+      assert.ok(logged.some((line) => line.includes(message)), logged.join('\n'));
+      assert.equal(describeAnswer(inbox.getCard('c1'), answer).split('\n').find((l) => l.includes('Approval 1'))?.replace(/^\[\S+\] /, ''), `Approval 1 for pane w6P:p2: approved, but not sent: ${clause}.`);
     }
   });
 

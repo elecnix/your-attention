@@ -13,6 +13,18 @@ const NO_SENDER = 'this inbox does not send approvals: only an inbox on the comp
 
 const asks = (input: unknown): boolean => input !== undefined && input !== null;
 
+/** The refusal of an answer to a version whose sentences the person did not read. The inbox writes it itself. */
+const CHANGED = 'the card changed after you answered it: answer it again to send this';
+
+/** Why a send failed, as the agent's line says it: one of the fixed clauses, with nothing quoted. A sender's message may
+ * quote the sentence, respaced or cut, so no rewrite of it is safe. The raw message goes to the log and the result. */
+function failure(error: string): string {
+  if (error === CHANGED) return CHANGED;
+  if (/^herdr has no pane /.test(error)) return 'no pane';
+  if (/^the input box in pane \S+ (holds a draft|still shows)/.test(error)) return 'the input box held text';
+  return 'the inbox could not type it';
+}
+
 /** What herdr said about a pane, as short strings, or undefined when it said nothing. */
 function cleanPlace(place: unknown): ApprovalPlace | undefined {
   if (!place || typeof place !== 'object') return undefined;
@@ -109,7 +121,7 @@ export const approvals: Capability = {
       const r = results[i];
       if (values[`approval_${i}`] !== true || (r && !('error' in r))) return;
       // The person read other sentences on the version they answered, so the inbox sends none of the new ones.
-      if (version !== card.version) { results[i] = { error: 'the card changed after you answered it: answer it again to send this', version: card.version }; return; }
+      if (version !== card.version) { results[i] = { error: CHANGED, version: card.version }; return; }
       results[i] = { sendingAt: context.now(), version: card.version };
       claimed.push(i);
     });
@@ -130,6 +142,7 @@ export const approvals: Capability = {
             result = { sentAt: context.now() };
           } catch (e) {
             result = { error: e instanceof Error ? e.message : String(e) };
+            context.log(`approval ${i + 1} of card ${card.id} not typed into pane ${a.pane}: ${result.error}`);
           }
           const current = answer.read();
           const claim = current?.approvalResults?.[i];
@@ -154,16 +167,14 @@ export const approvals: Capability = {
     const a = card.approvals[i];
     if (!a) return '';
     const r = answer.approvalResults?.[i];
-    // A failure may quote the sentence, as a command that herdr could not run does, at this version or an earlier one.
+    // The label is the agent's words too, so it is quoted and attributed, and one that holds a sentence is left out.
     const sentences = [card, ...(card.history ?? [])].flatMap((c) => c.approvals ?? []).map((x) => x.text);
-    const unquoted = (text: string): string => sentences.reduce((out, sentence) => out.split(sentence).join('your sentence'), text);
-    // The label is the agent's words too, so it is quoted and attributed, and one that holds the sentence is left out.
-    const named = a.label && unquoted(a.label) === a.label ? ` (your label: ${JSON.stringify(a.label)})` : '';
+    const named = a.label && !sentences.some((sentence) => a.label!.includes(sentence)) ? ` (your label: ${JSON.stringify(a.label)})` : '';
     // Only a recorded send reads as sent: an answer with no result entry says nothing about the pane.
     const done = answer.late ? 'not sent, because the card was closed when the person answered'
       : !answer.values[field] ? 'not approved'
-      : r && 'sentAt' in r ? `approved, and the inbox typed your sentence into the pane at ${new Date(r.sentAt).toISOString().slice(11, 16)}`
-      : r && 'error' in r ? `approved, but not sent: ${unquoted(r.error)}`
+      : r && 'sentAt' in r ? `approved, and the inbox typed your sentence into the pane at ${new Date(r.sentAt).toISOString().slice(11, 16)} UTC`
+      : r && 'error' in r ? `approved, but not sent: ${failure(r.error)}`
       : r && 'sendingAt' in r ? 'approved, and the inbox is typing it into the pane now'
       : 'approved, but the inbox recorded no send';
     return `Approval ${i + 1} for pane ${a.pane}${named}: ${done}.`;

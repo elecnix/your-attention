@@ -35,6 +35,8 @@ export interface Decision {
   by: Caller | undefined;
   machine: Machine;
   now: () => number;
+  /** One line for the inbox's log. */
+  log: (line: string) => void;
 }
 
 /** The stored answer, for an act that records what it did. */

@@ -3495,7 +3495,7 @@ export class Inbox {
     for (const c of this.capabilities) {
       const fields = c.fields(card);
       const given = Object.fromEntries(fields.filter((f) => Object.hasOwn(answer.values, f)).map((f) => [f, answer.values[f]]));
-      const decided = c.decide(card, given, { answer: { version, late: !!late }, before, by: input.by, machine: this.machine, now: this.now });
+      const decided = c.decide(card, given, { answer: { version, late: !!late }, before, by: input.by, machine: this.machine, now: this.now, log: this.notice });
       for (const f of fields) {
         if (Object.hasOwn(decided.values, f)) answer.values[f] = decided.values[f];
         else delete answer.values[f];
