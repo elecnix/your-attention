@@ -25,7 +25,7 @@ export interface SealedStub {
   close(): Promise<void>;
 }
 
-export async function sealedStub(opts: { key: string; sealed?: boolean; relockAfterOpen?: boolean; other428?: boolean; upstream?: string; id?: string; infoDelayMs?: number; unrelatedBeforeLock?: boolean }): Promise<SealedStub> {
+export async function sealedStub(opts: { key: string; sealed?: boolean; relockAfterOpen?: boolean; other428?: boolean; upstream?: string; id?: string; infoDelayMs?: number; unrelatedBeforeLock?: boolean; openToken?: string }): Promise<SealedStub> {
   const sealed = opts.sealed ?? true;
   const sockets = new Set<net.Socket>();
   const streams = new Set<http.ServerResponse>();
@@ -77,6 +77,8 @@ export async function sealedStub(opts: { key: string; sealed?: boolean; relockAf
     if (route === '/v1/info' && !opts.upstream) return json(res, 200, { name: 'your-attention', kind: 'hosted', id: opts.id ?? 'stub', sealed, locked: stub.locked });
     if (route === '/v1/key/open' && req.method === 'POST') {
       if (!sealed) return json(res, 409, { error: 'this inbox is not sealed' });
+      // A token the inbox no longer takes opens nothing, as after an address change that paired it again.
+      if (opts.openToken !== undefined && req.headers.authorization !== `Bearer ${opts.openToken}`) return json(res, 401, { error: 'unknown token' });
       const key = (JSON.parse(body || '{}') as { key?: unknown }).key;
       if (key !== opts.key) return json(res, 403, { error: 'that key is not this inbox\'s' });
       stub.locked = !!opts.relockAfterOpen;

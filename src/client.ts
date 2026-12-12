@@ -199,7 +199,7 @@ export class Client {
   /** The deadline every request without its own signal takes. */
   private readonly deadlineMs: number | undefined;
   /** Every request goes through it, so a sealed inbox that locked opens with the key and the request goes again. */
-  private readonly opener: InboxOpener;
+  private opener: InboxOpener;
 
   /**
    * Move this client to the inbox a config names, for a session that outlives an address change: the inbox rewrites
@@ -212,6 +212,9 @@ export class Client {
     if (config.id !== this.pairedId) return false;
     const urls = [config.url, ...(config.urls ?? [])].map((u) => u.replace(/\/$/, ''));
     if (config.token === this.token && urls.join(',') === this.urls.join(',')) return false;
+    // The opener signs in with this client's token, so a move that also changes the token rebuilds it: otherwise the
+    // next lock would open the inbox with the token it had before, and the inbox would refuse it.
+    if (config.token !== this.token) this.opener = this.opener.withToken(config.token, config.key);
     this.token = config.token;
     this.urls = urls;
     this.url = urls[0] ?? '';

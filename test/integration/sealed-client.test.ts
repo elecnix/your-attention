@@ -117,6 +117,21 @@ test('a message survives a frame between it and the locked frame, and goes again
   }
 });
 
+test('a client that follows an address change opens with the token it moved to', async () => {
+  // The inbox at the new address takes only the token the client followed it with.
+  const moved = await sealedStub({ key: KEY, upstream: h.server.url, openToken: h.agentToken });
+  try {
+    const c = new Client({ url: stub.url, token: 'an-older-token', key: KEY });
+    assert.equal(c.follow({ url: moved.url, token: h.agentToken, key: KEY }), true);
+    moved.lock();
+    // The old token gets 401 on the open, so a request that ends is the proof the opener uses the new one.
+    await c.list();
+    assert.equal(moved.locked, false, 'the request opened the inbox with the token it moved to');
+  } finally {
+    await moved.close();
+  }
+});
+
 test('a locked frame that meets a key the inbox refuses ends the stream with the sentence that says so', async () => {
   const wrong = 'B'.repeat(42) + 'A';
   // Another client opens the inbox, so this one connects without opening it, and meets the lock on its socket.

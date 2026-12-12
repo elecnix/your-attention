@@ -142,6 +142,10 @@ export class InboxOpener {
 
   get hasKey(): boolean { return this.#key !== undefined; }
 
+  /** The opener for another token of the same inbox: an address change that pairs this machine again carries a new
+   * token, and the inbox has one key, so the key stays unless the config brings one. */
+  withToken(token: string, key?: string): InboxOpener { return new InboxOpener(token, key ?? this.#key); }
+
   /** Open the inbox at `url` with the key: 204 opens it, 403 says the key is another inbox's. Callers that meet one
    * lock share one request, so the request has a deadline of its own and no caller's signal: each caller's signal ends
    * only that caller's wait. */
