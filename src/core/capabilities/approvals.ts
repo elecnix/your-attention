@@ -26,8 +26,9 @@ function failure(error: string): string {
   return 'the inbox could not type it';
 }
 
-/** Text as a label is compared with a sentence: without case, and with each run of space as one. */
-const folded = (text: string): string => text.replace(/\s+/g, ' ').trim().toLowerCase();
+/** Text as a label is compared with a sentence: in one Unicode form, without the characters that draw nothing, without
+ * case, and with each run of space as one. A letter of another script that looks the same still differs. */
+const folded = (text: string): string => text.normalize('NFKC').replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '').replace(/\s+/g, ' ').trim().toLowerCase();
 
 /** What herdr said about a pane, as short strings, or undefined when it said nothing. */
 function cleanPlace(place: unknown): ApprovalPlace | undefined {
