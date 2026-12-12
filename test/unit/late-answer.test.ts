@@ -92,7 +92,7 @@ describe('a late answer', () => {
     assert.equal(after?.values['approval_0'], undefined, 'the approval is not kept as approved');
     assert.equal(after?.approvalResults, undefined);
     const ev = answers(heard)[0]!;
-    assert.match(describeAnswer(ev.card, ev.answer), /Approval 1 for pane w6P:p2, "Yes, push it\.": not sent, because the card was closed/);
+    assert.match(describeAnswer(ev.card, ev.answer), /Approval 1 for pane w6P:p2: not sent, because the card was closed/);
   });
 
   it('refuses a sealed value, because the close took the request back and no session would receive it', async () => {

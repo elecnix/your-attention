@@ -146,20 +146,27 @@ export const approvals: Capability = {
   // An approval is a yes or a no, and what became of it: observers may see both.
   redact: (_field, value) => value,
 
+  // The line names the approval by the agent's own label, never by the sentence. The line can reach the session as plain
+  // text, and a model could read its own sentence there as the person speaking.
   describe(card, field, answer) {
     if (!card.approvals?.length) return undefined;
     const i = Number(field.slice('approval_'.length));
     const a = card.approvals[i];
     if (!a) return '';
     const r = answer.approvalResults?.[i];
+    // A failure may quote the sentence, as a command that herdr could not run does, at this version or an earlier one.
+    const sentences = [card, ...(card.history ?? [])].flatMap((c) => c.approvals ?? []).map((x) => x.text);
+    const unquoted = (text: string): string => sentences.reduce((out, sentence) => out.split(sentence).join('your sentence'), text);
+    // The label is the agent's words too, so it is quoted and attributed, and one that holds the sentence is left out.
+    const named = a.label && unquoted(a.label) === a.label ? ` (your label: ${JSON.stringify(a.label)})` : '';
     // Only a recorded send reads as sent: an answer with no result entry says nothing about the pane.
     const done = answer.late ? 'not sent, because the card was closed when the person answered'
       : !answer.values[field] ? 'not approved'
-      : r && 'sentAt' in r ? 'approved, and the inbox typed it into the pane as the person\'s message'
-      : r && 'error' in r ? `approved, but not sent: ${r.error}`
+      : r && 'sentAt' in r ? `approved, and the inbox typed your sentence into the pane at ${new Date(r.sentAt).toISOString().slice(11, 16)}`
+      : r && 'error' in r ? `approved, but not sent: ${unquoted(r.error)}`
       : r && 'sendingAt' in r ? 'approved, and the inbox is typing it into the pane now'
       : 'approved, but the inbox recorded no send';
-    return `Approval ${i + 1} for pane ${a.pane}, "${a.text}": ${done}`;
+    return `Approval ${i + 1} for pane ${a.pane}${named}: ${done}.`;
   },
 
   // A sentence typed into a pane cannot be taken back, and one not typed yet is already on its way.
