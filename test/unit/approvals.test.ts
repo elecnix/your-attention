@@ -120,7 +120,7 @@ describe('the send rule', () => {
     await inbox.answer('c1', { values: { approval_0: true }, version: 1, by: owner });
     const read = events.filter((e) => e.type === 'answer').at(-1);
     assert.ok(read && read.type === 'answer');
-    assert.deepEqual(read.answer.approvalResults?.[0], { error: 'the input box in w6P:p2 holds a draft' });
+    assert.deepEqual(read.answer.approvalResults?.[0], { error: 'the input box in w6P:p2 holds a draft', version: 1 });
     assert.match(describeAnswer(read.card, read.answer), /not sent: the input box in w6P:p2 holds a draft/);
   });
 
@@ -154,6 +154,8 @@ describe('the send rule', () => {
     const latest = inbox.cardDetail('c1').answer!;
     assert.equal(latest.version, 2);
     assert.ok('sentAt' in (latest.approvalResults?.[0] ?? {}), JSON.stringify(latest.approvalResults));
+    assert.equal(latest.approvalResults?.[0]?.version, 2);
+    await inbox.answer('c1', { values: { approval_0: true }, version: 2, by: owner });
     assert.equal(s.sent.length, 1);
   });
 
@@ -185,7 +187,7 @@ describe('the send rule', () => {
   it('records the error when herdr refuses, and sends on the next answer', async () => {
     const failing = stub('the input box in w6P:p2 holds a draft');
     const { answer } = await answered(failing, { approval_0: true });
-    assert.deepEqual(answer?.approvalResults?.[0], { error: 'the input box in w6P:p2 holds a draft' });
+    assert.deepEqual(answer?.approvalResults?.[0], { error: 'the input box in w6P:p2 holds a draft', version: 1 });
     assert.deepEqual(failing.sent, []);
   });
 
@@ -198,6 +200,49 @@ describe('the send rule', () => {
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval] });
     await inbox.answer('c1', { values: { approval_0: true }, version: 2, by: owner });
     assert.equal(s.sent.length, 2);
+  });
+
+  it('keeps no send from an older sentence when a stale tab answers its version again', async () => {
+    const s = stub();
+    const inbox = inboxWith(s);
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval] });
+    await inbox.answer('c1', { values: { approval_0: true }, version: 1, by: owner });
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [{ ...approval, text: 'Yes, push v2.' }] });
+    const answer = await inbox.answer('c1', { values: { approval_0: true }, version: 1, by: owner });
+    assert.match((answer.approvalResults?.[0] as { error: string }).error, /the card changed after you answered it/);
+    assert.equal(s.sent.length, 1);
+    const said = describeAnswer(inbox.getCard('c1'), answer);
+    assert.doesNotMatch(said, /typed it into the pane/);
+  });
+
+  it('sends once when a stale tab answers between two answers to the card as it is', async () => {
+    const s = stub();
+    const inbox = inboxWith(s);
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval] });
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [{ ...approval, text: 'Yes, push v2.' }] });
+    await inbox.answer('c1', { values: { approval_0: true }, version: 2, by: owner });
+    const stale = await inbox.answer('c1', { values: { approval_0: true }, version: 1, by: owner });
+    assert.equal(stale.approvalResults?.[0]?.version, 2, 'the result still says which sentence it is about');
+    await inbox.answer('c1', { values: { approval_0: true }, version: 2, by: owner });
+    assert.deepEqual(s.sent, [['w6P:p2', 'Yes, push v2.']]);
+  });
+
+  it('counts a stored result with no version under the version of the answer that holds it', async () => {
+    const stored = (version: number): Answer => ({ card: 'c1', version, values: { approval_0: true }, comment: '', delivery: 'default', savedAt: 1, deliveredAt: null, readAt: null, forcedAt: null, previous: [], approvalResults: [{ sentAt: 5 }] });
+    const answerAfter = async (revise: boolean) => {
+      const s = stub();
+      const store = new MemoryStorage();
+      const inbox = new Inbox(store, Date.now, new MemoryBlobs(), { approvals: s });
+      inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval] });
+      store.put('answers', 'c1', stored(1));
+      if (revise) inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [{ ...approval, text: 'Yes, push v2.' }] });
+      const answer = await inbox.answer('c1', { values: { approval_0: true }, version: revise ? 2 : 1, by: owner });
+      return { sent: s.sent.length, result: answer.approvalResults?.[0] };
+    };
+    assert.deepEqual(await answerAfter(false), { sent: 0, result: { sentAt: 5, version: 1 } });
+    const revised = await answerAfter(true);
+    assert.equal(revised.sent, 1, 'the new sentence is typed');
+    assert.equal(revised.result?.version, 2);
   });
 
   it('sends nothing when the answer is for an older version of the card', async () => {

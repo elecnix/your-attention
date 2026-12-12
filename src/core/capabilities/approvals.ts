@@ -46,22 +46,24 @@ function clean(input: unknown, kind: string, places?: (ApprovalPlace | undefined
   });
 }
 
-/** What the inbox did with each approval, carried from the answer before this one. A send for this version of the card
- * stays sent, so a second answer never types it again. A claim on its way to a pane stays too while the card asks the
- * same sentence of the same pane, even at a new version: the send it names is still running, and an answer that dropped
+/** What the inbox did with each approval, carried from the answer before this one. A result describes the sentence of
+ * one card version, which it records, and it stays while that is the card's current version, so no answer types that
+ * sentence again. The answers in between do not matter: a stale tab's answer states an old version, and carries the
+ * result on unchanged. A claim on its way to a pane stays too while the card asks the same sentence of the same pane,
+ * even at a new version, and counts under that version: the send it names is still running, and an answer that dropped
  * it would type the sentence a second time and record nothing. */
-function carried(card: Card, before: Answer | undefined, version: number): ApprovalResult[] {
+function carried(card: Card, before: Answer | undefined): ApprovalResult[] {
   if (!before) return [];
-  const asked = before.version !== card.version ? card.history?.find((h) => h.version === before.version)?.approvals : card.approvals;
-  const keepsClaim = (i: number): boolean => {
-    const was = asked?.[i];
+  const keepsClaim = (i: number, version: number): boolean => {
+    const was = (version === card.version ? card : card.history?.find((h) => h.version === version))?.approvals?.[i];
     const now = card.approvals?.[i];
     return !!was && !!now && was.pane === now.pane && was.text === now.text;
   };
   return (before.approvalResults ?? []).map((r, i) => {
     if (!r || 'error' in r) return null;
-    if (before.version === version) return r;
-    return 'sendingAt' in r && keepsClaim(i) ? r : null;
+    const version = r.version ?? before.version;
+    if (version === card.version) return { ...r, version };
+    return 'sendingAt' in r && keepsClaim(i, version) ? { ...r, version: card.version } : null;
   });
 }
 
@@ -95,7 +97,7 @@ export const approvals: Capability = {
     const { version, late } = context.answer;
     // Approvals on a closed card are never sent, so a late answer does not keep any as approved.
     if (late) return { values: {} };
-    const kept = carried(card, context.before, version);
+    const kept = carried(card, context.before);
     const record: Partial<Answer> = kept.some(Boolean) ? { approvalResults: kept } : {};
     const sender = context.machine.type;
     const list = card.approvals;
@@ -107,8 +109,8 @@ export const approvals: Capability = {
       const r = results[i];
       if (values[`approval_${i}`] !== true || (r && !('error' in r))) return;
       // The person read other sentences on the version they answered, so the inbox sends none of the new ones.
-      if (version !== card.version) { results[i] = { error: 'the card changed after you answered it: answer it again to send this' }; return; }
-      results[i] = { sendingAt: context.now() };
+      if (version !== card.version) { results[i] = { error: 'the card changed after you answered it: answer it again to send this', version: card.version }; return; }
+      results[i] = { sendingAt: context.now(), version: card.version };
       claimed.push(i);
     });
     if (!results.some(Boolean)) return { values, record };
@@ -122,7 +124,7 @@ export const approvals: Capability = {
       act: async (answer) => {
         for (const i of claimed) {
           const a = list[i]!;
-          let result: ApprovalResult;
+          let result: { sentAt: number } | { error: string };
           try {
             await sender.send(a.pane, a.text);
             result = { sentAt: context.now() };
@@ -133,7 +135,8 @@ export const approvals: Capability = {
           const claim = current?.approvalResults?.[i];
           if (!current || !claim || !('sendingAt' in claim)) continue;
           const next = [...(current.approvalResults ?? [])];
-          next[i] = result;
+          // The claim says which version's sentence this send is, as an answer saved meanwhile may have moved it on.
+          next[i] = { ...result, version: claim.version ?? card.version };
           answer.write({ ...current, approvalResults: next });
         }
       },
