@@ -18,17 +18,17 @@ import type { SecretSources } from '../core/secret-sources.ts';
 import type { Storage } from '../core/storage.ts';
 import { createHandler, originParam } from '../core/http.ts';
 import { nodeBuild } from './build.ts';
-import type { ApprovalSender, Caller } from '../core/inbox.ts';
+import type { Caller, TypingClient } from '../core/inbox.ts';
 import type { PrivilegedRunner } from '../core/privileged.ts';
 import { instanceName } from '../secrets/registry.ts';
 import { loadMachines, localRunner, MACHINES_FILE, sshRunner } from './privileged.ts';
 import { fileOtpKeys } from './otp-keys.ts';
 import { agentSocket, frameBudget, pageSocket } from '../core/socket.ts';
 import { spawnerSocket } from '../core/spawners.ts';
+import { builtinTyping } from './typing.ts';
 import { guardUpgrade } from './upgrade-socket.ts';
 import { WebSocketServer } from 'ws';
 import { Inbox } from '../core/inbox.ts';
-import { herdrApprovals } from '../integrations/herdr/approve.ts';
 import { focusHerdrPane, focusSessionLink } from '../integrations/herdr/focus.ts';
 import { notifies } from '../../web/queue.js';
 import { homeDir, writePrivate } from './home.ts';
@@ -72,8 +72,8 @@ export interface ServeOptions {
   telemetry?: TelemetryEnv;
   /** Offer usage counts in the terminal the inbox runs in, once. Without it, the page offers them. */
   ask?: (question: string) => Promise<boolean>;
-  /** Types approved sentences into panes. The default runs herdr. */
-  approvals?: ApprovalSender;
+  /** The machine client that types approvals, in place of the built-in one for this computer. */
+  typing?: TypingClient;
   /** How the inbox calls webhooks. Tests take the calls here, since a webhook is https only. */
   fetch?: typeof fetch;
   /** Whether a name resolves to an address the inbox must not call. Tests pass their own; the default asks this
@@ -145,7 +145,7 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
   const home = opts.home ?? homeDir();
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const store = new SqliteStorage(path.join(home, 'inbox.sqlite'));
-  const inbox = new Inbox(store, Date.now, new FileBlobs(path.join(home, 'files')), { build: nodeBuild(), checkDiagram: checkMermaid, checkBody: bodyErrors, fallbackBody, approvals: opts.approvals ?? herdrApprovals(), fetch: opts.fetch, privateAddress: opts.privateAddress ?? askResolver, probeFetch: opts.probeFetch ?? opts.fetch ?? guardedFetch, secretSources: opts.secretSources, privileged: opts.privileged === false ? undefined : opts.privileged ?? defaultRunners(home, log), otpKeys: opts.otpKeys?.(store) ?? fileOtpKeys(home, instanceName()), pushRule: (state, card, collapsed, clock) => notifies(state, card, collapsed, (state.settings || {}).groupBy || 'none', (state.settings || {}).pins || [], clock), notice: (line) => log(line) });
+  const inbox = new Inbox(store, Date.now, new FileBlobs(path.join(home, 'files')), { build: nodeBuild(), checkDiagram: checkMermaid, checkBody: bodyErrors, fallbackBody, typing: opts.typing ?? builtinTyping({ home }), fetch: opts.fetch, privateAddress: opts.privateAddress ?? askResolver, probeFetch: opts.probeFetch ?? opts.fetch ?? guardedFetch, secretSources: opts.secretSources, privileged: opts.privileged === false ? undefined : opts.privileged ?? defaultRunners(home, log), otpKeys: opts.otpKeys?.(store) ?? fileOtpKeys(home, instanceName()), pushRule: (state, card, collapsed, clock) => notifies(state, card, collapsed, (state.settings || {}).groupBy || 'none', (state.settings || {}).pins || [], clock), notice: (line) => log(line) });
   const secret = await localToken(inbox, home, 'owner');
   await localToken(inbox, home, 'agent');
   await localToken(inbox, home, 'extension');
@@ -307,6 +307,9 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
     // net.ipv6.bindv6only. The browser this machine opens needs that address, and the file records the host it bound.
     server.listen({ port: opts.port, host: opts.host, ipv6Only: false }, resolve);
   });
+  // Only the process that holds the port settles what the last one left unfinished, and it does so before it reads a
+  // request.
+  inbox.recoverActs();
   const address = server.address();
   const port = typeof address === 'object' && address ? address.port : opts.port;
   listening = port;

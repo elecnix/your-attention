@@ -1,11 +1,12 @@
 import { expect, test } from '@playwright/test';
+import { sending } from '../unit/typing-fixture.ts';
 import { startInbox, type TestInbox } from './inbox.ts';
 
 let inbox: TestInbox;
 const sent: [string, string][] = [];
 test.beforeAll(async () => {
-  inbox = await startInbox({ approvals: {
-    send: async (pane, text) => { sent.push([pane, text]); },
+  inbox = await startInbox({ typing: {
+    ...sending(async (pane, text) => { sent.push([pane, text]); }),
     describe: async (pane) => (pane === 'w6P:p2' ? { agent: 'claude', title: 'release', tab: 'login fix', workspace: 'DevEx' } : {}),
   } });
 });

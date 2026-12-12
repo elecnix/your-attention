@@ -5,21 +5,22 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { describeAnswer } from '../../src/client.ts';
 import { createHandler } from '../../src/core/http.ts';
-import { Inbox, cardState, type ApprovalSender } from '../../src/core/inbox.ts';
+import { Inbox, cardState, type TypingClient } from '../../src/core/inbox.ts';
 import { newSealKeys } from '../../src/core/sealed.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import type { AgentEvent } from '../../src/core/types.ts';
 import { seal } from '../../web/sealed.js';
 import { agent, owner, postAs } from './fixture.ts';
+import { sending } from './typing-fixture.ts';
 
-function stub(): ApprovalSender & { sent: [string, string][] } {
+function stub(): TypingClient & { sent: [string, string][] } {
   const sent: [string, string][] = [];
-  return { sent, send: async (pane, text) => { sent.push([pane, text]); }, describe: async () => ({}) };
+  return { sent, ...sending(async (pane, text) => { sent.push([pane, text]); }) };
 }
 
-function setup(sender?: ApprovalSender) {
+function setup(sender?: TypingClient) {
   let t = 1000;
-  const inbox = new Inbox(new MemoryStorage(), () => (t += 10), new MemoryBlobs(), sender ? { approvals: sender } : {});
+  const inbox = new Inbox(new MemoryStorage(), () => (t += 10), new MemoryBlobs(), sender ? { typing: sender } : {});
   const heard: AgentEvent[] = [];
   return { inbox, heard, listen: () => inbox.connect(agent, 's1', (ev) => heard.push(ev)) };
 }
@@ -133,7 +134,7 @@ describe('a late answer', () => {
 
   it('goes through the HTTP answer route the page uses, and the route keeps approvals unsent', async () => {
     const sender = stub();
-    const inbox = new Inbox(new MemoryStorage(), Date.now, new MemoryBlobs(), { approvals: sender });
+    const inbox = new Inbox(new MemoryStorage(), Date.now, new MemoryBlobs(), { typing: sender });
     const agentToken = (await inbox.createToken('a', 'agent')).secret;
     const ownerToken = (await inbox.createToken('o', 'owner')).secret;
     const handle = createHandler(inbox);
