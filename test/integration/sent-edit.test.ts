@@ -1,5 +1,5 @@
-// An agent may revise a card the person already answered or that is closed. The card stays in the person's Sent list,
-// so the person is not told and won't answer it again, and the agent hears that with the revision.
+// An agent may revise a closed card nobody answered. Once the person answered, a repost and a patch of the card are
+// refused, and only its pull requests may still change, with a warning that the person won't see the revision.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
