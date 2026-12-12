@@ -501,7 +501,7 @@ test('in focus mode, a note and the lines of a revision\'s changes keep the 72ch
   await page.locator('nav.queue .q', { hasText: 'A card the agent revised' }).click();
   await page.keyboard.press('ControlOrMeta+.');
   await expect(toggle(page)).toHaveAttribute('aria-pressed', 'true');
-  await page.locator('details.changes summary').click();
-  await expect(page.locator('details.changes .add')).toContainText('SQLite with FTS5');
-  expect((await box(page, 'details.changes .add')).width).toBeLessThanOrEqual(72 * ch + 1);
+  await page.locator('.focus-card .changes-mark').click();
+  await expect(page.locator('.changes .add')).toContainText('SQLite with FTS5');
+  expect((await box(page, '.changes .add')).width).toBeLessThanOrEqual(72 * ch + 1);
 });

@@ -152,7 +152,7 @@
      guidance proposal, a pushback's reason and comment, the summary of your answer to the card before this one, a closed
      card's note and your unsent draft. Code and approval sentences keep the column. This is a rule of its own: inside the
      :is() above, these classes would raise the cap above the reset below, and nested lists would stay capped. */
-  body.focus-mode .focus-card :is(.note, details.changes :is(.del, .add), .guidance-diff > div, details.pushback :is(.reason, .comment), .turn .ans),
+  body.focus-mode .focus-card :is(.note, .changes :is(.del, .add), .guidance-diff > div, .pushback :is(.reason, .comment), .turn .ans),
   body.focus-mode :is(.closed-line .o, .dismiss-draft-body, .late-draft-why) { max-width: var(--focus-prose); }
   body.focus-mode .focus-card :is(li, td, th, label) :is(p, ul, ol, blockquote) { max-width: none; }
   @media (max-width: 900px) { body.focus-mode .meta { padding-right: 44px; } }
@@ -392,7 +392,18 @@
   .group-by select { font: inherit; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 2px 4px; }
   /* How triage treated the card: a hollow dot when nothing checked it, one that breathes while an extension checks it,
      filled when something did, red after a bypass. */
-  .triage-dot { width: 17px; height: 17px; padding: 0; border-radius: 50%; box-sizing: border-box; border: 2px solid currentColor; display: inline-flex; align-items: center; justify-content: center; flex: none; cursor: help; }
+  /* The mark is a button: the dot, and beside it the count of pushbacks, in a target wider than the dot. */
+  .triage-mark { display: inline-flex; align-items: center; justify-content: center; gap: 3px; min-width: 28px; min-height: 28px; padding: 0 4px; border: 0; border-radius: 8px; background: none; color: var(--muted); font: inherit; font-size: calc(12px * var(--text-scale)); cursor: pointer; flex: none; }
+  .triage-mark:hover { background: var(--bg); }
+  .triage-mark:focus-visible, .presence-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .head-lead .changes-mark { margin: 0; flex: none; }
+  .head-lead .changes-mark[data-tip]::after { left: 0; transform: none; }
+  /* The presence pill in two words. Its sentence takes a line of its own under the row once the person asks for it. */
+  .presence-pill { position: relative; border: 0; font: inherit; font-size: calc(12px * var(--text-scale)); font-weight: 600; cursor: pointer; }
+  .head-state .presence-why { order: 1; flex-basis: 100%; font-size: calc(13px * var(--text-scale)); color: var(--muted); }
+  .mark-dialog .changes:last-of-type { margin-bottom: 0; }
+  .mark-dialog .changes { overflow-wrap: anywhere; }
+  .triage-dot { width: 17px; height: 17px; padding: 0; border-radius: 50%; box-sizing: border-box; border: 2px solid currentColor; display: inline-flex; align-items: center; justify-content: center; flex: none; }
   .triage-dot::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
   .triage-dot.tone-none { color: var(--muted); }
   .triage-dot.tone-none::before { display: none; }
@@ -543,12 +554,12 @@
   .zoom-close { position: fixed; top: 12px; right: 16px; z-index: 1; background: var(--panel); border-color: var(--line); }
   .markdown blockquote { margin: 0; padding-left: 10px; border-left: 3px solid var(--line); color: var(--muted); }
   .html-card { display: block; width: 100%; height: 360px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
-  details.changes { margin: 0 0 12px; font-size: calc(13px * var(--text-scale)); }
-  details.changes .del { color: var(--bad); white-space: pre-wrap; }
-  details.changes .add { color: var(--ok); white-space: pre-wrap; }
-  details.changes mark { color: inherit; border-radius: 3px; padding: 0 2px; }
-  details.changes .del mark { background: var(--bad-bg); }
-  details.changes .add mark { background: var(--ok-bg); }
+  .changes { margin: 0 0 12px; font-size: calc(13px * var(--text-scale)); }
+  .changes .del { color: var(--bad); white-space: pre-wrap; }
+  .changes .add { color: var(--ok); white-space: pre-wrap; }
+  .changes mark { color: inherit; border-radius: 3px; padding: 0 2px; }
+  .changes .del mark { background: var(--bad-bg); }
+  .changes .add mark { background: var(--ok-bg); }
   .broadcast .field { color: var(--muted); font-size: calc(13px * var(--text-scale)); }
   .broadcast .guidance-diff { background: var(--bg); padding: 10px; border-radius: 8px; margin: 6px 0; font-size: calc(13px * var(--text-scale)); }
   .broadcast .guidance-diff > div { white-space: pre-wrap; }
@@ -568,20 +579,20 @@
   .broadcast .agents .hint { color: var(--muted); font-size: calc(13px * var(--text-scale)); }
   .markdown a, .card-text a, .focus-card label a { color: var(--accent); }
   .card-title { font-size: calc(18px * var(--text-scale)); margin: 4px 0 8px; }
-  details.changes .step { margin: 6px 0; }
-  details.changes .step-head { font-weight: 600; }
-  details.changes .field { color: var(--muted); margin-top: 2px; }
+  .changes .step { margin: 6px 0; }
+  .changes .step-head { font-weight: 600; }
+  .changes .field { color: var(--muted); margin-top: 2px; }
   /* Triage pushback: each reason as the extension wrote it, and the agent's feedback under an accent line, colored by its verdict.
      The triage entry itself hangs behind a left rule, so its words read apart from the card text, and the feedback nests one level in. */
-  details.pushback .step { padding-left: 10px; border-left: 3px solid var(--line); }
-  details.pushback .reason { white-space: pre-wrap; margin-top: 2px; }
-  details.pushback .feedback { margin: 6px 0 0 6px; padding-left: 10px; border-left: 3px solid var(--line); }
-  details.pushback .feedback.agree { border-left-color: var(--ok); }
-  details.pushback .feedback.disagree { border-left-color: var(--bad); }
-  details.pushback .feedback.partly { border-left-color: var(--warn); }
-  details.pushback .feedback .comment { white-space: pre-wrap; }
-  details.pushback .findings { margin: 4px 0 0; padding-left: 18px; }
-  details.pushback .finding-name { font-weight: 600 !important; }
+  .pushback .step { padding-left: 10px; border-left: 3px solid var(--line); }
+  .pushback .reason { white-space: pre-wrap; margin-top: 2px; }
+  .pushback .feedback { margin: 6px 0 0 6px; padding-left: 10px; border-left: 3px solid var(--line); }
+  .pushback .feedback.agree { border-left-color: var(--ok); }
+  .pushback .feedback.disagree { border-left-color: var(--bad); }
+  .pushback .feedback.partly { border-left-color: var(--warn); }
+  .pushback .feedback .comment { white-space: pre-wrap; }
+  .pushback .findings { margin: 4px 0 0; padding-left: 18px; }
+  .pushback .finding-name { font-weight: 600 !important; }
 
   /* Light Gill Sans, a little larger and spaced out, for easier reading. OpenUI sets the font on
      each of its elements, so these rules override it with !important. Code stays monospace.
@@ -792,6 +803,12 @@
     .to-queue { display: block; width: 100%; margin: 0 0 12px; min-height: 40px; }
     /* Each of the card's action icons is a target a thumb can hit. */
     .card-actions .icon-btn { width: 44px; height: 44px; }
+    .head-lead { gap: 4px; }
+    .triage-mark { min-width: 32px; min-height: 44px; }
+    .head-lead .changes-mark { width: 32px; height: 44px; }
+    .head-row.meta .head-state:has(.presence-why) { flex-wrap: wrap; }
+    /* The pill is short, so its target reaches past it above and below. */
+    .presence-pill::after { content: ""; position: absolute; inset: -10px -4px; }
     .head-lead { min-height: 44px; }
     /* On a phone the priority and the icons keep the first line, and the status, the pill and the age take the next. */
     .head-row.meta { flex-wrap: wrap; }

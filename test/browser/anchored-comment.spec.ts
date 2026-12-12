@@ -580,8 +580,8 @@ test('the revision diff and the agent replies take no remark', async ({ page }) 
   await inbox.open(page);
   await focus(page, title);
   // The diff shows the words a revision removed. It opens on a click, as the page draws it.
-  await page.locator('.focus-card details.changes summary').click();
-  await expect(page.locator('.focus-card details.changes[open]')).toBeVisible();
+  await page.locator('.focus-card .changes-mark').click();
+  await expect(page.locator('.focus-card .changes')).toBeVisible();
   await setSelection(page, '.focus-card .changes', 'Ship on Thursday');
   await page.waitForTimeout(400);
   await expect(icon(page)).toHaveCount(0);

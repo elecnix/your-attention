@@ -1,5 +1,5 @@
-// The owner reads, on a card, each time triage pushed back on it and what the agent said about it: a collapsed
-// "Triage pushback" section beside the card's changes.
+// The owner reads, on a card, each time triage pushed back on it and what the agent said about it: in the dialog
+// the triage mark opens.
 import { expect, test } from '@playwright/test';
 import type { HookEvent } from '../../src/core/hooks.ts';
 import { startInbox, type TestInbox } from './inbox.ts';
@@ -8,7 +8,7 @@ let inbox: TestInbox;
 test.beforeAll(async () => { inbox = await startInbox(); });
 test.afterAll(async () => { await inbox.close(); });
 
-test('a card triage sent back shows the reason and the agent\'s feedback, collapsed until the owner opens it', async ({ page }) => {
+test('a card triage sent back shows the reason and the agent\'s feedback once the owner opens its triage history', async ({ page }) => {
   const core = inbox.server.inbox;
   const calls: Extract<HookEvent, { hook: 'card.created' }>[] = [];
   const ext = await core.createToken('triage', 'extension');
@@ -23,10 +23,10 @@ test('a card triage sent back shows the reason and the agent\'s feedback, collap
 
   await inbox.open(page);
   await page.locator('.q', { hasText: 'Retry the nightly export?' }).click();
-  const section = page.locator('.focus-card details.pushback');
-  await expect(section.locator('summary')).toHaveText('Triage pushback (1), agent feedback on 1');
-  await expect(section.locator('.reason')).toBeHidden();
-  await section.locator('summary').click();
+  const section = page.locator('.focus-card .pushback');
+  await expect(section).toHaveCount(0);
+  await page.locator('.focus-card .triage-mark').click();
+  await expect(section.locator('.pushback-count')).toHaveText('Triage pushback (1), agent feedback on 1');
   await expect(section.locator('.step-head')).toContainText('Version 1: triage sent it back');
   await expect(section.locator('.reason')).toHaveText('The card states no goal, and the option Keep paging has no description.');
   await expect(section.locator('.feedback.partly .field')).toContainText('The agent partly agrees');
@@ -34,9 +34,9 @@ test('a card triage sent back shows the reason and the agent\'s feedback, collap
   await expect(section.locator('.findings li')).toHaveText(['Finding 1: disagrees. The title says it.', 'Finding 2: agrees']);
 });
 
-// The expanded triage entry hangs behind a left rule, as the agent's feedback does, so the triage's words read apart
+// Each triage entry hangs behind a left rule, as the agent's feedback does, so the triage's words read apart
 // from the card's own text and the two levels nest on the left.
-test('the expanded triage entry hangs behind a left rule, and the agent feedback nests inside it', async ({ page }) => {
+test('each triage entry hangs behind a left rule, and the agent feedback nests inside it', async ({ page }) => {
   const core = inbox.server.inbox;
   const calls: Extract<HookEvent, { hook: 'card.created' }>[] = [];
   const ext = await core.createToken('triage-rule', 'extension');
@@ -48,8 +48,8 @@ test('the expanded triage entry hangs behind a left rule, and the agent feedback
 
   await inbox.open(page);
   await page.locator('.q', { hasText: 'Trim the log retention?' }).click();
-  const section = page.locator('.focus-card details.pushback');
-  await section.locator('summary').click();
+  await page.locator('.focus-card .triage-mark').click();
+  const section = page.locator('.focus-card .pushback');
   const step = section.locator('.step').first();
   expect(await step.evaluate((el) => getComputedStyle(el).borderLeftWidth)).toBe('3px');
   const [reason, feedback] = await Promise.all([section.locator('.reason').boundingBox(), section.locator('.feedback').boundingBox()]);

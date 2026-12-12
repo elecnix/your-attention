@@ -3,7 +3,8 @@
 import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api, h, notify, report, store, time, unlockToken, withUnlock } from './env.js';
 import { PasskeyForm, PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
-import { ImageZoomHost, ResumeSetting, StartLine, OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardHeader, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState, waitingAnswer } from './components.js';
+import { ImageZoomHost, ResumeSetting, StartLine, OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardHeader, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardView, ClosedCard, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, waitingAnswer } from './components.js';
+import { CardMarks, PresencePill } from './card-marks.js';
 import { after, agentName, beside, buildQueue, drawnCards, groupByFits, handedOver, movePin, notifies, reassignments, samePin, SECTION_ID, withMoves } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
 import { sweepNotices } from './push.js';
@@ -423,9 +424,9 @@ export function App() {
 
   React.useEffect(() => {
     const back = () => { const id = cardInAddress(); setCleared(!id && !!(history.state && history.state.cleared)); pinnedRef.current = id; setFocus(id); };
-    // Escape in a field belongs to the field, so a half-typed answer stays on screen.
+    // Escape in a field belongs to the field, so a half-typed answer stays on screen. Escape in a dialog closes the dialog.
     const escape = (e) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || inField(e.target)) return;
+      if (e.key !== 'Escape' || e.defaultPrevented || inField(e.target) || e.target.closest?.('dialog')) return;
       // In focus mode, Escape ends focus and leaves the card on screen. A second Escape clears the pane.
       if (focusModeRef.current) { leaveFocusRef.current(); return; }
       // The sign-in token or code stays in the address until the sign-in request has used it.
@@ -1060,8 +1061,6 @@ export function App() {
     // A card the state leaves out has its state in its own copy.
     const s = st(current) || detail.state;
     const pres = presenceOf(current, state);
-    // The state carries only the triage state on each card summary, so the badge reads the full card the pane loaded.
-    const [triageTone, triageWhy] = triageState(detail.card);
     const prevDetail = current.follows ? details.get(byId[current.follows]) : undefined;
     const prev = prevDetail && prevDetail.card;
     const texts = [current.text, current.recommendation, ...current.replies.map((r) => r.text), prev && prev.text];
@@ -1087,14 +1086,14 @@ export function App() {
       h(CardHeader, { key: `head:${current.id}`, card: current, state, lead: h(React.Fragment, null,
         h('span', { className: `prio ${levelOf(current)}`, title: (levels.find((l) => l.id === levelOf(current)) || {}).definition }, label(levelOf(current))),
         current.asked && askedChip(),
-        // The tone is namespaced: a bare `done` picked up the app's own `.done` panel rule and its 24px padding.
-        h('span', { className: `triage-dot tone-${triageTone}`, title: triageWhy, role: 'img', 'aria-label': triageWhy })),
+        // The state carries only the triage state on each card summary, so the mark reads the full card the pane loaded.
+        h(CardMarks, { card: current, loaded: detail.card })),
         status: h(React.Fragment, null,
         current.status && h('span', { className: 'status' }, current.status),
         // An orphaned card's one notice is its presence pill, which says both that the session is not connected
         // and that another session can take the card.
         STATE_LABEL[s] && ['in-triage', 'held'].includes(s) && h('span', { className: 'status warn' }, STATE_LABEL[s]),
-        pres && !current.archivedAt && h('span', { className: `pill small ${pres[0]}` }, pres[1])),
+        pres && !current.archivedAt && h(PresencePill, { pres })),
         focusToggle: h(FocusToggle, { on: !!focusMode, arrived: arrived.length, onToggle: () => toggleFocusRef.current() }),
         // A card on screen goes to an agent the person picks, whatever state it is in. A forward sends a copy, so it
         // changes nothing about the card and every card that shows it offers one. A hand-over moves the card itself: a
@@ -1123,6 +1122,10 @@ export function App() {
         h('div', { className: 'note reassigned', key: `reassigned-${r.at}` }, `${r.text} · ${time(r.at)}`),
         r.note && h('div', { className: 'note hand-over-note-text', key: `hand-over-note-${r.at}` }, r.note),
       ]),
+      // A name this card asks for that its agent already holds from another card: a value sent here replaces that one, and
+      // the person reads so above the form rather than learning it from the agent's next command.
+      !a && !current.archivedAt && (current.replaces || []).map((r) => h('div', { key: `replaces-${r.secret.id}`, className: 'note warn', role: 'note' },
+        `The agent already holds ${r.secret.name} from "${(state.cards.find((c) => c.id === r.secret.card) || {}).title || r.secret.card}", until ${new Date(r.secret.expiresAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}. A value you send here replaces it.`)),
       after && h('div', { className: 'chain' }, 'Followed by ', h('a', { onClick: () => open(after.id) }, after.title)),
       // Replies agents sent before linked follow-ups stay on the card. No new reply can appear: a follow-up is a card that follows this one.
       current.replies.slice().reverse().map((r) => h('div', { className: 'reply-msg', key: r.at }, h('b', null, `Agent reply · ${time(r.at)}`), h(LinkedText, { ...links, text: r.text, diagrams: false }))),
@@ -1139,14 +1142,8 @@ export function App() {
       // When it names one of the options, it sits inside that option instead, so the card says it once.
       current.recommendation && !recommendedOptions(current).inside && h('div', { className: 'recommendation' }, h('strong', { className: 'label' }, 'Recommendation'), recommendationText(current.recommendation)),
       current.attachments && h(Attachments, { files: current.attachments, card: current.id }),
-      h(Changes, { card: current }),
-      h(TriagePushback, { card: current }),
       // Approvals on a closed card are never sent, so a card closed before a live answer offers none.
       current.approvals && current.approvals.length > 0 && !(current.closed && (!a || a.late)) && h(Approvals, { card: current, answer: a, picks: picksOf(current), onToggle: (i, on) => toggleApproval(current, i, on) }),
-      // A name this card asks for that its agent already holds from another card: a value sent here replaces that one, and
-      // the person reads so above the form rather than learning it from the agent's next command.
-      !a && !current.archivedAt && (current.replaces || []).map((r) => h('div', { key: `replaces-${r.secret.id}`, className: 'note warn', role: 'note' },
-        `The agent already holds ${r.secret.name} from "${(state.cards.find((c) => c.id === r.secret.card) || {}).title || r.secret.card}", until ${new Date(r.secret.expiresAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}. A value you send here replaces it.`)),
       // The remarks on the card's text, each under the words it quotes, so the person sees what the answer will carry before
       // the form that sends it. The icon they add one with is drawn over the selection itself.
       h(Anchors, { key: `anchors:${current.id}`, card: current, boxRef: cardBoxRef, sent: a ? a.comments : undefined, resetAt: a ? a.savedAt : 0, enabled: !current.archivedAt && !current.broadcast && current.closed?.kind !== 'dismissed' }),

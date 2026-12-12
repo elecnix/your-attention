@@ -10,7 +10,7 @@ import { highlightCode } from './highlight.js';
 import { copyText, installCopy } from './copy.js';
 import { groupCode, readSignIn } from './sign-in.js';
 import { imageSize, naturalSize, zoomSize, zoomedSvg } from './zoom.js';
-import { CEILINGS, DEFAULT_CEILING, clock, DISMISS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, sealedNowhere, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
+import { CEILINGS, DEFAULT_CEILING, FEEDBACK_WORD, clock, DISMISS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, sealedNowhere, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
 
 import { agentName, pickerName, cardOrigin, presenceOf, splitPath, triageState, waitingAnswer } from './queue.js';
 import { canStart, startLine } from './start-line.js';
@@ -1770,8 +1770,8 @@ const marked = (words) => words.map(([w, changed], k) => (changed && w.trim() ? 
 export function Changes({ card }) {
   const steps = changeSteps(card);
   if (!steps.length) return null;
-  return h('details', { className: 'changes' },
-    h('summary', null, steps.length === 1 ? 'What changed in the last edit' : `What changed, edit by edit (${steps.length} edits)`),
+  return h('div', { className: 'changes' },
+    steps.length > 1 && h('p', { className: 'muted' }, `Edit by edit (${steps.length} edits)`),
     steps.map((s) => h('div', { key: s.version, className: 'step' },
       h('div', { className: 'step-head' }, `Version ${s.version}`),
       s.fields.map((f) => h('div', { key: f.label },
@@ -1780,16 +1780,13 @@ export function Changes({ card }) {
         f.added.map((l, i) => { const w = i < f.removed.length && wordDiff(f.removed[i], l); return h('div', { key: `a${i}`, className: 'add' }, '+ ', w ? marked(w.add) : l); }))))));
 }
 
-const FEEDBACK_WORD = { agree: 'agrees', disagree: 'disagrees', partly: 'partly agrees' };
-
-// Each time triage pushed back on the card, the reason it gave and what the agent said about it, collapsed until the
-// person opens it. The agent's feedback is how the person tunes the gate, so it sits beside the reason it answers.
+// Each time triage pushed back on the card, the reason it gave and what the agent said about it. The agent's feedback is how the person tunes the gate, so it sits beside the reason it answers.
 export function TriagePushback({ card }) {
   const list = card.pushback || [];
   if (!list.length) return null;
   const answered = list.filter((p) => p.feedback).length;
-  return h('details', { className: 'changes pushback' },
-    h('summary', null, `Triage pushback (${list.length})${answered ? `, agent feedback on ${answered}` : ''}`),
+  return h('div', { className: 'changes pushback' },
+    h('p', { className: 'pushback-count' }, `Triage pushback (${list.length})${answered ? `, agent feedback on ${answered}` : ''}`),
     list.map((p) => h('div', { key: pushbackKey(p), className: 'step' },
       h('div', { className: 'step-head' }, `Version ${p.version}: ${p.by} ${p.kind === 'advice' ? 'passed it with advice' : 'sent it back'} at ${time(p.at)}`),
       h('div', { className: 'reason' }, p.reason),

@@ -1,6 +1,7 @@
 // The open card's header in three rows: the card's state with its group of action icons, who sent it, and its own tags.
 // Each story is one kind of card, so the icons it offers differ: a card from a herdr pane offers all three, a blocked
 // card only Forward, a system card none, and a cleared card only Open session.
+import { CardMarks, PresencePill } from '../card-marks.js';
 import { CardHeader } from '../components.js';
 import { ICONS, h } from '../env.js';
 import { card, mount } from './render.js';
@@ -15,8 +16,8 @@ const focusToggle = h('button', { type: 'button', className: 'icon-btn focus-tog
   h('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, ICONS.focus.map((d) => h('path', { key: d, d }))));
 const lead = h('span', { style: { display: 'contents' } },
   h('span', { className: 'prio now' }, 'Decide now'),
-  h('span', { className: 'triage-dot tone-done', role: 'img', 'aria-label': 'Triage passed this card' }));
-const status = (pill) => pill && h('span', { className: 'pill small on' }, pill);
+  h(CardMarks, { card: card({ version: 2, history: [{ version: 1, title: 'Which layout?', at: 0 }] }), loaded: { triage: { state: 'passed', by: 'triage' } } }));
+const status = (pill) => pill && h(PresencePill, { pres: ['on', pill] });
 
 const header = (c, opts) => mount(h(CardHeader, {
   card: c, state: state(c), lead, status: status(opts.pill ?? 'Connected'), focusToggle, onMoved: () => {},
