@@ -720,6 +720,8 @@ describe('the example triage agent reads its local config', () => {
     // the mark itself, as `- <label> (recommended)`, so a model never has to infer it from the recommendation.
     assert.ok(fence.includes("An option is marked recommended when its line in the options reads `- <label> (recommended)`, which is what the agent's `recommended: true` flag renders to, and the flag alone marks it."), 'step 5 names the mark the card text carries');
     assert.ok(fence.includes("A recommendation whose text begins with the option's label marks it too, and that is another way to write it, never a requirement."), 'step 5 calls the label-leading recommendation an alternative');
+    assert.ok(fence.includes("7. Check that the card never asks the person to type, paste or send a message in an agent's session or pane, or to press a key there."), 'a step sends back a card that asks the person to type in a pane');
+    assert.ok(fence.includes('8. Answer COMPLETE only if every check passes.'), 'the last step follows it');
     // The parts list a strict reviewer reads first has to accept the same two forms, or a card marked by the label alone
     // passes step 5 and fails the definition above it.
     assert.ok(fence.includes("- A recommendation, when the card offers more than one option: which option the agent picks, marked either by its line in the options ending in `(recommended)` or by a recommendation that begins with that option's label, and the reasons for it."), 'the completeness bullet accepts both marks');
@@ -744,9 +746,9 @@ describe('the example triage agent reads its local config', () => {
     const fence = /```text\n([\s\S]*?)\n```/.exec(fs.readFileSync(CARD_PROMPT, 'utf8'))?.[1] ?? '';
     for (const part of ['VERDICT: COMPLETE | MISSING_CONTEXT', 'RATIONALE:', 'CLARIFYING_QUESTIONS:', 'recommendation', 'what this agent does', 'in brackets', '{{reader}}', 'The evidence behind the recommendation', 'in either order', 'the first two sentences', 'each question states its own change', 'only further down', 'the problem it fixes', 'Never ask for a separate goal sentence', 'except the opening that step 1 checks', 'step 3 still checks that it says why', 'such as "- [3] What does this agent do']) assert.ok(fence.includes(part), part);
     for (const gone of ['Names the reader already knows', 'a name the card itself makes up', 'Every other proper name passes']) assert.ok(!fence.includes(gone), gone);
-    // The steps run from 1 to 7 with no gap, and every step a sentence names exists.
-    assert.deepEqual([...fence.matchAll(/^(\d+)\. /gm)].map((m) => Number(m[1])), [1, 2, 3, 4, 5, 6, 7]);
-    for (const m of fence.matchAll(/step (\d+)/g)) assert.ok(Number(m[1]) <= 7, m[0]);
+    // The steps run from 1 to 8 with no gap, and every step a sentence names exists.
+    assert.deepEqual([...fence.matchAll(/^(\d+)\. /gm)].map((m) => Number(m[1])), [1, 2, 3, 4, 5, 6, 7, 8]);
+    for (const m of fence.matchAll(/step (\d+)/g)) assert.ok(Number(m[1]) <= 8, m[0]);
   });
 
   // Agents rated 465 pushbacks, and most of the ones they disputed were lessons, reports and slides judged as decisions.
@@ -757,7 +759,7 @@ describe('the example triage agent reads its local config', () => {
     assert.ok(fence.includes('First, decide what the card asks of the person.'), 'the kind of card comes first');
     assert.ok(fence.includes('- A decision card asks the person to choose between courses of action'), 'a decision card is defined');
     assert.ok(fence.includes('- An information card tells the person something: a lesson, a report, a status'), 'an information card is defined');
-    assert.ok(fence.includes('Judge an information card on that alone, skip steps 1 to 6'), 'an information card skips the decision steps');
+    assert.ok(fence.includes('Judge an information card on that alone, skip steps 1 to 7'), 'an information card skips the decision steps');
     assert.ok(fence.includes('a quiz with a marked answer is no quiz'), 'a quiz needs no recommended answer');
     assert.ok(fence.includes('A section "Body (OpenUI)" is the source of a form the page draws, and it is part of the card'), 'a form in the body counts as questions and options');
     assert.ok(fence.includes('never ask for a fact the card says nobody has'), 'evidence the card says does not exist is not asked for');
