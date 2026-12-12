@@ -11,7 +11,7 @@ const ORIGIN = { harness: 'claude-code', session: 's-demo', name: 'main-9c', han
 const state = (c) => ({ cards: [c], presence: { [c.agent]: { agent: c.agent, online: true, lastSeen: Date.now(), origin: c.origin } } });
 
 // The focus toggle as the page draws it, which lives with the page's own state.
-const focusToggle = h('button', { type: 'button', className: 'icon-btn focus-toggle', title: 'Turn on focus mode', 'aria-label': 'Turn on focus mode', 'aria-pressed': false },
+const focusToggle = h('button', { type: 'button', className: 'icon-btn focus-toggle', 'data-tip': 'Turn on focus mode', 'aria-label': 'Turn on focus mode', 'aria-pressed': false },
   h('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, ICONS.focus.map((d) => h('path', { key: d, d }))));
 const lead = h('span', { style: { display: 'contents' } },
   h('span', { className: 'prio now' }, 'Decide now'),

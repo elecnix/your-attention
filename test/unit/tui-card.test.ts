@@ -379,6 +379,14 @@ describe('Markdown in the card pane', () => {
     assert.match(text, /Its source:\n│ sequenceDiagram\n│   A->>B: hi/);
   });
 
+  it('shows an Image as its alt text and the name of the attachment it draws, and an address as a link', () => {
+    const t = setup(card({ id: 'im', title: 'Scan', attachments: [{ name: 'repo-qr.png', type: 'image/png', id: 'f1' }], body: 'root = Card([qr, web])\nqr = Image("QR code for the repository", "repo-qr.png", 240)\nweb = Image("A chart", "https://example.com/chart.png")' }));
+    const text = t.text();
+    assert.match(text, /\[image\] QR code for the repository \(repo-qr\.png\)/);
+    assert.match(text, /\[image\] A chart/);
+    assert.doesNotMatch(text, /\(https:\/\/example\.com/, 'an address is a link, not a name');
+  });
+
   it('drops a pick for a question a revision removed, and stores no day the calendar lacks', () => {
     const t = setup(card({ id: 'rev', title: 'Rev', questions: [{ question: 'One?', options: [{ label: 'a' }] }], body: 'root = Card([f])\nf = Form("f", b, [fc])\nb = Buttons([])\nfc = FormControl("When?", DatePicker("when"))' }));
     t.view.store.set('f', 'q1', 'gone');
