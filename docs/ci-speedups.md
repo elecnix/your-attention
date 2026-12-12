@@ -17,14 +17,14 @@ The other workflows are not a factor. For pull requests, `dupdelta` takes a medi
 
 ### Time per job
 
-Wall time of successful jobs, in minutes. The Windows shard rows come from two runs and the other rows from 18.
+Wall time of successful jobs, in minutes. The Windows shard rows come from two runs and the other rows from 18. A shard row is the slower of the two runs, because the heavy shard changes index between runs, so the three rows do not describe one shard each.
 
 | Job | Median | Worst |
 | -- | -- | -- |
 | `test (unit, windows-latest)` before the split | 17.2 | 19.4 |
-| `test (unit, windows-latest)` shard 1/3 | 7.7 | 7.7 |
-| `test (unit, windows-latest)` shard 3/3 | 7.0 | 7.0 |
-| `test (unit, windows-latest)` shard 2/3 | 2.1 | 2.1 |
+| `test (unit, windows-latest)` slowest shard of three | 7.7 | 7.7 |
+| `test (unit, windows-latest)` second shard of three | 7.0 | 7.0 |
+| `test (unit, windows-latest)` quickest shard of three | 2.1 | 2.1 |
 | `browser` | 8.9 | 10.5 |
 | `test (unit, macos-latest)` | 6.9 | 8.4 |
 | `test (unit, ubuntu-latest)` | 3.5 | 4.2 |
@@ -69,7 +69,7 @@ The slowest files locally are `triage-example` (11 s), `otp` (9), `secret-delive
 Savings are minutes off the critical path of one run unless the item says otherwise. This is a public repository, so GitHub-hosted minutes are free and a shard adds nothing to the bill. A shard does repeat the setup of 40 to 60 seconds.
 
 1. **Shard the browser tier three ways.** Saves about 4.5 minutes. Playwright has `--shard=n/3` built in, and 572 tests on two workers take 7.2 minutes. Each shard would take about 2.5 minutes of tests plus 55 seconds of setup, so the job drops from 8.5 to about 4. A `browser` gate job, shaped like `test-unit-windows-gate`, keeps the required check name. Risk: low. Each spec opens its own inbox, so specs don't share state. `teardown.ts` and `check:secrets` run once per shard, because each shard is a full job. Every spec still runs once, as Playwright guarantees for a shard set, so the proof is the same.
-2. **Balance the Windows shards by measured time.** Saves about 3 minutes on the heaviest shard, from 7.7 to about 4.5 minutes. Keep a checked-in table of seconds per unit file and fall back to file size for a file the table lacks. A test fails when the table misses a file, and a script regenerates it. Risk: low, because the split is still deterministic and runs each file once. This item alone does not shorten the run, because `browser` finishes last, so its value shows after item 1. It also reduces the odds that `main` hits the 20-minute cap again.
+2. **Balance the Windows shards by measured time (tried, and it did not work).** Saves about 3 minutes on the heaviest shard, from 7.7 to about 4.5 minutes. Keep a checked-in table of seconds per unit file and fall back to file size for a file the table lacks. A test fails when the table misses a file, and a script regenerates it. Risk: low, because the split is still deterministic and runs each file once. This item alone does not shorten the run, because `browser` finishes last, so its value shows after item 1. It also reduces the odds that `main` hits the 20-minute cap again.
 3. **Split the macOS unit tier in two shards behind a gate job.** Saves about 3 minutes, from 7.4 to about 4.3. The ruleset requires `test (unit, macos-latest)`, so a gate keeps that name, as #555 did for Windows. Risk: the macOS runner pool queued two jobs for 81 and 196 seconds in one run, and a second macOS job adds a second chance to wait. What the tests prove does not change.
 4. **Add `cancel-in-progress` to `dupdelta.yml`.** Doesn't shorten the wait for the author, and frees a runner when a push replaces a run. The other pull request workflows have it already. Risk: none.
 5. **Cache `node_modules` on the sharded and macOS jobs.** Saves 10 to 25 seconds a job, so at most half a minute on the critical path. The `npm ci` step takes 35 seconds on Windows. Restoring `node_modules` on Windows can be slower than it is worth, because small files restore slowly there. Risk: a stale tree if the key misses a native build input. I rank it low and would not do it before measuring items 1 to 3.
@@ -102,7 +102,7 @@ The cause is not Windows Defender. A sampler on the three shards of run 48859151
 
 The finding is a long-lived Windows test process of about 65 files, whose slowness moves between runs and never appears in short processes. Its cause is unknown. The pull request that runs the Windows tier as twelve groups of about sixteen files tests that finding, and it reports its own numbers.
 
-Until the Windows split changes, a run takes about 6 to 7 minutes, the time of the one slow Windows shard.
+Until the Windows split changes, a run takes about 8 to 9 minutes, as the two measured runs did, because the slow Windows shard takes 6.7 to 7.8 minutes and the other jobs add their setup around it.
 
 ## Estimate before the runs
 
