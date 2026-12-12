@@ -1,5 +1,10 @@
 // The Claude Code channel asks an inactive session for a card at 2, 5 and 10 minutes of the schedule, timed from the
 // stretch the Stop hook writes. A minute lasts 200 ms here, so the asks land at 400, 1000 and 2000 ms.
+//
+// test/unit/card-asks.test.ts proves the schedule to the millisecond on a fake clock. Here each ask also waits for the
+// channel to list the session's cards over HTTP and for its notice to cross the MCP pipe, and a loaded runner holds either
+// back for seconds: a Windows runner once delivered the 10 minute ask at 25. So every check bounds an ask from below,
+// where a timer never fires early, and finds an ask that should not come by counting, never by an upper bound on time.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -52,9 +57,9 @@ describe('the channel asks an inactive session for a card', () => {
     await until(() => asks.length === 3 || undefined, 5000);
     askAnswered();
     const minutes = asks.map((t) => (t - since) / MINUTE);
-    assert.ok(minutes[0]! >= 2 && minutes[0]! < 4, `the first ask at 2 minutes, not ${minutes[0]}`);
-    assert.ok(minutes[1]! >= 5 && minutes[1]! < 7, `the second ask at 5 minutes from the start, not ${minutes[1]}`);
-    assert.ok(minutes[2]! >= 10 && minutes[2]! < 12, `the third ask at 10 minutes from the start, not ${minutes[2]}`);
+    assert.ok(minutes[0]! >= 2, `the first ask at 2 minutes, not ${minutes[0]}`);
+    assert.ok(minutes[1]! >= 5, `the second ask at 5 minutes from the start, not ${minutes[1]}`);
+    assert.ok(minutes[2]! >= 10, `the third ask at 10 minutes from the start, not ${minutes[2]}`);
     await sleep(MINUTE * 4);
     assert.equal(asks.length, 3, 'no fourth ask');
     fs.rmSync(file, { force: true });
@@ -89,8 +94,11 @@ describe('the channel asks an inactive session for a card', () => {
     const res = await h.owner('POST', '/v1/send', { agent: `claude:${SESSION}`, text: 'Carry on with the migration.' });
     assert.equal(res.status, 201);
     await until(() => !fs.existsSync(file) || undefined);
-    await sleep(MINUTE * 6);
-    assert.equal(asks.length, 0);
+    // A runner that held the test back past the 2 minute mark lets that ask out before the card arrives, so the check
+    // counts from the moment the card ended the stretch, through its 5 and 10 minute marks.
+    const before = asks.length;
+    await sleep(MINUTE * 10);
+    assert.equal(asks.length, before, 'no ask after the card the person sent');
     // The session showed the card, so it acknowledges it. Without that, the inbox sends the card again when the channel
     // restarts, and the card's arrival ends the stretch the restart below carries.
     const { id } = (await res.json()) as { id: string };
@@ -121,7 +129,7 @@ describe('the channel asks an inactive session for a card', () => {
     const ready = (Date.now() - since) / MINUTE;
     await until(() => asks.length === 1 || undefined, 5000);
     const minute = (asks[0]! - since) / MINUTE;
-    assert.ok(minute >= 5 && minute < Math.max(5, ready) + 2, `the restarted channel asks at 5 minutes, or once it is up at ${ready}, not ${minute}`);
+    assert.ok(minute >= 5, `the restarted channel asks at 5 minutes, or once it is up at ${ready}, not ${minute}`);
     // One ask covers every delay that passed: the 5 minute one, and the 10 minute one too on a slow start. The channel
     // counts them at its own instant and the harness records the ask a moment later, so an ask that lands within one
     // delay of a boundary can carry the count from either side of it.

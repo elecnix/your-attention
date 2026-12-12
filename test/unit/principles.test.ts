@@ -6,14 +6,17 @@ import { describe, it } from 'node:test';
 import { check, principleHeadings } from '../../scripts/check-principle-links.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
-const core = fs.readdirSync(path.join(ROOT, 'src/core')).filter((f) => f.endsWith('.ts'));
+const core = fs.readdirSync(path.join(ROOT, 'src/core'), { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.ts'));
 const read = (f: string): string => fs.readFileSync(path.join(ROOT, 'src/core', f), 'utf8');
 
 describe('principles', () => {
   it('the core uses web standards only', () => {
     for (const f of core) {
       const imports = [...read(f).matchAll(/from '([^']+)'/g)].map((m) => m[1] ?? '');
-      for (const i of imports) assert.ok(i.startsWith('./'), `${f} imports ${i}: the core may import only other core files`);
+      for (const i of imports) {
+        const inside = /^\.\.?\//.test(i) && !path.relative('src/core', path.join('src/core', path.dirname(f), i)).startsWith('..');
+        assert.ok(inside, `${f} imports ${i}: the core may import only other core files`);
+      }
       assert.doesNotMatch(read(f), /\b(process|Buffer|require)\b[.(]/, `${f} uses a Node global`);
     }
   });
@@ -92,7 +95,7 @@ describe('principles', () => {
     // they cannot place, and a session in a herdr pane is one click away even when it posted no card.
     const panel = fs.readFileSync(path.join(ROOT, 'web/components.js'), 'utf8');
     const form = /export function BroadcastForm[\s\S]*?\n}\n/.exec(panel)?.[0] ?? '';
-    assert.match(form, /agentName\(a, cards, presence\)/, 'a row reads its name from presence, then from the cards, then the id');
+    assert.match(form, /pickerName\(a, cards, presence\)/, 'a row reads its name from presence, then from the cards, then the id');
     assert.match(form, /https:\/\/herdr\.invalid\/v1\/pane\/\$\{pane\}/, 'a row of a session in a pane opens that pane');
   });
 
@@ -108,7 +111,7 @@ describe('principles', () => {
     // DP43: a card shows the session name and where it runs, and the list the person picks from names the same
     // session the same way. Most sessions have posted no card, so a list that read only cards named them by an id.
     const list = fs.readFileSync(path.join(ROOT, 'web/agents.js'), 'utf8');
-    assert.match(list, /name: agentName\(id, cards, presence\)/, 'a row reads its name from presence, then from the cards, then the id');
+    assert.match(list, /name: pickerName\(id, cards, presence\)/, 'a row reads its name from presence, then from the cards, then the id');
     assert.doesNotMatch(list, /reported\.name/, 'no other rule names a row');
   });
 
