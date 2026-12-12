@@ -138,6 +138,12 @@ A hosted inbox may keep its storage sealed under one key, `K`, which its clients
 
 The inbox holds `K` in memory for as long as it stays awake. The platform evicts an idle object after about 10 seconds, so the inbox locks after each burst of activity, and a restart locks it too. Locking drops the key, the keys derived from it and every opened row. An open costs almost nothing, because it doesn't open a row. Each request opens the rows it reads, which stay in memory until the inbox locks, and a list opens its whole collection the first time. The search index builds at the first search.
 
+### The key in the page
+
+The page reads `K` from the `k` parameter after the `#`, and accepts only canonical base64url. At sign-in it removes `signin` and `token` from the fragment and keeps `k`, so a reload or a bookmark of the address opens the inbox. It also keeps `K` in the browser's `localStorage`, under `ya-key:<page path>`, one entry for each inbox address. A browser that has the key and opens the address without `k` puts it back with `replaceState`. Only clearing the site's data in the browser removes that entry, and the browser then shows the sealed screen until someone gives it the full address.
+
+So `K` stays on the person's device, in the browser's history and in its storage. It leaves the page only in the body of `POST /v1/key` and `POST /v1/key/open`, and sealed to a session's public key in a pairing approval, and the page keeps it out of the path and query of every request. The page seals an inbox only when the address has `k`, `GET /v1/info` answers `"sealed": false`, and the inbox has no card. `test/browser/sealed-inbox.spec.ts` checks each of these, the address bar after sign-in and after a reload included.
+
 ### Sealed rows and readable rows
 
 Each sealed value is AES-256-GCM under a key that HKDF-SHA-256 derives from `K` with the label `store`. The associated data is the inbox, the collection and the row, so a value moved to another row doesn't open. Files in R2 use the label `file` and their R2 key as associated data, and each file's content type is sealed with its bytes. A card's row and its answer's row are stored under the card id, which their readable fields show. Every other sealed row's id in storage is an HMAC of its own id under the label `row`, so an id such as a template's name doesn't show. The check is an HMAC-SHA-256 of a fixed label under `K`, which refuses a wrong key before anything opens.

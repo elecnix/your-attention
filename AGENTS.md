@@ -114,6 +114,7 @@ flowchart TB
     CK["cookie: owner token, HttpOnly, 1 year"]
     UT["sessionStorage: unlock token, per tab"]
     PK["authenticator: a passkey's private key, which never leaves the device"]
+    IK["localStorage: K of a sealed hosted inbox, per inbox address"]
   end
   subgraph CLIENT["paired machine: ~/.your-attention"]
     CJ["client.json: agent token"]
@@ -145,6 +146,7 @@ flowchart TB
   CLIENT -- "PIN key, derived by the CLI or tui: PUT /v1/pin, POST /v1/unlock" --> INBOX
   INBOX -- "GET /v1/pin: salt, iterations" --> BROWSER
   INBOX -- "unlock token" --> UT
+  IK -- "POST /v1/key/open: K, from the tab" --> KM
   AT -- "bearer" --> INBOX
   CJ -- "bearer" --> INBOX
   SJ -- "bearer, GET /v1/ws?spawner=id: a hello that lists only hosts the person approved" --> INBOX

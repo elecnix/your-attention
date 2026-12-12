@@ -1,5 +1,6 @@
 // The parts of the page, each one renderable alone, as the stories do.
-import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, api, h, store, time } from './env.js';
+import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, api, h, inboxKey, store, time } from './env.js';
+import { addressWithKey, keyInHash } from './inbox-key.js';
 import { disablePush, enablePush, isIos, pushSupport } from './push.js';
 import { enroll as enrollCodeKey, forgetKek, kek, saveKek } from './otp-device.js';
 import { cardAge } from './age.js';
@@ -2079,7 +2080,9 @@ export function PhoneLink() {
   // A phone cannot reach an address that names this computer itself, so your own inbox gives its network addresses.
   const local = /^(localhost|127(\.\d{1,3}){3}|\[::1\]|0\.0\.0\.0)$/.test(location.hostname);
   const [network, setNetwork] = React.useState([]);
-  const address = (local && network[0] ? network[0] : location.origin) + location.pathname;
+  // A sealed inbox's address carries this browser's key after the #, so the phone opens it as well as signs in.
+  const plainAddress = (local && network[0] ? network[0] : location.origin) + location.pathname;
+  const address = addressWithKey(plainAddress, inboxKey.get());
   React.useEffect(() => {
     if (!open) return;
     if (ref.current && !ref.current.open) ref.current.showModal();
@@ -2109,7 +2112,7 @@ export function PhoneLink() {
       if (!live) return;
       const signin = answer.refused ? null : answer;
       const target = (list[0] || location.origin) + location.pathname;
-      const link = signin ? `${target}#signin=${signin.code}` : target;
+      const link = addressWithKey(signin ? `${target}#signin=${signin.code}` : target, inboxKey.get());
       setCopied(null);
       setQr((q) => ({ ...(q && !q.failed ? q : {}), link, short: signin && signin.short, signsIn: !!signin, refused: answer.refused, drawn: false }));
       load.then(({ default: qrcode }) => { if (live) setQr((q) => (q && q.link === link ? { ...q, ...draw(qrcode, link), drawn: true } : q)); },
@@ -2133,12 +2136,14 @@ export function PhoneLink() {
       h('div', { className: 'qr' }, qr && qr.failed
         ? h('p', { className: 'qr-failed' }, 'The QR code did not load. Copy the link below instead.')
         : qr && qr.drawn
-        ? h('svg', { viewBox: `-4 -4 ${qr.n + 8} ${qr.n + 8}`, role: 'img', 'aria-label': `QR code that opens ${address}`, shapeRendering: 'crispEdges' },
+        ? h('svg', { viewBox: `-4 -4 ${qr.n + 8} ${qr.n + 8}`, role: 'img', 'aria-label': `QR code that opens ${plainAddress}`, shapeRendering: 'crispEdges' },
           h('rect', { x: -4, y: -4, width: qr.n + 8, height: qr.n + 8, fill: '#fff' }), h('path', { d: qr.d, fill: '#000' }))
         : h('span', { className: 'muted' }, 'Drawing the code…')),
       qr && qr.short && h('div', { className: 'signin-code-row' },
         h('span', { className: 'muted', id: 'signin-code-label' }, 'Or type this code on the phone\'s sign-in page:'),
         h('strong', { className: 'signin-code', 'aria-labelledby': 'signin-code-label' }, groupCode(qr.short))),
+      // The short code signs a phone in, and holds no key: a phone that types it then asks for the full address.
+      qr && qr.short && inboxKey.get() && h('p', { className: 'muted' }, 'The typed code signs the phone in without the key of this sealed inbox, so the phone then asks for the full address. The QR code and the link include the key.'),
       h('p', { className: 'qr-address', 'aria-label': signsIn ? 'The sign-in link' : 'The inbox address' }, link),
       local && network.length > 1 && h('p', { className: 'muted' }, 'Your phone must be on the same network. If its camera cannot open the name, try ', h('code', null, network[1] + location.pathname), '.'),
       local && !network.length && h('p', { className: 'note warn' }, 'This address names this computer, so a phone cannot open it. Open this page at the computer\'s network address instead, such as ', h('code', null, 'http://<name>.local:4815'), ', or use a cloud inbox.'),
@@ -2165,7 +2170,13 @@ export function CodeSignIn({ onSignedIn }) {
     setBusy(true);
     setError(null);
     fetch(`${BASE}v1/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: J(body) })
-      .then((r) => (r.ok ? onSignedIn() : bodyError(r)))
+      .then((r) => {
+        if (!r.ok) return bodyError(r);
+        // A pasted link of a sealed inbox carries its key, which the page then takes as it takes one in its own address.
+        const key = text.includes('#') ? keyInHash(text.slice(text.indexOf('#')).trim()) : null;
+        if (key) history.replaceState(history.state, '', location.pathname + location.search + addressWithKey(location.hash, key));
+        return onSignedIn();
+      })
       .catch((err) => setError(err.message || 'The inbox did not answer.'))
       .finally(() => setBusy(false));
   };

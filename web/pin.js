@@ -2,6 +2,7 @@
 // prompt that offers to set a PIN, and the controls to change it or lock the tab.
 import { BASE, J, h, unlockToken } from './env.js';
 import { newPinKey, pinKey } from './pin-key.js';
+import { b64url } from './inbox-key.js';
 
 const { React } = window.__OpenUI;
 
@@ -25,12 +26,6 @@ const PASSKEYS = (() => { try { return !!(window.PublicKeyCredential && navigato
 const IP_HOST = /^(\d{1,3}(\.\d{1,3}){3}|\[.*\])$/;
 const rpIdHost = (host) => !!host && !IP_HOST.test(host);
 
-const b64url = (buffer) => {
-  const bytes = new Uint8Array(buffer);
-  let s = '';
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-};
 const unb64url = (text) => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (text.length % 4)) % 4)), (c) => c.charCodeAt(0));
 const cancelled = (e) => e && (e.name === 'NotAllowedError' || e.name === 'AbortError');
 
