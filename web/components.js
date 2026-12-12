@@ -10,7 +10,7 @@ import { highlightCode } from './highlight.js';
 import { copyText, installCopy } from './copy.js';
 import { groupCode, readSignIn } from './sign-in.js';
 import { imageSize, naturalSize, zoomSize, zoomedSvg } from './zoom.js';
-import { CEILINGS, DEFAULT_CEILING, clock, DISMISS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, sealedNowhere, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
+import { CEILINGS, DEFAULT_CEILING, FEEDBACK_WORD, clock, DISMISS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, sealedNowhere, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
 
 import { agentName, pickerName, cardOrigin, presenceOf, splitPath, triageState, waitingAnswer } from './queue.js';
 import { canStart, startLine } from './start-line.js';
@@ -258,7 +258,17 @@ function ZoomOverlay({ kind, size, returnFocus, onClosed, holder: holderProps = 
 
 // A field label reads Markdown, as card text does, so a label can link to the pull request it asks about.
 const PlainFormControl = openuiChatLibrary.components.FormControl.component;
-const MarkdownFormControl = (args) => PlainFormControl({ ...args, props: { ...args.props, label: h(React.Fragment, null, renderInline(h, args.props.label)) } });
+// What the page asks the person beside the card's own fields, such as its approvals, drawn just before the comment
+// field. `cardSource` names that field's statement fcComment, or yaFcComment under a body with forms of its own.
+const BeforeComment = React.createContext(null);
+const COMMENT_STATEMENTS = ['fcComment', 'yaFcComment'];
+/** Whether the form a card draws has that comment field: a blocked card's may have none. */
+export const hasCommentField = (card) => new RegExp(`^(${COMMENT_STATEMENTS.join('|')}) = `, 'm').test(cardSource(card));
+function MarkdownFormControl(args) {
+  const before = React.useContext(BeforeComment);
+  const control = PlainFormControl({ ...args, props: { ...args.props, label: h(React.Fragment, null, renderInline(h, args.props.label)) } });
+  return before && COMMENT_STATEMENTS.includes(args.statementId) ? h(React.Fragment, null, before, control) : control;
+}
 // The option a card recommends shows a Recommended tag, and the card's recommendation, below its description.
 // CardView gives the recommended option values by field name: the `choice` field the page builds from the options, with
 // the recommendation, and each question's field, with the tag alone.
@@ -408,7 +418,7 @@ function BodyCheck({ body, onParsed }) {
 // A body may not draw whole: one stored before your own inbox checked bodies, for which the inbox sends `bodyFallback`,
 // or one the hosted inbox took unchecked. For that one the page finds the faults itself, draws the same fallback, and
 // reports the faults, so the card goes back to its agent.
-export function CardView({ draftKey, card, onAction, recommendationText }) {
+export function CardView({ draftKey, card, onAction, recommendationText, beforeComment = null }) {
   const faultsTo = React.useContext(DrawFaults);
   const [own, setOwn] = React.useState(null);
   const body = card.body;
@@ -434,7 +444,7 @@ export function CardView({ draftKey, card, onAction, recommendationText }) {
   // A one-time code field shows who asks and which inbox holds the key, which the inbox sets and the agent cannot.
   const otp = { holder: card.otpHolder || '', asker: agentName(card.agent, [card]), host: card.origin?.host || '', version: card.version };
   const files = React.useMemo(() => ({ id: card.id, files: card.attachments || [] }), [card.id, card.attachments]);
-  return h(React.Fragment, null, checker, h(CardFiles.Provider, { value: files }, h(SecretScope.Provider, { value: card.id }, h(SealedNowhere.Provider, { value: sealedNowhere(card) }, h(OtpScope.Provider, { value: otp }, h(Recommended.Provider, { value: rec },
+  return h(BeforeComment.Provider, { value: beforeComment }, checker, h(CardFiles.Provider, { value: files }, h(SecretScope.Provider, { value: card.id }, h(SealedNowhere.Provider, { value: sealedNowhere(card) }, h(OtpScope.Provider, { value: otp }, h(Recommended.Provider, { value: rec },
     h(CardBody, { draftKey, response: cardSource(fallback !== undefined ? { ...card, body: fallback } : card), broken: fallback !== undefined, onAction })))))));
 }
 
@@ -1701,7 +1711,7 @@ export function Approvals({ card, answer, picks, onToggle }) {
 }
 
 // A card with the agent's own HTML. It shows only when the owner allows HTML cards, or asks to see this one.
-export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss }) {
+export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, beforeComment = null }) {
   const ref = React.useRef(null);
   // The comment draft belongs to the card, not its version, so a revision keeps what the person typed.
   const draftKey = `draft:${card.id}:comment`;
@@ -1741,6 +1751,7 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss }) {
     frame.postMessage({ yourAttention: 'collect', id }, '*');
   });
   const footer = h('div', { className: 'html-answer' },
+    beforeComment,
     h('label', null, 'Comment', h('textarea', { rows: 3, value: comment, placeholder: 'Anything to add?', onChange: (e) => { setComment(e.target.value); store.set(draftKey, e.target.value); draftsChanged(); } })),
     h('div', { className: 'html-answer-actions' },
       h('button', { type: 'button', className: 'btn primary', onClick: async () => { if (await onAnswer(await collect(), comment.trim())) store.del(draftKey); } }, 'Send answer'),
@@ -1770,8 +1781,8 @@ const marked = (words) => words.map(([w, changed], k) => (changed && w.trim() ? 
 export function Changes({ card }) {
   const steps = changeSteps(card);
   if (!steps.length) return null;
-  return h('details', { className: 'changes' },
-    h('summary', null, steps.length === 1 ? 'What changed in the last edit' : `What changed, edit by edit (${steps.length} edits)`),
+  return h('div', { className: 'changes' },
+    steps.length > 1 && h('p', { className: 'muted' }, `Edit by edit (${steps.length} edits)`),
     steps.map((s) => h('div', { key: s.version, className: 'step' },
       h('div', { className: 'step-head' }, `Version ${s.version}`),
       s.fields.map((f) => h('div', { key: f.label },
@@ -1780,16 +1791,13 @@ export function Changes({ card }) {
         f.added.map((l, i) => { const w = i < f.removed.length && wordDiff(f.removed[i], l); return h('div', { key: `a${i}`, className: 'add' }, '+ ', w ? marked(w.add) : l); }))))));
 }
 
-const FEEDBACK_WORD = { agree: 'agrees', disagree: 'disagrees', partly: 'partly agrees' };
-
-// Each time triage pushed back on the card, the reason it gave and what the agent said about it, collapsed until the
-// person opens it. The agent's feedback is how the person tunes the gate, so it sits beside the reason it answers.
+// Each time triage pushed back on the card, the reason it gave and what the agent said about it. The agent's feedback is how the person tunes the gate, so it sits beside the reason it answers.
 export function TriagePushback({ card }) {
   const list = card.pushback || [];
   if (!list.length) return null;
   const answered = list.filter((p) => p.feedback).length;
-  return h('details', { className: 'changes pushback' },
-    h('summary', null, `Triage pushback (${list.length})${answered ? `, agent feedback on ${answered}` : ''}`),
+  return h('div', { className: 'changes pushback' },
+    h('p', { className: 'pushback-count' }, `Triage pushback (${list.length})${answered ? `, agent feedback on ${answered}` : ''}`),
     list.map((p) => h('div', { key: pushbackKey(p), className: 'step' },
       h('div', { className: 'step-head' }, `Version ${p.version}: ${p.by} ${p.kind === 'advice' ? 'passed it with advice' : 'sent it back'} at ${time(p.at)}`),
       h('div', { className: 'reason' }, p.reason),

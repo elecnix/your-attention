@@ -69,6 +69,37 @@ describe('the card pane of a card whose agent has no connection', () => {
   });
 });
 
+describe("the inbox's own parts of a card pane", () => {
+  const earlier = { version: 1, title: 'Ship it?', text: 'The old export fails.', at: 0 };
+  const pushback = [{ id: 'p1', kind: 'returned' as const, by: 'triage', reason: 'The card states no goal.', version: 1, at: 1, feedback: { verdict: 'partly' as const, comment: 'It is in the title.', agent: 'a1', at: 2 } }];
+  const withParts = (c: Partial<Card>) => card({ id: 'parts', title: 'Ship it?', text: 'Goal: an export by 6:00.', version: 2, history: [earlier], pushback, ...c });
+  const attachments = [{ name: 'plan.md', type: 'text/plain', size: 4, url: 'data:text/plain;base64,cGxhbg==' }];
+  const order = (drawn: string, ...words: string[]) => {
+    const at = words.map((w) => drawn.indexOf(w));
+    assert.ok(at.every((i) => i >= 0), `${words.filter((_, i) => at[i]! < 0).join(', ')} missing:\n${drawn}`);
+    assert.deepEqual(at, [...at].sort((x, y) => x - y), `${words.join(' then ')}:\n${drawn}`);
+  };
+
+  it('draws them after the body an agent wrote, and before the answer form', () => {
+    const body = 'root = Card([why])\nwhy = TextContent("The body explains the two ways.")';
+    const { text } = setup(withParts({ body, attachments }));
+    order(text(), 'Goal: an export', 'plan.md', 'The body explains', 'What changed in the last edit', 'Triage pushback (1), agent feedback on 1', 'Comment', 'Send answer');
+  });
+
+  it('draws them after the content of a card with options, and before its form', () => {
+    const { text } = setup(withParts({ attachments, options: [{ id: 'a', label: 'Ship today' }] }));
+    order(text(), 'Goal: an export', 'plan.md', 'What changed in the last edit', 'Triage pushback (1)', 'Ship today', 'Send answer');
+  });
+
+  it('opens each pushback with the reason and what the agent said', () => {
+    const t = setup(withParts({}));
+    assert.doesNotMatch(t.text(), /The card states no goal/);
+    t.focus('meta:pushback');
+    t.key('enter');
+    order(t.text(), 'Triage pushback (1)', 'Version 1: triage sent it back', 'The card states no goal.', 'The agent partly agrees', 'It is in the title.', 'Send answer');
+  });
+});
+
 describe('the card pane', () => {
   it('draws a closed card as closed while the state has no summary of it yet', () => {
     const c = card({ id: 'gone', title: 'Closed meanwhile', closed: { kind: 'resolved', outcome: 'Fixed upstream.', at: 1 } });

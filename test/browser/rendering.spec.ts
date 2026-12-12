@@ -128,8 +128,8 @@ test('a patched card shows what changed, and the agent label', async ({ page }) 
   await inbox.open(page);
   await page.locator('.q', { hasText: 'Approve the spec' }).click();
   await expect(page.locator('.status', { hasText: 'waiting on CI' })).toBeVisible();
-  await page.locator('details.changes summary').click();
-  await expect(page.locator('details.changes .add')).toContainText('SQLite with FTS5');
+  await page.locator('.focus-card .changes-mark').click();
+  await expect(page.locator('.changes .add')).toContainText('SQLite with FTS5');
 });
 
 test('the queue groups by agent or by a tag when asked, and by nothing at first', async ({ page }) => {
@@ -158,9 +158,9 @@ test('"What changed" lists every edit, field by field', async ({ page }) => {
   await inbox.agent.patch('multi', [{ old: 'A', new: 'B' }], 'recommendation');
   await inbox.open(page);
   await page.locator('.q', { hasText: 'Edited often' }).click();
-  await page.locator('details.changes summary').click();
-  await expect(page.locator('details.changes summary')).toContainText('2 edits');
-  await expect(page.locator('details.changes .field')).toContainText(['Recommendation', 'Text']);
+  await page.locator('.focus-card .changes-mark').click();
+  await expect(page.locator('.changes')).toContainText('2 edits');
+  await expect(page.locator('.changes .field')).toContainText(['Recommendation', 'Text']);
 });
 
 test('a PDF from the inbox shows in a frame without a sandbox', async ({ page }) => {
@@ -263,9 +263,9 @@ test('a revision marks the words it changed, not only the lines', async ({ page 
   await inbox.agent.post({ id: 'words', agent: 's-words', title: 'Pick the cache', text: 'Use SQLite for the cache layer.', priority: 'now' });
   await inbox.open(page);
   await page.locator('.q', { hasText: 'Pick the cache' }).click();
-  await page.locator('details.changes summary').click();
-  await expect(page.locator('details.changes .del mark')).toHaveText(['Redis']);
-  await expect(page.locator('details.changes .add mark')).toHaveText(['SQLite']);
+  await page.locator('.focus-card .changes-mark').click();
+  await expect(page.locator('.changes .del mark')).toHaveText(['Redis']);
+  await expect(page.locator('.changes .add mark')).toHaveText(['SQLite']);
 });
 
 test('the queue names an agent by its session name, and by its id when it has none', async ({ page }) => {
@@ -334,10 +334,10 @@ test('a line rewritten from scratch shows as removed and added, with no words ma
   await inbox.agent.post({ id: 'rewrite', agent: 's-rewrite', title: 'Rewrite the plan', text: 'Wait until QA signs off.', priority: 'now' });
   await inbox.open(page);
   await page.locator('.q', { hasText: 'Rewrite the plan' }).click();
-  await page.locator('details.changes summary').click();
-  await expect(page.locator('details.changes .del')).toHaveText('− Ship it Friday.');
-  await expect(page.locator('details.changes .add')).toHaveText('+ Wait until QA signs off.');
-  await expect(page.locator('details.changes mark')).toHaveCount(0);
+  await page.locator('.focus-card .changes-mark').click();
+  await expect(page.locator('.changes .del')).toHaveText('− Ship it Friday.');
+  await expect(page.locator('.changes .add')).toHaveText('+ Wait until QA signs off.');
+  await expect(page.locator('.changes mark')).toHaveCount(0);
 });
 
 test('Escape clears the card pane until you pick a card, and back brings the card again', async ({ page }) => {

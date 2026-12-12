@@ -32,7 +32,8 @@ test('a card with no living ancestor says no agent is left, once, and why', asyn
   const focus = page.locator('.focus-card');
   const pill = focus.locator('.pill.off');
   await expect(pill).toHaveCount(1);
-  await expect(pill).toHaveText('No agent left: key-rotation retired, and no agent above it is alive. The answer waits until another session takes the card');
+  await expect(pill).toHaveText('No agent left');
+  await expect(pill).toHaveAttribute('title', 'No agent left: key-rotation retired, and no agent above it is alive. The answer waits until another session takes the card');
   await expect(focus.locator('.note.reassigned')).toHaveCount(0);
   await shot(page, 'orphaned');
 });
