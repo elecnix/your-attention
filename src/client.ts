@@ -2,6 +2,8 @@
 // 1. YOUR_ATTENTION_URL and YOUR_ATTENTION_TOKEN
 // 2. ~/.your-attention/client.json, written by `your-attention pair`
 // 3. the inbox running on this machine, with its local agent token
+import type { Capability } from './core/capabilities/capability.ts';
+import { CAPABILITIES } from './core/capabilities/index.ts';
 import type { PrivilegedRun } from './core/privileged.ts';
 import { isOtpApproval, isOtpDecline, TICKET_MS, utc, type OtpKeyInfo } from './core/otp.ts';
 import fs from 'node:fs';
@@ -972,7 +974,7 @@ export function describeCardFields(card: Card): string {
   return `\n\nIDs of version ${card.version}, which the answer repeats beside each value and the comment:\n${describeFields(fields)}`;
 }
 
-export function describeAnswer(card: Card, answer: Answer, imagePaths?: string[]): string {
+export function describeAnswer(card: Card, answer: Answer, imagePaths?: string[], capabilities: readonly Capability[] = CAPABILITIES): string {
   const lines: string[] = [];
   // Each value and the comment start with the ID of their field at the version the person answered. An answer to an
   // earlier version says so first, so the agent reads it against what that version asked.
@@ -987,17 +989,16 @@ export function describeAnswer(card: Card, answer: Answer, imagePaths?: string[]
   const late = answer.late;
   if (late) lines.push(`Late answer: you had already closed this card when the person sent this. You ${LATE_CLOSE[late.kind] ?? 'closed it'}, with the outcome "${late.outcome}". Act on it if it still matters, or post a new card that follows this one.`, '');
   if (card.questions?.length) lines.push(...questionLines(card, answer.values, Object.fromEntries(byName)));
-  card.approvals?.forEach((a, i) => {
-    const r = answer.approvalResults?.[i];
-    // Only a recorded send reads as sent: an answer with no result entry says nothing about the pane.
-    const done = late ? 'not sent, because the card was closed when the person answered'
-      : !answer.values[`approval_${i}`] ? 'not approved'
-      : r && 'sentAt' in r ? 'approved, and the inbox typed it into the pane as the person\'s message'
-      : r && 'error' in r ? `approved, but not sent: ${r.error}`
-      : r && 'sendingAt' in r ? 'approved, and the inbox is typing it into the pane now'
-      : 'approved, but the inbox recorded no send';
-    lines.push(`${tag(`approval_${i}`)}Approval ${i + 1} for pane ${a.pane}, "${a.text}": ${done}`);
-  });
+  // What each capability says of its fields. A field it speaks for is not read again as a plain value below.
+  const covered = new Set<string>();
+  for (const capability of capabilities) {
+    for (const field of capability.fields(card)) {
+      const line = capability.describe(card, field, answer);
+      if (line === undefined) continue;
+      covered.add(field);
+      if (line) lines.push(`${tag(field)}${line}`);
+    }
+  }
   // A secret_access field says whether the person granted it, never its value. One the answer leaves out was declined.
   const access = new Set(card.body === undefined ? [] : (() => { try { return secretAccesses(String(card.body)).map((f) => f.name); } catch { return []; } })());
   for (const name of access) {
@@ -1031,7 +1032,7 @@ export function describeAnswer(card: Card, answer: Answer, imagePaths?: string[]
     if (card.privileged?.includes(k) || card.otp?.includes(k)) continue;
     if (access.has(k) && !isSealed(v)) continue;
     if (card.questions?.length && /^q\d+(_comment)?$/.test(k)) continue;
-    if (card.approvals?.length && /^approval_\d+$/.test(k)) continue;
+    if (covered.has(k)) continue;
     // A sealed secret is never written out: the session opens it into a grant in memory.
     if (isSealed(v)) { lines.push(`${tag(k)}${k}: (sealed)`); continue; }
     // A check box or switch group answers with each item on or off, by the item names the agent gave.

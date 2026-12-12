@@ -6,14 +6,17 @@ import { describe, it } from 'node:test';
 import { check, principleHeadings } from '../../scripts/check-principle-links.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
-const core = fs.readdirSync(path.join(ROOT, 'src/core')).filter((f) => f.endsWith('.ts'));
+const core = fs.readdirSync(path.join(ROOT, 'src/core'), { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.ts'));
 const read = (f: string): string => fs.readFileSync(path.join(ROOT, 'src/core', f), 'utf8');
 
 describe('principles', () => {
   it('the core uses web standards only', () => {
     for (const f of core) {
       const imports = [...read(f).matchAll(/from '([^']+)'/g)].map((m) => m[1] ?? '');
-      for (const i of imports) assert.ok(i.startsWith('./'), `${f} imports ${i}: the core may import only other core files`);
+      for (const i of imports) {
+        const inside = /^\.\.?\//.test(i) && !path.relative('src/core', path.join('src/core', path.dirname(f), i)).startsWith('..');
+        assert.ok(inside, `${f} imports ${i}: the core may import only other core files`);
+      }
       assert.doesNotMatch(read(f), /\b(process|Buffer|require)\b[.(]/, `${f} uses a Node global`);
     }
   });

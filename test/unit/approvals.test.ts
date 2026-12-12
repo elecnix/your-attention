@@ -86,7 +86,7 @@ describe('the send rule', () => {
   async function answered(sender: ApprovalSender, values: Record<string, unknown>, caller = owner): Promise<{ inbox: Inbox; answer: Answer | undefined }> {
     const inbox = inboxWith(sender);
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval, { pane: 'w7:p3', text: 'Yes, delete the branch.' }] });
-    return { inbox, answer: await inbox.answer('c1', { values, by: caller }) };
+    return { inbox, answer: await inbox.answer('c1', { values, version: 1, by: caller }) };
   }
 
   it('sends each approval the owner turned on, and records when', async () => {
@@ -103,7 +103,7 @@ describe('the send rule', () => {
     const events: AgentEvent[] = [];
     inbox.connect(agent, 's1', (ev) => events.push(ev));
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval] });
-    const saved = await inbox.answer('c1', { values: { approval_0: true }, by: owner });
+    const saved = await inbox.answer('c1', { values: { approval_0: true }, version: 1, by: owner });
     assert.ok('sentAt' in (saved.approvalResults?.[0] ?? {}));
     const read = events.filter((e) => e.type === 'answer').at(-1);
     assert.ok(read && read.type === 'answer');
@@ -117,7 +117,7 @@ describe('the send rule', () => {
     const events: AgentEvent[] = [];
     inbox.connect(agent, 's1', (ev) => events.push(ev));
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval] });
-    await inbox.answer('c1', { values: { approval_0: true }, by: owner });
+    await inbox.answer('c1', { values: { approval_0: true }, version: 1, by: owner });
     const read = events.filter((e) => e.type === 'answer').at(-1);
     assert.ok(read && read.type === 'answer');
     assert.deepEqual(read.answer.approvalResults?.[0], { error: 'the input box in w6P:p2 holds a draft' });
@@ -128,9 +128,9 @@ describe('the send rule', () => {
     const s = held();
     const inbox = inboxWith(s);
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval] });
-    const first = inbox.answer('c1', { values: { approval_0: true }, by: owner });
+    const first = inbox.answer('c1', { values: { approval_0: true }, version: 1, by: owner });
     await until(() => inbox.cardDetail('c1').answer?.approvalResults?.some(Boolean));
-    const second = inbox.answer('c1', { values: { approval_0: true }, comment: 'again', by: owner });
+    const second = inbox.answer('c1', { values: { approval_0: true }, comment: 'again', version: 1, by: owner });
     // The second answer keeps the claim, so it sends nothing and the release frees only the first send.
     s.release();
     await Promise.all([first, second]);
@@ -143,10 +143,10 @@ describe('the send rule', () => {
     const s = held();
     const inbox = inboxWith(s);
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval] });
-    const first = inbox.answer('c1', { values: { approval_0: true }, by: owner });
+    const first = inbox.answer('c1', { values: { approval_0: true }, version: 1, by: owner });
     await until(() => inbox.cardDetail('c1').answer?.approvalResults?.some(Boolean));
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', text: 'Now with more detail.', approvals: [approval] });
-    const second = inbox.answer('c1', { values: { approval_0: true }, by: owner });
+    const second = inbox.answer('c1', { values: { approval_0: true }, version: 2, by: owner });
     // The answer to the new version carries the claim while the sentence and pane are the same, so it sends nothing.
     await until(() => inbox.cardDetail('c1').answer?.version === 2);
     s.release();
@@ -192,11 +192,11 @@ describe('the send rule', () => {
   it('never sends twice for the same card version, and sends again after a revision', async () => {
     const s = stub();
     const { inbox } = await answered(s, { approval_0: true });
-    const again = await inbox.answer('c1', { values: { approval_0: true }, comment: 'again', by: owner });
+    const again = await inbox.answer('c1', { values: { approval_0: true }, comment: 'again', version: 1, by: owner });
     assert.equal(s.sent.length, 1);
     assert.ok(again?.approvalResults?.[0] && 'sentAt' in again.approvalResults[0]);
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval] });
-    await inbox.answer('c1', { values: { approval_0: true }, by: owner });
+    await inbox.answer('c1', { values: { approval_0: true }, version: 2, by: owner });
     assert.equal(s.sent.length, 2);
   });
 
@@ -218,9 +218,9 @@ describe('the send rule', () => {
     const agentToken = (await inbox.createToken('agents', 'agent')).secret;
     const call = (path: string, token: string, body: unknown) => postAs(handle, path, token, body);
     assert.equal((await call('/v1/cards', agentToken, { id: 'h1', agent: 's1', title: 'Push?', approvals: [approval] })).status, 201);
-    assert.equal((await call('/v1/cards/h1/answer', agentToken, { values: { approval_0: true } })).status, 403);
+    assert.equal((await call('/v1/cards/h1/answer', agentToken, { values: { approval_0: true }, version: 1 })).status, 403);
     assert.deepEqual(s.sent, []);
-    const res = await call('/v1/cards/h1/answer', ownerToken, { values: { approval_0: true } });
+    const res = await call('/v1/cards/h1/answer', ownerToken, { values: { approval_0: true }, version: 1 });
     assert.equal(res.status, 200);
     assert.ok('sentAt' in (((await res.json()) as Answer).approvalResults?.[0] ?? {}));
     assert.deepEqual(s.sent, [['w6P:p2', 'Yes, push the tag v1.2.0.']]);
@@ -327,7 +327,7 @@ describe('typing an approval into a herdr pane', () => {
     const calls: string[][] = [];
     const inbox = inboxWith(herdrApprovals(echoingPane(calls, 3).run, noWait));
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Go?', approvals: [approval, { pane: 'w6P:p2', text: 'Then delete the branch.' }] });
-    const answer = await inbox.answer('c1', { values: { approval_0: true, approval_1: true }, by: owner });
+    const answer = await inbox.answer('c1', { values: { approval_0: true, approval_1: true }, version: 1, by: owner });
     assert.deepEqual(answer?.approvalResults?.map((r) => (r && 'sentAt' in r ? 'sent' : r)), ['sent', 'sent']);
     assert.deepEqual(prompts(calls), ['Yes, push the tag v1.2.0.', 'Then delete the branch.']);
   });

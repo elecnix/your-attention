@@ -87,7 +87,7 @@ describe('a late answer', () => {
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [{ pane: 'w6P:p2', text: 'Yes, push it.' }] });
     inbox.close(agent, 'c1', 'retracted', 'Pushed already.');
     listen();
-    const after = await inbox.answer('c1', { values: { approval_0: true }, by: owner });
+    const after = await inbox.answer('c1', { values: { approval_0: true }, version: 1, by: owner });
     assert.deepEqual(sender.sent, [], 'nothing typed into the pane');
     assert.equal(after?.values['approval_0'], undefined, 'the approval is not kept as approved');
     assert.equal(after?.approvalResults, undefined);
@@ -140,7 +140,7 @@ describe('a late answer', () => {
     const call = (path: string, token: string, body: unknown) => postAs(handle, path, token, body);
     assert.equal((await call('/v1/cards', agentToken, { id: 'h1', agent: 's1', title: 'Push?', approvals: [{ pane: 'w6P:p2', text: 'Yes.' }] })).status, 201);
     assert.equal((await call('/v1/cards/h1/close', agentToken, { kind: 'retracted', outcome: 'Not needed.' })).status, 200);
-    const res = await call('/v1/cards/h1/answer', ownerToken, { values: { approval_0: true }, comment: 'Sending anyway.' });
+    const res = await call('/v1/cards/h1/answer', ownerToken, { values: { approval_0: true }, comment: 'Sending anyway.', version: 1 });
     assert.equal(res.status, 200);
     const body = await res.json() as { late?: { kind: string; outcome: string } };
     assert.equal(body.late?.kind, 'retracted');
