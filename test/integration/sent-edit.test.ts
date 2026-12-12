@@ -42,11 +42,12 @@ describe('revising a sent card', () => {
     assert.match((await agent.post({ id: 'c2', agent: 's1', title: 'Ship it?', text: 'Again.' })).warning ?? '', /closed/);
   });
 
-  it('passes the warning to the agent in the tool reply', async () => {
+  it('passes the refusal, and the warning for a pull requests patch, to the agent through the tools', async () => {
     const ctx: ToolContext = { inbox: agent, secrets: new SecretRequests(), agent: 's1', arrival: 'in this session', origin: async () => undefined };
     await runTool(ctx, 'card_post', { id: 'c3', title: 'Rename it?', text: 'A card.' });
     await owner.answer('c3', { comment: 'No.' });
     await assert.rejects(() => runTool(ctx, 'card_patch', { card_id: 'c3', edits: [{ old: 'Rename', new: 'Really rename' }], field: 'title' }), /follows: "c3"/);
     await assert.rejects(() => runTool(ctx, 'card_post', { id: 'c3', title: 'Really rename it now?', text: 'A card.' }), /follows: "c3"/);
+    assert.match(await runTool(ctx, 'card_patch', { card_id: 'c3', pullRequests: [{ owner: 'o', repo: 'r', number: 7 }] }), /already answered/);
   });
 });
