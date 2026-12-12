@@ -115,6 +115,9 @@ describe('the macOS unit suite', () => {
     assert.match(commands(shards), /uses: \.\/\.github\/actions\/setup-age\n/, 'a shard without age would skip the passphrase tests');
     assert.match(commands(shards), /--test-reporter=tap --test-reporter-destination=.*unit\.tap/, 'a shard writes no TAP report, so nothing can read whether a suite skipped');
     assert.match(commands(shards), /uses: actions\/upload-artifact@[0-9a-f]{40}[\s\S]*unit-tap-macos-\$\{\{ matrix\.shard \}\}/, 'a shard does not keep its report for the gate');
+    // Artifacts belong to the whole run and v4 refuses a name that exists, so `gh run rerun --failed` would fail this upload
+    // on a shard that passed before. The gate's pattern then still finds one report per shard.
+    assert.match(commands(shards), /unit-tap-macos-\$\{\{ matrix\.shard \}\}[\s\S]*?overwrite: true/, 'a rerun of a failed shard conflicts with the report of the first attempt');
     assert.match(commands(gate), /uses: actions\/download-artifact@[0-9a-f]{40}/, 'the gate does not read the reports of the shards');
     assert.match(commands(gate), /scripts\/require-suites\.ts .*unit\.tap" "reading an age file" "the age source"/, 'no step fails the macOS unit check when an age suite skips or never ran');
   });
