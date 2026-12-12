@@ -74,7 +74,8 @@ export function memoryJournal(): Journal {
   };
 }
 
-const UNCERTAIN = 'it may have been typed: check the pane, then approve again';
+/** The sentence a request reports when the text may be in the pane. */
+export const UNCERTAIN = 'it may have been typed: check the pane, then approve again';
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 

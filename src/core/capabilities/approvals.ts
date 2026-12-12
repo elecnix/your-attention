@@ -2,7 +2,7 @@
 // approval_<i> for each, and approvalResults says what became of each one.
 import { randomId } from '../crypto.ts';
 import { InboxError } from '../errors.ts';
-import { requestId, type TypeFailure, type TypeOutcome } from '../typing.ts';
+import { requestId, UNCERTAIN, type TypeFailure, type TypeOutcome } from '../typing.ts';
 import type { Answer, Approval, ApprovalPlace, ApprovalResult, Card, NewCard, Origin } from '../types.ts';
 import type { Capability, Machine } from './capability.ts';
 
@@ -196,7 +196,11 @@ export const approvals: Capability = {
     const next = answer.approvalResults.map((r, i) => {
       if (!r || !('sendingAt' in r)) return r;
       const id = requestId(card.id, r.version ?? answer.version, i, r.claim ?? '');
-      const outcome: TypeOutcome = (r.claim && carried.recall(r.claim)) || { type: 'type-failed', id, reason: 'error', detail: 'the inbox stopped before it typed this: approve it again' };
+      // A claim with no time of approval was stored before carriers kept a journal, so the journal's silence says nothing.
+      const unheard: TypeOutcome = r.approvedAt === undefined
+        ? { type: 'type-failed', id, reason: 'uncertain', detail: UNCERTAIN }
+        : { type: 'type-failed', id, reason: 'error', detail: 'the inbox stopped before it typed this: approve it again' };
+      const outcome: TypeOutcome = (r.claim && carried.recall(r.claim)) || unheard;
       context.log(`approval ${i + 1} of card ${card.id}: settled after a restart as ${outcome.type === 'type-sent' ? 'sent' : outcome.reason}`);
       return settled(r, outcome, r.version ?? answer.version);
     });
@@ -218,7 +222,7 @@ export const approvals: Capability = {
     const done = answer.late ? 'not sent, because the card was closed when the person answered'
       : !answer.values[field] ? 'not approved'
       : r && 'sentAt' in r ? `approved, and the inbox typed your sentence into the pane at ${new Date(r.sentAt).toISOString().slice(11, 16)} UTC`
-      : r && 'error' in r ? `approved, but not sent: ${failure(r)}`
+      : r && 'error' in r ? (r.reason === 'uncertain' ? `approved, and ${CLAUSES.uncertain}` : `approved, but not sent: ${failure(r)}`)
       : r && 'sendingAt' in r ? 'approved, and the inbox is typing it into the pane now'
       : 'approved, but the inbox recorded no send';
     return `Approval ${i + 1} for pane ${a.pane}: ${done}.`;

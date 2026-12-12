@@ -167,7 +167,9 @@ describe('approvals reach a carrier', () => {
     post(inbox);
     const saved = await answer(inbox);
     assert.equal(result(inbox)['reason'], 'uncertain');
-    assert.match(describeAnswer(inbox.getCard('c1'), saved), /may or may not have been typed, so check the pane/);
+    const line = describeAnswer(inbox.getCard('c1'), saved);
+    assert.match(line, /approved, and it may or may not have been typed, so check the pane\./);
+    assert.doesNotMatch(line, /not sent/, 'a send that may have happened is not reported as one that did not');
   });
 
   describe('a claim left by an inbox that stopped', () => {
@@ -194,6 +196,17 @@ describe('approvals reach a carrier', () => {
 
     it('is uncertain when the journal says only started', async () => {
       assert.equal((await stopped('started')).result['reason'], 'uncertain');
+    });
+
+    it('is uncertain for a claim stored before the carrier kept a journal, which may already be typed', () => {
+      const store = new MemoryStorage();
+      const inbox = make({ serves: () => true, ...carrier(herdrTyper(herdr('', [])), memoryJournal()) }, store);
+      post(inbox);
+      // As the version before this one stored it: a claim with no time of approval.
+      store.put('answers', 'c1', { card: 'c1', version: 1, values: { approval_0: true }, comment: '', delivery: 'default', savedAt: 1, deliveredAt: null, readAt: null, forcedAt: null, previous: [], approvalResults: [{ sendingAt: 5, claim: 'old', version: 1 }] });
+      inbox.recoverActs();
+      assert.equal(result(inbox)['reason'], 'uncertain');
+      assert.match(String(result(inbox)['error']), /may have been typed/);
     });
 
     it('was not typed when the journal never heard of it, so the person can approve again', async () => {
