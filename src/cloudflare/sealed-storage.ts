@@ -51,8 +51,8 @@ const BY_CARD = new Set(['cards', 'answers']);
 /** Every state read lists the summaries whole, so a sealed inbox keeps them in a few sealed pages rather than one row
  * for each card on show: the first read after an open opens PAGES rows, and a change rewrites one page. A summary's
  * page comes from its keyed row id, so the page says nothing of the card. Each page lists the readable fields of its
- * summaries, and a locked purge removes a summary from that list and names it under `dropped`, which the next open
- * leaves out and the next write of the page forgets. */
+ * summaries, and a locked purge removes a summary from that list and names it under `dropped`. The first read of the page
+ * after an open writes it back without that summary. */
 const PAGED = 'summaries';
 const PAGES = 8;
 const pageName = (p: number) => `page ${p}`;
@@ -324,7 +324,8 @@ export class SealedStorage implements Storage {
     return parseInt(this.rowOf(keys, PAGED, id).slice(0, 8), 16) % PAGES;
   }
 
-  /** A page opened: its summaries, less the ones a locked purge dropped. A page never written is empty. */
+  /** A page opened: its summaries, less the ones a locked purge dropped. A page that names any is written back here, so
+   * the sealed value loses them too. A page never written is empty. */
   private page(p: number): Map<string, string> {
     const known = this.pages.get(p);
     if (known) return known;
@@ -336,6 +337,7 @@ export class SealedStorage implements Storage {
       const [, text] = this.openRow(keys, PAGED, row, env);
       const dropped = new Set((env.readable as PageShown | undefined)?.dropped ?? []);
       for (const [id, value] of JSON.parse(text) as [string, string][]) if (!dropped.has(id)) entries.set(id, value);
+      if (dropped.size) this.storePage(keys, p, entries);
     }
     this.pages.set(p, entries);
     return entries;
@@ -350,6 +352,14 @@ export class SealedStorage implements Storage {
     return { collection: PAGED, row, env: { sealed: base64.encode(sealed), readable: shown as unknown as Record<string, unknown> } };
   }
 
+  /** Store a page as it now reads. A page with no summary left is deleted. */
+  private storePage(keys: RowKeys, p: number, entries: Map<string, string>): void {
+    if (entries.size) {
+      const w = this.pageEnvelope(keys, p, entries);
+      this.inner.put(PAGED, w.row, w.env);
+    } else this.inner.delete(PAGED, this.rowOf(keys, PAGED, pageName(p)));
+  }
+
   /** Change one summary: store its page first, so a write that fails leaves memory as storage has it. */
   private writePaged(id: string, text: string | undefined): void {
     const keys = this.keys();
@@ -359,10 +369,7 @@ export class SealedStorage implements Storage {
     const next = new Map(current);
     if (text === undefined) next.delete(id);
     else next.set(id, text);
-    if (next.size) {
-      const w = this.pageEnvelope(keys, p, next);
-      this.inner.put(PAGED, w.row, w.env);
-    } else this.inner.delete(PAGED, this.rowOf(keys, PAGED, pageName(p)));
+    this.storePage(keys, p, next);
     this.pages.set(p, next);
   }
 
@@ -417,7 +424,7 @@ export class SealedStorage implements Storage {
   }
 
   /** A locked purge of a summary: its page keeps the sealed value, loses the summary's readable fields and names it as
-   * dropped, so the next open leaves it out. */
+   * dropped, so the page's first read after an open takes it out of the sealed value. */
   private lockedDropPaged(id: string): void {
     const row = this.pageRows().get(id);
     const env = row === undefined ? undefined : this.inner.get<Envelope>(PAGED, row);

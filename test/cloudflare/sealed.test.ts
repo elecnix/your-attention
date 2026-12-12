@@ -2,8 +2,9 @@
 // "Hibernation" builds a new object on the same storage, which is how the object forgets the key.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { FakeSocket, call, init, openSocket, runtime, type Fault } from './object-harness.ts';
-import { encodeKey } from '../../src/core/store-seal.ts';
+import { FakeSocket, call, init, openSocket, runtime, storedPages, type Fault } from './object-harness.ts';
+import { encodeKey, parseInboxKey } from '../../src/core/store-seal.ts';
+import { RowKeys } from '../../src/cloudflare/row-seal.ts';
 import { newPinKey, pinKey } from '../../src/core/pin.ts';
 
 const { LOCKED_FRAME } = await import('../../src/cloudflare/inbox-object.ts');
@@ -70,11 +71,10 @@ async function agentToken(obj: Parameters<typeof call>[0], owner: string): Promi
   return token;
 }
 
-async function sealed(extra: Record<string, unknown> = {}, opts: Parameters<typeof runtime>[1] = {}) {
+async function sealed(extra: Record<string, unknown> = {}, opts: Parameters<typeof runtime>[1] = {}, key = newKey()) {
   const rt = runtime(extra, opts);
   const obj = rt.make();
   const owner = await init(obj);
-  const key = newKey();
   assert.equal((await call(obj, 'POST', '/v1/key', owner, { key })).status, 204);
   return { rt, obj, owner, key };
 }
@@ -490,7 +490,13 @@ describe('a sealed hosted inbox', () => {
 
   it('purges on time while locked, and the alarm it arms is never now or past', async (t) => {
     t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
-    const { rt, obj: first, owner, key } = await sealed();
+    // A fixed key fixes the page of each summary. 'due' is purged at the open, which rewrites its page, so the test
+    // needs 'old' on another one.
+    const { rt, obj: first, owner, key } = await sealed({}, {}, encodeKey(new Uint8Array(32).fill(7)));
+    const rows = RowKeys.derive(parseInboxKey(key)!);
+    const pageOf = (id: string) => parseInt(rows.rowId('summaries', id).slice(0, 8), 16) % 8;
+    assert.notEqual(pageOf('old'), pageOf('due'));
+    const pages = () => storedPages(rt.db, rows, 'object-1');
     const src = `data:text/markdown;base64,${Buffer.from('# old').toString('base64')}`;
     await call(first, 'POST', '/v1/cards', owner, { id: 'old', agent: 's1', title: 'old card', attachments: [{ src, name: 'old.md' }] });
     // Content work a locked inbox cannot do: a card whose expiry passes while it is locked.
@@ -510,19 +516,16 @@ describe('a sealed hosted inbox', () => {
     }
     assert.equal(runs, 5);
     assert.equal(rt.blobs.size, 0, 'the purge deleted the card\'s file');
+    // The purged card's summary sits in a sealed page the locked inbox could not rewrite: the page names it as dropped.
+    assert.ok(pages().some((p) => p.dropped.includes('old') && p.held.includes('old')));
     assert.equal((await call(obj, 'POST', '/v1/key/open', owner, { key })).status, 204);
-    assert.equal((await call(obj, 'GET', '/v1/cards/old', owner)).status, 404);
-    // The purged card's summary sat in a sealed page the locked inbox could not rewrite: the page names it as dropped,
-    // and the open leaves it out of the state.
-    const pages = rt.db.prepare("SELECT value FROM docs WHERE collection = 'summaries'").all() as { value: string }[];
-    assert.ok(pages.some((r) => (JSON.parse(r.value) as { readable: { dropped?: string[] } }).readable.dropped?.includes('old')));
     // Both cards were past their purge time, so the open's state has neither.
     const ids = ((await (await call(obj, 'GET', '/v1/state', owner)).json()) as { cards: { id: string }[] }).cards.map((c) => c.id);
     assert.deepEqual(ids.filter((id) => id === 'old' || id === 'due'), []);
-    // A card posted after the open writes its page again, and the drop list goes with the summary it named.
-    for (let i = 0; i < 24; i++) await call(obj, 'POST', '/v1/cards', owner, { id: `n${i}`, agent: 's1', title: 'new card' });
-    const after = rt.db.prepare("SELECT value FROM docs WHERE collection = 'summaries'").all() as { value: string }[];
-    assert.ok(!after.some((r) => (JSON.parse(r.value) as { readable: { dropped?: string[] } }).readable.dropped), 'a page written while open names no dropped summary');
+    assert.equal((await call(obj, 'GET', '/v1/cards/old', owner)).status, 404);
+    // That state read every page, which wrote the drop into the sealed value: no page names it, and none holds it.
+    assert.deepEqual(pages().flatMap((p) => p.dropped), []);
+    assert.deepEqual(pages().flatMap((p) => p.held).filter((id) => id === 'old' || id === 'due'), []);
   });
 
   it('closes a card that expired while locked at its own expiry, before any route reads it', async (t) => {

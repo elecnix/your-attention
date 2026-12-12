@@ -3,6 +3,18 @@
 // storage and sockets, as the runtime does when it wakes the object. A test file
 // imports these, so the stand-ins live in one place.
 import { DatabaseSync } from 'node:sqlite';
+import type { RowKeys } from '../../src/cloudflare/row-seal.ts';
+import { valuePlace } from '../../src/core/store-seal.ts';
+
+/** Every stored page of summaries of a sealed inbox, opened with its keys: the ids the sealed value holds, and the ids
+ * the readable part names as dropped. */
+export function storedPages(db: DatabaseSync, keys: RowKeys, place: string): { held: string[]; dropped: string[] }[] {
+  return (db.prepare("SELECT id, value FROM docs WHERE collection = 'summaries'").all() as { id: string; value: string }[]).map((r) => {
+    const env = JSON.parse(r.value) as { sealed: string; readable: { dropped?: string[] } };
+    const [, text] = JSON.parse(new TextDecoder().decode(keys.open(valuePlace(place, 'summaries', r.id), Buffer.from(env.sealed, 'base64')))) as [string, string];
+    return { held: (JSON.parse(text) as [string, string][]).map(([id]) => id), dropped: env.readable.dropped ?? [] };
+  });
+}
 
 /** The `sql` of a Durable Object's storage, over a SQLite database in memory. */
 export function sqlOn(db: DatabaseSync = new DatabaseSync(':memory:'), read: (rows: number, query: string, bound: unknown[]) => void = () => {}) {
