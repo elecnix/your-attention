@@ -1796,7 +1796,7 @@ On a screen 760 pixels wide or less, the page puts the queue below the card, and
 
 ### The card header
 
-Below the header, the content block holds what the agent wrote: the title, the text, the recommendation, the attachments and the body, with nothing of the inbox between them. The answer area below it holds everything the person fills in: the body's fields, the questions and options, the approvals and the comment. What the inbox knows about the card opens from the header.
+Below the header, the content block shows what the agent wrote, from the title through the body, with the text, the recommendation and the attachments between them and nothing of the inbox. Everything the person fills in sits in the answer area below it. That area starts with the body's fields, the questions and the options, then the approvals, then the comment. What the inbox knows about the card opens from the header.
 
 The **triage mark** follows the card's level. It is a dot that says how triage treated the card, and a button. When triage pushed back on the card, the mark shows the number of pushbacks. Its tooltip gives the triage run in one sentence, then **Click to open the triage history**. The dialog it opens, **Triage history**, shows that sentence and each pushback with its version, extension, time and reason, and under each one the agent's verdict, comment and findings, with a line at their left in the ok color for agree, the warn color for partly, or the bad color for disagree.
 
