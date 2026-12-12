@@ -155,7 +155,11 @@ describe('every workflow of a pull request', () => {
       // only `true`, since the expression is false on that event. Any other value could cancel the wrong event, and
       // `false` turns the cancel off.
       const expression = "\\$\\{\\{ github\\.event_name == 'pull_request' \\}\\}";
-      const value = runsOn(workflow, 'pull_request_target') ? 'true' : runsOn(workflow, 'push') ? expression : `(?:true|${expression})`;
+      const targetExpression = "\\$\\{\\{ github\\.event_name == 'pull_request_target' \\}\\}";
+      // One on both push and `pull_request_target` needs a value that is true on the target event and false on a push.
+      const value = runsOn(workflow, 'pull_request_target')
+        ? runsOn(workflow, 'push') ? targetExpression : 'true'
+        : runsOn(workflow, 'push') ? expression : `(?:true|${expression})`;
       const accepted = new RegExp(`^concurrency:\\n(?: {2}.*\\n)*? {2}cancel-in-progress: ${value}$`, 'm');
       assert.match(workflow, accepted, `${name} runs on a pull request and does not cancel the older run of a push`);
     }
