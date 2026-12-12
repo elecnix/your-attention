@@ -10,6 +10,7 @@ import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import type { AgentEvent, Answer, Card } from '../../src/core/types.ts';
 import type { HookEvent } from '../../src/core/hooks.ts';
 import { agent, owner } from './fixture.ts';
+import { sending } from './typing-fixture.ts';
 
 /** A capability for the answer field `shout` of a card whose body says SHOUT. */
 function shouting() {
@@ -88,11 +89,11 @@ describe('the approval capability', () => {
   const approval = { pane: 'w6P:p2', text: 'Yes, push it.' };
   const sender = () => {
     const sent: string[] = [];
-    return { sent, send: async (_pane: string, text: string) => { sent.push(text); } };
+    return { sent, ...sending(async (_pane, text) => { sent.push(text); }) };
   };
   const setup = () => {
     const s = sender();
-    return { s, inbox: new Inbox(new MemoryStorage(), Date.now, new MemoryBlobs(), { approvals: s }) };
+    return { s, inbox: new Inbox(new MemoryStorage(), Date.now, new MemoryBlobs(), { typing: s }) };
   };
 
   it('needs the version the person read, and stores and sends nothing without it', async () => {
