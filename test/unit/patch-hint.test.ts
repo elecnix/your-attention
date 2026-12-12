@@ -73,7 +73,7 @@ describe('a patch of a card the person answered', () => {
 
   it('refuses an edit that comes with pullRequests', async () => {
     const { inbox, owner } = await answered();
-    assert.throws(() => inbox.patchCard(owner, 'c1', [{ old: 'Old', new: 'New' }], undefined, undefined, { owner: 'o', repo: 'r', number: 7 }), (e: unknown) => e instanceof InboxError && e.status === 409);
+    assert.throws(() => inbox.patchCard(owner, 'c1', [{ old: 'Old', new: 'New' }], undefined, undefined, [{ owner: 'o', repo: 'r', number: 7 }]), (e: unknown) => e instanceof InboxError && e.status === 409);
   });
 
   it('takes every patch of a card nobody answered', async () => {

@@ -108,8 +108,12 @@ export function createSidecar(inbox: Client, herdr: Herdr = runHerdr, settleMs =
     return ctl;
   };
 
-  const forget = (pane: string): void => {
-    open.get(pane)?.listen.abort();
+  /** Stop tracking a pane's card. With `id`, only when the pane still tracks that card: an answer that lands while a tick
+   * posted the pane's next card must not drop the new card. */
+  const forget = (pane: string, id?: string): void => {
+    const tracked = open.get(pane);
+    if (!tracked || (id !== undefined && tracked.card.id !== id)) return;
+    tracked.listen.abort();
     open.delete(pane);
   };
 
@@ -187,12 +191,12 @@ export function createSidecar(inbox: Client, herdr: Herdr = runHerdr, settleMs =
       const pane = card.origin?.herdrPane;
       if (!pane || !/^[\w:]+$/.test(pane)) return;
       // Whatever the key does, the person answered this card, so the pane's next dialog is a new question that follows it.
-      answeredBefore.set(pane, card.id);
+      if (!open.has(pane) || open.get(pane)?.card.id === card.id) answeredBefore.set(pane, card.id);
       const label = card.options?.find((o) => (o.id ?? o.label) === answer.values['choice'])?.label;
       const refuse = async (why: string): Promise<void> => {
         await inbox.ack(card.id).catch(() => {});
         await inbox.close(card.id, 'resolved', why, false, `herdr:${pane}`).catch(() => {});
-        forget(pane);
+        forget(pane, card.id);
         log('no key for', card.id, why);
       };
       if (!label) return refuse('The answer picked no choice, so no key was pressed. Answer it in its session.');
@@ -211,7 +215,7 @@ export function createSidecar(inbox: Client, herdr: Herdr = runHerdr, settleMs =
       if (sameDialog(parseDialog(await readRaw(pane)), dialog)) await herdr('agent', 'send-keys', pane, 'enter');
       await inbox.ack(card.id).catch(() => {});
       await inbox.close(card.id, 'resolved', `Pressed "${label}" in its session.`, false, `herdr:${pane}`).catch(() => {});
-      forget(pane);
+      forget(pane, card.id);
       log('pressed', key, 'for', card.id);
     },
 
