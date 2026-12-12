@@ -42,7 +42,8 @@ const PI_BUSY = "Agent is already processing. Specify streamingBehavior ('steer'
 /** What the stand-in refused, so a test that never hears a message can say what pi answered. */
 const refusals: string[] = [];
 /** What the extension delivered as the person's own words: a user message starts a turn. */
-const sent: { text: string; options?: { deliverAs?: string } }[] = [];
+/** What the extension typed into pi, with the moment it arrived. */
+const sent: { text: string; options?: { deliverAs?: string }; at: number }[] = [];
 /** What pi recorded as the extension's own message: role `custom`, with the type the extension gave it. */
 const announced: { message: { customType: string; content: string; display: boolean; details?: unknown }; options?: { triggerTurn?: boolean; deliverAs?: string } }[] = [];
 let idle = true;
@@ -66,7 +67,7 @@ const pi = {
     if (refuseOnce) { refuseOnce = false; refusals.push(PI_BUSY); throw new Error(PI_BUSY); }
     if (refusing) { refusals.push(PI_BUSY); throw new Error(PI_BUSY); }
     if (streaming && options?.deliverAs === undefined) { refusals.push(PI_BUSY); throw new Error(PI_BUSY); }
-    sent.push({ text, options });
+    sent.push({ text, options, at: Date.now() });
   },
   sendMessage: (message: { customType: string; content: string; display: boolean; details?: unknown }, options?: { triggerTurn?: boolean; deliverAs?: string }) => { announced.push({ message, options }); },
 };
@@ -648,12 +649,17 @@ describe('a pi whose bash tool another extension owns', { skip: process.platform
 });
 
 describe('the asks for a card', () => {
+  // test/unit/card-asks.test.ts proves the schedule to the millisecond on a fake clock. Here a minute lasts 100 ms of real
+  // time, and a loaded runner can hold back any timer or turn, so every check below holds however late an ask comes: it
+  // bounds an ask from below, where a timer never fires early, and it finds a cancelled timer by an ask too many.
   it('asks an inactive session with no open card at 2, 5 and 10 minutes, and starts over on activity', async () => {
     idle = true;
     const asks = () => sent.filter((m) => m.text.includes('no open card'));
     const turnEnd = () => handlers.get('agent_settled')?.({}, ctx);
     const turnStart = () => handlers.get('agent_start')?.({}, ctx);
     const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    /** The minute of the schedule at which ask `n` arrived, counted from `from`. */
+    const minuteOf = (n: number, from: number) => (asks()[n]!.at - from) / MINUTE;
     // Without the opt-in nothing is asked.
     await turnEnd();
     await sleep(MINUTE * 12);
@@ -664,40 +670,38 @@ describe('the asks for a card', () => {
       await turnStart();
       const since = Date.now();
       await turnEnd();
-      await sleep(MINUTE * 1.5);
-      assert.equal(asks().length, 0, 'nothing before two minutes');
       await until(() => asks().length === 1 || undefined);
+      assert.ok(minuteOf(0, since) >= 2, `nothing before two minutes, but an ask came at ${minuteOf(0, since)}`);
       assert.equal(asks()[0]!.options?.deliverAs, 'steer', 'the ask starts a run of its own, and names a way to queue it');
       // The run the ask started is the session's own: it keeps the stretch, so the next ask lands at 5 minutes.
       await turnStart();
       await turnEnd();
       await until(() => asks().length === 2 || undefined);
-      const second = (Date.now() - since) / MINUTE;
-      assert.ok(second >= 5 && second < 7, `the second ask at 5 minutes, not ${second}`);
+      assert.ok(minuteOf(1, since) >= 5, `the second ask at 5 minutes, not ${minuteOf(1, since)}`);
       await turnStart();
       await turnEnd();
       await until(() => asks().length === 3 || undefined);
+      assert.ok(minuteOf(2, since) >= 10, `the third ask at 10 minutes, not ${minuteOf(2, since)}`);
       await turnStart();
       await turnEnd();
       await sleep(MINUTE * 5);
       assert.equal(asks().length, 3, 'three asks, then nothing until the session does something');
-      // Activity at 3.5 minutes of a new stretch cancels its 5 and 10 minute asks and starts a fresh one, whose first ask
-      // at 5.5 minutes comes after the cancelled 5 minute ask would have.
+      // A new stretch asks at 2 minutes. A turn that starts after that is activity: it cancels the stretch's 5 and 10 minute
+      // asks for as long as it runs, however long that is.
       await turnStart();
       await turnEnd();
       await until(() => asks().length === 4 || undefined);
       await turnStart();
       await turnEnd();
-      const stretchStart = Date.now() - MINUTE * 2;
-      await sleep(MINUTE * 1.5);
       await turnStart();
+      await sleep(MINUTE * 10);
+      assert.equal(asks().length, 4, 'nothing while the session works, past the 5 and 10 minute marks of the stretch it ended');
+      // The turn's end starts a fresh stretch, whose first ask waits 2 minutes from there: the old stretch, overdue by then,
+      // would ask at once.
       const restart = Date.now();
       await turnEnd();
       await until(() => asks().length === 5 || undefined);
-      const fresh = (Date.now() - restart) / MINUTE;
-      assert.ok(fresh >= 2 && fresh < 4, `the new stretch asks 2 minutes after its own start, not ${fresh}`);
-      const old = (Date.now() - stretchStart) / MINUTE;
-      assert.ok(old >= 5.5, `the old stretch's 5 minute ask was cancelled, but an ask came at ${old}`);
+      assert.ok(minuteOf(4, restart) >= 2, `the new stretch asks 2 minutes after its own start, not ${minuteOf(4, restart)}`);
       // A card of its own is what the asks are for: once one is open, the stretch ends without an ask.
       await turnStart();
       await tools.get('card_post')!.execute('call-4', { id: 'pi-4', title: 'Still working?', text: 'A card.' }, undefined, undefined, ctx);

@@ -23,6 +23,8 @@ export const STATE_LABEL: Record<string, string>;
 /** The ids of the sections every Group by choice shows. */
 export const SECTION_ID: { system: string; outbox: string; sent: string };
 export function agentName(id: string, cards: Card[], presence?: Record<string, Presence>): string;
+/** An agent's label in a picker: its session name with its handle, `First Mate (cc-rustic-lark-57)`. */
+export function pickerName(id: string, cards: Card[], presence?: Record<string, Presence>): string;
 /** Who asks on a card, as the page and the terminal client name it: `from` follows "From", `where` is the origin line,
  * and `herdr` is the herdr span beside it. Empty strings for a card that says nothing about its session. */
 export function attribution(card: { agent: string; from?: string; origin?: Origin; lastReassignment?: Reassignment; reassignedFrom?: Reassignment[] }, presence?: Record<string, Presence>): { from: string; where: string; herdr: string };

@@ -253,3 +253,12 @@ test('an edit whose passage another approval removed says so, and approving it c
   await expect.poll(async () => (await inbox.state()).cards.find((c) => c.id === b.id)?.closed?.outcome).toMatch(/^Not applied: edit 1/);
   expect((await inbox.agent.guidance()).version).toBe(version);
 });
+
+test('the card labels each agent with its session name and its handle', async ({ page }) => {
+  const live = inbox.listen('claude:s-mate', { harness: 'claude-code', session: 's-mate', name: 'First Mate', handle: 'cc-rustic-lark-57' });
+  await expect.poll(() => inbox.server.inbox.isOnline('claude:s-mate')).toBe(true);
+  await inbox.agent.proposeGuidance('Always attach a screenshot.', { message: 'Adds a rule.', agent: 'claude:s-mate' });
+  await inbox.open(page);
+  await expect(page.locator('.broadcast .agents .agent label').filter({ hasText: 'First Mate (cc-rustic-lark-57)' })).toHaveCount(1);
+  live.stop();
+});

@@ -95,7 +95,7 @@ describe('principles', () => {
     // they cannot place, and a session in a herdr pane is one click away even when it posted no card.
     const panel = fs.readFileSync(path.join(ROOT, 'web/components.js'), 'utf8');
     const form = /export function BroadcastForm[\s\S]*?\n}\n/.exec(panel)?.[0] ?? '';
-    assert.match(form, /agentName\(a, cards, presence\)/, 'a row reads its name from presence, then from the cards, then the id');
+    assert.match(form, /pickerName\(a, cards, presence\)/, 'a row reads its name from presence, then from the cards, then the id');
     assert.match(form, /https:\/\/herdr\.invalid\/v1\/pane\/\$\{pane\}/, 'a row of a session in a pane opens that pane');
   });
 
@@ -111,7 +111,7 @@ describe('principles', () => {
     // DP43: a card shows the session name and where it runs, and the list the person picks from names the same
     // session the same way. Most sessions have posted no card, so a list that read only cards named them by an id.
     const list = fs.readFileSync(path.join(ROOT, 'web/agents.js'), 'utf8');
-    assert.match(list, /name: agentName\(id, cards, presence\)/, 'a row reads its name from presence, then from the cards, then the id');
+    assert.match(list, /name: pickerName\(id, cards, presence\)/, 'a row reads its name from presence, then from the cards, then the id');
     assert.doesNotMatch(list, /reported\.name/, 'no other rule names a row');
   });
 
