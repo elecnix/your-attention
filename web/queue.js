@@ -21,27 +21,66 @@ const groupId = (kind, ...parts) => [kind, ...parts.map(idPart)].join(': ');
 // directory plus two characters, so every session in a `main` checkout carries the same `main-9c`. A pi session names
 // itself after its handle already, `ripe-snake-11: the task`, so its handle alone would say less than that name does.
 function ownName(origin) {
-  const handle = (origin && origin.handle || '').trim();
-  const name = (origin && origin.name || '').trim();
+  const handle = String(origin && origin.handle || '').trim();
+  const name = String(origin && origin.name || '').trim();
   if (handle && name.toLowerCase().startsWith(handle.toLowerCase())) return name;
   return handle || name;
 }
 
 export function agentName(id, cards, presence = {}) {
-  const reported = ownName(presence[id] && presence[id].origin);
-  if (reported) return reported;
+  const origin = originOf(id, cards, presence);
+  return origin ? ownName(origin) : id;
+}
+
+/** The origin that names an agent: what its connection reports, else its newest card's. Null when none names it. */
+function originOf(id, cards, presence) {
+  const reported = presence[id] && presence[id].origin;
+  if (ownName(reported)) return reported;
   let best = null;
-  // A card that moved to this agent carries the origin of the session that posted it, which names another agent. An origin
-  // that says its session names this agent when the session is the one in the agent's id, `claude:<session>` for a Claude
-  // Code origin whose harness is `claude-code`, so a card handed back keeps the name. Without a session, a whole card's
-  // first move names its poster. A summary carries only the last move, and a move to this agent then says the origin is
-  // another's: a card this agent proposed keeps naming it after a move, and a retirement that no ancestor took has no `to`.
+  for (const c of cardsNaming(id, cards)) if (ownName(c.origin) && (!best || c.createdAt > best.createdAt)) best = c;
+  return best ? best.origin : null;
+}
+
+/**
+ * The cards whose origin describes this agent's own session. A card that moved to this agent carries the origin of the
+ * session that posted it, which names another agent. An origin that says its session names this agent when the session is
+ * the one in the agent's id, `claude:<session>` for a Claude Code origin whose harness is `claude-code`, so a card handed
+ * back keeps the name. Without a session, a whole card's first move names its poster. A summary carries only the last
+ * move, and a move to this agent then says the origin is another's: a card this agent proposed keeps naming it after a
+ * move, and a retirement that no ancestor took has no `to`.
+ */
+function cardsNaming(id, cards) {
   const session = id.includes(':') ? id.slice(id.indexOf(':') + 1) : '';
   const moved = (c) => [...(c.reassignedFrom || []), ...(c.lastReassignment ? [c.lastReassignment] : [])].some((m) => m && m.to === id);
   const names = (c) => c.origin.session ? c.origin.session === session
     : c.reassignedFrom && c.reassignedFrom.length && !c.proposedBy ? c.reassignedFrom[0].from === id : !moved(c);
-  for (const c of cards) if ((c.proposedBy || c.agent) === id && c.origin && names(c) && ownName(c.origin) && (!best || c.createdAt > best.createdAt)) best = c;
-  return best ? ownName(best.origin) : id;
+  return cards.filter((c) => (c.proposedBy || c.agent) === id && c.origin && names(c));
+}
+
+/** Whether a session name is the folder name Claude Code gave it: the last part of the cwd, with or without `-xx`. */
+function isFolderName(name, cwd) {
+  const folder = String(cwd || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop().toLowerCase();
+  if (!folder) return false;
+  const n = name.toLowerCase();
+  return n === folder || new RegExp(`^${folder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-[a-z0-9]{2}$`).test(n);
+}
+
+/** An agent's label in a picker: `First Mate (cc-rustic-lark-57)`, so a person tells sessions apart and finds the handle. */
+export function pickerName(id, cards, presence = {}) {
+  const origin = originOf(id, cards, presence);
+  if (!origin) return id;
+  const handle = String(origin.handle || '').trim();
+  const name = String(origin.name || '').trim();
+  if (!handle) return name || id;
+  // Presence keeps no cwd, so the newest card that carries this session says which folder it runs in. A card from the command line names that command's directory. With none, the name counts as chosen.
+  let cwd = origin.cwd || '';
+  if (!cwd) {
+    let at = -Infinity;
+    for (const c of cardsNaming(id, cards)) if (c.origin.harness !== 'cli' && c.origin.cwd && (c.createdAt || 0) >= at) { cwd = c.origin.cwd; at = c.createdAt || 0; }
+  }
+  if (!name || isFolderName(name, cwd)) return handle;
+  if (name.toLowerCase().startsWith(handle.toLowerCase())) return name;
+  return `${name} (${handle})`;
 }
 
 /** Whether `text` says `part` whole: `pi` is not said by `spider`, and `ya-363` is said inside a longer line. */

@@ -12,7 +12,7 @@ import { groupCode, readSignIn } from './sign-in.js';
 import { imageSize, naturalSize, zoomSize, zoomedSvg } from './zoom.js';
 import { CEILINGS, DEFAULT_CEILING, clock, DISMISS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, sealedNowhere, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
 
-import { agentName, cardOrigin, presenceOf, splitPath, triageState, waitingAnswer } from './queue.js';
+import { agentName, pickerName, cardOrigin, presenceOf, splitPath, triageState, waitingAnswer } from './queue.js';
 import { canStart, startLine } from './start-line.js';
 import { agentGroups, agentList, harnessName, searchAgents, visibleAgents, workspaceNotice, withPresence } from './agents.js';
 import { linkOutcome } from './details.js';
@@ -1890,7 +1890,7 @@ export function BroadcastForm({ card, cards = [], presence = {}, guidance, onDon
       online.map((a) => {
         const pane = paneOf(a);
         return h('div', { key: a, className: 'agent' },
-          h('label', null, h('input', { type: 'checkbox', checked: ticked(a), onChange: () => toggle(a) }), agentName(a, cards, presence)),
+          h('label', null, h('input', { type: 'checkbox', checked: ticked(a), onChange: () => toggle(a) }), pickerName(a, cards, presence)),
           pane && chip(pane));
       }),
       h('span', { className: 'hint' }, 'Offline agents get the new guidance when they reconnect, or when they call card_guidance.')),

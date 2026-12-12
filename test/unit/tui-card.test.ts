@@ -318,6 +318,17 @@ describe('a guidance card', () => {
     assert.deepEqual(onlineAgents(s), ['s1', 's2'], 'the answer goes to these, less any the person unticks');
   });
 
+  it('labels each agent with its session name and its handle, as the page does', () => {
+    const presence: InboxState['presence'] = {
+      s1: { agent: 's1', online: true, lastSeen: 0, origin: { name: 'First Mate', handle: 'cc-rustic-lark-57' } },
+      s2: { agent: 's2', online: true, lastSeen: 0, origin: { name: 'ripe-snake-11: the task', handle: 'ripe-snake-11' } },
+    };
+    const shown = draw(proposal, presence).text();
+    assert.match(shown, /First Mate \(cc-rustic-lark-57\)/);
+    assert.match(shown, /ripe-snake-11: the task/);
+    assert.doesNotMatch(shown, /ripe-snake-11: the task \(/);
+  });
+
   it('has a comment field, Skip for now, and sends the comment with the answer', () => {
     const { view, text } = draw();
     assert.match(text(), /Comment[\s\S]*\[ Approve and send \][\s\S]*\[ Reject \][\s\S]*\[ Skip for now \]/);
