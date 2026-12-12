@@ -218,6 +218,24 @@ test('login with the key alone writes it beside each pairing of that inbox, mode
   }
 });
 
+test('login takes a pairing whose token the inbox accepts when the first one it finds is refused', async () => {
+  // The inbox takes only the owner token, so client.json's agent token is refused on the open.
+  const stub = await sealedStub({ key: KEY, openToken: 'owner-token' });
+  const home = tmpHome();
+  try {
+    fs.writeFileSync(path.join(home, 'client.json'), JSON.stringify({ url: stub.url, token: 'agent-token' }));
+    fs.writeFileSync(path.join(home, 'owner.json'), JSON.stringify({ url: stub.url, token: 'owner-token' }));
+    stub.lock();
+    const r = await login(`${stub.url}/#k=${KEY}`, home);
+    assert.deepEqual(r.files.sort(), [path.join(home, 'client.json'), path.join(home, 'owner.json')].sort());
+    assert.equal(JSON.parse(fs.readFileSync(path.join(home, 'client.json'), 'utf8')).key, KEY);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(home, 'owner.json'), 'utf8')).key, KEY);
+  } finally {
+    await stub.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('login refuses a wrong key and keeps nothing', async () => {
   const stub = await sealedStub({ key: KEY });
   const home = tmpHome();
@@ -296,6 +314,17 @@ test('a session takes the key its machine keeps, from client.json or, under the 
       if (v === undefined) delete process.env[k]; else process.env[k] = v;
     }
     fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('a pairing the inbox denies, as one nobody approved in ten minutes expires, ends with the sentence to pair again', async () => {
+  // A page holds the inbox open, so the pairing starts rather than waiting for an open.
+  const stub = await sealedStub({ key: KEY, denyPairing: true });
+  stub.locked = false;
+  try {
+    await assert.rejects(pairWithInbox(stub.url, { name: 'denied-session', role: 'agent' }, { say: () => {}, save: () => {}, sleep: async () => {} }), (e: Error) => e.message === PAIR_ENDED);
+  } finally {
+    await stub.close();
   }
 });
 
@@ -400,7 +429,7 @@ test('an extension that the environment points at a sealed inbox takes the key o
   }
 });
 
-test('login reads the address without echo, and refuses one with its key in the arguments', async () => {
+test('login reads the address without echo, and refuses an argument that carries its key or an owner token', async () => {
   const asked: string[] = [];
   const shown: string[] = [];
   const t = {
@@ -412,9 +441,12 @@ test('login reads the address without echo, and refuses one with its key in the 
   assert.equal(await loginAddress(undefined, t), `https://a.example/i/x#k=${KEY}`);
   assert.equal(asked.length, 1, 'the prompt does not echo what is pasted');
   assert.deepEqual(shown, []);
-  assert.equal(await loginAddress('https://a.example/i/x#token=t', t), 'https://a.example/i/x#token=t', 'an address without a key works as before');
+  assert.equal(await loginAddress('https://a.example/i/x', t), 'https://a.example/i/x', 'an address with nothing in its fragment works as before');
+  await assert.rejects(loginAddress('https://a.example/i/x#token=t', t), (e: Error) => e.message === LOGIN_ARGV, 'an owner token in an argument is refused the same way');
   await assert.rejects(loginAddress(`https://a.example/i/x#signin=c&k=${KEY}`, t), (e: Error) => e.message === LOGIN_ARGV && !e.message.includes(KEY));
   // The fragment is read as parameters, so a key under a percent-encoded name is refused too.
+  // An owner token in an argument stays in the process list and the shell history the same way, so it is refused too.
+  await assert.rejects(loginAddress(`https://a.example/i/x#token=owner-secret&k=${KEY}`, t), (e: Error) => e.message === LOGIN_ARGV && !e.message.includes('owner-secret'));
   for (const arg of [`https://a.example/i/x#%6B=${KEY}`, `https://a.example/i/x#signin=c&%6b=${KEY}`]) {
     await assert.rejects(loginAddress(arg, t), (e: Error) => e.message === LOGIN_ARGV, arg);
   }

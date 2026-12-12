@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { Client } from '../../src/client.ts';
-import { KEY_MISSING, KeyMissing, KeyRefused } from '../../src/inbox-key.ts';
+import { KEY_MISSING, KeyMissing, KeyRefused, InboxOpener } from '../../src/inbox-key.ts';
 import type { AgentEvent } from '../../src/core/types.ts';
 import { sealedStub, type SealedStub } from '../sealed-stub.ts';
 import { start, until, type Harness } from './harness.ts';
@@ -114,6 +114,21 @@ test('a message survives a frame between it and the locked frame, and goes again
   } finally {
     ctl.abort();
     await noisy.close();
+  }
+});
+
+test('an info read that never answers ends at its own deadline, even when the caller passes a signal', async () => {
+  const hung = await sealedStub({ key: KEY, upstream: h.server.url, infoHang: true });
+  try {
+    const ctl = new AbortController();
+    const started = Date.now();
+    const opener = new InboxOpener(h.agentToken, KEY);
+    // The caller's signal may never fire, so the 5-second deadline alone must end the read.
+    const state = await Promise.race([opener.openIfLocked(hung.url, ctl.signal), new Promise((r) => setTimeout(() => r('still waiting'), 9_000))]);
+    assert.equal(state, 'open');
+    assert.ok(Date.now() - started < 8_000, 'the deadline ended the read');
+  } finally {
+    await hung.close();
   }
 });
 

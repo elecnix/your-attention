@@ -66,7 +66,7 @@ export function parseKeyAddress(address: string): { url: string; key: string; to
 
 /** The address with the key in its fragment, beside the parameters the fragment already carries. */
 /** The refusal of an address whose key came as an argument. It names no key, so it prints as it is. */
-export const LOGIN_ARGV = 'An address with its key stays off the command line, where the process list and the shell history would keep it, so run `your-attention login` and paste the address at its prompt, or pipe the address to its standard input.';
+export const LOGIN_ARGV = 'An address with its key or its owner token stays off the command line, where the process list and the shell history would keep it, so run `your-attention login` and paste the address at its prompt, or pipe the address to its standard input.';
 /** What `your-attention open` prints for a sealed inbox, whose key it leaves out of the browser's launch, since a child
  * process's arguments are in the process list. */
 export const OPEN_SEALED = "If the browser asks for this inbox's key, paste the address that `your-attention login-url --with-key` prints.";
@@ -79,7 +79,7 @@ export const KEY_LEFT_OUT = 'The address leaves out the key of this sealed inbox
 export async function loginAddress(arg: string | undefined, input: { askHidden(question: string): Promise<string> }): Promise<string> {
   if (arg !== undefined) {
     // The fragment is read as parameters, as `login` reads it, so a percent-encoded name is caught as well.
-    if (fragment(arg)?.has('k')) throw new Error(LOGIN_ARGV);
+    if (fragment(arg)?.has('k') || fragment(arg)?.has('token')) throw new Error(LOGIN_ARGV);
     return arg;
   }
   return (await input.askHidden("The inbox's full address, which ends with #k= and its key (not shown as you paste it): ")).trim();
@@ -201,7 +201,9 @@ export class InboxOpener {
   async openIfLocked(url: string, signal?: AbortSignal): Promise<LockState> {
     let locked = false;
     try {
-      const res = await fetch(`${url}/v1/info`, { signal: signal ?? AbortSignal.timeout(5000) });
+      // A caller's signal ends its own wait, and the deadline ends it as well: a host that accepts and never answers
+      // holds nothing open.
+      const res = await fetch(`${url}/v1/info`, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000) });
       locked = ((await res.json().catch(() => ({}))) as { locked?: unknown }).locked === true;
     } catch {
       return 'open';
@@ -263,9 +265,22 @@ export async function login(address: string, home = homeDir()): Promise<{ url: s
       if (typeof pairing['url'] === 'string' && same(pairing['url'], url) && typeof pairing['token'] === 'string' && pairing['token']) matches.push({ name, pairing });
     } catch { /* no such pairing */ }
   }
-  const first = matches[0];
-  if (!first) throw new Error(`This machine has no pairing with ${url}, so pair with \`your-attention pair ${url}\` first, or log in with an address that carries a token.`);
-  await new InboxOpener(String(first.pairing['token']), key).open(url);
+  if (matches.length === 0) throw new Error(`This machine has no pairing with ${url}, so pair with \`your-attention pair ${url}\` first, or log in with an address that carries a token.`);
+  // A token the inbox no longer takes says nothing about the key, so the next pairing of that inbox gets the same key.
+  let refused: unknown;
+  let accepted = false;
+  for (const m of matches) {
+    try {
+      await new InboxOpener(String(m.pairing['token']), key).open(url);
+      accepted = true;
+      break;
+    } catch (e) {
+      if (e instanceof KeyRefused) throw e;
+      refused ??= e;
+    }
+  }
+  if (!accepted) throw refused;
+  // The key is written only after an open accepts it.
   for (const m of matches) writePrivate(file(m.name), JSON.stringify({ ...m.pairing, key }));
   return { url, files: matches.map((m) => file(m.name)) };
 }
@@ -336,7 +351,8 @@ export async function pairWithInbox(url: string, request: { name: string; role: 
     });
     if (res?.status === 404) throw new Error(PAIR_ENDED);
     const s = (await res?.json().catch(() => ({}))) as { status?: unknown; token?: unknown; key?: unknown } | undefined;
-    if (s?.status === 'denied') throw new Error('The pairing was denied.');
+    // A request nobody approved in ten minutes expires as denied, which is as final as an unknown id.
+    if (s?.status === 'denied') throw new Error(PAIR_ENDED);
     // The inbox marks a pairing approved a moment before it stores the token, so one such read is not yet a token that
     // another process collected.
     if (s?.status === 'approved' && !s.token) {

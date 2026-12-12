@@ -25,7 +25,7 @@ export interface SealedStub {
   close(): Promise<void>;
 }
 
-export async function sealedStub(opts: { key: string; sealed?: boolean; relockAfterOpen?: boolean; other428?: boolean; upstream?: string; id?: string; infoDelayMs?: number; unrelatedBeforeLock?: boolean; openToken?: string }): Promise<SealedStub> {
+export async function sealedStub(opts: { key: string; sealed?: boolean; relockAfterOpen?: boolean; other428?: boolean; upstream?: string; id?: string; infoDelayMs?: number; unrelatedBeforeLock?: boolean; openToken?: string; denyPairing?: boolean; infoHang?: boolean }): Promise<SealedStub> {
   const sealed = opts.sealed ?? true;
   const sockets = new Set<net.Socket>();
   const streams = new Set<http.ServerResponse>();
@@ -74,6 +74,8 @@ export async function sealedStub(opts: { key: string; sealed?: boolean; relockAf
     stub.calls.push({ method: req.method ?? 'GET', route, ...(body ? { body } : {}) });
     // A slow answer to the info read, so a test can land an abort while the read is in flight.
     if (route === '/v1/info' && opts.infoDelayMs) await new Promise((r) => setTimeout(r, opts.infoDelayMs));
+    // A server that accepts the request and never answers it.
+    if (route === '/v1/info' && opts.infoHang) return;
     if (route === '/v1/info' && !opts.upstream) return json(res, 200, { name: 'your-attention', kind: 'hosted', id: opts.id ?? 'stub', sealed, locked: stub.locked });
     if (route === '/v1/key/open' && req.method === 'POST') {
       if (!sealed) return json(res, 409, { error: 'this inbox is not sealed' });
@@ -98,6 +100,8 @@ export async function sealedStub(opts: { key: string; sealed?: boolean; relockAf
     if (pair && req.method === 'GET' && !opts.upstream) {
       const p = pairings.get(pair[1] ?? '');
       if (!p) return json(res, 404, { error: 'no such pairing' });
+      // A request nobody approved expires as denied, which the server keeps until its record goes a day later.
+      if (opts.denyPairing) return json(res, 200, { status: 'denied' });
       return json(res, 200, { status: p.status, ...(p.token ? { token: p.token } : {}), ...(p.key ? { key: p.key } : {}) });
     }
     // The pairing card an owner client reads before it approves, with the public key the session sent, and its answer,
