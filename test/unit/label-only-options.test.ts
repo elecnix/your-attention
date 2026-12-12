@@ -96,7 +96,7 @@ describe('a card that already carries an answer', () => {
     store.put('cards', 'c1', { ...card, options: options.map((o) => ({ ...o })) });
   };
 
-  it('keeps its options without ids through a patch, a re-post and a new option, so the stored answer still resolves', async () => {
+  it('keeps its options without ids through a re-post and a new option, so the stored answer still resolves', async () => {
     const store = new MemoryStorage();
     const inbox = new Inbox(store, () => 1);
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Ship the preview?', text: 'The preview is ready.', options: [{ label: 'Leave it' }, { label: 'Go ahead' }] });
@@ -104,9 +104,8 @@ describe('a card that already carries an answer', () => {
     const saved = await inbox.answer('c1', { values: { choice: 'Go ahead' } });
     assert.equal(summary(store.get<Card>('cards', 'c1')!, saved), 'Go ahead');
 
-    const patched = inbox.patchCard(agent, 'c1', [{ old: 'preview is', new: 'preview build is' }]);
-    assert.deepEqual(patched.options?.map((o) => o.id), [undefined, undefined]);
-    assert.equal(summary(patched, store.get<Answer>('answers', 'c1')!), 'Go ahead');
+    // A patch of an answered card is refused, so the revision below is the inbox's own path to a card with an answer.
+    assert.throws(() => inbox.patchCard(agent, 'c1', [{ old: 'preview is', new: 'preview build is' }]), (e: unknown) => (e as { status?: number }).status === 409);
 
     // A re-post that adds an option keeps every option without an id too.
     const reposted = inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Ship the preview?', text: 'The preview build is ready.', options: [{ label: 'Leave it' }, { label: 'Go ahead' }, { label: 'Stop' }] });
