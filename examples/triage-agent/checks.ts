@@ -417,6 +417,9 @@ export function asksToMerge(card: Card): boolean {
 }
 
 /** The last line of a pull-request finding that only advises because the card does not ask to merge. */
+/** A line of the notice that sends a merge card back for its PR verdict: when to post the card again. */
+export const WAIT_FOR_CHANGE = 'The same card gets the same PR verdict until the pull request changes. Act on its items above, wait until the checks of the pull request finish, then post the card again.';
+
 export const NOT_A_MERGE_CARD = 'This card offers no option to merge, so this is advice.';
 
 /** The level of a pull-request finding on this card. A finding about readiness to merge blocks only a card that asks the
@@ -948,7 +951,9 @@ export async function checkCard(card: Card, cfg: ExampleConfig, log: (...a: unkn
     const { returns, code: next } = state.recordReturn(chain, card, cited);
     logWriteError();
     const head = [note, 'Triage sent this card back. Fix everything below in one revision, then post the card again.'].filter(Boolean).join('\n');
+    // An agent that posts a returned merge card again at once spends its returns on the same verdict.
     const tail = [
+      ...(sections.some((s) => s.check === 'PR verdict' && s.level === 'block') ? [WAIT_FOR_CHANGE] : []),
       `This is return ${returns} of ${cfg.maxReturns}. After that, triage lets the card through and sends these findings as advice.`,
       `If the card is urgent, post it again with the tag \`${BYPASS_TAG}: ${next}\` to skip triage once.`,
     ].join('\n');
