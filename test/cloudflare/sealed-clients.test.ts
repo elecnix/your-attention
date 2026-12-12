@@ -8,6 +8,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { Client } from '../../src/client.ts';
 import { newPinKey } from '../../src/core/pin.ts';
 import { InboxOpener, KeyMissing, pairWithInbox } from '../../src/inbox-key.ts';
@@ -77,13 +78,14 @@ const info = async (at = url): Promise<{ sealed?: boolean; locked?: boolean }> =
 function postInChild(creds: { url: string; token: string; key: string }, agent: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const script = [
+      "// A Windows path starts with a drive letter, which import() does not take as a scheme, so the caller passes a URL.",
       "const { Client } = await import(process.argv[1]);",
       "let input = ''; for await (const c of process.stdin) input += String(c);",
       "const { url, token, key, agent } = JSON.parse(input);",
       "const card = await new Client({ url, token, key }).post({ agent, title: `Together for ${agent}?`, options: [{ id: 'o1', label: 'Yes' }] });",
       'console.log(card.id);',
     ].join('\n');
-    const c = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e', script, path.join(ROOT, 'src/client.ts')], { stdio: ['pipe', 'pipe', 'pipe'] as const });
+    const c = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e', script, pathToFileURL(path.join(ROOT, 'src/client.ts')).href], { stdio: ['pipe', 'pipe', 'pipe'] as const });
     let out = '';
     let err = '';
     c.stdout.on('data', (d: Buffer) => { out += String(d); });
