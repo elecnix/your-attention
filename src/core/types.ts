@@ -224,8 +224,9 @@ export interface ApprovalPlace {
 
 /** What became of one approval: sent, refused with the reason, or on its way. null for an approval the person left off.
  * `version` is the card version whose sentence the result describes, since the answer that holds it may state an older
- * one. A result stored before the inbox recorded it has none, and counts under the version of the answer that holds it. */
-export type ApprovalResult = (({ sentAt: number } | { error: string } | { sendingAt: number }) & { version?: number }) | null;
+ * one. A result stored before the inbox recorded it has none, and counts under the version of the answer that holds it.
+ * `claim` identifies the send a `sendingAt` waits for, since only that send may write its outcome there. */
+export type ApprovalResult = (({ sentAt: number } | { error: string } | { sendingAt: number; claim?: string }) & { version?: number }) | null;
 
 /** An earlier version of a card, kept when the agent revises it. */
 export interface CardVersion {
