@@ -1,8 +1,8 @@
 // Types a sentence the person approved on a card into a herdr pane, as the person's own message.
-// It sends only to a pane herdr knows, and never over text the person typed in that pane's input box.
+// It types only into a pane herdr knows, and only when that pane's input box holds no text.
 import { execFile } from 'node:child_process';
 import { PANE_ID } from '../../core/capabilities/approvals.ts';
-import type { ApprovalSender } from '../../core/capabilities/capability.ts';
+import { TypeRefusal, type PaneTyper } from '../../core/typing.ts';
 import type { ApprovalPlace } from '../../core/types.ts';
 import type { Herdr } from './blocked.ts';
 
@@ -86,11 +86,10 @@ const words = (s: string): string => s.replace(/\s+/g, ' ').trim();
 /** Whether the box shows `sent`, or its first line when the text wraps. */
 const shows = (box: string, sent: string | undefined): boolean => !!sent && !!words(box) && words(sent).startsWith(words(box));
 
-export function herdrApprovals(herdr: Herdr = runHerdr, opts: { pause?: (ms: number) => Promise<void> } = {}): ApprovalSender {
+export function herdrTyper(herdr: Herdr = runHerdr, opts: { pause?: (ms: number) => Promise<void> } = {}): PaneTyper {
   const pause = opts.pause ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  // The last text this sender typed into each pane. `agent prompt` returns once the pane accepts it, and the box keeps
-  // showing it a moment longer, so a second approval to the same pane waits for the box to clear instead of taking that
-  // text for the person's draft.
+  // The last text typed into each pane. `agent prompt` returns once the pane accepts it, and the box keeps showing it a
+  // moment longer, so a second approval to the same pane waits for the box to clear instead of reading it as busy.
   const sent = new Map<string, string>();
   const readBox = async (pane: string, agent: string | undefined) => boxState(await herdr('pane', 'read', pane, '--lines', '40', '--source', 'visible', '--format', 'ansi'), agent);
   const paneInfo = async (pane: string): Promise<Record<string, string | undefined>> => {
@@ -98,19 +97,21 @@ export function herdrApprovals(herdr: Herdr = runHerdr, opts: { pause?: (ms: num
     return (JSON.parse(await herdr('pane', 'get', pane)) as { result: { pane: Record<string, string | undefined> } }).result.pane;
   };
   return {
-    async send(pane, text) {
+    async open(pane, text) {
       let agent: string | undefined;
-      try { agent = (await paneInfo(pane))['agent']; } catch { throw new Error(`herdr has no pane ${pane}`); }
+      try { agent = (await paneInfo(pane))['agent']; } catch { throw new TypeRefusal('no-pane', `herdr has no pane ${pane}`); }
       let box = await readBox(pane, agent);
       for (let n = 0; box.state === 'DRAFT' && shows(box.text, sent.get(pane)) && n < SETTLE_READS; n++) {
         await pause(SETTLE_MS);
         box = await readBox(pane, agent);
       }
-      if (box.state === 'NO-BOX') throw new Error(`pane ${pane} shows no input box, so nothing was sent`);
-      if (box.state === 'DRAFT' && shows(box.text, sent.get(pane))) throw new Error(`the input box in pane ${pane} still shows the approval sent before, so nothing was sent: once it clears, answer again`);
-      if (box.state === 'DRAFT') throw new Error(`the input box in pane ${pane} holds a draft you typed, so nothing was sent: send or clear it, then answer again`);
-      await herdr('agent', 'prompt', pane, text);
-      sent.set(pane, text);
+      if (box.state === 'NO-BOX') throw new TypeRefusal('wrong-harness', `pane ${pane} shows no input box, so nothing was sent`);
+      if (box.state === 'DRAFT' && shows(box.text, sent.get(pane))) throw new TypeRefusal('busy', `the input box in pane ${pane} still shows the approval sent before, so nothing was sent: once it clears, answer again`);
+      if (box.state === 'DRAFT') throw new TypeRefusal('busy', `the input box in pane ${pane} holds a draft you typed, so nothing was sent: send or clear it, then answer again`);
+      return async () => {
+        await herdr('agent', 'prompt', pane, text);
+        sent.set(pane, text);
+      };
     },
     async describe(pane) {
       try {

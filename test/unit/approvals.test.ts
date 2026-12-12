@@ -2,29 +2,34 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createHandler } from '../../src/core/http.ts';
 import { describeAnswer } from '../../src/client.ts';
-import { Inbox, type ApprovalSender } from '../../src/core/inbox.ts';
+import { Inbox, type TypingClient } from '../../src/core/inbox.ts';
+import { carrier, memoryJournal, type TypeFailure } from '../../src/core/typing.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import type { AgentEvent, Answer } from '../../src/core/types.ts';
-import { boxState, herdrApprovals } from '../../src/integrations/herdr/approve.ts';
+import { boxState, herdrTyper } from '../../src/integrations/herdr/approve.ts';
 import { agent, owner, postAs } from './fixture.ts';
+import { sending, typing } from './typing-fixture.ts';
 
-/** A sender that records each send, or fails with `fail` when it is set. */
-function stub(fail?: string): ApprovalSender & { sent: [string, string][] } {
+/** A client that records each send, or fails a check with `fail` when it is set. */
+function stub(fail?: string, reason: TypeFailure = 'busy'): TypingClient & { sent: [string, string][] } {
   const list: [string, string][] = [];
   return {
     sent: list,
-    send: async (pane, text) => { if (fail) throw new Error(fail); list.push([pane, text]); },
+    ...sending(async (pane, text) => { list.push([pane, text]); }, fail ? { reason, message: fail } : undefined),
     describe: async (pane) => (pane === 'w6P:p2' ? { agent: 'claude', title: 'release', tab: 'login fix', workspace: 'DevEx' } : {}),
   };
 }
 
-/** A sender whose sends wait for the test, to answer the card again while one is in flight. */
-function held(): ApprovalSender & { sent: [string, string][]; release: () => void } {
+/** A client whose sends wait for the test, to answer the card again while one is in flight. */
+function held(): TypingClient & { sent: [string, string][]; release: () => void } {
   const list: [string, string][] = [];
   let open!: () => void;
   const gate = new Promise<void>((resolve) => { open = resolve; });
-  return { sent: list, send: async (pane, text) => { await gate; list.push([pane, text]); }, release: () => open() };
+  return { sent: list, ...sending(async (pane, text) => { await gate; list.push([pane, text]); }), release: () => open() };
 }
+
+/** A result without the time the person approved, which a test with a real clock cannot name. */
+const timeless = (r: unknown) => { const { approvedAt, ...rest } = r as Record<string, unknown>; assert.equal(typeof approvedAt, 'number'); return rest; };
 
 /** Wait until the inbox reached the state a test acts on, rather than guessing a moment it cannot see. */
 async function until<T>(read: () => T | undefined): Promise<T> {
@@ -38,19 +43,26 @@ async function until<T>(read: () => T | undefined): Promise<T> {
 
 const approval = { pane: 'w6P:p2', text: 'Yes, push the tag v1.2.0.' };
 
-/** A sender whose sends the test ends one at a time, each as typed or refused. */
-function byHand(): ApprovalSender & { typed: string[]; calls: { ok: () => void; fail: (message: string) => void }[] } {
+/** A client whose requests the test ends one at a time, each as typed or refused. */
+function byHand(): TypingClient & { typed: string[]; calls: { ok: () => void; fail: (message: string) => void }[] } {
   const typed: string[] = [];
   const calls: { ok: () => void; fail: (message: string) => void }[] = [];
   return {
     typed,
     calls,
-    send: (_pane, text) => new Promise<void>((resolve, reject) => { calls.push({ ok: () => { typed.push(text); resolve(); }, fail: (message) => reject(new Error(message)) }); }),
+    ...typing({
+      type: (r) => new Promise((resolve) => {
+        calls.push({
+          ok: () => { typed.push(r.text); resolve({ type: 'type-sent', id: r.id, at: Date.now() }); },
+          fail: (message) => resolve({ type: 'type-failed', id: r.id, reason: 'busy', detail: message }),
+        });
+      }),
+    }),
   };
 }
 
-function inboxWith(sender?: ApprovalSender): Inbox {
-  return new Inbox(new MemoryStorage(), Date.now, new MemoryBlobs(), sender ? { approvals: sender } : {});
+function inboxWith(client?: TypingClient): Inbox {
+  return new Inbox(new MemoryStorage(), Date.now, new MemoryBlobs(), client ? { typing: client } : {});
 }
 
 describe('approvals on a card', () => {
@@ -94,7 +106,7 @@ describe('approvals on a card', () => {
 });
 
 describe('the send rule', () => {
-  async function answered(sender: ApprovalSender, values: Record<string, unknown>, caller = owner): Promise<{ inbox: Inbox; answer: Answer | undefined }> {
+  async function answered(sender: TypingClient, values: Record<string, unknown>, caller = owner): Promise<{ inbox: Inbox; answer: Answer | undefined }> {
     const inbox = inboxWith(sender);
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval, { pane: 'w7:p3', text: 'Yes, delete the branch.' }] });
     return { inbox, answer: await inbox.answer('c1', { values, version: 1, by: caller }) };
@@ -131,8 +143,8 @@ describe('the send rule', () => {
     await inbox.answer('c1', { values: { approval_0: true }, version: 1, by: owner });
     const read = events.filter((e) => e.type === 'answer').at(-1);
     assert.ok(read && read.type === 'answer');
-    assert.deepEqual(read.answer.approvalResults?.[0], { error: 'the input box in w6P:p2 holds a draft', version: 1 });
-    assert.match(describeAnswer(read.card, read.answer), /but not sent: the inbox could not type it\./);
+    assert.deepEqual(timeless(read.answer.approvalResults?.[0]), { error: 'the input box in w6P:p2 holds a draft', reason: 'busy', version: 1 });
+    assert.match(describeAnswer(read.card, read.answer), /but not sent: the input box held text\./);
   });
 
   it('keeps the claim when a second answer to the same version arrives while the send runs', async () => {
@@ -173,7 +185,7 @@ describe('the send rule', () => {
   it('gives a claim the result of its own send, never that of a send before a revision', async () => {
     const s = byHand();
     const logged: string[] = [];
-    const inbox = new Inbox(new MemoryStorage(), Date.now, new MemoryBlobs(), { approvals: s, notice: (line) => logged.push(line) });
+    const inbox = new Inbox(new MemoryStorage(), Date.now, new MemoryBlobs(), { typing: s, notice: (line) => logged.push(line) });
     const result = () => inbox.cardDetail('c1').answer?.approvalResults?.[0];
     const claim = () => { const r = result(); return r && 'sendingAt' in r ? r.claim : undefined; };
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval] });
@@ -191,7 +203,7 @@ describe('the send rule', () => {
     assert.ok(logged.some((line) => /claim moved on/.test(line)), logged.join('\n'));
     s.calls[1]!.fail('the input box holds a draft');
     await second;
-    assert.deepEqual(result(), { error: 'the input box holds a draft', version: 2 });
+    assert.deepEqual(timeless(result()), { error: 'the input box holds a draft', reason: 'busy', version: 2 });
     assert.deepEqual(s.typed, [approval.text]);
   });
 
@@ -246,20 +258,20 @@ describe('the send rule', () => {
   });
 
   it('says why a send failed in a fixed clause, and gives the raw message to the log and the result alone', async () => {
-    // Each message a sender raises, or a herdr command that failed with the sentence, respaced and cut, in it.
+    // Each reason a carrier gives, with a message that quotes the sentence, respaced and cut.
     const failures = [
-      ['herdr has no pane w6P:p2', 'no pane'],
-      ['the input box in pane w6P:p2 holds a draft you typed, so nothing was sent: send or clear it, then answer again', 'the input box held text'],
-      ['the input box in pane w6P:p2 still shows the approval sent before, so nothing was sent: once it clears, answer again', 'the input box held text'],
-      ['pane w6P:p2 shows no input box, so nothing was sent', 'the inbox could not type it'],
-      ['Command failed: herdr agent prompt w6P:p2 Yes,  push the tag', 'the inbox could not type it'],
+      ['no-pane', 'no pane'],
+      ['busy', 'the input box held text'],
+      ['wrong-harness', 'the inbox could not read the input box of that pane'],
+      ['error', 'the inbox could not type it'],
     ] as const;
-    for (const [message, clause] of failures) {
+    for (const [reason, clause] of failures) {
+      const message = 'Command failed: herdr agent prompt w6P:p2 Yes,  push the tag';
       const logged: string[] = [];
-      const inbox = new Inbox(new MemoryStorage(), Date.now, new MemoryBlobs(), { approvals: stub(message), notice: (line) => logged.push(line) });
+      const inbox = new Inbox(new MemoryStorage(), Date.now, new MemoryBlobs(), { typing: stub(message, reason), notice: (line) => logged.push(line) });
       inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval] });
       const answer = await inbox.answer('c1', { values: { approval_0: true }, version: 1, by: owner });
-      assert.deepEqual(answer.approvalResults?.[0], { error: message, version: 1 });
+      assert.deepEqual(timeless(answer.approvalResults?.[0]), { error: message, reason, version: 1 });
       assert.ok(logged.some((line) => line.includes(message)), logged.join('\n'));
       assert.equal(describeAnswer(inbox.getCard('c1'), answer).split('\n').find((l) => l.includes('Approval 1'))?.replace(/^\[\S+\] /, ''), `Approval 1 for pane w6P:p2: approved, but not sent: ${clause}.`);
     }
@@ -282,7 +294,7 @@ describe('the send rule', () => {
   it('records the error when herdr refuses, and sends on the next answer', async () => {
     const failing = stub('the input box in w6P:p2 holds a draft');
     const { answer } = await answered(failing, { approval_0: true });
-    assert.deepEqual(answer?.approvalResults?.[0], { error: 'the input box in w6P:p2 holds a draft', version: 1 });
+    assert.deepEqual(timeless(answer?.approvalResults?.[0]), { error: 'the input box in w6P:p2 holds a draft', reason: 'busy', version: 1 });
     assert.deepEqual(failing.sent, []);
   });
 
@@ -327,7 +339,7 @@ describe('the send rule', () => {
     const answerAfter = async (revise: boolean) => {
       const s = stub();
       const store = new MemoryStorage();
-      const inbox = new Inbox(store, Date.now, new MemoryBlobs(), { approvals: s });
+      const inbox = new Inbox(store, Date.now, new MemoryBlobs(), { typing: s });
       inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval] });
       store.put('answers', 'c1', stored(1));
       if (revise) inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [{ ...approval, text: 'Yes, push v2.' }] });
@@ -368,6 +380,19 @@ describe('the send rule', () => {
 });
 
 describe('typing an approval into a herdr pane', () => {
+  /** The carrier over a herdr, as a send that rejects with the reason a request failed. */
+  const herdrClient = (run: Parameters<typeof herdrTyper>[0], opts?: Parameters<typeof herdrTyper>[1]) => {
+    const c = carrier(herdrTyper(run, opts), memoryJournal());
+    let n = 0;
+    return {
+      describe: c.describe!,
+      client: { serves: () => true, ...c } as TypingClient,
+      send: async (pane: string, text: string): Promise<void> => {
+        const out = await c.type({ id: `c1@1#0/${n++}`, card: 'c1', version: 1, index: 0, pane, text });
+        if (out.type === 'type-failed') throw new Error(out.detail);
+      },
+    };
+  };
   const SCREEN = (box: string) => `\x1b[38;2;136;136;136m──────\x1b[0m\r\n❯ earlier message\r\n  done.\r\n\x1b[38;2;136;136;136m──────\r\n❯ ${box}\r\n──────\r\n  ⏵⏵ auto mode on`;
   function herdr(screen: string | (() => string), calls: string[][], panes = ['w6P:p2'], paneAgent = 'claude') {
     return async (...args: string[]): Promise<string> => {
@@ -413,7 +438,7 @@ describe('typing an approval into a herdr pane', () => {
 
   it('checks the pane, reads its box, then submits the text as the person\'s message', async () => {
     const calls: string[][] = [];
-    await herdrApprovals(herdr(SCREEN('\x1b[2msuggestion\x1b[0m'), calls)).send('w6P:p2', 'Yes, push the tag.');
+    await herdrClient(herdr(SCREEN('\x1b[2msuggestion\x1b[0m'), calls)).send('w6P:p2', 'Yes, push the tag.');
     assert.deepEqual(calls, [
       ['pane', 'get', 'w6P:p2'],
       ['pane', 'read', 'w6P:p2', '--lines', '40', '--source', 'visible', '--format', 'ansi'],
@@ -423,10 +448,10 @@ describe('typing an approval into a herdr pane', () => {
 
   it('sends into a pi pane, and sends nothing over the draft a person typed there', async () => {
     const calls: string[][] = [];
-    await herdrApprovals(herdr(PI(CURSOR.padEnd(40)), calls, ['w6P:p2'], 'pi')).send('w6P:p2', 'Yes, push the tag.');
+    await herdrClient(herdr(PI(CURSOR.padEnd(40)), calls, ['w6P:p2'], 'pi')).send('w6P:p2', 'Yes, push the tag.');
     assert.deepEqual(calls.at(-1), ['agent', 'prompt', 'w6P:p2', 'Yes, push the tag.']);
     const draft: string[][] = [];
-    await assert.rejects(herdrApprovals(herdr(PI('wait, do not push' + CURSOR), draft, ['w6P:p2'], 'pi')).send('w6P:p2', 'Yes.'), /draft/);
+    await assert.rejects(herdrClient(herdr(PI('wait, do not push' + CURSOR), draft, ['w6P:p2'], 'pi')).send('w6P:p2', 'Yes.'), /draft/);
     assert.ok(!draft.some((c) => c[0] === 'agent'), 'a pi draft takes no agent prompt');
   });
 
@@ -437,7 +462,7 @@ describe('typing an approval into a herdr pane', () => {
       ['a shell prompt $', ['w6P:p2'], /input box/],
     ] as const) {
       const calls: string[][] = [];
-      await assert.rejects(herdrApprovals(herdr(screen, calls, [...panes])).send('w6P:p2', 'Yes.'), error);
+      await assert.rejects(herdrClient(herdr(screen, calls, [...panes])).send('w6P:p2', 'Yes.'), error);
       assert.ok(!calls.some((c) => c[0] === 'agent'), String(error));
     }
   });
@@ -465,7 +490,7 @@ describe('typing an approval into a herdr pane', () => {
 
   it('sends a second approval to the same pane once the box has taken in the first one', async () => {
     const calls: string[][] = [];
-    const inbox = inboxWith(herdrApprovals(echoingPane(calls, 3).run, noWait));
+    const inbox = inboxWith(herdrClient(echoingPane(calls, 3).run, noWait).client);
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Go?', approvals: [approval, { pane: 'w6P:p2', text: 'Then delete the branch.' }] });
     const answer = await inbox.answer('c1', { values: { approval_0: true, approval_1: true }, version: 1, by: owner });
     assert.deepEqual(answer?.approvalResults?.map((r) => (r && 'sentAt' in r ? 'sent' : r)), ['sent', 'sent']);
@@ -475,7 +500,7 @@ describe('typing an approval into a herdr pane', () => {
   it('still refuses a draft the person typed after a send to the same pane', async () => {
     const calls: string[][] = [];
     const pane = echoingPane(calls, 1);
-    const approvals = herdrApprovals(pane.run, noWait);
+    const approvals = herdrClient(pane.run, noWait);
     await approvals.send('w6P:p2', 'Yes.');
     pane.type('wait, do not tag');
     await assert.rejects(approvals.send('w6P:p2', 'And tag it.'), /draft you typed/);
@@ -484,14 +509,14 @@ describe('typing an approval into a herdr pane', () => {
 
   it('sends nothing when the box never takes in the text sent before', async () => {
     const calls: string[][] = [];
-    const approvals = herdrApprovals(echoingPane(calls, Infinity).run, noWait);
+    const approvals = herdrClient(echoingPane(calls, Infinity).run, noWait);
     await approvals.send('w6P:p2', 'Yes.');
     await assert.rejects(approvals.send('w6P:p2', 'And tag it.'), /still shows the approval sent before/);
     assert.deepEqual(prompts(calls), ['Yes.']);
   });
 
   it('names the agent, session, tab and workspace of a pane, and nothing when herdr fails', async () => {
-    const approvals = herdrApprovals(herdr('', []));
+    const approvals = herdrClient(herdr('', []));
     assert.deepEqual(await approvals.describe?.('w6P:p2'), { agent: 'claude', title: 'release', tab: 'login fix', workspace: 'DevEx' });
     assert.deepEqual(await approvals.describe?.('w9:p9'), {});
   });
