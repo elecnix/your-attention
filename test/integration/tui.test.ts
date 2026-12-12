@@ -49,6 +49,20 @@ async function foldDevice(cards: NewCard[]) {
   }
   return { own, run, done };
 }
+/** An inbox with one card and two connected agents, so the picker of Forward and Hand over lists one row. */
+async function passDevice(name: string) {
+  const own = await start();
+  const ownAgent = new Client({ url: own.server.url, token: own.agentToken });
+  const open = (id: string) => {
+    const { events, stop } = own.listen(ownAgent, id);
+    return { events, stop, answer: () => until(() => events.find((e) => e.type === 'answer'), 8000) };
+  };
+  const writer = open(`s-${name}-writer`);
+  const heir = open(`s-${name}-heir`);
+  await ownAgent.post({ id: name, agent: `s-${name}-writer`, title: 'Which database?', priority: 'now', options: [{ id: 'o1', label: 'SQLite' }, { id: 'o2', label: 'Postgres' }] });
+  const run = () => { const t = startTui({ url: own.server.url, token: own.server.ownerToken }); running.push(t); return t; };
+  return { writer, heir, run, done: async () => { writer.stop(); heir.stop(); await own.stop(); } };
+}
 // The list pane is 34 columns wide at 100 columns, and the card pane starts after the border.
 const listOf = (t: Tui) => t.vt.lines().map((l) => l.slice(0, 34)).join('\n');
 const paneOf = (t: Tui) => t.vt.lines().map((l) => l.slice(35)).join('\n');
@@ -194,6 +208,58 @@ describe('your-attention tui', () => {
     assert.deepEqual(a.answer.values, { merge12: 'yes', checks: { ci: true, review: false } });
     ev.stop();
     await t.stop();
+  });
+
+  it('forwards a card with its answer: the agent that asked gets it, and the one picked gets a copy', async () => {
+    const d = await passDevice('fw');
+    const t = d.run();
+    await t.waitFor('( ) Postgres');
+    t.send('\r \t');
+    t.send('after the release');
+    await t.waitFor('after the release');
+    const button = await t.waitFor('[ Forward ]');
+    t.click(button.x + 3, button.y);
+    await t.waitFor('Your answers go with the card.');
+    // Enter before a pick sends nothing.
+    t.send('\r');
+    await t.waitFor('Pick an agent with');
+    t.send('\x1b[B');
+    await t.waitFor('(•) s-fw-heir');
+    t.send('Your turn.\r');
+    const a = await d.writer.answer();
+    assert.ok(a.type === 'answer');
+    assert.deepEqual(a.answer.values, { choice: 'o1' });
+    assert.equal(a.answer.comment, 'after the release');
+    const copy = await until(() => d.heir.events.find((e) => e.type === 'card'), 8000);
+    assert.ok(copy.type === 'card');
+    assert.deepEqual(copy.answered?.answer.values, { choice: 'o1' });
+    assert.match(copy.card.text ?? '', /Your turn\./);
+    await t.waitFor('Sent a copy to s-fw-heir, with your answers.');
+    await t.stop();
+    await d.done();
+  });
+
+  it('hands a card over with its answer, which the agent that asked never receives', async () => {
+    const d = await passDevice('ho');
+    const t = d.run();
+    await t.waitFor('( ) Postgres');
+    t.send('\r ');
+    await t.waitFor('(•) SQLite');
+    const button = await t.waitFor('[ Hand over ]');
+    t.click(button.x + 3, button.y);
+    await t.waitFor('Your answers go with the card to');
+    const row = await t.waitFor('( ) s-ho-heir');
+    t.click(row.x, row.y);
+    await t.waitFor('(•) s-ho-heir');
+    t.send('\r');
+    const a = await d.heir.answer();
+    assert.ok(a.type === 'answer');
+    assert.deepEqual(a.answer.values, { choice: 'o1' });
+    await t.waitFor('Handed over to s-ho-heir, with your answers.');
+    await until(() => d.writer.events.find((e) => e.type === 'handed-over'), 8000);
+    assert.equal(d.writer.events.some((e) => e.type === 'answer'), false);
+    await t.stop();
+    await d.done();
   });
 
   it('sends with Ctrl+Enter as the kitty keyboard protocol and modifyOtherKeys report it', async () => {

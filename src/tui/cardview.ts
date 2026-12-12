@@ -4,7 +4,7 @@
 // A recommendation that names an option shows inside that option instead.
 // Each interactive part is a Tab stop. Broadcast and HTML cards get forms in OpenUI Lang too, so one renderer draws
 // every card.
-import { FEEDBACK_WORD, accessValue, answerValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, questionRecommendations, recommendedOptions, sealedNowhere } from '../../web/answers.js';
+import { FEEDBACK_WORD, accessValue, answerValues, cardSource, isFilled, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, questionRecommendations, recommendedOptions, sealedNowhere, offersForward, offersHandOver } from '../../web/answers.js';
 import { cardAge } from '../../web/age.js';
 import { startLine } from '../../web/start-line.js';
 import { CLOSED_LABEL, STATE_LABEL, agentName, attribution, pickerName, presenceOf, reassignments, waitingAnswer, type InboxState, type Queue } from '../../web/queue.js';
@@ -17,6 +17,7 @@ import { codeBlock, linkTarget, markdown, table, type MdContext } from './md.ts'
 import type { Style } from './screen.ts';
 import { sanitize, textWidth } from './text.ts';
 import type { Theme } from './theme.ts';
+import type { PassingAnswer } from './pass.ts';
 
 const J = JSON.stringify;
 
@@ -53,7 +54,9 @@ export function terminalSource(c: Card, cards: CardSummary[], online: string[] =
       'root = Card([f])',
       'f = Form("html", b, [fc])',
       'fc = FormControl("Comment", TextArea("comment", "Anything to add?", 3))',
-      buttons([['Send answer', 'send answer', 'primary'], ['Skip for now', 'skip', 'secondary']]),
+      buttons([['Send answer', 'send answer', 'primary'], ['Skip for now', 'skip', 'secondary'],
+        ...(offersForward(c) ? [['Forward', 'forward', 'secondary'] as [string, string, string]] : []),
+        ...(offersHandOver(c) ? [['Hand over', 'hand over', 'secondary'] as [string, string, string]] : [])]),
     ].join('\n');
   }
   return cardSource(c);
@@ -132,6 +135,17 @@ export class CardView {
       }
     }
     return { values, comment };
+  }
+
+  /** The answer a forward or a hand-over takes with it: null for an empty form, and null with `stays` when a field acts
+   * for the asking session alone, as the page decides it. */
+  passing(): { answer: PassingAnswer | null; stays: boolean } {
+    const { values, comment } = this.answer();
+    const acting = [...(this.card.privileged ?? []), ...(this.card.otp ?? [])];
+    const stays = [...this.everSecret].some((name) => !!this.access.get(name)?.choice()?.pick || isFilled(values[name])) || acting.some((name) => isFilled(values[name]));
+    if (stays) return { answer: null, stays };
+    for (const name of this.everSecret) delete values[name];
+    return { answer: comment || isFilled(values) ? { values, comment, version: this.card.version } : null, stays };
   }
 
   /** What a dismissal records: the answer without the secret fields, which a dismissal never seals. */
