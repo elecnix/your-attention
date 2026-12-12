@@ -52,7 +52,7 @@ Caching has little left to give. The npm cache, the Playwright cache and the age
 
 ### The Windows shards are unbalanced
 
-`scripts/unit-shards.ts` splits files by size, on the idea that size predicts duration. It does not. In the two sharded runs, the heaviest shard took 461 and 419 seconds and the lightest 58 and 85 seconds. The heavy shard changes index between runs because a new file shifts the greedy assignment.
+`scripts/unit-shards.ts` splits files by size, on the idea that size predicts duration. It does not. In the two sharded runs, the heaviest shard took 461 and 419 seconds and the lightest 58 and 85 seconds. The heavy shard changes index between runs, and the results below show that a new file shifting the greedy assignment does not explain it: the slow shard moves even when the split is identical.
 
 I timed each of the 195 unit files alone on Ubuntu, two at a time. The tier sums to 106 seconds there. Placing the files by size gives shards of 28, 52 and 26 seconds. Placing the same files by measured time gives 36, 35 and 35. A size-balanced split leaves the heaviest shard 48 percent over the ideal. The Windows runner is slower and spawns processes at a higher cost, so the real skew is worse, as the CI times show.
 
