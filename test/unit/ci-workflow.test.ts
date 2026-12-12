@@ -125,7 +125,7 @@ describe('the secret age suites run on ubuntu and macOS rather than skipping', (
 
 /** Whether a workflow's `on:` block names `pull_request` or `pull_request_target`, written as a key, as a list on the
  * `on:` line, or as a block sequence. Only the `on:` block counts, so a later step that mentions the word does not. */
-function runsOn(workflow: string, event: 'pull_request' | 'pull_request_target'): boolean {
+function runsOn(workflow: string, event: 'push' | 'pull_request' | 'pull_request_target'): boolean {
   const block = /^on:(.*(?:\n(?:[ \t-].*)?)*)/m.exec(workflow.replace(/\r\n/g, '\n'))?.[1] ?? '';
   return new RegExp(`(?:^|[\\s\\[,-])${event}\\b(?!_)`, 'm').test(block);
 }
@@ -135,6 +135,8 @@ describe('the trigger of a workflow', () => {
     assert.ok(runsOn('on:\n  push:\n  pull_request:\n\njobs:\n', 'pull_request'));
     assert.ok(runsOn('on: [push, pull_request]\n\njobs:\n', 'pull_request'));
     assert.ok(runsOn('on:\n  - push\n  - pull_request\n\njobs:\n', 'pull_request'));
+    assert.ok(runsOn('on: [push, pull_request]\n', 'push') && runsOn('on:\n  - push\n', 'push') && runsOn('on:\n  push:\n', 'push'), 'push is read in every form');
+    assert.ok(!runsOn('on:\n  pull_request:\n', 'push'));
     assert.ok(runsOn('on:\n  pull_request_target:\n', 'pull_request_target'));
     assert.ok(!runsOn('on:\n  pull_request_target:\n', 'pull_request'), 'the target event is not the plain one');
     assert.ok(runsOn('on:\n- pull_request\n\njobs:\n', 'pull_request'), 'a sequence at the key\'s own column counts');
@@ -153,7 +155,7 @@ describe('every workflow of a pull request', () => {
       // only `true`, since the expression is false on that event. Any other value could cancel the wrong event, and
       // `false` turns the cancel off.
       const expression = "\\$\\{\\{ github\\.event_name == 'pull_request' \\}\\}";
-      const value = runsOn(workflow, 'pull_request_target') ? 'true' : /^ {2}push:/m.test(workflow.split(/^jobs:/m)[0]!) ? expression : `(?:true|${expression})`;
+      const value = runsOn(workflow, 'pull_request_target') ? 'true' : runsOn(workflow, 'push') ? expression : `(?:true|${expression})`;
       const accepted = new RegExp(`^concurrency:\\n(?: {2}.*\\n)*? {2}cancel-in-progress: ${value}$`, 'm');
       assert.match(workflow, accepted, `${name} runs on a pull request and does not cancel the older run of a push`);
     }
