@@ -259,8 +259,14 @@ export async function login(address: string, home = homeDir()): Promise<{ url: s
   const { url, key, token } = parsed;
   const file = (f: string): string => path.join(home, f);
   if (token) {
-    await new InboxOpener(token, key).open(url);
     const id = await fetch(`${url}/v1/info`).then(async (r) => ((await r.json()) as { id?: unknown }).id).catch(() => undefined);
+    // One inbox per person: owner.json holds one owner pairing, and a second one is refused rather than grown in place.
+    const owned = (() => { try { return JSON.parse(fs.readFileSync(file('owner.json'), 'utf8')) as { url?: unknown; id?: unknown }; } catch { return undefined; } })();
+    if (owned && typeof owned.url === 'string') {
+      const same = typeof owned.id === 'string' && typeof id === 'string' ? owned.id === id : owned.url.replace(/\/$/, '') === url;
+      if (!same) throw new Error(`This machine is already the owner of ${owned.url}. Move ~/.your-attention/owner.json aside first if you mean to replace that pairing with ${url}.`);
+    }
+    await new InboxOpener(token, key).open(url);
     writePrivate(file('owner.json'), JSON.stringify({ url, token, ...(typeof id === 'string' ? { id } : {}), key }));
     return { url, files: [file('owner.json')] };
   }

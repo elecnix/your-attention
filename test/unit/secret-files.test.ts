@@ -169,6 +169,10 @@ describe('the inbox key in a home', () => {
     assert.deepEqual(checked({ ...pairing('client.json'), 'secrets/left-over': `x ${KEY} y` }).stale.filter((s) => s.kind === 'inbox key outside its pairing'), []);
   });
 
+  it('reports a keyless pairing file that other users can read, since the file holds the key once this machine pairs', { skip: process.platform === 'win32' ? 'mode bits do not stop this user from reading' : false }, () => {
+    assert.deepEqual(checked({ 'client.json': JSON.stringify({ url: 'https://a', token: 't' }) }, { 'client.json': 0o644 }).stale.map((s) => [s.file, s.kind]), [['client.json', 'inbox key file mode']]);
+  });
+
   it('reports a pairing file that does not parse and that other users can read, since it may hold the key', { skip: process.platform === 'win32' ? 'mode bits do not stop this user from reading' : false }, () => {
     assert.deepEqual(checked({ 'client.json': '{"url": "https://a", "token": "t",}' }, { 'client.json': 0o644 }).stale.map((s) => [s.file, s.kind]), [['client.json', 'inbox key file mode']]);
   });

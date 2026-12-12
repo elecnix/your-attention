@@ -125,9 +125,14 @@ function unguardedSockets(text: string): number[] {
     if (outer < 0 ? chain.length > 0 : !chain.includes(outer)) return true;
     // The guard has to be a call this line makes. A guard held in a name, as `const g = () => openIfLocked(u)` writes it,
     // runs only when something calls `g`, and nothing checks that it does, so it is refused.
+    // The call's own line, and a previous line that runs into this one, so a binding whose arrow wraps onto the next
+    // line is read as well; a previous line that ended with `;` is a statement of its own, not this call's binding.
     const lineStart = bare.lastIndexOf('\n', at) + 1;
-    const bound = bare.slice(lineStart, at);
-    return /=>/.test(bound) && /=/.test(bound);
+    const own = bare.slice(lineStart, at);
+    if (/=>/.test(own) && /=/.test(own)) return true;
+    const prevStart = bare.lastIndexOf('\n', Math.max(0, lineStart - 2)) + 1;
+    const prev = bare.slice(prevStart, Math.max(prevStart, lineStart - 1)).trim();
+    return !prev.endsWith(';') && /=>/.test(prev) && /=/.test(prev);
   }).map((c) => c.line);
 }
 
@@ -218,6 +223,9 @@ test('the socket check refuses a guard far above, or one that an earlier socket 
   // A guard bound to a name is not a call this line makes, however it is written.
   const bound = "const g = () => opener.openIfLocked(u);\nconst ws = new WebSocket(u);";
   assert.deepEqual(unguardedSockets(bound), [2]);
+  // A binding whose arrow starts on the line before the call is still a name, not a call this line makes.
+  const wrapped = "const g = () =>\n  opener.openIfLocked(u);\nconst ws = new WebSocket(u);";
+  assert.deepEqual(unguardedSockets(wrapped), [3]);
   // An arrow defined earlier in the same body says nothing about a guard that runs after it.
   const earlier = "function s() {\n  const f = () => 1;\n  await opener.openIfLocked(url);\n  const ws = new WebSocket(u);\n}";
   assert.deepEqual(unguardedSockets(earlier), []);

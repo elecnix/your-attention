@@ -25,7 +25,7 @@ export interface SealedStub {
   close(): Promise<void>;
 }
 
-export async function sealedStub(opts: { key: string; sealed?: boolean; relockAfterOpen?: boolean; other428?: boolean; upstream?: string; id?: string; infoDelayMs?: number; unrelatedBeforeLock?: boolean; openToken?: string; denyPairing?: boolean; infoHang?: boolean }): Promise<SealedStub> {
+export async function sealedStub(opts: { key: string; sealed?: boolean; relockAfterOpen?: boolean; other428?: boolean; upstream?: string; id?: string; infoDelayMs?: number; unrelatedBeforeLock?: boolean; openToken?: string; denyPairing?: boolean; infoHang?: boolean; infoNull?: boolean }): Promise<SealedStub> {
   const sealed = opts.sealed ?? true;
   const sockets = new Set<net.Socket>();
   const streams = new Set<http.ServerResponse>();
@@ -80,6 +80,8 @@ export async function sealedStub(opts: { key: string; sealed?: boolean; relockAf
     if (route === '/v1/info' && opts.infoDelayMs) await new Promise((r) => setTimeout(r, opts.infoDelayMs));
     // A server that accepts the request and never answers it.
     if (route === '/v1/info' && opts.infoHang) return;
+    // A 200 whose body is `null`: not every program on an address answers the info the client asks for.
+    if (route === '/v1/info' && opts.infoNull) return json(res, 200, null);
     if (route === '/v1/info' && !opts.upstream) return json(res, 200, { name: 'your-attention', kind: 'hosted', id: opts.id ?? 'stub', sealed, locked: stub.locked });
     if (route === '/v1/key/open' && req.method === 'POST') {
       if (!sealed) return json(res, 409, { error: 'this inbox is not sealed' });

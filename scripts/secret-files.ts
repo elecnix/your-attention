@@ -200,10 +200,11 @@ export function keyFindings(home: string): StaleFile[] {
       if (wide) found.push({ file: name, kind: 'inbox key file mode', why: `it does not parse, so the check cannot tell it holds no key, and mode ${mode.toString(8)} lets other users read whatever it holds` });
       continue;
     }
+    // The mode is reported whether or not the key is there yet: the file holds it once this machine pairs with a sealed
+    // inbox, and a mode other users can read would then show it. Windows has no mode bits to read.
+    if (wide) found.push({ file: name, kind: 'inbox key file mode', why: `a pairing file with mode ${mode.toString(8)} lets other users read the inbox key once this machine pairs with a sealed inbox, and only mode 600 keeps them out` });
     if (!isInboxKey(key)) continue;
     keys.add(key);
-    // Windows has no mode bits to read, so the check there is the scan alone.
-    if (wide) found.push({ file: name, kind: 'inbox key file mode', why: `it holds an inbox key with mode ${mode.toString(8)}, and only mode 600 keeps other users out` });
   }
   if (keys.size === 0) return found;
   // A file or a folder this user cannot read may hold the key, so the check names it and fails rather than pass it.

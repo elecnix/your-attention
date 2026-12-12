@@ -80,6 +80,25 @@ test('login refuses an address with its key on the command line, and says how to
   }
 });
 
+test('login-url prints the link when the info body is null, without a stack', async () => {
+  // The real inbox answers every other route; only the info body is the odd one this tests. Its own inbox keeps the
+  // sign-in codes this file already asks for from piling up on the shared one.
+  const fresh = await start();
+  const odd = await sealedStub({ key: KEY, upstream: fresh.server.url, infoNull: true });
+  const m = machine({ 'owner.json': { url: odd.url, token: fresh.server.ownerToken, key: KEY } });
+  try {
+    odd.locked = false;
+    const r = await m.run('login-url', '--with-key');
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout.trim(), new RegExp(`^${odd.url}/#signin=[^&\\s]+&k=${KEY}$`));
+    assert.equal(r.stderr.includes('TypeError'), false);
+  } finally {
+    await odd.close();
+    await fresh.stop();
+    m.done();
+  }
+});
+
 test('login-url leaves the key out of a pipe, says so on stderr, and puts it in with --with-key', async () => {
   const m = machine({ 'owner.json': { url: stub.url, token: h.server.ownerToken, key: KEY } });
   try {
@@ -127,8 +146,8 @@ test('a pairing approved in the terminal client brings the key, sealed to the se
   // A page holds the inbox open while the machine asks to pair.
   approver.locked = false;
   const m = machine();
+  const child = spawn(process.execPath, [...CLI, 'pair', approver.url, '--name', 'sealed-session'], { env: m.env, stdio: ['ignore', 'pipe', 'pipe'] });
   try {
-    const child = spawn(process.execPath, [...CLI, 'pair', approver.url, '--name', 'sealed-session'], { env: m.env, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     child.stdout.on('data', (c: Buffer) => { out += c.toString(); });
     child.stderr.on('data', (c: Buffer) => { out += c.toString(); });
@@ -147,6 +166,7 @@ test('a pairing approved in the terminal client brings the key, sealed to the se
     // What the inbox kept on the pairing is ciphertext, never the key.
     assert.equal(JSON.stringify(approver.pairings.get(id)).includes(KEY), false);
   } finally {
+    child?.kill('SIGTERM');
     await approver.close();
     m.done();
   }
@@ -156,8 +176,8 @@ test('a pairing approved without the key brings the token alone, and the session
   const approver = await sealedStub({ key: KEY });
   approver.locked = false;
   const m = machine();
+  const child = spawn(process.execPath, [...CLI, 'pair', approver.url, '--name', 'old-owner'], { env: m.env, stdio: ['ignore', 'pipe', 'pipe'] });
   try {
-    const child = spawn(process.execPath, [...CLI, 'pair', approver.url, '--name', 'old-owner'], { env: m.env, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     child.stdout.on('data', (c: Buffer) => { out += c.toString(); });
     const exited = new Promise<number | null>((r) => child.on('close', r));
@@ -167,6 +187,7 @@ test('a pairing approved without the key brings the token alone, and the session
     assert.equal(m.file('client.json')['key'], undefined);
     assert.match(out, /sealed and its approval sent no key, so run `your-attention login`/);
   } finally {
+    child?.kill('SIGTERM');
     await approver.close();
     m.done();
   }
@@ -175,8 +196,8 @@ test('a pairing approved without the key brings the token alone, and the session
 test('a pairing on a locked inbox waits for it to open, says so once, and pairs', async () => {
   const approver = await sealedStub({ key: KEY });
   const m = machine();
+  const child = spawn(process.execPath, [...CLI, 'pair', approver.url, '--name', 'waits'], { env: m.env, stdio: ['ignore', 'pipe', 'pipe'] });
   try {
-    const child = spawn(process.execPath, [...CLI, 'pair', approver.url, '--name', 'waits'], { env: m.env, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     child.stdout.on('data', (c: Buffer) => { out += c.toString(); });
     const exited = new Promise<number | null>((r) => child.on('close', r));
@@ -188,9 +209,29 @@ test('a pairing on a locked inbox waits for it to open, says so once, and pairs'
     assert.equal(out.split('Waiting for this inbox').length - 1, 1);
     assert.equal(m.file('client.json')['key'], KEY);
   } finally {
+    child?.kill('SIGTERM');
     await approver.close();
     m.done();
   }
+});
+
+test('a wait that fails still ends the pairing child, so its pipes never hold the test open', async () => {
+  const approver = await sealedStub({ key: KEY });
+  approver.locked = false;
+  const m = machine();
+  const child = spawn(process.execPath, [...CLI, 'pair', approver.url, '--name', 'never-approved'], { env: m.env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '';
+  child.stdout.on('data', (c: Buffer) => { out += c.toString(); });
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((r) => child.on('close', (code, signal) => r({ code, signal })));
+  try {
+    // A wait that gives up on purpose, as a short deadline would.
+    await assert.rejects(until(() => undefined, 300, 'a pairing that never comes'));
+  } finally {
+    child.kill('SIGTERM');
+    await approver.close();
+    m.done();
+  }
+  assert.equal((await exited).signal, 'SIGTERM', 'the child ended with the test, so its pipes let go');
 });
 
 test('the terminal client keeps its socket through a lock, opens the inbox on the locked frame, and gets the change', async () => {

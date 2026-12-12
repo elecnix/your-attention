@@ -235,6 +235,18 @@ test('a login-url address carries the key to a machine already paired with that 
   }
 });
 
+test('login with an owner token refuses another inbox that owns owner.json, and writes nothing', async () => {
+  const home = tmpHome();
+  try {
+    fs.writeFileSync(path.join(home, 'owner.json'), JSON.stringify({ url: 'https://other.example/i/1', token: 'old-owner' }));
+    const before = fs.readFileSync(path.join(home, 'owner.json'), 'utf8');
+    await assert.rejects(login(`https://this.example/i/2#token=new-owner&k=${KEY}`, home), { message: 'This machine is already the owner of https://other.example/i/1. Move ~/.your-attention/owner.json aside first if you mean to replace that pairing with https://this.example/i/2.' });
+    assert.equal(fs.readFileSync(path.join(home, 'owner.json'), 'utf8'), before, 'nothing is written');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('a request whose body parses to null gets a refusal, never a handler that stops answering', async () => {
   const stub = await sealedStub({ key: KEY });
   try {

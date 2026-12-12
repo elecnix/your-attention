@@ -324,7 +324,7 @@ async function signInLink(): Promise<{ link: string; own: string; key?: string; 
     own,
     ...(key ? { key } : {}),
     // Whether the inbox is sealed, from its info, which needs no token; the inbox this machine runs is not.
-    sealed: paired ? await fetch(`${target.url}/v1/info`, { signal: AbortSignal.timeout(5000) }).then((r) => r.json() as Promise<{ sealed?: unknown }>).then((i) => i.sealed === true, () => false) : false,
+    sealed: paired ? await fetch(`${target.url}/v1/info`, { signal: AbortSignal.timeout(5000) }).then((r) => r.json() as Promise<{ sealed?: unknown } | null>).then((i) => i?.sealed === true, () => false) : false,
     // An inbox from before short codes answers without one, so the command prints the link alone.
     ...(typeof short === 'string' && short.length === 8 ? { short } : {}),
     ...(typeof expiresAt === 'number' ? { expiresAt } : {}),
