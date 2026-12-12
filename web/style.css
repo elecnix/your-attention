@@ -915,7 +915,8 @@
   .link-preview-state[data-state="open"] { color: var(--ok); background: var(--ok-bg); border-color: transparent; }
   .link-preview-state[data-state="merged"] { color: var(--info); background: var(--info-bg); border-color: transparent; }
   .link-preview-state[data-state="closed"] { color: var(--bad); background: var(--bad-bg); border-color: transparent; }
-  .link-preview-title { font-weight: 600; margin: 4px 0; }
+  /* The page sets every element's weight with !important, so the preview's title says so too. */
+  .link-preview-title { font-weight: 600 !important; margin: 4px 0; }
   .link-preview-line { color: var(--muted); }
   .link-preview-labels { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
   .link-preview-labels span { border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; }

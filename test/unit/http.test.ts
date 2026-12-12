@@ -282,6 +282,8 @@ describe('limits a hosted inbox needs', () => {
     const preview = await call('POST', '/v1/preview', { card: { title: 'q', template: { name: 'plan', version: 1, vars: { goal: 'ship it' } } } });
     assert.equal(preview.status, 200);
     assert.match(((await preview.json()) as { body: string }).body, /TextContent\("ship it"\)/);
+    // A link preview stays in memory, so a full inbox answers that too.
+    assert.equal((await call('POST', '/v1/previews', { links: [] })).status, 200);
     assert.equal((await call('POST', '/v1/reset', { confirm: 'reset' })).status, 200);
     assert.equal((await call('POST', '/v1/cards', { agent: 'a', title: 'room again' })).status, 201);
   });

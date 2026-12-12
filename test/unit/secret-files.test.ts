@@ -131,8 +131,8 @@ describe('the linear-key file of a home', () => {
       assert.deepEqual(check(dir, root).stale, []);
       fs.chmodSync(file, 0o640);
       const result = check(dir, root);
-      assert.deepEqual(result.stale.map((s) => [s.file, s.kind]), [['linear-key', 'wide mode']]);
-      assert.match(result.lines.join('\n'), /chmod 600/);
+      assert.deepEqual(result.stale.map((s) => [s.file, s.kind]), [['linear-key', 'linear key file mode']]);
+      assert.match(result.lines.join('\n'), /only mode 600 keeps other users out/);
       assert.ok(!result.lines.join('\n').includes(MARKER), 'the report never holds a value');
     } finally { done(); }
   });

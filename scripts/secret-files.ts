@@ -24,7 +24,7 @@ export interface SecretFile {
 }
 
 /** What a file with no live grant is, as far as its path can say. */
-export type StaleKind = 'pre-#193 leftover' | 'test fixture' | 'unknown layout' | 'wide mode';
+export type StaleKind = 'pre-#193 leftover' | 'test fixture' | 'unknown layout' | 'linear key file mode';
 
 export interface StaleFile {
   readonly file: string;
@@ -169,10 +169,12 @@ const PRIVATE_FILES = ['linear-key'];
 
 export function wideFiles(home: string): StaleFile[] {
   if (process.platform === 'win32') return [];
-  return PRIVATE_FILES.filter((file) => {
+  return PRIVATE_FILES.flatMap((file): StaleFile[] => {
     const stat = fs.statSync(path.join(home, file), { throwIfNoEntry: false });
-    return !!stat && (stat.mode & 0o077) !== 0;
-  }).map((file) => ({ file, kind: 'wide mode', why: `other users may read it: run chmod 600 ${path.join(home, file)}` }));
+    if (!stat || (stat.mode & 0o077) === 0) return [];
+    const mode = (stat.mode & 0o777).toString(8);
+    return [{ file, kind: 'linear key file mode', why: `it holds the Linear API key with mode ${mode}, and only mode 600 keeps other users out` }];
+  });
 }
 
 /** The report lines for one home, and whether anything is wrong in it. A home with neither a `secrets` folder nor a key
