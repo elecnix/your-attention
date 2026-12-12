@@ -117,6 +117,23 @@ test('a message survives a frame between it and the locked frame, and goes again
   }
 });
 
+test('a token the inbox refuses on the open ends the stream with the sentence that says so, never a retry', async () => {
+  // The inbox takes another token on the open, as after the person revoked this session's.
+  const revoked = await sealedStub({ key: KEY, upstream: h.server.url, openToken: h.server.ownerToken });
+  try {
+    const c = new Client({ url: revoked.url, token: h.agentToken, key: KEY });
+    const ctl = new AbortController();
+    revoked.lock();
+    const ended = c.stream('sealed-revoked', () => {}, ctl.signal).then(() => 'ended', (e: unknown) => e);
+    const outcome = await Promise.race([ended, new Promise((r) => setTimeout(() => r('still retrying'), 8_000))]);
+    assert.notEqual(outcome, 'still retrying', 'the stream ended instead of retrying');
+    assert.equal((outcome as { status?: number }).status, 401);
+    assert.match(String((outcome as Error).message), /refused this token/);
+  } finally {
+    await revoked.close();
+  }
+});
+
 test('a client that followed before the pairing wrote the key takes the key when it appears', async () => {
   const c = new Client({ url: stub.url, token: h.agentToken });
   // The session began before the pairing saved the key, and follows its own source as the file gains it.

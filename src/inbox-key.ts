@@ -167,7 +167,13 @@ export class InboxOpener {
         // 403 is another inbox's key, and 400 a text that is no key at all: either way this machine's key is wrong.
         if (res.status === 403 || res.status === 400) throw new KeyRefused(url);
         if (res.status === 409) throw new Error(`The inbox at ${url} is not sealed, so it takes no key.`);
-        if (res.status === 401) throw new Error(`The inbox at ${url} refused this machine's token, so pair again with \`your-attention pair ${url}\`.`);
+        if (res.status === 401) {
+          // The status travels with the error: a stream reads it to tell a token the inbox refuses from an inbox that is
+          // upgrading, and a refusal ends the stream rather than retrying for ever.
+          const refused = new Error(`The inbox at ${url} refused this machine's token, so pair again with \`your-attention pair ${url}\`.`) as Error & { status?: number };
+          refused.status = 401;
+          throw refused;
+        }
         if (!res.ok) throw new Error(`POST /v1/key/open: ${res.status}`);
       })().finally(() => this.#opening.delete(url));
       // Every caller may stop waiting before the open ends, so the shared open has a handler of its own: its failure

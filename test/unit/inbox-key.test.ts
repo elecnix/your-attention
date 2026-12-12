@@ -218,6 +218,23 @@ test('login with the key alone writes it beside each pairing of that inbox, mode
   }
 });
 
+test('a login-url address carries the key to a machine already paired with that inbox, and opens its locked inbox', async () => {
+  // `#signin=<code>&k=<key>` is what login-url prints: the fragment's k is the key, and the sign-in code is ignored.
+  const stub = await sealedStub({ key: KEY });
+  const home = tmpHome();
+  try {
+    fs.writeFileSync(path.join(home, 'client.json'), JSON.stringify({ url: stub.url, token: 'agent-token' }));
+    stub.lock();
+    const r = await login(`${stub.url}/#signin=abc123&k=${KEY}`, home);
+    assert.deepEqual(r.files, [path.join(home, 'client.json')]);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(home, 'client.json'), 'utf8')).key, KEY);
+    assert.equal(stub.locked, false, 'the login opened the locked inbox with the key');
+  } finally {
+    await stub.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('a request whose body parses to null gets a refusal, never a handler that stops answering', async () => {
   const stub = await sealedStub({ key: KEY });
   try {

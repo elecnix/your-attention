@@ -240,7 +240,7 @@ your-attention discover
 your-attention pair http://<host>:4815
 ```
 
-A sealed hosted inbox has a key that only its clients keep, and the approval of a pairing brings that key to the machine, sealed so that only the pairing process can open it. The machine keeps it in `client.json` beside the token. A machine that has a token and no key gets the key from the inbox's full address, which ends with `#k=` and the key, from a bookmark, a QR code or `your-attention login-url` on a device that has it. Paste the address at the prompt, which doesn't show it:
+A sealed hosted inbox has a key that only its clients keep, and the approval of a pairing brings that key to the machine, sealed so that only the pairing process can open it. The machine keeps it in `client.json` beside the token. A machine that has a token and no key gets the key from an address of that inbox that has it in its fragment: the inbox's own full address ends with `#k=<key>`, and a sign-in link has it as `&k=<key>` after `#signin=`. Either one reaches a machine from a bookmark, a QR code or `your-attention login-url` on a device that has it, and `login` takes the key from the fragment's `k` whichever address it comes with. A machine that is not paired with the inbox yet needs an address with an owner token as well, `#token=<owner>&k=<key>`. Paste the address at the prompt, which doesn't show it:
 
 ```sh
 your-attention login
