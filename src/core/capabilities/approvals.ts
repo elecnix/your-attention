@@ -1,5 +1,6 @@
 // Approvals: sentences on a card that the inbox types into herdr panes when the person turns them on. The answer holds
 // approval_<i> for each, and approvalResults says what became of each one.
+import { randomId } from '../crypto.ts';
 import { InboxError } from '../errors.ts';
 import type { Answer, Approval, ApprovalPlace, ApprovalResult, Card, NewCard } from '../types.ts';
 import type { Capability, Machine } from './capability.ts';
@@ -119,25 +120,26 @@ export const approvals: Capability = {
     // Only the person's answer types. An agent's call keeps the values and sends nothing.
     if (!sender || context.by?.role !== 'owner' || card.kind === 'system' || !list?.length) return { values, record };
     const results: ApprovalResult[] = list.map((_, i) => kept[i] ?? null);
-    const claimed: number[] = [];
+    const claimed: { index: number; claim: string }[] = [];
     list.forEach((_, i) => {
       const r = results[i];
       if (values[`approval_${i}`] !== true || (r && !('error' in r))) return;
       // The person read other sentences on the version they answered, so the inbox sends none of the new ones.
       if (version !== card.version) { results[i] = { error: CHANGED, version: card.version }; return; }
-      results[i] = { sendingAt: context.now(), version: card.version };
-      claimed.push(i);
+      const claim = randomId();
+      results[i] = { sendingAt: context.now(), claim, version: card.version };
+      claimed.push({ index: i, claim });
     });
     if (!results.some(Boolean)) return { values, record };
     record.approvalResults = results;
     return {
       values,
       record,
-      // The claims are stored with the answer, so an answer saved meanwhile carries them and never sends again. A claim
-      // at an index is the one send still running for it: the answer that carries the claim is the one the outcome
-      // belongs on, even when the agent revised the card while it ran.
+      // The claims are stored with the answer, so an answer saved meanwhile carries them and never sends again. Each
+      // send writes its outcome only onto the claim it made, wherever an answer has carried that claim: a revision that
+      // rewrites the sentence lets the next answer claim the same approval while this send still runs.
       act: async (answer) => {
-        for (const i of claimed) {
+        for (const { index: i, claim } of claimed) {
           const a = list[i]!;
           let result: { sentAt: number } | { error: string };
           try {
@@ -148,11 +150,14 @@ export const approvals: Capability = {
             context.log(`approval ${i + 1} of card ${card.id} not typed into pane ${a.pane}: ${result.error}`);
           }
           const current = answer.read();
-          const claim = current?.approvalResults?.[i];
-          if (!current || !claim || !('sendingAt' in claim)) continue;
+          const held = current?.approvalResults?.[i];
+          if (!current || !held || !('sendingAt' in held) || held.claim !== claim) {
+            context.log(`approval ${i + 1} of card ${card.id}: the claim moved on, so the outcome of this send is not recorded`);
+            continue;
+          }
           const next = [...(current.approvalResults ?? [])];
           // The claim says which version's sentence this send is, as an answer saved meanwhile may have moved it on.
-          next[i] = { ...result, version: claim.version ?? card.version };
+          next[i] = { ...result, version: held.version ?? card.version };
           answer.write({ ...current, approvalResults: next });
         }
       },

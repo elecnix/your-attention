@@ -38,6 +38,17 @@ async function until<T>(read: () => T | undefined): Promise<T> {
 
 const approval = { pane: 'w6P:p2', text: 'Yes, push the tag v1.2.0.' };
 
+/** A sender whose sends the test ends one at a time, each as typed or refused. */
+function byHand(): ApprovalSender & { typed: string[]; calls: { ok: () => void; fail: (message: string) => void }[] } {
+  const typed: string[] = [];
+  const calls: { ok: () => void; fail: (message: string) => void }[] = [];
+  return {
+    typed,
+    calls,
+    send: (_pane, text) => new Promise<void>((resolve, reject) => { calls.push({ ok: () => { typed.push(text); resolve(); }, fail: (message) => reject(new Error(message)) }); }),
+  };
+}
+
 function inboxWith(sender?: ApprovalSender): Inbox {
   return new Inbox(new MemoryStorage(), Date.now, new MemoryBlobs(), sender ? { approvals: sender } : {});
 }
@@ -157,6 +168,50 @@ describe('the send rule', () => {
     assert.equal(latest.approvalResults?.[0]?.version, 2);
     await inbox.answer('c1', { values: { approval_0: true }, version: 2, by: owner });
     assert.equal(s.sent.length, 1);
+  });
+
+  it('gives a claim the result of its own send, never that of a send before a revision', async () => {
+    const s = byHand();
+    const logged: string[] = [];
+    const inbox = new Inbox(new MemoryStorage(), Date.now, new MemoryBlobs(), { approvals: s, notice: (line) => logged.push(line) });
+    const result = () => inbox.cardDetail('c1').answer?.approvalResults?.[0];
+    const claim = () => { const r = result(); return r && 'sendingAt' in r ? r.claim : undefined; };
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval] });
+    const first = inbox.answer('c1', { values: { approval_0: true }, version: 1, by: owner });
+    await until(() => s.calls[0]);
+    const earlier = claim();
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [{ ...approval, text: 'Yes, push v2.' }] });
+    const second = inbox.answer('c1', { values: { approval_0: true }, version: 2, by: owner });
+    await until(() => s.calls[1]);
+    const later = claim();
+    assert.ok(earlier && later && earlier !== later, `${earlier} ${later}`);
+    s.calls[0]!.ok();
+    await first;
+    assert.equal(claim(), later);
+    assert.ok(logged.some((line) => /claim moved on/.test(line)), logged.join('\n'));
+    s.calls[1]!.fail('the input box holds a draft');
+    await second;
+    assert.deepEqual(result(), { error: 'the input box holds a draft', version: 2 });
+    assert.deepEqual(s.typed, [approval.text]);
+  });
+
+  it('carries a claim to a new version with its id, so it takes the result of its send', async () => {
+    const s = byHand();
+    const inbox = inboxWith(s);
+    const claim = () => { const r = inbox.cardDetail('c1').answer?.approvalResults?.[0]; return r && 'sendingAt' in r ? r.claim : undefined; };
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval] });
+    const first = inbox.answer('c1', { values: { approval_0: true }, version: 1, by: owner });
+    await until(() => s.calls[0]);
+    const mine = claim();
+    inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push now?', approvals: [approval] });
+    const second = inbox.answer('c1', { values: { approval_0: true }, version: 2, by: owner });
+    await until(() => inbox.cardDetail('c1').answer?.version === 2);
+    assert.equal(claim(), mine);
+    s.calls[0]!.ok();
+    await Promise.all([first, second]);
+    const result = inbox.cardDetail('c1').answer?.approvalResults?.[0];
+    assert.ok(result && 'sentAt' in result && result.version === 2, JSON.stringify(result));
+    assert.equal(s.calls.length, 1);
   });
 
   it('tells the agent a send only when one was recorded', () => {
