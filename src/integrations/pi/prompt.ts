@@ -194,6 +194,8 @@ export function createPromptCards(session: () => PromptSession | undefined, herd
   // read as a message for the model. Every id is kept for the life of the session: any bound small enough to reach
   // would hand an older card's answer to the model, and one id costs a few bytes.
   const posted = new Set<string>();
+  // The cards whose answer reached this extension. A prompt that comes back after one is a new question, so its card follows.
+  const answeredIds = new Set<string>();
   // The last inbox seen, which a late answer still needs to record its refusal.
   let inbox: Client | undefined;
 
@@ -246,7 +248,11 @@ export function createPromptCards(session: () => PromptSession | undefined, herd
       const kind = event.kind?.trim() || 'ui';
       const title = event.title?.trim();
       const pane = paneOf(connected.origin?.herdrPane);
-      const id = last && last.kind === kind && last.title === title ? last.id : `prompt-${randomId(4)}`;
+      // The same prompt that comes back before any answer keeps its card. After an answer it is a new question, so it
+      // gets a new card that follows the answered one.
+      const same = !!last && last.kind === kind && last.title === title;
+      const follows = same && last && answeredIds.has(last.id) ? last.id : undefined;
+      const id = same && last && !follows ? last.id : `prompt-${randomId(4)}`;
       // The span goes on record before the first await, so a prompt that ends while the pane is read and the card is
       // posted is still closed: the card closes as soon as it exists, rather than staying open with nothing left to
       // close it.
@@ -259,6 +265,7 @@ export function createPromptCards(session: () => PromptSession | undefined, herd
       // can type it. The extension reads the answer on the session's stream and never passes it to the model.
       const card = await postCard(connected.inbox, {
         id,
+        ...(follows ? { follows } : {}),
         agent: connected.agent,
         kind: 'blocked',
         title: promptTitle(connected.origin),
@@ -305,6 +312,7 @@ export function createPromptCards(session: () => PromptSession | undefined, herd
     },
 
     async answered(card, answer) {
+      answeredIds.add(card.id);
       const to = inbox;
       if (!to) return;
       const open = span?.card?.id === card.id ? span : undefined;

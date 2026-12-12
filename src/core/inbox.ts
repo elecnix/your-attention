@@ -534,7 +534,7 @@ export const SENT_IMAGE_NOTICE = 'The image this card carries is content the per
 
 const PATCH_FIELDS = new Set(['title', 'text', 'body', 'html', 'recommendation']);
 
-/** What `card_patch` answers 409 with for an edit of a card that has an answer. The tool description and SPEC.md quote it. */
+/** What `card_patch` and a repost under the same id answer 409 with for a card that has an answer. The tool description and SPEC.md quote it. */
 export const ANSWERED_PATCH_REFUSAL = (id: string): string => `Card ${id} already has the person's answer, so the person will not see a change to it. Post a new card with follows: "${id}" to ask the person again.`;
 const DELIVERIES = new Set<Delivery>(['default', 'steer', 'followUp', 'force']);
 
@@ -2150,6 +2150,10 @@ export class Inbox {
    * then the card commits in one synchronous step, and the files it replaced are deleted. */
   async postCardWithFiles(caller: Caller, input: NewCard): Promise<Card> {
     if (!input || typeof input !== 'object') throw new InboxError(400, 'card must be an object');
+    // A client that posts the id of a card with the person's answer revises a card the person never sees again, as a patch of
+    // it would. The inbox's own cards go through postCard and never reach this route.
+    const reposted = typeof input.id === 'string' ? input.id : undefined;
+    if (reposted && caller.token !== '' && this.store.get<Answer>('answers', reposted)) throw new InboxError(409, ANSWERED_PATCH_REFUSAL(reposted));
     // Hold the room this card will take from before the first await, so a post that arrives in between counts it as
     // stored. Without it, both read a store under its limit and both commit past it. The file budget reserves its bytes
     // the same way, and gives them back when the post fails.

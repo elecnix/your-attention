@@ -259,14 +259,12 @@ describe('a prompt that ends during the acknowledgement', () => {
   });
 });
 
-describe('a prompt that comes back while its own card is still posting', () => {
-  it('keeps that card, since the span that comes back is the one waiting', async () => {
+describe('a prompt that comes back', () => {
+  it('after an answer is a new question: a new card follows the answered one, which closes with its answer', async () => {
     let cards: ReturnType<typeof createPromptCards> | undefined;
-    // The span ends during the acknowledgement, and the same prompt comes back on the same card id, with its post
-    // still in flight while the answer path looks for a card the later span has not been given yet.
+    // The span ends during the acknowledgement, and the same prompt comes back while the answer is still being typed.
     let later: Promise<void> | undefined;
     const s = fakeSession({
-      gatePostAfter: 1,
       duringAck: async () => {
         await cards!.ended();
         later = cards!.started({ kind: 'select', title: 'Pick a database' });
@@ -274,13 +272,25 @@ describe('a prompt that comes back while its own card is still posting', () => {
     });
     cards = createPromptCards(s.session, s.herdr, 0);
     await cards.started({ kind: 'select', title: 'Pick a database' });
-    const card = s.posted[0]!;
-    await cards.answered(card, answer('SQLite'));
-    // The gated post resumes in a microtask once the gate opens, so the span that came back has to finish first.
-    s.openPost();
+    const first = s.posted[0]!;
+    await cards.answered(first, answer('SQLite'));
     await later;
+    assert.equal(s.posted.length, 2, 'the prompt that came back is a second card');
+    assert.notEqual(s.posted[1]!.id, first.id);
+    assert.equal(s.posted[1]!.follows, first.id, 'and it follows the answered one');
     assert.deepEqual(s.keys, ['SQLite'], 'the prompt that came back takes no Enter');
-    assert.deepEqual(s.closes, [], 'the card the later span adopted stays open for it');
+    assert.deepEqual(s.closes.map((c) => c.id), [first.id], 'only the answered card closes');
+  });
+
+  it('before any answer keeps its card, as a new version with no follows', async () => {
+    const s = fakeSession({});
+    const cards = createPromptCards(s.session, s.herdr, 0);
+    await cards.started({ kind: 'select', title: 'Pick a database' });
+    await cards.ended();
+    await cards.started({ kind: 'select', title: 'Pick a database' });
+    assert.equal(s.posted.length, 2);
+    assert.equal(s.posted[1]!.id, s.posted[0]!.id, 'the same id revises the card in place');
+    assert.equal(s.posted[1]!.follows, undefined);
   });
 });
 

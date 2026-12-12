@@ -22,19 +22,17 @@ const owner = {
 };
 
 describe('revising a sent card', () => {
-  it('saves the revision of an answered card and warns that the person will not see it or answer again', async () => {
+  it('refuses a repost and a patch of an answered card, and warns for a patch of its pull requests alone', async () => {
     await agent.post({ id: 'c1', agent: 's1', title: 'Merge it?', text: 'Old text.' });
     assert.equal((await agent.post({ id: 'c1', agent: 's1', title: 'Merge it?', text: 'Still open.' })).warning, undefined);
     await owner.answer('c1', { comment: 'Yes.' });
-    const revised = await agent.post({ id: 'c1', agent: 's1', title: 'Merge it?', text: 'New text.' });
-    assert.equal(revised.text, 'New text.');
-    assert.match(revised.warning ?? '', /already answered/);
-    assert.match(revised.warning ?? '', /not notified/);
-    assert.match(revised.warning ?? '', /won't answer it again/);
-    assert.match(revised.warning ?? '', /follows: "c1"/);
+    const sentence = /Card c1 already has the person's answer, so the person will not see a change to it\. Post a new card with follows: "c1" to ask the person again\./;
+    await assert.rejects(() => agent.post({ id: 'c1', agent: 's1', title: 'Merge it?', text: 'New text.' }), sentence);
+    const followUp = await agent.post({ id: 'c1b', agent: 's1', title: 'Merge it now?', follows: 'c1' });
+    assert.equal(followUp.follows, 'c1');
     await assert.rejects(() => agent.patch('c1', [{ old: 'New', new: 'Newer' }]), /Card c1 already has the person's answer, so the person will not see a change to it\. Post a new card with follows: "c1" to ask the person again\./);
     const prs = await agent.patch('c1', [], undefined, [{ owner: 'o', repo: 'r', number: 7 }]);
-    assert.equal(prs.text, 'New text.');
+    assert.equal(prs.text, 'Still open.');
     assert.match(prs.warning ?? '', /already answered/);
   });
 
@@ -49,6 +47,6 @@ describe('revising a sent card', () => {
     await runTool(ctx, 'card_post', { id: 'c3', title: 'Rename it?', text: 'A card.' });
     await owner.answer('c3', { comment: 'No.' });
     await assert.rejects(() => runTool(ctx, 'card_patch', { card_id: 'c3', edits: [{ old: 'Rename', new: 'Really rename' }], field: 'title' }), /follows: "c3"/);
-    assert.match(await runTool(ctx, 'card_post', { id: 'c3', title: 'Really rename it now?', text: 'A card.' }), /already answered/);
+    await assert.rejects(() => runTool(ctx, 'card_post', { id: 'c3', title: 'Really rename it now?', text: 'A card.' }), /follows: "c3"/);
   });
 });
