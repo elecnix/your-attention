@@ -80,6 +80,22 @@ test('login refuses an address with its key on the command line, and says how to
   }
 });
 
+test('login-url, qr and open --link say to log in when this machine has no key, never that the inbox did not answer', async () => {
+  const m = machine({ 'owner.json': { url: stub.url, token: h.server.ownerToken } });
+  try {
+    stub.lock();
+    for (const args of [['login-url'], ['qr'], ['open', '--link']]) {
+      const r = await m.run(...args);
+      assert.notEqual(r.code, 0, args.join(' '));
+      assert.equal(r.stderr.trim(), KEY_MISSING, args.join(' '));
+      assert.doesNotMatch(r.stderr, /did not answer/, args.join(' '));
+    }
+  } finally {
+    stub.lock();
+    m.done();
+  }
+});
+
 test('login-url prints the link when the info body is null, without a stack', async () => {
   // The real inbox answers every other route; only the info body is the odd one this tests. Its own inbox keeps the
   // sign-in codes this file already asks for from piling up on the shared one.

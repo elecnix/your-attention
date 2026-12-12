@@ -165,34 +165,44 @@ const across = (find: (text: string) => number[]): string[] =>
 
 /** The lines of each `fetch(` in `text` but the opener's own, `opener.fetch(`, whatever object it is called on. Only a read of `/v1/info`, which takes no token and
  * which a locked inbox answers, may skip the opener; a token can come in a variable, so no other call is trusted. */
-const bareCalls = (text: string): number[] => {
+/** Each bare call in `text`, with its line and the text as written. */
+function bareCallsWithText(text: string): { line: number; call: string }[] {
   // Parentheses are counted in code, so a `(` inside a string closes nothing, and the filter reads the text as written,
   // so the route shows. Only a call whose own route is the info read is exempt: a mention of it anywhere else is not.
   const bare = code(text, { strings: true });
+  const written = code(text);
   return calls(bare, /(?<![\w$])(?:[\w$]+\s*\.\s*)*fetch\(/g)
     .filter((c) => {
       const raw = text.slice(c.start, c.end + 1);
       const head = text.slice(c.start, c.start + c.call.indexOf('(') + 1);
       // The route is the first argument, read with its comments blanked, so a comment that names the info read exempts
       // nothing, and without a query, so `/v1/cards?from=/v1/info` is not one either.
-      const route = (code(text).slice(c.start, c.end + 1).slice(raw.indexOf('(') + 1).split(',')[0] ?? '').replace(/\s*\)\s*$/, '');
+      const route = (written.slice(c.start, c.end + 1).slice(raw.indexOf('(') + 1).split(',')[0] ?? '').replace(/\s*\)\s*$/, '');
       return !/(?:^|\.)opener\s*\.\s*fetch\($/.test(head) && !/^[^?]*\/v1\/info`?\s*$/.test(route);
     })
-    .map((c) => c.line);
-};
+    .map((c) => ({ line: c.line, call: text.slice(c.start, c.end + 1) }));
+}
+
+const bareCalls = (text: string): number[] => bareCallsWithText(text).map((c) => c.line);
 
 /** Bare calls that read `/v1/info` through an address built elsewhere, each with where the address comes from. */
 const INFO_READS: { file: string; call: RegExp; why: string }[] = [
   { file: 'src/cli.ts', call: /fetch\(target, \{ signal: AbortSignal\.timeout\(2000\) \}\)/, why: 'probeReach builds target as `${url}/v1/info` just above, and sends no token' },
 ];
 
+test('an exemption covers the one call it names, not every call on its line', () => {
+  const two = "await fetch(target, { signal }); await fetch(`${url}/v1/state`, { headers });";
+  const found = bareCallsWithText(two);
+  assert.equal(found.length, 2);
+  const exempted = found.filter((c) => /fetch\(target,/.test(c.call));
+  assert.equal(found.length - exempted.length, 1, 'the authenticated call on the same line is still reported');
+});
+
 test('every call that signs in to the inbox goes through the opener, so a locked inbox opens', () => {
-  const exempt = (place: string): boolean => {
-    const [file, line] = place.split(':');
-    const text = code(fs.readFileSync(path.join(ROOT, file!), 'utf8'));
-    return INFO_READS.some((r) => r.file === file && calls(text, /(?<![.\w])fetch\(/g).some((c) => String(c.line) === line && r.call.test(c.call)));
-  };
-  assert.deepEqual(across(bareCalls).filter((p) => !exempt(p)), [], 'call the inbox with inboxFetch, or with an InboxOpener, which opens a sealed inbox on 428');
+  // Each exemption names one call, not its line: a second call beside the probe is still reported.
+  const bare = clients.flatMap((file) => bareCallsWithText(fs.readFileSync(path.join(ROOT, file), 'utf8')).map((c) => ({ file, ...c })));
+  const exempt = (c: { file: string; call: string }): boolean => INFO_READS.some((r) => r.file === c.file && r.call.test(c.call));
+  assert.deepEqual(bare.filter((c) => !exempt(c)).map((c) => `${c.file}:${c.line}`), [], 'call the inbox with inboxFetch, or with an InboxOpener, which opens a sealed inbox on 428');
 });
 
 test('every socket a client opens to the inbox first opens a locked inbox, since its upgrade gets 428', () => {

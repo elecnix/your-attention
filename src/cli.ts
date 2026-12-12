@@ -301,6 +301,7 @@ async function signInLink(): Promise<{ link: string; own: string; key?: string; 
   const paired = local ? undefined : ownerPairing();
   const target = local ?? paired ?? fail('No inbox runs on this machine. Start one with `your-attention start`, or pair this machine with your inbox as owner: `your-attention pair <url> --role owner`.');
   const res = await inboxFetch(target, '/v1/sign-in-codes', { method: 'POST', headers: { authorization: `Bearer ${target.token}`, 'content-type': 'application/json', 'x-your-attention': '1' }, body: '{}' }).catch((e: unknown) => {
+    if (e instanceof KeyMissing || e instanceof KeyRefused || e instanceof StillLocked) fail(e.message);
     if (e instanceof Error && 'status' in e) fail(e.message);
     return undefined;
   });
