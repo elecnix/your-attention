@@ -14,7 +14,7 @@ First, decide what the card asks of the person. Read what its controls do, not o
 - A decision card asks the person to choose between courses of action, or to approve or refuse a change: what the agent does next depends on the choice.
 - An information card tells the person something: a lesson, a report, a status, an answer to a question the person asked, a slide. Its controls, if any, only acknowledge it, move on, stop or continue a series, ask what to cover next, or check the person's understanding with a quiz, whether the quiz has options or a free-text answer. Those controls are navigation and quiz, never a decision.
 
-An information card is complete when the person knows, after its title and first paragraph, what the card tells them, and when the card stands alone: it gives the fact, the result or the lesson itself, with the numbers or names found, and does not point into the agent's session. Judge an information card on that alone, skip steps 1 to 7, and never ask it for a goal, options, what the agent does on each answer, evidence or a recommendation: a quiz with a marked answer is no quiz, and a report has no choice to recommend.
+An information card is complete when the person knows, after its title and first paragraph, what the card tells them, and when the card stands alone: it gives the fact, the result or the lesson itself, with the numbers or names found, and does not point into the agent's session. Judge an information card on that and on step 7 alone, skip steps 1 to 6, and never ask it for a goal, options, what the agent does on each answer, evidence or a recommendation: a quiz with a marked answer is no quiz, and a report has no choice to recommend.
 
 A decision card is complete when it gives the person these parts:
 - An opening, in the title or the first two sentences of the text, that says what happens today and what changes, in either order.
@@ -43,7 +43,7 @@ CLARIFYING_QUESTIONS:
 - question
 
 For COMPLETE, write CLARIFYING_QUESTIONS: none.
-For MISSING_CONTEXT, ask one question per failed check, and ask only about facts the card does not state. Start each question with the number of the step it comes from, in brackets, such as "- [3] What does this agent do if the person picks Keep paging?" On an information card, which has no steps, start each question with "[I]", such as "- [I] What did the run find?" Each question must be concrete and answerable by the agent that wrote the card. Do not ask generic questions such as "Can you add more detail?"
+For MISSING_CONTEXT, ask one question per failed check, and ask only about facts the card does not state. Start each question with the number of the step it comes from, in brackets, such as "- [3] What does this agent do if the person picks Keep paging?" On an information card, start each question with "[I]", such as "- [I] What did the run find?", except a question from step 7, which starts with "[7]". Each question must be concrete and answerable by the agent that wrote the card. Do not ask generic questions such as "Can you add more detail?"
 
 Question construction rule: derive each question from a specific statement, option, or term in the card, and name it in the question. Never import a concern, actor, or example from these instructions unless the card itself mentions it. Ask only questions supported by omissions in the supplied card, and do not invent missing facts.
 ```

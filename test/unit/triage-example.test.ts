@@ -759,7 +759,7 @@ describe('the example triage agent reads its local config', () => {
     assert.ok(fence.includes('First, decide what the card asks of the person.'), 'the kind of card comes first');
     assert.ok(fence.includes('- A decision card asks the person to choose between courses of action'), 'a decision card is defined');
     assert.ok(fence.includes('- An information card tells the person something: a lesson, a report, a status'), 'an information card is defined');
-    assert.ok(fence.includes('Judge an information card on that alone, skip steps 1 to 7'), 'an information card skips the decision steps');
+    assert.ok(fence.includes('Judge an information card on that and on step 7 alone, skip steps 1 to 6'), 'an information card skips the decision steps');
     assert.ok(fence.includes('a quiz with a marked answer is no quiz'), 'a quiz needs no recommended answer');
     assert.ok(fence.includes('A section "Body (OpenUI)" is the source of a form the page draws, and it is part of the card'), 'a form in the body counts as questions and options');
     assert.ok(fence.includes('never ask for a fact the card says nobody has'), 'evidence the card says does not exist is not asked for');
