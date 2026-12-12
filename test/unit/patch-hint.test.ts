@@ -48,7 +48,7 @@ describe('a patch of a card the person answered', () => {
     await inbox.answer('c1', { comment: 'Yes.' });
     return { inbox, owner };
   };
-  const sentence = (id: string) => `Card ${id} already has the person's answer, so a change to it reaches no one. Post a new card with follows: "${id}" to ask the person again.`;
+  const sentence = (id: string) => `Card ${id} already has the person's answer, so the person will not see a change to it. Post a new card with follows: "${id}" to ask the person again.`;
 
   for (const [field, old] of [['text', 'Old'], ['title', 'Merge'], ['recommendation', 'Yes'], ['html', 'x']] as const) {
     it(`answers 409 for an edit of ${field}, with the sentence that names the card and follows`, async () => {

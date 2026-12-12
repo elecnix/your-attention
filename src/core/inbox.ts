@@ -535,7 +535,7 @@ export const SENT_IMAGE_NOTICE = 'The image this card carries is content the per
 const PATCH_FIELDS = new Set(['title', 'text', 'body', 'html', 'recommendation']);
 
 /** What `card_patch` answers 409 with for an edit of a card that has an answer. The tool description and SPEC.md quote it. */
-export const ANSWERED_PATCH_REFUSAL = (id: string): string => `Card ${id} already has the person's answer, so a change to it reaches no one. Post a new card with follows: "${id}" to ask the person again.`;
+export const ANSWERED_PATCH_REFUSAL = (id: string): string => `Card ${id} already has the person's answer, so the person will not see a change to it. Post a new card with follows: "${id}" to ask the person again.`;
 const DELIVERIES = new Set<Delivery>(['default', 'steer', 'followUp', 'force']);
 
 /** True while a sent card still goes to each new connection of its agent: no session acknowledged it. A record from
@@ -2324,7 +2324,7 @@ export class Inbox {
     if (!PATCH_FIELDS.has(f)) throw new InboxError(400, `field must be one of ${[...PATCH_FIELDS].join(', ')}`);
     if (!hasField && (!Array.isArray(edits) || !edits.length)) throw new InboxError(400, 'edits must be a list of {old, new}');
     const list = Array.isArray(edits) ? edits : [];
-    // The line follows the card's state: once the person answered, an edit of what the card says reaches no one, and nobody
+    // The line follows the card's state: once the person answered, the person will not see an edit of what the card says, and nobody
     // has to judge whether it matters. A patch of pullRequests alone asks the person nothing, so it passes.
     if (list.length && this.store.get<Answer>('answers', id)) throw new InboxError(409, ANSWERED_PATCH_REFUSAL(id));
     let text = String((card as unknown as Record<string, unknown>)[f] ?? '');

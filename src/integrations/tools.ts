@@ -86,7 +86,7 @@ export const cardTools: CardTool[] = [
   },
   {
     name: 'card_patch',
-    description: 'Edit one of your cards with exact replacements, the way you edit a file: each old text must occur exactly once. Cheaper than posting a long card again, and the person sees what changed. Set pullRequests to replace the GitHub pull requests the card is about, with no edits when that is all that changes, or send [] or null to clear them. Once the person has answered a card, an edit of its text, body, recommendation or title answers 409 with this sentence: Card <id> already has the person\'s answer, so a change to it reaches no one. Post a new card with follows: "<id>" to ask the person again. A patch of pullRequests alone still works.',
+    description: 'Edit one of your cards with exact replacements, the way you edit a file: each old text must occur exactly once. Cheaper than posting a long card again, and the person sees what changed. Set pullRequests to replace the GitHub pull requests the card is about, with no edits when that is all that changes, or send [] or null to clear them. Once the person has answered a card, an edit of its text, body, html, recommendation or title answers 409 with this sentence: Card <id> already has the person\'s answer, so the person will not see a change to it. Post a new card with follows: "<id>" to ask the person again. A patch of pullRequests alone still works.',
     schema: {
       type: 'object',
       properties: {

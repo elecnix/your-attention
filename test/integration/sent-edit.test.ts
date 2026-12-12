@@ -32,7 +32,7 @@ describe('revising a sent card', () => {
     assert.match(revised.warning ?? '', /not notified/);
     assert.match(revised.warning ?? '', /won't answer it again/);
     assert.match(revised.warning ?? '', /follows: "c1"/);
-    await assert.rejects(() => agent.patch('c1', [{ old: 'New', new: 'Newer' }]), /Card c1 already has the person's answer, so a change to it reaches no one\. Post a new card with follows: "c1" to ask the person again\./);
+    await assert.rejects(() => agent.patch('c1', [{ old: 'New', new: 'Newer' }]), /Card c1 already has the person's answer, so the person will not see a change to it\. Post a new card with follows: "c1" to ask the person again\./);
     const prs = await agent.patch('c1', [], undefined, [{ owner: 'o', repo: 'r', number: 7 }]);
     assert.equal(prs.text, 'New text.');
     assert.match(prs.warning ?? '', /already answered/);
