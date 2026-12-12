@@ -306,6 +306,31 @@ describe('the example triage agent asks a PR-verdict command about a pull reques
     assert.equal((await checkCard(pr, config(withVerdict(verdict.argv)), logger().log)).verdict, 'return');
   });
 
+  it('tells the agent of a returned merge card to wait for the pull request to change before it posts again', async () => {
+    const verdict = stub('verdict', print(pushback));
+    const ruling = await checkCard(pr, config(withVerdict(verdict.argv)), logger().log);
+    assert.equal(ruling.verdict, 'return');
+    assert.match(ruling.reason, /PR verdict, must fix:[\s\S]*The same card gets the same PR verdict until the pull request changes\. Act on its items above, wait until the checks of the pull request finish, then post the card again\./);
+    const advised = await checkCard(pr, config({ ...withVerdict(verdict.argv), policy: { ...DEFAULTS.policy, prVerdictBlockBelow: 0 } }), logger().log);
+    assert.equal(advised.verdict, 'pass');
+    assert.doesNotMatch(advised.advice ?? '', /until the pull request changes/);
+  });
+
+  it('keeps the wait line when the verdict lists more items than a notice shows, and drops it once the card goes through', async () => {
+    const items = Array.from({ length: 14 }, (_, i) => ({ direction: 'toward_pushback', effect: -0.1, effect_label: 'weak', text: `Item ${i}.`, action: `Fix item ${i}.` }));
+    const verdict = stub('verdict', print({ ...pushback, items }));
+    const state = new TriageState(undefined);
+    const cfg = config(withVerdict(verdict.argv));
+    const first = await checkCard(pr, cfg, logger().log, { state });
+    assert.match(first.reason, /- and \d+ more/);
+    assert.match(first.reason, /The same card gets the same PR verdict until the pull request changes\./);
+    await checkCard(pr, cfg, logger().log, { state });
+    await checkCard(pr, cfg, logger().log, { state });
+    const through = await checkCard(pr, cfg, logger().log, { state });
+    assert.equal(through.verdict, 'pass');
+    assert.doesNotMatch(`${through.reason}\n${through.advice ?? ''}`, /post the card again/);
+  });
+
   it('runs every check, and puts the findings of all three in one notice', async () => {
     const verdict = stub('verdict', print(pushback));
     const vale = valeAlert({ Check: 'Cards.FirstPerson', Message: 'Third person.', Severity: 'error', Match: 'I' }, 1);
