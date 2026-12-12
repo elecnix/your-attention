@@ -25,6 +25,21 @@
 \* placement; `CardKey = "parent"` is what a card does today, and it seals to the posting
 \* session, so the value reaches the parent and never the child. The spec models both, and
 \* `OnlyGranteeHolds` says which of them keeps the person's grant where they meant it.
+\*
+\* The stored value of a sealed hosted inbox (issue #511) is the second half of this spec. The
+\* inbox key K is made by a client and kept by every client. The inbox object holds it in memory
+\* while a client has the inbox open (src/cloudflare/sealed-storage.ts, `open`), which derives the
+\* keys and opens no row, and forgets it with every opened row when it sleeps. Storage holds a
+\* content value in plain form only before the seal: `seal` writes every row sealed and deletes
+\* its plain copy in one turn. After it, `put` stores a write's ciphertext in the same call, before
+\* its memory changes, so the object answers only what storage holds, and a write that fails
+\* leaves both as they were. A locked object keeps its sockets, and when content work comes due
+\* its alarm sends them the locked frame once until the next open (inbox-object.ts, `tellLocked`).
+\* `Store = FALSE` leaves that half at rest, so the configurations of the grant above keep their
+\* state counts. `StoreBug` replays a mistake: "plainWrite" stores a write as it came,
+\* "keyStored" writes K beside the check, "keepOnFail" changes memory before a write that then
+\* fails, "answerEarly" answers a write that storage does not hold yet, "openAll" opens every row
+\* at the open, and "tellAgain" sends the locked frame at every alarm.
 EXTENDS Naturals
 
 CONSTANTS CardKey,        \* "recipient": the card carries the child's key (issue #209).
@@ -35,7 +50,9 @@ CONSTANTS CardKey,        \* "recipient": the card carries the child's key (issu
           PlainFallback,  \* TRUE: the daemon would take a plain value in a sealed field, which it refuses.
           LateGrants,     \* TRUE: a request past its expiry still takes a grant, which secrets.ts refuses.
           DeclineReplayed,\* TRUE: a decline the child never heard goes out again, which the docs say it does not.
-          MaskOutput      \* TRUE: the adapter keeps a value out of the child's conversation, which Bellwether does not.
+          MaskOutput,     \* TRUE: the adapter keeps a value out of the child's conversation, which Bellwether does not.
+          Store,          \* TRUE: explore the sealed storage of a hosted inbox, the second half of the spec.
+          StoreBug        \* "none", or the mistake to replay: "plainWrite", "keyStored", "keepOnFail", "answerEarly", "openAll", "tellAgain".
 
 \* The places a plaintext can be. "source" is the machine's secret store, which holds it by
 \* definition; "childFile" is the 0600 file the child's adapter writes; "command" is the
@@ -56,14 +73,28 @@ VARIABLES
   alive,       \* the child's adapter process runs
   read,        \* what the child's last command read: "none", "before", "afterRevoke", "afterExpiry"
   requestExpired, \* the request's own clock ran out: 10 minutes by default, at most 60
-  declined     \* the request was declined: "none", "pushed" (the adapter heard) or "lost"
+  declined,    \* the request was declined: "none", "pushed" (the adapter heard) or "lost"
+  sealedInbox, \* the hosted inbox is sealed
+  keyIn,       \* where K is: a subset of {"client", "memory", "storage"}
+  stored,      \* what storage holds of the content: a subset of {"plain", "cipher"}
+  memPlain,    \* the object holds opened rows in memory
+  pending,     \* a write is in memory and not yet in storage, which only "answerEarly" allows
+  answeredEarly, \* the object answered a write that storage did not hold yet
+  diverged,    \* memory holds a write that storage never received, after a failed write
+  openedAtOpen, \* the last open opened rows
+  workDue,     \* content work came due while the object is locked
+  tells        \* locked frames sent since the last open
 
-vars == <<sealedTo, cipher, plain, revoked, expired, told, pushed, alive, read, requestExpired, declined>>
+storeVars == <<sealedInbox, keyIn, stored, memPlain, pending, answeredEarly, diverged, openedAtOpen, workDue, tells>>
+grantVars == <<sealedTo, cipher, plain, revoked, expired, told, pushed, alive, read, requestExpired, declined>>
+vars == <<sealedTo, cipher, plain, revoked, expired, told, pushed, alive, read, requestExpired, declined, sealedInbox, keyIn, stored, memPlain, pending, answeredEarly, diverged, openedAtOpen, workDue, tells>>
 
 Init == /\ sealedTo = "none" /\ cipher = {} /\ plain = {}
         /\ revoked = FALSE /\ expired = FALSE /\ told = FALSE /\ pushed = FALSE
         /\ alive = TRUE /\ read = "none"
         /\ requestExpired = FALSE /\ declined = "none"
+        /\ sealedInbox = FALSE /\ keyIn = {} /\ stored = {} /\ memPlain = FALSE /\ pending = FALSE /\ answeredEarly = FALSE /\ diverged = FALSE
+        /\ openedAtOpen = FALSE /\ workDue = FALSE /\ tells = 0
 
 \* secret_request (secret-actions.ts): the child's adapter makes a key pair and asks for a
 \* name. secret_open asks the same adapter for a key when the parent starts the request, so
@@ -192,9 +223,92 @@ AdapterReturns == ~AdapterStays /\ ~alive /\ alive' = TRUE
                   /\ plain' = plain \ {"childFile"}
                   /\ UNCHANGED <<sealedTo, cipher, revoked, expired, told, pushed, read, requestExpired, declined>>
 
-Next == Request \/ RequestExpires \/ Decline \/ DeclineLost \/ DeclineAgain \/ SealAfterExpiry \/ Print \/ PersonGrants \/ Deliver \/ ParentOpens \/ ForwardSealed \/ ForwardPlain
+GrantNext == Request \/ RequestExpires \/ Decline \/ DeclineLost \/ DeclineAgain \/ SealAfterExpiry \/ Print \/ PersonGrants \/ Deliver \/ ParentOpens \/ ForwardSealed \/ ForwardPlain
         \/ Push \/ WriteFile \/ RevokeByPerson \/ CrossRevoke \/ Command
         \/ Ceiling \/ CeilingMissed \/ AdapterDies \/ AdapterReturns
+
+\* ---- The sealed storage of a hosted inbox ----
+
+\* The first client makes K and keeps it. Every later client receives it from one that has it.
+MakeKey == Store /\ keyIn = {} /\ keyIn' = {"client"}
+           /\ UNCHANGED <<sealedInbox, stored, memPlain, pending, answeredEarly, diverged, openedAtOpen, workDue, tells>>
+
+\* A write on an inbox that is not sealed is stored as it came, as your own inbox stores it.
+WritePlain == Store /\ ~sealedInbox /\ stored' = stored \cup {"plain"}
+              /\ UNCHANGED <<sealedInbox, keyIn, memPlain, pending, answeredEarly, diverged, openedAtOpen, workDue, tells>>
+
+\* POST /v1/key: the owner's client sends K. In one turn every plain row is stored sealed, its
+\* plain copy deleted and the check stored, and K stays in the object's memory only.
+Seal == Store /\ ~sealedInbox /\ "client" \in keyIn
+        /\ sealedInbox' = TRUE
+        /\ keyIn' = keyIn \cup {"memory"} \cup (IF StoreBug = "keyStored" THEN {"storage"} ELSE {})
+        /\ stored' = (IF "plain" \in stored THEN (stored \ {"plain"}) \cup {"cipher"} ELSE stored)
+        /\ UNCHANGED <<memPlain, pending, answeredEarly, diverged, openedAtOpen, workDue, tells>>
+
+\* A write on an open inbox: `put` seals the row and stores it in the same call, then keeps the
+\* opened row in memory. "answerEarly" keeps it in memory and stores it later.
+WriteOpen == Store /\ sealedInbox /\ "memory" \in keyIn /\ ~pending
+             /\ memPlain' = TRUE
+             /\ pending' = (StoreBug = "answerEarly")
+             /\ stored' = (IF StoreBug = "answerEarly" THEN stored
+                           ELSE stored \cup {IF StoreBug = "plainWrite" THEN "plain" ELSE "cipher"})
+             /\ UNCHANGED <<sealedInbox, keyIn, answeredEarly, diverged, openedAtOpen, workDue, tells>>
+
+\* The late store of "answerEarly".
+StoreLate == Store /\ pending /\ "memory" \in keyIn
+             /\ stored' = stored \cup {"cipher"} /\ pending' = FALSE
+             /\ UNCHANGED <<sealedInbox, keyIn, memPlain, answeredEarly, diverged, openedAtOpen, workDue, tells>>
+
+\* The object answers the request, or sends a frame about the write.
+Answer == Store /\ sealedInbox /\ "memory" \in keyIn
+          /\ answeredEarly' = (answeredEarly \/ pending)
+          /\ UNCHANGED <<sealedInbox, keyIn, stored, memPlain, pending, diverged, openedAtOpen, workDue, tells>>
+
+\* A write that storage refuses. `put` stores first, so memory is left as storage has it, and the
+\* request fails. "keepOnFail" changes memory first.
+WriteFails == Store /\ sealedInbox /\ "memory" \in keyIn /\ ~pending
+              /\ memPlain' = (memPlain \/ StoreBug = "keepOnFail")
+              /\ diverged' = (diverged \/ StoreBug = "keepOnFail")
+              /\ UNCHANGED <<sealedInbox, keyIn, stored, pending, answeredEarly, openedAtOpen, workDue, tells>>
+
+\* A request reads a row: the object opens it and keeps it in memory.
+Read == Store /\ sealedInbox /\ "memory" \in keyIn /\ "cipher" \in stored
+        /\ memPlain' = TRUE
+        /\ UNCHANGED <<sealedInbox, keyIn, stored, pending, answeredEarly, diverged, openedAtOpen, workDue, tells>>
+
+\* The platform evicts an idle object: K and every opened row go with its memory.
+Sleep == Store /\ "memory" \in keyIn /\ ~pending
+         /\ keyIn' = keyIn \ {"memory"} /\ memPlain' = FALSE
+         /\ UNCHANGED <<sealedInbox, stored, pending, answeredEarly, diverged, openedAtOpen, workDue, tells>>
+
+\* POST /v1/key/open: a client sends K, and the object derives the keys and compares the check. It
+\* closes what came due while it was locked, and opens no row for that unless a card's clock passed.
+Open == Store /\ sealedInbox /\ "client" \in keyIn /\ "memory" \notin keyIn
+        /\ keyIn' = keyIn \cup {"memory"}
+        /\ memPlain' = (StoreBug = "openAll" /\ "cipher" \in stored)
+        /\ openedAtOpen' = (StoreBug = "openAll" /\ "cipher" \in stored)
+        /\ workDue' = FALSE /\ tells' = 0
+        /\ UNCHANGED <<sealedInbox, stored, pending, answeredEarly, diverged>>
+
+\* While the object is locked, a clock comes due for work that needs content.
+WorkComesDue == Store /\ sealedInbox /\ "memory" \notin keyIn /\ ~workDue
+                /\ workDue' = TRUE
+                /\ UNCHANGED <<sealedInbox, keyIn, stored, memPlain, pending, answeredEarly, diverged, openedAtOpen, tells>>
+
+\* The locked alarm tells the sockets once, and records that it did in readable storage.
+LockedTell == Store /\ sealedInbox /\ "memory" \notin keyIn /\ workDue
+              /\ (tells = 0 \/ StoreBug = "tellAgain") /\ tells < 2
+              /\ tells' = tells + 1
+              /\ UNCHANGED <<sealedInbox, keyIn, stored, memPlain, pending, answeredEarly, diverged, openedAtOpen, workDue>>
+
+\* The locked alarm purges by the readable times.
+LockedPurge == Store /\ sealedInbox /\ "memory" \notin keyIn /\ "cipher" \in stored
+               /\ stored' = stored \ {"cipher"}
+               /\ UNCHANGED <<sealedInbox, keyIn, memPlain, pending, answeredEarly, diverged, openedAtOpen, workDue, tells>>
+
+StoreNext == MakeKey \/ WritePlain \/ Seal \/ WriteOpen \/ StoreLate \/ Answer \/ WriteFails \/ Read \/ Sleep \/ Open \/ WorkComesDue \/ LockedTell \/ LockedPurge
+
+Next == (GrantNext /\ UNCHANGED storeVars) \/ (StoreNext /\ UNCHANGED grantVars)
 Spec == Init /\ [][Next]_vars
 
 \* ---- Invariants ----
@@ -227,4 +341,27 @@ ValueOutOfTranscript == "transcript" \notin plain
 \* 2 (the ceiling). The plaintext is off the disk when the grant ends, so nothing of the
 \* same user, and no later session, can read it afterwards.
 ExpiryEndsAvailability == expired => "childFile" \notin plain
+
+\* ---- Invariants of the sealed storage ----
+
+\* No reachable state of a sealed inbox has K or a plain content value in storage.
+StoreHoldsNoPlain == (sealedInbox => "plain" \notin stored) /\ "storage" \notin keyIn
+
+\* K never reaches storage, sealed or not.
+KeyNeverStored == "storage" \notin keyIn
+
+\* An object without K holds no plaintext row.
+KeyGoneMeansPlainGone == "memory" \notin keyIn => ~memPlain
+
+\* After a failed write, memory and storage agree: memory holds no write that storage lacks.
+MemoryAgreesWithStorage == ~diverged
+
+\* The object answers a write only once storage holds it sealed (DP32).
+AnswerOnlyStored == ~answeredEarly
+
+\* An open derives the keys and opens no row, so it costs the same however large the inbox is.
+OpenOpensNoRow == ~openedAtOpen
+
+\* A locked inbox sends the locked frame at most once between two opens.
+TellOncePerLock == tells <= 1
 ====

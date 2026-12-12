@@ -1,7 +1,8 @@
 // Types a sentence the person approved on a card into a herdr pane, as the person's own message.
 // It sends only to a pane herdr knows, and never over text the person typed in that pane's input box.
 import { execFile } from 'node:child_process';
-import { PANE_ID, type ApprovalSender } from '../../core/inbox.ts';
+import { PANE_ID } from '../../core/capabilities/approvals.ts';
+import type { ApprovalSender } from '../../core/capabilities/capability.ts';
 import type { ApprovalPlace } from '../../core/types.ts';
 import type { Herdr } from './blocked.ts';
 

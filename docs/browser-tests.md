@@ -1,6 +1,6 @@
 # Run the browser tests on a Linux machine
 
-`npm run test:browser` drives the page in Playwright. The suite holds 325 tests across 49 files, which Playwright spreads over parallel workers: about three minutes on a 16-core machine. CI runs the same command, in the `browser` job of `.github/workflows/ci.yml`.
+`npm run test:browser` drives the page in Playwright. The suite holds 325 tests across 49 files, which Playwright spreads over parallel workers: about three minutes on a 16-core machine. CI runs the same command in three shards, with `--shard=n/3`, in the `browser shard` jobs of `.github/workflows/ci.yml`, and a `browser` job reports whether every shard passed.
 
 The suite supplies the credentials it needs. Each spec file starts its own inbox in a temporary home folder, and the OTP spec enrolls the RFC 6238 test key there, so nothing has to be running before you begin, and `OTP_KEY_SECRET` or a Cloudflare token never come into play.
 

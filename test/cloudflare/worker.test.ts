@@ -3,7 +3,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -11,17 +10,12 @@ import WebSocket from 'ws';
 import { Client } from '../../src/client.ts';
 import { newPinKey, pinKey } from '../../src/core/pin.ts';
 import type { AgentEvent } from '../../src/core/types.ts';
+import { ROOT, WRANGLER, bearer, env, freePort } from './wrangler-dev.ts';
 
-const ROOT = path.resolve(import.meta.dirname, '..', '..');
-const WRANGLER = path.join(ROOT, 'node_modules', '.bin', process.platform === 'win32' ? 'wrangler.cmd' : 'wrangler');
 const persist = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-wrangler-'));
-const env = { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' };
 let dev: ChildProcess;
 let base = '';
 
-const freePort = (): Promise<number> => new Promise((r) => {
-  const s = net.createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as net.AddressInfo).port; s.close(() => r(p)); });
-});
 
 let devOut = '';
 
@@ -288,7 +282,7 @@ describe('the hosted Cloudflare build', () => {
     const res = await fetch(`${inbox}/v1/pair`, { method: 'POST', body: JSON.stringify({ name: 'reference spawner', role: 'spawner', hosts: ['hawthorne'] }) });
     assert.equal(res.status, 201);
     const { id } = (await res.json()) as { id: string };
-    const ownerCall = (method: string, route: string, body?: unknown) => fetch(`${inbox}${route}`, { method, headers: { authorization: `Bearer ${owner}`, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const ownerCall = bearer(inbox, owner);
     assert.equal((await ownerCall('POST', `/v1/cards/pair-${id}/answer`, { values: { choice: 'approve' } })).status, 200);
     const token = ((await (await fetch(`${inbox}/v1/pair/${id}`)).json()) as { token: string }).token;
     const dial = async () => {

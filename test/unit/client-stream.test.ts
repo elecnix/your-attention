@@ -15,22 +15,32 @@ interface FakeInbox {
   hits: string[];
   /** The address of each socket the client asked to open, with its query string. */
   upgraded: string[];
+  /** End the event stream a `hold` inbox keeps open, as a live inbox ending its stream does. */
+  end(): void;
   close(): Promise<void>;
 }
 
 /**
  * An inbox that refuses the socket upgrade and answers its event stream with `status`, the way a hosted
- * inbox answers `/v1/stream` with 410. Every request is recorded by path.
+ * inbox answers `/v1/stream` with 410. Every request is recorded by path. With `hold`, the stream opens and stays
+ * open until `end`, as a live inbox's does.
  */
-async function fakeInbox(status: number): Promise<FakeInbox> {
+async function fakeInbox(status: number, opts: { hold?: boolean; id?: string } = {}): Promise<FakeInbox> {
   const hits: string[] = [];
   const upgraded: string[] = [];
+  let held: http.ServerResponse | undefined;
   const server = http.createServer((req, res) => {
     const path = new URL(req.url ?? '/', 'http://inbox').pathname;
     hits.push(path);
     if (path === '/v1/info') {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end('{"name":"your-attention","protocol":1}');
+      res.end(JSON.stringify({ name: 'your-attention', protocol: 1, ...(opts.id ? { id: opts.id } : {}) }));
+      return;
+    }
+    if ((path === '/v1/stream' || path === '/v1/poll') && opts.hold) {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write('data: {"type":"hello","guidance":1,"at":1}\n\n');
+      held = res;
       return;
     }
     if (path === '/v1/stream' || path === '/v1/poll') {
@@ -49,6 +59,7 @@ async function fakeInbox(status: number): Promise<FakeInbox> {
     url: `http://127.0.0.1:${port}`,
     hits,
     upgraded,
+    end: () => { held?.end(); held = undefined; },
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
 }
@@ -112,5 +123,81 @@ describe('a stream answered with 401', () => {
     control.abort();
     await stream.catch(() => {});
     assert.match(String(refused), /401/, `expected the client to stop on 401, got ${refused}`);
+  });
+});
+
+describe('a session that outlives its inbox address', () => {
+  /**
+   * Run an event stream against one inbox, try the configs a test names, follow a config for a second inbox, and end
+   * the first stream. Answers whether each refused config left the client alone and whether the next attempt went to
+   * the second inbox. The inboxes close in `finally`, so a failed assertion cannot leave one listening.
+   */
+  async function followWhen(opts: { id?: string; mirrors?: boolean; probeRefusals?: boolean } = {}): Promise<{ followed: boolean; moved: string[]; refusals: boolean[] }> {
+    const first = await fakeInbox(200, { hold: true, id: opts.id });
+    const moved = await fakeInbox(410);
+    const client = new Client({ url: first.url, token: TOKEN, ...(opts.mirrors ? { urls: [first.url] } : {}) });
+    const control = new AbortController();
+    const stream = client.stream('claude:test', () => {}, control.signal, 'sse').catch(() => {});
+    try {
+      for (let i = 0; i < 200 && !first.hits.includes('/v1/stream'); i++) await sleep(10);
+      assert.ok(first.hits.includes('/v1/stream'), 'the stream runs on the first address');
+      const refusals = opts.probeRefusals
+        ? [client.follow({ url: first.url, token: TOKEN }), client.follow({ url: moved.url, token: TOKEN, id: 'inbox-b' })]
+        : [];
+      const followed = client.follow({ url: moved.url, token: TOKEN });
+      assert.equal(client.url, followed ? moved.url : first.url);
+      first.end();
+      await first.close();
+      for (let i = 0; i < 400 && !moved.hits.includes('/v1/stream'); i++) await sleep(10);
+      return { followed, moved: moved.hits, refusals };
+    } finally {
+      control.abort();
+      await stream;
+      first.end();
+      await first.close().catch(() => {});
+      await moved.close();
+    }
+  }
+
+  it('follows the config to a new address on its next attempt, and only when the config differs', async () => {
+    const { followed, moved, refusals } = await followWhen({ probeRefusals: true });
+    assert.deepEqual(refusals, [false, false], 'the same inbox, and a config that names another one, change nothing');
+    assert.equal(followed, true, 'a new address moves the client');
+    assert.ok(moved.includes('/v1/stream'), `the next attempt goes to the new address, got ${moved.join(', ')}`);
+  });
+
+  it('still follows an id-less config after it learned its inbox id from a mirror', async () => {
+    // A config with mirrors and no id: the stream learns the inbox's id from the first link, and that must not stop
+    // `follow` from accepting the next address of the same, id-less, server.json.
+    const { followed, moved } = await followWhen({ mirrors: true, id: 'inbox-a' });
+    assert.equal(followed, true, 'the id it learned is not the id it began with');
+    assert.ok(moved.includes('/v1/stream'), `the next attempt goes to the new address, got ${moved.join(', ')}`);
+  });
+});
+
+describe('a call that was in flight when the inbox moved', () => {
+  it('does not write the old address back when it ends', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const server = http.createServer(async (req, res) => {
+      if ((req.url ?? '').startsWith('/v1/unread')) await gate;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"unread":0,"cards":[]}');
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const { port } = server.address() as AddressInfo;
+    const first = `http://127.0.0.1:${port}`;
+    const client = new Client({ url: first, token: TOKEN });
+    try {
+      const pending = client.unread();
+      await sleep(50);
+      assert.equal(client.follow({ url: 'http://127.0.0.1:9', token: TOKEN }), true, 'the inbox moved while the call waited');
+      release();
+      await pending;
+      assert.equal(client.url, 'http://127.0.0.1:9', 'the call that ended afterwards left the new address alone');
+    } finally {
+      release();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
   });
 });

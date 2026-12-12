@@ -86,6 +86,21 @@ test('each icon names its action, shows a tooltip on hover and on keyboard focus
   }
 });
 
+test("the focus toggle shows the page's own tooltip, like the icons beside it", async ({ page }) => {
+  await postFull();
+  await inbox.openCard(page, 'Which header layout?');
+  // The three action icons above carry `data-tip`, and the page draws that as its bubble. The focus toggle sits in the
+  // same group and must speak the same way; a `title` alone draws the browser's own tooltip instead.
+  const button = actions(page).getByRole('button', { name: 'Turn on focus mode' });
+  await expect(button).toHaveAttribute('data-tip', /Turn on focus mode/);
+  const tip = () => button.evaluate((e) => getComputedStyle(e, '::after').content);
+  expect(await tip()).toBe('none');
+  await button.hover();
+  await expect.poll(tip).toContain('Turn on focus mode');
+  await page.mouse.move(0, 0);
+  await expect.poll(tip).toBe('none');
+});
+
 test('the icons open each dialog and the session, by pointer and by keyboard', async ({ page }) => {
   await postFull();
   await inbox.openCard(page, 'Which header layout?');

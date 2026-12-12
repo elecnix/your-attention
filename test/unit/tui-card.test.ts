@@ -318,6 +318,17 @@ describe('a guidance card', () => {
     assert.deepEqual(onlineAgents(s), ['s1', 's2'], 'the answer goes to these, less any the person unticks');
   });
 
+  it('labels each agent with its session name and its handle, as the page does', () => {
+    const presence: InboxState['presence'] = {
+      s1: { agent: 's1', online: true, lastSeen: 0, origin: { name: 'First Mate', handle: 'cc-rustic-lark-57' } },
+      s2: { agent: 's2', online: true, lastSeen: 0, origin: { name: 'ripe-snake-11: the task', handle: 'ripe-snake-11' } },
+    };
+    const shown = draw(proposal, presence).text();
+    assert.match(shown, /First Mate \(cc-rustic-lark-57\)/);
+    assert.match(shown, /ripe-snake-11: the task/);
+    assert.doesNotMatch(shown, /ripe-snake-11: the task \(/);
+  });
+
   it('has a comment field, Skip for now, and sends the comment with the answer', () => {
     const { view, text } = draw();
     assert.match(text(), /Comment[\s\S]*\[ Approve and send \][\s\S]*\[ Reject \][\s\S]*\[ Skip for now \]/);
@@ -377,6 +388,14 @@ describe('Markdown in the card pane', () => {
     const text = t.text();
     assert.match(text, /A diagram, drawn on the page in the browser\. Its source:\n│ graph TD\n│   A-->B/);
     assert.match(text, /Its source:\n│ sequenceDiagram\n│   A->>B: hi/);
+  });
+
+  it('shows an Image as its alt text and the name of the attachment it draws, and an address as a link', () => {
+    const t = setup(card({ id: 'im', title: 'Scan', attachments: [{ name: 'repo-qr.png', type: 'image/png', id: 'f1' }], body: 'root = Card([qr, web])\nqr = Image("QR code for the repository", "repo-qr.png", 240)\nweb = Image("A chart", "https://example.com/chart.png")' }));
+    const text = t.text();
+    assert.match(text, /\[image\] QR code for the repository \(repo-qr\.png\)/);
+    assert.match(text, /\[image\] A chart/);
+    assert.doesNotMatch(text, /\(https:\/\/example\.com/, 'an address is a link, not a name');
   });
 
   it('drops a pick for a question a revision removed, and stores no day the calendar lacks', () => {

@@ -285,7 +285,7 @@ test('a session takes the key its machine keeps, from client.json or, under the 
     assert.equal(loadConfig(home)?.key, KEY);
     process.env['YOUR_ATTENTION_URL'] = 'https://a.example/i/1/';
     process.env['YOUR_ATTENTION_TOKEN'] = 'other';
-    assert.deepEqual(loadConfig(home), { url: 'https://a.example/i/1/', token: 'other', key: KEY });
+    assert.deepEqual(loadConfig(home), { url: 'https://a.example/i/1/', token: 'other', source: 'YOUR_ATTENTION_URL', key: KEY });
     process.env['YOUR_ATTENTION_URL'] = 'https://b.example/i/2';
     assert.equal(loadConfig(home)?.key, undefined);
     delete process.env['YOUR_ATTENTION_URL'];
@@ -391,7 +391,7 @@ test('an extension that the environment points at a sealed inbox takes the key o
     fs.writeFileSync(path.join(home, 'owner.json'), JSON.stringify({ url: 'https://a.example/i/1', token: 'o', key: KEY }));
     process.env['YOUR_ATTENTION_URL'] = 'https://a.example/i/1';
     process.env['YOUR_ATTENTION_TOKEN'] = 'extension-token';
-    assert.deepEqual(loadExtensionConfig(home), { url: 'https://a.example/i/1', token: 'extension-token', key: KEY });
+    assert.deepEqual(loadExtensionConfig(home), { url: 'https://a.example/i/1', token: 'extension-token', source: 'YOUR_ATTENTION_URL', key: KEY });
   } finally {
     for (const [k, v] of [['YOUR_ATTENTION_URL', saved.url], ['YOUR_ATTENTION_TOKEN', saved.token]] as const) {
       if (v === undefined) delete process.env[k]; else process.env[k] = v;

@@ -260,7 +260,7 @@ export class BodyRenderer {
         return;
       case 'Image':
       case 'ImageBlock':
-        this.image(str(p['src']), str(p['alt']));
+        this.image(str(p['src']), str(p['alt']), n.typeName === 'Image');
         return;
       case 'ImageGallery':
         for (const im of (lit(p['images']) as { src?: string; alt?: string }[] | undefined) ?? []) this.image(str(im?.src), str(im?.alt));
@@ -377,12 +377,14 @@ export class BodyRenderer {
     try { f(); } finally { this.indent -= by; }
   }
 
-  private image(src: string, alt: string): void {
+  /** `named` is an Image, whose `src` may name an attachment of the card: the terminal draws no picture, so it says which file the page draws, after the description. */
+  private image(src: string, alt: string, named = false): void {
     const { s } = this.ctx.theme;
     const https = /^https:\/\//i.test(src);
     const target = https ? `url:${src}` : undefined;
     if (target) this.ctx.md.onLink?.(target);
-    this.doc.para([{ text: '[image] ', style: s.dim }, { text: sanitize(alt || 'an image'), style: https ? { ...s.link, link: src, ...(this.ctx.md.focused === target ? { inverse: true } : {}) } : {}, target }], { first: this.pad() });
+    const attachment = named && src && !/^(https?|data|blob):/i.test(src) ? [{ text: ` (${sanitize(src)})`, style: s.dim }] : [];
+    this.doc.para([{ text: '[image] ', style: s.dim }, { text: sanitize(alt || 'an image'), style: https ? { ...s.link, link: src, ...(this.ctx.md.focused === target ? { inverse: true } : {}) } : {}, target }, ...attachment], { first: this.pad() });
   }
 
   /** A line that says the terminal cannot draw part of the card, and where the page shows it. */

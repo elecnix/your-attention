@@ -2,6 +2,9 @@
 // this one object. Storage calls are synchronous, so each change completes
 // before the next starts. Every change is written to storage before a method
 // returns, and memory holds only the open connections.
+import type { AnswerAccess, ApprovalSender, Capability, Decided, Machine } from './capabilities/capability.ts';
+import { CAPABILITIES, redacted } from './capabilities/index.ts';
+import { InboxError } from './errors.ts';
 import { DEFAULT_CARD_DELAYS, delaysFromReminders, delaysProblem, describeDelays, MAX_REMINDERS } from './require-card.ts';
 import { ATTACHMENT_PROBE_MS, ATTACHMENT_TYPES, statedAttachmentType, typeFromAddress } from './attachment-type.ts';
 import { newSecret, pairingCode, randomId, sha256 } from './crypto.ts';
@@ -16,10 +19,11 @@ import { endReason, endSecret, initialCeiling, isGrantValue, MAX_RETENTION_MS, n
 import { MAX_DIAGRAMS, bodyProblemsMessage, checkDiagrams, diagramMessage, findDiagrams, requireChecked, type CheckedDiagrams, type DiagramCheck } from './diagrams.ts';
 import { BUILTIN_WIDGETS, distinctWidgets, expandWidgets, fill, placementMessage, placementsIn, respond, type WidgetSource } from './widgets.ts';
 import { WAITING_STATES, cardState, isWaiting, recipient } from './card-state.ts';
-import { LiveIndexStorage, revokedUnannounced, type LiveCard } from './live.ts';
+import { clockOf, earlier, LiveIndexStorage, revokedUnannounced, type LiveCard, type LiveClock } from './live.ts';
 import { PinLock } from './pin.ts';
 import { PasskeyLock } from './passkey.ts';
 import { pairingHosts, pairingMachines, shortHostName, Spawners } from './spawners.ts';
+import { agentPrefixOf, originNamesAgent } from './agent-harness.ts';
 import type { MachineId } from './machine-key.ts';
 import { MemoryBlobs, type BlobStore, type Storage } from './storage.ts';
 import { cleanTags, publicMove, SummarizedStorage, tagText, type AnswerSummary, type CardSummary, type ClearedCard } from './summary.ts';
@@ -28,24 +32,16 @@ import { generateVapid, sendPush, b64urlDecode, type Vapid } from './webpush.ts'
 import { DEFAULT_MAX_TAG_CHARS, MAX_PULL_REQUESTS, MAX_TAG_CHARS_LIMIT, MAX_TAGS, MIN_TAG_CHARS, RESUME_MODES, STREAM_VERSION, tagLimit } from './types.ts';
 import { UNKNOWN_BUILD, type Build, type InboxKind } from './version.ts';
 import type {
-  Reassignment, AgentEvent, AnchoredComment, Answer, RemarkBlock, RemarkPlace, AnswerEvent, Approval, ApprovalPlace, ApprovalResult, AskQuestion, Broadcast, Card, CardGuidance, CardState, CardVersion, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
+  Reassignment, AgentEvent, AnchoredComment, Answer, RemarkBlock, RemarkPlace, AnswerEvent, AskQuestion, Broadcast, Card, CardGuidance, CardState, CardVersion, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
   Attachment, NewAttachment, SentImage, Option, PersonPresence, Pin, PinChange, PresenceOrigin, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, ResumeMode, Role, SentCard, Settings, Subscription, TagCount, Template, Token, CardKind, SpawnerRow, SpawnerSeen, StartRequest, StartView, StartWhy,
   FeedbackFinding, FeedbackVerdict, LateAnswer, OpenCards, Sealed, TriageFeedback, TriagePushback, SecretInfo, SecretRecord, CardReplace, ReturnNotice,
 } from './types.ts';
 
+export { InboxError };
+export type { ApprovalSender };
+
 /** A sign-in code as the inbox keeps it in `meta`. A code made before short codes has no `short`. */
 interface SignInCode { key: string; short?: string; expiresAt: number }
-
-export class InboxError extends Error {
-  readonly status: number;
-  /** Seconds until a refused request may succeed, for a 429's retry-after header. */
-  readonly retryAfter: number | undefined;
-  constructor(status: number, message: string, retryAfter?: number) {
-    super(message);
-    this.status = status;
-    this.retryAfter = retryAfter;
-  }
-}
 
 /** What a save stamps on its version: the agent that saved it, and for a widget when to place it and the text the
  * answer gives back. */
@@ -123,19 +119,6 @@ const CARD_STATES = new Set<CardState>(['in-triage', 'held', 'open', 'orphaned',
 /** The most results one search or listing call returns, so a cursor reads the rest. */
 export const MAX_SEARCH_LIMIT = 100;
 
-/** Types an approved sentence into a herdr pane as the person's message, and names a pane's agent and tab. */
-export interface ApprovalSender {
-  /** Rejects with the reason when it sends nothing, such as a draft in the pane's input box. */
-  send(pane: string, text: string): Promise<void>;
-  describe?(pane: string): Promise<ApprovalPlace>;
-}
-
-/** A herdr pane id, such as w6P:p2. It never starts with a dash, so herdr cannot read it as a flag. */
-export const PANE_ID = /^w[A-Za-z0-9]+:p[A-Za-z0-9]+$/;
-export const MAX_APPROVALS = 5;
-export const MAX_APPROVAL_CHARS = 1000;
-const MAX_APPROVAL_LABEL_CHARS = 120;
-
 /** How long the inbox remembers what a lookup returned, for the cards that offer it. */
 export const LOOKUP_MEMORY_MS = 60 * 60_000;
 
@@ -207,7 +190,7 @@ export interface InboxOptions {
   /** Checks each Mermaid diagram before the inbox takes the card. Without it, the inbox takes no card with a diagram. */
   checkDiagram?: DiagramCheck | undefined;
   /** Lists what keeps the page from drawing all of a card body. The inbox refuses a body with any. */
-  checkBody?: ((body: string) => string[]) | undefined;
+  checkBody?: ((body: string, attachments: { name: string; type: string }[]) => string[]) | undefined;
   /** What the page draws for a stored body it can't draw whole, or undefined for one it draws whole. */
   fallbackBody?: ((body: string) => Card['bodyFallback']) | undefined;
   /** The posting client checks diagrams and bodies, and the inbox takes them unchecked, as on the hosted service, whose
@@ -220,6 +203,8 @@ export interface InboxOptions {
   usageAlwaysOn?: boolean;
   /** Types approved sentences into herdr panes. Without it, as on the hosted inbox, the inbox takes no card with approvals. */
   approvals?: ApprovalSender | undefined;
+  /** The capabilities whose answers act. The default is every one the inbox has. */
+  capabilities?: readonly Capability[] | undefined;
   /** How the inbox calls answer webhooks and push services. The default is the platform's fetch. */
   fetch?: typeof fetch | undefined;
   /** Whether a name resolves to an address a post must not call, such as one of the LAN. Your own inbox passes a DNS
@@ -409,7 +394,7 @@ export const DEFAULT_PRIORITIES: PriorityLevel[] = [
  * the bottom of the queue. No caller and no default tag sets it, and the filter takes a level of this inbox as its value. */
 export const PRIORITY_TAG = 'priority';
 /** The version of `DEFAULT_GUIDANCE`. It moves whenever that text changes, so a client reads the words it has not seen. */
-export const DEFAULT_GUIDANCE_VERSION = 9;
+export const DEFAULT_GUIDANCE_VERSION = 10;
 export const DEFAULT_GUIDANCE = [
   'On a card, "you" is the person who reads it. Write about yourself in the third person, as "this agent" or the name in `from`, never "I" or "we", so the person always knows who acts.',
   'Sign each card with `from`: your agent handle and your role, such as "cc-keen-serval-92, the release agent", or the pi name such as "ripe-snake-11". Use your session name only when you have no handle, and never alone: it is drawn from the working directory, so every session started in `main` shares one. When you leave `from` out, the card shows your handle and your herdr tab instead.',
@@ -417,6 +402,7 @@ export const DEFAULT_GUIDANCE = [
   'State the goal, the options you weighed, the evidence, and your recommendation.',
   'Shape the answer options to the question. The person may leave any field empty.',
   'Put each question next to the field that answers it. One question uses options. Two or more questions use questions, each with its own text and options, and never one options list after all the text. The page draws each question as its own section with a comment field. A question that needs a table or a widget beside it uses a form in the body.',
+  'Keep each topic in one place. The person reads a card once, from the top down. With two or more questions, the card text is a short opening that every question shares, and what one question needs goes in that question\'s own text. In a body, place each form right after the text it is about. Never describe every topic first and ask about each one afterwards.',
   'Explain each option inside it, in its description: what this agent does if the person picks it, such as "This agent reruns the deploy." Never list the options with their explanations in the text.',
   'Mark the option this agent recommends with recommended: true, and put only the reasons in the recommendation. The page shows them inside that option, so the person reads the pick once.',
   'Never list questions in the text with the answers at the bottom. Write what you will check yourself as statements, not questions.',
@@ -654,6 +640,8 @@ export const readsSomething = (c: NewCard): boolean =>
 
 export class Inbox {
   private readonly store: Storage;
+  /** The same storage, as the live index that also records its earliest clock. */
+  private readonly live: LiveIndexStorage;
   /** The summaries of the cards on show, written beside each card: a change to the tag limit writes them again. */
   private readonly summaries: SummarizedStorage;
   private readonly blobs: BlobStore;
@@ -663,12 +651,13 @@ export class Inbox {
   private storageReserved = 0;
   private readonly readsPerDay: number | undefined;
   private readonly checkDiagram: DiagramCheck | undefined;
-  private readonly checkBody: ((body: string) => string[]) | undefined;
+  private readonly checkBody: ((body: string, attachments: { name: string; type: string }[]) => string[]) | undefined;
   private readonly fallbackBody: ((body: string) => Card['bodyFallback']) | undefined;
   private readonly clientChecks: boolean;
   private readonly shownCardLimit: number | undefined;
   private readonly now: () => number;
-  private readonly approvalSender: ApprovalSender | undefined;
+  private readonly machine: Machine;
+  private readonly capabilities: readonly Capability[];
   private readonly secretSources: SecretSources | undefined;
   /** The runners of privileged actions by the machine each one serves, the inbox's own machine first. */
   private readonly runners: Map<string, PrivilegedRunner>;
@@ -734,7 +723,8 @@ export class Inbox {
     // Each write to a card or an answer also writes the card's summary, which GET /v1/state reads, and the card's row in
     // the live index, which every reader of live work reads instead of the whole history.
     this.summaries = new SummarizedStorage(store);
-    this.store = new LiveIndexStorage(this.summaries);
+    this.live = new LiveIndexStorage(this.summaries);
+    this.store = this.live;
     this.now = now;
     this.blobs = blobs;
     this.uploadLimit = opts.uploadLimitBytes;
@@ -745,7 +735,8 @@ export class Inbox {
     this.fallbackBody = opts.fallbackBody;
     this.clientChecks = opts.clientChecks === true;
     this.shownCardLimit = opts.shownCardLimit;
-    this.approvalSender = opts.approvals;
+    this.machine = { type: opts.approvals };
+    this.capabilities = opts.capabilities ?? CAPABILITIES;
     this.secretSources = opts.secretSources;
     this.runners = new Map();
     for (const r of [opts.privileged ?? []].flat()) {
@@ -808,12 +799,10 @@ export class Inbox {
     for (const p of this.store.list<Pairing>('pairings')) {
       times.push({ kind: 'pairing', at: p.status === 'pending' || p.secret ? p.createdAt + PAIRING_TTL_MS : p.createdAt + PAIRING_KEEP_MS });
     }
-    // The cards that still wait on a clock, and not the cards already answered, acknowledged or cleared. The row holds
-    // the moment itself, so the earliest deadline costs no read of a card.
-    for (const l of this.store.list<LiveCard>('live')) {
-      if (l.triage) times.push({ kind: 'triage', at: l.triage });
-      if (l.expiry) times.push({ kind: 'expiry', at: l.expiry });
-    }
+    // The earliest clock of the cards that still wait on one, which the live index records, so this reads no row while
+    // the record stands.
+    const clock = this.liveClock();
+    if (clock) times.push({ kind: clock.kind, at: clock.at });
     const oldest = this.purgeQueue()[0];
     if (oldest) times.push(this.purgeDeadline(oldest.since));
     const closes = this.store.get<PendingCloses>('meta', NOTICE_CLOSES);
@@ -958,9 +947,13 @@ export class Inbox {
 
   /** A client asks to pair. The person sees a system card with the code. A spawner names the hosts it asks to serve,
    * and the card shows each one. */
-  requestPairing(name: string, role: Role, hosts?: unknown, machines?: unknown): Pairing {
+  requestPairing(name: string, role: Role, hosts?: unknown, machines?: unknown, publicKey?: unknown): Pairing {
     const clean = String(name || '').trim().slice(0, 80);
     if (!clean) throw new InboxError(400, 'name is required');
+    if (publicKey !== undefined) {
+      if (!publicKey || typeof publicKey !== 'object' || Array.isArray(publicKey)) throw new InboxError(400, 'publicKey must be the JSON Web Key that newSealKeys makes');
+      checkPublicKey('a pairing request', JSON.stringify(publicKey));
+    }
     if (role !== 'agent' && role !== 'owner' && role !== 'extension' && role !== 'spawner') throw new InboxError(400, 'role must be agent, owner, extension or spawner');
     if (role !== 'spawner' && (hosts !== undefined || machines !== undefined)) throw new InboxError(400, 'only a spawner pairs with hosts and machines');
     let served: string[] | undefined;
@@ -971,7 +964,7 @@ export class Inbox {
     }
     const pending = this.store.list<Pairing>('pairings').filter((p) => p.status === 'pending');
     if (pending.length >= MAX_PENDING_PAIRINGS) throw new InboxError(429, 'too many pairing requests are waiting');
-    const pairing: Pairing = { id: randomId(8), name: clean, role, code: pairingCode(), status: 'pending', createdAt: this.now(), ...(served ? { hosts: served } : {}), ...(ids?.length ? { machines: ids } : {}) };
+    const pairing: Pairing = { id: randomId(8), name: clean, role, code: pairingCode(), status: 'pending', createdAt: this.now(), ...(served ? { hosts: served } : {}), ...(ids?.length ? { machines: ids } : {}), ...(publicKey !== undefined ? { publicKey: publicKey as JsonWebKey } : {}) };
     // The request shows as a card, so it needs room before it counts as waiting.
     this.makeRoom(`pair-${pairing.id}`);
     this.store.put('pairings', pairing.id, pairing);
@@ -992,17 +985,35 @@ export class Inbox {
     return pairing;
   }
 
-  /** The client collects its token. The secret is returned once. */
-  collectPairing(id: string): { status: Pairing['status']; token?: string } {
+  /** The client collects its token, and the inbox key the approval sealed to it when there is one. Both are returned
+   * once. */
+  collectPairing(id: string): { status: Pairing['status']; token?: string; key?: Sealed } {
     const p = this.store.get<Pairing>('pairings', id);
     if (!p) throw new InboxError(404, 'unknown pairing');
     if (p.status !== 'approved' || !p.secret) return { status: p.status };
-    const { secret, ...rest } = p;
+    const { secret, key, ...rest } = p;
     this.store.put('pairings', id, rest);
-    return { status: p.status, token: secret };
+    return { status: p.status, token: secret, ...(key ? { key } : {}) };
   }
 
-  private async resolvePairing(card: Card, answer: Answer): Promise<void> {
+  /** The public key a pending pairing sent, which the owner's client seals the inbox key to. */
+  pairingPublicKey(cardId: string): JsonWebKey | undefined {
+    if (!cardId.startsWith('pair-')) return undefined;
+    const p = this.store.get<Pairing>('pairings', cardId.slice('pair-'.length));
+    return p?.status === 'pending' ? p.publicKey : undefined;
+  }
+
+  /** Check the sealed inbox key an approval carries: only on a pending pairing card whose session sent a public key, and
+   * only with approve. */
+  private checkPairingKey(card: Card, key: unknown, values: Record<string, unknown> | undefined): Sealed {
+    const p = card.kind === 'system' && card.id.startsWith('pair-') ? this.store.get<Pairing>('pairings', card.id.slice('pair-'.length)) : undefined;
+    if (!p || p.status !== 'pending' || !p.publicKey) throw new InboxError(400, 'key goes only with the approval of a pending pairing whose session sent a public key');
+    if ([values?.['choice']].flat()[0] !== 'approve') throw new InboxError(400, 'key goes only with the choice approve');
+    if (!isSealed(key)) throw new InboxError(400, 'key must be the inbox key sealed to the pairing\'s public key with sealValue');
+    return key;
+  }
+
+  private async resolvePairing(card: Card, answer: Answer, key?: Sealed): Promise<void> {
     const id = card.id.slice('pair-'.length);
     const p = this.store.get<Pairing>('pairings', id);
     if (!p || p.status !== 'pending') return;
@@ -1012,7 +1023,8 @@ export class Inbox {
       this.store.put<Pairing>('pairings', id, { ...p, status: 'approved' });
       // The person approved this client on an unlocked page, and its token stays on that machine.
       const { secret } = await this.createToken(p.name, p.role, { pinExempt: p.role === 'owner', hosts: p.hosts, ...(p.machines?.length ? { machines: p.machines } : {}) });
-      this.store.put<Pairing>('pairings', id, { ...p, status: 'approved', secret });
+      // The sealed inbox key lands with the token, so no collect ever reads one without the other.
+      this.store.put<Pairing>('pairings', id, { ...p, status: 'approved', secret, ...(key ? { key } : {}) });
       this.closeAs(card, 'resolved', `Paired ${p.name}.`);
     } else {
       this.store.put<Pairing>('pairings', id, { ...p, status: 'denied' });
@@ -1051,11 +1063,10 @@ export class Inbox {
     // A card that changed hands, handed over or reassigned, belongs to an agent whose session may run on another machine:
     // its origin still describes the session that posted it, unless it names the card's agent, so the agent's presence
     // row says where to start.
-    const [prefix, ...rest] = card.agent.split(':');
-    const own = card.origin?.harness && card.origin.session && `${card.origin.harness}:${card.origin.session}` === card.agent ? card.origin : undefined;
-    const posted = own ?? (card.reassignedFrom?.length ? undefined : card.origin);
-    const harness = posted?.harness ?? presence?.origin?.harness ?? (rest.length ? prefix : undefined);
-    const session = posted?.session ?? presence?.origin?.session ?? (rest.length ? rest.join(':') : undefined);
+    const posted = originNamesAgent(card.origin, card.agent) || !card.reassignedFrom?.length ? card.origin : undefined;
+    const named = posted?.harness ?? presence?.origin?.harness;
+    const harness = named ? agentPrefixOf(named) : (card.agent.includes(':') ? agentPrefixOf(card.agent.slice(0, card.agent.indexOf(':'))) : undefined);
+    const session = posted?.session ?? presence?.origin?.session ?? (card.agent.includes(':') ? card.agent.slice(card.agent.indexOf(':') + 1) : undefined);
     const host = posted?.host ?? presence?.origin?.host;
     // The posting client stamps its machine's key id beside the host, so a
     // rename between the post and the answer leaves the match intact.
@@ -1090,7 +1101,7 @@ export class Inbox {
 
   /** `checked` holds what checkCard found for the card's diagrams. A card with a diagram it does not hold is refused.
    * `opts.revise` marks a patch, which edits one field and keeps the tags the card already carries. */
-  postCard(caller: Caller, input: NewCard, storedFiles?: Set<string>, checked?: CheckedDiagrams, places?: (Approval['place'] | undefined)[], opts: { revise?: boolean } = {}): Card {
+  postCard(caller: Caller, input: NewCard, storedFiles?: Set<string>, checked?: CheckedDiagrams, prepared?: Map<Capability, unknown>, opts: { revise?: boolean } = {}): Card {
     if (!input || typeof input !== 'object') throw new InboxError(400, 'card must be an object');
     const title = String(input.title ?? '').trim();
     if (!title) throw new InboxError(400, 'title is required');
@@ -1129,15 +1140,8 @@ export class Inbox {
     // A card that carries an answer or a draft already names an option by its label. An id derived now would leave
     // that pick pointing at no option, so the card keeps its options as they are.
     const picked = !!this.store.get<Answer>('answers', id) || !!before?.closed?.draft;
-    // A revision keeps what herdr answered about a pane it does not change, since only herdr sets a place.
-    const approvals = this.cleanApprovals(input.approvals, kind, places)?.map((a, i) => {
-      const kept = a.place ?? (before?.approvals?.[i]?.pane === a.pane ? before.approvals[i].place : undefined);
-      return kept ? { ...a, place: kept } : a;
-    });
+    this.requireMachine(input);
     const { body, template, expanded } = this.cardBody(input);
-    // The page drops what it cannot read of a body without a word, so the agent hears it here.
-    const bodyProblems = body === undefined || !this.checkBody || this.clientChecks ? [] : this.checkBody(String(body));
-    if (bodyProblems.length) throw new InboxError(400, bodyProblemsMessage(bodyProblems));
     const secrets = body === undefined ? [] : secretInputs(String(body));
     if (body !== undefined && secrets.length) this.checkCandidates(String(body), before?.body);
     const privileged = body === undefined ? [] : this.checkPrivileged(privilegedActions(String(body)), secrets);
@@ -1172,6 +1176,10 @@ export class Inbox {
         return { url: src, name, type: stated ?? typeFromName(name), alt: f.alt ? String(f.alt).slice(0, 300) : undefined };
       });
     }
+    // The page drops what it cannot read of a body without a word, so the agent hears it here. An Image names an
+    // attachment, so the check reads the attachments the card will hold.
+    const bodyProblems = body === undefined || !this.checkBody || this.clientChecks ? [] : this.checkBody(String(body), namedAttachments(attachments ?? []));
+    if (bodyProblems.length) throw new InboxError(400, bodyProblemsMessage(bodyProblems));
     const history: CardVersion[] = before
       ? [...(before.history ?? []), { version: before.version, title: before.title, text: before.text, recommendation: before.recommendation, body: before.body, html: before.html, options: before.options, multiple: before.multiple, questions: before.questions, approvals: before.approvals, at: before.updatedAt }].slice(-HISTORY_LIMIT)
       : [];
@@ -1203,7 +1211,7 @@ export class Inbox {
       options: picked ? withKeptOptionIds(input.options, before) : withOptionIds(input.options),
       multiple: input.multiple,
       questions: input.questions,
-      approvals,
+      approvals: input.approvals,
       dialog: input.dialog === true ? true : undefined,
       screen: input.screen,
       secret: kind === 'secret' ? before?.secret : undefined,
@@ -1254,6 +1262,8 @@ export class Inbox {
       // retried acknowledgment from finding no notice at all.
       ...(before?.returnNotices?.length ? { returnNotices: before.returnNotices } : {}),
     };
+    // Each capability checks its part of the card, and keeps it in its stored form.
+    for (const c of this.capabilities) c.fields(card, { before, prepared: prepared?.get(c) });
     // The inbox's own system cards quote an agent's words, such as proposed guidance, and the page shows a diagram there as its source.
     if (!this.clientChecks && (kind !== 'system' || caller.token !== '')) requireChecked(findDiagrams(card), checked);
     // History and pushback have caps of their own, and the replies of older cards are stored data the card cap leaves out.
@@ -1323,11 +1333,18 @@ export class Inbox {
 
   /** The text, recommendation and body a post or a patch would store, after templates and widgets, without storing anything.
    * A client that checks diagrams and bodies itself reads them here. */
-  preview(caller: Caller, req: { card?: NewCard; id?: string; edits?: { old: string; new: string }[]; field?: string; pullRequests?: PullRequest | PullRequest[] | null }): { text?: string; recommendation?: string; body?: string } {
+  preview(caller: Caller, req: { card?: NewCard; id?: string; edits?: { old: string; new: string }[]; field?: string; pullRequests?: PullRequest | PullRequest[] | null }): { text?: string; recommendation?: string; body?: string; attachments: { name: string; type: string }[] } {
     if (caller.role === 'extension') throw new InboxError(403, 'only the client that posts a card can preview it');
-    const input = req.id !== undefined ? this.patched(caller, String(req.id), req.edits ?? [], req.field, req.pullRequests).input : req.card;
+    const patched = req.id !== undefined ? this.patched(caller, String(req.id), req.edits ?? [], req.field, req.pullRequests) : undefined;
+    const input = patched ? patched.input : req.card;
     if (!input || typeof input !== 'object') throw new InboxError(400, 'send {card} for a post, or {id, edits, field} for a patch');
-    return { text: input.text, recommendation: input.recommendation, body: this.cardBody(input).body };
+    // The pictures the card would hold, which an Image in its body names: a patch and a repost without attachments keep the
+    // card's own. A post that names an id another client owns keeps none, since postCard refuses that id and a preview
+    // never reads another client's card.
+    const named = patched?.card ?? (input.id !== undefined ? this.store.get<Card>('cards', String(input.id)) : undefined);
+    const kept = named && (named.token === caller.token || caller.role === 'owner') ? named : undefined;
+    const files = Array.isArray(input.attachments) && !patched ? plannedAttachments(input.attachments) : kept?.attachments ?? [];
+    return { text: input.text, recommendation: input.recommendation, body: this.cardBody(input).body, attachments: namedAttachments(files) };
   }
 
   /** The page could not draw a card it shows: a diagram that mermaid cannot parse, or a body the OpenUI parser reads in part.
@@ -1663,7 +1680,7 @@ export class Inbox {
 
   private observeAnswer(card: Card, answer: Answer): void {
     // A sealed value opens only with the key in its session's memory, so no hook gets it.
-    const event: HookEvent = { type: 'hook', version: HOOK_VERSION, id: randomId(8), hook: 'answer.saved', card: publicCard(card), answer: withoutSealed(card, answer) };
+    const event: HookEvent = { type: 'hook', version: HOOK_VERSION, id: randomId(8), hook: 'answer.saved', card: publicCard(card), answer: redacted(card, withoutSealed(card, answer), this.capabilities) };
     for (const e of this.extensions.values()) if (e.reg.hooks.includes('answer.saved')) e.send(event);
     for (const w of this.webhooks().filter((x) => x.hook === 'answer.saved')) this.track(deliverWebhook(w, event, this.fetcher));
   }
@@ -2025,7 +2042,7 @@ export class Inbox {
       this.store.put<OutboxItem>('outbox', item.key, { ...item, nextAt: now + DELIVERY_LEASE_MS, calling: true });
       const id = answerId(card.id, answer.savedAt);
       // A sealed value opens only with the key in its session's memory, so the webhook gets the rest of the answer.
-      const ev: AnswerEvent = { type: 'answer', id, card: publicCard(card), answer: withoutSealed(card, answer) };
+      const ev: AnswerEvent = { type: 'answer', id, card: publicCard(card), answer: redacted(card, withoutSealed(card, answer), this.capabilities) };
       const headers = { ...sub.headers, 'x-your-attention-event': 'answer', 'x-your-attention-delivery': id };
       calls.push(postSigned(sub.url, sub.secret, headers, ev, ANSWER_WEBHOOK_TIMEOUT_MS, this.fetcher).then((r) => this.called(item, r)));
     }
@@ -2128,13 +2145,13 @@ export class Inbox {
 
   /** postCardWithFiles with its room held: the awaits in here are why the caller reserves before them. */
   private async postCardWithFilesHolding(caller: Caller, input: NewCard): Promise<Card> {
-    // Only herdr names a pane's agent and tab: a place the agent sent is dropped.
-    // Only herdr names a pane's agent and tab: the places go around postCard, so an agent cannot supply one.
-    const approvals = this.cleanApprovals(input.approvals, input.kind ?? 'ask');
-    const places = approvals ? await this.describePanes(approvals) : undefined;
+    // What a capability looks up goes around postCard, so an agent cannot supply it.
+    this.requireMachine(input);
+    const prepared = new Map<Capability, unknown>();
+    for (const c of this.capabilities) if (c.prepare) prepared.set(c, await c.prepare(input, this.machine));
     const checked = await this.checkCard(input);
     const files = input.attachments;
-    if (!Array.isArray(files)) return this.postCard(caller, input, undefined, checked, places);
+    if (!Array.isArray(files)) return this.postCard(caller, input, undefined, checked, prepared);
     if (files.length > MAX_ATTACHMENTS) throw new InboxError(400, `a card takes at most ${MAX_ATTACHMENTS} attachments`);
     const id = input.id ? String(input.id) : randomId(8);
     // Check the id before it goes into a blob key.
@@ -2146,7 +2163,7 @@ export class Inbox {
     // already had for that address, before the card commits. A post of addresses alone stops here, with the types it
     // learned and no bytes to store.
     const given = await this.typesFromAddresses(files, before);
-    if (!given.some((f) => /^data:/.test(String(f?.src ?? '')))) return this.postCard(caller, { ...input, attachments: given }, undefined, checked, places);
+    if (!given.some((f) => /^data:/.test(String(f?.src ?? '')))) return this.postCard(caller, { ...input, attachments: given }, undefined, checked, prepared);
     const statedOnData = given.findIndex((f) => f.type !== undefined && /^data:/.test(String(f?.src ?? '')));
     if (statedOnData >= 0) throw new InboxError(400, `attachment ${index(statedOnData)}: a data: URL states its own type: leave type out`);
     const decoded = given.map((f, i) => (/^data:/.test(String(f?.src ?? '')) ? decodeDataUrl(i, f) : undefined));
@@ -2182,7 +2199,7 @@ export class Inbox {
     try {
       // Read the card again right before the commit, with no await between: another update may have landed meanwhile.
       prior = this.store.get<Card>('cards', id);
-      card = this.postCard(caller, { ...input, id, attachments: resolved }, new Set(stored.map((f) => f.id ?? '')), checked, places);
+      card = this.postCard(caller, { ...input, id, attachments: resolved }, new Set(stored.map((f) => f.id ?? '')), checked, prepared);
     } catch (e) {
       await refund();
       throw e;
@@ -2990,6 +3007,7 @@ export class Inbox {
     const kept = draft ?? current.closed?.draft;
     const closed: Card = { ...current, triage, closed: { kind, outcome, at: this.now(), ...(kept ? { draft: kept } : {}) } };
     this.store.put('cards', card.id, closed);
+    for (const c of this.capabilities) for (const field of c.fields(closed)) c.revoke(closed, field);
     this.emit({ type: 'change', card: card.id });
     // The notice the person may still see for this card goes with it, in a push that shows nothing.
     this.queueNoticeSweep(closed);
@@ -3322,11 +3340,18 @@ export class Inbox {
 
   // ---- answers ----
 
-  async answer(id: string, input: { values?: Record<string, unknown>; comment?: string; comments?: AnchoredComment[]; delivery?: Delivery; version?: number; images?: (NewAttachment & { field?: string })[]; by?: Caller; revokeSecrets?: string[] }): Promise<Answer> {
+  async answer(id: string, input: { values?: Record<string, unknown>; comment?: string; comments?: AnchoredComment[]; delivery?: Delivery; version?: number; images?: (NewAttachment & { field?: string })[]; by?: Caller; revokeSecrets?: string[]; pairingKey?: unknown }): Promise<Answer> {
     const posted = this.getCard(id);
+    // The inbox key sealed to a pairing session goes to its record, never into the answer, a remark, the history or a webhook.
+    const pairingKey = input.pairingKey === undefined ? undefined : this.checkPairingKey(posted, input.pairingKey, input.values);
     // The version the person read decides the IDs the agent gets back with each value, so it must be one the card had.
     const version = Number(input.version ?? posted.version);
     if (!Number.isInteger(version) || version < 1 || version > posted.version) throw new InboxError(400, `version must be a version the card had, from 1 to ${posted.version}`);
+    // An answer to a field that acts says which version the person read, so it never acts on a card they did not see.
+    if (input.version === undefined || input.version === null) {
+      const acts = this.capabilities.flatMap((c) => c.fields(posted)).find((f) => Object.hasOwn(input.values ?? {}, f));
+      if (acts) throw new InboxError(400, `version is required with ${acts}: send the version of the card the person read`);
+    }
     const delivery = input.delivery ?? 'default';
     if (!DELIVERIES.has(delivery)) throw new InboxError(400, 'unknown delivery');
     // The person unchecks a secret on the card and sends the answer. The ids are checked now, and the revokes run only
@@ -3417,8 +3442,6 @@ export class Inbox {
     // heard of, so an answer after one is not. A system card applies its answer itself, so it has no late answer.
     const late: LateAnswer | undefined = agentClosed(card) && card.closed
       ? { kind: card.closed.kind, outcome: card.closed.outcome, at: card.closed.at } : undefined;
-    // Approvals on a closed card are never sent, so a late answer does not keep any as approved.
-    if (late) for (const k of Object.keys(values)) if (/^approval_\d+$/.test(k)) delete values[k];
     // Each approved command runs now, against the card as it is after the files were written, and only its output stays.
     if (runs.length) {
       try {
@@ -3467,34 +3490,35 @@ export class Inbox {
       // This answer carries the one before it, which still held the ciphertext the revoke removed.
       answer = { ...this.stripRecord(answer, record), previous: answer.previous.map((p) => this.stripRecord({ ...p, previous: [] } as Answer, record)) };
     }
+    // Each capability decides what the answer stores for its fields, and what to do once it is stored.
+    const acts: NonNullable<Decided['act']>[] = [];
+    for (const c of this.capabilities) {
+      const fields = c.fields(card);
+      const given = Object.fromEntries(fields.filter((f) => Object.hasOwn(answer.values, f)).map((f) => [f, answer.values[f]]));
+      const decided = c.decide(card, given, { answer: { version, late: !!late }, before, by: input.by, machine: this.machine, now: this.now, log: this.notice });
+      for (const f of fields) {
+        if (Object.hasOwn(decided.values, f)) answer.values[f] = decided.values[f];
+        else delete answer.values[f];
+      }
+      Object.assign(answer, decided.record);
+      if (decided.act) acts.push(decided.act);
+    }
     // A widget response tells the agent what to do with a live answer, such as merge now, so a late answer fills none.
-    const responses = late ? [] : (card.responses ?? []).map((r) => respond(r.template, values, r.values)).filter(Boolean);
+    const responses = late ? [] : (card.responses ?? []).map((r) => respond(r.template, answer.values, r.values)).filter(Boolean);
     if (responses.length) answer.responses = responses;
-    // An approval sent for this version of the card stays sent, so a second answer never types it again. A claim on its
-    // way to a pane stays too while the card asks the same sentence of the same pane, even at a new version: the send it
-    // names is still running, and an answer that dropped it would type the sentence a second time and record nothing.
-    const beforeApprovals = before && before.version !== card.version ? card.history?.find((h) => h.version === before.version)?.approvals : card.approvals;
-    const keepsClaim = (i: number): boolean => {
-      const was = beforeApprovals?.[i];
-      const now = card.approvals?.[i];
-      return !!was && !!now && was.pane === now.pane && was.text === now.text;
-    };
-    const kept = late || !before ? [] : (before.approvalResults ?? []).map((r, i) => {
-      if (!r || 'error' in r) return null;
-      if (before.version === answer.version) return r;
-      return 'sendingAt' in r && keepsClaim(i) ? r : null;
-    });
-    if (kept.some(Boolean)) answer.approvalResults = kept;
     for (const p of answer.previous) delete (p as Partial<Answer>).previous;
     this.store.put('answers', id, answer);
     for (const t of minted) this.store.put('otptickets', t.id, t);
     this.store.index(id, `${searchText(card)}\n${answerWords(answer)}`);
     this.usage.record('answers');
     this.emit({ type: 'change', card: id });
-    // The sentences the person approved go into their panes before the agent reads this answer, so the answer the agent
-    // reads carries what became of each one. A late answer types nothing, as the inbox drops its approvals.
-    if (card.kind !== 'system' && input.by) await this.sendApprovals(input.by, id);
-    if (card.kind === 'system' && card.id.startsWith('pair-')) await this.resolvePairing(card, answer);
+    // Each act runs before the agent reads this answer, so the answer it reads carries what became of each one.
+    const stored: AnswerAccess = {
+      read: () => this.store.get<Answer>('answers', id),
+      write: (next) => { this.store.put('answers', id, next); this.emit({ type: 'change', card: id }); },
+    };
+    for (const act of acts) await act(stored);
+    if (card.kind === 'system' && card.id.startsWith('pair-')) await this.resolvePairing(card, answer, pairingKey);
     else if (card.kind === 'system' && card.requireCard) this.resolveRequireCard(card, answer);
     else if (card.kind === 'system' && card.broadcast) this.resolveBroadcast(card, answer);
     else if (card.kind === 'system' && card.id.startsWith('priorities-')) this.resolvePriorityProposal(card, answer);
@@ -4225,85 +4249,12 @@ export class Inbox {
     return answer;
   }
 
-  /** Type each approval the owner turned on in the card's answer into its pane, once per card version, and record what
-   * happened on the answer. `answer` runs this before it hands the answer to the agent, so the answer text carries each
-   * outcome. Only an owner's answer sends: an agent's call returns the answer unchanged. */
-  private async sendApprovals(caller: Caller, id: string): Promise<Answer | undefined> {
-    const answer = this.store.get<Answer>('answers', id);
-    const sender = this.approvalSender;
-    const card = this.store.get<Card>('cards', id);
-    // A late answer types nothing: the agent closed the card, so the sentence it asked to type is no longer its request.
-    if (!sender || caller.role !== 'owner' || !answer || answer.late || !card?.approvals?.length) return answer;
-    const approvals = card.approvals;
-    const results: ApprovalResult[] = approvals.map((_, i) => answer.approvalResults?.[i] ?? null);
-    const claimed: number[] = [];
-    approvals.forEach((_, i) => {
-      const r = results[i];
-      if (answer.values[`approval_${i}`] !== true || (r && !('error' in r))) return;
-      // The person read other sentences on the version they answered, so the inbox sends none of the new ones.
-      if (answer.version !== card.version) { results[i] = { error: 'the card changed after you answered it: answer it again to send this' }; return; }
-      results[i] = { sendingAt: this.now() };
-      claimed.push(i);
-    });
-    if (!results.some(Boolean)) return answer;
-    // The claim is written before the first await, so an answer saved meanwhile carries it and never sends again.
-    this.store.put('answers', id, { ...answer, approvalResults: results });
-    this.emit({ type: 'change', card: id });
-    for (const i of claimed) {
-      const a = approvals[i]!;
-      let result: ApprovalResult;
-      try {
-        await sender.send(a.pane, a.text);
-        result = { sentAt: this.now() };
-      } catch (e) {
-        result = { error: e instanceof Error ? e.message : String(e) };
-      }
-      this.recordApproval(id, i, result);
+  /** Refuse a card that asks for an act this inbox has no machine for. */
+  private requireMachine(input: NewCard): void {
+    for (const c of this.capabilities) {
+      const need = c.needs(input);
+      if (need !== 'none' && !this.machine[need.machine]) throw new InboxError(400, need.refusal);
     }
-    return this.store.get<Answer>('answers', id);
-  }
-
-  /** Replace the claim on one approval with what the send did, on whichever answer to that card is current. A claim at
-   * an index is the one send still running for it, since `sendApprovals` starts none over a claim: the answer that
-   * carries the claim is the one the outcome belongs on, even when the agent revised the card while it ran. */
-  private recordApproval(id: string, i: number, result: ApprovalResult): void {
-    const answer = this.store.get<Answer>('answers', id);
-    const claim = answer?.approvalResults?.[i];
-    if (!answer || !claim || !('sendingAt' in claim)) return;
-    const results = [...(answer.approvalResults ?? [])];
-    results[i] = result;
-    this.store.put('answers', id, { ...answer, approvalResults: results });
-    this.emit({ type: 'change', card: id });
-  }
-
-  /** What herdr says about each approval's pane, one entry per approval, empty when herdr does not know the pane. */
-  private async describePanes(approvals: Approval[]): Promise<(Approval['place'] | undefined)[]> {
-    const describe = this.approvalSender?.describe?.bind(this.approvalSender);
-    if (!describe) return approvals.map(() => undefined);
-    return Promise.all(approvals.map((a) => describe(a.pane).catch(() => undefined)));
-  }
-
-  /** A card's approvals, checked. A place comes only from `places`, which herdr answered, so an agent cannot set one. */
-  private cleanApprovals(input: unknown, kind: string, places?: (Approval['place'] | undefined)[]): Approval[] | undefined {
-    if (input === undefined || input === null) return undefined;
-    if (!this.approvalSender) throw new InboxError(400, 'this inbox does not send approvals: only an inbox on the computer that runs herdr types into a pane');
-    if (kind !== 'ask') throw new InboxError(400, 'only an ask card takes approvals');
-    if (!Array.isArray(input)) throw new InboxError(400, 'approvals must be a list of {pane, text, label}');
-    if (input.length > MAX_APPROVALS) throw new InboxError(400, `a card takes at most ${MAX_APPROVALS} approvals`);
-    if (!input.length) return undefined;
-    return input.map((a: unknown, i): Approval => {
-      const at = `approval ${i + 1}`;
-      if (!a || typeof a !== 'object') throw new InboxError(400, `${at}: must be an object with pane and text`);
-      const { pane, text, label } = a as Record<string, unknown>;
-      if (typeof pane !== 'string' || !PANE_ID.test(pane)) throw new InboxError(400, `${at}: pane must be a herdr pane id, such as w6P:p2`);
-      if (typeof text !== 'string' || !text.trim()) throw new InboxError(400, `${at}: text must be the message to send`);
-      if (text.length > MAX_APPROVAL_CHARS) throw new InboxError(400, `${at}: text must be at most 1,000 characters`);
-      // herdr reads an argument that starts with a dash as an option, and takes no -- before the text.
-      if (text.startsWith('-')) throw new InboxError(400, `${at}: text must not start with a dash`);
-      if (label !== undefined && (typeof label !== 'string' || label.length > MAX_APPROVAL_LABEL_CHARS)) throw new InboxError(400, `${at}: label must be at most ${MAX_APPROVAL_LABEL_CHARS} characters`);
-      const kept = cleanPlace(places?.[i]);
-      return { pane, text, ...(label ? { label } : {}), ...(kept ? { place: kept } : {}) };
-    });
   }
 
   /** Delete files a caller wrote and give their bytes back to the lifetime upload limit, for a write that cannot stand. */
@@ -5158,31 +5109,7 @@ export class Inbox {
         for (const image of sent.images ?? []) void this.blobs.delete(image.id ?? '');
       }
     }
-    // The cards a clock still ends, which is the rows that carry one, and not every card the inbox has kept.
-    for (const row of this.store.list<LiveCard>('live')) {
-      if (row.triage === undefined && row.expiry === undefined) continue;
-      const card = this.store.get<Card>('cards', row.id);
-      if (!card) continue;
-      const t = card.triage;
-      if (t?.state === 'pending' && t.deadline && t.deadline <= now) {
-        const late = (t.waiting ?? []).join(', ') || 'triage';
-        const { advice = [], ...rest } = t;
-        // The wait is the deadline the inbox set when it called the extensions, so the notice names the same
-        // duration the person would get by asking the extension for its timeout. The run's own span is what the
-        // sweep measured, which is longer when the alarm that resolves the deadline ran late.
-        const within = waitText(t.deadline - t.at);
-        const tookMs = now - t.at;
-        const triage = t.policy === 'fail-closed'
-          ? { ...rest, state: 'held' as const, reason: `${late} did not answer within ${within}, and its policy holds the card.`, waiting: [], at: now, tookMs, timedOut: true as const }
-          : { ...rest, state: 'passed' as const, reason: `${late} did not answer within ${within}, so the card went through.`, waiting: [], at: now, tookMs, timedOut: true as const };
-        const shown = this.passWithAdvice({ ...card, triage }, triage.state === 'passed' ? advice : []);
-        this.emit({ type: 'change', card: card.id });
-        if (shown.first) this.pushNew(shown.card);
-      }
-      if (card.expiresAt && card.expiresAt <= now && !card.closed && !this.store.get('answers', card.id)) {
-        this.closeAs(card, 'expired', 'The agent stopped waiting for an answer.');
-      }
-    }
+    this.expireDue();
     for (const p of this.store.list<Pairing>('pairings')) {
       if (now - p.createdAt >= PAIRING_KEEP_MS) {
         // A day later, the request and its card go, so pairing requests cannot pile up.
@@ -5204,6 +5131,65 @@ export class Inbox {
       this.store.put<Pairing>('pairings', p.id, { ...p, status: 'denied' });
       const card = this.store.get<Card>('cards', `pair-${p.id}`);
       if (card && !card.closed) this.closeAs(card, 'resolved', 'The pairing request expired.');
+    }
+  }
+
+  /** End what a card's clock ends: a triage that waited too long, and a card past its expiry with no answer. The sweep
+   * calls it, and so does a sealed hosted inbox at its open, at each expiry moment that passed while it was locked. */
+  expireDue(onError?: (card: string, error: unknown) => void): void {
+    const now = this.now();
+    // No clock of any card comes before the earliest one, so while it is ahead there is nothing to read.
+    if (!this.clockDue(now)) return;
+    // The cards a clock still ends, which is the rows that carry one, and not every card the inbox has kept. Each card
+    // this ends drops the record, so the next reader records the clocks that are left.
+    for (const row of this.store.list<LiveCard>('live')) {
+      // The row holds each moment, so a card whose clocks are still ahead costs no read. A reader of every card, such
+      // as an open, hands one failure to `onError` and goes on to the next card, so one card cannot hold back another.
+      if ((row.triage ?? Infinity) <= now || (row.expiry ?? Infinity) <= now) {
+        try { this.expireCard(row.id, now); } catch (e) { if (!onError) throw e; onError(row.id, e); }
+      }
+    }
+  }
+
+  /** Whether a card clock has come due by `now`. */
+  clockDue(now: number): boolean {
+    const clock = this.liveClock();
+    return clock !== null && clock.at <= now;
+  }
+
+  /** The earliest clock of every live row, which the live index records. When nothing is recorded, this reads every row
+   * once and records it. */
+  private liveClock(): LiveClock | null {
+    const known = this.live.clock();
+    if (known !== undefined) return known;
+    let next: LiveClock | null = null;
+    for (const row of this.store.list<LiveCard>('live')) next = earlier(next, clockOf(row));
+    this.live.settleClock(next);
+    return next;
+  }
+
+  /** End what the clocks of one card end at `now`. */
+  private expireCard(id: string, now: number): void {
+    const card = this.store.get<Card>('cards', id);
+    if (!card) return;
+    const t = card.triage;
+    if (t?.state === 'pending' && t.deadline && t.deadline <= now) {
+      const late = (t.waiting ?? []).join(', ') || 'triage';
+      const { advice = [], ...rest } = t;
+      // The wait is the deadline the inbox set when it called the extensions, so the notice names the same
+      // duration the person would get by asking the extension for its timeout. The run's own span is what the
+      // sweep measured, which is longer when the alarm that resolves the deadline ran late.
+      const within = waitText(t.deadline - t.at);
+      const tookMs = now - t.at;
+      const triage = t.policy === 'fail-closed'
+        ? { ...rest, state: 'held' as const, reason: `${late} did not answer within ${within}, and its policy holds the card.`, waiting: [], at: now, tookMs, timedOut: true as const }
+        : { ...rest, state: 'passed' as const, reason: `${late} did not answer within ${within}, so the card went through.`, waiting: [], at: now, tookMs, timedOut: true as const };
+      const shown = this.passWithAdvice({ ...card, triage }, triage.state === 'passed' ? advice : []);
+      this.emit({ type: 'change', card: card.id });
+      if (shown.first) this.pushNew(shown.card);
+    }
+    if (card.expiresAt && card.expiresAt <= now && !card.closed && !this.store.get('answers', card.id)) {
+      this.closeAs(card, 'expired', 'The agent stopped waiting for an answer.');
     }
   }
 
@@ -5963,17 +5949,6 @@ export function connectionOrigin(origin: unknown): PresenceOrigin | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 
-/** What herdr said about a pane, as short strings, or undefined when it said nothing. */
-function cleanPlace(place: unknown): ApprovalPlace | undefined {
-  if (!place || typeof place !== 'object') return undefined;
-  const out: ApprovalPlace = {};
-  for (const k of ['agent', 'title', 'tab', 'workspace'] as const) {
-    const v = (place as Record<string, unknown>)[k];
-    if (typeof v === 'string' && v.trim()) out[k] = v.trim().slice(0, 120);
-  }
-  return Object.keys(out).length ? out : undefined;
-}
-
 function cleanName(name: unknown): string {
   return name ? String(name).replace(/[\\/\x00-\x1f]/g, '_').slice(0, 120) : '';
 }
@@ -5997,6 +5972,27 @@ function decodeDataUrl(i: number, f: NewAttachment): { type: string; bytes: Uint
  * or `file`. A segment the inbox cannot decode throws, and the post is refused. */
 export function attachmentName(src: string): string {
   return decodeURIComponent(new URL(src).pathname.split('/').pop() || 'file');
+}
+
+/** The attachments a post would store, by name and type, as far as the card alone says: a client reads them before it
+ * sends the card, and the inbox asks an address nothing, so an address with no type or extension reads as no picture. */
+function plannedAttachments(files: NewAttachment[]): { name: string; type: string }[] {
+  return files.flatMap((f, i) => {
+    if (!f || typeof f !== 'object') return [];
+    if (f.ref) return [f.ref];
+    const src = String(f.src ?? '');
+    let name = cleanName(f.name);
+    if (!name) {
+      try { name = /^data:/.test(src) ? `attachment-${i + 1}` : attachmentName(src); } catch { return []; }
+    }
+    return [{ name, type: statedAttachmentType(f.type) ?? (/^data:([\w.+-]+\/[\w.+-]+)/.exec(src)?.[1]?.toLowerCase() ?? typeFromName(name)) }];
+  });
+}
+
+/** Each attachment of a card by name and type, which a body's Image check reads: a name a picture holds draws there, and a
+ * name another attachment holds is refused in its own words. */
+export function namedAttachments(files: { name: string; type?: string }[]): { name: string; type: string }[] {
+  return files.map((f) => ({ name: f.name, type: attachmentType(f) }));
 }
 
 /** The type of a file by its extension, or application/octet-stream for an extension the inbox does not know. */

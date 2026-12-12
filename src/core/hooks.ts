@@ -1,6 +1,7 @@
 // Hook points and their contract. Extensions use these messages, which are
 // separate from the messages agents and cards exchange, so the extension
 // contract can change without touching the agent protocol.
+import { hex } from './crypto.ts';
 import type { Answer, Card, CardState, PersonPresence } from './types.ts';
 
 export const HOOK_VERSION = 1;
@@ -54,7 +55,6 @@ export function waitText(ms: number): string {
   return rest ? `${min} min ${rest} s` : `${min} min`;
 }
 
-const hex = (bytes: ArrayBuffer): string => [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, '0')).join('');
 
 /** HMAC-SHA256 of the body with the webhook secret, as the x-your-attention-signature header carries it. */
 export async function sign(secret: string, body: string): Promise<string> {

@@ -612,6 +612,35 @@ describe('fixes from the last review', () => {
     await inbox.answer('c1', {});
     assert.equal(inbox.nextDeadline(), undefined);
   });
+
+  it('keeps the earliest card clock exact through posts, answers and closes, as a read of every card finds it', async () => {
+    let seed = 7;
+    const random = () => ((seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31) / 2 ** 31);
+    const agent: Caller = { token: 'ta', role: 'agent' };
+    const inbox = new Inbox(new MemoryStorage(), () => 1000);
+    // The cards whose expiry still ends them, which is what the record must agree with.
+    const ending = new Map<string, number>();
+    const posted = new Set<string>();
+    const earliest = () => inbox.deadlines().filter((d) => d.kind === 'expiry').map((d) => d.at);
+    for (let step = 0; step < 300; step++) {
+      const pick = random();
+      const id = `c${Math.floor(random() * 40)}`;
+      if (pick < 0.5 && !posted.has(id)) {
+        posted.add(id);
+        const expiresAt = 2000 + Math.floor(random() * 1000);
+        inbox.postCard(agent, { id, agent: 's1', title: 'q', expiresAt });
+        ending.set(id, expiresAt);
+      } else if (pick < 0.8 && ending.has(id)) {
+        await inbox.answer(id, {});
+        ending.delete(id);
+      } else if (ending.has(id)) {
+        inbox.close(agent, id, 'resolved', 'done');
+        ending.delete(id);
+      }
+      const expected = ending.size ? [Math.min(...ending.values())] : [];
+      assert.deepEqual(earliest(), expected, `after step ${step}`);
+    }
+  });
 });
 
 describe('the upload limit', () => {
@@ -886,6 +915,22 @@ describe('who a card is from', () => {
 });
 
 describe('card_read', () => {
+  it('returns the answer and its remarks, so a session that did not post the card reads them', async () => {
+    // A Cairn worker posts a card and ends; the planner that reads it later shares the inbox token, so the inbox lets
+    // it read the card and its answer, and this tool must show that answer rather than the reconnect sentence alone.
+    const { runTool } = await import('../../src/integrations/run-tool.ts');
+    const { SecretRequests } = await import('../../src/integrations/secrets.ts');
+    const { Client } = await import('../../src/client.ts');
+    const { inbox, agent, owner } = setup();
+    inbox.postCard(agent, { id: 'c1', agent: 'claude:poster', title: 'Which staging key?', text: 'The measurement needs one.' });
+    await inbox.answer('c1', { comment: 'Use the deepseek key, in the vault.', comments: [{ quote: 'staging key', text: 'the one from last week' }], by: owner });
+    const detail = inbox.cardDetail('c1');
+    const read = await runTool({ inbox: { get: async () => ({ card: detail.card, state: detail.state, answer: detail.answer }) } as never, secrets: new SecretRequests(), agent: 'claude:reader', origin: async () => undefined, arrival: 'as a test' as const }, 'card_read', { card_id: 'c1' });
+    assert.match(read, /state answered/);
+    assert.match(read, /Use the deepseek key, in the vault\./);
+    assert.match(read, /the one from last week/);
+  });
+
   it('returns the stored text, the version and the earlier-version count', async () => {
     const { runTool } = await import('../../src/integrations/run-tool.ts');
     const { SecretRequests } = await import('../../src/integrations/secrets.ts');

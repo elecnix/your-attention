@@ -6,7 +6,7 @@
 import { accessValue, answerValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, questionRecommendations, recommendedOptions, sealedNowhere } from '../../web/answers.js';
 import { cardAge } from '../../web/age.js';
 import { startLine } from '../../web/start-line.js';
-import { CLOSED_LABEL, STATE_LABEL, agentName, attribution, presenceOf, reassignments, waitingAnswer, type InboxState, type Queue } from '../../web/queue.js';
+import { CLOSED_LABEL, STATE_LABEL, agentName, attribution, pickerName, presenceOf, reassignments, waitingAnswer, type InboxState, type Queue } from '../../web/queue.js';
 import type { CardSummary } from '../core/summary.ts';
 import type { Answer, Attachment, Card, CardReplace, Presence, SecretInfo, StartView } from '../core/types.ts';
 import { BodyRenderer, FormStore, parse, type Action, type BodyContext, type Widget } from './body.ts';
@@ -41,7 +41,7 @@ export function terminalSource(c: Card, cards: CardSummary[], online: string[] =
     return [
       'root = Card([f])',
       `f = Form("broadcast", b, [${agents.length ? 'fa, ' : ''}fh, fc])`,
-      ...(agents.length ? [`fa = FormControl(${J(`Send to ${agents.length} online agent${agents.length === 1 ? '' : 's'}`)}, CheckBoxGroup("agents", [${agents.map((a) => `CheckBoxItem(${J(agentName(a, cards, presence))}, "", ${J(a)}, true)`).join(', ')}]))`] : []),
+      ...(agents.length ? [`fa = FormControl(${J(`Send to ${agents.length} online agent${agents.length === 1 ? '' : 's'}`)}, CheckBoxGroup("agents", [${agents.map((a) => `CheckBoxItem(${J(pickerName(a, cards, presence))}, "", ${J(a)}, true)`).join(', ')}]))`] : []),
       `fh = TextContent(${J(`${agents.length ? '' : 'Send to 0 online agents. '}Offline agents get the new guidance when they reconnect, or when they call card_guidance.`)})`,
       `fc = FormControl("Comment", TextArea("comment", ${J(c.broadcast.from ? 'Anything to tell the agent that proposed it?' : 'Anything to add?')}, 3))`,
       buttons([['Approve and send', 'approve', 'primary'], ['Reject', 'reject', 'secondary'], ['Skip for now', 'skip', 'secondary']]),

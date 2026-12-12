@@ -162,9 +162,13 @@ export async function runTool(ctx: ToolContext, name: string, args: Record<strin
       const shown = fields
         .filter((f) => card[f] !== undefined)
         .map((f) => `${f} (${String(card[f]).length} chars):\n${card[f]}`);
+      // The answer waits for the session that posted the card, so a session that reads the card later needs it here: a
+      // search answers with it too, and a reader told only that the session is away would post the card again.
+      const answered = answer === undefined ? [] : [`Answer:`, describeAnswer(card, answer)];
       return [
         `Card ${card.id}, version ${card.version}, state ${state}.${card.status ? ` Status: ${card.status}` : ''}`,
         ...(line ? [`Session: ${line.text}`] : []),
+        ...answered,
         ...(card.pullRequests ? [`Pull requests: ${describePullRequests(card.pullRequests)}`] : []),
         ...shown,
         versions ? `${versions} earlier version${versions === 1 ? '' : 's'} exist; card_patch edits the text above.` : 'No earlier version; card_patch edits the text above.',

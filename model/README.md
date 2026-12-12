@@ -4,7 +4,7 @@ A person grants a secret in their inbox, and a Bellwether parent hands it to the
 
 Some breaches here are open defects in the code as it stands. One row depends on a placement your-attention doesn't have yet, and two are limits the Bellwether author accepts and documents. The table below says which is which.
 
-Seven more specs cover the inbox's security surface: which token reaches which route, who may pair, what the PIN gates, what an invite buys, which budget a write may spend, what a code needs before it is computed, and who approves a password. Each names the claim it holds or breaks, and the calibration configuration that prices the guard it removes.
+Eight more specs cover the inbox's security surface: which token reaches which route, who may pair, what the PIN gates, what an invite buys, which budget a write may spend, what a code needs before it is computed, and who approves a password, and which send a record describes. Each names the claim it holds or breaks, and the calibration configuration that prices the guard it removes.
 
 Layout and scope follow `bellwether/model`: a spec per subject, a configuration per invariant, `run-all.sh`, `check.sh` with a memory ceiling, and this file with every verdict and the trace behind it. It follows your-attention at `87b1df1`, where #228 and #234 have merged and the security specs were added, and Bellwether at `dcdff9b`, where the sealed relay of issue #209 (pull request #316) and the relay forward of issue #310 (pull request #314) have merged. Each row names the commit it was judged against.
 
@@ -29,7 +29,7 @@ The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 G
 | Spec | Models | Invariants |
 | --- | --- | --- |
 | `Answer.tla` | the inbox handing an answer to the agent that posted the card, and the live index the flush reads | `NeverStranded`, `NoSilentDrop`, `NoStrangerGetsIt`, `NoHistoryScan`, `LiveIndexCarriesTheAnswer` |
-| `Sealed.tla` | the sealed secret Bellwether carries from the inbox to a child | `OnlyGranteeHolds`, `RecordCarriesNoValue`, `ExpiryTakesNoGrant`, `DeclineReachesChild`, `ValueOutOfTranscript`, `RevokeStopsRead`, `RevokeStopsNextRead`, `ExpiryEndsAvailability` |
+| `Sealed.tla` | the sealed secret Bellwether carries from the inbox to a child, and the stored values of a sealed hosted inbox with its key | `OnlyGranteeHolds`, `RecordCarriesNoValue`, `ExpiryTakesNoGrant`, `DeclineReachesChild`, `ValueOutOfTranscript`, `RevokeStopsRead`, `RevokeStopsNextRead`, `ExpiryEndsAvailability`, `StoreHoldsNoPlain`, `KeyNeverStored`, `KeyGoneMeansPlainGone`, `MemoryAgreesWithStorage`, `AnswerOnlyStored`, `OpenOpensNoRow`, `TellOncePerLock` |
 | `SecretGrant.tla` | the record of a granted secret, from its grant to a revoke, a forget, a deadline and a hand-on | `ValueOnlyAgent`, `ValueOnlyGrantee`, `RevokedStopsRead`, `ExpiredNoHandOn`, `DeadHasNoCiphertext`, `WrongAgentNoValue`, `PlaintextNeverStored` |
 | `SameName.tla` | one variable name, two cards that asked for it, and the one slot a command's environment gives that name | `WaitingCardHidesTheName`, `OlderAnswerTakesNoNameBack`, `OlderDecisionLeavesNewer`, `UnreadableLeavesNoOlder`, `OlderAnswerCannotReArm` |
 | `Free.tla` | one parent freeing one child | `FreeEndsEvents`, `FreeEndsReports`, `FreeEndsActs`, `FreeEndsReading` |
@@ -41,6 +41,7 @@ The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 G
 | `Budget.tla` | the storage budget, the file budget and the day's downloads | `WriteBudgetNotExceeded`, `RefusedWriteLeavesNothing`, `RefusedReadSpendsNothing` |
 | `Otp.tla` | the one-time code, from enrollment to a code in an agent's hand, in both deployments | `NoCodeWithoutApproval`, `OneCodePerApproval`, `NoCodeToUnauthorizedAgent`, `NoCodeAfterEnd`, `ApprovalBindsTheKey`, `HostedHoldsNoPlaintext` |
 | `Approve.tla` | a privileged action, its password and its pane | `ApprovalFromPerson`, `OneCommandOnOneMachine`, `PasswordStaysWithTheBroker`, `NoAgentReachesThePane` |
+| `Claim.tla` | one approval sentence on its way to a pane, and the record of what became of it | `SentWasTyped`, `OneSendPerSentence` |
 | `HandOver.tla` | a card that changes hands, by a retirement the watcher plans or by the person handing it over in any state | `AnswerGoesWhereItWasSent`, `HolderIsWhatTheMovesSay`, `MoveReadOnlyByItsHolder`, `NoSilentLoss`, `ChainFromHolder`, `NoAnswerLeftBehind` |
 | `Triage.tla` | the `card.created` hook checking a revision of a card the person already had, and what the person does to it meanwhile: answer it, or dismiss it | `AnsweredStaysWithThePerson`, `AnswerHearsTheFinding`, `DismissalStaysSilent` |
 | `Start.tla` | a start request from the person's act to the spawner's step, across a socket that drops | `OneKeyOneSession`, `LeavesOutboxOnlyAfterFrame` |
@@ -87,6 +88,13 @@ The reading column uses three answers. **Holds in the code** means the shipped c
 | `RevokeStopsRead` | Sealed | **Breaks**, 85 states | **The code breaches it** where the relay is down: `secret_revoke` discards its failure, and the file waits for its ceiling. With the relay up the window is one parent turn, which no inbox can close. |
 | `RevokeStopsNextRead` | Sealed | **Breaks**, 90 states | **The code breaches it** as merged. The adapter writes a grant already in its hand after the revoke ran. |
 | `ExpiryEndsAvailability` | Sealed | **Breaks**, 141 states | **The code breaches it**, narrowly. The ceiling is a timer in a process. A restarted adapter deletes the file, and one that never returns leaves it. |
+| `StoreHoldsNoPlain` | Sealed | **Holds**, 6,032 states | **Holds in the code** at `3495a85` (#511): `SealedStorage.seal` stores each row sealed and deletes its plain copy in one turn, and every later write reaches storage only through `put`, which seals it in the same call. `SealedPlainWrite-StoreHoldsNoPlain` breaks in 31 states when a write lands as it came. |
+| `KeyNeverStored` | Sealed | **Holds**, 6,032 states | **Holds in the code** at `3495a85`: the `seal` table keeps an HMAC check of K, never K. `SealedKeyStored-KeyNeverStored` breaks in 14 states when K is written beside its check. |
+| `KeyGoneMeansPlainGone` | Sealed | **Holds**, 6,032 states | **Holds in the code** at `3495a85`: the derived keys and the opened rows live in the object's memory, which an eviction drops, and `lock` drops them too. A woken object starts locked with none. |
+| `MemoryAgreesWithStorage` | Sealed | **Holds**, 6,032 states | **Holds in the code** at `3495a85`: `put` writes to storage before it changes memory, so a write that fails leaves both as they were. `SealedKeepOnFail-MemoryAgreesWithStorage` breaks in 32 states when memory changes first. |
+| `AnswerOnlyStored` | Sealed | **Holds**, 6,032 states | **Holds in the code** at `3495a85`: `put` stores the ciphertext inside the synchronous call, so the platform's output gate holds each response and frame until it is stored. `SealedAnswerEarly-AnswerOnlyStored` breaks in 64 states when the answer goes before the store. |
+| `OpenOpensNoRow` | Sealed | **Holds**, 6,032 states | **Holds in the code** at `3495a85`: `SealedStorage.open` derives the keys and compares the check, and each row opens when a request reads it. A test counts the rows an open opens: none with 50 cards and nothing due. `SealedOpenAll-OpenOpensNoRow` breaks in 105 states when the open reads every row, as the first version of this pull request did. |
+| `TellOncePerLock` | Sealed | **Holds**, 6,032 states | **Holds in the code** at `3495a85`: `tellLocked` sends the locked frame only while the `seal` table has no `told` marker, and the open deletes the marker. `SealedTellAgain-TellOncePerLock` breaks in 170 states when each alarm run sends it. |
 | `FreeEndsEvents` | Free | **Holds**, 16 states | **Holds in the code.** `forget` drops the watcher's state and every unread event. |
 | `FreeEndsReports` | Free | **Holds**, 16 states | **Holds in the code.** The child left the registry, so the daemon refuses the report. |
 | `FreeEndsActs` | Free | **Holds**, 16 states | **The model cannot decide.** The parent's own tool refuses; the wire behind it doesn't check, and a process of the same user can ask. |
@@ -130,6 +138,8 @@ The reading column uses three answers. **Holds in the code** means the shipped c
 | `OneCommandOnOneMachine` |Approve| **Holds**, 41 states | **Holds in the code.** `commandDifference` and `machineDifference` refuse the run on the first differing character. `ApproveNoCheck-OneCommandOnOneMachine` breaks in 11 states without them. |
 | `PasswordStaysWithTheBroker` |Approve| **Holds**, 41 states | **Holds in the code.** The page seals to the key `GET /v1/privileged/key` answers, and `openPrivileged` deletes the field from `values` before it runs anything. `ApproveAgentKey-PasswordStaysWithTheBroker` breaks in 2 states when the page seals to the key on the card. |
 | `NoAgentReachesThePane` |Approve| **Holds**, 41 states | **Holds in the code.** `sendApprovals` returns early unless the answer came from an owner. |
+| `SentWasTyped` |Claim| **Holds**, 44 states | At `5681c21`: **Holds in the code.** Each claim has a random id, and `approvals.decide` writes an outcome only where that id still is. `ClaimBlind-SentWasTyped` breaks in 17 states when a send writes onto whichever claim it finds, as #589 reports. |
+| `OneSendPerSentence` |Claim| **Holds**, 44 states | At `5681c21`: **Holds in the code.** An answer starts no send while the record says the sentence is typed or on its way. `ClaimBlind-OneSendPerSentence` breaks in 25 states, after an earlier send marks the later claim refused. |
 | `OneKeyOneSession` |Start| **Holds**, 29 states | At `4dc104f`: **Holds in the code** with a spawner that keeps the keys it saw, as `examples/spawner/` does and SPEC.md asks. The inbox keeps one request per key and sends again only what has no stored step. `StartNoDedupe-OneKeyOneSession` breaks in 26 states when the spawner keeps no record: a start sent again after a drop starts a second session. |
 | `LeavesOutboxOnlyAfterFrame` |Start| **Holds**, 29 states | At `4dc104f`: **Holds in the code.** `Spawners.frame` writes the step before it answers `ack`, and only a step moves a request out of `stored` and `sent`. `StartDropOnSend-LeavesOutboxOnlyAfterFrame` breaks in 6 states when the send takes the request out of the outbox. |
 | `OnlyThePersonStarts` |Resume| **Holds**, 1,598 states | At `d393a5d`: **Holds in the code.** `askSpawner` runs only inside the owner's answer and forward, and returns unless `resume` is `answer`. `requestStart` answers 403 to every role but the owner and 409 under `off`. `ResumeCommand-` and `ResumeOff-OnlyThePersonStarts` hold under the other two settings. `ResumeAgentAsks-OnlyThePersonStarts` breaks in 4 states when the command takes an agent token, and `ResumeIgnoreSetting-OnlyThePersonStarts` in 2 when the answer asks under `off`. |
@@ -438,6 +448,8 @@ Two more claims are asserted in the code and by the unit tests rather than in th
 
 `Approve.tla` holds at 41 states. Only an owner's answer started a run, the command and the machine that ran were the card's, the password went to the broker alone, and no agent path typed into a pane. Each of the four breaks when its own guard goes: `ApproveAgent-` skips the role check, `ApproveNoCheck-` drops the two comparisons, `ApproveAgentKey-` seals to the card's key, `ApproveKeepPassword-` makes the record keep the password, and `ApproveAgentTypes-` types an agent's sentence into a pane.
 
+`Claim.tla` holds at 44 states. A record that says sent named a sentence that reached the pane, and no sentence was on its way twice. Both break when a send writes onto whichever claim it finds.
+
 ## Configurations
 
 Each row is one file, named without `.cfg`, as `run-all.sh` prints it.
@@ -467,6 +479,10 @@ Each row is one file, named without `.cfg`, as `run-all.sh` prints it.
 | `Budget-RefusedReadSpendsNothing` | **Breaks**, 5 states |
 | `BudgetReserve-WriteBudgetNotExceeded` | **Holds**, 30 states |
 | `Budget-WriteBudgetNotExceeded` | **Breaks**, 6 states |
+| `Claim-OneSendPerSentence` | **Holds**, 44 states |
+| `ClaimBlind-OneSendPerSentence` | **Breaks**, 25 states |
+| `ClaimBlind-SentWasTyped` | **Breaks**, 17 states |
+| `Claim-SentWasTyped` | **Holds**, 44 states |
 | `FreeBypass-FreeEndsActs` | **Breaks**, 9 states |
 | `FreeBypass-FreeEndsReading` | **Breaks**, 10 states |
 | `Free-FreeEndsActs` | **Holds**, 16 states |
@@ -559,6 +575,19 @@ Each row is one file, named without `.cfg`, as `run-all.sh` prints it.
 | `SealedPlainForward-RecordCarriesNoValue` | **Breaks**, 23 states |
 | `Sealed-RecordCarriesNoValue` | **Holds**, 26 states |
 | `SealedRelayDown-RevokeStopsRead` | **Breaks**, 73 states |
+| `Sealed-StoreHoldsNoPlain` | **Holds**, 6,032 states |
+| `Sealed-KeyNeverStored` | **Holds**, 6,032 states |
+| `Sealed-KeyGoneMeansPlainGone` | **Holds**, 6,032 states |
+| `Sealed-MemoryAgreesWithStorage` | **Holds**, 6,032 states |
+| `Sealed-AnswerOnlyStored` | **Holds**, 6,032 states |
+| `Sealed-OpenOpensNoRow` | **Holds**, 6,032 states |
+| `Sealed-TellOncePerLock` | **Holds**, 6,032 states |
+| `SealedPlainWrite-StoreHoldsNoPlain` | **Breaks**, 31 states |
+| `SealedKeyStored-KeyNeverStored` | **Breaks**, 14 states |
+| `SealedKeepOnFail-MemoryAgreesWithStorage` | **Breaks**, 32 states |
+| `SealedAnswerEarly-AnswerOnlyStored` | **Breaks**, 64 states |
+| `SealedOpenAll-OpenOpensNoRow` | **Breaks**, 105 states |
+| `SealedTellAgain-TellOncePerLock` | **Breaks**, 170 states |
 | `SealedReplay-DeclineReachesChild` | **Holds**, 310 states |
 | `Sealed-RevokeStopsNextRead` | **Breaks**, 90 states |
 | `Sealed-RevokeStopsRead` | **Breaks**, 85 states |

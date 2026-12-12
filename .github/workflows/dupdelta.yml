@@ -6,6 +6,11 @@ on:
 permissions:
   contents: read
 
+# A push to a pull request makes the older run's verdict moot, so the older run stops instead of finishing.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   dupdelta:
     runs-on: ubuntu-latest

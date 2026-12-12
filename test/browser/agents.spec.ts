@@ -395,3 +395,16 @@ test('offers no workspace send for a workspace whose agents are all offline, whi
   await expect(archive.getByRole('button', { name: /of archive online now/ })).toHaveCount(0);
   await expect(archive.getByRole('button', { name: 'Send gone a card' })).toBeVisible();
 });
+
+test('labels a session with its name and its handle, and a name that is its folder with the handle alone', async ({ page }) => {
+  const mate = inbox.listen('claude:mate', { harness: 'claude-code', session: 'mate', name: 'First Mate', handle: 'cc-rustic-lark-57' });
+  const folder = inbox.listen('claude:plain', { harness: 'claude-code', session: 'plain', name: 'main-9c', handle: 'cc-calm-otter-12' });
+  await inbox.agent.post({ agent: 'claude:plain', title: 'Ready?', origin: { harness: 'claude-code', session: 'plain', name: 'main-9c', handle: 'cc-calm-otter-12', cwd: '/home/nicolas/Source/acme/main' } });
+  await expect.poll(() => inbox.server.inbox.isOnline('claude:mate')).toBe(true);
+  await expect.poll(() => inbox.server.inbox.isOnline('claude:plain')).toBe(true);
+  await expand(page);
+  await expect(row(page, 'First Mate').locator('.agent-name')).toHaveText('First Mate (cc-rustic-lark-57)');
+  await expect(rows(page).filter({ hasText: 'cc-calm-otter-12' }).locator('.agent-name')).toHaveText('cc-calm-otter-12');
+  mate.stop();
+  folder.stop();
+});

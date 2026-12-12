@@ -2,6 +2,8 @@
 // 1. YOUR_ATTENTION_URL and YOUR_ATTENTION_TOKEN
 // 2. ~/.your-attention/client.json, written by `your-attention pair`
 // 3. the inbox running on this machine, with its local agent token
+import type { Capability } from './core/capabilities/capability.ts';
+import { CAPABILITIES } from './core/capabilities/index.ts';
 import type { PrivilegedRun } from './core/privileged.ts';
 import { isOtpApproval, isOtpDecline, TICKET_MS, utc, type OtpKeyInfo } from './core/otp.ts';
 import fs from 'node:fs';
@@ -27,6 +29,9 @@ export interface ClientConfig {
   id?: string;
   /** The key of a sealed inbox, which opens it when it answers 428. Only a pairing file holds it, beside the token. */
   key?: string;
+  /** The file or variable this config came from, as `loadConfig` fills it in: `YOUR_ATTENTION_URL`, `client.json` or
+   * `server.json`. A running client follows an address change only within the source it began with. */
+  source?: string;
   /** How long a request waits for an answer when its caller gives no signal of its own. A hook that must never hold a
    * session sets it: a link that accepts and never answers would otherwise keep it waiting for ever. */
   deadlineMs?: number;
@@ -66,7 +71,7 @@ export function loadExtensionConfig(home = homeDir()): ClientConfig | undefined 
   if (url && token) {
     // As for an agent: the key of a sealed inbox comes from this machine's pairing of that address, never the environment.
     const key = keyForUrl(url, home);
-    return { url, token, ...(key ? { key } : {}) };
+    return { url, token, source: 'YOUR_ATTENTION_URL', ...(key ? { key } : {}) };
   }
   try {
     const server = JSON.parse(fs.readFileSync(path.join(home, 'server.json'), 'utf8')) as { url: string };
@@ -76,14 +81,18 @@ export function loadExtensionConfig(home = homeDir()): ClientConfig | undefined 
   }
 }
 
-export function loadConfig(home = homeDir()): ClientConfig | undefined {
+/** The inbox a client uses, in the documented order. `only` names one source, for a running client that follows the
+ * source it began with even after a pairing in a preferred source appears: `YOUR_ATTENTION_URL`, `client.json` or
+ * `server.json`. */
+export function loadConfig(home = homeDir(), opts: { only?: string } = {}): ClientConfig | undefined {
+  const from = (source: string): boolean => opts.only === undefined || opts.only === source;
   const url = process.env['YOUR_ATTENTION_URL'];
   const token = process.env['YOUR_ATTENTION_TOKEN'];
-  if (url && token) {
+  if (url && token && from('YOUR_ATTENTION_URL')) {
     // The key never travels in the environment: a client the environment points at an inbox takes the key that a
     // pairing of this machine keeps for that same address.
     const key = keyForUrl(url, home);
-    return { url, token, ...(key ? { key } : {}) };
+    return { url, token, source: 'YOUR_ATTENTION_URL', ...(key ? { key } : {}) };
   }
   const read = (f: string): string | undefined => {
     try { return fs.readFileSync(path.join(home, f), 'utf8').trim(); } catch { return undefined; }
@@ -107,9 +116,9 @@ export function loadConfig(home = homeDir()): ClientConfig | undefined {
     return { url, token, ...(mirrors.length ? { urls: mirrors } : {}), ...(typeof id === 'string' ? { id } : {}), ...(isInboxKey(key) ? { key } : {}) };
   };
   const paired = usable(read('client.json') === undefined ? undefined : parse(read('client.json')));
-  if (paired) return paired;
+  if (paired && from('client.json')) return { ...paired, source: 'client.json' };
   const server = usable({ url: (parse(read('server.json')) as { url?: unknown } | undefined)?.url, token: read('agent-token') });
-  if (server) return server;
+  if (server && from('server.json')) return { ...server, source: 'server.json' };
   return undefined;
 }
 
@@ -169,9 +178,15 @@ export class Client {
   /** The link in use. */
   url: string;
   /** Every link to the same inbox, tried in order. */
-  readonly urls: string[];
-  private readonly token: string;
+  urls: string[];
+  private token: string;
   private inboxId: string | undefined;
+  /** The id the config this client was built from named, if any. `inboxId` may be learned later from a link, so this
+   * one alone says which inbox the client began with, and `follow` compares against it. */
+  private readonly pairedId: string | undefined;
+  /** Counts the times `follow` moved this client. A call or a stream attempt that began before a move does not write
+   * its old link back into `url` when it ends. */
+  private urlEpoch = 0;
   /** Answers already handed to the agent, so one that arrives over two links counts once. */
   private readonly seen = new Set<string>();
   /** This process, the same across reconnects, so the inbox sends a restarted agent the answers its earlier process never read. */
@@ -186,11 +201,30 @@ export class Client {
   /** Every request goes through it, so a sealed inbox that locked opens with the key and the request goes again. */
   private readonly opener: InboxOpener;
 
+  /**
+   * Move this client to the inbox a config names, for a session that outlives an address change: the inbox rewrites
+   * `server.json` with the address it serves now, and a running stream or tool call reads this client's links at each
+   * attempt. A config that names the same address and token changes nothing, and answers false, and so does one that
+   * names another inbox: a pairing's id and `server.json`'s absence of one must agree with what this client began with,
+   * so an address change never carries a session to a second inbox.
+   */
+  follow(config: ClientConfig): boolean {
+    if (config.id !== this.pairedId) return false;
+    const urls = [config.url, ...(config.urls ?? [])].map((u) => u.replace(/\/$/, ''));
+    if (config.token === this.token && urls.join(',') === this.urls.join(',')) return false;
+    this.token = config.token;
+    this.urls = urls;
+    this.url = urls[0] ?? '';
+    this.urlEpoch++;
+    return true;
+  }
+
   constructor(config: ClientConfig) {
     this.urls = [config.url, ...(config.urls ?? [])].map((u) => u.replace(/\/$/, ''));
     this.url = this.urls[0] ?? '';
     this.token = config.token;
     this.inboxId = config.id;
+    this.pairedId = config.id;
     this.deadlineMs = config.deadlineMs;
     this.opener = new InboxOpener(config.token, config.key);
   }
@@ -217,6 +251,7 @@ export class Client {
     const headers: Record<string, string> = { authorization: `Bearer ${this.token}`, 'content-type': 'application/json' };
     if (method !== 'GET') headers['x-message-id'] = crypto.randomUUID();
     let lastError: unknown;
+    const epoch = this.urlEpoch;
     for (const url of [this.url, ...this.urls.filter((u) => u !== this.url)]) {
       let res: Response;
       try {
@@ -228,7 +263,7 @@ export class Client {
         lastError = e;
         continue;
       }
-      this.url = url;
+      if (epoch === this.urlEpoch) this.url = url;
       const data = (await res.json().catch(() => ({}))) as T & { error?: string };
       if (!res.ok) throw new Error(`${method} ${route}: ${res.status} ${data.error ?? ''}`.trim());
       return data;
@@ -260,6 +295,7 @@ export class Client {
   /** The bytes of a file on a card this client posted, such as an image the person pasted into an answer. */
   async attachment(id: string): Promise<Uint8Array<ArrayBuffer>> {
     let lastError: unknown;
+    const epoch = this.urlEpoch;
     for (const url of [this.url, ...this.urls.filter((u) => u !== this.url)]) {
       try {
         if (url !== this.url && !(await this.sameInbox(url))) continue;
@@ -279,7 +315,10 @@ export class Client {
    * took from the agent's default tags, and `openCards` lists the agent's other open cards. */
   /** Post a card. The reply carries `fields`, the IDs of its forms, fields and options at the version saved. */
   async post(card: NewCard): Promise<Card & { warning?: string; inheritedTags?: string[]; openCards?: OpenCards; fields: FieldId[] }> {
-    await this.checkFirst('POST /v1/cards', { card: { ...card, attachments: undefined } });
+    // A data: payload is left out of the preview, which only needs the names, and an entry that is no object spreads to
+    // nothing here so the inbox refuses it in its own words rather than this line throwing.
+    const attachments = Array.isArray(card.attachments) ? card.attachments.map((a) => ({ ...a, src: typeof a?.src === 'string' ? a.src.replace(/^(data:[^,]*,).*$/s, '$1') : a?.src })) : card.attachments;
+    await this.checkFirst('POST /v1/cards', { card: { ...card, attachments } });
     const posted = await this.call<Card & { warning?: string; inheritedTags?: string[]; openCards?: OpenCards }>('POST', '/v1/cards', card);
     return { ...posted, fields: cardFields(posted) };
   }
@@ -370,12 +409,17 @@ export class Client {
       .then((i) => i.checks ?? { diagrams: true, body: true }, (e: unknown) => { this.inboxChecks = undefined; throw e; });
     const checks = await this.inboxChecks;
     if (checks.diagrams && checks.body) return;
-    const fields = await this.call<{ text?: string; recommendation?: string; body?: string }>('POST', '/v1/preview', req);
+    const fields = await this.call<{ text?: string; recommendation?: string; body?: string; attachments?: ({ name: string; type: string } | string)[] }>('POST', '/v1/preview', req);
     try {
       // Mermaid loads on the first diagram, and the OpenUI parser on the first body.
       const diagrams = findDiagrams(fields);
       if (!checks.diagrams && diagrams.length) await checkDiagrams(diagrams, (await import('./adapters/mermaid.ts')).checkMermaid);
-      const problems = !checks.body && fields.body !== undefined ? (await import('./adapters/openui-body.ts')).bodyErrors(fields.body) : [];
+      // A reply the inbox did not shape as a list is read as no list, so the Image name check waits for one that it did.
+      // An entry that names nothing is dropped, as the other lists this file reads drop what they cannot use.
+      const attached = Array.isArray(fields.attachments)
+        ? fields.attachments.flatMap((a) => (typeof a === 'string' ? [{ name: a, type: 'image/*' }] : a && typeof a.name === 'string' && typeof a.type === 'string' ? [{ name: a.name, type: a.type }] : []))
+        : undefined;
+      const problems = !checks.body && fields.body !== undefined ? (await import('./adapters/openui-body.ts')).bodyErrors(fields.body, attached) : [];
       if (problems.length) throw new InboxError(400, bodyProblemsMessage(problems));
     } catch (e) {
       if (e instanceof InboxError) throw new Error(`${route}: ${e.status} ${e.message}`);
@@ -599,11 +643,12 @@ export class Client {
     };
     try {
       while (!signal.aborted) {
+        const epoch = this.urlEpoch;
         const url = this.urls[link % this.urls.length] ?? this.url;
         let wait = 1000;
         try {
           if (this.urls.length > 1 && !(await this.sameInbox(url))) throw new Error('another inbox');
-          this.url = url;
+          if (epoch === this.urlEpoch) this.url = url;
           // The event stream is a fallback for a link whose socket does not open, and only until it refuses.
           const overStream = transport === 'sse' || (transport === 'auto' && noSocket.has(url) && !noStream.has(url));
           let ran = true;
@@ -896,14 +941,14 @@ class TransportRefused extends Error {
 export function describeReturned(ev: Extract<AgentEvent, { type: 'returned' }>): string {
   const notice = `${ev.by ?? 'Triage'} sent back card ${ev.card.id} ("${ev.card.title}"): ${ev.reason} Revise it with card_patch or post a better card.`;
   // Only a triage extension's return takes feedback, so only its notice asks for it.
-  return ev.extension ? `${notice} If this pushback was wrong, or right only in part, say so with card_triage_feedback, so the person can tune the gate.` : notice;
+  return ev.extension ? `${notice} If this pushback was wrong, or right only in part, say so with card_triage_feedback, so the person can tune the gate. Answer triage there and never in the card: the person did not see this notice, so the card must stand on its own and say nothing of it.` : notice;
 }
 
 /** What an integration tells the agent about advice that triage gave on a card it let through to the person. */
 export function describeAdvice(ev: Extract<AgentEvent, { type: 'advice' }>): string {
   // Advice comes only from a triage extension's pass, and the inbox records it as a pushback entry, so every advice
   // notice can take feedback. A return can come from the inbox page as well, which is why describeReturned checks.
-  return `${ev.by ?? 'Triage'} let card ${ev.card.id} ("${ev.card.title}") through to the person, with advice for this card and the next ones: ${ev.advice} The card is with the person now, so revise it with card_patch only if the advice changes what the person needs to decide. If this advice was wrong, or right only in part, say so with card_triage_feedback, so the person can tune the gate.`;
+  return `${ev.by ?? 'Triage'} let card ${ev.card.id} ("${ev.card.title}") through to the person, with advice for this card and the next ones: ${ev.advice} The card is with the person now, so revise it with card_patch only if the advice changes what the person needs to decide. If this advice was wrong, or right only in part, say so with card_triage_feedback, so the person can tune the gate. Answer triage there and never in the card: the person did not see this notice, so the card must stand on its own and say nothing of it.`;
 }
 
 /** What an integration tells the agent about a card the person sent it from the inbox page. It asks for no answer:
@@ -988,7 +1033,7 @@ export function describeCardFields(card: Card): string {
   return `\n\nIDs of version ${card.version}, which the answer repeats beside each value and the comment:\n${describeFields(fields)}`;
 }
 
-export function describeAnswer(card: Card, answer: Answer, imagePaths?: string[]): string {
+export function describeAnswer(card: Card, answer: Answer, imagePaths?: string[], capabilities: readonly Capability[] = CAPABILITIES): string {
   const lines: string[] = [];
   // Each value and the comment start with the ID of their field at the version the person answered. An answer to an
   // earlier version says so first, so the agent reads it against what that version asked.
@@ -1003,17 +1048,16 @@ export function describeAnswer(card: Card, answer: Answer, imagePaths?: string[]
   const late = answer.late;
   if (late) lines.push(`Late answer: you had already closed this card when the person sent this. You ${LATE_CLOSE[late.kind] ?? 'closed it'}, with the outcome "${late.outcome}". Act on it if it still matters, or post a new card that follows this one.`, '');
   if (card.questions?.length) lines.push(...questionLines(card, answer.values, Object.fromEntries(byName)));
-  card.approvals?.forEach((a, i) => {
-    const r = answer.approvalResults?.[i];
-    // Only a recorded send reads as sent: an answer with no result entry says nothing about the pane.
-    const done = late ? 'not sent, because the card was closed when the person answered'
-      : !answer.values[`approval_${i}`] ? 'not approved'
-      : r && 'sentAt' in r ? 'approved, and the inbox typed it into the pane as the person\'s message'
-      : r && 'error' in r ? `approved, but not sent: ${r.error}`
-      : r && 'sendingAt' in r ? 'approved, and the inbox is typing it into the pane now'
-      : 'approved, but the inbox recorded no send';
-    lines.push(`${tag(`approval_${i}`)}Approval ${i + 1} for pane ${a.pane}, "${a.text}": ${done}`);
-  });
+  // What each capability says of its fields. A field it speaks for is not read again as a plain value below.
+  const covered = new Set<string>();
+  for (const capability of capabilities) {
+    for (const field of capability.fields(card)) {
+      const line = capability.describe(card, field, answer);
+      if (line === undefined) continue;
+      covered.add(field);
+      if (line) lines.push(`${tag(field)}${line}`);
+    }
+  }
   // A secret_access field says whether the person granted it, never its value. One the answer leaves out was declined.
   const access = new Set(card.body === undefined ? [] : (() => { try { return secretAccesses(String(card.body)).map((f) => f.name); } catch { return []; } })());
   for (const name of access) {
@@ -1047,7 +1091,7 @@ export function describeAnswer(card: Card, answer: Answer, imagePaths?: string[]
     if (card.privileged?.includes(k) || card.otp?.includes(k)) continue;
     if (access.has(k) && !isSealed(v)) continue;
     if (card.questions?.length && /^q\d+(_comment)?$/.test(k)) continue;
-    if (card.approvals?.length && /^approval_\d+$/.test(k)) continue;
+    if (covered.has(k)) continue;
     // A sealed secret is never written out: the session opens it into a grant in memory.
     if (isSealed(v)) { lines.push(`${tag(k)}${k}: (sealed)`); continue; }
     // A check box or switch group answers with each item on or off, by the item names the agent gave.
