@@ -22,14 +22,15 @@ describe('the jobs that run the test suites', () => {
   it('runs the unit suite and the integration suite as separate jobs, on every system', () => {
     const unit = jobsRunning('test:unit');
     const integration = jobsRunning('test:integration');
-    assert.equal(unit.length, 2, 'the unit suite runs in the ubuntu and macOS job and in the Windows shards');
+    assert.equal(unit.length, 3, 'the unit suite runs in the ubuntu job, in the macOS shards and in the Windows shards');
     assert.equal(integration.length, 1, 'one job runs the integration suite');
     for (const [job, block] of jobs) {
       assert.ok(!(block.includes('npm run test:unit') && block.includes('npm run test:integration')),
         `${job} runs both suites, so the slower one decides whether the other gets a budget`);
     }
-    assert.match(unit[0]![1], /os: \[ubuntu-latest, macos-latest\]/, 'the first unit job covers ubuntu and macOS');
-    assert.match(unit[1]![1], /runs-on: windows-latest/, 'the sharded unit job covers Windows');
+    assert.match(unit[0]![1], /os: \[ubuntu-latest\]/, 'the first unit job covers ubuntu');
+    assert.match(unit[1]![1], /runs-on: macos-latest/, 'the first sharded unit job covers macOS');
+    assert.match(unit[2]![1], /runs-on: windows-latest/, 'the second sharded unit job covers Windows');
     assert.equal(integration.length, 1);
     for (const [job, block] of integration) {
       assert.match(block, /os: \[ubuntu-latest, macos-latest, windows-latest\]/, `${job} covers the three systems`);
@@ -91,6 +92,37 @@ describe('the jobs that run the test suites', () => {
 // Issue #379: the ubuntu cell of the integration job logged `ok 57 - your-attention secret age # SKIP age, age-keygen,
 // script or mkfifo is missing`, because its image holds no age, so the suite tested nothing there. The image installs
 // age, and a check reads the run's TAP report and fails the job when that suite skips again.
+describe('the macOS unit suite', () => {
+  const [job, shards] = jobsRunning('test:unit').find(([name]) => name === 'test-unit-macos') ?? ['', ''];
+
+  it('splits into a stable number of shards that each take a name of their own', () => {
+    assert.ok(job, 'no job shards the macOS unit suite');
+    assert.match(line(shards, 'name'), /^test \(unit, macos-latest\) shard \$\{\{ matrix\.shard \}\}\/2$/, 'each shard is named by its number out of two');
+    assert.match(shards, /shard: \[1, 2\]/, 'the shard count is the same on every run');
+    assert.match(shards, /YOUR_ATTENTION_SHARD: \$\{\{ matrix\.shard \}\}\/2/, 'the runner is told which shard it runs');
+  });
+
+  it('reports under the context the ruleset requires, and only when every shard passed', () => {
+    const gate = jobs.find(([name]) => name === 'test-unit-macos-gate')?.[1] ?? '';
+    assert.equal(line(gate, 'name'), 'test (unit, macos-latest)', 'the gate carries the required macOS context');
+    assert.equal(line(gate, 'needs'), 'test-unit-macos', 'the gate depends on every shard');
+    assert.equal(line(gate, 'if'), 'always()', 'the gate is skipped when a shard fails, so it cannot report it');
+    assert.match(commands(gate), /test "\$\{\{ needs\.test-unit-macos\.result \}\}" = success/, 'the gate has no step that fails on a failed shard');
+  });
+
+  it('proves the secret age suites ran in some shard, because a shard holds only some of the files', () => {
+    const gate = jobs.find(([name]) => name === 'test-unit-macos-gate')?.[1] ?? '';
+    assert.match(commands(shards), /uses: \.\/\.github\/actions\/setup-age\n/, 'a shard without age would skip the passphrase tests');
+    assert.match(commands(shards), /--test-reporter=tap --test-reporter-destination=.*unit\.tap/, 'a shard writes no TAP report, so nothing can read whether a suite skipped');
+    assert.match(commands(shards), /uses: actions\/upload-artifact@[0-9a-f]{40}[\s\S]*unit-tap-macos-\$\{\{ matrix\.shard \}\}/, 'a shard does not keep its report for the gate');
+    // Artifacts belong to the whole run and v4 refuses a name that exists, so `gh run rerun --failed` would fail this upload
+    // on a shard that passed before. The gate's pattern then still finds one report per shard.
+    assert.match(commands(shards), /unit-tap-macos-\$\{\{ matrix\.shard \}\}[\s\S]*?overwrite: true/, 'a rerun of a failed shard conflicts with the report of the first attempt');
+    assert.match(commands(gate), /uses: actions\/download-artifact@[0-9a-f]{40}/, 'the gate does not read the reports of the shards');
+    assert.match(commands(gate), /scripts\/require-suites\.ts .*unit\.tap" "reading an age file" "the age source"/, 'no step fails the macOS unit check when an age suite skips or never ran');
+  });
+});
+
 describe('the secret age suites run on ubuntu and macOS rather than skipping', () => {
   const integration = jobsRunning('test:integration')[0]![1];
   const unit = jobsRunning('test:unit')[0]![1];
