@@ -907,3 +907,15 @@
   .send-dialog .agent-compose-actions { position: sticky; bottom: -16px; margin: 0 -16px -16px; padding: 12px 16px 16px; background: var(--panel); border-top: 1px solid var(--line); }
   .send-dialog .agent-compose-actions .btn { flex: 1 1 0; min-height: 44px; padding: 10px 16px; }
 }
+  /* A link's preview, beside the link and above the page. */
+  .link-preview { position: fixed; z-index: 30; box-sizing: border-box; width: min(380px, calc(100vw - 16px)); padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); box-shadow: 0 6px 24px rgba(0, 0, 0, .28); font-size: calc(13px * var(--text-scale)); line-height: 1.45; overflow-wrap: anywhere; }
+  .link-preview a { color: var(--accent); }
+  .link-preview-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+  .link-preview-state { flex: none; border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; color: var(--muted); }
+  .link-preview-state[data-state="open"] { color: var(--ok); background: var(--ok-bg); border-color: transparent; }
+  .link-preview-state[data-state="merged"] { color: var(--info); background: var(--info-bg); border-color: transparent; }
+  .link-preview-state[data-state="closed"] { color: var(--bad); background: var(--bad-bg); border-color: transparent; }
+  .link-preview-title { font-weight: 600; margin: 4px 0; }
+  .link-preview-line { color: var(--muted); }
+  .link-preview-labels { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
+  .link-preview-labels span { border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; }

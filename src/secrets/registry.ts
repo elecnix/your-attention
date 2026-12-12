@@ -98,11 +98,11 @@ export function originFolder(origin: string | undefined): string {
   }
 }
 
-interface Loaded { name: string; builtin: boolean; source?: SecretSource & { stop?(): void }; problem?: string }
+interface Loaded { name: string; builtin: boolean; unattended?: boolean; source?: SecretSource & { stop?(): void }; problem?: string }
 
 /** One entry in its form, or the reason it cannot load. */
 function loadEntry(entry: SourceEntry, options: RegistryOptions): Loaded {
-  const loaded = { name: entry.name, builtin: false };
+  const loaded = { name: entry.name, builtin: false, ...(entry.unattended === true ? { unattended: true } : {}) };
   try {
     // What the entry lacks comes first, then what its origin names on this computer.
     if (entry.form === 'stdio' && (!Array.isArray(entry.command) || entry.command.length === 0 || !entry.command.every((w) => typeof w === 'string'))) {
@@ -162,7 +162,7 @@ export function loadSecretSources(options: RegistryOptions): SecretSources & { c
   }
 
   const info = (s: Loaded, status: SourceInfo['status'], reason?: string): SourceInfo =>
-    ({ instance: options.instance, name: s.name, builtin: s.builtin, status, ...(reason ? { reason } : {}) });
+    ({ instance: options.instance, name: s.name, builtin: s.builtin, status, ...(reason ? { reason } : {}), ...(s.unattended ? { unattended: true } : {}) });
 
   /** Each source with its detected status. A source that throws or hangs reads as an error. */
   async function detectAll(): Promise<{ s: Loaded; detected: SourceInfo }[]> {

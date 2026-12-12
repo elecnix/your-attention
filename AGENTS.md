@@ -161,6 +161,14 @@ flowchart TB
   CLIENT -- "POST /v1/secrets/id/open: a public key, for a live source-backed record" --> INBOX
   INBOX -- "hand-on: the source seals it again to that key, and the inbox re-checks the record" --> SRC
   SRC -- "the value, sealed to the card's public key" --> INBOX
+  subgraph PREVIEW["your own inbox's serve process: memory only"]
+    PV["the Linear API key, and each link preview for 90 seconds"]
+  end
+  APIS(("GitHub, as this computer's gh is signed in, and Linear"))
+  INBOX -- "POST /v1/previews, owner only: the links of the card on screen" --> PV
+  SRC -- "the Linear key, from a source the person marked unattended, sealed to a key serve made" --> PV
+  PV -- "the repository and number, or the ticket id, of each link" --> APIS
+  APIS -- "title, state and the other preview fields" --> PV
   INBOX -- "agent stream: the sealed grant, which only the posting session opens" --> CLIENT
   INBOX -- "agent stream: a sent card's images, each a URL with a ticket that answers for 15 minutes" --> CLIENT
   CLIENT -- "GET /v1/send-images/id/image?ticket=: the bytes that URL buys, no token needed" --> INBOX
@@ -203,6 +211,7 @@ flowchart TB
   INBOX -- "POST /v1/otp/redeem by the posting session: one code, sealed to the card's key" --> GR
 ```
 
+- A [link preview](SPEC.md#link-previews) is read with the credentials of the inbox's computer, for the owner alone, so an agent can't use the inbox to read GitHub or Linear, although the links come from its card. The inbox keeps each answer in memory for 90 seconds, and writes none to storage or its log. It reads the Linear key from a secret source only when the person marked that source unattended.
 - pi and Claude Code refuse a command that reads a name their session asked for on a card, while no live grant holds that name, and the refusal reports the card and its purpose. opencode doesn't refuse one yet, and a session there reads the sentence about the grant alone. A command that ran with the variable empty would fail as the tool's own authentication error, which sends its reader after the wrong problem.
 - A sealed hosted inbox holds K in the memory of its object only, and storage, logs and telemetry never get it. The object opens each row when a request reads it and writes each change sealed within the call, and when it sleeps it drops K with every opened row. A locked inbox answers 428 to a route that needs content and keeps its sockets, while its alarm only purges. Every client keeps K, so a revoked token keeps the key it had. [SPEC.md](SPEC.md#a-sealed-hosted-inbox) holds the details.
 - The inbox stores a hash of each token, never the token. Only the machine or tab named in its box holds the secret.

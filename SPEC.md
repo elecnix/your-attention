@@ -678,6 +678,8 @@ A Node module may also export `setup(settings)`, which the inbox calls once with
 {"kind": "secret", "name": "team", "form": "node", "origin": "file:///home/me/your-attention-secret-team", "settings": {"vault": "Team"}}
 ```
 
+An entry may set `"unattended": true`, which says that the source releases a secret without asking the person. The inbox reads a secret for itself, such as the Linear key of [Link previews](#link-previews), only from such a source. The built-in `age` source always needs the person, so it can't be unattended. Each entry of `sources` in a lookup then has `unattended: true`.
+
 The built-in sources answer first, then the entries in the order of the file. An entry that can't load, such as one with an `https:` origin or without a `command` for the stdio form, appears in the list with `status: "error"` and the reason. A command that changes the file reads it first, and while a line doesn't parse it doesn't change the file and names that line, because its rewrite would drop the line. The built-in `age` source doesn't need an entry, and turns on when it detects its identity file. Its entry, when present, holds its settings: `{"kind": "secret", "name": "age", "builtin": true, "settings": {"dirs": ["~/.secrets"]}}`.
 
 ```sh
@@ -1865,6 +1867,47 @@ The open card marks each match it draws with the fill of the queue's `<mark>`, i
 A card that brings its own HTML keeps its marks outside the frame. The frame runs with `sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"`, without `allow-same-origin`, under `default-src 'none'`, so the page cannot read the frame's text and the search never reaches inside it. Sending the query into the frame would hand the person's words to the agent's own script, so the page does not.
 
 Command+K on a Mac and Control+K elsewhere focus the field and select its text, from anywhere on the page. Focus mode hides the field, so there the key ends focus mode as Escape does, with the card still on screen, and then focuses the field and selects its text. The page takes the key in both modes, so the browser's own Control+K never runs. The open card's fields keep their text. The other modifier does nothing here, because Control+K deletes to the end of the line in a Mac text field. Escape clears the field and gives focus back. The terminal client has no search field yet.
+
+## Link previews
+
+A card links to pull requests, issues and tickets, and the person often wants to know where each one stands before they answer. The page shows that beside the link. The data is private, so a machine client reads it with the credentials of its own computer, and neither the page nor the inbox gets them.
+
+### The route
+
+`POST /v1/previews {links}` takes at most 50 addresses, and answers `{previews}`, one entry for each address that has a preview. It takes the owner's token alone, so an agent or extension token gets 403 and can't use the inbox to read GitHub or Linear. More than 50 links, or a list that holds anything but text, answers 400.
+
+An address has a preview when it is one of these, with or without a further path, query or fragment:
+
+- `https://github.com/<owner>/<repo>/pull/<number>`
+- `https://github.com/<owner>/<repo>/issues/<number>`
+- `https://linear.app/<workspace>/issue/<ticket id>`
+
+The inbox keeps each answer in memory for 90 seconds, and sends the addresses it has no answer for to its machine client in one batch. It never writes an answer to storage or to its log, and a failure logs only the class of the error. An address is left out of `previews` when no client reads its kind, or the client failed.
+
+### The answer
+
+Each entry has the fields of one kind, and the inbox drops any other field and cuts each string to the length below. A client draws every string as text, never as HTML. `updated` is in milliseconds, and a field with no value is left out.
+
+| `kind` | Fields |
+| -- | -- |
+| `pull` | `repository` (140), `number`, `title` (200), `state` (`open`, `draft`, `merged` or `closed`), `author` (60), `base` and `head` (120), `checks` `{state, passed, failed, pending}` with `state` `passing`, `failing` or `pending`, `review` (30), `updated` |
+| `issue` | `repository`, `number`, `title`, `state` (`open` or `closed`), `author`, `labels` (10 of 50), `assignees` (10 of 60), `comments`, `updated` |
+| `linear` | `identifier` (40), `title`, `state`, the name of the workflow state (60), `assignee` (60), `priority` (30), `updated` |
+| none | `unavailable` (120), such as `not found` or `no access` |
+
+A pull request with no checks has no `checks`. `passed` counts successful, neutral and skipped checks. `failed` counts those that failed, timed out, were cancelled or need an action, and `pending` counts the rest.
+
+### The built-in client
+
+`your-attention serve` includes a client for its own computer. It reads GitHub with `gh api graphql`, as `gh` is signed in there, and puts the GitHub links of a batch in one query. The query goes to `gh` on standard input, so no link shows in the process list. It reads Linear's GraphQL API with one query for the tickets of a batch. It sends one request at a time to each.
+
+Built-in Linear previews need a Linear API key on the inbox's computer. The client takes `LINEAR_API_KEY` from the environment of `serve`, or else from a [secret source](#secret-sources) that holds a secret of that name and is marked [unattended](#configuring-sources). It doesn't ask any other source for the value, because a release there may wait for the person's fingerprint. The service unit that `your-attention` writes doesn't contain the key. With no key, Linear links have no preview, and the inbox logs one line that says so. A ticket link of another workspace than the key's reads `no access`.
+
+The hosted inbox has no built-in client, so its links open without a preview.
+
+### The page
+
+When a card opens, the page requests the previews of its links and of its `pullRequests`, so they are there before the pointer is. After 400 milliseconds of hover on a link, or on keyboard focus, the preview shows from what the page already has. The page then requests that link again, and replaces the preview in place when the answer differs. Tab moves from the link into the preview's own links. The preview closes when the pointer leaves both the link and the preview, or on Escape. A touch doesn't open it, and a link whose answer is `unavailable` shows no preview. A link inside a card's own HTML frame has none either.
 
 ## Discovery
 

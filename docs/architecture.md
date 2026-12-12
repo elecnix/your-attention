@@ -55,7 +55,7 @@ Every feature the system has today is one of these, or a combination of two.
 | **Session** | an agent id under a credential, with a presence row | which connections receive what. A card has one session at a time, and a move changes it |
 | **Outbox** | everything the inbox owes a session, kept until acknowledged | delivery, repeats, acknowledgments, dead letters |
 | **Capability** | a widget whose answer acts | its check at post time, its act inside the answer, what observers may see, what a close takes back |
-| **Machine** | a paired client on one computer that acts there for the inbox | starting a session, typing an approval, and later any act that needs that computer |
+| **Machine** | a paired client on one computer that acts there for the inbox | starting a session or typing an approval. Reading a link preview is one too, as any later act that needs that computer will be |
 
 People often ask about three things that the table deliberately leaves out.
 

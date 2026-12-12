@@ -523,6 +523,12 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     }
     if (method === 'POST' && a === 'archive' && !b) return json(inbox.archive(me));
     if (method === 'POST' && a === 'sign-in-codes' && !b) return json(inbox.createSignInCode(me), 201);
+    // The person's alone, so an agent cannot use the inbox to read GitHub or Linear.
+    if (method === 'POST' && a === 'previews' && !b) {
+      owner();
+      const body = (await readJson<{ links?: unknown } | null>(req)) ?? {};
+      return json({ previews: await inbox.previews.read(body.links) });
+    }
     if (method === 'GET' && a === 'addresses' && !b) { owner(); return json({ addresses: options.networkAddresses?.() ?? [] }); }
     if (method === 'POST' && a === 'focus' && !b) {
       owner();

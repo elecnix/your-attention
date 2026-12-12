@@ -10,6 +10,7 @@ import { sweepNotices } from './push.js';
 import { TemplatesLink } from './saved-view.js';
 import { cardDetails, linkIds, linkLookup, ownLinkIds, summaryOutcome } from './details.js';
 import { highlightParts, matchCard, searchTerms } from './search.js';
+import { LinkPreviews } from './link-previews.js';
 import { clearCardHighlight, highlightCard } from './card-highlight.js';
 import { arrivals, notifiable, readFocusMode, releaseNotice } from './focus.js';
 import { IS_MAC, bindCardStepKeys, bindSkipKey, inField } from './shortcuts.js';
@@ -1222,6 +1223,7 @@ export function App() {
         // On a phone the queue sits below the card, so a button above the card says how many wait and jumps there.
         main && pending.length > 0 && h('button', { type: 'button', className: 'btn to-queue', onClick: () => document.querySelector('.queue')?.scrollIntoView({ behavior: 'smooth' }) }, `${pending.length} waiting · show the queue`),
         main)),
+    h(LinkPreviews, { card: current }),
     sendTo && h(AgentMessageDialog, {
       agent: sendTo.agent, name: sendTo.name,
       onClose: () => setSendTo(null),
