@@ -366,8 +366,11 @@ switch (command) {
     // The secret sources of this computer, as its home configures them: the inbox routes each lookup and each release to them.
     const { instanceName, loadSecretSources } = await import('./secrets/registry.ts');
     const secretSources = loadSecretSources({ home: homeDir(), instance: instanceName() });
+    // Link previews read GitHub with this computer's gh, and Linear with its key.
+    const { builtinPreviews } = await import('./node/previews.ts');
+    const previews = builtinPreviews({ home: homeDir(), log: (line) => console.error('[your-attention]', line) });
     // A start that fails, such as on a port another process holds, closes the sources it loaded before it exits.
-    const server = await serve({ port: Number(values.port), host: String(values.host), mdns: !values['no-mdns'], relay: values.relay ? { url: values.relay, key: relayKey } : undefined, onShutdown: () => void stop(), secretSources, ...(process.stdin.isTTY && process.stderr.isTTY ? { ask: askYesNo } : {}) })
+    const server = await serve({ port: Number(values.port), host: String(values.host), mdns: !values['no-mdns'], relay: values.relay ? { url: values.relay, key: relayKey } : undefined, onShutdown: () => void stop(), secretSources, previews, ...(process.stdin.isTTY && process.stderr.isTTY ? { ask: askYesNo } : {}) })
       .catch((e: unknown) => { secretSources.close(); throw e; });
     process.on('SIGINT', stop);
     process.on('SIGTERM', stop);
