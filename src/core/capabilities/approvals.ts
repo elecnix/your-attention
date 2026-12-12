@@ -26,10 +26,6 @@ function failure(error: string): string {
   return 'the inbox could not type it';
 }
 
-/** Text as a label is compared with a sentence: in one Unicode form, without the characters that draw nothing, without
- * case, and with each run of space as one. A letter of another script that looks the same still differs. */
-const folded = (text: string): string => text.normalize('NFKC').replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '').replace(/\s+/g, ' ').trim().toLowerCase();
-
 /** What herdr said about a pane, as short strings, or undefined when it said nothing. */
 function cleanPlace(place: unknown): ApprovalPlace | undefined {
   if (!place || typeof place !== 'object') return undefined;
@@ -176,14 +172,8 @@ export const approvals: Capability = {
     const a = card.approvals[i];
     if (!a) return '';
     const r = answer.approvalResults?.[i];
-    // The label is the agent's words too, so it is quoted and attributed. One that holds a sentence, or is part of one,
-    // is left out, since a part of the sentence reads as the person's speech as well as the whole does.
-    const label = a.label ? folded(a.label) : '';
-    const spoken = [card, ...(card.history ?? [])].flatMap((c) => c.approvals ?? []).some((x) => {
-      const sentence = folded(x.text);
-      return label.includes(sentence) || sentence.includes(label);
-    });
-    const named = label && !spoken ? ` (your label: ${JSON.stringify(a.label)})` : '';
+    // The line holds neither the sentence nor the label, both the agent's words: the channel may type it into the pane,
+    // and a model could read them there as the person speaking. No string comparison would keep a label safe.
     // Only a recorded send reads as sent: an answer with no result entry says nothing about the pane.
     const done = answer.late ? 'not sent, because the card was closed when the person answered'
       : !answer.values[field] ? 'not approved'
@@ -191,7 +181,7 @@ export const approvals: Capability = {
       : r && 'error' in r ? `approved, but not sent: ${failure(r.error)}`
       : r && 'sendingAt' in r ? 'approved, and the inbox is typing it into the pane now'
       : 'approved, but the inbox recorded no send';
-    return `Approval ${i + 1} for pane ${a.pane}${named}: ${done}.`;
+    return `Approval ${i + 1} for pane ${a.pane}: ${done}.`;
   },
 
   // A sentence typed into a pane cannot be taken back, and one not typed yet is already on its way.
