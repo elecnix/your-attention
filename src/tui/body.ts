@@ -82,6 +82,8 @@ export interface BodyContext {
   secrets: Map<string, string>;
   /** Each secret_access field the card draws, by field name: its candidates, and what the person chose there. */
   access: Map<string, { candidates: AccessCandidate[]; choice(): AccessChoice }>;
+  /** Draws what the view puts after the card's content, just before its answer form: the last part of the card. */
+  beforeAnswer?(): void;
   /** A button was pressed. `validated` is false when a rule stopped it. */
   onAction(action: Action, form: string | undefined): void;
   /** The address of this card on the page, for what the terminal cannot draw. */
@@ -164,6 +166,7 @@ export class BodyRenderer {
   private rules = new Map<string, Rule[]>();
   private counter = new Map<string, number>();
   private indent = 0;
+  private root: ElementNode | undefined;
 
   constructor(doc: Doc, ctx: BodyContext) {
     this.doc = doc;
@@ -192,6 +195,7 @@ export class BodyRenderer {
       this.fallback('body', result.meta.errors[0]?.message);
       return;
     }
+    this.root = result.root;
     this.node(result.root, undefined);
   }
 
@@ -201,9 +205,15 @@ export class BodyRenderer {
     const doc = this.doc;
     switch (n.typeName) {
       case 'Card':
-      case 'Carousel':
-        els(p['children']).forEach((c, i) => { if (i) doc.gap(); this.node(c, form); });
+      case 'Carousel': {
+        const children = els(p['children']);
+        children.forEach((c, i) => {
+          if (i) doc.gap();
+          if (n === this.root && i === children.length - 1) this.ctx.beforeAnswer?.();
+          this.node(c, form);
+        });
         return;
+      }
       case 'CardHeader':
         if (str(p['title'])) doc.para(inlineSpans(str(p['title']), this.ctx.md, s.title), { first: this.pad() });
         if (str(p['subtitle'])) doc.para(inlineSpans(str(p['subtitle']), this.ctx.md, s.dim), { first: this.pad() });

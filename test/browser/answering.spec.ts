@@ -25,7 +25,7 @@ test('the person picks an option, adds a comment, and the agent receives both at
   await expect(page.locator('.pill.small.on')).toHaveText('Agent listening');
   // No triage extension is connected here, so the header badge says so, in grey, at dot size.
   await expect(page.locator('.triage-dot')).toHaveClass(/tone-none/);
-  await expect(page.locator('.triage-dot')).toHaveAttribute('title', /^Not triaged/);
+  await expect(page.locator('.triage-mark')).toHaveAttribute('title', /^Not triaged/);
   const dot = await page.locator('.triage-dot').boundingBox();
   expect(dot?.width).toBeLessThanOrEqual(18);
   expect(dot?.height).toBeLessThanOrEqual(18);

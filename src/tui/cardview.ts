@@ -1,9 +1,10 @@
 // The card on screen, drawn as the page draws it: its meta line, where it comes from, the agent's replies, your
-// answer, the title, the text as Markdown, the recommendation, the files, what changed, the form, and the receipt.
+// answer, the title, the text as Markdown, the recommendation, the files, the body, what changed and what triage pushed
+// back on, the answer form, and the receipt.
 // A recommendation that names an option shows inside that option instead.
 // Each interactive part is a Tab stop. Broadcast and HTML cards get forms in OpenUI Lang too, so one renderer draws
 // every card.
-import { accessValue, answerValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, questionRecommendations, recommendedOptions, sealedNowhere } from '../../web/answers.js';
+import { FEEDBACK_WORD, accessValue, answerValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, questionRecommendations, recommendedOptions, sealedNowhere } from '../../web/answers.js';
 import { cardAge } from '../../web/age.js';
 import { startLine } from '../../web/start-line.js';
 import { CLOSED_LABEL, STATE_LABEL, agentName, attribution, pickerName, presenceOf, reassignments, waitingAnswer, type InboxState, type Queue } from '../../web/queue.js';
@@ -335,7 +336,15 @@ export class CardView {
       for (const f of card.attachments) this.file(doc, f, md);
       linkStops();
     }
-    this.changes(doc, toggle);
+    // What the inbox knows about the card goes after its content, so nothing splits the text from the body.
+    let inboxDrawn = false;
+    const inboxParts = (): void => {
+      if (inboxDrawn) return;
+      inboxDrawn = true;
+      this.changes(doc, toggle);
+      this.pushback(doc, toggle);
+      doc.gap();
+    };
 
     doc.gap();
     if (card.html !== undefined) {
@@ -350,6 +359,7 @@ export class CardView {
       address: this.host.address(card.id),
       otpHolder: card.otpHolder,
       nowhere: sealedNowhere(card) ?? undefined,
+      beforeAnswer: inboxParts,
       onAction: (action) => this.host.act(this, action),
       recommended: {
         ...Object.fromEntries(Object.entries(questionRecommendations(card)).map(([name, values]) => [name, { values }])),
@@ -367,11 +377,13 @@ export class CardView {
     }
 
     const result = parse(terminalSource(card.bodyFallback ? { ...card, body: card.bodyFallback.body } : card, s.cards, onlineAgents(s), s.presence));
-    if (!result) doc.para([{ text: 'Loading the form…', style: st.dim }]);
+    if (!result) { inboxParts(); doc.para([{ text: 'Loading the form…', style: st.dim }]); }
     else {
       this.renderer = new BodyRenderer(doc, ctx);
       this.renderer.render(result);
       for (const name of this.secrets.keys()) this.everSecret.add(name);
+      // A body that drew no parts of its own to put them between gets them after it.
+      inboxParts();
       linkStops();
     }
 
@@ -496,6 +508,27 @@ export class CardView {
         ? r.words.map(([w, marked]) => ({ text: sanitize(w), style: marked && w.trim() ? { ...style, bold: true, underline: true } : style }))
         : [{ text: sanitize(r.text), style }];
       doc.para([{ text: sign, style }, ...words, ...(r.undone ? [{ text: ' (added after the proposal)', style: st.dim }] : [])]);
+    }
+  }
+
+  /** Each time triage pushed back on the card, the reason it gave and what the agent said about it, behind a toggle. */
+  private pushback(doc: Doc, toggle: (id: string, label: string) => boolean): void {
+    const { s: st } = this.host.theme;
+    const list = this.card.pushback ?? [];
+    if (!list.length) return;
+    const answered = list.filter((p) => p.feedback).length;
+    doc.gap();
+    if (!toggle('meta:pushback', `Triage pushback (${list.length})${answered ? `, agent feedback on ${answered}` : ''}`)) return;
+    const indent = { first: [{ text: '  ' }], rest: [{ text: '  ' }] };
+    const deeper = { first: [{ text: '    ' }], rest: [{ text: '    ' }] };
+    for (const p of list) {
+      doc.para([{ text: `Version ${p.version}: ${sanitize(p.by)} ${p.kind === 'advice' ? 'passed it with advice' : 'sent it back'} at ${time(p.at)}`, style: st.bold }], indent);
+      doc.para([{ text: sanitize(p.reason) }], indent);
+      const f = p.feedback;
+      if (!f) { doc.para([{ text: 'No feedback from the agent on this one.', style: st.dim }], deeper); continue; }
+      doc.para([{ text: `The agent ${FEEDBACK_WORD[f.verdict]} at ${time(f.at)}`, style: st.dim }], deeper);
+      if (f.comment) doc.para([{ text: sanitize(f.comment) }], deeper);
+      for (const x of f.findings ?? []) doc.para([{ text: `${x.index !== undefined ? `Finding ${x.index}` : `"${sanitize(x.quote ?? '')}"`}: ${FEEDBACK_WORD[x.verdict]}${x.comment ? `. ${sanitize(x.comment)}` : ''}` }], deeper);
     }
   }
 

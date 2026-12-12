@@ -574,6 +574,9 @@ export function pushbackKey(p) {
   return `${p.version}:${p.at}:${p.kind}:${p.by}`;
 }
 
+/** How the page and the terminal client word an agent's verdict on a triage pushback. */
+export const FEEDBACK_WORD = { agree: 'agrees', disagree: 'disagrees', partly: 'partly agrees' };
+
 export function changeSteps(card) {
   const versions = [...(card.history || []), card];
   const steps = [];
