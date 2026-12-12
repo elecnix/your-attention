@@ -765,7 +765,7 @@ describe('the example triage agent reads its local config', () => {
     assert.ok(fence.includes('never ask for a fact the card says nobody has'), 'evidence the card says does not exist is not asked for');
     assert.ok(fence.includes('A link to another card, a pull request, a ticket or a page is not such a reference'), 'a link is not a session reference');
     assert.ok(fence.includes('begins with the kind of card you found'), 'the rationale names the kind, so the rulings log shows it');
-    assert.ok(fence.includes('On an information card, which has no steps, start each question with "[I]"'), 'a question on an information card has its own tag');
+    assert.ok(fence.includes('On an information card, start each question with "[I]"'), 'a question on an information card has its own tag');
   });
 });
 
