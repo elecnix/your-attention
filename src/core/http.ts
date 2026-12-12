@@ -949,7 +949,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
           return json(publicCard(inbox.reassign(me, b, body ?? {})));
         case 'hand-over':
           // The person hands the card itself to an agent they pick, which takes it and its answer.
-          return json(publicCard(inbox.handOver(me, b, body ?? {})));
+          // With `answer`, the card takes what the person filled in with it.
+          return json(publicCard(body?.['answer'] === undefined ? inbox.handOver(me, b, body ?? {}) : await inbox.handOverWithAnswer(me, b, body)));
         case 'forward':
           // The person forwards a copy of the card to an agent they pick, with the note they write. The card stays with
           // its own agent, which keeps its answer, and nothing tells it the card moved, because nothing moved.

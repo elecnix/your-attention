@@ -889,6 +889,15 @@ export interface SentCard {
   /** On a copy the person forwarded: the card it carries, which stays with its own agent. The copy names it in its text
    * too, so a session that reads nothing else still finds the card the person meant. */
   forwardOf?: { id: string; agent: string; title: string };
+  /** On a copy the person forwarded with their answer: the card as it was answered, and that answer, so the session reads
+   * both as the agent that wrote the card does. Images the person pasted are on the copy itself. */
+  answered?: ForwardedAnswer;
+}
+
+/** The answer a forwarded copy carries, with the card its fields and questions are read against. */
+export interface ForwardedAnswer {
+  card: Card;
+  answer: Answer;
 }
 
 export type AgentEvent =
@@ -909,7 +918,7 @@ export type AgentEvent =
   | { type: 'advice'; id: string; card: Card; advice: string; by: string; pushback?: string }
   /** A card the person sent to this agent, as the panel in the page sends it. `forwardOf` is on a copy the person
    * forwarded: the card it carries, which stays with its own agent. */
-  | { type: 'card'; id: string; card: Card; sentAt: number; forwardOf?: { id: string; agent: string; title: string } }
+  | { type: 'card'; id: string; card: Card; sentAt: number; forwardOf?: { id: string; agent: string; title: string }; answered?: ForwardedAnswer }
   /** The person revoked the grant of a secret_access field. `case` is the grant's case id. An inbox keeps a revoke for
    * an agent with no open stream, and sends it first when one opens. */
   | { type: 'revoke'; id: string; card: Card; field: string; case: string }
