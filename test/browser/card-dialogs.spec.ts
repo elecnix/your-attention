@@ -167,6 +167,59 @@ test('a card whose agent retired with no living ancestor says No agent left', as
   await expect(pill).toHaveAttribute('title', /^No agent left: key-rotation retired, and no agent above it is alive\./);
 });
 
+// The content block holds what the agent wrote, and the answer area below it holds everything the person fills in.
+const APPROVAL = { pane: 'w7:p3', text: 'Yes, push the tag v1.2.0.', label: 'Push the tag' };
+
+/** The order, from the top of the card pane, of the parts found by these selectors. */
+async function tops(page: Page, ...selectors: string[]) {
+  const ys: number[] = [];
+  for (const s of selectors) ys.push((await focus(page).locator(s).first().boundingBox())!.y);
+  return ys;
+}
+
+for (const [size, viewport] of [['laptop', { width: 1280, height: 900 }], ['phone', { width: 390, height: 844 }]] as const) {
+  test(`at ${size} width in dark mode, the approvals sit after the body and before the comment`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.setViewportSize(viewport);
+    await inbox.agent.post({
+      id: 'approve', agent: 'claude:s-approve', title: TITLE, priority: 'now', body: BODY, approvals: [APPROVAL],
+      text: 'The tag is ready.', attachments: [{ src: `data:text/markdown;base64,${Buffer.from('Export in two passes.').toString('base64')}`, name: 'plan.md' }],
+    });
+    await inbox.openCard(page, TITLE);
+    await expect(focus(page).locator('.approval')).toBeVisible();
+    await shot(page, `approvals-${size}`);
+    const ys = await tops(page, '.attachments', 'text=The body explains', 'text=Friday', '.approval', 'textarea[placeholder="Anything to add?"]');
+    expect(ys).toEqual([...ys].sort((a, b) => a - b));
+    await expect(focus(page).locator('.approval')).toHaveCount(1);
+    await focus(page).getByRole('button', { name: 'Approve', exact: true }).click();
+    await expect(focus(page).getByRole('button', { name: 'Approved' })).toHaveAttribute('aria-pressed', 'true');
+    await focus(page).getByRole('button', { name: 'Send answer' }).click();
+    await expect.poll(async () => (await inbox.state()).answers['approve']?.values['approval_0']).toBe(true);
+  });
+}
+
+test('on a card with options, and one with its own HTML, the approvals sit just before the comment', async ({ page }) => {
+  await inbox.agent.post({ id: 'opts', agent: 'claude:s-opts', title: 'Push the release tag?', priority: 'now', options: [{ id: 'a', label: 'Push now' }], approvals: [APPROVAL] });
+  await inbox.agent.post({ id: 'page', agent: 'claude:s-page', title: 'Read the page', priority: 'now', html: '<p>A page of its own.</p>', approvals: [APPROVAL] });
+  await inbox.openCard(page, 'Push the release tag?');
+  await expect(focus(page).locator('.approval')).toHaveCount(1);
+  let ys = await tops(page, 'text=Push now', '.approval', 'textarea[placeholder="Anything to add?"]');
+  expect(ys).toEqual([...ys].sort((a, b) => a - b));
+  await page.locator('.q', { hasText: 'Read the page' }).click();
+  await expect(focus(page).locator('.html-answer .approval')).toHaveCount(1);
+  ys = await tops(page, 'iframe.html-card, .html-gate', '.approval', '.html-answer textarea');
+  expect(ys).toEqual([...ys].sort((a, b) => a - b));
+});
+
+test('a consultation pill says two words, with its sentence on hover', async ({ page }) => {
+  await inbox.agent.post({ id: 'asked', agent: 'claude:s-ask', title: 'Ship it?' });
+  inbox.putPresence({ agent: 'claude:s-ask', online: false, lastSeen: Date.now(), consulting: true });
+  await inbox.openCard(page, 'Ship it?');
+  const pill = head(page).locator('.pill.consult');
+  await expect(pill).toHaveText('In consultation');
+  await expect(pill).toHaveAttribute('title', 'Open as a consultation, which never takes the answer: it waits until this session reconnects');
+});
+
 test.describe('on a phone', () => {
   const { defaultBrowserType: _webkit, ...iphone } = devices['iPhone 15'];
   test.use({ ...iphone, viewport: { width: 390, height: 844 }, colorScheme: 'dark' });

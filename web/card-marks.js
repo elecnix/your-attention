@@ -61,7 +61,8 @@ export function CardMarks({ card, loaded }) {
 export function PresencePill({ pres }) {
   const [whole, setWhole] = React.useState(false);
   const [tone, sentence] = pres;
-  const label = sentence.split(':')[0];
+  // A consultation's sentence has no short label before a colon, so the page gives it one.
+  const label = tone === 'consult' ? 'In consultation' : sentence.split(':')[0];
   if (label === sentence) return h('span', { className: `pill small ${tone}` }, sentence);
   return h(React.Fragment, null,
     h('button', { type: 'button', className: `pill small presence-pill ${tone}`, title: sentence, 'aria-expanded': whole, onClick: () => setWhole(!whole) }, label),

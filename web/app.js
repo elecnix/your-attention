@@ -3,7 +3,7 @@
 import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api, h, notify, report, store, time, unlockToken, withUnlock } from './env.js';
 import { PasskeyForm, PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
-import { ImageZoomHost, ResumeSetting, StartLine, OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardHeader, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardView, ClosedCard, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, waitingAnswer } from './components.js';
+import { ImageZoomHost, ResumeSetting, StartLine, OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardHeader, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardView, ClosedCard, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, hasCommentField, formValues, presenceOf, recommendedOptions, waitingAnswer } from './components.js';
 import { CardMarks, PresencePill } from './card-marks.js';
 import { after, agentName, beside, buildQueue, drawnCards, groupByFits, handedOver, movePin, notifies, reassignments, samePin, SECTION_ID, withMoves } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
@@ -1076,6 +1076,13 @@ export function App() {
     const recommendationText = (text) => h(LinkedText, { ...links, text, diagrams: current.kind !== 'system', files: current.localFiles ? current.id : undefined });
     // A body's prose draws as the card's text does, and keeps the heading levels it writes, as a body always drew them.
     const proseText = (text) => h(LinkedText, { ...links, text, diagrams: current.kind !== 'system', files: current.localFiles ? current.id : undefined, headings: 0 });
+    // Approvals are the person's input, so they sit in the answer area, before the comment field, and never between the
+    // parts the agent wrote. Approvals on a closed card are never sent, so a card closed before a live answer offers none.
+    const approvals = current.approvals && current.approvals.length > 0 && !(current.closed && (!a || a.late))
+      ? h(Approvals, { card: current, answer: a, picks: picksOf(current), onToggle: (i, on) => toggleApproval(current, i, on) })
+      : null;
+    // A form with no comment field, and a card that takes no answer, show them where the form is or would be.
+    const inForm = !current.archivedAt && !(current.broadcast && !current.closed) && (current.html !== undefined || hasCommentField(current));
     const card = h('div', { className: 'focus-card', 'data-card': current.id, ref: (el) => {
       cardBoxRef.current = el;
       if (!el || scrollToRef.current !== current.id) return;
@@ -1142,16 +1149,15 @@ export function App() {
       // When it names one of the options, it sits inside that option instead, so the card says it once.
       current.recommendation && !recommendedOptions(current).inside && h('div', { className: 'recommendation' }, h('strong', { className: 'label' }, 'Recommendation'), recommendationText(current.recommendation)),
       current.attachments && h(Attachments, { files: current.attachments, card: current.id }),
-      // Approvals on a closed card are never sent, so a card closed before a live answer offers none.
-      current.approvals && current.approvals.length > 0 && !(current.closed && (!a || a.late)) && h(Approvals, { card: current, answer: a, picks: picksOf(current), onToggle: (i, on) => toggleApproval(current, i, on) }),
       // The remarks on the card's text, each under the words it quotes, so the person sees what the answer will carry before
       // the form that sends it. The icon they add one with is drawn over the selection itself.
       h(Anchors, { key: `anchors:${current.id}`, card: current, boxRef: cardBoxRef, sent: a ? a.comments : undefined, resetAt: a ? a.savedAt : 0, enabled: !current.archivedAt && !current.broadcast && current.closed?.kind !== 'dismissed' }),
+      !inForm && approvals,
       current.archivedAt ? null
         : current.broadcast && !current.closed
         ? h(BroadcastForm, { key: current.id, card: current, cards: state.cards, presence: state.presence, guidance: state.guidance, onDone: skip, onSkip: skip, onDismiss: (comment) => dismiss(current, {}, comment) })
         : current.html !== undefined
-        ? h(HtmlCard, { key: current.id, card: current, onSkip: skip, allowed: !!(state.settings && state.settings.allowHtml), onAnswer: async (values, comment) => {
+        ? h(HtmlCard, { key: current.id, card: current, beforeComment: approvals, onSkip: skip, allowed: !!(state.settings && state.settings.allowHtml), onAnswer: async (values, comment) => {
           const images = pastedImages.payload(current.id);
           const comments = readRemarks(current.id);
           // The card opens the next one now, as any other card does, and comes back if the inbox refuses.
@@ -1164,7 +1170,7 @@ export function App() {
           clearRemarks(current.id);
           return true;
         }, onDismiss: (values, comment) => dismiss(current, values, comment) })
-        : h(CardProse.Provider, { value: proseText }, h(CardView, { key: `${current.id}:${a ? a.savedAt : 0}:${discarded[current.id] || 0}`, draftKey, card: current, recommendationText, onAction: (ev) => onAction(current, ev) })),
+        : h(CardProse.Provider, { value: proseText }, h(CardView, { key: `${current.id}:${a ? a.savedAt : 0}:${discarded[current.id] || 0}`, draftKey, card: current, recommendationText, beforeComment: approvals, onAction: (ev) => onAction(current, ev) })),
       // The secrets this agent holds, after the form that answers the card and before its receipt: an unchecked one is
       // taken back with that answer.
       !a && !current.archivedAt && h(SecretHoldings, { secrets: heldSecrets, cards: state.cards, marks: revokeSecrets, onMark: (id, on) => markSecret(current.id, id, on) }),

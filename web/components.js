@@ -258,7 +258,17 @@ function ZoomOverlay({ kind, size, returnFocus, onClosed, holder: holderProps = 
 
 // A field label reads Markdown, as card text does, so a label can link to the pull request it asks about.
 const PlainFormControl = openuiChatLibrary.components.FormControl.component;
-const MarkdownFormControl = (args) => PlainFormControl({ ...args, props: { ...args.props, label: h(React.Fragment, null, renderInline(h, args.props.label)) } });
+// What the page asks the person beside the card's own fields, such as its approvals, drawn just before the comment
+// field. `cardSource` names that field's statement fcComment, or yaFcComment under a body with forms of its own.
+const BeforeComment = React.createContext(null);
+const COMMENT_STATEMENTS = ['fcComment', 'yaFcComment'];
+/** Whether the form a card draws has that comment field: a blocked card's may have none. */
+export const hasCommentField = (card) => new RegExp(`^(${COMMENT_STATEMENTS.join('|')}) = `, 'm').test(cardSource(card));
+function MarkdownFormControl(args) {
+  const before = React.useContext(BeforeComment);
+  const control = PlainFormControl({ ...args, props: { ...args.props, label: h(React.Fragment, null, renderInline(h, args.props.label)) } });
+  return before && COMMENT_STATEMENTS.includes(args.statementId) ? h(React.Fragment, null, before, control) : control;
+}
 // The option a card recommends shows a Recommended tag, and the card's recommendation, below its description.
 // CardView gives the recommended option values by field name: the `choice` field the page builds from the options, with
 // the recommendation, and each question's field, with the tag alone.
@@ -408,7 +418,7 @@ function BodyCheck({ body, onParsed }) {
 // A body may not draw whole: one stored before your own inbox checked bodies, for which the inbox sends `bodyFallback`,
 // or one the hosted inbox took unchecked. For that one the page finds the faults itself, draws the same fallback, and
 // reports the faults, so the card goes back to its agent.
-export function CardView({ draftKey, card, onAction, recommendationText }) {
+export function CardView({ draftKey, card, onAction, recommendationText, beforeComment = null }) {
   const faultsTo = React.useContext(DrawFaults);
   const [own, setOwn] = React.useState(null);
   const body = card.body;
@@ -434,7 +444,7 @@ export function CardView({ draftKey, card, onAction, recommendationText }) {
   // A one-time code field shows who asks and which inbox holds the key, which the inbox sets and the agent cannot.
   const otp = { holder: card.otpHolder || '', asker: agentName(card.agent, [card]), host: card.origin?.host || '', version: card.version };
   const files = React.useMemo(() => ({ id: card.id, files: card.attachments || [] }), [card.id, card.attachments]);
-  return h(React.Fragment, null, checker, h(CardFiles.Provider, { value: files }, h(SecretScope.Provider, { value: card.id }, h(SealedNowhere.Provider, { value: sealedNowhere(card) }, h(OtpScope.Provider, { value: otp }, h(Recommended.Provider, { value: rec },
+  return h(BeforeComment.Provider, { value: beforeComment }, checker, h(CardFiles.Provider, { value: files }, h(SecretScope.Provider, { value: card.id }, h(SealedNowhere.Provider, { value: sealedNowhere(card) }, h(OtpScope.Provider, { value: otp }, h(Recommended.Provider, { value: rec },
     h(CardBody, { draftKey, response: cardSource(fallback !== undefined ? { ...card, body: fallback } : card), broken: fallback !== undefined, onAction })))))));
 }
 
@@ -1701,7 +1711,7 @@ export function Approvals({ card, answer, picks, onToggle }) {
 }
 
 // A card with the agent's own HTML. It shows only when the owner allows HTML cards, or asks to see this one.
-export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss }) {
+export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, beforeComment = null }) {
   const ref = React.useRef(null);
   // The comment draft belongs to the card, not its version, so a revision keeps what the person typed.
   const draftKey = `draft:${card.id}:comment`;
@@ -1741,6 +1751,7 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss }) {
     frame.postMessage({ yourAttention: 'collect', id }, '*');
   });
   const footer = h('div', { className: 'html-answer' },
+    beforeComment,
     h('label', null, 'Comment', h('textarea', { rows: 3, value: comment, placeholder: 'Anything to add?', onChange: (e) => { setComment(e.target.value); store.set(draftKey, e.target.value); draftsChanged(); } })),
     h('div', { className: 'html-answer-actions' },
       h('button', { type: 'button', className: 'btn primary', onClick: async () => { if (await onAnswer(await collect(), comment.trim())) store.del(draftKey); } }, 'Send answer'),

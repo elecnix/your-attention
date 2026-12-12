@@ -59,9 +59,9 @@ for (const [name, text, offer] of LINES) {
   });
 }
 
-test('a consultation shows Open as a consultation, and no line', async ({ page }) => {
+test('a consultation shows In consultation, and no line', async ({ page }) => {
   await story(page, 'consultation');
-  await expect(page.locator('.focus-card .pill.consult')).toHaveText(/^Open as a consultation/);
+  await expect(page.locator('.focus-card .pill.consult')).toHaveText('In consultation');
   await expect(page.locator('.focus-card .start-line')).toHaveCount(0);
 });
 
