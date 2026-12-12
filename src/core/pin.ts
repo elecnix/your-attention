@@ -3,7 +3,7 @@
 // inbox keeps a SHA-256 hash of that key, and a hash of each unlock token it
 // gives a tab. Wrong tries and their lockout live in storage, so a restart
 // keeps them.
-import { randomId, sha256 } from './crypto.ts';
+import { randomId, same, sha256 } from './crypto.ts';
 import type { Storage } from './storage.ts';
 
 /** About 100 ms of PBKDF2-SHA256 on a laptop. The client computes it on every build, with the count GET /v1/pin hands out. */
@@ -62,13 +62,6 @@ export async function newPinKey(pin: string, iterations = PIN_ITERATIONS): Promi
   return { key: await pinKey(pin, salt, iterations), salt, iterations };
 }
 
-/** Two strings of the same length compared in time that does not depend on where they differ. */
-function same(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
 
 export const validPin = (pin: unknown): pin is string => typeof pin === 'string' && /^\d{4}$/.test(pin);
 /** A derived key as a client sends it: 32 bytes in lowercase hex. */

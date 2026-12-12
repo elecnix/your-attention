@@ -135,3 +135,46 @@ describe('the secret age suites run on ubuntu and macOS rather than skipping', (
       'no step fails the job when the secret age suite skips');
   });
 });
+
+/** Whether a workflow's `on:` block names `pull_request` or `pull_request_target`, written as a key, as a list on the
+ * `on:` line, or as a block sequence. Only the `on:` block counts, so a later step that mentions the word does not. */
+function runsOn(workflow: string, event: 'push' | 'pull_request' | 'pull_request_target'): boolean {
+  const block = /^on:(.*(?:\n(?:[ \t-].*)?)*)/m.exec(workflow.replace(/\r\n/g, '\n'))?.[1] ?? '';
+  return new RegExp(`(?:^|[\\s\\[,-])${event}\\b(?!_)`, 'm').test(block);
+}
+
+describe('the trigger of a workflow', () => {
+  it('is read from a key, a list on the on: line and a block sequence, and from nothing below the on: block', () => {
+    assert.ok(runsOn('on:\n  push:\n  pull_request:\n\njobs:\n', 'pull_request'));
+    assert.ok(runsOn('on: [push, pull_request]\n\njobs:\n', 'pull_request'));
+    assert.ok(runsOn('on:\n  - push\n  - pull_request\n\njobs:\n', 'pull_request'));
+    assert.ok(runsOn('on: [push, pull_request]\n', 'push') && runsOn('on:\n  - push\n', 'push') && runsOn('on:\n  push:\n', 'push'), 'push is read in every form');
+    assert.ok(!runsOn('on:\n  pull_request:\n', 'push'));
+    assert.ok(runsOn('on:\n  pull_request_target:\n', 'pull_request_target'));
+    assert.ok(!runsOn('on:\n  pull_request_target:\n', 'pull_request'), 'the target event is not the plain one');
+    assert.ok(runsOn('on:\n- pull_request\n\njobs:\n', 'pull_request'), 'a sequence at the key\'s own column counts');
+    assert.ok(!runsOn('on:\n  push:\n\njobs:\n  a:\n    steps:\n      - run: echo pull_request\n', 'pull_request'));
+  });
+});
+
+describe('every workflow of a pull request', () => {
+  it('names a concurrency group that cancels the older run, so a push does not pay for the run it replaced', () => {
+    const dir = new URL('../../.github/workflows/', import.meta.url);
+    for (const name of fs.readdirSync(dir).filter((file) => file.endsWith('.yml'))) {
+      const workflow = fs.readFileSync(new URL(name, dir), 'utf8').replace(/\r\n/g, '\n');
+      if (!runsOn(workflow, 'pull_request') && !runsOn(workflow, 'pull_request_target')) continue;
+      // A workflow that also runs on push takes only the expression ci.yml uses, which cancels on a pull request and keeps
+      // a push to main, because `true` would cancel the run of the merge before it. One on `pull_request_target` takes
+      // only `true`, since the expression is false on that event. Any other value could cancel the wrong event, and
+      // `false` turns the cancel off.
+      const expression = "\\$\\{\\{ github\\.event_name == 'pull_request' \\}\\}";
+      const targetExpression = "\\$\\{\\{ github\\.event_name == 'pull_request_target' \\}\\}";
+      // One on both push and `pull_request_target` needs a value that is true on the target event and false on a push.
+      const value = runsOn(workflow, 'pull_request_target')
+        ? runsOn(workflow, 'push') ? targetExpression : 'true'
+        : runsOn(workflow, 'push') ? expression : `(?:true|${expression})`;
+      const accepted = new RegExp(`^concurrency:\\n(?: {2}.*\\n)*? {2}cancel-in-progress: ${value}$`, 'm');
+      assert.match(workflow, accepted, `${name} runs on a pull request and does not cancel the older run of a push`);
+    }
+  });
+});

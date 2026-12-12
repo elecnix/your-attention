@@ -54,6 +54,37 @@ export const Attached = {
   ] })),
 };
 
+// A picture in a body: Image(alt, src, width) draws an attachment of the card where it sits, uncropped, and the
+// gallery then shows only the attachments no Image draws. The story draws its pictures in the browser, so it needs no file.
+function picture(w, h, label) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  const fill = g.createLinearGradient(0, 0, w, h);
+  fill.addColorStop(0, '#2f3a8f'); fill.addColorStop(1, '#1f6f55');
+  g.fillStyle = fill; g.fillRect(0, 0, w, h);
+  g.strokeStyle = '#fff'; g.lineWidth = 10; g.strokeRect(5, 5, w - 10, h - 10);
+  g.fillStyle = '#fff'; g.font = `${Math.round(h / 5)}px sans-serif`; g.textAlign = 'center';
+  g.fillText(label, w / 2, h / 2 + Math.round(h / 20));
+  return c.toDataURL('image/png');
+}
+export const ImageInBody = {
+  render: () => {
+    const body = ['root = Card([qr, shot, tail])',
+      'qr = Image("QR code for the repository", "repo-qr.png", 240)',
+      'shot = Image("The layout before the change", "before.png")',
+      'tail = TextContent("Scan the code to open the repository. The screenshot is at its own size, and the gallery below still shows the picture no Image draws.")'].join('\n');
+    const files = [
+      { url: picture(240, 240, 'QR'), name: 'repo-qr.png', type: 'image/png', alt: 'QR code for the repository' },
+      { url: picture(520, 320, 'Before'), name: 'before.png', type: 'image/png', alt: 'The layout before the change' },
+      { url: picture(400, 300, 'Gallery'), name: 'after.png', type: 'image/png', alt: 'The layout after the change' },
+    ];
+    const c = card({ title: 'Scan this at the talk', body, attachments: files });
+    // The page draws the gallery under the body, as it does on a card.
+    return mount(h(React.Fragment, null, view(c), h(Attachments, { files, card: c.id })));
+  },
+};
+
 export const WhatChanged = {
   render: () => mount(h(Changes, { card: card({ text: 'Use SQLite with FTS5 for storage.', version: 2, history: [{ version: 1, title: 'Store sessions in SQLite or Postgres?', text: 'Use SQLite for storage.', at: Date.now() - 60000 }] }) })),
 };
