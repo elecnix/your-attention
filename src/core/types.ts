@@ -1,6 +1,7 @@
 // The message model, version 1. SPEC.md describes each field and rule.
 import type { MachineId } from './machine-key.ts';
 import type { OtpOpen } from './otp.ts';
+import type { TypeFailure } from './typing.ts';
 
 export const PROTOCOL_VERSION = 1;
 /** The version of the events an agent's stream carries, which `hello` reports. Version 2 replaced the `forwarded` notice
@@ -226,7 +227,7 @@ export interface ApprovalPlace {
  * `version` is the card version whose sentence the result describes, since the answer that holds it may state an older
  * one. A result stored before the inbox recorded it has none, and counts under the version of the answer that holds it.
  * `claim` identifies the send a `sendingAt` waits for, since only that send may write its outcome there. */
-export type ApprovalResult = (({ sentAt: number } | { error: string } | { sendingAt: number; claim?: string }) & { version?: number }) | null;
+export type ApprovalResult = (({ sentAt: number } | { error: string; reason?: TypeFailure } | { sendingAt: number; claim?: string }) & { version?: number; approvedAt?: number }) | null;
 
 /** An earlier version of a card, kept when the agent revises it. */
 export interface CardVersion {

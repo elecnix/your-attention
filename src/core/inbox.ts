@@ -2,7 +2,7 @@
 // this one object. Storage calls are synchronous, so each change completes
 // before the next starts. Every change is written to storage before a method
 // returns, and memory holds only the open connections.
-import type { AnswerAccess, ApprovalSender, Capability, Decided, Machine } from './capabilities/capability.ts';
+import type { AnswerAccess, Capability, Decided, Machine } from './capabilities/capability.ts';
 import { CAPABILITIES, redacted } from './capabilities/index.ts';
 import { InboxError } from './errors.ts';
 import { DEFAULT_CARD_DELAYS, delaysFromReminders, delaysProblem, describeDelays, MAX_REMINDERS } from './require-card.ts';
@@ -12,6 +12,7 @@ import { readShortCode, shortCode } from './sign-in.ts';
 import { parse, test as testRule, type Value } from './expr.ts';
 import { HOOK_VERSION, HOOKS, deliverWebhook, isHook, postSigned, waitText, type ExtensionRegistration, type HookEvent, type HookName, type Verdict, type Webhook } from './hooks.ts';
 import { checkPublicKey, isSealed, newSealKeys, oneTimeCodes, openSealed, type OtpField, privilegedActions, type PrivilegedField, sealedFields, sealValue, secretAccesses, secretInputs, withoutSealed } from './sealed.ts';
+import type { TypingClient } from './typing.ts';
 import { AGENT_ID, isOtpApproval, isOtpDecline, isOtpSeal, issueCode, KEK_TEXT, KEY_LABEL, keyChecksum, MINT_MS, openOtpKey, otpLegacyText, readKey, sealOtpKey, STEP_MS, stepOf, TICKET_MS, utc, verifyTotp, type OtpApproval, type OtpKeyInfo, type OtpKeyRecord, type OtpKeyStore, type OtpOpen, type OtpTicket, type StoredOtpKey } from './otp.ts';
 import { commandDifference, machineDifference, maskPassword, MAX_COMMAND_CHARS, MAX_OUTPUT_CHARS, readSeal, type AuditEntry, type BrokerKey, type PrivilegedRun, type PrivilegedRunner } from './privileged.ts';
 import { GRANT_MAX_MS, type AccessGrant, type SecretQuery, type SecretSources, type SourceInfo, type Candidate } from './secret-sources.ts';
@@ -38,7 +39,7 @@ import type {
 } from './types.ts';
 
 export { InboxError };
-export type { ApprovalSender };
+export type { TypingClient };
 
 /** A sign-in code as the inbox keeps it in `meta`. A code made before short codes has no `short`. */
 interface SignInCode { key: string; short?: string; expiresAt: number }
@@ -201,8 +202,9 @@ export interface InboxOptions {
   shownCardLimit?: number | undefined;
   /** The inbox always counts usage and has no off switch, as on the hosted service. */
   usageAlwaysOn?: boolean;
-  /** Types approved sentences into herdr panes. Without it, as on the hosted inbox, the inbox takes no card with approvals. */
-  approvals?: ApprovalSender | undefined;
+  /** The machine client that types approved sentences into herdr panes. Without it, as on the hosted inbox, the inbox takes
+   * no card with approvals. */
+  typing?: TypingClient | undefined;
   /** The capabilities whose answers act. The default is every one the inbox has. */
   capabilities?: readonly Capability[] | undefined;
   /** How the inbox calls answer webhooks and push services. The default is the platform's fetch. */
@@ -735,7 +737,7 @@ export class Inbox {
     this.fallbackBody = opts.fallbackBody;
     this.clientChecks = opts.clientChecks === true;
     this.shownCardLimit = opts.shownCardLimit;
-    this.machine = { type: opts.approvals };
+    this.machine = { type: opts.typing };
     this.capabilities = opts.capabilities ?? CAPABILITIES;
     this.secretSources = opts.secretSources;
     this.runners = new Map();
@@ -4252,8 +4254,23 @@ export class Inbox {
   /** Refuse a card that asks for an act this inbox has no machine for. */
   private requireMachine(input: NewCard): void {
     for (const c of this.capabilities) {
-      const need = c.needs(input);
-      if (need !== 'none' && !this.machine[need.machine]) throw new InboxError(400, need.refusal);
+      const need = c.needs(input, this.machine);
+      if (need === 'none') continue;
+      if (!this.machine[need.machine]) throw new InboxError(400, need.refusal);
+      if (need.unserved) throw new InboxError(400, need.unserved);
+    }
+  }
+
+  /** Settle what an act left unfinished when the inbox last stopped. A server calls it once, before it takes a request,
+   * since it reads every unfinished act as ended. */
+  recoverActs(): void {
+    for (const c of this.capabilities) {
+      if (!c.recover) continue;
+      for (const answer of this.store.list<Answer>('answers')) {
+        const card = this.store.get<Card>('cards', answer.card);
+        const next = card && c.recover(card, answer, { machine: this.machine, now: this.now, log: this.notice });
+        if (next) this.store.put('answers', answer.card, next);
+      }
     }
   }
 

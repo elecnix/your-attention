@@ -2,7 +2,8 @@
 // approval_<i> for each, and approvalResults says what became of each one.
 import { randomId } from '../crypto.ts';
 import { InboxError } from '../errors.ts';
-import type { Answer, Approval, ApprovalPlace, ApprovalResult, Card, NewCard } from '../types.ts';
+import { requestId, type TypeFailure, type TypeOutcome } from '../typing.ts';
+import type { Answer, Approval, ApprovalPlace, ApprovalResult, Card, NewCard, Origin } from '../types.ts';
 import type { Capability, Machine } from './capability.ts';
 
 export const PANE_ID = /^w[A-Za-z0-9]+:p[A-Za-z0-9]+$/;
@@ -17,13 +18,35 @@ const asks = (input: unknown): boolean => input !== undefined && input !== null;
 /** The refusal of an answer to a version whose sentences the person did not read. The inbox writes it itself. */
 const CHANGED = 'the card changed after you answered it: answer it again to send this';
 
-/** Why a send failed, as the agent's line says it: one of the fixed clauses, with nothing quoted. A sender's message may
- * quote the sentence, respaced or cut, so no rewrite of it is safe. The raw message goes to the log and the result. */
-function failure(error: string): string {
-  if (error === CHANGED) return CHANGED;
-  if (/^herdr has no pane /.test(error)) return 'no pane';
-  if (/^the input box in pane \S+ (holds a draft|still shows)/.test(error)) return 'the input box held text';
-  return 'the inbox could not type it';
+/** Why a send failed, as the agent's line says it: one fixed clause for each reason, with nothing quoted. A carrier's
+ * message may quote the sentence, respaced or cut, so no rewrite of it is safe. The raw message goes to the log and the
+ * result. */
+const CLAUSES: Record<TypeFailure, string> = {
+  'no-pane': 'no pane',
+  'wrong-harness': 'the inbox could not read the input box of that pane',
+  busy: 'the input box held text',
+  error: 'the inbox could not type it',
+  uncertain: 'it may or may not have been typed, so check the pane',
+};
+
+function failure(result: { error: string; reason?: TypeFailure }): string {
+  return result.error === CHANGED ? CHANGED : CLAUSES[result.reason ?? 'error'];
+}
+
+/** The host a card names for its panes, as a sentence says it. */
+const hostOf = (origin: Origin | undefined): string => (typeof origin?.host === 'string' && origin.host ? origin.host.slice(0, 63) : 'another machine');
+
+function unserved(input: NewCard, machine: Machine): string | undefined {
+  const origin = input.origin && typeof input.origin === 'object' ? input.origin as Origin : undefined;
+  if (!machine.type || machine.type.serves(origin)) return undefined;
+  const pane = clean(input.approvals, input.kind ?? 'ask')?.[0]?.pane;
+  return pane && `this inbox does not type into pane ${pane} on ${hostOf(origin)}: no client on that machine types approvals. Put the sentence in inline code in the card's text, so the person can copy it and type it into that pane`;
+}
+
+/** What an outcome leaves on the result of its approval. */
+function settled(held: NonNullable<ApprovalResult>, outcome: TypeOutcome, version: number): ApprovalResult {
+  const approved = held.approvedAt === undefined ? {} : { approvedAt: held.approvedAt };
+  return outcome.type === 'type-sent' ? { ...approved, sentAt: outcome.at, version } : { ...approved, error: outcome.detail, reason: outcome.reason, version };
 }
 
 /** What herdr said about a pane, as short strings, or undefined when it said nothing. */
@@ -95,7 +118,7 @@ export const approvals: Capability = {
     return Array.from({ length: count }, (_, i) => `approval_${i}`);
   },
 
-  needs: (input: NewCard) => (asks(input.approvals) ? { machine: 'type', refusal: NO_SENDER } : 'none'),
+  needs: (input: NewCard, machine: Machine) => (asks(input.approvals) ? { machine: 'type', refusal: NO_SENDER, unserved: unserved(input, machine) } : 'none'),
 
   // What herdr says about each approval's pane, one entry per approval, empty when herdr does not know the pane. The
   // check runs first, so a card that would be refused is refused before its files are stored.
@@ -123,8 +146,11 @@ export const approvals: Capability = {
       if (values[`approval_${i}`] !== true || (r && !('error' in r))) return;
       // The person read other sentences on the version they answered, so the inbox sends none of the new ones.
       if (version !== card.version) { results[i] = { error: CHANGED, version: card.version }; return; }
+      const at = context.now();
+      // A card stored before its machine lost its client, or before this rule, is never typed on another machine.
+      if (!sender.serves(card.origin)) { results[i] = { approvedAt: at, error: `no client on ${hostOf(card.origin)} types approvals`, reason: 'no-pane', version }; return; }
       const claim = randomId();
-      results[i] = { sendingAt: context.now(), claim, version: card.version };
+      results[i] = { approvedAt: at, sendingAt: at, claim, version: card.version };
       claimed.push({ index: i, claim });
     });
     if (!results.some(Boolean)) return { values, record };
@@ -138,14 +164,15 @@ export const approvals: Capability = {
       act: async (answer) => {
         for (const { index: i, claim } of claimed) {
           const a = list[i]!;
-          let result: { sentAt: number } | { error: string };
+          const id = requestId(card.id, card.version, i, claim);
+          let outcome: TypeOutcome;
           try {
-            await sender.send(a.pane, a.text);
-            result = { sentAt: context.now() };
+            outcome = await sender.type({ id, card: card.id, version: card.version, index: i, pane: a.pane, text: a.text });
           } catch (e) {
-            result = { error: e instanceof Error ? e.message : String(e) };
-            context.log(`approval ${i + 1} of card ${card.id} not typed into pane ${a.pane}: ${result.error}`);
+            // A carrier reports its failures, so one that throws leaves no way to know what it typed.
+            outcome = { type: 'type-failed', id, reason: 'uncertain', detail: e instanceof Error ? e.message : String(e) };
           }
+          if (outcome.type === 'type-failed') context.log(`approval ${i + 1} of card ${card.id} not typed into pane ${a.pane}: ${outcome.reason}: ${outcome.detail}`);
           const current = answer.read();
           const held = current?.approvalResults?.[i];
           if (!current || !held || !('sendingAt' in held) || held.claim !== claim) {
@@ -154,18 +181,31 @@ export const approvals: Capability = {
           }
           const next = [...(current.approvalResults ?? [])];
           // The claim says which version's sentence this send is, as an answer saved meanwhile may have moved it on.
-          next[i] = { ...result, version: held.version ?? card.version };
+          next[i] = settled(held, outcome, held.version ?? card.version);
           answer.write({ ...current, approvalResults: next });
         }
       },
     };
   },
 
+  // A claim still on the answer at start belongs to a send that ended when the inbox stopped. The carrier's journal says how
+  // far it got, and a claim it never started is one the person may approve again.
+  recover(card, answer, context) {
+    const carried = context.machine.type;
+    if (!carried || !answer.approvalResults?.some((r) => r && 'sendingAt' in r)) return undefined;
+    const next = answer.approvalResults.map((r, i) => {
+      if (!r || !('sendingAt' in r)) return r;
+      const id = requestId(card.id, r.version ?? answer.version, i, r.claim ?? '');
+      const outcome: TypeOutcome = (r.claim && carried.recall(r.claim)) || { type: 'type-failed', id, reason: 'error', detail: 'the inbox stopped before it typed this: approve it again' };
+      context.log(`approval ${i + 1} of card ${card.id}: settled after a restart as ${outcome.type === 'type-sent' ? 'sent' : outcome.reason}`);
+      return settled(r, outcome, r.version ?? answer.version);
+    });
+    return { ...answer, approvalResults: next };
+  },
+
   // An approval is a yes or a no, and what became of it: observers may see both.
   redact: (_field, value) => value,
 
-  // The line names the approval by the agent's own label, never by the sentence. The line can reach the session as plain
-  // text, and a model could read its own sentence there as the person speaking.
   describe(card, field, answer) {
     if (!card.approvals?.length) return undefined;
     const i = Number(field.slice('approval_'.length));
@@ -178,7 +218,7 @@ export const approvals: Capability = {
     const done = answer.late ? 'not sent, because the card was closed when the person answered'
       : !answer.values[field] ? 'not approved'
       : r && 'sentAt' in r ? `approved, and the inbox typed your sentence into the pane at ${new Date(r.sentAt).toISOString().slice(11, 16)} UTC`
-      : r && 'error' in r ? `approved, but not sent: ${failure(r.error)}`
+      : r && 'error' in r ? `approved, but not sent: ${failure(r)}`
       : r && 'sendingAt' in r ? 'approved, and the inbox is typing it into the pane now'
       : 'approved, but the inbox recorded no send';
     return `Approval ${i + 1} for pane ${a.pane}: ${done}.`;
