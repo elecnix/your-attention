@@ -25,6 +25,9 @@ function failure(error: string): string {
   return 'the inbox could not type it';
 }
 
+/** Text as a label is compared with a sentence: without case, and with each run of space as one. */
+const folded = (text: string): string => text.replace(/\s+/g, ' ').trim().toLowerCase();
+
 /** What herdr said about a pane, as short strings, or undefined when it said nothing. */
 function cleanPlace(place: unknown): ApprovalPlace | undefined {
   if (!place || typeof place !== 'object') return undefined;
@@ -167,9 +170,14 @@ export const approvals: Capability = {
     const a = card.approvals[i];
     if (!a) return '';
     const r = answer.approvalResults?.[i];
-    // The label is the agent's words too, so it is quoted and attributed, and one that holds a sentence is left out.
-    const sentences = [card, ...(card.history ?? [])].flatMap((c) => c.approvals ?? []).map((x) => x.text);
-    const named = a.label && !sentences.some((sentence) => a.label!.includes(sentence)) ? ` (your label: ${JSON.stringify(a.label)})` : '';
+    // The label is the agent's words too, so it is quoted and attributed. One that holds a sentence, or is part of one,
+    // is left out, since a part of the sentence reads as the person's speech as well as the whole does.
+    const label = a.label ? folded(a.label) : '';
+    const spoken = [card, ...(card.history ?? [])].flatMap((c) => c.approvals ?? []).some((x) => {
+      const sentence = folded(x.text);
+      return label.includes(sentence) || sentence.includes(label);
+    });
+    const named = label && !spoken ? ` (your label: ${JSON.stringify(a.label)})` : '';
     // Only a recorded send reads as sent: an answer with no result entry says nothing about the pane.
     const done = answer.late ? 'not sent, because the card was closed when the person answered'
       : !answer.values[field] ? 'not approved'
