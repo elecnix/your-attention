@@ -12,7 +12,7 @@ permissions:
 # workflow has no path filter: a pull request that skipped it would wait for those checks for ever.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   vale:
