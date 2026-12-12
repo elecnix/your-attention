@@ -17,7 +17,7 @@ The other workflows are not a factor. For pull requests, `dupdelta` takes a medi
 
 ### Time per job
 
-Wall time of successful jobs, in minutes. The Windows shard rows come from two runs and the other rows from 18. Each Windows row counts the whole job, which adds about a minute of setup to the seconds of tests quoted below. Exactly one shard per run is slow, and it was a different shard in each run. The quick-shard row is the slower of the two quick shards in the slower run.
+Wall time of successful jobs, in minutes. The pre-split Windows row comes from 16 runs, the Windows shard rows from the two runs after #555, and the other rows from 18. Every figure is the whole job, setup included, and so are the seconds quoted in the sections below. Exactly one Windows shard per run is slow, and it was a different shard in each run. The quick-shard row is the slower of the two quick shards in the slower run.
 
 | Job | Median | Worst |
 | -- | -- | -- |
