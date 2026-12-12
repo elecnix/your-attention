@@ -112,13 +112,24 @@ describe('the built-in machine client', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-client-'));
   const client = builtinTyping({ home, host: 'vandenberg.local', machine: () => 'a'.repeat(32) });
 
-  it('serves its own machine by name or by key, and a card that names no host', () => {
+  it('lets the machine key decide when a card carries one, whatever the host is called', () => {
+    assert.ok(client.serves({ host: 'renamed-since', machine: 'a'.repeat(32) }));
+    assert.ok(!client.serves({ host: 'vandenberg', machine: 'b'.repeat(32) }), 'a short host name repeats, and so does a pane id');
+    assert.ok(!client.serves({ machine: 'b'.repeat(32) }));
+    assert.ok(!client.serves({ host: 'hawthorne', machine: 'b'.repeat(32) }));
+  });
+
+  it('falls back to the host name for a card without a key, and takes a card with neither as its own', () => {
+    assert.ok(client.serves({ host: 'Vandenberg' }));
+    assert.ok(!client.serves({ host: 'hawthorne' }));
     assert.ok(client.serves(undefined));
     assert.ok(client.serves({}));
-    assert.ok(client.serves({ host: 'Vandenberg' }));
-    assert.ok(client.serves({ host: 'renamed-since', machine: 'a'.repeat(32) }));
-    assert.ok(!client.serves({ host: 'hawthorne' }));
-    assert.ok(!client.serves({ host: 'hawthorne', machine: 'b'.repeat(32) }));
+  });
+
+  it('refuses at the post a card whose host matches and whose key does not', () => {
+    const inbox = new Inbox(new MemoryStorage(), Date.now, new MemoryBlobs(), { typing: client });
+    const post = () => inbox.postCard(agent, { agent: 's1', title: 'Push?', approvals: [approval], origin: { host: 'vandenberg', machine: 'b'.repeat(32) } });
+    assert.throws(post, (e: Error & { status?: number }) => e.status === 400 && /w6P:p2 on vandenberg/.test(e.message) && /copy/.test(e.message));
   });
 });
 

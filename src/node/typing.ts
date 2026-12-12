@@ -53,7 +53,11 @@ export function builtinTyping(opts: BuiltinTyping): TypingClient {
   const machine = opts.machine ?? (() => machineOriginOrNone({ YOUR_ATTENTION_HOME: opts.home }).machine);
   return {
     ...carrier(opts.typer ?? herdrTyper(), fileJournal(path.join(opts.home, 'typed.jsonl'))),
-    // A card that names no host is taken to be from this machine. Its key decides first, since a host name can change.
-    serves: (origin) => !origin?.host || (!!origin.machine && origin.machine === machine()) || name(String(origin.host)) === name(host),
+    // The machine key decides when a card carries one, since short host names and pane ids repeat across computers. Only a
+    // card without a key falls back to the host name, and a card with neither is taken to be from this machine.
+    serves: (origin) => {
+      if (origin?.machine) return origin.machine === machine();
+      return !origin?.host || name(String(origin.host)) === name(host);
+    },
   };
 }
