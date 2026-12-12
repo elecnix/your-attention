@@ -2,8 +2,8 @@
 // "Hibernation" builds a new object on the same storage, which is how the object forgets the key.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { FakeSocket, call, init, openSocket, runtime, type Fault } from './object-harness.ts';
-import { encodeKey, parseInboxKey, valuePlace } from '../../src/core/store-seal.ts';
+import { FakeSocket, call, init, openSocket, runtime, storedPages, type Fault } from './object-harness.ts';
+import { encodeKey, parseInboxKey } from '../../src/core/store-seal.ts';
 import { RowKeys } from '../../src/cloudflare/row-seal.ts';
 import { newPinKey, pinKey } from '../../src/core/pin.ts';
 
@@ -496,12 +496,7 @@ describe('a sealed hosted inbox', () => {
     const rows = RowKeys.derive(parseInboxKey(key)!);
     const pageOf = (id: string) => parseInt(rows.rowId('summaries', id).slice(0, 8), 16) % 8;
     assert.notEqual(pageOf('old'), pageOf('due'));
-    /** Every stored page: the ids its readable part names as dropped, and the ids its sealed value holds. */
-    const pages = () => (rt.db.prepare("SELECT id, value FROM docs WHERE collection = 'summaries'").all() as { id: string; value: string }[]).map((r) => {
-      const env = JSON.parse(r.value) as { sealed: string; readable: { dropped?: string[] } };
-      const [, text] = JSON.parse(new TextDecoder().decode(rows.open(valuePlace('object-1', 'summaries', r.id), Buffer.from(env.sealed, 'base64')))) as [string, string];
-      return { dropped: env.readable.dropped ?? [], held: (JSON.parse(text) as [string, string][]).map(([id]) => id) };
-    });
+    const pages = () => storedPages(rt.db, rows, 'object-1');
     const src = `data:text/markdown;base64,${Buffer.from('# old').toString('base64')}`;
     await call(first, 'POST', '/v1/cards', owner, { id: 'old', agent: 's1', title: 'old card', attachments: [{ src, name: 'old.md' }] });
     // Content work a locked inbox cannot do: a card whose expiry passes while it is locked.

@@ -3,10 +3,9 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
-import { sqlOn } from './object-harness.ts';
+import { sqlOn, storedPages } from './object-harness.ts';
 import { RowKeys } from '../../src/cloudflare/row-seal.ts';
 import { SealedStorage } from '../../src/cloudflare/sealed-storage.ts';
-import { valuePlace } from '../../src/core/store-seal.ts';
 
 const PLACE = 'inbox-1';
 const key = new Uint8Array(32).fill(7);
@@ -33,12 +32,7 @@ async function purgedWhileLocked() {
   store.delete('summaries', gone);
   store.delete('summaries', alone);
   assert.equal(await store.open(key), 'opened');
-  /** The ids each stored page holds under its seal, and the ids it names as dropped. */
-  const pages = () => (db.prepare("SELECT id, value FROM docs WHERE collection = 'summaries'").all() as { id: string; value: string }[]).map((r) => {
-    const env = JSON.parse(r.value) as { sealed: string; readable: { dropped?: string[] } };
-    const [, text] = JSON.parse(new TextDecoder().decode(keys.open(valuePlace(PLACE, 'summaries', r.id), Buffer.from(env.sealed, 'base64')))) as [string, string];
-    return { held: (JSON.parse(text) as [string, string][]).map(([id]) => id), dropped: env.readable.dropped ?? [] };
-  });
+  const pages = () => storedPages(db, keys, PLACE);
   return { store, pages, kept, gone, alone };
 }
 
