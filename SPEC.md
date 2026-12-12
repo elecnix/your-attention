@@ -678,8 +678,6 @@ A Node module may also export `setup(settings)`, which the inbox calls once with
 {"kind": "secret", "name": "team", "form": "node", "origin": "file:///home/me/your-attention-secret-team", "settings": {"vault": "Team"}}
 ```
 
-An entry may set `"unattended": true`, which says that the source releases a secret without asking the person. The inbox reads a secret for itself, such as the Linear key of [Link previews](#link-previews), only from such a source. The built-in `age` source always needs the person, so it can't be unattended. Each entry of `sources` in a lookup then has `unattended: true`.
-
 The built-in sources answer first, then the entries in the order of the file. An entry that can't load, such as one with an `https:` origin or without a `command` for the stdio form, appears in the list with `status: "error"` and the reason. A command that changes the file reads it first, and while a line doesn't parse it doesn't change the file and names that line, because its rewrite would drop the line. The built-in `age` source doesn't need an entry, and turns on when it detects its identity file. Its entry, when present, holds its settings: `{"kind": "secret", "name": "age", "builtin": true, "settings": {"dirs": ["~/.secrets"]}}`.
 
 ```sh
@@ -1901,7 +1899,7 @@ A pull request with no checks has no `checks`. `passed` counts successful, neutr
 
 `your-attention serve` includes a client for its own computer. It reads GitHub with `gh api graphql`, as `gh` is signed in there, and puts the GitHub links of a batch in one query. The query goes to `gh` on standard input, so no link shows in the process list. It reads Linear's GraphQL API with one query for the tickets of a batch. It sends one request at a time to each.
 
-Built-in Linear previews need a Linear API key on the inbox's computer. The client takes `LINEAR_API_KEY` from the environment of `serve`, or else from a [secret source](#secret-sources) that holds a secret of that name and is marked [unattended](#configuring-sources). It doesn't ask any other source for the value, because a release there may wait for the person's fingerprint. The service unit that `your-attention` writes doesn't contain the key. With no key, Linear links have no preview, and the inbox logs one line that says so. A ticket link of another workspace than the key's reads `no access`.
+Built-in Linear previews need a Linear API key on the inbox's computer. It is a credential of that machine, like the sign-in of `gh`. The client takes `LINEAR_API_KEY` from the environment of `serve`, or else the file `linear-key` in the inbox's home, `YOUR_ATTENTION_HOME` or `~/.your-attention`. That file holds the key alone, with mode 0600, and `npm run check:secrets` reports it at any wider mode. The service unit that `your-attention` writes doesn't contain the key. With neither, Linear links have no preview, and the inbox logs one line that says how to turn them on. The client doesn't ask a [secret source](#secret-sources) for it. A ticket link of another workspace than the key's reads `no access`.
 
 The hosted inbox has no built-in client, so its links open without a preview.
 

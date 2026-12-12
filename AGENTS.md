@@ -166,7 +166,7 @@ flowchart TB
   end
   APIS(("GitHub, as this computer's gh is signed in, and Linear"))
   INBOX -- "POST /v1/previews, owner only: the links of the card on screen" --> PV
-  SRC -- "the Linear key, from a source the person marked unattended, sealed to a key serve made" --> PV
+  LK["linear-key, mode 0600, in the inbox's home, or LINEAR_API_KEY of serve"] -- "the Linear API key" --> PV
   PV -- "the repository and number, or the ticket id, of each link" --> APIS
   APIS -- "title, state and the other preview fields" --> PV
   INBOX -- "agent stream: the sealed grant, which only the posting session opens" --> CLIENT
@@ -211,7 +211,7 @@ flowchart TB
   INBOX -- "POST /v1/otp/redeem by the posting session: one code, sealed to the card's key" --> GR
 ```
 
-- A [link preview](SPEC.md#link-previews) is read with the credentials of the inbox's computer, for the owner alone, so an agent can't use the inbox to read GitHub or Linear, although the links come from its card. The inbox keeps each answer in memory for 90 seconds, and writes none to storage or its log. It reads the Linear key from a secret source only when the person marked that source unattended.
+- A [link preview](SPEC.md#link-previews) is read with the credentials of the inbox's computer, for the owner alone, so an agent can't use the inbox to read GitHub or Linear, although the links come from its card. The inbox keeps each answer in memory for 90 seconds, and writes none to storage or its log. The Linear key is a credential of that machine, in the environment of `serve` or in `linear-key`. A preview doesn't read a secret source, so each release from one still goes in front of the person.
 - pi and Claude Code refuse a command that reads a name their session asked for on a card, while no live grant holds that name, and the refusal reports the card and its purpose. opencode doesn't refuse one yet, and a session there reads the sentence about the grant alone. A command that ran with the variable empty would fail as the tool's own authentication error, which sends its reader after the wrong problem.
 - A sealed hosted inbox holds K in the memory of its object only, and storage, logs and telemetry never get it. The object opens each row when a request reads it and writes each change sealed within the call, and when it sleeps it drops K with every opened row. A locked inbox answers 428 to a route that needs content and keeps its sockets, while its alarm only purges. Every client keeps K, so a revoked token keeps the key it had. [SPEC.md](SPEC.md#a-sealed-hosted-inbox) holds the details.
 - The inbox stores a hash of each token, never the token. Only the machine or tab named in its box holds the secret.
@@ -242,7 +242,7 @@ npm run typecheck        # tsgo and tsc-rs, and both must pass
 npm test                 # unit, then integration
 npm run test:cloudflare  # the Durable Object, and the hosted build on wrangler dev
 npm run check:principles # every PRINCIPLES.md link reaches a heading, and the unit tests run it too
-npm run check:secrets    # no plaintext secret file sits in a home that no live grant names
+npm run check:secrets    # no plaintext secret file sits in a home that no live grant names, and linear-key is mode 0600
 npm run storybook:build && npm run test:browser   # Playwright, after building the stories
 vale *.md                # prose rules, the same ones CI runs
 scripts/check-vale-styles.sh   # fails when a vendored style, or its ai-tells notice, is missing

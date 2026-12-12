@@ -24,7 +24,7 @@ export interface SecretFile {
 }
 
 /** What a file with no live grant is, as far as its path can say. */
-export type StaleKind = 'pre-#193 leftover' | 'test fixture' | 'unknown layout';
+export type StaleKind = 'pre-#193 leftover' | 'test fixture' | 'unknown layout' | 'wide mode';
 
 export interface StaleFile {
   readonly file: string;
@@ -164,9 +164,21 @@ export function homeOf(env: NodeJS.ProcessEnv = process.env): string {
   return env['YOUR_ATTENTION_HOME'] ?? path.join(os.homedir(), '.your-attention');
 }
 
-/** The report lines for one home, and whether anything stale is in it. A home with no `secrets` folder is clean. */
+/** The key files a home may hold in plain text, each one only its user may read. Windows keeps no such mode. */
+const PRIVATE_FILES = ['linear-key'];
+
+export function wideFiles(home: string): StaleFile[] {
+  if (process.platform === 'win32') return [];
+  return PRIVATE_FILES.filter((file) => {
+    const stat = fs.statSync(path.join(home, file), { throwIfNoEntry: false });
+    return !!stat && (stat.mode & 0o077) !== 0;
+  }).map((file) => ({ file, kind: 'wide mode', why: `other users may read it: run chmod 600 ${path.join(home, file)}` }));
+}
+
+/** The report lines for one home, and whether anything is wrong in it. A home with neither a `secrets` folder nor a key
+ * file of a wide mode is clean. */
 export function check(home: string, root: string = path.resolve(import.meta.dirname, '..')): { stale: StaleFile[]; lines: string[] } {
-  if (!fs.existsSync(path.join(home, 'secrets'))) return { stale: [], lines: [] };
-  const found = staleFiles(home, { agents: testAgents(root) });
-  return { stale: found, lines: found.length === 0 ? [] : report(home, found) };
+  const wide = wideFiles(home);
+  const found = fs.existsSync(path.join(home, 'secrets')) ? staleFiles(home, { agents: testAgents(root) }) : [];
+  return { stale: [...found, ...wide], lines: [...(found.length === 0 ? [] : report(home, found)), ...wide.map((s) => `${s.kind}: ${s.file}\n  ${s.why}`)] };
 }

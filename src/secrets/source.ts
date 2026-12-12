@@ -26,8 +26,6 @@ export interface SourceEntry {
   /** For the stdio form: the executable and its arguments, relative to the origin's folder. */
   command?: string[];
   settings?: Record<string, unknown>;
-  /** The source releases without asking the person, so the inbox may read a secret from it for itself. */
-  unattended?: boolean;
 }
 
 export const SOURCE_PROTOCOL_VERSION = 1;

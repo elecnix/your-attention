@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
-import { sealValue } from '../../src/core/sealed.ts';
-import type { SecretSources } from '../../src/core/secret-sources.ts';
 import { builtinPreviews, type BuiltinPreviews } from '../../src/node/previews.ts';
 import { githubAnswer, ISSUE, linearData, PULL, readsAllThreeKinds, TICKET, type GraphQL } from './preview-fixtures.ts';
 
@@ -20,18 +21,6 @@ function client(opts: Partial<BuiltinPreviews> = {}) {
     ...opts,
   });
   return { built, seen };
-}
-
-/** A source that holds LINEAR_API_KEY, and counts the releases it was asked for. */
-function sources(unattended: boolean): SecretSources & { releases: number } {
-  const info = { instance: 'box', name: 'vault', builtin: false, status: 'ready' as const, ...(unattended ? { unattended: true } : {}) };
-  const s = {
-    releases: 0,
-    list: async () => [info],
-    lookup: async () => ({ candidates: [{ id: 'k', label: 'LINEAR_API_KEY', source: 'vault', instance: 'box' }], sources: [info] }),
-    release: async (_source: string, _candidate: string, publicKey: JsonWebKey) => { s.releases++; return sealValue(publicKey, 'lin_vault'); },
-  };
-  return s;
 }
 
 describe('the built-in preview client', () => {
@@ -78,23 +67,23 @@ describe('the built-in preview client', () => {
     assert.deepEqual(await client().built.read([other]), { [other]: { unavailable: 'no access' } });
   });
 
-  it('takes the Linear key from a source marked unattended when the environment has none', async () => {
-    const vault = sources(true);
-    const { built, seen } = client({ env: {}, sources: vault });
+  it('takes the Linear key from the linear-key file of the inbox home when the environment has none', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-previews-'));
+    const { built, seen } = client({ env: {}, home });
+    fs.writeFileSync(path.join(home, 'linear-key'), 'lin_file\n', { mode: 0o600 });
     await built.read([TICKET]);
-    await built.read([TICKET]);
-    assert.equal(seen.linear[0]!.key, 'lin_vault');
-    assert.equal(vault.releases, 1);
+    assert.equal(seen.linear[0]!.key, 'lin_file');
+    fs.rmSync(home, { recursive: true, force: true });
   });
 
-  it('never asks a source that needs a person, and says so once', async () => {
-    const vault = sources(false);
-    const { built, seen } = client({ env: {}, sources: vault });
+  it('has no Linear preview without a key, and says once how to turn them on', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-previews-'));
+    const { built, seen } = client({ env: {}, home });
     assert.deepEqual(await built.read([TICKET]), {});
     assert.deepEqual(await built.read([TICKET]), {});
-    assert.equal(vault.releases, 0);
-    assert.equal(seen.lines.length, 1);
-    assert.match(seen.lines[0]!, /LINEAR_API_KEY/);
+    assert.equal(seen.linear.length, 0);
+    assert.deepEqual(seen.lines, [`link previews: Linear links have none. Set LINEAR_API_KEY for serve, or put the key alone in ${path.join(home, 'linear-key')} with mode 0600`]);
+    fs.rmSync(home, { recursive: true, force: true });
   });
 });
 

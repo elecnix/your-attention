@@ -121,3 +121,19 @@ describe('a plaintext secret file in a home', () => {
     } finally { done(); }
   });
 });
+
+describe('the linear-key file of a home', () => {
+  it('passes at mode 0600, and fails at a wider one without reading it', { skip: process.platform === 'win32' }, () => {
+    const { home: dir, root, done } = home([]);
+    try {
+      const file = path.join(dir, 'linear-key');
+      fs.writeFileSync(file, MARKER, { mode: 0o600 });
+      assert.deepEqual(check(dir, root).stale, []);
+      fs.chmodSync(file, 0o640);
+      const result = check(dir, root);
+      assert.deepEqual(result.stale.map((s) => [s.file, s.kind]), [['linear-key', 'wide mode']]);
+      assert.match(result.lines.join('\n'), /chmod 600/);
+      assert.ok(!result.lines.join('\n').includes(MARKER), 'the report never holds a value');
+    } finally { done(); }
+  });
+});

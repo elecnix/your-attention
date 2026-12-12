@@ -128,20 +128,6 @@ describe('the secret source registry', () => {
     await assert.rejects(sources.release('plain', 'TOKEN', keys.publicKey), /did not seal/);
   });
 
-  it('marks a source unattended only when its entry says so, and never a built-in one', async () => {
-    const home = scratchHome();
-    const origin = pathToFileURL(home).href;
-    writeSourceEntries(home, [
-      { kind: 'secret', name: 'alone', form: 'stdio', origin, command: ['bin/source'], unattended: true },
-      { kind: 'secret', name: 'tapped', form: 'stdio', origin, command: ['bin/source'] },
-      { kind: 'secret', name: 'conf', builtin: true, unattended: true },
-    ]);
-    const sources = loadSecretSources({ home, instance: 'laptop', builtins: [builtin('conf', standIn({}))], timeoutMs: 200 });
-    const listed = await sources.list();
-    sources.close();
-    assert.deepEqual(listed.map((s) => [s.name, s.unattended ?? false]), [['conf', false], ['alone', true], ['tapped', false]]);
-  });
-
   it('passes a built-in source the settings of its entry', async () => {
     const home = scratchHome();
     writeSourceEntries(home, [{ kind: 'secret', name: 'conf', builtin: true, settings: { dirs: ['/made/up'] } }]);

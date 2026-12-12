@@ -34,8 +34,6 @@ export interface SourceInfo {
   instance: string;
   name: string;
   builtin: boolean;
-  /** The person marked this source as one that releases without asking them, in its entry of sources.jsonl. */
-  unattended?: boolean;
   status: SourceStatus;
   /** Why the source is off or failed, for the person. */
   reason?: string;

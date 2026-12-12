@@ -1,22 +1,23 @@
 // The built-in machine client of your own inbox for link previews: it reads GitHub with this computer's `gh`, and Linear
-// with LINEAR_API_KEY or a secret source that releases it without a person. SPEC.md, "Link previews".
+// with LINEAR_API_KEY or the linear-key file of its home. SPEC.md, "Link previews".
 import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import { previewLink, type CheckSummary, type Preview, type PreviewClient, type PreviewLink } from '../core/previews.ts';
-import { newSealKeys, openSealed } from '../core/sealed.ts';
-import type { SecretSources } from '../core/secret-sources.ts';
 
 export interface BuiltinPreviews {
   /** Run gh with these arguments and this standard input. */
   gh?: (args: string[], input: string) => Promise<{ code: number | null; stdout: string }>;
   fetch?: typeof fetch;
   env?: Record<string, string | undefined>;
-  /** Where the Linear key comes from when the environment has none. */
-  sources?: SecretSources | undefined;
+  /** The inbox's home, whose linear-key file holds the Linear key when the environment has none. */
+  home?: string;
   log?: (line: string) => void;
 }
 
 const TIMEOUT_MS = 10_000;
 const KEY = 'LINEAR_API_KEY';
+export const LINEAR_KEY_FILE = 'linear-key';
 const NOT_FOUND = { unavailable: 'not found' };
 const NO_ACCESS = { unavailable: 'no access' };
 
@@ -83,7 +84,7 @@ export function builtinPreviews(opts: BuiltinPreviews = {}): PreviewClient {
   const call = opts.fetch ?? fetch;
   const env = opts.env ?? process.env;
   const log = opts.log ?? (() => {});
-  let released: string | undefined;
+  const keyFile = opts.home && path.join(opts.home, LINEAR_KEY_FILE);
   let toldNoKey = false;
   // One request at a time to each API, so a page that asks twice never doubles the load on it.
   const queue = <T>(): ((run: () => Promise<T>) => Promise<T>) => {
@@ -97,15 +98,11 @@ export function builtinPreviews(opts: BuiltinPreviews = {}): PreviewClient {
   const oneGithub = queue<Record<string, Preview>>();
   const oneLinear = queue<Record<string, Preview>>();
 
-  /** The key from a source the person marked unattended, since a release anywhere else may ask them for a fingerprint. */
-  async function fromSources(): Promise<string | undefined> {
-    if (released || !opts.sources) return released;
-    const { candidates, sources } = await opts.sources.lookup({ name: KEY });
-    const found = candidates.find((c) => sources.some((s) => s.name === c.source && s.unattended));
-    if (!found) return undefined;
-    const { publicKey, privateKey } = await newSealKeys();
-    released = await openSealed(privateKey, await opts.sources.release(found.source, found.id, publicKey));
-    return released;
+  /** A machine credential, like gh's sign-in: the environment of serve, or a file in the inbox's home. */
+  function linearKey(): string | undefined {
+    if (env[KEY]) return env[KEY];
+    if (!keyFile) return undefined;
+    try { return fs.readFileSync(keyFile, 'utf8').trim() || undefined; } catch { return undefined; }
   }
 
   async function github(urls: [string, Extract<PreviewLink, { kind: 'github' }>][]): Promise<Record<string, Preview>> {
@@ -130,9 +127,9 @@ export function builtinPreviews(opts: BuiltinPreviews = {}): PreviewClient {
 
   async function linear(urls: [string, Extract<PreviewLink, { kind: 'linear' }>][]): Promise<Record<string, Preview>> {
     if (!urls.length) return {};
-    const key = env[KEY] || await fromSources();
+    const key = linearKey();
     if (!key) {
-      if (!toldNoKey) log(`link previews: Linear links have none. Set ${KEY} for the inbox, or mark a secret source that holds it "unattended": true in sources.jsonl`);
+      if (!toldNoKey) log(`link previews: Linear links have none. Set ${KEY} for serve, or put the key alone in ${keyFile ?? LINEAR_KEY_FILE} with mode 0600`);
       toldNoKey = true;
       return {};
     }
@@ -148,8 +145,6 @@ export function builtinPreviews(opts: BuiltinPreviews = {}): PreviewClient {
     const body = await res.json().catch(() => undefined) as { data?: Node } | undefined;
     const data = body?.data;
     if (!data) {
-      // A key that stopped working is read again from its source on the next request.
-      released = undefined;
       log(`link previews: Linear answered ${res.status}, so its links have none`);
       return {};
     }
