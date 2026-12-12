@@ -4,19 +4,12 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createHandler } from '../../src/core/http.ts';
 import { Inbox, type Caller } from '../../src/core/inbox.ts';
-import { spawnerSocket } from '../../src/core/spawners.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import type { ResumeMode } from '../../src/core/types.ts';
+import { FakeWs, openSpawner } from '../fixtures/spawner.ts';
 
 const owner: Caller = { token: 'to', role: 'owner' };
 const agent: Caller = { token: 'ta', role: 'agent' };
-
-class FakeWs {
-  sent: Record<string, unknown>[] = [];
-  send(text: string) { this.sent.push(JSON.parse(text) as Record<string, unknown>); }
-  close() {}
-  of(type: string) { return this.sent.filter((f) => f['type'] === type); }
-}
 
 /** An inbox with a card from a Claude Code session on hawthorne, and a spawner that serves hawthorne. */
 async function setup(opts: { resume?: ResumeMode; spawner?: boolean; hosts?: string[] } = {}) {
@@ -24,16 +17,7 @@ async function setup(opts: { resume?: ResumeMode; spawner?: boolean; hosts?: str
   const inbox = new Inbox(new MemoryStorage(), () => now++, new MemoryBlobs());
   if (opts.resume) inbox.setSettings({ resume: opts.resume });
   inbox.postCard(agent, { id: 'c1', agent: 'claude:8d93', title: 'Which one?', origin: { harness: 'claude', session: '8d93', host: 'hawthorne', name: 'fix-login' } });
-  const ws = new FakeWs();
-  if (opts.spawner !== false) {
-    const hosts = opts.hosts ?? ['hawthorne', 'vandenberg'];
-    const p = inbox.requestPairing('bellwether', 'spawner', hosts);
-    await inbox.answer(`pair-${p.id}`, { values: { choice: 'approve' }, by: owner });
-    const secret = inbox.collectPairing(p.id).token ?? '';
-    const token = await inbox.authenticate(secret);
-    const conn = spawnerSocket(inbox, 'sp1', ws, { token: token!.id, role: token!.role });
-    await conn.message(JSON.stringify({ type: 'spawner-hello', protocol: 1, self: hosts[0], hosts, harnesses: ['claude'], capabilities: ['resume'] }));
-  }
+  const ws = opts.spawner === false ? new FakeWs() : (await openSpawner(inbox, { hosts: opts.hosts ?? ['hawthorne', 'vandenberg'], harnesses: ['claude'] })).ws;
   return { inbox, ws };
 }
 

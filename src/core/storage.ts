@@ -27,14 +27,19 @@ export interface Storage {
 }
 
 /** Storage kept in memory. For tests and for a page that hosts an inbox. */
+/** The map a collection's rows sit in, made empty the first time it is asked for. */
+export function rowsOf<K, V>(all: Map<K, Map<string, V>>, collection: K): Map<string, V> {
+  let rows = all.get(collection);
+  if (!rows) all.set(collection, (rows = new Map()));
+  return rows;
+}
+
 export class MemoryStorage implements Storage {
   private data = new Map<string, Map<string, string>>();
   private text = new Map<string, string>();
 
   private bucket(c: Collection): Map<string, string> {
-    let b = this.data.get(c);
-    if (!b) this.data.set(c, (b = new Map()));
-    return b;
+    return rowsOf(this.data, c);
   }
 
   get<T>(c: Collection, id: string): T | undefined {

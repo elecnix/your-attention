@@ -612,6 +612,35 @@ describe('fixes from the last review', () => {
     await inbox.answer('c1', {});
     assert.equal(inbox.nextDeadline(), undefined);
   });
+
+  it('keeps the earliest card clock exact through posts, answers and closes, as a read of every card finds it', async () => {
+    let seed = 7;
+    const random = () => ((seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31) / 2 ** 31);
+    const agent: Caller = { token: 'ta', role: 'agent' };
+    const inbox = new Inbox(new MemoryStorage(), () => 1000);
+    // The cards whose expiry still ends them, which is what the record must agree with.
+    const ending = new Map<string, number>();
+    const posted = new Set<string>();
+    const earliest = () => inbox.deadlines().filter((d) => d.kind === 'expiry').map((d) => d.at);
+    for (let step = 0; step < 300; step++) {
+      const pick = random();
+      const id = `c${Math.floor(random() * 40)}`;
+      if (pick < 0.5 && !posted.has(id)) {
+        posted.add(id);
+        const expiresAt = 2000 + Math.floor(random() * 1000);
+        inbox.postCard(agent, { id, agent: 's1', title: 'q', expiresAt });
+        ending.set(id, expiresAt);
+      } else if (pick < 0.8 && ending.has(id)) {
+        await inbox.answer(id, {});
+        ending.delete(id);
+      } else if (ending.has(id)) {
+        inbox.close(agent, id, 'resolved', 'done');
+        ending.delete(id);
+      }
+      const expected = ending.size ? [Math.min(...ending.values())] : [];
+      assert.deepEqual(earliest(), expected, `after step ${step}`);
+    }
+  });
 });
 
 describe('the upload limit', () => {

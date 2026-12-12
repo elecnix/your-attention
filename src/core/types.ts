@@ -791,6 +791,12 @@ export interface Pairing {
   machines?: MachineId[];
   /** Set once when approved, removed after the client collects it. */
   secret?: string;
+  /** The public key a session sends with its request, from `newSealKeys`, so the owner's client can seal the inbox key
+   * to it. The pairing card shows it in GET /v1/cards/<id>. */
+  publicKey?: JsonWebKey;
+  /** The inbox key, sealed to `publicKey` by the owner's client in its approval. Ciphertext only the session opens, it
+   * goes to the client with its token and leaves the record with it. */
+  key?: Sealed;
   createdAt: number;
 }
 

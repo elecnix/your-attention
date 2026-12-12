@@ -8,6 +8,7 @@ import type { FailurePolicy, HookName, ScreenMode, Verdict } from './hooks.ts';
 import { attachmentType, Inbox, InboxError, MAX_ATTACHMENT_BYTES, publicCard, publicPresence, type Caller, type PushInput, type SearchFilters } from './inbox.ts';
 import { UNLOCK_HEADER, UNLOCK_IDLE_MS, pinKeyError, validKey, type PinKey } from './pin.ts';
 import { PasskeyError, type Registration } from './passkey.ts';
+import { KeyNeeded, parseInboxKey } from './store-seal.ts';
 import type { Source } from './telemetry.ts';
 import type { AgentEvent, AnchoredComment, Card, CloseKind, Delivery, GuidanceEdit, NewCard, PriorityLevel, PullRequest, Role, Settings, Token } from './types.ts';
 import { PROTOCOL_VERSION } from './types.ts';
@@ -110,7 +111,23 @@ interface FolderTicket {
   unlock?: string;
 }
 
+/** The seal of a hosted inbox: whether it is sealed and has its key in memory, and the two routes that change that.
+ * Your own inbox has none, and reads as not sealed. */
+export interface SealControl {
+  status(): { sealed: boolean; locked: boolean };
+  /** Seal every stored value under the key, and false when the inbox is sealed already, as when another seal that
+   * overlapped this one finished first. */
+  seal(key: Uint8Array<ArrayBuffer>): Promise<boolean>;
+  /** Open the inbox with its key, and false when the key is not this inbox's. */
+  open(key: Uint8Array<ArrayBuffer>): Promise<boolean>;
+}
+
+/** The answer to a route that needs content on an inbox that has no key in memory. */
+const keyNeeded = (): Response => new Response(JSON.stringify({ need: 'key', error: 'this inbox is locked: open it with its key at POST /v1/key/open' }), { status: 428, headers: { 'content-type': 'application/json' } });
+
 export interface HandlerOptions {
+  /** The seal of a hosted inbox, which adds POST /v1/key and POST /v1/key/open, and answers 428 while it is locked. */
+  seal?: SealControl;
   /** Opens the session a card came from, such as a herdr pane. */
   openOrigin?: (card: Card) => Promise<void>;
   /** Focuses the session a session link in a card points at, such as another agent's herdr tab. */
@@ -319,11 +336,11 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
 
     // Routes open to any client on the network.
     // `checks` says what the inbox checks itself. A posting client checks the rest before it posts.
-    if (method === 'GET' && a === 'info') return json({ name: 'your-attention', ...inbox.build, kind: inbox.kind, protocol: PROTOCOL_VERSION, id: inbox.id(), pair: '/v1/pair', checks: inbox.checks() });
+    if (method === 'GET' && a === 'info') return json({ name: 'your-attention', ...inbox.build, kind: inbox.kind, protocol: PROTOCOL_VERSION, id: inbox.id(), pair: '/v1/pair', checks: inbox.checks(), ...(options.seal?.status() ?? { sealed: false, locked: false }) });
     if (method === 'POST' && a === 'pair' && !b) {
       if (inbox.storageFull()) return json({ error: 'this inbox is full' }, 507);
-      const body = await readJson<{ name?: string; role?: Role; hosts?: unknown; machines?: unknown }>(req, BODY_LIMIT.open);
-      const p = inbox.requestPairing(String(body.name ?? ''), body.role ?? 'agent', body.hosts, body.machines);
+      const body = await readJson<{ name?: string; role?: Role; hosts?: unknown; machines?: unknown; publicKey?: unknown }>(req, BODY_LIMIT.open);
+      const p = inbox.requestPairing(String(body.name ?? ''), body.role ?? 'agent', body.hosts, body.machines, body.publicKey);
       return json({ id: p.id, code: p.code }, 201);
     }
     if (method === 'GET' && a === 'pair' && b) return json(inbox.collectPairing(b));
@@ -339,6 +356,19 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
 
     const who = await caller(req);
     if (!who) return json({ error: 'pair first: POST /v1/pair' }, 401);
+    // A spawner reads no card, no answer and no state: its one route is its socket, which the platform serves. The key's
+    // route is no exception, so this refusal comes before it.
+    if (who.token.role === 'spawner') return json({ error: 'a spawner token opens only its socket at /v1/ws?spawner=<id>' }, 403);
+    // Any client of the inbox opens it with the key every client keeps. The key is the credential that matters here, so
+    // the PIN gate, which reads sealed rows, comes after.
+    if (method === 'POST' && a === 'key' && b === 'open' && !c) {
+      if (!options.seal?.status().sealed) return json({ error: 'this inbox is not sealed' }, 409);
+      const key = parseInboxKey((await readJson<{ key?: unknown } | null>(req, BODY_LIMIT.open))?.key);
+      if (!key) return json({ error: 'key must be 43 characters of base64url' }, 400);
+      if (!(await options.seal.open(key))) return json({ error: 'this is not the key of this inbox' }, 403);
+      return new Response(null, { status: 204 });
+    }
+    if (options.seal?.status().locked) return keyNeeded();
     if (who.viaCookie && method !== 'GET' && req.headers.get(CSRF_HEADER) !== '1') return json({ error: `missing ${CSRF_HEADER} header` }, 403);
     // An EventSource cannot send headers, so the page's event stream carries its unlock token in the address.
     const unlockSecret = req.headers.get(UNLOCK_HEADER) ?? (method === 'GET' && a === 'events' ? url.searchParams.get('unlock') : null);
@@ -348,8 +378,6 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     const fileRoute = method === 'GET' && a === 'attachments';
     if (gate.locked && !pinRoute && !fileRoute) return json({ error: 'this inbox is locked: type its PIN to open it', locked: true }, 423);
     const me: Caller = { token: who.token.id, role: who.token.role };
-    // A spawner reads no card, no answer and no state: its one route is its socket, which the platform serves.
-    if (me.role === 'spawner') return json({ error: 'a spawner token opens only its socket at /v1/ws?spawner=<id>' }, 403);
     // A full inbox takes the writes that free space or answer cards, and the reply route, which writes nothing, and the
     // preview, which stores nothing, and refuses the rest.
     // Acknowledging a card's notice frees its live row, so the route that acknowledges a return is one of these writes: a
@@ -360,7 +388,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     // keeps the first result for each x-message-id, per client.
     // A PIN response carries an unlock token, and a file ticket works once, so the inbox never keeps either to replay.
     // A lookup writes nothing, so it has nothing to apply once.
-    const messageId = method === 'GET' || pinRoute || c === 'file-ticket' || a === 'secrets' ? null : req.headers.get(MESSAGE_HEADER);
+    const messageId = method === 'GET' || pinRoute || c === 'file-ticket' || a === 'secrets' || a === 'key' ? null : req.headers.get(MESSAGE_HEADER);
     if (messageId !== null) {
       if (!/^[\w-]{8,64}$/.test(messageId)) return json({ error: `${MESSAGE_HEADER} must be 8 to 64 letters, digits, dashes or underscores` }, 400);
       const key = `${me.token}:${messageId}`;
@@ -384,6 +412,15 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     if (pinRoute) {
       if (me.role !== 'owner') return json({ error: 'only the owner can do this' }, 403);
       return pinRoutes(req, url, me, gate, unlockSecret);
+    }
+    if (method === 'POST' && a === 'key' && !b) {
+      if (me.role !== 'owner') return json({ error: 'only the owner seals the inbox' }, 403);
+      if (!options.seal) return json({ error: 'only a hosted inbox is sealed: your own inbox keeps its cards on your computer' }, 501);
+      const key = parseInboxKey((await readJson<{ key?: unknown } | null>(req, BODY_LIMIT.open))?.key);
+      if (!key) return json({ error: 'key must be 43 characters of base64url' }, 400);
+      if (options.seal.status().sealed) return json({ error: 'this inbox is sealed already' }, 409);
+      if (!(await options.seal.seal(key))) return json({ error: 'this inbox is sealed already' }, 409);
+      return new Response(null, { status: 204 });
     }
     return routeAuthed(req, url, me, gate);
   }
@@ -825,7 +862,10 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
         const card = inbox.getCard(b);
         if (me.role !== 'owner' && card.token !== me.token) throw new InboxError(403, 'another client owns this card');
         const detail = inbox.cardDetail(b, me.role === 'owner');
-        return json(me.role === 'owner' && servesFiles(card) ? { ...detail, card: { ...detail.card, localFiles: true } } : detail);
+        // A pending pairing card carries the session's public key, which the owner's client seals the inbox key to.
+        const publicKey = me.role === 'owner' ? inbox.pairingPublicKey(b) : undefined;
+        const shown = publicKey ? { ...detail, card: { ...detail.card, publicKey } } : detail;
+        return json(me.role === 'owner' && servesFiles(card) ? { ...shown, card: { ...shown.card, localFiles: true } } : shown);
       }
       if (method === 'GET' && c === 'file') {
         owner();
@@ -858,6 +898,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
             version: body['version'] as number | undefined,
             by: me,
             revokeSecrets: body['revokeSecrets'] as string[] | undefined,
+            pairingKey: body['key'],
           });
           // The owner's answer types each approval it turned on into its pane before it returns, and carries how each went.
           return json(saved);
@@ -937,6 +978,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       return await route(req);
     } catch (e) {
       if (e instanceof InboxError) return json({ error: e.message }, e.status, e.retryAfter ? { 'retry-after': String(e.retryAfter) } : {});
+      if (e instanceof KeyNeeded) return keyNeeded();
       return json({ error: 'internal error' }, 500);
     }
   };

@@ -17,6 +17,8 @@
     "valeWarnings": "advise",
     "classifierMissingContext": "block",
     "topicsApartFromQuestions": "block",
+    "answersTriageInCard": "block",
+    "titleTooLong": "block",
     "prVerdictBlockBelow": 0.5,
     "prStatusBroken": "block",
     "prStatusRunning": "block",

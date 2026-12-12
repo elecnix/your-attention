@@ -23,6 +23,8 @@ concurrency:
 # a shared 15 minutes (issue #259). A job's name is a required check in the ruleset of main, so a rename changes both.
 # The Windows unit suite reached the 20-minute cap twice, at 19m15s on a fast runner, so Windows runs it in three
 # shards and `test-unit-windows-gate` carries the required name.
+# macOS runs it in two shards and the browser suite in three, and `test-unit-macos-gate` and `browser` carry their required
+# names the same way.
 jobs:
   typecheck:
     name: typecheck (${{ matrix.checker }})
@@ -63,10 +65,17 @@ jobs:
       - name: Durable Object and Worker tests
         run: npm run test:cloudflare
 
-  browser:
-    # Playwright on the page, with two people in two browser contexts, and every Storybook story.
+  browser-shard:
+    # Playwright on the page, with two people in two browser contexts, and every Storybook story. 572 tests on two
+    # workers took 7.2 minutes in one job, so the suite runs in three shards, each a full job with its own build of the
+    # stories and its own teardown. `--shard` splits by spec file, so together the shards run every spec once.
+    name: browser shard ${{ matrix.shard }}/3
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
         with:
@@ -105,7 +114,7 @@ jobs:
         run: npm run check:secrets
 
       - name: browser tests
-        run: npm run test:browser
+        run: npm run test:browser -- --shard=${{ matrix.shard }}/3
       - name: keep the traces of a failed run
         # #281: Playwright's trace holds what the page did and what each request returned, which is the only record of a
         # connection that reset. The job throws it away without this step, so a rare failure costs a whole rerun and
@@ -113,10 +122,22 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1  # v4.6.1
         with:
-          name: browser-traces-${{ github.run_id }}-${{ github.run_attempt }}
+          name: browser-traces-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
           path: test-results
           retention-days: 7
           if-no-files-found: ignore
+
+  browser:
+    # The ruleset of main requires the context `browser`. This job carries that name and passes only when every shard
+    # passed, so the ruleset needs no change and a failed shard still blocks the merge.
+    name: browser
+    needs: browser-shard
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: every shard passed
+        run: test "${{ needs.browser-shard.result }}" = success
 
   test-unit:
     # Run 46196732013: the Windows job spent 12m22s here, after 52s of checkout, setup-node and npm ci, so 20 minutes
@@ -127,7 +148,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
         with:
@@ -145,6 +166,70 @@ jobs:
         run: npm run test:unit -- --test-reporter=tap --test-reporter-destination=${{ runner.temp }}/unit.tap --test-reporter=spec --test-reporter-destination=stdout
       - name: the secret age suites ran, rather than skipped
         run: node --disable-warning=ExperimentalWarning scripts/require-suites.ts "${{ runner.temp }}/unit.tap" "reading an age file" "the age source"
+
+  test-unit-macos:
+    # The whole tier took 6.9 minutes at the median on macOS, the second slowest job after the browser shards. Two
+    # shards of files balanced by measured seconds, `YOUR_ATTENTION_SHARD` counts from 1 and the runner splits by file,
+    # so the shards together run the tier once. A shard holds only some files, so each writes its TAP report, and the
+    # gate below reads both to prove the secret age suites ran.
+    name: test (unit, macos-latest) shard ${{ matrix.shard }}/2
+    runs-on: macos-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    env:
+      YOUR_ATTENTION_SHARD: ${{ matrix.shard }}/2
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: install age 1.4 and age-plugin-batchpass, for the secret age suites
+        uses: ./.github/actions/setup-age
+      - name: unit tests
+        run: npm run test:unit -- --test-reporter=tap --test-reporter-destination=${{ runner.temp }}/unit.tap --test-reporter=spec --test-reporter-destination=stdout
+      - name: keep the report for the gate
+        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1  # v4.6.1
+        with:
+          name: unit-tap-macos-${{ matrix.shard }}
+          overwrite: true
+          path: ${{ runner.temp }}/unit.tap
+          retention-days: 1
+          if-no-files-found: error
+
+  test-unit-macos-gate:
+    # The ruleset of main requires the context `test (unit, macos-latest)`. This job carries that name and passes only
+    # when every shard passed and the secret age suites ran in one of them, which no single shard can say, because the
+    # files of those suites sit in one shard or the other. The reports are joined, and a suite that skipped or never
+    # ran in them fails the job.
+    name: test (unit, macos-latest)
+    needs: test-unit-macos
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: every shard passed
+        run: test "${{ needs.test-unit-macos.result }}" = success
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5.0.0
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          pattern: unit-tap-macos-*
+          path: ${{ runner.temp }}/taps
+      - name: the secret age suites ran, rather than skipped
+        run: |
+          cat "${{ runner.temp }}"/taps/*/unit.tap > "${{ runner.temp }}/unit.tap"
+          node --disable-warning=ExperimentalWarning scripts/require-suites.ts "${{ runner.temp }}/unit.tap" "reading an age file" "the age source"
 
   test-unit-windows:
     # The whole tier took 19m15s on a fast Windows runner and hit the 20-minute cap on later heads. A split in three

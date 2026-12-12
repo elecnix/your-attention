@@ -29,7 +29,7 @@ The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 G
 | Spec | Models | Invariants |
 | --- | --- | --- |
 | `Answer.tla` | the inbox handing an answer to the agent that posted the card, and the live index the flush reads | `NeverStranded`, `NoSilentDrop`, `NoStrangerGetsIt`, `NoHistoryScan`, `LiveIndexCarriesTheAnswer` |
-| `Sealed.tla` | the sealed secret Bellwether carries from the inbox to a child | `OnlyGranteeHolds`, `RecordCarriesNoValue`, `ExpiryTakesNoGrant`, `DeclineReachesChild`, `ValueOutOfTranscript`, `RevokeStopsRead`, `RevokeStopsNextRead`, `ExpiryEndsAvailability` |
+| `Sealed.tla` | the sealed secret Bellwether carries from the inbox to a child, and the stored values of a sealed hosted inbox with its key | `OnlyGranteeHolds`, `RecordCarriesNoValue`, `ExpiryTakesNoGrant`, `DeclineReachesChild`, `ValueOutOfTranscript`, `RevokeStopsRead`, `RevokeStopsNextRead`, `ExpiryEndsAvailability`, `StoreHoldsNoPlain`, `KeyNeverStored`, `KeyGoneMeansPlainGone`, `MemoryAgreesWithStorage`, `AnswerOnlyStored`, `OpenOpensNoRow`, `TellOncePerLock` |
 | `SecretGrant.tla` | the record of a granted secret, from its grant to a revoke, a forget, a deadline and a hand-on | `ValueOnlyAgent`, `ValueOnlyGrantee`, `RevokedStopsRead`, `ExpiredNoHandOn`, `DeadHasNoCiphertext`, `WrongAgentNoValue`, `PlaintextNeverStored` |
 | `SameName.tla` | one variable name, two cards that asked for it, and the one slot a command's environment gives that name | `WaitingCardHidesTheName`, `OlderAnswerTakesNoNameBack`, `OlderDecisionLeavesNewer`, `UnreadableLeavesNoOlder`, `OlderAnswerCannotReArm` |
 | `Free.tla` | one parent freeing one child | `FreeEndsEvents`, `FreeEndsReports`, `FreeEndsActs`, `FreeEndsReading` |
@@ -87,6 +87,13 @@ The reading column uses three answers. **Holds in the code** means the shipped c
 | `RevokeStopsRead` | Sealed | **Breaks**, 85 states | **The code breaches it** where the relay is down: `secret_revoke` discards its failure, and the file waits for its ceiling. With the relay up the window is one parent turn, which no inbox can close. |
 | `RevokeStopsNextRead` | Sealed | **Breaks**, 90 states | **The code breaches it** as merged. The adapter writes a grant already in its hand after the revoke ran. |
 | `ExpiryEndsAvailability` | Sealed | **Breaks**, 141 states | **The code breaches it**, narrowly. The ceiling is a timer in a process. A restarted adapter deletes the file, and one that never returns leaves it. |
+| `StoreHoldsNoPlain` | Sealed | **Holds**, 6,032 states | **Holds in the code** at `3495a85` (#511): `SealedStorage.seal` stores each row sealed and deletes its plain copy in one turn, and every later write reaches storage only through `put`, which seals it in the same call. `SealedPlainWrite-StoreHoldsNoPlain` breaks in 31 states when a write lands as it came. |
+| `KeyNeverStored` | Sealed | **Holds**, 6,032 states | **Holds in the code** at `3495a85`: the `seal` table keeps an HMAC check of K, never K. `SealedKeyStored-KeyNeverStored` breaks in 14 states when K is written beside its check. |
+| `KeyGoneMeansPlainGone` | Sealed | **Holds**, 6,032 states | **Holds in the code** at `3495a85`: the derived keys and the opened rows live in the object's memory, which an eviction drops, and `lock` drops them too. A woken object starts locked with none. |
+| `MemoryAgreesWithStorage` | Sealed | **Holds**, 6,032 states | **Holds in the code** at `3495a85`: `put` writes to storage before it changes memory, so a write that fails leaves both as they were. `SealedKeepOnFail-MemoryAgreesWithStorage` breaks in 32 states when memory changes first. |
+| `AnswerOnlyStored` | Sealed | **Holds**, 6,032 states | **Holds in the code** at `3495a85`: `put` stores the ciphertext inside the synchronous call, so the platform's output gate holds each response and frame until it is stored. `SealedAnswerEarly-AnswerOnlyStored` breaks in 64 states when the answer goes before the store. |
+| `OpenOpensNoRow` | Sealed | **Holds**, 6,032 states | **Holds in the code** at `3495a85`: `SealedStorage.open` derives the keys and compares the check, and each row opens when a request reads it. A test counts the rows an open opens: none with 50 cards and nothing due. `SealedOpenAll-OpenOpensNoRow` breaks in 105 states when the open reads every row, as the first version of this pull request did. |
+| `TellOncePerLock` | Sealed | **Holds**, 6,032 states | **Holds in the code** at `3495a85`: `tellLocked` sends the locked frame only while the `seal` table has no `told` marker, and the open deletes the marker. `SealedTellAgain-TellOncePerLock` breaks in 170 states when each alarm run sends it. |
 | `FreeEndsEvents` | Free | **Holds**, 16 states | **Holds in the code.** `forget` drops the watcher's state and every unread event. |
 | `FreeEndsReports` | Free | **Holds**, 16 states | **Holds in the code.** The child left the registry, so the daemon refuses the report. |
 | `FreeEndsActs` | Free | **Holds**, 16 states | **The model cannot decide.** The parent's own tool refuses; the wire behind it doesn't check, and a process of the same user can ask. |
@@ -559,6 +566,19 @@ Each row is one file, named without `.cfg`, as `run-all.sh` prints it.
 | `SealedPlainForward-RecordCarriesNoValue` | **Breaks**, 23 states |
 | `Sealed-RecordCarriesNoValue` | **Holds**, 26 states |
 | `SealedRelayDown-RevokeStopsRead` | **Breaks**, 73 states |
+| `Sealed-StoreHoldsNoPlain` | **Holds**, 6,032 states |
+| `Sealed-KeyNeverStored` | **Holds**, 6,032 states |
+| `Sealed-KeyGoneMeansPlainGone` | **Holds**, 6,032 states |
+| `Sealed-MemoryAgreesWithStorage` | **Holds**, 6,032 states |
+| `Sealed-AnswerOnlyStored` | **Holds**, 6,032 states |
+| `Sealed-OpenOpensNoRow` | **Holds**, 6,032 states |
+| `Sealed-TellOncePerLock` | **Holds**, 6,032 states |
+| `SealedPlainWrite-StoreHoldsNoPlain` | **Breaks**, 31 states |
+| `SealedKeyStored-KeyNeverStored` | **Breaks**, 14 states |
+| `SealedKeepOnFail-MemoryAgreesWithStorage` | **Breaks**, 32 states |
+| `SealedAnswerEarly-AnswerOnlyStored` | **Breaks**, 64 states |
+| `SealedOpenAll-OpenOpensNoRow` | **Breaks**, 105 states |
+| `SealedTellAgain-TellOncePerLock` | **Breaks**, 170 states |
 | `SealedReplay-DeclineReachesChild` | **Holds**, 310 states |
 | `Sealed-RevokeStopsNextRead` | **Breaks**, 90 states |
 | `Sealed-RevokeStopsRead` | **Breaks**, 85 states |
