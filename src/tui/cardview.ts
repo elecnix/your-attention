@@ -8,6 +8,7 @@ import { FEEDBACK_WORD, accessValue, answerValues, cardSource, isFilled, changeS
 import { cardAge } from '../../web/age.js';
 import { startLine } from '../../web/start-line.js';
 import { CLOSED_LABEL, STATE_LABEL, agentName, attribution, pickerName, presenceOf, reassignments, waitingAnswer, type InboxState, type Queue } from '../../web/queue.js';
+import { bodyFields } from '../core/sealed.ts';
 import type { CardSummary } from '../core/summary.ts';
 import type { Answer, Attachment, Card, CardReplace, Presence, SecretInfo, StartView } from '../core/types.ts';
 import { BodyRenderer, FormStore, parse, type Action, type BodyContext, type Widget } from './body.ts';
@@ -152,6 +153,10 @@ export class CardView {
     const stays = [...this.secrets.keys()].some(filled) || acting.some((name) => isFilled(values[name]));
     if (stays) return { answer: null, stays };
     for (const name of this.everSecret) delete values[name];
+    // The store keeps what was filled into a field a revision has since dropped. The inbox leaves that behind, so the
+    // dialog counts only the fields the card has now.
+    const placed = new Set([...bodyFields(terminalSource(this.card, [])).map((f) => f.name), ...(this.card.approvals ?? []).map((_, i) => `approval_${i}`)]);
+    for (const name of Object.keys(values)) if (!placed.has(name)) delete values[name];
     return { answer: comment || isFilled(values) ? { values, comment, version: this.card.version } : null, stays };
   }
 

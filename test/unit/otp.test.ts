@@ -546,3 +546,17 @@ function clientOver(inbox: Inbox): Client {
     otpRedeem: (ticket: string, who: string) => inbox.otpRedeem(agent, { ticket, agent: who }),
   } as unknown as Client;
 }
+
+describe('a forwarded answer and a one-time code', () => {
+  const gone = 'root = Card([region])\nregion = Input("region", "Which region?")';
+
+  for (const route of ['forward', 'handOverWithAnswer'] as const) {
+    it(`drops the decision of a code a revision removed on ${route}`, async () => {
+      const { inbox, session } = await setup();
+      post(inbox, session.publicKey);
+      inbox.patchCard(agent, 'c1', [{ old: inbox.getCard('c1').body!, new: gone }], 'body');
+      await inbox[route](owner, 'c1', { to: 'claude:lead', answer: { values: { NPM_OTP: 'approve', region: 'eu' }, version: 2 } });
+      assert.deepEqual(inbox.cardDetail('c1').answer?.values, { region: 'eu' });
+    });
+  }
+});

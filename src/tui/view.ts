@@ -313,15 +313,20 @@ function drawPass(grid: Grid, m: Model, p: Pass, hits: Hit[]): void {
   const note = wrap(`Note: ${sanitize(p.note).replace(/\n/g, ' ')}█`, inner).slice(-3);
   const rows = Math.max(1, Math.min(p.agents.length, m.height - words.length - note.length - 9));
   const h = Math.min(m.height - 2, words.length + note.length + rows + 6);
+  // A short pane loses the blank lines first, then the end of the sentence, so the note, an agent and the keys stay.
+  const room = h - 3;
+  const gap = words.length + note.length + rows + 2 <= room ? 1 : 0;
+  const fits = Math.max(0, room - note.length - rows - 2 * gap);
+  const said = words.length <= fits ? words : words.slice(0, fits).map((line, i) => (i === fits - 1 ? cut(m, `${line} …`, inner) : line));
   const x0 = Math.floor((m.width - w) / 2);
   const y0 = Math.max(1, Math.floor((m.height - h) / 2));
   box(grid, x0, y0, w, h, g.focusBox, st.focus);
   grid.text(x0 + 2, y0, p.mode === 'forward' ? ' Forward this card ' : ' Hand over this card ', st.bold);
   let y = y0 + 1;
-  for (const line of words) grid.text(x0 + 2, y++, line);
-  y++;
+  for (const line of said) grid.text(x0 + 2, y++, line);
+  y += gap;
   for (const line of note) grid.text(x0 + 2, y++, line, st.accent);
-  y++;
+  y += gap;
   // The list scrolls to keep the picked row in it.
   const first = Math.max(0, Math.min(p.picked - rows + 1, p.agents.length - rows));
   if (!p.agents.length) grid.text(x0 + 2, y++, cut(m, 'No other agent has connected to this inbox or posted a card here.', inner), st.dim);

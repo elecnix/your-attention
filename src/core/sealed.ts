@@ -215,6 +215,30 @@ function literalCalls(body: string, counts: Record<string, number>): { word: str
   return out;
 }
 
+/** The components of a body that place a field, and those among them whose value acts for the posting session. */
+const FIELD_CALLS = new Set(['Input', 'TextArea', 'Select', 'DatePicker', 'Slider', 'CheckBoxGroup', 'RadioGroup', 'SwitchGroup', 'OptionCards', 'Chips', 'EditableTable', 'SecretInput', 'SecretAccess', 'PrivilegedAction', 'OneTimeCode']);
+const ACTING_CALLS = new Set(['SecretInput', 'SecretAccess', 'PrivilegedAction', 'OneTimeCode']);
+
+/** The field names a body places, and which of them act for the posting session: the first string literal of each call
+ * to a field component. It refuses nothing, so it also reads a body that an earlier version of the card held. */
+export function bodyFields(body: string): { name: string; acts: boolean }[] {
+  const src = withoutComments(fencedCode(body.trim())).trim();
+  const out: { name: string; acts: boolean }[] = [];
+  const space = (i: number) => { while (/\s/.test(src[i] ?? '')) i++; return i; };
+  let i = 0;
+  while (i < src.length) {
+    const str = stringAt(src, i);
+    if (str) { i = str.end; continue; }
+    const word = /^[A-Za-z_]\w*/.exec(src.slice(i, i + 64))?.[0];
+    if (!word) { i++; continue; }
+    i += word.length;
+    if (!FIELD_CALLS.has(word) || src[space(i)] !== '(') continue;
+    const name = stringAt(src, space(space(i) + 1));
+    if (name) out.push({ name: name.value, acts: ACTING_CALLS.has(word) });
+  }
+  return out;
+}
+
 /** A field the privileged_action widget places: the command the card shows, the machine it runs on, and what it changes. */
 export interface PrivilegedField {
   name: string;

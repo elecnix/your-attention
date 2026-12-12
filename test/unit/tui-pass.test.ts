@@ -61,6 +61,16 @@ describe('the answer that goes with a card in the terminal', () => {
     assert.deepEqual(v.passing(), { answer: { values: { choice: 'drop' }, comment: '', version: 2 }, stays: false });
   });
 
+  it('leaves behind a value typed or picked in a field a revision has since dropped', () => {
+    const v = view(card({ options: undefined, body: 'root = Form("f", b, [fc])\nb = Buttons([])\nfc = FormControl("Region", Input("region", "Which?"))' }));
+    v.store.set('f', 'region', 'eu');
+    v.store.set('f', 'NPM_OTP', 'approve');
+    assert.deepEqual(v.passing().answer?.values, { region: 'eu' });
+    v.card = card({ version: 2 });
+    draw(v);
+    assert.deepEqual(v.passing(), { answer: null, stays: false });
+  });
+
   it('travels while "Type a value" is picked and nothing is typed, and stays once it is, or on a decline', async () => {
     const { publicKey } = await newSealKeys();
     const v = view(asking(publicKey, 'SecretAccess'));

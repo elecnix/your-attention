@@ -59,9 +59,15 @@ async function passDevice(name: string) {
   };
   const writer = open(`s-${name}-writer`);
   const heir = open(`s-${name}-heir`);
-  await ownAgent.post({ id: name, agent: `s-${name}-writer`, title: 'Which database?', priority: 'now', options: [{ id: 'o1', label: 'SQLite' }, { id: 'o2', label: 'Postgres' }] });
+  const done = async () => { writer.stop(); heir.stop(); await own.stop(); };
+  try {
+    await ownAgent.post({ id: name, agent: `s-${name}-writer`, title: 'Which database?', priority: 'now', options: [{ id: 'o1', label: 'SQLite' }, { id: 'o2', label: 'Postgres' }] });
+  } catch (e) {
+    await done();
+    throw e;
+  }
   const run = () => { const t = startTui({ url: own.server.url, token: own.server.ownerToken }); running.push(t); return t; };
-  return { writer, heir, run, done: async () => { writer.stop(); heir.stop(); await own.stop(); } };
+  return { writer, heir, run, done };
 }
 // The list pane is 34 columns wide at 100 columns, and the card pane starts after the border.
 const listOf = (t: Tui) => t.vt.lines().map((l) => l.slice(0, 34)).join('\n');

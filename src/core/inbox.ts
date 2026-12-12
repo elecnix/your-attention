@@ -11,7 +11,7 @@ import { newSecret, pairingCode, randomId, sha256 } from './crypto.ts';
 import { readShortCode, shortCode } from './sign-in.ts';
 import { parse, test as testRule, type Value } from './expr.ts';
 import { HOOK_VERSION, HOOKS, deliverWebhook, isHook, postSigned, waitText, type ExtensionRegistration, type HookEvent, type HookName, type Verdict, type Webhook } from './hooks.ts';
-import { checkPublicKey, isSealed, newSealKeys, oneTimeCodes, openSealed, type OtpField, privilegedActions, type PrivilegedField, sealedFields, sealValue, secretAccesses, secretInputs, withoutSealed } from './sealed.ts';
+import { bodyFields, checkPublicKey, isSealed, newSealKeys, oneTimeCodes, openSealed, type OtpField, privilegedActions, type PrivilegedField, sealedFields, sealValue, secretAccesses, secretInputs, withoutSealed } from './sealed.ts';
 import type { TypingClient } from './typing.ts';
 import { Previews, type PreviewClient } from './previews.ts';
 import { AGENT_ID, isOtpApproval, isOtpDecline, isOtpSeal, issueCode, KEK_TEXT, KEY_LABEL, keyChecksum, MINT_MS, openOtpKey, otpLegacyText, readKey, sealOtpKey, STEP_MS, stepOf, TICKET_MS, utc, verifyTotp, type OtpApproval, type OtpKeyInfo, type OtpKeyRecord, type OtpKeyStore, type OtpOpen, type OtpTicket, type StoredOtpKey } from './otp.ts';
@@ -3176,18 +3176,37 @@ export class Inbox {
     return { card, to, note };
   }
 
-  /** The answer a forward or a hand-over takes with it. It is refused when it fills a field that acts for the session
-   * that posted the card: a sealed value that session alone opens, or an approval, a privileged action or a one-time
-   * code that works for it alone. A box the person left off fills nothing. */
+  /** The answer a forward or a hand-over takes with it. It carries only the values of fields that the card version it
+   * states has, so nothing filled into a field a revision removed reaches another agent. It is refused when one of those
+   * it keeps, or one that acted in the stated version, fills a field that acts for the session that posted the card: a
+   * sealed value that session alone opens, or an approval, a privileged action or a one-time code that works for it
+   * alone. A box the person left off fills nothing. */
   private travellingAnswer(card: Card, caller: Caller, input: unknown): AnswerInput {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new InboxError(400, 'answer must be the body an answer takes');
     const given = input as AnswerInput & { key?: unknown };
-    const values = (given.values ?? {}) as Record<string, unknown>;
-    const acting = [...sealedFields(card), ...(card.privileged ?? []), ...(card.otp ?? []), ...this.capabilities.flatMap((c) => c.fields(card))];
+    const past = given.version === card.version ? undefined : card.history?.find((h) => h.version === given.version);
+    const stated = past ?? card;
+    const placed = bodyFields(stated.body ?? '');
+    const approvals = (stated.approvals ?? []).map((_, i) => `approval_${i}`);
+    const fields = new Set([
+      ...placed.map((f) => f.name),
+      // The names the page gives the fields it draws for a card's options, questions and approvals.
+      ...(stated.options?.length ? ['choice'] : []),
+      ...(stated.questions ?? []).flatMap((_, i) => [`q${i}`, `q${i}_comment`]),
+      ...approvals,
+      ...sealedFields(card).filter((f) => f === 'sealed'),
+    ]);
+    const acting = new Set([
+      ...sealedFields(card), ...(card.privileged ?? []), ...(card.otp ?? []), ...this.capabilities.flatMap((c) => c.fields(card)),
+      ...placed.filter((f) => f.acts).map((f) => f.name), ...(past ? approvals : []),
+    ]);
+    // The inbox cannot list the fields of an HTML card, so every value of one stays.
+    const all = Object.entries((given.values ?? {}) as Record<string, unknown>);
+    const values = Object.fromEntries(stated.html ? all : all.filter(([name]) => fields.has(name)));
     const filled = (v: unknown): boolean => v !== undefined && v !== null && v !== '' && v !== false;
-    if (given.revokeSecrets?.length || acting.some((f) => Object.hasOwn(values, f) && filled(values[f]))) throw new InboxError(400, ANSWER_STAYS);
-    const { values: v, comment, comments, delivery, version, images } = given;
-    return { values: v, comment, comments, delivery, version, images, by: caller };
+    if (given.revokeSecrets?.length || Object.entries(values).some(([name, v]) => acting.has(name) && filled(v))) throw new InboxError(400, ANSWER_STAYS);
+    const { comment, comments, delivery, version, images } = given;
+    return { values, comment, comments, delivery, version, images, by: caller };
   }
 
   /** The person forwards a card to another agent, which receives a copy of it with the note they write. The card stays

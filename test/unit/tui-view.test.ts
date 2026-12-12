@@ -125,6 +125,17 @@ describe('the picker of Forward and Hand over on the frame', () => {
     agents: [{ id: 'claude:lead', name: 'release lead', facts: 'Claude Code · laptop', state: 'Connected now' }], ...extra,
   });
 
+  it('keeps the note, the agent picked and the footer inside its box in a short, narrow pane', () => {
+    const m = model(40, 12);
+    m.pass = picker({ note: 'Look at the second option.' });
+    const rows = rowsOf(drawFrame(m));
+    const at = (text: string) => rows.findIndex((r) => r.includes(text));
+    const bottom = rows.findLastIndex((r, y) => y > at('Forward this card') && /┗━+┛/.test(r));
+    const [note, agent, foot] = [at('Note:'), at('release lead'), at('Enter')];
+    assert.ok(note > 0 && note < agent && agent < foot && foot < bottom, `note ${note}, agent ${agent}, footer ${foot}, border ${bottom}\n${rows.join('\n')}`);
+    assert.ok(at('Your') > 0 || at('You ') > 0, rows.join('\n'));
+  });
+
   it('keeps a note of wide characters inside its box, with the cursor at its end', () => {
     const m = model(100, 30);
     m.pass = picker({ note: '漢'.repeat(60) });

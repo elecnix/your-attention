@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { describeSentCard } from '../../src/client.ts';
 import { ANSWER_STAYS, Inbox, InboxError } from '../../src/core/inbox.ts';
-import { newSealKeys } from '../../src/core/sealed.ts';
+import { bodyFields, newSealKeys } from '../../src/core/sealed.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import type { AgentEvent } from '../../src/core/types.ts';
 import { agent, cardEvents, httpInbox, owner } from './fixture.ts';
@@ -46,6 +46,13 @@ describe('forwarding a card with its answer', () => {
     assert.match(said, /Keep the old rows\./);
     assert.match(said, /the sessions one/);
     assert.equal(answers(lead).length, 0, 'a copy is not the card, so no answer event goes to the one picked');
+  });
+
+  it('gives the one picked an address for each image of the answer, which needs no token of its own', async () => {
+    const { inbox, lead } = twoStreams();
+    const images = [{ src: `data:image/png;base64,${Buffer.from('pixels').toString('base64')}`, name: 'shot.png', field: 'comment' }];
+    await inbox.forward(owner, 'c1', { to: 'claude:lead', answer: { comment: 'Look.', images, version: 1 } });
+    assert.match(describeSentCard(cardEvents(lead)[0]!), /shot\.png: \/v1\/send-images\/\S+\?ticket=/);
   });
 
   it('sends a forward with no answer as before', async () => {
@@ -103,6 +110,75 @@ describe('a field that acts for the posting session', () => {
     const { inbox, lead } = twoStreams({ options: undefined, approvals: [{ text: 'I approve the deploy.', pane: 'w1:p1' }] });
     await inbox.handOverWithAnswer(owner, 'c1', { to: 'claude:lead', answer: { values: { approval_0: false }, comment: 'Not yet.', version: 1 } });
     assert.equal(answers(lead)[0]?.answer.comment, 'Not yet.');
+  });
+});
+
+describe('a value for a field the card no longer has', () => {
+  const GHOST = { ghost: 'typed before the revision' };
+  const BODY = 'root = Card([region])\nregion = Input("region", "Which region?")';
+  const sealed = JSON.stringify(JSON.stringify(SEAL.publicKey));
+  const SECRET = `key = widget secret {"name": "API_KEY", "publicKey": ${sealed}}`;
+  const taken = { alg: 'RSA-OAEP-256+A256GCM', key: 'k', iv: 'i', data: 'd' };
+
+  for (const route of ['forward', 'handOverWithAnswer'] as const) {
+    const given = (inbox: Inbox, lead: AgentEvent[]) => route === 'forward' ? cardEvents(lead)[0]?.answered?.answer : answers(lead)[0]?.answer;
+
+    it(`stays behind on ${route}, and the ordinary fields travel`, async () => {
+      const { inbox, writer, lead } = twoStreams({ options: undefined, body: BODY });
+      await inbox[route](owner, 'c1', { to: 'claude:lead', answer: { values: { region: 'eu', ...GHOST }, version: 1 } });
+      assert.deepEqual(given(inbox, lead)?.values, { region: 'eu' });
+      assert.deepEqual(inbox.cardDetail('c1').answer?.values, { region: 'eu' });
+      if (route === 'forward') assert.deepEqual(answers(writer)[0]?.answer.values, { region: 'eu' });
+    });
+
+    it(`keeps the fields the page makes for options and questions on ${route}`, async () => {
+      const { inbox, lead } = twoStreams({ questions: [{ question: 'Why?' }] });
+      await inbox[route](owner, 'c1', { to: 'claude:lead', answer: { values: { choice: 'add', q0: 'Because.', ...GHOST }, version: 1 } });
+      assert.deepEqual(given(inbox, lead)?.values, { choice: 'add', q0: 'Because.' });
+    });
+
+    it(`keeps every value of an HTML card on ${route}, whose field names the inbox cannot list`, async () => {
+      const { inbox, lead } = twoStreams({ options: undefined, html: '<form><input name="region"></form>' });
+      await inbox[route](owner, 'c1', { to: 'claude:lead', answer: { values: { region: 'eu' }, version: 1 } });
+      assert.deepEqual(given(inbox, lead)?.values, { region: 'eu' });
+    });
+
+    it(`drops the value of a secret a revision removed on ${route}`, async () => {
+      const { inbox, lead } = twoStreams({ options: undefined, body: `root = Card([key])\n${SECRET}` });
+      inbox.patchCard(agent, 'c1', [{ old: inbox.getCard('c1').body!, new: BODY }], 'body');
+      await inbox[route](owner, 'c1', { to: 'claude:lead', answer: { values: { API_KEY: taken, region: 'eu' }, version: 2 } });
+      assert.deepEqual(given(inbox, lead)?.values, { region: 'eu' });
+    });
+
+    it(`refuses ${route} that names the version whose secret was since removed`, async () => {
+      const { inbox, writer, lead } = twoStreams({ options: undefined, body: `root = Card([key])\n${SECRET}` });
+      inbox.patchCard(agent, 'c1', [{ old: inbox.getCard('c1').body!, new: BODY }], 'body');
+      await assert.rejects(inbox[route](owner, 'c1', { to: 'claude:lead', answer: { values: { API_KEY: taken }, version: 1 } }),
+        (e: unknown) => e instanceof InboxError && e.message === ANSWER_STAYS);
+      assert.equal(inbox.cardDetail('c1').answer, undefined);
+      assert.deepEqual([...types(writer), ...types(lead)], []);
+    });
+
+    it(`drops an approval a revision removed on ${route}`, async () => {
+      const { inbox, lead } = twoStreams({ options: undefined, body: BODY, approvals: [{ text: 'I approve the deploy.', pane: 'w1:p1' }] });
+      await inbox[route](owner, 'c1', { to: 'claude:lead', answer: { values: { approval_1: true, region: 'eu' }, version: 1 } });
+      assert.deepEqual(given(inbox, lead)?.values, { region: 'eu' });
+    });
+
+    it(`still refuses ${route} with a secret the revision kept`, async () => {
+      const { inbox } = twoStreams({ options: undefined, body: `root = Card([key])\n${SECRET}` });
+      inbox.patchCard(agent, 'c1', [{ old: 'root = Card([key])', new: 'root = Card([key], "column")' }], 'body');
+      await assert.rejects(inbox[route](owner, 'c1', { to: 'claude:lead', answer: { values: { API_KEY: taken, ...GHOST }, version: 2 } }),
+        (e: unknown) => e instanceof InboxError && e.message === ANSWER_STAYS);
+    });
+  }
+});
+
+describe('the field names of a body', () => {
+  it('include every component of the page that takes a value', () => {
+    const ordinary = ['Input', 'TextArea', 'Select', 'DatePicker', 'Slider', 'CheckBoxGroup', 'RadioGroup', 'SwitchGroup', 'OptionCards', 'Chips', 'EditableTable'];
+    const body = ordinary.map((call, i) => `f${i} = ${call}("name_${call}", [])`).join('\n');
+    assert.deepEqual(bodyFields(body), ordinary.map((call) => ({ name: `name_${call}`, acts: false })));
   });
 });
 
