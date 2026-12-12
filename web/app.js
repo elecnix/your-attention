@@ -1138,7 +1138,7 @@ export function App() {
       // The agent's recommendation, drawn by the page on every kind of card, so it reads as the conclusion and never gets lost.
       // When it names one of the options, it sits inside that option instead, so the card says it once.
       current.recommendation && !recommendedOptions(current).inside && h('div', { className: 'recommendation' }, h('strong', { className: 'label' }, 'Recommendation'), recommendationText(current.recommendation)),
-      current.attachments && h(Attachments, { files: current.attachments }),
+      current.attachments && h(Attachments, { files: current.attachments, card: current.id }),
       h(Changes, { card: current }),
       h(TriagePushback, { card: current }),
       // Approvals on a closed card are never sent, so a card closed before a live answer offers none.
@@ -1275,7 +1275,7 @@ const FOCUS_SHORTCUT = IS_MAC ? '⌘.' : 'Ctrl+.';
 function FocusToggle({ on, arrived, onToggle }) {
   const waiting = arrived ? `, ${arrived} new card${arrived === 1 ? '' : 's'} waiting` : '';
   const tip = on ? `Leave focus mode${waiting} (${FOCUS_SHORTCUT} or Escape)` : `Turn on focus mode: fill the screen with this card, then with each card you move on to, and hold notifications until you leave (${FOCUS_SHORTCUT})`;
-  return h('button', { type: 'button', className: `icon-btn focus-toggle${on ? ' on' : ''}`, title: tip, 'aria-label': on ? `Leave focus mode${waiting}` : 'Turn on focus mode', 'aria-pressed': on, 'aria-keyshortcuts': IS_MAC ? 'Meta+.' : 'Control+.', onClick: onToggle },
+  return h('button', { type: 'button', className: `icon-btn focus-toggle${on ? ' on' : ''}`, 'data-tip': tip, 'aria-label': on ? `Leave focus mode${waiting}` : 'Turn on focus mode', 'aria-pressed': on, 'aria-keyshortcuts': IS_MAC ? 'Meta+.' : 'Control+.', onClick: onToggle },
     h('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, ICONS.focus.map((d) => h('path', { key: d, d }))),
     on && arrived > 0 && h('span', { className: 'focus-count', 'aria-hidden': 'true' }, arrived > 99 ? '99+' : String(arrived)));
 }
