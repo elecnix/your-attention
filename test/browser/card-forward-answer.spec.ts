@@ -2,6 +2,7 @@
 // A forward sends them to the card's own agent and a copy to the agent picked. A hand-over sends them to the agent picked
 // alone. A field that works for the asking session alone keeps the answers on the card, and the button says so.
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { newSealKeys } from '../../src/core/sealed.ts';
 import type { AgentEvent } from '../../src/core/types.ts';
 import { sending } from '../unit/typing-fixture.ts';
 import { startInbox, type TestInbox } from './inbox.ts';
@@ -197,6 +198,58 @@ for (const [size, viewport] of [['laptop', { width: 1280, height: 900 }], ['phon
     }
   });
 }
+
+test('a card that sends its answer to no agent promises its agent none, before and after a forward', async ({ page }) => {
+  await post({ deliver: 'none' });
+  const s = sessions();
+  try {
+    await openCard(page);
+    await send(page, 'Forward', ['sends its answer to no agent'], 'dialog-forward-nowhere');
+    await expect.poll(() => copies(s.lead.events).length).toBe(1);
+    await page.locator('.q', { hasText: TITLE }).click();
+    await expect(focus(page).locator('.forward-sent')).toContainText('The card stays with fix-login, and sends its answer to no agent.');
+  } finally {
+    s.stop();
+  }
+});
+
+/** A body that asks for `token` with the widget `call`, sealed to a key of its own. */
+async function asking(call: 'SecretInput' | 'SecretAccess'): Promise<string> {
+  const key = JSON.stringify(JSON.stringify((await newSealKeys()).publicKey));
+  return `root = Form("f", b, [fc])\nb = Buttons([])\nfc = FormControl("Token", ${call}("token", ${key}${call === 'SecretAccess' ? ', "[]"' : ''}))`;
+}
+
+test('"Type a value" with nothing typed keeps no answer on the card', async ({ page }) => {
+  await post({ options: undefined, body: await asking('SecretAccess') });
+  const s = sessions();
+  try {
+    await openCard(page);
+    await focus(page).getByRole('radio', { name: /Type a value/ }).check();
+    await focus(page).locator('textarea').last().fill('Ask the lead for it.');
+    await send(page, 'Forward', ['Your answers go with the card.'], 'dialog-forward-type-empty');
+    await expect.poll(() => answers(s.kid.events).length).toBe(1);
+    expect(answers(s.kid.events)[0]!.answer.comment).toBe('Ask the lead for it.');
+  } finally {
+    s.stop();
+  }
+});
+
+test('a secret field that a revision dropped keeps no answer on the card', async ({ page }) => {
+  await post({ options: undefined, body: await asking('SecretInput') });
+  const s = sessions();
+  try {
+    await openCard(page);
+    await focus(page).locator('input[name="token"]').fill('hunter2');
+    await post({ body: undefined });
+    await expect(focus(page).getByText('Add the column', { exact: true })).toBeVisible();
+    await expect(focus(page).locator('input[name="token"]')).toHaveCount(0);
+    await focus(page).getByText('Add the column', { exact: true }).click();
+    await send(page, 'Forward', ['Your answers go with the card.'], 'dialog-forward-dropped');
+    await expect.poll(() => answers(s.kid.events).length).toBe(1);
+  } finally {
+    s.stop();
+  }
+});
 
 test('an HTML card offers both in its own row, and its values go with the card', async ({ page }) => {
   await inbox.agent.post({ id: 'ask', agent: 'claude:kid', title: TITLE, priority: 'now', origin: KID, html: '<form><label>Port <input name="port" value="8080"></label></form>' });

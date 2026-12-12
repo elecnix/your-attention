@@ -51,14 +51,17 @@ function outwardButtons(c, prefix = '') {
 /** Whether a value of an answer says anything: a box left off, an empty field and an empty list say nothing. */
 export const isFilled = (v) => (v && typeof v === 'object' ? Object.values(v).some(isFilled) : v !== undefined && v !== null && v !== '' && v !== false);
 
-/** What a forward or a hand-over is about to do with the card and with what the person filled in. */
-export function outwardWords({ handOver, answer, stays, holder, picked = 'the agent you pick' }) {
+/** What a forward or a hand-over is about to do with the card and with what the person filled in. `nowhere` is a card
+ * that delivers its answer to no agent, which only a forward takes. */
+export function outwardWords({ handOver, answer, stays, holder, picked = 'the agent you pick', nowhere = false }) {
+  if (answer && nowhere) return `Your answers are saved on this card, which sends its answer to no agent. ${picked} receives a copy with the same answers and your note. The card stays with ${holder}.`;
   if (answer) {
     return handOver
       ? `Your answers go with the card to ${picked}, which receives them as the card's answer. ${holder} hears that the card moved, and never receives the answers.`
       : `Your answers go with the card. ${holder} receives them as your answer, and ${picked} receives a copy with the same answers and your note. The card stays with ${holder}.`;
   }
   const none = stays ? `Your answers stay on this card: it holds a field only ${holder} can use.` : 'You have filled in nothing, so no answer goes with the card.';
+  if (nowhere) return `${none} A copy goes to ${picked}, with your note. The card stays with ${holder}, and sends its answer to no agent.`;
   return handOver
     ? `${none} The card moves to ${picked}, and its answer goes there now. ${holder} hears that it moved, and stops waiting for the answer.`
     : `${none} A copy goes to ${picked}, with your note. The card stays with ${holder}, which still receives its answer, and nothing tells it that the card moved.`;

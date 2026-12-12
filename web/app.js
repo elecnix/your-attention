@@ -878,7 +878,7 @@ export function App() {
 
   // Forward and Hand over take what the person filled in with them, unless a field on the card acts for the asking
   // session alone: then the answer stays, and the card goes without it.
-  const answerStays = (c) => holdsSealedField(c.id) || (!c.closed && Object.values(picksOf(c)).some(Boolean)) || (secretMarks[c.id] || []).length > 0;
+  const answerStays = (c) => holdsSealedField(c) || (!c.closed && Object.values(picksOf(c)).some(Boolean)) || (secretMarks[c.id] || []).length > 0;
   const passOn = (c, mode, values, comment) => {
     const stays = answerStays(c);
     const images = pastedImages.payload(c.id);
@@ -900,7 +900,8 @@ export function App() {
     if (mode === 'hand-over') return handedOverTo(moved);
     const holder = agentName(c.agent, state.cards, state.presence);
     const sent = `Sent a copy to ${name}${noted ? ', with your note' : ''}. `;
-    setForwardNotes((all) => ({ ...all, [c.id]: sent + (answer ? `The card stays with ${holder}, which received your answer.` : `The card stays with ${holder}, which still gets its answer.`) }));
+    const gets = c.deliver === 'none' ? 'and sends its answer to no agent' : answer ? 'which received your answer' : 'which still gets its answer';
+    setForwardNotes((all) => ({ ...all, [c.id]: `${sent}The card stays with ${holder}, ${gets}.` }));
     if (answer) answered(c.id);
     else { pinnedRef.current = null; go(next(c.id)); }
     refreshSoonRef.current();

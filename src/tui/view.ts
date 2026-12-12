@@ -9,7 +9,7 @@ import type { CardView } from './cardview.ts';
 import { drawLines, type Hit } from './doc.ts';
 import type { Pass } from './pass.ts';
 import { Grid, type Style } from './screen.ts';
-import { clip, pad, sanitize, textWidth } from './text.ts';
+import { clip, pad, sanitize, textWidth, wrap } from './text.ts';
 import type { Theme } from './theme.ts';
 
 export interface Model {
@@ -308,9 +308,9 @@ function drawPass(grid: Grid, m: Model, p: Pass, hits: Hit[]): void {
   const w = Math.max(8, Math.min(m.width - 4, 72));
   const inner = w - 4;
   const picked = p.agents[p.picked];
-  const words = wrap(outwardWords({ handOver: p.mode === 'hand-over', answer: p.answer, stays: p.stays, holder: p.holder, picked: picked?.name }), inner);
+  const words = wrap(outwardWords({ handOver: p.mode === 'hand-over', answer: p.answer, stays: p.stays, holder: p.holder, picked: picked?.name, nowhere: p.card.deliver === 'none' }), inner);
   // The note shows its end, where the person types.
-  const note = wrap(`Note: ${p.note}█`, inner).slice(-3);
+  const note = wrap(`Note: ${sanitize(p.note).replace(/\n/g, ' ')}█`, inner).slice(-3);
   const rows = Math.max(1, Math.min(p.agents.length, m.height - words.length - note.length - 9));
   const h = Math.min(m.height - 2, words.length + note.length + rows + 6);
   const x0 = Math.floor((m.width - w) / 2);
@@ -334,20 +334,6 @@ function drawPass(grid: Grid, m: Model, p: Pass, hits: Hit[]): void {
   });
   const foot = p.error ?? (p.busy ? 'Sending…' : `↑↓ agent · Enter ${p.mode === 'forward' ? 'forwards' : 'hands over'} · Esc cancels`);
   grid.text(x0 + 2, y0 + h - 2, cut(m, m.theme.caps.unicode ? foot : foot.replace('↑↓', 'Up/Down'), inner), p.error ? st.error : st.dim);
-}
-
-/** Words cut into lines of at most `width` columns, a longer word across lines. */
-function wrap(text: string, width: number): string[] {
-  const lines = [''];
-  for (const word of text.split(' ')) {
-    const last = lines.length - 1;
-    const joined = lines[last] ? `${lines[last]} ${word}` : word;
-    if (joined.length <= width) { lines[last] = joined; continue; }
-    let rest = word;
-    if (lines[last]) lines.push(rest); else lines[last] = rest;
-    while ((rest = lines.at(-1)!).length > width) lines.splice(-1, 1, rest.slice(0, width), rest.slice(width));
-  }
-  return lines;
 }
 
 function drawPin(grid: Grid, m: Model): void {

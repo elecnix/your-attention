@@ -51,6 +51,7 @@ describe('forwarding a card with its answer', () => {
   it('sends a forward with no answer as before', async () => {
     const { inbox, writer, lead } = twoStreams();
     await inbox.forward(owner, 'c1', { to: 'claude:lead' });
+    assert.equal(cardEvents(lead).length, 1, 'the copy arrived');
     assert.deepEqual(types(writer), []);
     assert.equal(cardEvents(lead)[0]?.answered, undefined);
     assert.equal(inbox.cardDetail('c1').answer, undefined);
@@ -75,6 +76,7 @@ describe('handing a card over with its answer', () => {
     const { inbox, lead } = twoStreams();
     inbox.close(agent, 'c1', 'retracted', 'No longer needed.');
     await inbox.handOverWithAnswer(owner, 'c1', { to: 'claude:lead', answer: GIVEN });
+    assert.equal(answers(lead).length, 1);
     assert.equal(answers(lead)[0]?.answer.late, undefined);
   });
 });
@@ -128,4 +130,20 @@ describe('the routes', () => {
     assert.equal(((await moved.json()) as { agent: string }).agent, 's2');
     assert.equal(inbox.cardDetail('c2').answer?.comment, 'That.');
   });
+
+  // An answer may carry images, as it may on /answer, so the two routes read as large a body as that one does.
+  for (const route of ['forward', 'hand-over']) {
+    it(`take an answer with an image over 1 MB on /${route}, and refuse a body over the card limit with the card unmoved`, async () => {
+      const { call, post, owner: page, agentA, inbox } = await httpInbox();
+      await post(agentA, { id: 'c1', title: 'Which one?' });
+      const image = (bytes: number) => ({ src: `data:image/png;base64,${Buffer.alloc(bytes).toString('base64')}`, name: 'shot.png', field: 'comment' });
+      const over = await call('POST', `/v1/cards/c1/${route}`, { token: page, body: { to: 's2', answer: { comment: 'x'.repeat(16_000_000), version: 1 } } });
+      assert.equal(over.status, 413);
+      assert.equal(inbox.cardDetail('c1').answer, undefined);
+      assert.equal(inbox.getCard('c1').agent, 's1');
+      const sent = await call('POST', `/v1/cards/c1/${route}`, { token: page, body: { to: 's2', answer: { comment: 'Look.', images: [image(1_500_000)], version: 1 } } });
+      assert.ok(sent.ok, `${sent.status} ${await sent.clone().text()}`);
+      assert.equal(inbox.cardDetail('c1').answer?.images?.length, 1);
+    });
+  }
 });

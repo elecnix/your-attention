@@ -884,7 +884,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
         return new Response(null, { status: 303, headers: { location: `../../files/${t.id}/${encodeURIComponent(t.name)}`, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
       }
       if (method !== 'POST') return json({ error: 'not found' }, 404);
-      const body = await readJson<Record<string, unknown>>(req, c === 'answer' ? BODY_LIMIT.card : BODY_LIMIT.other);
+      // A forward and a hand-over may take the answer with them, images included, so they read as much as an answer does.
+      const body = await readJson<Record<string, unknown>>(req, c === 'answer' || c === 'forward' || c === 'hand-over' ? BODY_LIMIT.card : BODY_LIMIT.other);
       switch (c) {
         case 'file-ticket': {
           owner();

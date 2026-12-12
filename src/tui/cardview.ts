@@ -142,7 +142,14 @@ export class CardView {
   passing(): { answer: PassingAnswer | null; stays: boolean } {
     const { values, comment } = this.answer();
     const acting = [...(this.card.privileged ?? []), ...(this.card.otp ?? [])];
-    const stays = [...this.everSecret].some((name) => !!this.access.get(name)?.choice()?.pick || isFilled(values[name])) || acting.some((name) => isFilled(values[name]));
+    // Only the fields on the card now count, since a revision may have dropped one the person filled in. A secret_access
+    // field counts once it would send something: a grant, a decline, or a value typed under "Type a value".
+    const filled = (name: string): boolean => {
+      const access = this.access.get(name);
+      const choice = access?.choice();
+      return access && choice?.pick !== 'type' ? accessValue(choice, access.candidates, Date.now()) !== undefined : isFilled(values[name]);
+    };
+    const stays = [...this.secrets.keys()].some(filled) || acting.some((name) => isFilled(values[name]));
     if (stays) return { answer: null, stays };
     for (const name of this.everSecret) delete values[name];
     return { answer: comment || isFilled(values) ? { values, comment, version: this.card.version } : null, stays };

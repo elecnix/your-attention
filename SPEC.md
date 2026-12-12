@@ -1230,7 +1230,7 @@ Every inbox applies these:
 - A title is at most 300 characters, and an agent id at most 80.
 - A template or widget source is at most 64 KB, and each name keeps at most 50 versions.
 - An inbox takes at most 5 webhooks and 20 answer webhooks, and an answer webhook sends up to 10 headers of its agent's, each one line of at most 2,000 characters.
-- A request body is at most 16 MB for a card post, for an answer and for a send with images, 4 KB on the routes open without a token, and 1 MB elsewhere. The inbox reads `content-length` first, and stops reading a body that grows past the limit.
+- A request body is at most 16 MB for a card post, for an answer, for a forward or a hand-over, and for a send with images, 4 KB on the routes open without a token, and 1 MB elsewhere. The inbox reads `content-length` first, and stops reading a body that grows past the limit.
 
 An inbox built with `storageLimitBytes` refuses writes with 507 while it stores more than the limit. It still takes deletes, `reset`, `archive`, answers, closes, sign-in and presence reports, so the owner can make room.
 

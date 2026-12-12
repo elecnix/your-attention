@@ -212,54 +212,60 @@ describe('your-attention tui', () => {
 
   it('forwards a card with its answer: the agent that asked gets it, and the one picked gets a copy', async () => {
     const d = await passDevice('fw');
-    const t = d.run();
-    await t.waitFor('( ) Postgres');
-    t.send('\r \t');
-    t.send('after the release');
-    await t.waitFor('after the release');
-    const button = await t.waitFor('[ Forward ]');
-    t.click(button.x + 3, button.y);
-    await t.waitFor('Your answers go with the card.');
-    // Enter before a pick sends nothing.
-    t.send('\r');
-    await t.waitFor('Pick an agent with');
-    t.send('\x1b[B');
-    await t.waitFor('(•) s-fw-heir');
-    t.send('Your turn.\r');
-    const a = await d.writer.answer();
-    assert.ok(a.type === 'answer');
-    assert.deepEqual(a.answer.values, { choice: 'o1' });
-    assert.equal(a.answer.comment, 'after the release');
-    const copy = await until(() => d.heir.events.find((e) => e.type === 'card'), 8000);
-    assert.ok(copy.type === 'card');
-    assert.deepEqual(copy.answered?.answer.values, { choice: 'o1' });
-    assert.match(copy.card.text ?? '', /Your turn\./);
-    await t.waitFor('Sent a copy to s-fw-heir, with your answers.');
-    await t.stop();
-    await d.done();
+    try {
+      const t = d.run();
+      await t.waitFor('( ) Postgres');
+      t.send('\r \t');
+      t.send('after the release');
+      await t.waitFor('after the release');
+      const button = await t.waitFor('[ Forward ]');
+      t.click(button.x + 3, button.y);
+      await t.waitFor('Your answers go with the card.');
+      // Enter before a pick sends nothing.
+      t.send('\r');
+      await t.waitFor('Pick an agent with');
+      t.send('\x1b[B');
+      await t.waitFor('(•) s-fw-heir');
+      t.send('Your turn.\r');
+      const a = await d.writer.answer();
+      assert.ok(a.type === 'answer');
+      assert.deepEqual(a.answer.values, { choice: 'o1' });
+      assert.equal(a.answer.comment, 'after the release');
+      const copy = await until(() => d.heir.events.find((e) => e.type === 'card'), 8000);
+      assert.ok(copy.type === 'card');
+      assert.deepEqual(copy.answered?.answer.values, { choice: 'o1' });
+      assert.match(copy.card.text ?? '', /Your turn\./);
+      await t.waitFor('Sent a copy to s-fw-heir, with your answers.');
+      await t.stop();
+    } finally {
+      await d.done();
+    }
   });
 
   it('hands a card over with its answer, which the agent that asked never receives', async () => {
     const d = await passDevice('ho');
-    const t = d.run();
-    await t.waitFor('( ) Postgres');
-    t.send('\r ');
-    await t.waitFor('(•) SQLite');
-    const button = await t.waitFor('[ Hand over ]');
-    t.click(button.x + 3, button.y);
-    await t.waitFor('Your answers go with the card to');
-    const row = await t.waitFor('( ) s-ho-heir');
-    t.click(row.x, row.y);
-    await t.waitFor('(•) s-ho-heir');
-    t.send('\r');
-    const a = await d.heir.answer();
-    assert.ok(a.type === 'answer');
-    assert.deepEqual(a.answer.values, { choice: 'o1' });
-    await t.waitFor('Handed over to s-ho-heir, with your answers.');
-    await until(() => d.writer.events.find((e) => e.type === 'handed-over'), 8000);
-    assert.equal(d.writer.events.some((e) => e.type === 'answer'), false);
-    await t.stop();
-    await d.done();
+    try {
+      const t = d.run();
+      await t.waitFor('( ) Postgres');
+      t.send('\r ');
+      await t.waitFor('(•) SQLite');
+      const button = await t.waitFor('[ Hand over ]');
+      t.click(button.x + 3, button.y);
+      await t.waitFor('Your answers go with the card to');
+      const row = await t.waitFor('( ) s-ho-heir');
+      t.click(row.x, row.y);
+      await t.waitFor('(•) s-ho-heir');
+      t.send('\r');
+      const a = await d.heir.answer();
+      assert.ok(a.type === 'answer');
+      assert.deepEqual(a.answer.values, { choice: 'o1' });
+      await t.waitFor('Handed over to s-ho-heir, with your answers.');
+      await until(() => d.writer.events.find((e) => e.type === 'handed-over'), 8000);
+      assert.equal(d.writer.events.some((e) => e.type === 'answer'), false);
+      await t.stop();
+    } finally {
+      await d.done();
+    }
   });
 
   it('sends with Ctrl+Enter as the kitty keyboard protocol and modifyOtherKeys report it', async () => {

@@ -1132,8 +1132,14 @@ export function refusePrivileged(card, names, why) {
   secretsChanged();
 }
 
-/** Whether the person filled a field on this card that is sealed to the asking session, or that acts for it. */
-export const holdsSealedField = (card) => !!(typedSecrets.get(card)?.size || typedEnrols.get(card)?.size);
+/** Whether the person filled a field on this card that is sealed to the asking session, or that acts for it. Only a field
+ * the card still asks for counts, since a revision may drop one, and a secret_access field once it would send
+ * something. An enrolment counts for the card version it was typed on, as sealSecrets sends it. */
+export const holdsSealedField = (card) => {
+  const names = secretFieldsOf(card);
+  const sends = ([name, f]) => names.includes(name) && (!f.access || (f.access.pick === 'type' ? !!f.access.value : accessValue(f.access, f.candidates, Date.now()) !== undefined));
+  return [...(typedSecrets.get(card.id) ?? [])].some(sends) || [...(typedEnrols.get(card.id)?.values() ?? [])].some((f) => f.version === card.version && !!String(f.text ?? '').trim());
+};
 
 /** The broker's public key, read fresh for each answer: the inbox makes a new one when it restarts. */
 async function brokerKey() {
@@ -1381,7 +1387,7 @@ export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forwa
     }
   }
   return h(BarDialog, { dialogRef: ref, className: 'dialog-frame forward-dialog', titleId: 'forward-title', title: handOver ? 'Hand over this card' : 'Forward this card', onClose },
-    h('p', { className: 'muted' }, outwardWords({ handOver, answer, stays, holder, picked: picked?.name })),
+    h('p', { className: 'muted' }, outwardWords({ handOver, answer, stays, holder, picked: picked?.name, nowhere: card.deliver === 'none' })),
     h('label', { className: 'forward-note-label' }, 'Note for the receiving agent (optional)',
       h('textarea', {
         ref: noteRef, className: 'forward-note-field', rows: 3, maxLength: MAX_FORWARD_NOTE, value: note,

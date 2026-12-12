@@ -15,7 +15,7 @@ export const ANSWER_STAYS: string;
 export function offersForward(card: Card): boolean;
 export function offersHandOver(card: Card): boolean;
 export function isFilled(value: unknown): boolean;
-export function outwardWords(of: { handOver: boolean; answer: unknown; stays: boolean; holder: string; picked?: string | undefined }): string;
+export function outwardWords(of: { handOver: boolean; answer: unknown; stays: boolean; holder: string; picked?: string | undefined; nowhere?: boolean | undefined }): string;
 export function cardSource(card: Card): string;
 /** The statements of OpenUI Lang source, by name. */
 export function parseSource(source: string | undefined): Record<string, { call: string; args: unknown[] }>;
