@@ -296,7 +296,7 @@ An owner client sends the answer with `POST /v1/cards/<id>/answer {values, comme
 - `steer` or `followUp`: the matching delivery in the harness.
 - `force`: set by `POST /v1/cards/<id>/force` for an answer the model has not read.
 
-The `version` field carries the card version that the person read. The inbox answers 400 unless it lies between 1 and the card's current version. Without it, the inbox uses the current version. `describeAnswer` puts each value beside its field's ID at that version, as [Field IDs](#field-ids) describes.
+The `version` field carries the card version that the person read. The inbox answers 400 unless it lies between 1 and the card's current version. Without it, the inbox uses the current version, except for an answer to an approval, which must send it ([Approvals](#approvals)). `describeAnswer` puts each value beside its field's ID at that version, as [Field IDs](#field-ids) describes.
 
 A new answer replaces the old one and keeps it in `previous`. When an agent needs more after an answer, it posts a new card that follows the answered one, as [Follow-ups](#follow-ups) describes.
 
@@ -552,7 +552,7 @@ Each approval is `{pane, text, label}`:
 
 The inbox answers 400 for more than 5 approvals, a malformed pane id, a text that breaks these rules, or approvals on a card that is not `ask`. Only your own inbox sends approvals, because it runs on the computer that runs herdr. The hosted inbox answers 400 to any card with approvals. When your own inbox takes the card, it asks herdr about each pane and stores `place: {agent, title, tab, workspace}` on the approval. The inbox sets `place` itself and drops one an agent sends.
 
-The page shows each `text` in a code block, with a toggle beside it that reads **Approve** when off and **Approved** when on. Each toggle starts off. An **Open pane** link beside the toggle goes to `https://herdr.invalid/v1/pane/<pane>`, and a line below it gives the pane id, plus its agent and tab when herdr knew them. Approvals work beside options, questions, a body or an HTML frame. The answer gives `approval_<i>` for each one, `true` or `false`.
+The page shows each `text` in a code block, with a toggle beside it that reads **Approve** when off and **Approved** when on. Each toggle starts off. An **Open pane** link beside the toggle goes to `https://herdr.invalid/v1/pane/<pane>`, and a line below it gives the pane id, plus its agent and tab when herdr knew them. Approvals work beside options, questions, a body or an HTML frame. The answer gives `approval_<i>` for each one, `true` or `false`. Send `version`, the one the person read, with any `approval_<i>` of the card, from its current version or its history. Without it the inbox answers 400 and doesn't store the answer.
 
 The owner's answer types its approvals inside the same request, before the inbox gives the answer to the agent. So the answer text that the agent reads says what became of each one. For each `approval_<i>` that is `true`, the inbox:
 
