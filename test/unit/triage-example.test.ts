@@ -306,6 +306,16 @@ describe('the example triage agent asks a PR-verdict command about a pull reques
     assert.equal((await checkCard(pr, config(withVerdict(verdict.argv)), logger().log)).verdict, 'return');
   });
 
+  it('tells the agent of a returned merge card to wait for the pull request to change before it posts again', async () => {
+    const verdict = stub('verdict', print(pushback));
+    const ruling = await checkCard(pr, config(withVerdict(verdict.argv)), logger().log);
+    assert.equal(ruling.verdict, 'return');
+    assert.match(ruling.reason, /PR verdict, must fix:[\s\S]*The same card gets the same answer until the pull request changes\. Act on the items above, wait until its checks finish, then post the card again\./);
+    const advised = await checkCard(pr, config({ ...withVerdict(verdict.argv), policy: { ...DEFAULTS.policy, prVerdictBlockBelow: 0 } }), logger().log);
+    assert.equal(advised.verdict, 'pass');
+    assert.doesNotMatch(advised.advice ?? '', /until the pull request changes/);
+  });
+
   it('runs every check, and puts the findings of all three in one notice', async () => {
     const verdict = stub('verdict', print(pushback));
     const vale = valeAlert({ Check: 'Cards.FirstPerson', Message: 'Third person.', Severity: 'error', Match: 'I' }, 1);

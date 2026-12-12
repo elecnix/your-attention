@@ -417,6 +417,9 @@ export function asksToMerge(card: Card): boolean {
 }
 
 /** The last line of a pull-request finding that only advises because the card does not ask to merge. */
+/** The last line of a pull-request finding that sends a merge card back: when to post the card again. */
+export const WAIT_FOR_CHANGE = 'The same card gets the same answer until the pull request changes. Act on the items above, wait until its checks finish, then post the card again.';
+
 export const NOT_A_MERGE_CARD = 'This card offers no option to merge, so this is advice.';
 
 /** The level of a pull-request finding on this card. A finding about readiness to merge blocks only a card that asks the
@@ -547,7 +550,9 @@ export async function prVerdictCheck(card: Card, cfg: ExampleConfig, run: RunCom
     `The PR-verdict command answered ${result.verdict} for ${pr}, not ${acceptVerdicts.join(' or ')}. Its confidence that the pull request merges as it stands is ${result.confidence_accept === undefined ? 'unknown' : `${Math.round(result.confidence_accept * 100)} in 100`}.`,
     ...(result.items ?? []).filter((i) => i.direction === 'toward_pushback').map((i) => `- ${i.action ?? i.text ?? ''}${i.effect_label ? ` (${i.effect_label})` : ''}`),
   ]);
-  return { check: 'PR verdict', sections: section('PR verdict', ...mergeLevel(card, level, lines)), detail };
+  const [shown, found] = mergeLevel(card, level, lines);
+  // An agent that posts a returned merge card again at once spends its returns on the same answer.
+  return { check: 'PR verdict', sections: section('PR verdict', shown, shown === 'block' ? [...found, WAIT_FOR_CHANGE] : found), detail };
 }
 
 export async function prStatusCheck(card: Card, cfg: ExampleConfig, run: RunCommand = runCommand, signal?: AbortSignal): Promise<CheckReport> {
