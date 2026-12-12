@@ -557,6 +557,7 @@ describe('a forwarded answer and a one-time code', () => {
       inbox.patchCard(agent, 'c1', [{ old: inbox.getCard('c1').body!, new: gone }], 'body');
       await inbox[route](owner, 'c1', { to: 'claude:lead', answer: { values: { NPM_OTP: 'approve', region: 'eu' }, version: 2 } });
       assert.deepEqual(inbox.cardDetail('c1').answer?.values, { region: 'eu' });
+      assert.equal(tickets(inbox), 0);
     });
   }
 });

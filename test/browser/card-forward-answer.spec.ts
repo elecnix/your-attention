@@ -80,7 +80,11 @@ for (const [size, viewport] of [['laptop', { width: 1280, height: 900 }], ['phon
       await expect(focus(page).locator('.card-head').getByRole('button', { name: /Forward|Hand over/ })).toHaveCount(0);
       const at = async (name: string) => (await row(page).getByRole('button', { name, exact: true }).boundingBox())!;
       const [skip, forward, over, dismiss] = [await at('Skip for now'), await at('Forward'), await at('Hand over'), await at('Dismiss without telling the agent')];
-      // The pair sits at the right end of its line, against Dismiss.
+      // The pair sits at the right end of its line, against Dismiss, neither wrapped below the next nor over it.
+      for (const [left, right] of [[forward, over], [over, dismiss]] as const) {
+        expect(Math.abs(left.y + left.height / 2 - (right.y + right.height / 2))).toBeLessThan(4);
+        expect(right.x - (left.x + left.width)).toBeGreaterThanOrEqual(0);
+      }
       expect(dismiss.x - (over.x + over.width)).toBeLessThan(24);
       expect(over.x - (forward.x + forward.width)).toBeLessThan(24);
       if (size === 'laptop') expect(forward.x - (skip.x + skip.width)).toBeGreaterThan(40);

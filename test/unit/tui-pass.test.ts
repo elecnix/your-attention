@@ -71,6 +71,16 @@ describe('the answer that goes with a card in the terminal', () => {
     assert.deepEqual(v.passing(), { answer: null, stays: false });
   });
 
+  it('stays on the card once an approval is turned on, and travels while it is off', () => {
+    const v = view(card({ approvals: [{ text: 'I approve the deploy.', pane: 'w1:p1' }] }));
+    v.store.set('yaAnswer', 'comment', 'Not yet.');
+    v.store.set('yaAnswer', 'approval_0', false);
+    assert.equal(v.passing().stays, false);
+    assert.equal(v.passing().answer?.comment, 'Not yet.');
+    v.store.set('yaAnswer', 'approval_0', true);
+    assert.deepEqual(v.passing(), { answer: null, stays: true });
+  });
+
   it('travels while "Type a value" is picked and nothing is typed, and stays once it is, or on a decline', async () => {
     const { publicKey } = await newSealKeys();
     const v = view(asking(publicKey, 'SecretAccess'));

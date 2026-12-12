@@ -142,7 +142,8 @@ export class CardView {
    * for the asking session alone, as the page decides it. */
   passing(): { answer: PassingAnswer | null; stays: boolean } {
     const { values, comment } = this.answer();
-    const acting = [...(this.card.privileged ?? []), ...(this.card.otp ?? [])];
+    const approvals = (this.card.approvals ?? []).map((_, i) => `approval_${i}`);
+    const acting = [...(this.card.privileged ?? []), ...(this.card.otp ?? []), ...approvals];
     // Only the fields on the card now count, since a revision may have dropped one the person filled in. A secret_access
     // field counts once it would send something: a grant, a decline, or a value typed under "Type a value".
     const filled = (name: string): boolean => {
@@ -155,7 +156,7 @@ export class CardView {
     for (const name of this.everSecret) delete values[name];
     // The store keeps what was filled into a field a revision has since dropped. The inbox leaves that behind, so the
     // dialog counts only the fields the card has now.
-    const placed = new Set([...bodyFields(terminalSource(this.card, [])).map((f) => f.name), ...(this.card.approvals ?? []).map((_, i) => `approval_${i}`)]);
+    const placed = new Set([...bodyFields(terminalSource(this.card, [])).map((f) => f.name), ...approvals]);
     for (const name of Object.keys(values)) if (!placed.has(name)) delete values[name];
     return { answer: comment || isFilled(values) ? { values, comment, version: this.card.version } : null, stays };
   }

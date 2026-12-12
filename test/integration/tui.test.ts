@@ -66,8 +66,8 @@ async function passDevice(name: string) {
     await done();
     throw e;
   }
-  const run = () => { const t = startTui({ url: own.server.url, token: own.server.ownerToken }); running.push(t); return t; };
-  return { writer, heir, run, done };
+  const run = (url = own.server.url) => { const t = startTui({ url, token: own.server.ownerToken }); running.push(t); return t; };
+  return { writer, heir, run, done, url: own.server.url };
 }
 // The list pane is 34 columns wide at 100 columns, and the card pane starts after the border.
 const listOf = (t: Tui) => t.vt.lines().map((l) => l.slice(0, 34)).join('\n');
@@ -270,6 +270,38 @@ describe('your-attention tui', () => {
       assert.equal(d.writer.events.some((e) => e.type === 'answer'), false);
       await t.stop();
     } finally {
+      await d.done();
+    }
+  });
+
+  it('sends one forward for two Enters before the inbox replies', async () => {
+    const d = await passDevice('tw');
+    const posts: (() => void)[] = [];
+    const proxy = await proxyTo(d.url, (req, _res, forward) => {
+      if (req.method === 'POST' && req.url?.endsWith('/forward')) posts.push(forward);
+      else forward();
+    });
+    try {
+      const t = d.run(proxy.url);
+      await t.waitFor('( ) Postgres');
+      const button = await t.waitFor('[ Forward ]');
+      t.click(button.x + 3, button.y);
+      await t.waitFor('( ) s-tw-heir');
+      t.send('\x1b[B');
+      await t.waitFor('(•) s-tw-heir');
+      t.send('\r');
+      await t.waitFor('Sending…');
+      // The inbox has not replied yet. Escape comes after the second Enter, so its effect shows the Enter was read.
+      t.send('\r');
+      t.send('\x1b');
+      await t.waitFor('[ Forward ]');
+      await until(() => !t.vt.lines().join('\n').includes('Sending…') || undefined, 8000);
+      assert.equal(posts.length, 1);
+      posts[0]!();
+      await until(() => d.heir.events.find((e) => e.type === 'card'), 8000);
+      await t.stop();
+    } finally {
+      await proxy.close();
       await d.done();
     }
   });

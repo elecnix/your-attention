@@ -227,7 +227,8 @@ export function bodyFields(body: string): { name: string; acts: boolean }[] {
   const space = (i: number) => { while (/\s/.test(src[i] ?? '')) i++; return i; };
   let i = 0;
   while (i < src.length) {
-    const str = stringAt(src, i);
+    // A quote that follows a letter is an apostrophe in prose, such as "Don't", and opens no string.
+    const str = src[i] === "'" && /\w/.test(src[i - 1] ?? '') ? undefined : stringAt(src, i);
     if (str) { i = str.end; continue; }
     const word = /^[A-Za-z_]\w*/.exec(src.slice(i, i + 64))?.[0];
     if (!word) { i++; continue; }

@@ -133,7 +133,7 @@ describe('the picker of Forward and Hand over on the frame', () => {
     const bottom = rows.findLastIndex((r, y) => y > at('Forward this card') && /┗━+┛/.test(r));
     const [note, agent, foot] = [at('Note:'), at('release lead'), at('Enter')];
     assert.ok(note > 0 && note < agent && agent < foot && foot < bottom, `note ${note}, agent ${agent}, footer ${foot}, border ${bottom}\n${rows.join('\n')}`);
-    assert.ok(at('Your') > 0 || at('You ') > 0, rows.join('\n'));
+    assert.match(rows[at('Forward this card') + 1]!, /┃ You have filled in nothing/);
   });
 
   it('keeps a note of wide characters inside its box, with the cursor at its end', () => {

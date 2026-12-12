@@ -110,6 +110,7 @@ describe('a field that acts for the posting session', () => {
     const { inbox, lead } = twoStreams({ options: undefined, approvals: [{ text: 'I approve the deploy.', pane: 'w1:p1' }] });
     await inbox.handOverWithAnswer(owner, 'c1', { to: 'claude:lead', answer: { values: { approval_0: false }, comment: 'Not yet.', version: 1 } });
     assert.equal(answers(lead)[0]?.answer.comment, 'Not yet.');
+    assert.deepEqual(answers(lead)[0]?.answer.values, { approval_0: false });
   });
 });
 
@@ -175,6 +176,16 @@ describe('a value for a field the card no longer has', () => {
 });
 
 describe('the field names of a body', () => {
+  it('are found after prose that holds an apostrophe', () => {
+    const body = "Don't retry.\nIt's the users' call.\nc = Select(\"choice\", [])";
+    assert.deepEqual(bodyFields(body), [{ name: 'choice', acts: false }]);
+  });
+
+  it('are not read out of a single-quoted string, and are read when written in single quotes', () => {
+    const body = "t = TextContent('Call Input(\"ghost\") when it\\'s ready')\nr = Input('region', 'Which?')";
+    assert.deepEqual(bodyFields(body), [{ name: 'region', acts: false }]);
+  });
+
   it('include every component of the page that takes a value', () => {
     const ordinary = ['Input', 'TextArea', 'Select', 'DatePicker', 'Slider', 'CheckBoxGroup', 'RadioGroup', 'SwitchGroup', 'OptionCards', 'Chips', 'EditableTable'];
     const body = ordinary.map((call, i) => `f${i} = ${call}("name_${call}", [])`).join('\n');
