@@ -91,6 +91,44 @@ describe('the herdr sidecar', () => {
     } finally { sidecar.stop(); }
   });
 
+  it('keeps one card, as a new version, when the dialog changes before anyone answered', async () => {
+    const fake = fakeHerdr('w1:p10', () => {});
+    const sidecar = createSidecar(new Client({ url: h.server.url, token: h.agentToken }), fake.herdr, 50);
+    try {
+      await sidecar.tick();
+      const first = await cardFor('w1:p10');
+      fake.state.screen = dialog(1, 'rm -rf dist');
+      await sidecar.tick();
+      const revised = await until(async () => { const c = await cardFor('w1:p10'); return c.version > first.version ? c : undefined; });
+      assert.equal(revised.id, first.id, 'the same card');
+      assert.equal(revised.follows, undefined);
+      assert.equal(((await h.stored()) as { cards: Card[] }).cards.filter((c) => c.origin?.herdrPane === 'w1:p10').length, 1);
+    } finally { sidecar.stop(); }
+  });
+
+  it('posts a new card that follows the answered one when another dialog comes after the answer', async () => {
+    // The key leaves the agent blocked on a second dialog, so the pane shows a new question after the answer.
+    const fake = fakeHerdr('w1:p11', (key, s) => { if (key === '1') s.screen = dialog(1, 'rm -rf dist'); });
+    const sidecar = createSidecar(new Client({ url: h.server.url, token: h.agentToken }), fake.herdr, 50);
+    try {
+      await sidecar.tick();
+      const first = await cardFor('w1:p11');
+      await h.owner('POST', `/v1/cards/${first.id}/answer`, { values: { choice: 'o1' }, version: first.version });
+      await closedOutcome(first.id);
+      await sidecar.tick();
+      const second = await until(async () => ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.follows === first.id));
+      assert.notEqual(second.id, first.id);
+      assert.equal(second.origin?.herdrPane, 'w1:p11');
+      const stored = (await h.stored()) as { cards: Card[]; answers: Record<string, unknown> };
+      assert.ok(stored.answers[first.id], 'the first card keeps its answer');
+      assert.equal(stored.cards.find((c) => c.id === first.id)?.version, first.version, 'and its version');
+      // The sidecar tracks the new card, so its close follows the agent moving on.
+      fake.state.status = 'working';
+      await sidecar.tick();
+      assert.ok(await closedOutcome(second.id));
+    } finally { sidecar.stop(); }
+  });
+
   it('keeps the card version when a restarted sidecar finds the same dialog', async () => {
     const fake = fakeHerdr('w1:p4', () => {});
     const client = new Client({ url: h.server.url, token: h.agentToken });

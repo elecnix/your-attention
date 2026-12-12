@@ -97,6 +97,8 @@ export function createSidecar(inbox: Client, herdr: Herdr = runHerdr, settleMs =
   const readRaw = (pane: string): Promise<string> => herdr('pane', 'read', pane, '--lines', '60', '--source', 'detection').catch(() => '');
   const agents = async (): Promise<HerdrAgent[]> => (JSON.parse(await herdr('agent', 'list')) as { result: { agents: HerdrAgent[] } }).result.agents;
   let adopted = false;
+  // pane id -> the answered card its next card follows. A dialog that appears after the person answered is a new question.
+  const answeredBefore = new Map<string, string>();
 
   const listen = (card: Card): AbortController => {
     const ctl = new AbortController();
@@ -106,8 +108,12 @@ export function createSidecar(inbox: Client, herdr: Herdr = runHerdr, settleMs =
     return ctl;
   };
 
-  const forget = (pane: string): void => {
-    open.get(pane)?.listen.abort();
+  /** Stop tracking a pane's card. With `id`, only when the pane still tracks that card: an answer that lands while a tick
+   * posted the pane's next card must not drop the new card. */
+  const forget = (pane: string, id?: string): void => {
+    const tracked = open.get(pane);
+    if (!tracked || (id !== undefined && tracked.card.id !== id)) return;
+    tracked.listen.abort();
     open.delete(pane);
   };
 
@@ -143,18 +149,24 @@ export function createSidecar(inbox: Client, herdr: Herdr = runHerdr, settleMs =
           // A new dialog makes a new version, so an answer to the old one presses nothing. While the same dialog waits,
           // the rest of the screen can change, such as a clock, and the card keeps its version.
           const changed = dialog || known.dialog ? !sameDialog(dialog, known.dialog) : fields.screen !== known.screen;
-          if (changed && fields.screen) {
+          if (!changed || !fields.screen) continue;
+          // A dialog that changes before the person answered stays one card. After an answer it is a new question,
+          // which the inbox keeps apart from the answered card: a new card follows it, and this one tracks the new id.
+          if (!(await inbox.get(known.card.id).catch(() => undefined))?.answer) {
             known.screen = fields.screen ?? '';
             known.dialog = dialog;
             const { attachments: _attachments, ...card } = known.card;
             known.card = await inbox.post({ ...card, ...fields, ...(fields.options ? {} : { options: undefined, text: undefined }) });
+            continue;
           }
-          continue;
+          answeredBefore.set(a.pane_id, known.card.id);
+          forget(a.pane_id);
         }
         labels ??= Object.fromEntries((JSON.parse(await herdr('tab', 'list')) as { result: { tabs: { tab_id: string; label: string }[] } }).result.tabs.map((t) => [t.tab_id, t.label]));
         const where = labels[a.tab_id] ?? a.name ?? a.pane_id;
         const card = await inbox.post({
           id: `blocked-${randomId(4)}`,
+          ...(answeredBefore.has(a.pane_id) ? { follows: answeredBefore.get(a.pane_id) } : {}),
           agent: `herdr:${a.pane_id}`,
           kind: 'blocked',
           title: `${where} is waiting for you`,
@@ -162,6 +174,7 @@ export function createSidecar(inbox: Client, herdr: Herdr = runHerdr, settleMs =
           priority: 'now',
           origin: { harness: a.agent ?? 'agent', herdrPane: a.pane_id, name: where, ...(await herdrPlace(a.pane_id, herdr)) },
         });
+        answeredBefore.delete(a.pane_id);
         open.set(a.pane_id, { card, screen: fields.screen ?? '', dialog, listen: listen(card) });
         log('card', card.id, 'for', a.pane_id);
       }
@@ -177,11 +190,13 @@ export function createSidecar(inbox: Client, herdr: Herdr = runHerdr, settleMs =
     async answered(card, answer) {
       const pane = card.origin?.herdrPane;
       if (!pane || !/^[\w:]+$/.test(pane)) return;
+      // Whatever the key does, the person answered this card, so the pane's next dialog is a new question that follows it.
+      if (!open.has(pane) || open.get(pane)?.card.id === card.id) answeredBefore.set(pane, card.id);
       const label = card.options?.find((o) => (o.id ?? o.label) === answer.values['choice'])?.label;
       const refuse = async (why: string): Promise<void> => {
         await inbox.ack(card.id).catch(() => {});
         await inbox.close(card.id, 'resolved', why, false, `herdr:${pane}`).catch(() => {});
-        forget(pane);
+        forget(pane, card.id);
         log('no key for', card.id, why);
       };
       if (!label) return refuse('The answer picked no choice, so no key was pressed. Answer it in its session.');
@@ -200,7 +215,7 @@ export function createSidecar(inbox: Client, herdr: Herdr = runHerdr, settleMs =
       if (sameDialog(parseDialog(await readRaw(pane)), dialog)) await herdr('agent', 'send-keys', pane, 'enter');
       await inbox.ack(card.id).catch(() => {});
       await inbox.close(card.id, 'resolved', `Pressed "${label}" in its session.`, false, `herdr:${pane}`).catch(() => {});
-      forget(pane);
+      forget(pane, card.id);
       log('pressed', key, 'for', card.id);
     },
 

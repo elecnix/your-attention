@@ -67,7 +67,7 @@ export const cardTools: CardTool[] = [
             { type: 'array', minItems: 1, maxItems: 20, items: { type: 'object', properties: { owner: { type: 'string', description: 'The GitHub owner or organization, such as elecnix.' }, repo: { type: 'string', description: 'The repository name alone, without the owner and without a slash.' }, number: { type: 'integer', minimum: 1, description: 'The pull request number.' } }, required: ['owner', 'repo', 'number'], additionalProperties: false } },
           ],
         },
-        id: { type: 'string', description: 'Reuse an id to revise your own card.' },
+        id: { type: 'string', description: 'Reuse an id to revise your own card until the person answers it. After the answer, the post answers 409: post a new card with follows set to the answered card.' },
         from: { type: 'string', description: 'Who asks: your agent handle and your role, such as "cc-keen-serval-92, the release agent" or "ripe-snake-11, the release agent", shown on the card as From. Your session name goes here only when you have no handle, never alone: it comes from the working directory, so every session started in main shares one. Leave it out and the card shows your handle and your herdr tab from your connection, which says who asks but not what you are doing.' },
         attachments: {
           type: 'array',
@@ -86,7 +86,7 @@ export const cardTools: CardTool[] = [
   },
   {
     name: 'card_patch',
-    description: 'Edit one of your cards with exact replacements, the way you edit a file: each old text must occur exactly once. Cheaper than posting a long card again, and the person sees what changed. Set pullRequests to replace the GitHub pull requests the card is about, with no edits when that is all that changes, or send [] or null to clear them.',
+    description: 'Edit one of your cards with exact replacements, the way you edit a file: each old text must occur exactly once. Cheaper than posting a long card again, and the person sees what changed. Set pullRequests to replace the GitHub pull requests the card is about, with no edits when that is all that changes, or send [] or null to clear them. Once the person has answered a card, an edit of its text, body, html, recommendation or title answers 409 with this sentence: Card <id> already has the person\'s answer, so the person will not see a change to it. Post a new card with follows: "<id>" to ask the person again. A patch of pullRequests alone still works.',
     schema: {
       type: 'object',
       properties: {
