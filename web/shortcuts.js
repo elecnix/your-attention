@@ -102,3 +102,6 @@ export function bindCardStepKeys(target, onStep) {
   target.addEventListener('keydown', key, true);
   return () => target.removeEventListener('keydown', key, true);
 }
+
+/** What the Skip for now button's tooltip reads: its key first, then what it does. */
+export const skipTip = (mac = IS_MAC) => `${skipKeyName(mac)}  Open the next card, and keep this one waiting`;

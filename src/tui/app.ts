@@ -4,6 +4,7 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { agentList, harnessName } from '../../web/agents.js';
 import { cardDetails } from '../../web/details.js';
 import { after, agentName, buildQueue, type InboxState, type Queue } from '../../web/queue.js';
 import { settingsWrites } from '../../web/settings-writes.js';
@@ -16,6 +17,7 @@ import { loadParser, parserReady, type Action } from './body.ts';
 import { CardView, onlineAgents, type CardViewHost } from './cardview.ts';
 import type { Hit } from './doc.ts';
 import type { InputEvent, KeyEvent, MouseEvent } from './input.ts';
+import { newPass, passKey, passText, type Pass } from './pass.ts';
 import { encodeFrame, type Grid } from './screen.ts';
 import { Terminal, type TerminalIo } from './terminal.ts';
 import { detectCaps, makeTheme } from './theme.ts';
@@ -136,6 +138,7 @@ export async function runTui(opts: TuiOptions): Promise<number> {
     const msg = action.message;
     if (msg === 'skip' || msg === 'Skip for now') { skip(); return; }
     if (msg === 'dismiss') { await dismissCurrent(); return; }
+    if (msg === 'forward' || msg === 'hand over') { openPass(view, msg === 'forward' ? 'forward' : 'hand-over'); return; }
     if (c.kind === 'blocked' && msg !== 'send answer') {
       try { await api.post(`/v1/cards/${encodeURIComponent(c.id)}/open`); status('Opened the session.', 'ok'); } catch (e) { status(`Could not open the session: ${(e as Error).message}`, 'warn'); }
       return;
@@ -173,6 +176,49 @@ export async function runTui(opts: TuiOptions): Promise<number> {
     view.notice = undefined;
     status(`Sent your answer to “${c.title}”.`, 'ok');
     answered(c.id);
+    await refresh();
+  }
+
+  /** Forward or Hand over: the picker opens with what the person filled in, which goes with the card. */
+  function openPass(view: CardView, mode: Pass['mode']): void {
+    const s = m.state;
+    if (!s) return;
+    const c = view.card;
+    const carried = view.passing();
+    m.pass = newPass({
+      mode, card: c, ...carried,
+      holder: agentName(c.agent, s.cards, s.presence),
+      // The agent that has the card is no destination. The ones connected now come first, as agentList orders them.
+      agents: agentList(s).filter((a) => a.id !== c.agent).map((a) => ({ id: a.id, name: a.name, facts: [harnessName(a.harness), a.host].filter(Boolean).join(' · '), state: a.online ? 'Connected now' : a.label })),
+      // A hand-over with no answer starts its note from the typed comment, as the page's dialog does.
+      note: mode === 'hand-over' && !carried.answer ? view.answer().comment : '',
+    });
+    schedule();
+  }
+
+  async function sendPass(p: Pass): Promise<void> {
+    const to = p.agents[p.picked];
+    if (!to) return;
+    p.busy = true;
+    p.error = undefined;
+    schedule();
+    const note = p.note.trim();
+    try {
+      await api.post(`/v1/cards/${encodeURIComponent(p.card.id)}/${p.mode}`, { to: to.id, ...(note ? { note } : {}), ...(p.answer ? { answer: p.answer } : {}) });
+    } catch (e) {
+      // A refusal says why in the picker, and nothing changes. A picker the person closed meanwhile says it below.
+      p.busy = false;
+      p.error = (e as Error).message;
+      if (m.pass !== p) status(`The inbox refused: ${p.error}`, 'warn');
+      schedule();
+      return;
+    }
+    if (m.pass === p) m.pass = undefined;
+    status(p.mode === 'forward' ? `Sent a copy to ${to.name}${p.answer ? ', with your answers' : ''}.` : `Handed over to ${to.name}${p.answer ? ', with your answers' : ''}.`, 'ok');
+    // An answered or moved card shows that for a moment. A copy without an answer changes nothing here, so the next
+    // card opens at once.
+    if (p.answer || p.mode === 'hand-over') answered(p.card.id);
+    else if (m.current?.id === p.card.id) skip();
     await refresh();
   }
 
@@ -458,6 +504,7 @@ export async function runTui(opts: TuiOptions): Promise<number> {
     else if (ev.type === 'mouse') onMouse(ev);
     else if (ev.type === 'paste') {
       if (m.pin) { for (const ch of ev.text.replace(/\D/g, '')) pinKey(ch); }
+      else if (m.pass) { if (!m.pass.busy) passText(m.pass, ev.text); }
       else if (m.zone === 'card' && m.view?.paste(ev.text)) m.reveal = true;
     }
     schedule();
@@ -494,6 +541,12 @@ export async function runTui(opts: TuiOptions): Promise<number> {
       m.confirm = undefined;
       confirmAction = undefined;
       run?.();
+      return;
+    }
+    if (m.pass) {
+      const next = passKey(m.pass, ev);
+      if (next === 'close') m.pass = undefined;
+      else if (next === 'send') void sendPass(m.pass);
       return;
     }
     if (m.help) { m.help = false; return; }
@@ -557,6 +610,11 @@ export async function runTui(opts: TuiOptions): Promise<number> {
 
   function onMouse(ev: MouseEvent): void {
     if (!frame) return;
+    if (m.pass) {
+      const row = ev.action === 'down' && ev.button === 0 ? hitAt(ev.x, ev.y) : undefined;
+      if (row?.target.startsWith('pass:') && !m.pass.busy) { m.pass.picked = Number(row.target.slice(5)); m.pass.error = undefined; }
+      return;
+    }
     if (ev.action === 'wheel-up' || ev.action === 'wheel-down') {
       const d = ev.action === 'wheel-up' ? -3 : 3;
       if (frame.listBox.w && ev.x < frame.listBox.x + frame.listBox.w) m.listScroll += d;

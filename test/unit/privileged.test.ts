@@ -311,3 +311,24 @@ describe('the helpers of privileged actions', () => {
     assert.equal(maskPassword('abc', ''), 'abc');
   });
 });
+
+describe('a forwarded answer and a privileged action', () => {
+  const gone = 'root = Card([region])\nregion = Input("region", "Which region?")';
+
+  for (const route of ['forward', 'handOverWithAnswer'] as const) {
+    it(`drops the password of an action a revision removed on ${route}`, async () => {
+      const { inbox, owner } = await setup();
+      inbox.postCard(agent, { id: 'p1', agent: 's1', title: 'Create the marker?', body: body() });
+      inbox.patchCard(agent, 'p1', [{ old: inbox.getCard('p1').body!, new: gone }], 'body');
+      await inbox[route](owner, 'p1', { to: 'claude:lead', answer: { values: { run_it: await sealFor(inbox, owner), region: 'eu' }, version: 2 } });
+      assert.deepEqual(inbox.cardDetail('p1').answer?.values, { region: 'eu' });
+    });
+
+    it(`refuses ${route} with an action the revision kept`, async () => {
+      const { inbox, owner } = await setup();
+      inbox.postCard(agent, { id: 'p1', agent: 's1', title: 'Create the marker?', body: body() });
+      inbox.patchCard(agent, 'p1', [{ old: 'root = Card([run])', new: 'root = Card([run], "column")' }], 'body');
+      await assert.rejects(inbox[route](owner, 'p1', { to: 'claude:lead', answer: { values: { run_it: await sealFor(inbox, owner) }, version: 2 } }), rejects(400, /only the agent that asked/));
+    });
+  }
+});

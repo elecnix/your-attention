@@ -10,14 +10,14 @@ import { highlightCode } from './highlight.js';
 import { copyText, installCopy } from './copy.js';
 import { groupCode, readSignIn } from './sign-in.js';
 import { imageSize, naturalSize, zoomSize, zoomedSvg } from './zoom.js';
-import { CEILINGS, DEFAULT_CEILING, FEEDBACK_WORD, clock, DISMISS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, sealedNowhere, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
+import { ANSWER_STAYS, outwardWords, CEILINGS, DEFAULT_CEILING, FEEDBACK_WORD, clock, DISMISS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, sealedNowhere, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
 
 import { agentName, pickerName, cardOrigin, presenceOf, splitPath, triageState, waitingAnswer } from './queue.js';
 import { canStart, startLine } from './start-line.js';
 import { agentGroups, agentList, harnessName, searchAgents, visibleAgents, workspaceNotice, withPresence } from './agents.js';
 import { linkOutcome } from './details.js';
 import { ZOOM_IMAGE_EVENT, drawStrips, onPastedChange, pastedImages } from './paste-images.js';
-import { skipAria, skipKeyName } from './shortcuts.js';
+import { skipAria, skipTip } from './shortcuts.js';
 
 export { agentName, answerValues, approvalValues, cardSource, describe, formValues, parseSource, presenceOf, recommendedOptions, secretFieldsOf, triageState, waitingAnswer };
 
@@ -31,7 +31,7 @@ installCopy();
 // shows as the page's own tooltip while the pointer rests on the button or the keyboard focuses it. The tooltip stays out
 // of the button's name, which is the label alone, and it takes no room, so the button measures as it does without a key.
 export function SkipButton({ onClick }) {
-  return h('button', { type: 'button', className: 'btn', 'aria-keyshortcuts': skipAria(), 'data-tip': skipKeyName(), onClick }, 'Skip for now');
+  return h('button', { type: 'button', className: 'btn', 'aria-keyshortcuts': skipAria(), 'data-tip': skipTip(), onClick }, 'Skip for now');
 }
 
 // CheckWithText(label, check, [content]): a check box, and a label that shows the content when clicked, such as text the
@@ -314,10 +314,29 @@ function ProseTextContent(args) {
   // A size the statement asks for stays the size it asked for, by the same token OpenUI's own TextContent sets.
   return token ? h('div', { style: { font: `var(${token})` } }, drawn) : drawn;
 }
-// An icon button's name is its accessible label in OpenUI, and the page shows it as a tooltip too. Every card's row of
-// buttons ends with Dismiss, whose name says what it does to the agent.
+// An icon button's name is its accessible label in OpenUI, and the page shows it as its own tooltip too. Every card's row
+// of buttons ends with Dismiss, whose name says what it does to the agent.
 const PlainIconButton = openuiChatLibrary.components.IconButton.component;
-const TitledIconButton = (args) => h('span', { className: 'ib-titled', title: String(args.props.name ?? '') }, h(PlainIconButton, args));
+const TitledIconButton = (args) => {
+  const host = React.useRef(null);
+  React.useEffect(() => { host.current?.querySelector('button')?.setAttribute('data-tip', String(args.props.name ?? '')); });
+  return h('span', { ref: host, className: 'ib-titled' }, h(PlainIconButton, args));
+};
+// Whether the card on screen holds a filled field that only the asking session can use, so Forward and Hand over leave
+// the answers behind. The page says so on the button while the pointer rests on it or the keyboard focuses it.
+const AnswerStays = React.createContext(null);
+const OUTWARD = new Set(['Forward', 'Hand over']);
+function sayIfTheAnswerStays(e, stays) {
+  const button = e.target.closest('button');
+  if (!button) return;
+  if (stays?.()) button.setAttribute('data-tip', ANSWER_STAYS);
+  else button.removeAttribute('data-tip');
+}
+/** Forward and Hand over for the cards the page draws itself, such as an HTML card's footer. */
+function OutwardButton({ label, onClick, stays }) {
+  const say = (e) => sayIfTheAnswerStays(e, stays);
+  return h('button', { type: 'button', className: 'btn', onPointerEnter: say, onFocus: say, onClick }, label);
+}
 // OpenUI's Button takes no prop for a key or a tooltip, so the page wraps the one labelled Skip for now: it writes both on
 // the button itself, and the label stays the button's name. The wrapper draws no box, so the button sits in its row as it
 // did before it had a tooltip.
@@ -329,8 +348,14 @@ const ButtonWithSkipKey = (args) => {
     const button = skip && host.current ? host.current.querySelector('button') : null;
     if (!button) return;
     button.setAttribute('aria-keyshortcuts', skipAria());
-    button.setAttribute('data-tip', skipKeyName());
+    button.setAttribute('data-tip', skipTip());
   });
+  const stays = React.useContext(AnswerStays);
+  const label = String(args.props?.label ?? '');
+  if (OUTWARD.has(label)) {
+    const say = (e) => sayIfTheAnswerStays(e, stays);
+    return h('span', { className: 'outward-box', onPointerOver: say, onFocus: say }, h(PlainButton, args));
+  }
   return skip ? h('span', { ref: host, className: 'skip-tip-box' }, h(PlainButton, args)) : h(PlainButton, args);
 };
 
@@ -418,7 +443,7 @@ function BodyCheck({ body, onParsed }) {
 // A body may not draw whole: one stored before your own inbox checked bodies, for which the inbox sends `bodyFallback`,
 // or one the hosted inbox took unchecked. For that one the page finds the faults itself, draws the same fallback, and
 // reports the faults, so the card goes back to its agent.
-export function CardView({ draftKey, card, onAction, recommendationText, beforeComment = null }) {
+export function CardView({ draftKey, card, onAction, recommendationText, beforeComment = null, answerStays }) {
   const faultsTo = React.useContext(DrawFaults);
   const [own, setOwn] = React.useState(null);
   const body = card.body;
@@ -444,8 +469,8 @@ export function CardView({ draftKey, card, onAction, recommendationText, beforeC
   // A one-time code field shows who asks and which inbox holds the key, which the inbox sets and the agent cannot.
   const otp = { holder: card.otpHolder || '', asker: agentName(card.agent, [card]), host: card.origin?.host || '', version: card.version };
   const files = React.useMemo(() => ({ id: card.id, files: card.attachments || [] }), [card.id, card.attachments]);
-  return h(BeforeComment.Provider, { value: beforeComment }, checker, h(CardFiles.Provider, { value: files }, h(SecretScope.Provider, { value: card.id }, h(SealedNowhere.Provider, { value: sealedNowhere(card) }, h(OtpScope.Provider, { value: otp }, h(Recommended.Provider, { value: rec },
-    h(CardBody, { draftKey, response: cardSource(fallback !== undefined ? { ...card, body: fallback } : card), broken: fallback !== undefined, onAction })))))));
+  return h(AnswerStays.Provider, { value: answerStays }, h(BeforeComment.Provider, { value: beforeComment }, checker, h(CardFiles.Provider, { value: files }, h(SecretScope.Provider, { value: card.id }, h(SealedNowhere.Provider, { value: sealedNowhere(card) }, h(OtpScope.Provider, { value: otp }, h(Recommended.Provider, { value: rec },
+    h(CardBody, { draftKey, response: cardSource(fallback !== undefined ? { ...card, body: fallback } : card), broken: fallback !== undefined, onAction }))))))));
 }
 
 function CardBody({ draftKey, response, broken, onAction }) {
@@ -630,7 +655,7 @@ function LateDraft({ card, kind, onSend, onDiscard }) {
 // The icon button that dismisses the card on screen, for the rows the page draws itself: an HTML card's footer and a
 // guidance proposal.
 export function DismissButton({ onClick }) {
-  return h('button', { type: 'button', className: 'icon-btn dismiss', title: DISMISS, 'aria-label': DISMISS, onClick },
+  return h('button', { type: 'button', className: 'icon-btn dismiss', 'data-tip': DISMISS, 'aria-label': DISMISS, onClick },
     h('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, ICONS.dismissed.map((d) => h('path', { key: d, d }))));
 }
 
@@ -1107,6 +1132,15 @@ export function refusePrivileged(card, names, why) {
   secretsChanged();
 }
 
+/** Whether the person filled a field on this card that is sealed to the asking session, or that acts for it. Only a field
+ * the card still asks for counts, since a revision may drop one, and a secret_access field once it would send
+ * something. An enrolment counts for the card version it was typed on, as sealSecrets sends it. */
+export const holdsSealedField = (card) => {
+  const names = secretFieldsOf(card);
+  const sends = ([name, f]) => names.includes(name) && (!f.access || (f.access.pick === 'type' ? !!f.access.value : accessValue(f.access, f.candidates, Date.now()) !== undefined));
+  return [...(typedSecrets.get(card.id) ?? [])].some(sends) || [...(typedEnrols.get(card.id)?.values() ?? [])].some((f) => f.version === card.version && !!String(f.text ?? '').trim());
+};
+
 /** The broker's public key, read fresh for each answer: the inbox makes a new one when it restarts. */
 async function brokerKey() {
   const res = await fetch(`${BASE}v1/privileged/key`);
@@ -1257,20 +1291,11 @@ function FolderPath({ path }) {
 
 /**
  * The open card's header, in three rows. The first holds the card's state, `lead`, then its age and one group of icons:
- * Open session, Forward, Hand over, and `focusToggle` last. An action a card does not offer has no icon. The second row
+ * Open session, when `onOpenSession` is given, and `focusToggle` last. The second row
  * says who sent the card: the Agent chip, the `from` the agent wrote, and one quiet line with the harness, the machine,
  * the folder and the place in herdr. The third holds the card's own tags, and a card with none has no third row.
- *
- * **Forward** sends a copy with the note the person writes, and the card stays with its own agent, which keeps the
- * answer. **Hand over** moves the card itself, so its answer goes to the agent they picked, the agent that had it hears
- * that it moved, and the page hands the move to `onMoved`, which takes the card out of the queue: the caller decides what
- * the page does next, since only it knows what the person was looking at. `forwardable` and `movable` each say whether the
- * card offers that action, and `onOpenSession`, when given, opens the card's session in herdr.
  */
-export function CardHeader({ card, state, lead, status, focusToggle, forwardable = false, movable = false, onMoved, onOpenSession, tags }) {
-  const [open, setOpen] = React.useState('');
-  const [sent, setSent] = React.useState('');
-  const holder = agentName(card.agent, state.cards, state.presence);
+export function CardHeader({ card, state, lead, status, focusToggle, onOpenSession, tags }) {
   const agent = card.proposedBy || card.agent;
   // The card's own origin names its agent too, so a cleared card, which the state no longer lists, keeps that name.
   // `agentName` skips a card that moved, whose origin names the agent that posted it.
@@ -1294,45 +1319,24 @@ export function CardHeader({ card, state, lead, status, focusToggle, forwardable
         h('div', { className: 'head-state' }, status, h(CardAge, { card })),
         h('div', { className: 'card-actions', role: 'group', 'aria-label': 'Card actions' },
             onOpenSession && h(ActionIcon, { name: 'Open session', icon: 'terminal', className: 'open-session', onClick: onOpenSession }),
-            forwardable && h(ActionIcon, { name: 'Forward to another agent', icon: 'forward', className: 'forward-open', popup: true, onClick: () => { setSent(''); setOpen('forward'); } }),
-            movable && h(ActionIcon, { name: 'Hand over to another agent', icon: 'hand-over', className: 'hand-over-open', popup: true, onClick: () => { setSent(''); setOpen('hand-over'); } }),
           focusToggle)),
       h('div', { className: 'head-row head-who' },
         h('div', { className: 'who-line' },
           h(AgentMessageChip, { agent, name: chip, pinned: tags.agentPinned, onTogglePin: tags.onToggle }),
           who.from && h('span', { className: 'from' }, `From ${who.from}`)),
         quiet.length > 0 && h('div', { className: 'origin' }, h('div', { className: 'origin-items' }, quiet))),
-      ownTags && h('div', { className: 'head-row head-tags' }, ownTags)),
-    sent && h('div', { className: 'note ok forward-sent', role: 'status' }, sent),
-    open === 'forward' && h(ForwardDialog, {
-      card, state,
-      onClose: () => setOpen(''),
-      onForwarded: (name, noted) => {
-        setSent(noted ? `Sent a copy to ${name}, with your note. The card stays with ${holder}, which still gets its answer.` : `Sent a copy to ${name}. The card stays with ${holder}, which still gets its answer.`);
-        setOpen('');
-      },
-    }),
-    open === 'hand-over' && h(ForwardDialog, {
-      card, state, mode: 'hand-over',
-      // The comment the person typed in the answer box travels with the move, which is what they see in the dialog's note.
-      // The answer box takes more than a hand-over note does, so the note starts from what the dialog can send, and the
-      // dialog says when it cut the comment: the person reads what will be shortened before they send it.
-      note: unsentComment(card).slice(0, MAX_FORWARD_NOTE),
-      // The cut is the answer box's own text, and the person keeps all of it: the page claims the comment travelled only
-      // when the whole of it fitted the note, which is what tells the dialog it left nothing behind.
-      longer: unsentComment(card).length > MAX_FORWARD_NOTE,
-      whole: unsentComment(card).length <= MAX_FORWARD_NOTE,
-      onClose: () => setOpen(''),
-      // The card moved, so there is no line to leave under it: the page moves on, and the card carries the move for the next
-      // time the person opens it. A comment the move carried leaves the answer box, since it has been sent.
-      onForwarded: (_name, _noted, moved, carried) => { if (carried === true) forgetComment(card); setOpen(''); onMoved?.(moved); },
-    }));
+      ownTags && h('div', { className: 'head-row head-tags' }, ownTags)));
 }
 
 /** The agents either action can name, as the Agents section lists them: a connection now first, then the ones seen, or
  * heard from on a card, most recently. Each row names the harness and the machine the session reported, so the person
- * picks a session rather than an id. */
-export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forward', note: typed = '', longer = false, whole = true }) {
+ * picks a session rather than an id.
+ *
+ * **Forward** sends a copy with the note the person writes, and the card stays with its own agent. **Hand over** moves the
+ * card itself, and the agent that had it hears that it moved. `answer`, when the person filled something in, goes with
+ * either one: to the card's own agent and the copy after a forward, and to the agent picked alone after a hand-over.
+ * `stays` says the form holds a field only the asking session can use, so no answer goes. */
+export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forward', note: typed = '', longer = false, whole = true, answer = null, stays = false }) {
   const ref = React.useRef(null);
   const noteRef = React.useRef(null);
   const [to, setTo] = React.useState('');
@@ -1367,7 +1371,7 @@ export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forwa
     // Nothing but whitespace is no note: it goes as it always did, and the inbox stores no empty comment for it.
     const text = note.trim();
     try {
-      const res = await api(`${BASE}v1/cards/${encodeURIComponent(card.id)}/${handOver ? 'hand-over' : 'forward'}`, { to: picked.id, ...(text ? { note: text } : {}) });
+      const res = await api(`${BASE}v1/cards/${encodeURIComponent(card.id)}/${handOver ? 'hand-over' : 'forward'}`, { to: picked.id, ...(text ? { note: text } : {}), ...(answer ? { answer } : {}) });
       if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) || {}).error || `the inbox answered ${res.status}`);
       // A hand-over answers with the card as the inbox stored it, which the page reads to take the card out of the queue.
       const reply = handOver ? await res.json().catch(() => null) : null;
@@ -1383,9 +1387,7 @@ export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forwa
     }
   }
   return h(BarDialog, { dialogRef: ref, className: 'dialog-frame forward-dialog', titleId: 'forward-title', title: handOver ? 'Hand over this card' : 'Forward this card', onClose },
-    h('p', { className: 'muted' }, handOver
-      ? `The card moves to the agent you pick, and its answer goes there now. ${holder} hears that it moved, and stops waiting for the answer.`
-      : `A copy goes to the agent you pick, with your note. The card stays with ${holder}, which still receives its answer, and nothing tells it that the card moved.`),
+    h('p', { className: 'muted' }, outwardWords({ handOver, answer, stays, holder, picked: picked?.name, nowhere: card.deliver === 'none' })),
     h('label', { className: 'forward-note-label' }, 'Note for the receiving agent (optional)',
       h('textarea', {
         ref: noteRef, className: 'forward-note-field', rows: 3, maxLength: MAX_FORWARD_NOTE, value: note,
@@ -1711,7 +1713,7 @@ export function Approvals({ card, answer, picks, onToggle }) {
 }
 
 // A card with the agent's own HTML. It shows only when the owner allows HTML cards, or asks to see this one.
-export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, beforeComment = null }) {
+export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward, onHandOver, answerStays, beforeComment = null }) {
   const ref = React.useRef(null);
   // The comment draft belongs to the card, not its version, so a revision keeps what the person typed.
   const draftKey = `draft:${card.id}:comment`;
@@ -1756,6 +1758,8 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, beforeCom
     h('div', { className: 'html-answer-actions' },
       h('button', { type: 'button', className: 'btn primary', onClick: async () => { if (await onAnswer(await collect(), comment.trim())) store.del(draftKey); } }, 'Send answer'),
       h(SkipButton, { onClick: onSkip }),
+      onForward && h('span', { className: 'outward-box' }, h(OutwardButton, { label: 'Forward', stays: answerStays, onClick: async () => onForward(await collect(), comment.trim()) })),
+      onHandOver && h('span', { className: 'outward-box' }, h(OutwardButton, { label: 'Hand over', stays: answerStays, onClick: async () => onHandOver(await collect(), comment.trim()) })),
       onDismiss && h(DismissButton, { onClick: async () => onDismiss(await collect(), comment.trim()) })));
   if (!always && once !== card.id) {
     return h(React.Fragment, null, h('div', { className: 'note warn html-gate' },

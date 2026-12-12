@@ -26,13 +26,17 @@
 \*     one. FALSE lets a late acknowledgment of an earlier move mark the newer one read.
 \*   DepartEvery TRUE: each hand-over keeps its own departure notice until that agent
 \*     acknowledges it. FALSE keeps only the newest one.
+\*   HandOverWritesOnce TRUE: a hand-over that takes the answer the person filled in
+\*     (`Inbox.handOverWithAnswer`, issue #594) moves the card and stores the answer in one step.
+\*     FALSE stores the answer first and moves the card in a later step, as an answer followed by
+\*     a hand-over would, so the agent that is losing the card can be handed the answer between.
 \*
 \* A card's close needs no transition of its own: the write that hands a card over clears `closed`
 \* in the same record, so a closed card becomes the state its answer implies with no second
 \* write to interleave, and one inbox has one writer.
 EXTENDS Naturals
 
-CONSTANTS HandOverResets, PlanGuarded, RepostKeepsHolder, AckChecksMove, DepartEvery, MaxMoves
+CONSTANTS HandOverResets, PlanGuarded, RepostKeepsHolder, AckChecksMove, DepartEvery, HandOverWritesOnce, MaxMoves
 
 Agents == {"a", "b", "pa", "pb"}
 Children == {"a", "b"}
@@ -116,6 +120,28 @@ HandOver(to) ==
   /\ departs' = IF DepartEvery THEN departs \cup {<<holder, clock + 1>>} ELSE {<<holder, clock + 1>>}
   /\ UNCHANGED <<answered, got, deliveredAt, heard, acks, departRead, retired, planFrom, chainBad>>
 
+\* The person hands the card over to `to` with their answer, which only `to` may take. The model keeps
+\* to one answer a card, so this is the card's first. Written once, it reaches the states a hand-over
+\* followed by an answer reaches, with nothing able to come between the two.
+HandOverWithAnswer(to) ==
+  /\ ~answered
+  /\ to /= holder
+  /\ to \notin retired
+  /\ answered' = TRUE
+  /\ waiting' = TRUE
+  /\ heirs' = {to}
+  /\ IF HandOverWritesOnce
+        THEN /\ clock < MaxMoves
+             /\ holder' = to
+             /\ lastTo' = to
+             /\ clock' = clock + 1
+             /\ personAt' = clock + 1
+             /\ arrivalRead' = FALSE
+             /\ lostBy' = lostBy \cup {<<holder, clock + 1>>}
+             /\ departs' = IF DepartEvery THEN departs \cup {<<holder, clock + 1>>} ELSE {<<holder, clock + 1>>}
+        ELSE UNCHANGED <<holder, lastTo, clock, personAt, arrivalRead, lostBy, departs>>
+  /\ UNCHANGED <<got, deliveredAt, heard, acks, departRead, retired, planFrom, chainBad>>
+
 \* Bellwether reports a child retired.
 Retire(x) == /\ x \notin retired
              /\ retired' = retired \cup {x}
@@ -179,7 +205,7 @@ AckDepart(x, t) ==
   /\ UNCHANGED <<holder, lastTo, answered, waiting, heirs, got, deliveredAt, personAt, clock, arrivalRead, heard, acks, lostBy, retired, planFrom, chainBad>>
 
 Next == \/ Answer \/ Deliver \/ Plan \/ Reassign \/ Hear
-        \/ \E x \in Agents : HandOver(x) \/ Repost(x)
+        \/ \E x \in Agents : HandOver(x) \/ HandOverWithAnswer(x) \/ Repost(x)
         \/ \E x \in Children : Retire(x)
         \/ \E x \in Agents, t \in 1..MaxMoves : AckArrival(x, t) \/ AckDepart(x, t)
 Spec == Init /\ [][Next]_vars

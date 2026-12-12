@@ -11,7 +11,7 @@ import { newSecret, pairingCode, randomId, sha256 } from './crypto.ts';
 import { readShortCode, shortCode } from './sign-in.ts';
 import { parse, test as testRule, type Value } from './expr.ts';
 import { HOOK_VERSION, HOOKS, deliverWebhook, isHook, postSigned, waitText, type ExtensionRegistration, type HookEvent, type HookName, type Verdict, type Webhook } from './hooks.ts';
-import { checkPublicKey, isSealed, newSealKeys, oneTimeCodes, openSealed, type OtpField, privilegedActions, type PrivilegedField, sealedFields, sealValue, secretAccesses, secretInputs, withoutSealed } from './sealed.ts';
+import { bodyFields, checkPublicKey, isSealed, newSealKeys, oneTimeCodes, openSealed, type OtpField, privilegedActions, type PrivilegedField, sealedFields, sealValue, secretAccesses, secretInputs, withoutSealed } from './sealed.ts';
 import type { TypingClient } from './typing.ts';
 import { Previews, type PreviewClient } from './previews.ts';
 import { AGENT_ID, isOtpApproval, isOtpDecline, isOtpSeal, issueCode, KEK_TEXT, KEY_LABEL, keyChecksum, MINT_MS, openOtpKey, otpLegacyText, readKey, sealOtpKey, STEP_MS, stepOf, TICKET_MS, utc, verifyTotp, type OtpApproval, type OtpKeyInfo, type OtpKeyRecord, type OtpKeyStore, type OtpOpen, type OtpTicket, type StoredOtpKey } from './otp.ts';
@@ -34,7 +34,7 @@ import { generateVapid, sendPush, b64urlDecode, type Vapid } from './webpush.ts'
 import { DEFAULT_MAX_TAG_CHARS, MAX_PULL_REQUESTS, MAX_TAG_CHARS_LIMIT, MAX_TAGS, MIN_TAG_CHARS, RESUME_MODES, STREAM_VERSION, tagLimit } from './types.ts';
 import { UNKNOWN_BUILD, type Build, type InboxKind } from './version.ts';
 import type {
-  Reassignment, AgentEvent, AnchoredComment, Answer, RemarkBlock, RemarkPlace, AnswerEvent, AskQuestion, Broadcast, Card, CardGuidance, CardState, CardVersion, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
+  Reassignment, AgentEvent, AnchoredComment, Answer, RemarkBlock, RemarkPlace, AnswerEvent, AskQuestion, Broadcast, Card, CardGuidance, CardState, CardVersion, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, ForwardedAnswer, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
   Attachment, NewAttachment, SentImage, Option, PersonPresence, Pin, PinChange, PresenceOrigin, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, ResumeMode, Role, SentCard, Settings, Subscription, TagCount, Template, Token, CardKind, SpawnerRow, SpawnerSeen, StartRequest, StartView, StartWhy,
   FeedbackFinding, FeedbackVerdict, LateAnswer, OpenCards, Sealed, TriageFeedback, TriagePushback, SecretInfo, SecretRecord, CardReplace, ReturnNotice,
 } from './types.ts';
@@ -466,6 +466,12 @@ const RESERVED_HEADER = /^(content-type|content-length|host|transfer-encoding|co
  * agent id is at most 80 characters, as a card's agent is. */
 export const MAX_PINS = 20;
 export const MAX_AGENT_CHARS = 80;
+/** Why an answer cannot go with a card to another agent: a field on it acts for the session that posted the card. */
+export const ANSWER_STAYS = 'Send this answer first: it holds a field only the agent that asked can use.';
+
+/** What an answer to a card is made of, as `POST /v1/cards/<id>/answer` takes it. */
+export type AnswerInput = { values?: Record<string, unknown>; comment?: string; comments?: AnchoredComment[]; delivery?: Delivery; version?: number; images?: (NewAttachment & { field?: string })[]; by?: Caller; revokeSecrets?: string[]; pairingKey?: unknown };
+
 /** The longest reason a reassignment keeps, such as `fix-login retired`. */
 export const MAX_REASSIGN_WHY = 200;
 /** The longest title a card carries, and a copy of one: a copy's title holds its prefix and the card's title together. */
@@ -3144,6 +3150,20 @@ export class Inbox {
    * reads with the notice. A hand-over moves the one card, so a forward is its own operation: it leaves a copy with
    * another agent and this card with its own. */
   handOver(caller: Caller, id: string, input: { to?: unknown; note?: unknown }): Card {
+    const { card, to, note } = this.handOverCheck(caller, id, input);
+    return this.moveCard(card, personMove(to, note));
+  }
+
+  /** A hand-over that takes the answer the person filled in. The move and the answer are written in one step, inside the
+   * answer, so no stream of the agent that wrote the card can be handed the answer: it hears the move alone. */
+  async handOverWithAnswer(caller: Caller, id: string, input: { to?: unknown; note?: unknown; answer?: unknown }): Promise<Card> {
+    const { card, to, note } = this.handOverCheck(caller, id, input);
+    await this.answer(id, this.travellingAnswer(card, caller, input.answer), { to, note });
+    return this.getCard(id);
+  }
+
+  /** The card, the agent and the note of a hand-over, refused before anything is written. */
+  private handOverCheck(caller: Caller, id: string, input: { to?: unknown; note?: unknown }): { card: Card; to: string; note: string } {
     if (caller.role !== 'owner') throw new InboxError(403, 'only the person hands a card over');
     const card = this.getCard(id);
     const { to, note } = this.handOverInput(input);
@@ -3153,7 +3173,40 @@ export class Inbox {
     // picks has no prompt to fill, so the card would take an answer nothing reads, and its prompt would wait for ever.
     if (card.kind === 'blocked' || card.dialog) throw new InboxError(409, 'this card waits at its own prompt, so its answer goes back to the session that opened it and the card cannot be handed over');
     if (to === card.agent) throw new InboxError(409, `the card is already with ${to}`);
-    return this.moveCard(card, { to, why: HANDED_OVER_WHY, by: 'person', ...(note ? { note } : {}) });
+    return { card, to, note };
+  }
+
+  /** The answer a forward or a hand-over takes with it. It carries only the values of fields that the card version it
+   * states has, so nothing filled into a field a revision removed reaches another agent. It is refused when one of those
+   * it keeps, or one that acted in the stated version, fills a field that acts for the session that posted the card: a
+   * sealed value that session alone opens, or an approval, a privileged action or a one-time code that works for it
+   * alone. A box the person left off fills nothing. */
+  private travellingAnswer(card: Card, caller: Caller, input: unknown): AnswerInput {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new InboxError(400, 'answer must be the body an answer takes');
+    const given = input as AnswerInput & { key?: unknown };
+    const past = given.version === card.version ? undefined : card.history?.find((h) => h.version === given.version);
+    const stated = past ?? card;
+    const placed = bodyFields(stated.body ?? '');
+    const approvals = (stated.approvals ?? []).map((_, i) => `approval_${i}`);
+    const fields = new Set([
+      ...placed.map((f) => f.name),
+      // The names the page gives the fields it draws for a card's options, questions and approvals.
+      ...(stated.options?.length ? ['choice'] : []),
+      ...(stated.questions ?? []).flatMap((_, i) => [`q${i}`, `q${i}_comment`]),
+      ...approvals,
+      ...sealedFields(card).filter((f) => f === 'sealed'),
+    ]);
+    const acting = new Set([
+      ...sealedFields(card), ...(card.privileged ?? []), ...(card.otp ?? []), ...this.capabilities.flatMap((c) => c.fields(card)),
+      ...placed.filter((f) => f.acts).map((f) => f.name), ...(past ? approvals : []),
+    ]);
+    // The inbox cannot list the fields of an HTML card, so every value of one stays.
+    const all = Object.entries((given.values ?? {}) as Record<string, unknown>);
+    const values = Object.fromEntries(stated.html ? all : all.filter(([name]) => fields.has(name)));
+    const filled = (v: unknown): boolean => v !== undefined && v !== null && v !== '' && v !== false;
+    if (given.revokeSecrets?.length || Object.entries(values).some(([name, v]) => acting.has(name) && filled(v))) throw new InboxError(400, ANSWER_STAYS);
+    const { comment, comments, delivery, version, images } = given;
+    return { values, comment, comments, delivery, version, images, by: caller };
   }
 
   /** The person forwards a card to another agent, which receives a copy of it with the note they write. The card stays
@@ -3163,7 +3216,7 @@ export class Inbox {
    * answer to a question someone else asked, so the agent that receives one reads who holds it and what that agent reads
    * as an answer. The card's state is untouched, so a person forwards an answered card without reopening it, and a card
    * in the outbox stays in the outbox. */
-  async forward(caller: Caller, id: string, input: { to?: unknown; note?: unknown } | null | undefined): Promise<SentCard> {
+  async forward(caller: Caller, id: string, input: { to?: unknown; note?: unknown; answer?: unknown } | null | undefined): Promise<SentCard> {
     if (caller.role !== 'owner') throw new InboxError(403, 'only the person forwards a card');
     const card = this.getCard(id);
     const { to, note } = this.handOverInput(input ?? {});
@@ -3174,8 +3227,19 @@ export class Inbox {
     if (to === card.agent) throw new InboxError(409, `the card is already with ${to}`);
     const title = forwardedTitle(card);
     const text = forwardedText(card, note);
+    let answered: ForwardedAnswer | undefined;
+    let images: AnswerInput['images'];
+    // With an answer, the agent that wrote the card receives it as any answer, and the copy carries the same one. The
+    // answer goes first: a refused one then sends no copy.
+    if (input?.answer !== undefined) {
+      const given = this.travellingAnswer(card, caller, input.answer);
+      images = given.images;
+      const saved = await this.answer(id, given);
+      const { images: _stored, previous: _previous, ...kept } = redacted(card, withoutSealed(card, saved), this.capabilities);
+      answered = { card: publicCard(this.getCard(id)), answer: { ...kept, previous: [] } };
+    }
     // The copy is the person's card, so its credential and its delivery are the ones every card the person sends has.
-    return this.writeSentCard(to, title, text, { id: card.id, agent: card.agent, title: card.title }, undefined);
+    return this.writeSentCard(to, title, text, { id: card.id, agent: card.agent, title: card.title }, images, answered);
   }
 
   /** The agent and the note a forward or a hand-over names, refused the same way by both. */
@@ -3195,7 +3259,17 @@ export class Inbox {
    * hour that an agent which never connected has before its card reads orphaned, takes the credential its agent last
    * connected with, and hears the move on its stream, now or when it next connects. The agent that loses the card keeps
    * the notice of the move, so it can hear that the card went away. */
-  private moveCard(card: Card, move: { to?: string; why: string; by?: 'person'; note?: string }): Card {
+  private moveCard(card: Card, move: Move): Card {
+    const next = this.writeMove(card, move);
+    // The answer the person redirects waits for the agent that took the card, as a new answer does: it is stored, then
+    // delivered, then read again there, and the earlier holder's receipt says nothing about this one.
+    if (move.by === 'person' && move.to && this.store.get<Answer>('answers', card.id)) this.redirectAnswer(card.id);
+    this.announceMove(next, move);
+    return this.store.get<Card>('cards', card.id) ?? next;
+  }
+
+  /** Write the card with its new holder and the record of the move, and tell nobody yet: `announceMove` does that. */
+  private writeMove(card: Card, move: Move): Card {
     const at = this.now();
     const { to } = move;
     const entry: Reassignment = {
@@ -3218,9 +3292,15 @@ export class Inbox {
       reassignedFrom: [...(card.reassignedFrom ?? []), entry],
     };
     this.store.put('cards', card.id, next);
-    // The answer the person redirects waits for the agent that took the card, as a new answer does: it is stored, then
-    // delivered, then read again there, and the earlier holder's receipt says nothing about this one.
-    if (person && to && this.store.get<Answer>('answers', card.id)) this.redirectAnswer(card.id);
+    return next;
+  }
+
+  /** Tell each side of a move that `writeMove` stored: the new holder, the answer that waits for it, and the agent that
+   * lost the card. */
+  private announceMove(card: Card, move: Move): void {
+    const { to } = move;
+    const person = move.by === 'person';
+    const at = card.reassignedFrom?.at(-1)?.at;
     this.emit({ type: 'change', card: card.id });
     if (to) {
       this.sendReassignments(to, { card: card.id });
@@ -3231,7 +3311,6 @@ export class Inbox {
       // A hand-over to an agent with no connection asks its spawner to start it, as an answer does.
       if (person) this.askSpawner(card.id, 'forward');
     }
-    return this.store.get<Card>('cards', card.id) ?? next;
   }
 
   /** A card the person hands over takes its answer with it, and the new holder has read none of it: the answer waits for that
@@ -3358,7 +3437,7 @@ export class Inbox {
 
   // ---- answers ----
 
-  async answer(id: string, input: { values?: Record<string, unknown>; comment?: string; comments?: AnchoredComment[]; delivery?: Delivery; version?: number; images?: (NewAttachment & { field?: string })[]; by?: Caller; revokeSecrets?: string[]; pairingKey?: unknown }): Promise<Answer> {
+  async answer(id: string, input: AnswerInput, handOver?: { to: string; note: string }): Promise<Answer> {
     const posted = this.getCard(id);
     // The inbox key sealed to a pairing session goes to its record, never into the answer, a remark, the history or a webhook.
     const pairingKey = input.pairingKey === undefined ? undefined : this.checkPairingKey(posted, input.pairingKey, input.values);
@@ -3455,10 +3534,15 @@ export class Inbox {
       await refund();
       throw e;
     }
+    // A hand-over was checked against the agent the card had then. One that moved meanwhile is a different card to hand.
+    if (handOver && card.agent !== posted.agent) {
+      await refund();
+      throw new InboxError(409, `the card is with ${card.agent} now, so read it again before you hand it over`);
+    }
     const before = this.store.get<Answer>('answers', id);
     // An answer after the agent closed the card is late. A dismissal is the person's own close, which the agent never
     // heard of, so an answer after one is not. A system card applies its answer itself, so it has no late answer.
-    const late: LateAnswer | undefined = agentClosed(card) && card.closed
+    const late: LateAnswer | undefined = !handOver && agentClosed(card) && card.closed
       ? { kind: card.closed.kind, outcome: card.closed.outcome, at: card.closed.at } : undefined;
     // Each approved command runs now, against the card as it is after the files were written, and only its output stays.
     if (runs.length) {
@@ -3525,6 +3609,9 @@ export class Inbox {
     const responses = late ? [] : (card.responses ?? []).map((r) => respond(r.template, answer.values, r.values)).filter(Boolean);
     if (responses.length) answer.responses = responses;
     for (const p of answer.previous) delete (p as Partial<Answer>).previous;
+    // The card moves before the answer is stored, in the same turn, so the answer is only ever the new holder's.
+    const move = handOver && personMove(handOver.to, handOver.note);
+    if (move) card = this.writeMove(card, move);
     this.store.put('answers', id, answer);
     for (const t of minted) this.store.put('otptickets', t.id, t);
     this.store.index(id, `${searchText(card)}\n${answerWords(answer)}`);
@@ -3541,6 +3628,7 @@ export class Inbox {
     else if (card.kind === 'system' && card.broadcast) this.resolveBroadcast(card, answer);
     else if (card.kind === 'system' && card.id.startsWith('priorities-')) this.resolvePriorityProposal(card, answer);
     else if (card.kind === 'system' && card.subscription) this.resolveSubscription(card, answer);
+    else if (move) this.announceMove(card, move);
     else {
       this.flush(card.agent);
       this.askSpawner(id, 'answer');
@@ -4646,7 +4734,7 @@ export class Inbox {
   /** The record of a card the person sends, which the queue's composer and a forward both use: one card, one delivery,
    * one acknowledgment, so a forwarded copy reaches an agent the way a message the person writes does. `title` is the
    * card's own, empty to take the first line of `text`, and `forwardOf` names the card a copy carries. */
-  private async writeSentCard(agent: string, title: string, body: string | undefined, forwardOf: { id: string; agent: string; title: string } | undefined, raw: (NewAttachment & { field?: string })[] | undefined): Promise<SentCard> {
+  private async writeSentCard(agent: string, title: string, body: string | undefined, forwardOf: { id: string; agent: string; title: string } | undefined, raw: (NewAttachment & { field?: string })[] | undefined, answered?: ForwardedAnswer): Promise<SentCard> {
     const now = this.now();
     // The card never sits in the person's queue, so its priority is only what an agent reads. It follows the levels as a post does.
     const levels = this.priorities();
@@ -4670,7 +4758,7 @@ export class Inbox {
       await refund();
       throw new InboxError(413, `the card is ${size} bytes, over the limit of ${MAX_CARD_BYTES}`);
     }
-    const sent: SentCard = { id: card.id, agent, card, sentAt: now, readAt: null, ...(images.length ? { images } : {}), ...(forwardOf ? { forwardOf } : {}) };
+    const sent: SentCard = { id: card.id, agent, card, sentAt: now, readAt: null, ...(images.length ? { images } : {}), ...(forwardOf ? { forwardOf } : {}), ...(answered ? { answered } : {}) };
     this.store.put<SentCard>('sent', card.id, sent);
     this.deliverSent(agent, { card: card.id });
     return this.store.get<SentCard>('sent', card.id) ?? sent;
@@ -4736,7 +4824,7 @@ export class Inbox {
           url: `${SENT_IMAGE_PATH}/${encodeURIComponent(record.id)}/${encodeURIComponent(id ?? '')}?ticket=${encodeURIComponent(ticket ?? '')}`,
         }));
       }
-      const event: AgentEvent = { type: 'card', id: record.id, card, sentAt: record.sentAt, ...(record.forwardOf ? { forwardOf: record.forwardOf } : {}) };
+      const event: AgentEvent = { type: 'card', id: record.id, card, sentAt: record.sentAt, ...(record.forwardOf ? { forwardOf: record.forwardOf } : {}), ...(record.answered ? { answered: record.answered } : {}) };
       for (const send of sends) send(event);
     }
   }
@@ -6090,6 +6178,12 @@ const FORWARD_FIELD_CHARS = 20_000;
 
 /** The title of the copy the person forwarded, which keeps the card's own title where an agent finds it again. The whole
  * of it, prefix included, fits the 300 characters a card's title has, so the copy takes the same limit as the card. */
+/** One change of hands to write on a card. */
+type Move = { to?: string; why: string; by?: 'person'; note?: string };
+
+/** The move a person's hand-over makes. */
+const personMove = (to: string, note: string): Move => ({ to, why: HANDED_OVER_WHY, by: 'person', ...(note ? { note } : {}) });
+
 export function forwardedTitle(card: Card): string {
   return `Forwarded: ${card.title}`.slice(0, MAX_TITLE_CHARS);
 }

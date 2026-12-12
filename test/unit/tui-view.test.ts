@@ -7,6 +7,7 @@ import type { Card } from '../../src/core/types.ts';
 import { loadParser } from '../../src/tui/body.ts';
 import { listRows } from '../../src/tui/view.ts';
 import { CardView } from '../../src/tui/cardview.ts';
+import { newPass } from '../../src/tui/pass.ts';
 import type { Caps } from '../../src/tui/screen.ts';
 import { detectCaps, makeTheme } from '../../src/tui/theme.ts';
 import { drawFrame, listWidth, settleEnter, type Model } from '../../src/tui/view.ts';
@@ -114,6 +115,47 @@ describe('the frame', () => {
     const f = drawFrame(m);
     assert.ok(Array.from({ length: 20 }, (_, y) => f.grid.row(y)).some((r) => r.startsWith('▶ ◉ now   Card k70')));
     assert.ok(m.listScroll > 0);
+  });
+});
+
+describe('the picker of Forward and Hand over on the frame', () => {
+  const rowsOf = (f: ReturnType<typeof drawFrame>) => Array.from({ length: f.grid.height }, (_, y) => f.grid.row(y));
+  const picker = (extra: Partial<Parameters<typeof newPass>[0]> = {}) => newPass({
+    mode: 'forward', card: card('a'), holder: 'fix-login', answer: null, stays: false, note: '',
+    agents: [{ id: 'claude:lead', name: 'release lead', facts: 'Claude Code · laptop', state: 'Connected now' }], ...extra,
+  });
+
+  it('keeps the note, the agent picked and the footer inside its box in a short, narrow pane', () => {
+    const m = model(40, 12);
+    m.pass = picker({ note: 'Look at the second option.' });
+    const rows = rowsOf(drawFrame(m));
+    const at = (text: string) => rows.findIndex((r) => r.includes(text));
+    const bottom = rows.findLastIndex((r, y) => y > at('Forward this card') && /┗━+┛/.test(r));
+    const [note, agent, foot] = [at('Note:'), at('release lead'), at('Enter')];
+    assert.ok(note > 0 && note < agent && agent < foot && foot < bottom, `note ${note}, agent ${agent}, footer ${foot}, border ${bottom}\n${rows.join('\n')}`);
+    assert.match(rows[at('Forward this card') + 1]!, /┃ You have filled in nothing/);
+  });
+
+  it('keeps a note of wide characters inside its box, with the cursor at its end', () => {
+    const m = model(100, 30);
+    m.pass = picker({ note: '漢'.repeat(60) });
+    const f = drawFrame(m);
+    // The box is 72 columns from column 14, so its right border is in column 85.
+    const rows = rowsOf(f).map((r, y) => ({ r, y })).filter(({ r }) => r.includes('漢'));
+    assert.ok(rows.length > 1);
+    const border = f.grid.chars[rows[0]!.y * 100 + 85];
+    for (const { r, y } of rows) assert.equal(f.grid.chars[y * 100 + 85], border, r);
+    assert.ok(border !== '漢' && border !== ' ', `no border: ${JSON.stringify(border)}`);
+    assert.ok(rows.some(({ r }) => r.includes('█')), 'the cursor shows');
+  });
+
+  it('draws no control character that an agent put in a name, nor a line break from the note', () => {
+    const m = model(100, 30);
+    m.pass = picker({ holder: 'fix\x1b]0;x\x07login', note: 'one\ntwo', agents: [{ id: 'claude:lead', name: 'release\x1b[2Jlead', facts: 'lap\ntop', state: 'Conn\x9bected' }] });
+    const text = rowsOf(drawFrame(m)).join('');
+    assert.doesNotMatch(text, /[\x00-\x1f\x7f-\x9f]/);
+    assert.match(text, /release\[2Jlead/);
+    assert.match(text, /one two/);
   });
 });
 

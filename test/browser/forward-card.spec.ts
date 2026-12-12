@@ -1,14 +1,16 @@
-// The two ways a card goes to another agent from the page. Forward sends a copy with the person's note, and the card stays
-// with its own agent, which keeps the answer: nothing about it moves. Hand over moves the card itself, so its answer goes
+// The two ways a card goes to another agent from the page, each a button of the answer row. Forward sends a copy with the
+// person's note, and the card stays with its own agent, which keeps the answer: nothing about it moves. Hand over moves the card itself, so its answer goes
 // to the agent the person picks and the agent that had it hears that it moved. The page then moves on to the next card, as
 // it does after an answer, and never comes back to the card it left. Neither dialog closes on a click inside it. Each test
 // starts its own inbox, because what the page shows after a hand-over depends on what else waits, and on nothing else.
 import { expect, test } from '@playwright/test';
 import type { AgentEvent } from '../../src/core/types.ts';
+import { sending } from '../unit/typing-fixture.ts';
 import { startInbox, type TestInbox } from './inbox.ts';
 
 let inbox: TestInbox;
-test.beforeEach(async () => { inbox = await startInbox(); });
+// The inbox types approvals into a stand-in pane, so a card may ask for one, which keeps its answers on the card.
+test.beforeEach(async () => { inbox = await startInbox({ typing: { ...sending(async () => {}), describe: async () => ({}) } }); });
 test.afterEach(async () => { await inbox.close(); });
 
 // Set SHOTS to a folder to keep a picture of the card and of each dialog, for the pull request.
@@ -21,16 +23,16 @@ const pageShot = (page: import('@playwright/test').Page, name: string) => proces
  * `onCard` runs while the card is open and its dialog is not, for a test that keeps a picture of the card. The page draws
  * one row per card and the actions belong to the card on screen, so each names one element: a second match is a fault of
  * the page, and it fails here rather than being hidden behind `.first()`. */
-async function openAction(page: import('@playwright/test').Page, title: string, action: 'Forward to another agent' | 'Hand over to another agent', onCard?: () => unknown) {
+async function openAction(page: import('@playwright/test').Page, title: string, action: 'Forward' | 'Hand over', onCard?: () => unknown) {
   await inbox.open(page);
   const row = page.locator('.q', { hasText: title });
   await expect(row).toHaveCount(1);
   await row.click();
   await onCard?.();
-  const open = page.getByRole('button', { name: action });
+  const open = page.locator('.focus-card').getByRole('button', { name: action, exact: true });
   await expect(open).toHaveCount(1);
   await open.click();
-  const dialog = page.getByRole('dialog', { name: action === 'Forward to another agent' ? 'Forward this card' : 'Hand over this card' });
+  const dialog = page.getByRole('dialog', { name: action === 'Forward' ? 'Forward this card' : 'Hand over this card' });
   await expect(dialog).toBeVisible();
   return dialog;
 }
@@ -62,12 +64,17 @@ const LEAD = { name: 'release lead', harness: 'claude', host: 'laptop' };
 type Page = import('@playwright/test').Page;
 type Dialog = ReturnType<Page['getByRole']>;
 
+/** An approval on a card. Once the person turns it on, no answer goes with the card, since only the agent that asked can
+ * use it, so a hand-over's note starts from the typed comment. */
+const APPROVALS = [{ pane: 'w6P:p2', text: 'Yes, push the tag v1.2.0.', label: 'Push the tag' }];
+const holdBack = (page: Page) => page.locator('.focus-card').getByRole('button', { name: 'Approve', exact: true }).click();
+
 /** The hand-over dialog, opened from the card on screen, its note asserted to show `note` before anything goes, and sent
  * to the release lead. `fill` writes a note the dialog does not start with, for a card with no typed comment, and asserts
  * that it is the note the person then sees. `before` runs with the dialog open, for a test that changes the note or keeps
  * a picture. */
 async function sendHandOver(page: Page, note: string, opts: { fill?: string; before?: (dialog: Dialog) => Promise<void> | void } = {}): Promise<void> {
-  await page.getByRole('button', { name: 'Hand over to another agent' }).click();
+  await page.locator('.focus-card').getByRole('button', { name: 'Hand over', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Hand over this card' });
   if (opts.fill !== undefined) await dialog.getByLabel('Note for the receiving agent').fill(opts.fill);
   await expect(dialog.getByLabel('Note for the receiving agent')).toHaveValue(note);
@@ -78,12 +85,13 @@ async function sendHandOver(page: Page, note: string, opts: { fill?: string; bef
 }
 
 /** One card, posted for its agent, opened by the person, and handed over to the release lead. `comment` is typed in the
- * answer box first, so it is the note the dialog must show; without one the dialog's note is filled with `note`. `extra`
+ * answer box of a card whose approval keeps the answer back, so it is the note the dialog must show; without one the
+ * dialog's note is filled with `note`. `extra`
  * posts a second card that waits, so the view has somewhere to move on to. */
 async function handOverCard(page: Page, opts: { id: string; title?: string; comment?: string; note: string; extra?: { id: string; title: string; options?: { label: string }[] }; before?: (dialog: Dialog) => Promise<void> | void }): Promise<{ kid: { events: AgentEvent[]; stop: () => void }; lead: { events: AgentEvent[]; stop: () => void } }> {
   const { id, title = 'Which lockfile wins?', comment, note, extra, before } = opts;
   const origin = { name: 'fix-login', harness: 'claude', host: 'laptop' };
-  await inbox.agent.post({ id, agent: 'claude:kid', title, priority: 'now', origin });
+  await inbox.agent.post({ id, agent: 'claude:kid', title, priority: 'now', origin, ...(comment === undefined ? {} : { approvals: APPROVALS }) });
   if (extra) await inbox.agent.post({ id: extra.id, agent: 'claude:kid', title: extra.title, ...(extra.options ? { options: extra.options } : {}) });
   const kid = inbox.listen('claude:kid', KID);
   const lead = inbox.listen('claude:lead', LEAD);
@@ -91,7 +99,10 @@ async function handOverCard(page: Page, opts: { id: string; title?: string; comm
   try {
     await inbox.open(page);
     await page.locator('.q', { hasText: title }).click();
-    if (comment !== undefined) await page.locator('.focus-card textarea').first().fill(comment);
+    if (comment !== undefined) {
+      await holdBack(page);
+      await page.locator('.focus-card textarea').last().fill(comment);
+    }
     await sendHandOver(page, note, { ...(comment === undefined ? { fill: note } : {}), before });
   } catch (err) {
     kid.stop();
@@ -121,7 +132,7 @@ test('forwards a copy with the note, and leaves the card, its answer and its age
   const lead = inbox.listen('claude:lead', { name: 'release lead', harness: 'claude', host: 'laptop' });
   const kid = inbox.listen('claude:kid', { name: 'fix-login', harness: 'claude', host: 'laptop' });
   try {
-    const dialog = await openAction(page, 'Which schema for the sessions table?', 'Forward to another agent', () => shot(page, 'forward-before'));
+    const dialog = await openAction(page, 'Which schema for the sessions table?', 'Forward', () => shot(page, 'forward-before'));
     // The dialog says what a forward does, and promises that nothing about the card changes.
     await expect(dialog.locator('p.muted').first()).toContainText('A copy goes to the agent you pick, with your note.');
     await expect(dialog.locator('p.muted').first()).toContainText('The card stays with fix-login');
@@ -136,6 +147,7 @@ test('forwards a copy with the note, and leaves the card, its answer and its age
     await expect(dialog).not.toBeVisible();
     // The card says what went and where the card itself stays.
     const focus = page.locator('.focus-card');
+    await page.locator('.q', { hasText: 'Which schema for the sessions table?' }).click();
     await expect(focus.locator('h2.card-title')).toHaveText('Which schema for the sessions table?');
     await expect(focus.locator('.forward-sent')).toContainText('Sent a copy to release lead, with your note');
     await expect(focus.locator('.forward-sent')).toContainText('The card stays with fix-login, which still gets its answer.');
@@ -209,16 +221,17 @@ test('carries a comment typed in the answer box with the hand-over, and clears i
 });
 
 test('carries the draft on screen when a revision left an older draft behind', async ({ page }) => {
-  await inbox.agent.post({ id: 'old-card', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
+  await inbox.agent.post({ id: 'old-card', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', approvals: APPROVALS, origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
   const lead = inbox.listen('claude:lead', { name: 'release lead', harness: 'claude', host: 'laptop' });
   try {
     await inbox.open(page);
     await page.locator('.q', { hasText: 'Which lockfile wins?' }).click();
     // A comment typed on version 1, and then a revision the person reads with its own comment typed on version 2.
     await page.locator('.focus-card textarea').first().fill('An older note about the first version.');
-    await inbox.agent.post({ id: 'old-card', agent: 'claude:kid', title: 'Which lockfile wins?', text: 'Now with the two candidates spelled out.' });
+    await inbox.agent.post({ id: 'old-card', agent: 'claude:kid', title: 'Which lockfile wins?', text: 'Now with the two candidates spelled out.', approvals: APPROVALS });
     await expect(page.locator('.focus-card')).toContainText('Now with the two candidates spelled out.');
     await page.locator('.focus-card textarea').first().fill('Keep the lockfile from the nightly branch.');
+    await holdBack(page);
     // Both drafts are on this device, so the hand-over has a choice to make, and the one on screen is the newer.
     const drafts = await page.evaluate(() => Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('draft:old-card:'))));
     expect(drafts['draft:old-card:1']).toContain('An older note about the first version.');
@@ -286,7 +299,7 @@ test('carries no note at all when the note is emptied, and keeps the comment', a
 });
 
 test('carries the comment in the box on screen when a revision turned the card into its own HTML', async ({ page }) => {
-  await inbox.agent.post({ id: 'flip-card', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
+  await inbox.agent.post({ id: 'flip-card', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', approvals: APPROVALS, origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
   await inbox.agent.post({ id: 'flip-next', agent: 'claude:kid', title: 'A card that waits' });
   const kid = inbox.listen('claude:kid', KID);
   const lead = inbox.listen('claude:lead', LEAD);
@@ -295,11 +308,12 @@ test('carries the comment in the box on screen when a revision turned the card i
     await page.locator('.q', { hasText: 'Which lockfile wins?' }).click();
     // The person types on the drawn body, and a revision then brings the card's own HTML, whose page draws its own box.
     await page.locator('.focus-card textarea').first().fill('An older note about the drawn body.');
-    await inbox.agent.post({ id: 'flip-card', agent: 'claude:kid', title: 'Which lockfile wins?', html: '<p>Pick a lockfile.</p>' });
+    await inbox.agent.post({ id: 'flip-card', agent: 'claude:kid', title: 'Which lockfile wins?', html: '<p>Pick a lockfile.</p>', approvals: APPROVALS });
     await page.getByRole('button', { name: 'Show this card' }).click();
     const box = page.locator('.focus-card textarea').last();
     await box.fill('Keep the lockfile from the nightly branch.');
     expect(await page.evaluate(() => localStorage.getItem('draft:flip-card:1'))).toContain('An older note about the drawn body.');
+    await holdBack(page);
     // The note holds the words in the box on screen, not the drawn body's earlier draft.
     await sendHandOver(page, 'Keep the lockfile from the nightly branch.');
     await expect.poll(async () => (await inbox.detail('flip-card')).card.reassignedFrom?.at(-1)?.note).toBe('Keep the lockfile from the nightly branch.');
@@ -314,7 +328,7 @@ test('carries the comment in the box on screen when a revision turned the card i
 });
 
 test('forgets only the box the note came from, and keeps words typed in the other', async ({ page }) => {
-  await inbox.agent.post({ id: 'two-box', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
+  await inbox.agent.post({ id: 'two-box', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', approvals: APPROVALS, origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
   await inbox.agent.post({ id: 'two-next', agent: 'claude:kid', title: 'A card that waits' });
   const kid = inbox.listen('claude:kid', KID);
   const lead = inbox.listen('claude:lead', LEAD);
@@ -325,6 +339,7 @@ test('forgets only the box the note came from, and keeps words typed in the othe
     // the version draft: the hand-over sends the version draft's words and must leave the other box alone.
     await page.evaluate(() => localStorage.setItem('draft:two-box:comment', 'Words typed in the HTML box, never sent.'));
     await page.locator('.focus-card textarea').first().fill('Keep the lockfile from the nightly branch.');
+    await holdBack(page);
     await sendHandOver(page, 'Keep the lockfile from the nightly branch.');
     await expect.poll(async () => (await inbox.detail('two-box')).card.reassignedFrom?.at(-1)?.note).toBe('Keep the lockfile from the nightly branch.');
     // The box that held the note is empty, and the other box still has what the person typed in it.
@@ -339,7 +354,7 @@ test('forgets only the box the note came from, and keeps words typed in the othe
 });
 
 test('forgets only the comment once it travelled, and keeps the option the person picked', async ({ page }) => {
-  await inbox.agent.post({ id: 'pick-card', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', options: [{ label: 'The nightly one' }, { label: 'The one on main' }], origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
+  await inbox.agent.post({ id: 'pick-card', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', options: [{ label: 'The nightly one' }, { label: 'The one on main' }], approvals: APPROVALS, origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
   await inbox.agent.post({ id: 'pick-next', agent: 'claude:kid', title: 'A card that waits' });
   const lead = inbox.listen('claude:lead', LEAD);
   try {
@@ -348,6 +363,7 @@ test('forgets only the comment once it travelled, and keeps the option the perso
     // The person picks an option, then types the comment the hand-over carries.
     await page.getByText('The nightly one', { exact: true }).click();
     await page.locator('.focus-card textarea').first().fill('Keep the lockfile from the nightly branch.');
+    await holdBack(page);
     const before = await page.evaluate(() => localStorage.getItem('draft:pick-card:1'));
     expect(before).toContain('The nightly one');
     await sendHandOver(page, 'Keep the lockfile from the nightly branch.');
@@ -390,7 +406,7 @@ test('moves on to the next card after a hand-over, and never comes back to the c
   await inbox.agent.post({ id: 'mo-next', agent: 'claude:kid', title: 'Which port for the relay?', options: [{ label: 'The default one' }] });
   const lead = inbox.listen('claude:lead', { name: 'release lead', harness: 'claude', host: 'laptop' });
   try {
-    const dialog = await openAction(page, 'Which lockfile wins?', 'Hand over to another agent');
+    const dialog = await openAction(page, 'Which lockfile wins?', 'Hand over');
     await dialog.getByRole('radio', { name: /release lead/ }).check();
     await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
     await expect(dialog).not.toBeVisible();
@@ -416,7 +432,7 @@ test('finds a card the person handed over when they search for its title', async
   await inbox.agent.post({ id: 'find-moved', agent: 'claude:kid', title: 'Which lockfile wins?', priority: 'now', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
   const lead = inbox.listen('claude:lead', { name: 'release lead', harness: 'claude', host: 'laptop' });
   try {
-    const dialog = await openAction(page, 'Which lockfile wins?', 'Hand over to another agent');
+    const dialog = await openAction(page, 'Which lockfile wins?', 'Hand over');
     await dialog.getByRole('radio', { name: /release lead/ }).check();
     await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
     await expect(dialog).not.toBeVisible();
@@ -439,7 +455,7 @@ test('names the agent of the newer hand-over when a state read from between two 
   try {
     await inbox.open(page);
     await page.locator('.q', { hasText: 'Which lockfile wins?' }).click();
-    await page.getByRole('button', { name: 'Hand over to another agent' }).click();
+    await page.locator('.focus-card').getByRole('button', { name: 'Hand over', exact: true }).click();
     let dialog = page.getByRole('dialog', { name: 'Hand over this card' });
     await dialog.getByRole('radio', { name: /release lead one/ }).check();
     await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
@@ -462,7 +478,7 @@ test('names the agent of the newer hand-over when a state read from between two 
     await expect.poll(() => reads).toBeGreaterThanOrEqual(1);
     // The second hand-over, from the row the card left in Sent.
     await page.locator('.q.dim', { hasText: 'Which lockfile wins?' }).click();
-    await page.getByRole('button', { name: 'Hand over to another agent' }).click();
+    await page.locator('.focus-card').getByRole('button', { name: 'Hand over', exact: true }).click();
     dialog = page.getByRole('dialog', { name: 'Hand over this card' });
     await dialog.getByRole('radio', { name: /release lead two/ }).check();
     await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
@@ -494,7 +510,7 @@ test('draws a hand-over of an orphaned card in Sent, with no raised hand and no 
     const later = new Promise<void>((resolve) => { release = resolve; });
     await page.route('**/v1/state', async (route) => { await later; await route.fallback(); });
     await page.locator('.q', { hasText: 'Which lockfile wins?' }).click();
-    await page.getByRole('button', { name: 'Hand over to another agent' }).click();
+    await page.locator('.focus-card').getByRole('button', { name: 'Hand over', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Hand over this card' });
     await dialog.getByRole('radio', { name: /release lead/ }).check();
     await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
@@ -532,7 +548,7 @@ test('keeps the card out of the waiting list when a state read answers from befo
     // A card that arrives starts the read the handler holds above.
     await inbox.agent.post({ id: 'race-other', agent: 'claude:kid', title: 'A card that arrives meanwhile' });
     await expect.poll(() => reads).toBeGreaterThanOrEqual(2);
-    await page.getByRole('button', { name: 'Hand over to another agent' }).click();
+    await page.locator('.focus-card').getByRole('button', { name: 'Hand over', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Hand over this card' });
     await dialog.getByRole('radio', { name: /release lead/ }).check();
     await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
@@ -551,7 +567,7 @@ test('stays where the person left it when the card it handed over is closed by i
   await inbox.agent.post({ id: 'nc-next', agent: 'claude:kid', title: 'Which port for the relay?', options: [{ label: 'The default one' }] });
   const lead = inbox.listen('claude:lead', { name: 'release lead', harness: 'claude', host: 'laptop' });
   try {
-    const dialog = await openAction(page, 'Which lockfile wins?', 'Hand over to another agent');
+    const dialog = await openAction(page, 'Which lockfile wins?', 'Hand over');
     await dialog.getByRole('radio', { name: /release lead/ }).check();
     await dialog.getByRole('button', { name: 'Hand over', exact: true }).click();
     await expect(dialog).not.toBeVisible();
@@ -586,11 +602,12 @@ test('forwards an answered card without touching its answer, which stays with th
   const taker = inbox.listen('claude:answer-taker', { name: 'answer taker', harness: 'claude', host: 'laptop' });
   try {
     // The answered card waits in the outbox, with its receipt, and it still takes the forward action.
-    const dialog = await openAction(page, 'Retry the flaky job?', 'Forward to another agent');
+    const dialog = await openAction(page, 'Retry the flaky job?', 'Forward');
     const focus = page.locator('.focus-card');
     await expect(focus.locator('.receipt')).toBeVisible();
     await dialog.getByRole('radio', { name: /answer taker/ }).check();
     await dialog.getByRole('button', { name: 'Forward', exact: true }).click();
+    await page.locator('.q', { hasText: 'Retry the flaky job?' }).click();
     await expect(focus.locator('.forward-sent')).toContainText('Sent a copy to answer taker');
     // The answer stays where it was.
     expect(await holder('fwd-answered')).toBe('claude:kid');
@@ -610,7 +627,7 @@ test('offers the agents a card reaches now, and finds an offline one by its name
   // A session that left an hour ago still has a name in the inbox, and a card it posted.
   inbox.putPresence({ agent: 'pi:nightly', online: false, lastSeen: Date.now() - 60 * 60 * 1000, origin: { name: 'nightly build', harness: 'pi', host: 'builder' } });
   await inbox.agent.post({ id: 'fwd-nightly', agent: 'pi:nightly', title: 'Bump the lockfile?', origin: { name: 'nightly build', harness: 'pi', host: 'builder' } });
-  const dialog = await openAction(page, 'Which port for the relay?', 'Forward to another agent');
+  const dialog = await openAction(page, 'Which port for the relay?', 'Forward');
   // Nothing is connected in this inbox, so the list names nobody until the person types a name.
   await expect(dialog.getByRole('radio')).toHaveCount(0);
   await expect(dialog).toContainText('No agent is connected now. Type a name to find one that is offline.');
@@ -622,6 +639,8 @@ test('offers the agents a card reaches now, and finds an offline one by its name
   await offline.check();
   await dialog.getByRole('button', { name: 'Forward', exact: true }).click();
   // A card sent to an agent that is offline waits for its session, and its own agent keeps it meanwhile.
+  await expect(dialog).not.toBeVisible();
+  await page.locator('.q', { hasText: 'Which port for the relay?' }).click();
   await expect(page.locator('.focus-card').locator('.forward-sent')).toContainText('Sent a copy to nightly build');
   expect(await holder('fwd-mine')).toBe('claude:kid');
 });
@@ -630,7 +649,7 @@ test('keeps the picker on the keyboard, and opens with the cursor in the note', 
   await inbox.agent.post({ id: 'fwd-noted', agent: 'claude:kid', title: 'Which branch for the hotfix?', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
   const notes = inbox.listen('pi:notes', { name: 'note taker', harness: 'pi', host: 'builder' });
   try {
-    const dialog = await openAction(page, 'Which branch for the hotfix?', 'Forward to another agent');
+    const dialog = await openAction(page, 'Which branch for the hotfix?', 'Forward');
     const note = dialog.getByLabel('Note for the receiving agent');
     await expect(note).toBeVisible();
     await expect(note).toBeFocused();
@@ -659,7 +678,7 @@ test('keeps the picker on the keyboard, and opens with the cursor in the note', 
 test('keeps the note field at 16 pixels on a phone, so iOS never zooms into the card while the person types', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await inbox.agent.post({ id: 'fwd-phone', agent: 'claude:kid', title: 'Which name for the branch?', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
-  const dialog = await openAction(page, 'Which name for the branch?', 'Forward to another agent');
+  const dialog = await openAction(page, 'Which name for the branch?', 'Forward');
   const size = await dialog.getByLabel('Note for the receiving agent').evaluate((el) => getComputedStyle(el).fontSize);
   expect(size).toBe('16px');
 });
@@ -671,7 +690,7 @@ const dialogPadding = { x: 20, y: 4 };
 
 test('stays open on a click inside it, and closes only on the backdrop, Escape or Cancel', async ({ page }) => {
   await inbox.agent.post({ id: 'fwd-keep', agent: 'claude:kid', title: 'Which branch for the revert?', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
-  const dialog = await openAction(page, 'Which branch for the revert?', 'Forward to another agent');
+  const dialog = await openAction(page, 'Which branch for the revert?', 'Forward');
   // A click on the dialog's own words reads them, and changes nothing.
   await dialog.getByText('A copy goes to the agent you pick, with your note.').click();
   await expect(dialog).toBeVisible();
@@ -683,7 +702,7 @@ test('stays open on a click inside it, and closes only on the backdrop, Escape o
   // for leaving the card takes that key, so this test leaves it to the keyboard test of the page.
   await page.mouse.click(5, 5);
   await expect(dialog).not.toBeVisible();
-  await page.getByRole('button', { name: 'Forward to another agent' }).click();
+  await page.locator('.focus-card').getByRole('button', { name: 'Forward', exact: true }).click();
   await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(dialog).not.toBeVisible();
@@ -693,7 +712,7 @@ test('keeps the picker open on a key press after a press that started on the bac
   await inbox.agent.post({ id: 'fwd-keys', agent: 'claude:kid', title: 'Which tag for the release?', origin: { name: 'fix-login', harness: 'claude', host: 'laptop' } });
   const taker = inbox.listen('claude:keyboard', { name: 'keyboard taker', harness: 'claude', host: 'laptop' });
   try {
-    const dialog = await openAction(page, 'Which tag for the release?', 'Forward to another agent');
+    const dialog = await openAction(page, 'Which tag for the release?', 'Forward');
     // A press that starts on the backdrop and ends inside the dialog closes nothing. The click the keyboard makes next
     // reports no position at all, and that is no backdrop either.
     const box = await dialog.boundingBox();
@@ -711,6 +730,8 @@ test('keeps the picker open on a key press after a press that started on the bac
     // Enter on the button forwards, and the copy reaches the agent the person picked.
     await dialog.getByRole('button', { name: 'Forward', exact: true }).focus();
     await page.keyboard.press('Enter');
+    await expect(dialog).not.toBeVisible();
+    await page.locator('.q', { hasText: 'Which tag for the release?' }).click();
     await expect(page.locator('.focus-card').locator('.forward-sent')).toContainText('Sent a copy to keyboard taker');
     expect((await eventOn(taker, 'card')).forwardOf?.id).toBe('fwd-keys');
   } finally {

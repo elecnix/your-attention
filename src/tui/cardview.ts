@@ -4,10 +4,11 @@
 // A recommendation that names an option shows inside that option instead.
 // Each interactive part is a Tab stop. Broadcast and HTML cards get forms in OpenUI Lang too, so one renderer draws
 // every card.
-import { FEEDBACK_WORD, accessValue, answerValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, questionRecommendations, recommendedOptions, sealedNowhere } from '../../web/answers.js';
+import { FEEDBACK_WORD, accessValue, answerValues, cardSource, isFilled, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, questionRecommendations, recommendedOptions, sealedNowhere, offersForward, offersHandOver } from '../../web/answers.js';
 import { cardAge } from '../../web/age.js';
 import { startLine } from '../../web/start-line.js';
 import { CLOSED_LABEL, STATE_LABEL, agentName, attribution, pickerName, presenceOf, reassignments, waitingAnswer, type InboxState, type Queue } from '../../web/queue.js';
+import { bodyFields } from '../core/sealed.ts';
 import type { CardSummary } from '../core/summary.ts';
 import type { Answer, Attachment, Card, CardReplace, Presence, SecretInfo, StartView } from '../core/types.ts';
 import { BodyRenderer, FormStore, parse, type Action, type BodyContext, type Widget } from './body.ts';
@@ -17,6 +18,7 @@ import { codeBlock, linkTarget, markdown, table, type MdContext } from './md.ts'
 import type { Style } from './screen.ts';
 import { sanitize, textWidth } from './text.ts';
 import type { Theme } from './theme.ts';
+import type { PassingAnswer } from './pass.ts';
 
 const J = JSON.stringify;
 
@@ -53,7 +55,9 @@ export function terminalSource(c: Card, cards: CardSummary[], online: string[] =
       'root = Card([f])',
       'f = Form("html", b, [fc])',
       'fc = FormControl("Comment", TextArea("comment", "Anything to add?", 3))',
-      buttons([['Send answer', 'send answer', 'primary'], ['Skip for now', 'skip', 'secondary']]),
+      buttons([['Send answer', 'send answer', 'primary'], ['Skip for now', 'skip', 'secondary'],
+        ...(offersForward(c) ? [['Forward', 'forward', 'secondary'] as [string, string, string]] : []),
+        ...(offersHandOver(c) ? [['Hand over', 'hand over', 'secondary'] as [string, string, string]] : [])]),
     ].join('\n');
   }
   return cardSource(c);
@@ -132,6 +136,29 @@ export class CardView {
       }
     }
     return { values, comment };
+  }
+
+  /** The answer a forward or a hand-over takes with it: null for an empty form, and null with `stays` when a field acts
+   * for the asking session alone, as the page decides it. */
+  passing(): { answer: PassingAnswer | null; stays: boolean } {
+    const { values, comment } = this.answer();
+    const approvals = (this.card.approvals ?? []).map((_, i) => `approval_${i}`);
+    const acting = [...(this.card.privileged ?? []), ...(this.card.otp ?? []), ...approvals];
+    // Only the fields on the card now count, since a revision may have dropped one the person filled in. A secret_access
+    // field counts once it would send something: a grant, a decline, or a value typed under "Type a value".
+    const filled = (name: string): boolean => {
+      const access = this.access.get(name);
+      const choice = access?.choice();
+      return access && choice?.pick !== 'type' ? accessValue(choice, access.candidates, Date.now()) !== undefined : isFilled(values[name]);
+    };
+    const stays = [...this.secrets.keys()].some(filled) || acting.some((name) => isFilled(values[name]));
+    if (stays) return { answer: null, stays };
+    for (const name of this.everSecret) delete values[name];
+    // The store keeps what was filled into a field a revision has since dropped. The inbox leaves that behind, so the
+    // dialog counts only the fields the card has now.
+    const placed = new Set([...bodyFields(terminalSource(this.card, [])).map((f) => f.name), ...approvals]);
+    for (const name of Object.keys(values)) if (!placed.has(name)) delete values[name];
+    return { answer: comment || isFilled(values) ? { values, comment, version: this.card.version } : null, stays };
   }
 
   /** What a dismissal records: the answer without the secret fields, which a dismissal never seals. */
