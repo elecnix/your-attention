@@ -67,12 +67,18 @@ describe('the jobs that run the test suites', () => {
     assert.match(commands(gate), /test "\$\{\{ needs\.test-unit-windows\.result \}\}" = success/, 'the gate has no step that fails on a failed shard');
   });
 
-  it('splits the Windows unit suite into a stable number of shards that each take a name of their own', () => {
+  it('splits the Windows unit suite into many small groups, each its own job under a name of its own', () => {
+    // A process of 65 files ran four to seven minutes slow on one shard of three, on a different shard in each run, and
+    // eight processes of about nine files never did (#561, #567). Groups of about sixteen files keep each process short,
+    // so the count has a floor, and the name, the matrix and the environment must agree on it.
     const [job, shards] = jobsRunning('test:unit').find(([name]) => name === 'test-unit-windows') ?? ['', ''];
     assert.ok(job, 'no job shards the Windows unit suite');
-    assert.match(line(shards, 'name'), /^test \(unit, windows-latest\) shard \$\{\{ matrix\.shard \}\}\/3$/, 'each shard is named by its number out of three');
-    assert.match(shards, /shard: \[1, 2, 3\]/, 'the shard count is the same on every run');
-    assert.match(shards, /YOUR_ATTENTION_SHARD: \$\{\{ matrix\.shard \}\}\/3/, 'the runner is told which shard it runs');
+    const listed = /shard: \[([\d, ]+)\]/.exec(shards)?.[1]?.split(',').map(Number) ?? [];
+    const count = listed.length;
+    assert.ok(count >= 12, `the Windows unit suite runs in ${count} groups, so a group is longer than the processes that stayed quick`);
+    assert.deepEqual(listed, Array.from({ length: count }, (_, i) => i + 1), 'the groups count from 1 without a gap');
+    assert.equal(line(shards, 'name'), `test (unit, windows-latest) shard \${{ matrix.shard }}/${count}`, 'each group is named by its number out of the count');
+    assert.match(shards, new RegExp(`YOUR_ATTENTION_SHARD: \\$\\{\\{ matrix\\.shard \\}\\}/${count}\\b`), 'the runner is told which group it runs, out of the same count');
   });
 
   it('splits the browser suite into a stable number of shards behind a gate that carries the required name', () => {

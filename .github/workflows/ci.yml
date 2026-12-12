@@ -232,18 +232,19 @@ jobs:
           node --disable-warning=ExperimentalWarning scripts/require-suites.ts "${{ runner.temp }}/unit.tap" "reading an age file" "the age source"
 
   test-unit-windows:
-    # The whole tier took 19m15s on a fast Windows runner and hit the 20-minute cap on later heads. Three shards of
-    # files balanced by size, `YOUR_ATTENTION_SHARD` counts from 1 and the runner splits by file, so the shards
-    # together run the tier once.
-    name: test (unit, windows-latest) shard ${{ matrix.shard }}/3
+    # The whole tier took 19m15s on a fast Windows runner and hit the 20-minute cap on later heads. A split in three
+    # left one shard of 65 files four to seven minutes slow, a different one in each run, while eight processes of about
+    # nine files never were (#561, #567). Twelve groups of about sixteen files, balanced by size, keep each process
+    # short. `YOUR_ATTENTION_SHARD` counts from 1 and the runner splits by file, so the groups together run the tier once.
+    name: test (unit, windows-latest) shard ${{ matrix.shard }}/12
     runs-on: windows-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     env:
-      YOUR_ATTENTION_SHARD: ${{ matrix.shard }}/3
+      YOUR_ATTENTION_SHARD: ${{ matrix.shard }}/12
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
         with:
