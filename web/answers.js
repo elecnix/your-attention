@@ -347,7 +347,7 @@ export function approvalResult(a, r) {
   if (!r) return '';
   if (r.sentAt) return `Sent to ${a.pane} at ${new Date(r.sentAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
   if (r.sendingAt) return `Sending to ${a.pane}`;
-  if (r.reason === 'uncertain') return `Check pane ${a.pane}: ${r.error}`;
+  if (r.reason === 'uncertain') return `Maybe sent to ${a.pane}: ${r.error}`;
   return `Not sent to ${a.pane}: ${r.error}`;
 }
 

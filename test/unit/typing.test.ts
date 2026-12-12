@@ -195,7 +195,7 @@ describe('approvals reach a carrier', () => {
   });
 
   it('says on the page to check the pane after an uncertain send, not that nothing was sent', () => {
-    assert.equal(approvalResult(approval, { error: 'it may have been typed', reason: 'uncertain' }), 'Check pane w6P:p2: it may have been typed');
+    assert.equal(approvalResult(approval, { error: 'it may have been typed', reason: 'uncertain' }), 'Maybe sent to w6P:p2: it may have been typed');
   });
 
   it('builds a request id from all four parts', () => {
