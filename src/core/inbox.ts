@@ -20,6 +20,7 @@ import { clockOf, earlier, LiveIndexStorage, revokedUnannounced, type LiveCard, 
 import { PinLock } from './pin.ts';
 import { PasskeyLock } from './passkey.ts';
 import { pairingHosts, pairingMachines, shortHostName, Spawners } from './spawners.ts';
+import { agentPrefixOf, originNamesAgent } from './agent-harness.ts';
 import type { MachineId } from './machine-key.ts';
 import { MemoryBlobs, type BlobStore, type Storage } from './storage.ts';
 import { cleanTags, publicMove, SummarizedStorage, tagText, type AnswerSummary, type CardSummary, type ClearedCard } from './summary.ts';
@@ -1076,11 +1077,10 @@ export class Inbox {
     // A card that changed hands, handed over or reassigned, belongs to an agent whose session may run on another machine:
     // its origin still describes the session that posted it, unless it names the card's agent, so the agent's presence
     // row says where to start.
-    const [prefix, ...rest] = card.agent.split(':');
-    const own = card.origin?.harness && card.origin.session && `${card.origin.harness}:${card.origin.session}` === card.agent ? card.origin : undefined;
-    const posted = own ?? (card.reassignedFrom?.length ? undefined : card.origin);
-    const harness = posted?.harness ?? presence?.origin?.harness ?? (rest.length ? prefix : undefined);
-    const session = posted?.session ?? presence?.origin?.session ?? (rest.length ? rest.join(':') : undefined);
+    const posted = originNamesAgent(card.origin, card.agent) || !card.reassignedFrom?.length ? card.origin : undefined;
+    const named = posted?.harness ?? presence?.origin?.harness;
+    const harness = named ? agentPrefixOf(named) : (card.agent.includes(':') ? agentPrefixOf(card.agent.slice(0, card.agent.indexOf(':'))) : undefined);
+    const session = posted?.session ?? presence?.origin?.session ?? (card.agent.includes(':') ? card.agent.slice(card.agent.indexOf(':') + 1) : undefined);
     const host = posted?.host ?? presence?.origin?.host;
     // The posting client stamps its machine's key id beside the host, so a
     // rename between the post and the answer leaves the match intact.
