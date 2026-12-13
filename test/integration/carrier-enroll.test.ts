@@ -96,6 +96,9 @@ before(async () => {
   proxy.on('connection', (down, req) => {
     const up = new WebSocket(`${h.server.url.replace('http', 'ws')}${req.url}`, { headers: { authorization: req.headers.authorization ?? '' } });
     const early: string[] = [];
+    // A socket that fails closes both sides, and the case that needs them fails on its own assertion.
+    up.on('error', () => down.terminate());
+    down.on('error', () => up.terminate());
     up.on('open', () => early.splice(0).forEach((m) => up.send(m)));
     down.on('message', (d) => (up.readyState === WebSocket.OPEN ? up.send(String(d)) : early.push(String(d))));
     up.on('message', (d) => {
