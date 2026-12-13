@@ -1,0 +1,103 @@
+// The sealed approval as a carrier reads it: it opens what the page sealed to it, checks that the person's passkey
+// signed exactly these bytes, and only then gives back the sentence to type. web/approval-seal.js writes what this
+// reads. SPEC.md, "The sealed approval" and "What the passkey signs".
+import { PasskeyError, checkAssertionData, checkAssertionSignature, clientData, fromB64url, toB64url } from './passkey.ts';
+import { openSealed } from './sealed.ts';
+import type { Sealed } from './types.ts';
+
+/** A carrier takes no payload that expires further ahead than this. */
+export const APPROVAL_MAX_MS = 10 * 60_000;
+
+export interface ApprovalPayload {
+  card: string;
+  /** The id of the carrier's key, so a signature for one carrier opens nothing on another. */
+  carrier: string;
+  expiresAt: number;
+  index: number;
+  nonce: string;
+  pane: string;
+  text: string;
+  version: number;
+}
+
+/** What a carrier stored at enrollment: its own key pair, and the one passkey of the person that it believes. */
+export interface CarrierPins {
+  privateKey: CryptoKey;
+  publicKey: JsonWebKey;
+  passkey: { credential: string; alg: number; publicKey: JsonWebKey; origin: string; rpId: string };
+}
+
+/** The nonces a carrier has taken. Each one matters until its payload expires. */
+export interface Nonces {
+  has(nonce: string): boolean;
+  add(nonce: string, expiresAt: number): void;
+}
+
+export function memoryNonces(now: () => number = Date.now): Nonces {
+  const seen = new Map<string, number>();
+  return {
+    has: (nonce) => seen.has(nonce),
+    add: (nonce, expiresAt) => {
+      for (const [n, until] of seen) if (until <= now()) seen.delete(n);
+      seen.set(nonce, expiresAt);
+    },
+  };
+}
+
+/** Why a carrier types nothing. */
+export class PayloadRefusal extends Error {}
+const refuse = (why: string): never => { throw new PayloadRefusal(why); };
+
+/** RFC 7638: the id of an RSA public key, the same wherever it is computed. */
+async function keyId(jwk: JsonWebKey): Promise<string> {
+  return toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify({ e: jwk.e, kty: jwk.kty, n: jwk.n })))));
+}
+
+const FIELDS = { card: 'string', carrier: 'string', expiresAt: 'number', index: 'number', nonce: 'string', pane: 'string', text: 'string', version: 'number' } as const;
+
+/** The payload of signed bytes that are its one canonical form: JSON, these fields alone, keys sorted, no whitespace. */
+function parse(bytes: string): ApprovalPayload {
+  let p: Record<string, unknown> | null = null;
+  try { p = JSON.parse(bytes) as Record<string, unknown> | null; } catch { /* refused below */ }
+  const names = Object.keys(FIELDS) as (keyof typeof FIELDS)[];
+  const whole = !!p && typeof p === 'object' && names.every((k) => (FIELDS[k] === 'string' ? typeof p[k] === 'string' && p[k] !== '' : Number.isSafeInteger(p[k]) && (p[k] as number) >= 0));
+  if (!whole || JSON.stringify(Object.fromEntries(names.map((k) => [k, p![k]]))) !== bytes) refuse('what was signed is not a payload of this form');
+  return p as unknown as ApprovalPayload;
+}
+
+/** The sentence the person approved, or a refusal. `expected` is what the request names, so a signature for one pane
+ * types into no other. The nonce is taken last, and with no wait after the look, so one payload passes once. */
+export async function openApproval(
+  sealed: Sealed,
+  pins: CarrierPins,
+  opts: { expected: { card: string; version: number; index: number; pane: string }; nonces: Nonces; now?: () => number },
+): Promise<ApprovalPayload> {
+  const now = opts.now ?? Date.now;
+  let envelope: Record<string, unknown>;
+  try { envelope = JSON.parse(await openSealed(pins.privateKey, sealed)) as Record<string, unknown>; } catch { return refuse('this payload was not sealed to this carrier'); }
+  const bytes = envelope?.['payload'];
+  if (typeof bytes !== 'string') return refuse('what was sealed is not a payload of this form');
+  try {
+    const part = (name: string) => fromB64url(envelope[name] || undefined, name);
+    const dataBytes = part('clientDataJSON');
+    const data = clientData(dataBytes);
+    if (envelope['id'] !== pins.passkey.credential) refuse('another passkey signed this: pin it at this carrier first');
+    checkAssertionData(data, pins.passkey.origin);
+    const challenge = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(bytes)));
+    if (data.challenge !== toB64url(challenge)) refuse('the signature is not for this payload');
+    await checkAssertionSignature(pins.passkey, dataBytes, part('authenticatorData'), part('signature'));
+  } catch (e) {
+    if (e instanceof PasskeyError) refuse(e.message);
+    throw e;
+  }
+  const payload = parse(bytes);
+  if (payload.carrier !== await keyId(pins.publicKey)) refuse('this payload was signed for another carrier');
+  const { card, version, index, pane } = opts.expected;
+  if (payload.card !== card || payload.version !== version || payload.index !== index || payload.pane !== pane) refuse('the payload names another card, version, approval or pane than the request');
+  const at = now();
+  if (payload.expiresAt <= at) refuse('the approval expired: approve it again');
+  if (payload.expiresAt > at + APPROVAL_MAX_MS) refuse('the approval expires more than 10 minutes from now');
+  if (opts.nonces.has(payload.nonce)) refuse('this approval was already used');
+  opts.nonces.add(payload.nonce, payload.expiresAt);
+  return payload;
+}
