@@ -1,4 +1,5 @@
 // Shared by the page and its stories: addresses, storage, presence reports, labels and icons.
+import { inboxOpener, keyStore, retryLocked } from './inbox-key.js';
 const { React } = window.__OpenUI;
 export const h = React.createElement;
 // The page may sit under a path, such as /i/<inbox id>/ on the hosted service, so every address is relative to it.
@@ -16,13 +17,24 @@ export const unlockToken = {
 };
 // Every call this page makes to its inbox carries the unlock token in a header.
 const plainFetch = window.fetch.bind(window);
-window.fetch = (input, init) => {
+const inboxUrl = (input) => new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, location.href);
+const withUnlockHeader = (input, init) => {
   const token = unlockToken.get();
-  const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, location.href);
+  const url = inboxUrl(input);
   if (!token || url.origin !== location.origin || !url.pathname.startsWith(`${BASE}v1/`)) return plainFetch(input, init);
   const headers = new Headers((init && init.headers) || (input instanceof Request ? input.headers : undefined));
   headers.set('x-your-attention-unlock', token);
   return plainFetch(input, { ...init, headers });
+};
+// This browser's copy of the key of a sealed hosted inbox (#510), kept beside the sign-in, and the way the page opens the
+// inbox with it. A call that meets the lock, 428, opens the inbox and goes once more, so the person sees no error.
+export const inboxKey = keyStore((() => { try { return localStorage; } catch { return null; } })(), BASE);
+export const keyOpener = inboxOpener(withUnlockHeader, BASE);
+const KEY_ROUTES = new Set([`${BASE}v1/key`, `${BASE}v1/key/open`]);
+window.fetch = (input, init) => {
+  const url = inboxUrl(input);
+  if (url.origin !== location.origin || !url.pathname.startsWith(`${BASE}v1/`) || KEY_ROUTES.has(url.pathname)) return withUnlockHeader(input, init);
+  return retryLocked(withUnlockHeader, keyOpener, inboxKey.get, input, init);
 };
 /** The address of the page socket or event stream, which carry the unlock token in the address: they cannot send headers. */
 export const withUnlock = (address) => {
@@ -69,6 +81,8 @@ export function notify(title, body, id) {
 }
 
 export const ICONS = {
+  // Lucide's lock: the mark of a sealed inbox.
+  lock: ['M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z', 'M7 11V7a5 5 0 0 1 10 0v4'],
   // Lucide's key: a secret field shows it at its left.
   key: ['m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4', 'm21 2-9.6 9.6', 'M13 15.5a5.5 5.5 0 1 1-11 0a5.5 5.5 0 1 1 11 0'],
   // Lucide's brush-cleaning.
