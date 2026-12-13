@@ -574,7 +574,7 @@ Each approval is `{pane, text, label}`:
 - `text` is the exact message, from 1 to 1,000 characters. It may not start with a dash, because herdr would read it as an option.
 - `label` is optional, at most 120 characters, and says what the approval allows.
 
-The inbox answers 400 for more than 5 approvals, a malformed pane id, a text that breaks these rules, or approvals on a card that is not `ask`. A client on the pane's computer does the typing, and only your own inbox includes one, for the computer that serves it. So a hosted inbox answers 400 to any card with approvals, and an agent can't choose which client types. The built-in one reads `origin.machine` first, and takes such a card only when that is the id of its own machine key, whatever the host. A card without `origin.machine` goes by `origin.host`, which must be its own short host name. It also takes a card with neither. A session whose YOUR_ATTENTION_HOME differs from the inbox's carries another machine key, so the inbox does not type its approvals; use one home per computer, or put the sentence in the card's text. For any other card your own inbox answers 400. The message gives the host and the pane, and tells the agent to put the sentence in inline code, so the person can copy it. When your own inbox takes the card, it asks herdr about each pane and stores `place: {agent, title, tab, workspace}` on the approval. The inbox sets `place` itself and drops one an agent sends.
+The inbox answers 400 for more than 5 approvals, a malformed pane id, a text that breaks these rules, or approvals on a card that is not `ask`. A client on the pane's computer does the typing, and only your own inbox includes one, for the computer that serves it. So a hosted inbox answers 400 to any card with approvals, and an agent can't choose which client types. The built-in one reads `origin.machine` first, and takes such a card only when that is the id of its own machine key, whatever the host. A card without `origin.machine` goes by `origin.host`, which must be its own short host name. It also takes a card with neither. A session whose YOUR_ATTENTION_HOME differs from the inbox's carries another machine key, so the inbox does not type its approvals; use one home per computer, or put the sentence in the card's text. For any other card your own inbox answers 400. The message gives the host and the pane, and tells the agent to put the sentence in inline code, so the person can copy it. A paired carrier on another computer will type from [a sealed approval](#the-sealed-approval), which no inbox delivers yet. When your own inbox takes the card, it asks herdr about each pane and stores `place: {agent, title, tab, workspace}` on the approval. The inbox sets `place` itself and drops one an agent sends.
 
 The page shows each `text` in a code block, with a toggle beside it that reads **Approve** when off and **Approved** when on. Each toggle starts off. An **Open pane** link beside the toggle goes to `https://herdr.invalid/v1/pane/<pane>`, and a line below it gives the pane id, plus its agent and tab when herdr knew them. Approvals work beside options, questions, a body or an HTML frame, and sit in the answer area, after those and just before the comment field ([The card header](#the-card-header)). The answer gives `approval_<i>` for each one, `true` or `false`. Send `version`, the one the person read, with any `approval_<i>` of the card, from its current version or its history. Without it the inbox answers 400 and doesn't store the answer.
 
@@ -1869,6 +1869,39 @@ A browser runs WebAuthn only in a secure context, so the page offers a passkey a
 `POST /v1/passkeys` enrols one, after `POST /v1/passkeys/options` hands the page its options. Both calls need an unlocked tab, and both carry the key of the PIN it knows, while a token of the machine that runs the inbox skips both checks. A locked tab gets 423, and a tab that brings no key gets 403. So a stolen cookie or sign-in link plants nothing that keeps working once the cookie is gone. The client draws the attestation with `attestation: "none"`. The inbox takes ES256 and RS256 credentials. It reads the credential id and the COSE public key out of the authenticator data, and applies the same origin, RP ID and user-verification rules. It then stores the credential id, the public key as a JWK, the algorithm, the transports, a label, the origin, the RP ID, the signature counter it last saw and the times in `meta` under `passkey:<id>`, where `id` is the first 16 hex digits of the SHA-256 of the credential id. An inbox holds 20. The credential's private key stays in the authenticator, which the inbox never receives.
 
 `DELETE /v1/passkeys/<id>` removes one, and it needs the same `current` as adding one: a tab with a live unlock token sends the key of the PIN it knows, and a token of the machine that runs the inbox skips it. `DELETE /v1/pin` removes every passkey with the PIN, because a passkey opens the same tab as the PIN, and a PIN set afterwards must not bring an old credential back. `your-attention pin reset` sets a new PIN and leaves the passkeys in place; a device that was lost is signed out with `DELETE /v1/tokens/<id>`, from the row that `GET /v1/tokens` lists, or its passkey is removed here. `GET /v1/pin` reports how many passkeys the inbox holds, so a locked page shows the button when there is one to try. The count names the credentials of the whole inbox, and a passkey belongs to one origin, so a tab at an address with none answers 409 on its options route: the page then removes the button, and the sentence it shows asks for the PIN.
+
+### Passkey signing uses
+
+A signature doesn't say what it is for, so each use of the passkey has its own form of challenge. A signature made for one use is then none for another. This holds against an inbox that sends the page a challenge of its choice. Every use goes through one function of `web/pin.js`, and a new use needs a new prefix in this table.
+
+| Use | Challenge the passkey signs | Who makes it |
+| -- | -- | -- |
+| Unlock a tab | exactly 32 random bytes | the inbox sends it, and the page refuses any other length |
+| Approve a sentence | the 26 ASCII bytes `your-attention approval v1`, one zero byte, then the SHA-256 of the payload: 59 bytes | the page, from the card it shows. It never takes this challenge from the inbox |
+
+Enrolling a passkey makes a new credential and signs no challenge of an existing one.
+
+### The sealed approval
+
+A carrier is a paired client that types an approved sentence on its own computer. Your own inbox types without it ([Approvals](#approvals)), and no inbox delivers a sealed approval yet. This section fixes what the page makes and what a carrier checks.
+
+The payload is JSON with these fields alone, its keys sorted and no whitespace: `card`, `carrier`, `expiresAt`, `index`, `nonce`, `pane`, `text` and `version`. `carrier` is the RFC 7638 thumbprint of the carrier's RSA public key, so a signature for one carrier opens nothing on another. `expiresAt` is in milliseconds, 5 minutes after signing. `nonce` is 16 random bytes in base64url.
+
+With user verification required, a passkey signs the approval challenge of those bytes. The page seals `{payload, id, clientDataJSON, authenticatorData, signature}` to the carrier's public key, as `RSA-OAEP-256+A256GCM`. `payload` is the signed bytes as a string, and the inbox reads none of it.
+
+A carrier types `text` only when all of these hold:
+
+1. It opens the sealed value with its private key.
+2. `id` is the credential it pinned, and the signature verifies against the public key it pinned.
+3. `clientDataJSON.type` is `webauthn.get`, its `origin` is the pinned origin and it isn't cross-origin.
+4. Its `challenge` is the 59 bytes of the payload it received.
+5. The `rpIdHash` is the SHA-256 of the pinned RP ID, and the user-presence and user-verification flags are set.
+6. The payload is in the form above, and `carrier` is its own key id.
+7. `card`, `version`, `index` and `pane` match the request.
+8. `expiresAt` is in the future and no more than 10 minutes ahead, since the carrier cannot read when the passkey signed.
+9. It never took the nonce before. It keeps each nonce until `expiresAt`.
+
+Signing protects against a changed or leaked database, a forged request and a replay. It doesn't protect against a hosted operator who serves changed page code, because a passkey prompt shows the origin and not the sentence.
 
 ## The terminal client
 

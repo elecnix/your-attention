@@ -3,11 +3,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { APPROVAL_MAX_MS, PayloadRefusal, openApproval } from '../../src/core/approval-payload.ts';
+import { toB64url } from '../../src/core/passkey.ts';
 import { openSealed } from '../../src/core/sealed.ts';
-import { APPROVAL_TTL_MS, signApproval } from '../../web/approval-seal.js';
+import { APPROVAL_TTL_MS, approvalChallenge, signApproval } from '../../web/approval-seal.js';
 import { seal } from '../../web/sealed.js';
 import { APPROVAL, PLACE, pinPage, setup, signWith, type AssertOptions } from './approval-fixture.ts';
-import { FLAG_UP, FLAG_UV, FakeAuthenticator } from './passkey-fixture.ts';
+import { FLAG_UP, FLAG_UV, FakeAuthenticator, ORIGIN } from './passkey-fixture.ts';
 
 type Rig = Awaited<ReturnType<typeof setup>>;
 
@@ -57,7 +58,9 @@ describe('a sealed approval', () => {
 
   it('refuses a signature of another key', async () => {
     const r = await setup();
-    await refused(open(r, await sign(r, { signWith: await FakeAuthenticator.make() })), /signature does not verify/);
+    const forger = signWith(await FakeAuthenticator.make());
+    const sealed = await signApproval(APPROVAL, { carrierKey: r.keys.publicKey, passkey: r.passkey }, { sign: async (p, k) => ({ ...(await forger(p, k)), id: k.credential }), now: r.now });
+    await refused(open(r, sealed), /signature does not verify/);
   });
 
   it('refuses another credential id', async () => {
@@ -69,6 +72,30 @@ describe('a sealed approval', () => {
   it('refuses clientData that is not webauthn.get', async () => {
     const r = await setup();
     await refused(open(r, await sign(r, { type: 'webauthn.create' })), /webauthn\.get/);
+  });
+
+  it('signs 59 bytes: the approval prefix, a zero byte and the hash of the payload', async () => {
+    const r = await setup();
+    let asked = new Uint8Array();
+    const page = await pinPage((o) => { asked = new Uint8Array(o.publicKey.challenge); return new Promise(() => {}); });
+    void page.signApprovalPayload('{}', r.passkey);
+    await new Promise((done) => setTimeout(done, 20));
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('{}')));
+    assert.equal(asked.length, 59);
+    assert.equal(new TextDecoder().decode(asked.subarray(0, 27)), 'your-attention approval v1\0');
+    assert.deepEqual(asked.subarray(27), hash);
+  });
+
+  it('refuses a challenge without the prefix, or with one byte of it changed', async () => {
+    const r = await setup();
+    const payload = await signedBytes(r);
+    const right = await approvalChallenge(payload);
+    const changed = right.slice();
+    changed[0]! ^= 1;
+    for (const challenge of [right.slice(27), changed]) {
+      const a = await r.auth.assert(ORIGIN, { challenge: toB64url(challenge), rpId: r.passkey.rpId });
+      await refused(open(r, await seal(r.keys.publicKey, JSON.stringify({ payload, ...a }))), /not for this payload/);
+    }
   });
 
   it('refuses a challenge that is not the hash of the payload', async () => {

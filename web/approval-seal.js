@@ -12,8 +12,11 @@ const sha256 = async (text) => new Uint8Array(await crypto.subtle.digest('SHA-25
 /** RFC 7638: the id of an RSA public key, the same wherever it is computed. */
 export const carrierKeyId = async (jwk) => b64url(await sha256(JSON.stringify({ e: jwk.e, kty: jwk.kty, n: jwk.n })));
 
-/** The challenge the passkey signs for these payload bytes. */
-export const approvalChallenge = (bytes) => sha256(bytes);
+/** What starts an approval's challenge, so no other use of the passkey signs one: SPEC.md, "Passkey signing uses". */
+export const APPROVAL_PREFIX = 'your-attention approval v1\0';
+
+/** The challenge the passkey signs for these payload bytes: the prefix, then their SHA-256. */
+export const approvalChallenge = async (bytes) => new Uint8Array([...new TextEncoder().encode(APPROVAL_PREFIX), ...await sha256(bytes)]);
 
 /** Seal `approval`, `{card, version, index, pane, text}` as the page shows it, to the carrier. `sign(bytes, passkey)`
  * asks the passkey for an assertion over those bytes' challenge: in the page it is pin.js's. */

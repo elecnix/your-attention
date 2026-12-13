@@ -1,12 +1,15 @@
 // The sealed approval as a carrier reads it: it opens what the page sealed to it, checks that the person's passkey
 // signed exactly these bytes, and only then gives back the sentence to type. web/approval-seal.js writes what this
-// reads. SPEC.md, "The sealed approval" and "What the passkey signs".
+// reads. SPEC.md, "The sealed approval" and "Passkey signing uses".
 import { PasskeyError, checkAssertionData, checkAssertionSignature, clientData, fromB64url, toB64url } from './passkey.ts';
 import { openSealed } from './sealed.ts';
 import type { Sealed } from './types.ts';
 
 /** A carrier takes no payload that expires further ahead than this. */
 export const APPROVAL_MAX_MS = 10 * 60_000;
+
+/** What starts an approval's challenge, so no other use of the passkey signs one: SPEC.md, "Passkey signing uses". */
+const PREFIX = new TextEncoder().encode('your-attention approval v1\0');
 
 export interface ApprovalPayload {
   card: string;
@@ -83,7 +86,8 @@ export async function openApproval(
     const data = clientData(dataBytes);
     if (envelope['id'] !== pins.passkey.credential) refuse('another passkey signed this: pin it at this carrier first');
     checkAssertionData(data, pins.passkey.origin);
-    const challenge = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(bytes)));
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(bytes)));
+    const challenge = new Uint8Array([...PREFIX, ...hash]);
     if (data.challenge !== toB64url(challenge)) refuse('the signature is not for this payload');
     await checkAssertionSignature(pins.passkey, dataBytes, part('authenticatorData'), part('signature'));
   } catch (e) {
