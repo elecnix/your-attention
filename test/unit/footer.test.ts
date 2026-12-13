@@ -12,6 +12,7 @@ import type { NewCard } from '../../src/core/types.ts';
 import { footerSegment, footerState, footerTarget } from '../../src/footer.ts';
 import type { InboxState } from '../../web/queue.js';
 import { agent } from './fixture.ts';
+import { sealedStub } from '../sealed-stub.ts';
 
 const URL = 'http://127.0.0.1:4815';
 
@@ -208,6 +209,30 @@ describe('footerState', () => {
     // A level with no id is the same: the queue reads every level's id, and one it cannot read is not a state either.
     const card = { id: 'c1', agent: 's1', kind: 'ask', title: 'Card c1', priority: 'soon', deliver: 'stream', version: 1, createdAt: 1, updatedAt: 1, rev: 'r1' };
     assert.equal(await reply({ cards: [card], answers: {}, presence: {}, states: { c1: 'open' }, levels: [null], settings: { allowHtml: false, groupBy: 'priority' } }), undefined);
+  });
+
+  it('reads a sealed inbox with the key its pairing of the given home keeps', async () => {
+    const KEY = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
+    const stub = await sealedStub({ key: KEY });
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-footer-key-'));
+    try {
+      fs.writeFileSync(path.join(home, 'client.json'), JSON.stringify({ url: stub.url, token: 'agent-token', key: KEY }), { mode: 0o600 });
+      stub.lock();
+      // The stand-in answers `{}`, which is no state, so the open is what this reads: the key of the given home opens it.
+      await footerState({ url: stub.url, token: 'agent-token' }, 2000, home);
+      assert.equal(stub.locked, false, 'the key of that home opened the locked inbox');
+      stub.lock();
+      const other = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-footer-none-'));
+      try {
+        await footerState({ url: stub.url, token: 'agent-token' }, 2000, other);
+        assert.equal(stub.locked, true, 'another home holds no key, so the inbox stays locked');
+      } finally {
+        fs.rmSync(other, { recursive: true, force: true });
+      }
+    } finally {
+      await stub.close();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it('renders a state whose settings carry pins of the wrong shape', () => {

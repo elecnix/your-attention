@@ -10,6 +10,7 @@ import { ownerPairing, runningHere } from './client.ts';
 import type { InboxState } from '../web/queue.js';
 import { buildQueue } from '../web/queue.js';
 import { homeDir } from './node/home.ts';
+import { inboxFetch } from './inbox-key.ts';
 
 /** The inbox the footer reads, and the place the token came from, as `status` names it. */
 export interface FooterTarget { url: string; token: string; source: string }
@@ -44,12 +45,13 @@ function asState(data: unknown): InboxState | undefined {
 
 /** GET /v1/state from the inbox, or undefined when it does not answer, refuses the token, or answers with something
  * else. The timeout keeps a stopped or unreachable inbox from stalling the status line. */
-export async function footerState(target: Pick<FooterTarget, 'url' | 'token'>, timeoutMs = 2000): Promise<InboxState | undefined> {
+export async function footerState(target: Pick<FooterTarget, 'url' | 'token'>, timeoutMs = 2000, home = homeDir()): Promise<InboxState | undefined> {
   try {
-    const res = await fetch(`${target.url}/v1/state`, {
+    // The home is the one the target came from, so a sealed inbox finds the key its pairing of that home keeps.
+    const res = await inboxFetch(target, '/v1/state', {
       headers: { authorization: `Bearer ${target.token}`, 'x-your-attention': '1' },
       signal: AbortSignal.timeout(timeoutMs),
-    });
+    }, home);
     if (!res.ok) return undefined;
     return asState(await res.json());
   } catch {
