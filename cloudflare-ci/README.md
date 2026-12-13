@@ -60,6 +60,8 @@ For a warm run, delete the branch and push the same commit to it again, since th
 
 ## Delete it
 
+An agent deleted this run's resources on 2026-12-13 and left the empty Artifacts namespace `ya-ci-trial` in place. The steps below remove a new deployment.
+
 The R2 bucket must be empty before its deletion, so empty it in the dashboard first. The R2 API token behind the two secrets expires seven days after 2026-12-13.
 
 ```sh
