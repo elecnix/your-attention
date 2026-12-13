@@ -2,7 +2,7 @@
 // pins it only when the person confirms in its terminal that both show one fingerprint. SPEC.md, "Enrolling a carrier".
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { confirmOffer, offerFingerprint, receiveOffer, type CarrierTrust, type PasskeyOffer } from '../../src/core/carrier-enroll.ts';
+import { confirmOffer, offerFingerprint, pageSigned, receiveOffer, type CarrierTrust, type OfferProof, type PasskeyOffer } from '../../src/core/carrier-enroll.ts';
 import { toB64url } from '../../src/core/passkey.ts';
 import { newSealKeys } from '../../src/core/sealed.ts';
 import { checkOwnPasskey, enrollmentFingerprint } from '../../web/approval-seal.js';
@@ -21,6 +21,9 @@ async function setup(kind: 'ec' | 'rsa' = 'ec') {
 const pageCheck = (auth: FakeAuthenticator, offer: PasskeyOffer, carrier: JsonWebKey) => checkOwnPasskey(offer, carrier, {
   sign: async (bytes, passkey) => (await pinPage(credentialsGet(auth))).signEnrollment(bytes, passkey),
 });
+
+/** The offer frame as the inbox sends it on: the passkey, and what the page's check signed for this carrier. */
+const frame = async (auth: FakeAuthenticator, offer: PasskeyOffer, carrier: JsonWebKey) => ({ passkey: offer, proof: (await pageCheck(auth, offer, carrier)).proof });
 
 describe('the fingerprint', () => {
   it('is the same on the page and on the carrier, five groups of four', async () => {
@@ -49,7 +52,7 @@ describe('the page', () => {
   it('shows a fingerprint for a passkey that signs for it', async () => {
     for (const kind of ['ec', 'rsa'] as const) {
       const r = await setup(kind);
-      assert.equal(await pageCheck(r.auth, r.offer, r.carrier), await offerFingerprint(r.offer, r.carrier));
+      assert.equal((await pageCheck(r.auth, r.offer, r.carrier)).fingerprint, await offerFingerprint(r.offer, r.carrier));
     }
   });
 
@@ -59,6 +62,12 @@ describe('the page', () => {
     const r = await setup();
     const attacker = await setup();
     await assert.rejects(pageCheck(r.auth, { ...r.offer, publicKey: attacker.offer.publicKey }, r.carrier), /does not hold/);
+  });
+
+  it('shows none for a credential id other than the one that signed', async () => {
+    const r = await setup();
+    const attacker = await setup();
+    await assert.rejects(pageCheck(r.auth, { ...r.offer, credential: attacker.offer.credential }, r.carrier), /does not hold/);
   });
 
   it('signs the enrollment prefix, never a bare hash or an approval challenge', async () => {
@@ -74,32 +83,71 @@ describe('the page', () => {
 
 describe('the carrier', () => {
   const logged = () => { const lines: string[] = []; return { lines, log: (line: string) => { lines.push(line); } }; };
+  const unsigned: OfferProof = { id: 'x', clientDataJSON: 'x', authenticatorData: 'x', signature: 'x' };
 
   it('pins nothing until the person confirms', async () => {
     const r = await setup();
     const { log } = logged();
-    const trust = receiveOffer({}, r.offer, log);
+    const sent = await frame(r.auth, r.offer, r.carrier);
+    const trust = receiveOffer({}, sent, log);
     assert.equal(trust.pinned, undefined);
-    assert.deepEqual(trust.offered, r.offer);
+    assert.deepEqual(trust.offered, { ...r.offer, proof: sent.proof });
+    assert.equal(await pageSigned(trust.offered!, r.carrier), true);
     const confirmed = await confirmOffer(trust, await offerFingerprint(r.offer, r.carrier), r.carrier);
     assert.deepEqual(confirmed, { pinned: r.offer });
   });
 
-  it('refuses to pin a key that was substituted on the way', async () => {
+  // What the page signed and what reached the carrier differ: each thing on the way can be swapped.
+  it('refuses an offer whose record differs from the one the page signed', async () => {
     const r = await setup();
     const attacker = await setup();
     const { log } = logged();
-    const trust = receiveOffer({}, { ...r.offer, publicKey: attacker.offer.publicKey }, log);
-    // The person reads the page's fingerprint, which is of their own key, and the carrier's offer has another.
+    const sent = await frame(r.auth, r.offer, r.carrier);
+    const swaps: PasskeyOffer[] = [
+      { ...r.offer, publicKey: attacker.offer.publicKey }, { ...r.offer, credential: attacker.offer.credential },
+      { ...r.offer, origin: 'https://inbox.test.example' }, { ...r.offer, rpId: 'test' },
+    ];
+    for (const passkey of swaps) {
+      const trust = receiveOffer({}, { passkey, proof: sent.proof }, log);
+      assert.equal(await pageSigned(trust.offered!, r.carrier), false);
+      await assert.rejects(confirmOffer(trust, await offerFingerprint(passkey, r.carrier), r.carrier), /did not sign/);
+    }
+  });
+
+  it('gives another fingerprint than the page when the key was substituted on the way', async () => {
+    const r = await setup();
+    const attacker = await setup();
+    const { log } = logged();
+    const sent = await frame(r.auth, r.offer, r.carrier);
+    const trust = receiveOffer({}, { ...sent, passkey: { ...r.offer, publicKey: attacker.offer.publicKey } }, log);
     await assert.rejects(confirmOffer(trust, await offerFingerprint(r.offer, r.carrier), r.carrier), /do not match/);
-    assert.equal(trust.pinned, undefined);
+  });
+
+  // A passkey of the inbox's own signs its own record well, so only the two fingerprints tell it from the person's.
+  it('refuses a whole offer the inbox signed itself, by the fingerprint the person reads', async () => {
+    const r = await setup();
+    const attacker = await setup();
+    const { log } = logged();
+    const trust = receiveOffer({}, await frame(attacker.auth, attacker.offer, r.carrier), log);
+    assert.equal(await pageSigned(trust.offered!, r.carrier), true);
+    await assert.rejects(confirmOffer(trust, await offerFingerprint(r.offer, r.carrier), r.carrier), /do not match/);
+  });
+
+  it('gives another fingerprint than the page when the page was given another carrier key', async () => {
+    const r = await setup();
+    const other = await setup();
+    const { log } = logged();
+    const { fingerprint, proof } = await pageCheck(r.auth, r.offer, other.carrier);
+    const trust = receiveOffer({}, { passkey: r.offer, proof }, log);
+    await assert.rejects(confirmOffer(trust, fingerprint, r.carrier), /do not match/);
+    assert.equal(await pageSigned(trust.offered!, r.carrier), false);
   });
 
   it('refuses a key change that arrives without a confirmation, and logs it', async () => {
     const r = await setup();
     const next = await setup();
     const { lines, log } = logged();
-    const trust: CarrierTrust = receiveOffer({ pinned: r.offer }, next.offer, log);
+    const trust: CarrierTrust = receiveOffer({ pinned: r.offer }, await frame(next.auth, next.offer, r.carrier), log);
     assert.deepEqual(trust.pinned, r.offer);
     assert.match(lines.join('\n'), /refused a passkey that differs from the pinned one/);
     const confirmed = await confirmOffer(trust, await offerFingerprint(next.offer, r.carrier), r.carrier);
@@ -109,16 +157,16 @@ describe('the carrier', () => {
   it('stays quiet when the offer is the pinned passkey', async () => {
     const r = await setup();
     const { lines, log } = logged();
-    assert.deepEqual(receiveOffer({ pinned: r.offer }, r.offer, log), { pinned: r.offer });
+    assert.deepEqual(receiveOffer({ pinned: r.offer }, { passkey: r.offer, proof: unsigned }, log), { pinned: r.offer });
     assert.deepEqual(lines, []);
   });
 
   it('keeps what it has when an offer lacks a field', async () => {
     const r = await setup();
     const { lines, log } = logged();
-    for (const bad of [null, 'x', {}, { ...r.offer, credential: 1 }, { ...r.offer, publicKey: 'k' }]) {
-      assert.deepEqual(receiveOffer({ pinned: r.offer }, bad, log), { pinned: r.offer });
-    }
-    assert.equal(lines.length, 5);
+    const bad = [null, 'x', {}, { passkey: { ...r.offer, credential: 1 }, proof: unsigned }, { passkey: { ...r.offer, publicKey: 'k' }, proof: unsigned },
+      { passkey: r.offer }, { passkey: r.offer, proof: { ...unsigned, signature: 1 } }];
+    for (const raw of bad) assert.deepEqual(receiveOffer({ pinned: r.offer }, raw, log), { pinned: r.offer });
+    assert.equal(lines.length, bad.length);
   });
 });
