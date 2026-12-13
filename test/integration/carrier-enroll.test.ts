@@ -169,6 +169,8 @@ describe('enrolling the reference carrier', () => {
     const full = box.storageFull;
     box.storageFull = () => true;
     try { assert.equal((await offer()).res.status, 200); } finally { box.storageFull = full; }
+    // The pinned passkey offered again drops the one that waited. Seeing that here leaves no write under way for the next case.
+    await until(() => !trust().offered, 10_000, () => `the offer to reach the carrier; its log: ${log}`);
   });
 
   it('stays up and logs it when carrier.json cannot be written', async () => {
