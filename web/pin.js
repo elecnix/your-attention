@@ -2,6 +2,7 @@
 // prompt that offers to set a PIN, and the controls to change it or lock the tab.
 import { BASE, J, h, unlockToken } from './env.js';
 import { newPinKey, pinKey } from './pin-key.js';
+import { approvalChallenge } from './approval-seal.js';
 
 const { React } = window.__OpenUI;
 
@@ -34,6 +35,18 @@ const b64url = (buffer) => {
 const unb64url = (text) => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (text.length % 4)) % 4)), (c) => c.charCodeAt(0));
 const cancelled = (e) => e && (e.name === 'NotAllowedError' || e.name === 'AbortError');
 
+// The one place this page asks a passkey to sign. Each use has its own challenge form, so a signature made for one is
+// none for the other: SPEC.md, "Passkey signing uses".
+const askPasskey = (challenge, { rpId, timeout, userVerification, allowCredentials }) => navigator.credentials.get({ publicKey: {
+  challenge, rpId, timeout, userVerification,
+  allowCredentials: allowCredentials.map((c) => ({ type: 'public-key', id: unb64url(c.id), transports: c.transports })),
+} });
+
+/** The signature of a sealed approval, over a challenge made here from the payload bytes, never one the inbox sent. */
+export const signApprovalPayload = async (payload, { credential, rpId, transports }) => askPasskey(await approvalChallenge(payload), {
+  rpId, timeout: 60_000, userVerification: 'required', allowCredentials: [{ id: credential, transports }],
+});
+
 /** Open a locked tab with a passkey of this origin. The assertion is the authenticator's answer to a one-time
  * challenge, and the inbox hands back the same unlock token it hands a typed PIN. */
 export async function passkeyUnlock() {
@@ -41,11 +54,11 @@ export async function passkeyUnlock() {
   if (options.status !== 200) return options;
   const o = options.body;
   let assertion;
+  // A sign-in challenge is 32 random bytes. Anything else could be another use's, such as an approval's.
+  const challenge = unb64url(o.challenge);
+  if (challenge.length !== 32) return { status: 0, body: { error: 'The inbox asked the passkey to sign something other than a sign-in, so this page refused to sign it. Type the PIN instead.' } };
   try {
-    assertion = await navigator.credentials.get({ publicKey: {
-      challenge: unb64url(o.challenge), rpId: o.rpId, timeout: o.timeout, userVerification: o.userVerification,
-      allowCredentials: o.allowCredentials.map((c) => ({ type: 'public-key', id: unb64url(c.id), transports: c.transports })),
-    } });
+    assertion = await askPasskey(challenge, o);
   } catch (e) {
     // A cancelled sheet, a timeout or no matching credential leaves the PIN exactly as it was.
     return { status: 0, body: { error: cancelled(e) ? 'The passkey was cancelled or timed out. Type the PIN instead.' : `This browser could not use a passkey: ${(e && e.message) || 'the prompt failed'}.` } };
