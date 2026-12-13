@@ -572,7 +572,10 @@ export class SealedBlobs implements BlobStore {
   private readonly prefix: string;
   private readonly store: SealedStorage;
 
-  constructor(bucket: BucketLike, prefix: string, store: SealedStorage) {
+  constructor(bucket: BucketLike | undefined, prefix: string, store: SealedStorage) {
+    // A Worker whose configuration has no r2_buckets line passes an undefined FILES. Refuse it here, where the bucket is
+    // handed over, rather than at the first file the inbox reads or seals, which would answer with an opaque failure.
+    if (!bucket) throw new Error("the FILES binding is required: the Worker's configuration grants no r2_buckets for the inbox's files");
     this.bucket = bucket;
     this.prefix = prefix;
     this.store = store;

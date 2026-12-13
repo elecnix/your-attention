@@ -30,6 +30,15 @@ function bucket(objects: Map<string, { bytes: Uint8Array; type: string }>) {
   return { bucket: b, puts };
 }
 
+test('a deployment with no files binding fails where the bucket is handed over, and names the binding', () => {
+  const store = { sealed: true, filesPending: () => true, filesDone: () => {}, openKeys: () => ({ sealFile: async (_at: string, plain: Uint8Array) => plain }) };
+  // A Worker whose configuration has no r2_buckets line passes an undefined FILES to the object that holds the files.
+  assert.throws(
+    () => new SealedBlobs(undefined as never, 'i/x', store as never),
+    (err: unknown) => err instanceof Error && /FILES binding is required/.test(err.message),
+  );
+});
+
 test('the file sweep leaves a file deleted while it read it deleted', async () => {
   const objects = new Map([['i/x/a', { bytes: new TextEncoder().encode('hello'), type: 'text/plain' }]]);
   const { bucket: b, puts } = bucket(objects);
