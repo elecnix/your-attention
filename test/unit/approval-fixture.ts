@@ -44,10 +44,12 @@ export async function pinPage(get: (o: { publicKey: { challenge: Uint8Array; rpI
   const page = await inBrowser(async () => (await import(module)) as {
     passkeyUnlock: () => Promise<{ status: number; body: { error?: string } }>;
     signApprovalPayload: (payload: string, passkey: { credential: string; rpId: string }) => Promise<PageAssertion>;
+    signEnrollment: (bytes: string, passkey: { credential: string; rpId: string }) => Promise<PageAssertion>;
   });
   return {
     passkeyUnlock: () => inBrowser(() => page.passkeyUnlock()),
     signApprovalPayload: (payload: string, passkey: { credential: string; rpId: string }) => inBrowser(() => page.signApprovalPayload(payload, passkey)),
+    signEnrollment: (bytes: string, passkey: { credential: string; rpId: string }) => inBrowser(() => page.signEnrollment(bytes, passkey)),
   };
 }
 
