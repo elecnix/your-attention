@@ -845,7 +845,7 @@ export function App() {
     const body = await res.json().catch(() => ({}));
     return body.error || `the inbox answered ${res.status}`;  };
   // Send an answer. A request that gets no reply reads as one the inbox refused, so the card comes back with its draft.
-  const postAnswer = (id, body) => api(`${BASE}v1/cards/${id}/answer`, body).catch(() => Response.json({ error: 'the inbox did not answer. Try again in a moment' }, { status: 503 }));
+  const postAnswer = (id, body) => api(`${BASE}v1/cards/${id}/answer`, body).catch(() => new Response(JSON.stringify({ error: 'the inbox did not answer. Try again in a moment' }), { status: 503, headers: { 'content-type': 'application/json' } }));
   const open = (id) => { go(id); setFresh((f) => ({ ...f, [id]: false })); };
   // Dismiss closes the card without telling the agent, and the inbox keeps what the person had on screen as a draft that
   // only the owner reads. The card leaves the queue for Sent, as an answer does.

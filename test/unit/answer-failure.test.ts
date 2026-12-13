@@ -81,7 +81,9 @@ describe('an answer to an ask card with no body and file: links in its text', ()
     const line = JSON.parse(logged[0]!) as Record<string, unknown>;
     assert.deepEqual([line['event'], line['ref'], line['method'], line['route'], line['name'], line['message']], ['request-failed', ref, 'POST', '/v1/cards/:id/answer', 'Error', 'Exceeded allowed rows written']);
     assert.match(String(line['at']), /answer-failure\.test/);
-    assert.doesNotMatch(logged[0]!, /private words|c1/);
+    // The reference is random and can spell the card id, so only the route is searched for the id.
+    assert.doesNotMatch(String(line['route']), /c1/);
+    assert.doesNotMatch(logged[0]!, /private words/);
     store.failure = undefined;
     assert.equal((await call('GET', '/v1/cards/c1')).body.answer, undefined);
   });
