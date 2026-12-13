@@ -23,7 +23,7 @@
       {
         "type": "cf.artifacts.repo.pushed",
         "filter": { "namespace": "ya-ci-trial", "repo_name": "your-attention-trial" },
-        "targets": [{ "type": "workflow", "workflow_name": "your-attention-trial-measure" }]
+        "targets": [{ "type": "workflow", "workflow_name": "your-attention-trial-ci" }]
       }
     ]
   },

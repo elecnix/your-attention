@@ -56,7 +56,7 @@ export class Measure extends WorkflowEntrypoint<any> {
             { SOURCE_CONTROL_TOKEN: token },
           );
           await run('install', 'cd /workspace && npm ci');
-          const tail = await run('command', `cd /workspace && ${command}`);
+          const tail = await run('command', `ci-run ${command}`);
           return { sha, spec, at, tail };
         } finally {
           await sandbox.destroy();

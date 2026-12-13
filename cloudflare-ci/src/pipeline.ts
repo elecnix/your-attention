@@ -28,8 +28,8 @@ export class CI extends CIWorkflow {
       config,
     });
     await Promise.all([
-      deps.runner({ name: 'typecheck', command: timed('npm run typecheck'), config }),
-      deps.runner({ name: 'unit', command: timed('npm run test:unit'), config }),
+      deps.runner({ name: 'typecheck', command: timed('ci-run npm run typecheck'), config }),
+      deps.runner({ name: 'unit', command: timed('ci-run npm run test:unit'), config }),
     ]);
   }
 }
