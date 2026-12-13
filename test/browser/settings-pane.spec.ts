@@ -96,6 +96,18 @@ test('the address #settings opens the pane, and its PIN button opens the PIN for
   await expect(pane(page)).toBeVisible();
 });
 
+test('the gear opens the pane while a linked card is still loading', async ({ page }) => {
+  await page.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}`);
+  await page.locator('.bar .pill.on').waitFor();
+  // The card fetch never answers, so the card column would keep its loading line.
+  await page.route('**/v1/cards/no-such-card*', () => {});
+  await page.goto(`${inbox.server.url}/#card=no-such-card`);
+  await expect(page.getByText('Loading the card…')).toBeVisible();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(pane(page)).toBeVisible();
+  await expect(page.getByText('Loading the card…')).toBeHidden();
+});
+
 test('the passkeys and lock icons wait for a PIN, and the lock icon locks the tab', async ({ page }) => {
   await inbox.open(page);
   await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeVisible();

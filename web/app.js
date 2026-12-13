@@ -1106,15 +1106,16 @@ export function App() {
   });
 
   let main;
-  if (!current && fetchingOutside) {
-    main = h('div', { className: 'focus-card done', 'aria-busy': 'true' }, 'Loading the card…');
-  } else if (settingsOpen) {
+  // The settings pane comes first, so a card that is still loading never hides it.
+  if (settingsOpen) {
     main = h(SettingsPane, {
       resume: (state.settings || {}).resume, onResume: (resume) => api(`${BASE}v1/settings`, { resume }, 'PUT'),
       telemetry, onTelemetry: changeTelemetry,
       pin, pinForm: pinForm === 'change' && pinFormOf(false), onPin: () => setPinForm('change'),
       onClose: closeSettings,
     });
+  } else if (!current && fetchingOutside) {
+    main = h('div', { className: 'focus-card done', 'aria-busy': 'true' }, 'Loading the card…');
   } else if (!current && notFound) {
     main = h('div', { className: 'focus-card done' }, `This inbox has no card ${notFound}. The inbox deletes a cleared card 30 days after you clear it.`);
   } else if (!current) {
