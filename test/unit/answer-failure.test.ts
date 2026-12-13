@@ -89,6 +89,30 @@ describe('an answer to an ask card with no body and file: links in its text', ()
     assert.equal((await call('GET', '/v1/cards/c1')).body.answer, undefined);
   });
 
+  it('logs neither the folder ticket in an address nor its query', async () => {
+    const logged: string[] = [];
+    const inbox = new Inbox(new MemoryStorage(), Date.now, new MemoryBlobs());
+    // The file answers while the ticket is made, and fails once the ticket opens it.
+    let broken = false;
+    const file = async () => {
+      if (broken) throw new Error('the disk failed');
+      return { size: 2, read: async () => new Uint8Array(2) };
+    };
+    const handle = createHandler(inbox, { log: (line) => logged.push(line), localFiles: { host: 'h', file } });
+    const authorization = `Bearer ${(await inbox.createToken('page', 'owner')).secret}`;
+    const post = (path: string, body: unknown) => handle(new Request(`http://inbox.test${path}`, { method: 'POST', headers: { authorization }, body: JSON.stringify(body) }));
+    await post('/v1/cards', { id: 'c1', agent: 's1', title: 'Which next?', text, origin: { host: 'h' } });
+    const made = await post('/v1/cards/c1/file-ticket', { path: '/home/u/report.html' });
+    const answer = await made.text();
+    assert.equal(made.status, 201, answer);
+    const { ticket } = JSON.parse(answer) as { ticket: string };
+    broken = true;
+    assert.equal((await handle(new Request(`http://inbox.test/v1/files/${ticket}/report.html?unlock=planted-unlock`))).status, 500);
+    assert.equal(logged.length, 1);
+    assert.equal((JSON.parse(logged[0]!) as { route: string }).route, '/v1/files/:id');
+    assert.doesNotMatch(logged[0]!, new RegExp(`planted-unlock|${ticket}`));
+  });
+
   // The handler as the Worker builds it: whoever runs a hosted inbox reads its logs, and must not read its cards.
   it('logs the length and the hash of the message, never its text', async () => {
     const { store, call, logged } = await setup();
