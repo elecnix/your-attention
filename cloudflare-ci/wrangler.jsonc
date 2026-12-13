@@ -1,0 +1,30 @@
+// Scratch trial of Cloudflare CI for this repository. Nothing here is production: every resource has `trial` in its
+// name. CLOUDFLARE_ACCOUNT_ID is passed at deploy time (`npm run deploy`), and the R2 keys are Worker secrets.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "your-attention-trial-ci",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "artifacts": [{ "binding": "ARTIFACTS", "namespace": "ya-ci-trial" }],
+  "containers": [
+    { "class_name": "CiSandbox", "image": "./Dockerfile", "max_instances": 4, "instance_type": "standard-4" }
+  ],
+  "durable_objects": { "bindings": [{ "name": "SANDBOX", "class_name": "CiSandbox" }] },
+  "exports": { "CiSandbox": { "type": "durable-object", "storage": "sqlite" } },
+  "workflows": [{ "name": "your-attention-trial-ci", "binding": "CI_WORKFLOW", "class_name": "CI" }],
+  "triggers": {
+    "events": [
+      {
+        "type": "cf.artifacts.repo.pushed",
+        "filter": { "namespace": "ya-ci-trial", "repo_name": "your-attention-trial" },
+        "targets": [{ "type": "workflow", "workflow_name": "your-attention-trial-ci" }]
+      }
+    ]
+  },
+  "r2_buckets": [{ "binding": "BACKUP_BUCKET", "bucket_name": "your-attention-trial-ci-backups" }],
+  "vars": { "BACKUP_BUCKET_NAME": "your-attention-trial-ci-backups" },
+  "observability": { "enabled": true, "logs": { "enabled": true } }
+}

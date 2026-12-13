@@ -1,0 +1,16 @@
+{
+  "name": "your-attention-trial-ci",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "check": "wrangler deploy --dry-run --outdir .wrangler/dist",
+    "deploy": "wrangler deploy --var \"CLOUDFLARE_ACCOUNT_ID:$CLOUDFLARE_ACCOUNT_ID\""
+  },
+  "dependencies": {
+    "@cloudflare/ci": "0.2.0"
+  },
+  "devDependencies": {
+    "wrangler": "4.153.0"
+  }
+}
