@@ -35,8 +35,8 @@ export interface Passkey {
   usedAt?: number;
 }
 
-/** What GET /v1/passkeys lists: no key material. */
-export interface PasskeyView { id: string; label: string; origin: string; createdAt: number; usedAt: number | null }
+/** What GET /v1/passkeys lists: the public half a carrier pins, and nothing secret. */
+export interface PasskeyView { id: string; label: string; origin: string; createdAt: number; usedAt: number | null; credential: string; alg: number; publicKey: JsonWebKey; rpId: string }
 
 /** A challenge keeps the id of the owner token that asked, which is its name in storage and never its secret. */
 interface Challenge { key: string; kind: 'create' | 'get'; tokenId: string; origin: string; at: number }
@@ -268,6 +268,8 @@ export interface RequestOptions {
 export interface Registration { clientDataJSON?: unknown; attestationObject?: unknown; transports?: unknown; label?: unknown }
 export interface Assertion { id?: unknown; clientDataJSON?: unknown; authenticatorData?: unknown; signature?: unknown }
 
+const view = (p: Passkey): PasskeyView => ({ id: p.id, label: p.label, origin: p.origin, createdAt: p.createdAt, usedAt: p.usedAt ?? null, credential: p.credential, alg: p.alg, publicKey: p.publicKey, rpId: p.rpId });
+
 export class PasskeyLock {
   private readonly store: Storage;
   private readonly pin: PinLock;
@@ -287,7 +289,7 @@ export class PasskeyLock {
   /** The enrolled passkeys, oldest first, without their keys. */
   list(): PasskeyView[] {
     return this.all().sort((a, b) => a.createdAt - b.createdAt)
-      .map((p) => ({ id: p.id, label: p.label, origin: p.origin, createdAt: p.createdAt, usedAt: p.usedAt ?? null }));
+      .map(view);
   }
 
   remove(id: string): boolean {
@@ -342,7 +344,7 @@ export class PasskeyLock {
     const label = (typeof r.label === 'string' ? r.label.trim().slice(0, LABEL_MAX) : '') || 'Passkey';
     const p: Passkey = { key: `passkey:${id}`, id, credential, label, origin, rpId, alg, publicKey: jwk, signCount: auth.signCount, transports, createdAt: this.now() };
     this.store.put<Passkey>('meta', p.key, p);
-    return { id, label, origin, createdAt: p.createdAt, usedAt: null };
+    return view(p);
   }
 
   /** Options to open a locked tab with a passkey of this origin. Only this inbox's credentials are allowed, so a

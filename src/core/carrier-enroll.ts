@@ -18,18 +18,23 @@ const PREFIX = new TextEncoder().encode('your-attention enroll v1\0');
 
 const sha256 = async (text: string): Promise<Uint8Array> => new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
 
+const fingerprintOf = async (text: string): Promise<string> => [...(await sha256(text)).subarray(0, 10)].map((b) => b.toString(16).padStart(2, '0')).join('').match(/.{4}/g)!.join('-');
+
+/** A carrier's key as its thumbprint hashes it (RFC 7638). */
+const thumbprintInput = (k: JsonWebKey): string => JSON.stringify({ e: k.e, kty: k.kty, n: k.n });
+
+/** What a pairing card shows for a carrier's key, and the carrier prints as it pairs. */
+export const carrierFingerprint = (carrierKey: JsonWebKey): Promise<string> => fingerprintOf(thumbprintInput(carrierKey));
+
 /** The one form of what a carrier pins, with its own key id, so a record made for another carrier's key differs. */
 async function record({ alg, credential, origin, publicKey: k, rpId }: PasskeyOffer, carrierKey: JsonWebKey): Promise<string> {
-  const carrier = toB64url(await sha256(JSON.stringify({ e: carrierKey.e, kty: carrierKey.kty, n: carrierKey.n })));
+  const carrier = toB64url(await sha256(thumbprintInput(carrierKey)));
   const publicKey = k.kty === 'EC' ? { crv: k.crv, kty: k.kty, x: k.x, y: k.y } : { e: k.e, kty: k.kty, n: k.n };
   return JSON.stringify({ alg, carrier, credential, origin, publicKey, rpId });
 }
 
 /** What the person compares with the page. */
-export async function offerFingerprint(offer: PasskeyOffer, carrierKey: JsonWebKey): Promise<string> {
-  const hash = await sha256(await record(offer, carrierKey));
-  return [...hash.subarray(0, 10)].map((b) => b.toString(16).padStart(2, '0')).join('').match(/.{4}/g)!.join('-');
-}
+export const offerFingerprint = async (offer: PasskeyOffer, carrierKey: JsonWebKey): Promise<string> => fingerprintOf(await record(offer, carrierKey));
 
 /** Whether the offered passkey signed the record of this offer and this carrier's own key. */
 export async function pageSigned({ proof, ...passkey }: OfferedPasskey, carrierKey: JsonWebKey): Promise<boolean> {

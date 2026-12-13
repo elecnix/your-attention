@@ -3,19 +3,26 @@
 // Code or pi session in tmux when the inbox sends a start request. It is the second spawner docs/spawners.md asks for, so
 // it follows SPEC.md, "Spawners", and nothing else: it reads no card, and it runs no command a request names.
 //
-//   node examples/spawner/spawner.ts pair <inbox url> [--hosts a,b] [--name <name>]
+//   node examples/spawner/spawner.ts pair <inbox url> [--hosts a,b] [--name <name>] [--carrier]
 //   node examples/spawner/spawner.ts run
+//   node examples/spawner/spawner.ts trust
 //
 // It keeps its pairing in spawner.json and the outcome of each key in starts.json, both under
 // YOUR_ATTENTION_SPAWNER_HOME (default ~/.your-attention/spawner), mode 0600. YOUR_ATTENTION_SPAWNER_TMUX names the
 // tmux to run, which the conformance tests replace with a stand-in.
+//
+// With --carrier it also pairs to type approved sentences (SPEC.md, "Enrolling a carrier"). carrier.json holds its
+// private key and the passkey it believes, mode 0600. `run` keeps what the inbox offers, and only `trust` pins it.
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createInterface } from 'node:readline/promises';
 import { promisify } from 'node:util';
 import WebSocket from 'ws';
+import { carrierFingerprint, confirmOffer, offerFingerprint, pageSigned, receiveOffer, type CarrierTrust } from '../../src/core/carrier-enroll.ts';
+import { newSealKeys } from '../../src/core/sealed.ts';
 import type { StartFrame } from '../../src/core/types.ts';
 import { claudeConfigDir } from '../../src/integrations/claude/config-dir.ts';
 
@@ -154,11 +161,43 @@ interface Config { url: string; token: string; id: string; hosts: string[]; self
 
 function writePrivate(file: string, value: unknown): void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  // Renamed into place, so a reader in another process never sees half a file.
+  const next = `${file}.${process.pid}`;
+  fs.writeFileSync(next, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  fs.renameSync(next, file);
 }
 
 function readJson<T>(file: string, fallback: T): T {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')) as T; } catch { return fallback; }
+}
+
+interface Carrier { key: { publicKey: JsonWebKey; privateKey: JsonWebKey }; trust: CarrierTrust }
+const CARRIER = path.join(HOME, 'carrier.json');
+const carrier = (): Carrier | undefined => readJson<Carrier | undefined>(CARRIER, undefined);
+
+/** Keep the passkey the inbox offers. Read and written each time, since `trust` runs in another process. */
+function offered(frame: unknown): void {
+  const kept = carrier();
+  if (!kept) { console.error('ignored a passkey offer: this spawner did not pair with --carrier'); return; }
+  writePrivate(CARRIER, { ...kept, trust: receiveOffer(kept.trust, frame, (line) => console.error(line)) });
+}
+
+/** Show the offered passkey's fingerprint, and pin it once the person says the page shows the same one. */
+async function trust(): Promise<void> {
+  const kept = carrier();
+  const offer = kept?.trust.offered;
+  if (!kept || !offer) throw new Error('no passkey waits for a confirmation: send one from the Passkeys panel of the page, while `run` is connected');
+  const fingerprint = await offerFingerprint(offer, kept.key.publicKey);
+  console.log(`The inbox offers a passkey of ${offer.origin}${kept.trust.pinned ? ', in place of the one pinned here' : ''}.\nIts fingerprint here: ${fingerprint}`);
+  if (!await pageSigned(offer, kept.key.publicKey)) throw new Error('your passkey did not sign this offer for this carrier, so nothing is pinned');
+  const lines = createInterface({ input: process.stdin, output: process.stdout });
+  // A closed input answers nothing, which is a no.
+  const closed = new Promise<string>((r) => lines.once('close', () => r('')));
+  const answer = await Promise.race([lines.question('Does the page show the same fingerprint? Type yes to pin it: '), closed]);
+  lines.close();
+  if (answer.trim() !== 'yes') throw new Error('nothing is pinned');
+  writePrivate(CARRIER, { ...kept, trust: await confirmOffer(kept.trust, fingerprint, kept.key.publicKey) });
+  console.log('Pinned.');
 }
 
 /** The machine's side of a start: tmux sessions named for the agent session, and the record of each key. */
@@ -202,9 +241,10 @@ function serve(config: Config): void {
       console.error(`spawner ${config.id} connected to ${config.url} for ${deps.hosts.join(', ')}`);
     });
     ws.on('message', (data) => {
-      let frame: { type?: string } & Partial<StartFrame>;
+      let frame: { type?: string } & Partial<Omit<StartFrame, 'type'>>;
       try { frame = JSON.parse(String(data)) as typeof frame; } catch { return; }
-      if (frame.type === 'start') handleStart(frame as StartFrame, deps, send).catch((e: unknown) => console.error(`start ${String(frame.id)}: ${(e as Error).message}`));
+      if (frame.type === 'passkey-offer') offered(frame);
+      else if (frame.type === 'start') handleStart(frame as StartFrame, deps, send).catch((e: unknown) => console.error(`start ${String(frame.id)}: ${(e as Error).message}`));
       else if (frame.type === 'error') console.error(`inbox: ${String((frame as { error?: unknown }).error)}`);
     });
     ws.on('close', (code, reason) => {
@@ -220,17 +260,19 @@ function serve(config: Config): void {
 }
 
 /** Ask the inbox to pair this spawner for `hosts`, print the code the card shows, and keep the token once approved. */
-async function pair(url: string, hosts: string[], name: string): Promise<void> {
-  const res = await fetch(`${url.replace(/\/$/, '')}/v1/pair`, { method: 'POST', body: JSON.stringify({ name, role: 'spawner', hosts }) });
+async function pair(url: string, hosts: string[], name: string, asCarrier: boolean): Promise<void> {
+  const keys = asCarrier ? await newSealKeys() : undefined;
+  const res = await fetch(`${url.replace(/\/$/, '')}/v1/pair`, { method: 'POST', body: JSON.stringify({ name, role: 'spawner', hosts, carrierKey: keys?.publicKey }) });
   const body = (await res.json()) as { id?: string; code?: string; error?: string };
   if (!res.ok || !body.id) throw new Error(body.error ?? `pairing answered ${res.status}`);
-  console.log(`Approve the pairing card in your inbox if it shows ${body.code}.`);
+  console.log(`Approve the pairing card in your inbox if it shows ${body.code}${keys ? ` and the key fingerprint ${await carrierFingerprint(keys.publicKey)}` : ''}.`);
   for (;;) {
     await new Promise((r) => setTimeout(r, 2000));
     const got = (await (await fetch(`${url.replace(/\/$/, '')}/v1/pair/${body.id}`)).json()) as { status: string; token?: string };
     if (got.status === 'denied') throw new Error('the person denied the pairing');
     if (got.token) {
       writePrivate(path.join(HOME, 'spawner.json'), { url, token: got.token, id: `spawner-${randomBytes(6).toString('hex')}`, hosts } satisfies Config);
+      if (keys) writePrivate(CARRIER, { key: { publicKey: keys.publicKey, privateKey: await crypto.subtle.exportKey('jwk', keys.privateKey) }, trust: {} } satisfies Carrier);
       console.log(`Paired. Run: node ${path.relative(process.cwd(), import.meta.filename)} run`);
       return;
     }
@@ -241,13 +283,15 @@ if (process.argv[1] === import.meta.filename) {
   const [command, ...rest] = process.argv.slice(2);
   const flag = (name: string): string | undefined => { const i = rest.indexOf(name); return i >= 0 ? rest[i + 1] : undefined; };
   if (command === 'pair' && rest[0]) {
-    await pair(rest[0], (flag('--hosts') ?? shortHost()).split(',').map((h) => h.trim()).filter(Boolean), flag('--name') ?? `reference spawner on ${shortHost()}`);
+    await pair(rest[0], (flag('--hosts') ?? shortHost()).split(',').map((h) => h.trim()).filter(Boolean), flag('--name') ?? `reference spawner on ${shortHost()}`, rest.includes('--carrier'));
+  } else if (command === 'trust') {
+    await trust().catch((e: unknown) => { console.error((e as Error).message); process.exit(1); });
   } else if (command === 'run') {
     const config = readJson<Config | undefined>(path.join(HOME, 'spawner.json'), undefined);
     if (!config) { console.error('pair first: spawner.ts pair <inbox url> --hosts <host,...>'); process.exit(1); }
     serve(config);
   } else {
-    console.error('usage: spawner.ts pair <inbox url> [--hosts a,b] [--name <name>] | spawner.ts run');
+    console.error('usage: spawner.ts pair <inbox url> [--hosts a,b] [--name <name>] [--carrier] | spawner.ts run | spawner.ts trust');
     process.exit(2);
   }
 }

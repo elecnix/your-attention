@@ -10,6 +10,8 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { offerFingerprint, type PasskeyOffer } from '../../src/core/carrier-enroll.ts';
 import type { CreationOptions } from '../../src/core/passkey.ts';
 import { pinKey } from '../../src/core/pin.ts';
+import { checkOwnPasskey } from '../../web/approval-seal.js';
+import { credentialsGet, pinPage } from '../unit/approval-fixture.ts';
 import { FakeAuthenticator } from '../unit/passkey-fixture.ts';
 import { ROOT, start, until, type Harness } from './harness.ts';
 
@@ -23,6 +25,9 @@ let log = '';
 /** When set, the public key the proxy puts in each passkey offer. */
 let substitute: JsonWebKey | undefined;
 let carrierKey: JsonWebKey;
+/** The person's passkey, and the origin it was made on. */
+let mine: FakeAuthenticator;
+let pageOrigin: string;
 
 const env = () => ({ ...process.env, YOUR_ATTENTION_SPAWNER_HOME: home });
 const run = (...args: string[]) => spawn(process.execPath, ['--disable-warning=ExperimentalWarning', SPAWNER, ...args], { env: env(), stdio: ['pipe', 'pipe', 'pipe'] });
@@ -45,7 +50,7 @@ async function typed(answer: string): Promise<{ code: number | null; out: string
 
 /** Enrol a passkey on the inbox, as the page does at its localhost address. */
 async function enrol(): Promise<void> {
-  const origin = h.server.url.replace('127.0.0.1', 'localhost');
+  const origin = pageOrigin = h.server.url.replace('127.0.0.1', 'localhost');
   const post = async <T>(route: string, body: unknown): Promise<T> => {
     const res = await fetch(`${h.server.url}${route}`, { method: 'POST', headers: { authorization: `Bearer ${h.server.ownerToken}`, origin, 'content-type': 'application/json' }, body: JSON.stringify(body) });
     const got = (await res.json()) as T & { error?: string };
@@ -54,13 +59,18 @@ async function enrol(): Promise<void> {
   };
   const current = () => pinKey('2468', h.server.inbox.pin.status().salt ?? '', h.server.inbox.pin.status().iterations);
   await h.server.inbox.pin.set('2468');
-  const auth = await FakeAuthenticator.make();
+  const auth = mine = await FakeAuthenticator.make();
   const options = await post<CreationOptions>('/v1/passkeys/options', { current: await current() });
   await post('/v1/passkeys', { ...(await auth.create(origin, options)), current: await current() });
 }
 
-/** Ask the inbox to offer the first passkey to the carrier, as the Passkeys panel does. */
-const offer = async () => h.owner('POST', '/v1/spawners/carrier-1/passkey', { passkey: (await passkeys())[0]?.id });
+/** Offer the first passkey to the carrier, as the Passkeys panel does: check it, then send it with the proof. */
+async function offer() {
+  const [passkey] = await passkeys();
+  assert.ok(passkey);
+  const { fingerprint, proof } = await checkOwnPasskey(passkey, carrierKey, { sign: async (bytes, key) => (await pinPage(credentialsGet(mine, { origin: pageOrigin }))).signEnrollment(bytes, key) });
+  return { fingerprint, passkey, res: await h.owner('POST', '/v1/spawners/carrier-1/passkey', { passkey: passkey.id, proof }) };
+}
 
 before(async () => {
   h = await start();
@@ -74,6 +84,8 @@ before(async () => {
   pairing.stderr?.on('data', (d) => { out += String(d); });
   const card = await until(async () => (await h.stored()).cards.find((c) => c.id.startsWith('pair-')), 30_000, () => `the pairing card; the carrier said: ${out}`);
   assert.match(card.text ?? '', /sentences you approve/);
+  const fingerprint = /key fingerprint ([0-9a-f-]+)/.exec(out)?.[1];
+  assert.ok(fingerprint && card.text?.includes(fingerprint), `the card shows the fingerprint the carrier printed: ${out}`);
   await h.owner('POST', `/v1/cards/${card.id}/answer`, { values: { choice: 'approve' } });
   await new Promise((r) => pairing.once('exit', r));
 
@@ -111,45 +123,48 @@ after(async () => {
 });
 
 describe('enrolling the reference carrier', () => {
-  it('pins nothing when the key was substituted on the way, since the fingerprints differ', async () => {
+  it('pins nothing when the key was substituted on the way, since the person\'s passkey did not sign it', async () => {
     substitute = (await (await FakeAuthenticator.make()).pinned()).publicKey;
-    assert.equal((await offer()).status, 200);
+    const { res, fingerprint } = await offer();
+    assert.equal(res.status, 200);
     await until(() => trust().offered, 10_000, () => `the offer; carrier log: ${log}`);
-    const [mine] = await passkeys();
-    assert.ok(mine);
-    const page = await offerFingerprint(mine, carrierKey);
-    const { out } = await typed('no\n');
-    assert.match(out, /[0-9a-f]{4}(-[0-9a-f]{4}){4}/);
-    assert.ok(!out.includes(page), 'the terminal shows another fingerprint than the page');
+    const { code, out } = await typed('yes\n');
+    assert.equal(code, 1, out);
+    assert.match(out, /did not sign this offer/);
+    assert.ok(!out.includes(fingerprint), 'the terminal shows another fingerprint than the page');
     assert.equal(trust().pinned, undefined);
   });
 
   it('pins the passkey once the person confirms the fingerprint both show', async () => {
     substitute = undefined;
-    assert.equal((await offer()).status, 200);
-    const [mine] = await passkeys();
-    assert.ok(mine);
-    await until(() => trust().offered?.publicKey.x === mine.publicKey.x, 10_000, () => `the offer; carrier log: ${log}`);
+    const { res, fingerprint, passkey } = await offer();
+    assert.equal(res.status, 200);
+    await until(() => trust().offered?.publicKey.x === passkey.publicKey.x, 10_000, () => `the offer; carrier log: ${log}`);
+    assert.match((await typed('')).out, /nothing is pinned/);
+    assert.equal(trust().pinned, undefined);
     const { code, out } = await typed('yes\n');
     assert.equal(code, 0, out);
-    assert.ok(out.includes(await offerFingerprint(mine, carrierKey)), out);
-    assert.equal(trust().pinned?.publicKey.x, mine.publicKey.x);
+    assert.ok(out.includes(fingerprint), out);
+    assert.equal(trust().pinned?.publicKey.x, passkey.publicKey.x);
     assert.equal(fs.statSync(path.join(home, 'carrier.json')).mode & 0o777, process.platform === 'win32' ? 0o666 : 0o600);
   });
 
   it('refuses and logs a key change that nobody confirmed', async () => {
     const pinned = trust().pinned;
     substitute = (await (await FakeAuthenticator.make()).pinned()).publicKey;
-    assert.equal((await offer()).status, 200);
+    assert.equal((await offer()).res.status, 200);
     await until(() => log.includes('refused a passkey that differs from the pinned one'), 10_000, () => `the refusal; carrier log: ${log}`);
     assert.deepEqual(trust().pinned, pinned);
-    assert.match((await typed('')).out, /fingerprint/);
+    assert.equal((await typed('yes\n')).code, 1);
     assert.deepEqual(trust().pinned, pinned);
   });
 
-  it('answers 404 for an unknown passkey or spawner, and takes no offer for a spawner that is no carrier', async () => {
-    assert.equal((await h.owner('POST', '/v1/spawners/carrier-1/passkey', { passkey: 'nope' })).status, 404);
-    assert.equal((await h.owner('POST', '/v1/spawners/nope/passkey', { passkey: (await passkeys())[0]?.id })).status, 404);
+  it('answers 404 for an unknown passkey or spawner, 400 without a proof, and 403 to an agent', async () => {
+    const [passkey] = await passkeys();
+    const proof = { id: 'x', clientDataJSON: 'x', authenticatorData: 'x', signature: 'x' };
+    assert.equal((await h.owner('POST', '/v1/spawners/carrier-1/passkey', { passkey: 'nope', proof })).status, 404);
+    assert.equal((await h.owner('POST', '/v1/spawners/nope/passkey', { passkey: passkey?.id, proof })).status, 404);
+    assert.equal((await h.owner('POST', '/v1/spawners/carrier-1/passkey', { passkey: passkey?.id })).status, 400);
     const agent = await fetch(`${h.server.url}/v1/spawners/carrier-1/passkey`, { method: 'POST', headers: { authorization: `Bearer ${h.agentToken}` }, body: '{}' });
     assert.equal(agent.status, 403);
   });
