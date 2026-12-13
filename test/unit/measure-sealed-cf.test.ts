@@ -75,6 +75,13 @@ describe('the R2 bucket of a run', () => {
     assert.match(await deleteBucket(account(() => ({ status: 404 })).a, name), /already gone/);
     await assert.rejects(createBucket(account(() => ({ status: 403, body: { errors: [{ message: 'no R2' }] } })).a, name), /creating the R2 bucket answered 403: no R2/);
   });
+  it('stops after 100 pages of a listing that never ends, and names the listing', async () => {
+    const objects = account(() => ({ status: 200, body: { result: [], result_info: { is_truncated: true, cursor: 'same' } } }));
+    await assert.rejects(deleteBucket(objects.a, name), /listing the objects of the R2 bucket: more than 100 pages/);
+    assert.equal(objects.calls.length, 100);
+    const buckets = account((m, u) => ({ status: 200, body: u.includes('/r2/buckets?') ? { result: { buckets: [] }, result_info: { cursor: 'same' } } : { result: [] } }));
+    await assert.rejects(sweep(buckets.a), /listing R2 buckets: more than 100 pages/);
+  });
   it('is swept when it is all that an earlier run left', async () => {
     const { a, calls } = account((m, u) => {
       if (m === 'GET' && u.includes('/r2/buckets?')) return { status: 200, body: { result: { buckets: [{ name: 'your-attention-files' }, { name }] } } };

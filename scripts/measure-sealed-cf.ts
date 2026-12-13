@@ -33,6 +33,16 @@ async function listAll(a: Account, path: string, what: string): Promise<any[]> {
   throw new Error(`${what}: more than 100 pages, which this job does not follow`);
 }
 
+/** Follows a cursor until it is empty. A listing that keeps handing one out fails by name, and not at the job's timeout. */
+async function eachPage(what: string, page: (cursor: string) => Promise<string>): Promise<void> {
+  let cursor = '';
+  for (let n = 0; n < 100; n++) {
+    cursor = await page(cursor);
+    if (!cursor) return;
+  }
+  throw new Error(`${what}: more than 100 pages, which this job does not follow`);
+}
+
 const fail = (what: string, r: { status: number; json: any }): never => {
   // The message holds the status and Cloudflare's own error text, never a request header.
   const why = (r.json?.errors ?? []).map((e: { message?: string }) => e.message).join('; ');
@@ -75,17 +85,18 @@ export async function createBucket(a: Account, name: string): Promise<void> {
 export async function deleteBucket(a: Account, name: string): Promise<string> {
   assertStagingName(name);
   const objects = `/r2/buckets/${name}/objects`;
-  let cursor = '';
-  do {
+  let gone = false;
+  await eachPage('listing the objects of the R2 bucket', async (cursor) => {
     const page = await api(a, 'GET', cursor ? `${objects}?cursor=${encodeURIComponent(cursor)}` : objects);
-    if (page.status === 404) return `no R2 bucket ${name}, already gone`;
+    if (page.status === 404) { gone = true; return ''; }
     if (page.status !== 200) fail('listing the objects of the R2 bucket', page);
     for (const o of (page.json?.result ?? []) as { key: string }[]) {
       const r = await api(a, 'DELETE', `${objects}/${encodeURIComponent(o.key)}`);
       if (r.status !== 200 && r.status !== 404) fail('deleting an object of the R2 bucket', r);
     }
-    cursor = page.json?.result_info?.is_truncated ? String(page.json.result_info.cursor) : '';
-  } while (cursor);
+    return page.json?.result_info?.is_truncated ? String(page.json.result_info.cursor) : '';
+  });
+  if (gone) return `no R2 bucket ${name}, already gone`;
   const r = await api(a, 'DELETE', `/r2/buckets/${name}`);
   if (r.status === 404) return `no R2 bucket ${name}, already gone`;
   if (r.status !== 200) fail('deleting the R2 bucket', r);
@@ -95,13 +106,12 @@ export async function deleteBucket(a: Account, name: string): Promise<string> {
 /** The names of the account's buckets that start with the measurement's prefix. */
 async function stagingBuckets(a: Account): Promise<string[]> {
   const names: string[] = [];
-  let cursor = '';
-  do {
+  await eachPage('listing R2 buckets', async (cursor) => {
     const r = await api(a, 'GET', `/r2/buckets?per_page=1000${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
     if (r.status !== 200) fail('listing R2 buckets', r);
     names.push(...((r.json?.result?.buckets ?? []) as { name?: string }[]).map((b) => b.name ?? ''));
-    cursor = String(r.json?.result_info?.cursor ?? '');
-  } while (cursor);
+    return String(r.json?.result_info?.cursor ?? '');
+  });
   return names.filter((n) => n.startsWith(STAGING_PREFIX));
 }
 

@@ -29,7 +29,7 @@ const env = {
   ...process.env, RUNNER_TEMP: temp, GITHUB_SHA_MEASURED: 'a'.repeat(40), WORKERS_SUBDOMAIN: 'example', GITHUB_STEP_SUMMARY: '',
   MEASURE_WRANGLER: path.join(dir, 'wrangler'), MEASURE_TAIL_SETTLE_MS: '0', MEASURE_TAIL_DRAIN_MS: '500',
 };
-const step = (command: string) => spawnSync(process.execPath, [SCRIPT, command], { cwd: dir, env, encoding: 'utf8', timeout: 20_000 });
+const step = (command: string, more: Record<string, string> = {}) => spawnSync(process.execPath, [SCRIPT, command], { cwd: dir, env: { ...env, ...more }, encoding: 'utf8', timeout: 20_000 });
 const uploaded = (): string => path.join(temp, 'tail-out', 'events.jsonl');
 const read = (file: string): string => { try { return fs.readFileSync(file, 'utf8'); } catch { return ''; } };
 async function until(done: () => boolean): Promise<void> {
@@ -81,7 +81,8 @@ describe('the tail of the staging Worker', { skip: process.platform === 'win32' 
 
   it('has nothing to stop, and waits for nothing, once the tail has ended', () => {
     const from = Date.now();
-    assert.equal(step('tail-stop').status, 0);
+    // A drain far above the bound, so a stop that sleeps it cannot pass.
+    assert.equal(step('tail-stop', { MEASURE_TAIL_DRAIN_MS: '15000' }).status, 0);
     assert.ok(Date.now() - from < 5000);
   });
 });
