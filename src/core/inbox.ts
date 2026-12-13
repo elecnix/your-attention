@@ -399,11 +399,12 @@ export const DEFAULT_PRIORITIES: PriorityLevel[] = [
  * the bottom of the queue. No caller and no default tag sets it, and the filter takes a level of this inbox as its value. */
 export const PRIORITY_TAG = 'priority';
 /** The version of `DEFAULT_GUIDANCE`. It moves whenever that text changes, so a client reads the words it has not seen. */
-export const DEFAULT_GUIDANCE_VERSION = 10;
+export const DEFAULT_GUIDANCE_VERSION = 11;
 export const DEFAULT_GUIDANCE = [
   'On a card, "you" is the person who reads it. Write about yourself in the third person, as "this agent" or the name in `from`, never "I" or "we", so the person always knows who acts.',
   'Sign each card with `from`: your agent handle and your role, such as "cc-keen-serval-92, the release agent", or the pi name such as "ripe-snake-11". Use your session name only when you have no handle, and never alone: it is drawn from the working directory, so every session started in `main` shares one. When you leave `from` out, the card shows your handle and your herdr tab instead.',
   'Write each card so the person can answer it without opening the session.',
+  "The page draws the card's title above the text, so the body starts with the sentence itself and never with a heading that repeats or restates the title. A heading belongs only above a second section, and a body that opens with `## Restauré : 35 messages` under that same title is the shape to avoid.",
   'State the goal, the options you weighed, the evidence, and your recommendation.',
   'Shape the answer options to the question. The person may leave any field empty.',
   'Put each question next to the field that answers it. One question uses options. Two or more questions use questions, each with its own text and options, and never one options list after all the text. The page draws each question as its own section with a comment field. A question that needs a table or a widget beside it uses a form in the body.',

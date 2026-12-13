@@ -305,6 +305,13 @@ describe('guidance', () => {
     assert.equal(b.filter((e) => e.type === 'guidance').length, 0);
   });
 
+  it('tells the agent the page draws the title above the body', () => {
+    const { inbox } = setup();
+    const text = inbox.guidance().text;
+    assert.match(text, /draws the card's title above the text/);
+    assert.match(text, /never with a heading that repeats or restates the title/);
+  });
+
   it('leaves guidance as it was when the person rejects it', async () => {
     const { inbox } = setup();
     const card = inbox.proposeGuidance('Never mind.', 'Adds a rule the last four cards needed.');
