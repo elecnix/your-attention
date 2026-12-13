@@ -374,7 +374,9 @@ export async function pairWithInbox(url: string, request: { name: string; role: 
       continue;
     }
     if (typeof s?.token !== 'string' || !s.token) continue;
-    const info = (await fetch(`${url}/v1/info`, signal ? { signal } : {}).then((r) => r.json()).catch(() => ({}))) as { id?: unknown; sealed?: unknown };
+    // The token has just been collected and is given once, so this read is bounded: a host that never answers must not
+    // lose it.
+    const info = (await fetch(`${url}/v1/info`, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(INFO_DEADLINE_MS)]) : AbortSignal.timeout(INFO_DEADLINE_MS) }).then((r) => r.json()).catch(() => ({}))) as { id?: unknown; sealed?: unknown };
     const key = await openPairingKey(seal.privateKey, s.key);
     const paired: Paired = { token: s.token, ...(typeof info.id === 'string' ? { id: info.id } : {}), sealed: info.sealed === true, ...(key ? { key } : {}) };
     try {

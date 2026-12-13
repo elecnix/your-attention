@@ -235,13 +235,36 @@ test('a login-url address carries the key to a machine already paired with that 
   }
 });
 
+test('a pairing ends when the info read hangs after the token arrives, so the token it collected is saved', async () => {
+  const hung = await sealedStub({ key: KEY, infoHang: true });
+  try {
+    hung.locked = false;
+    let saved: Paired | undefined;
+    const pairing = pairWithInbox(hung.url, { name: 'hung-info', role: 'agent' }, { say: () => {}, save: (p) => { saved = p; }, sleep: async () => {} });
+    // The owner approves as soon as the request is there, so the token is waiting when the info read hangs.
+    const id = await (async () => { for (let i = 0; i < 200; i++) { const e = [...hung.pairings.entries()][0]; if (e) return e[0]; await new Promise((r) => setTimeout(r, 10)); } throw new Error('no pairing request'); })();
+    await fetch(`${hung.url}/v1/cards/pair-${id}/answer`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer owner' }, body: JSON.stringify({ values: { choice: 'approve' } }) });
+    let timer: NodeJS.Timeout | undefined;
+    const outcome = await Promise.race([pairing.then(() => 'paired' as const, (e: unknown) => e), new Promise((r) => { timer = setTimeout(() => r('still waiting'), 12_000); })]);
+    // The timer that lost is cleared, so it cannot hold the process open after the test.
+    if (timer !== undefined) clearTimeout(timer);
+    assert.equal(outcome, 'paired', 'the pairing ended instead of waiting for ever');
+    assert.equal(saved?.token, `token-${id}`, 'the one-time token was saved');
+  } finally {
+    await hung.close();
+  }
+});
+
 test('login ends when the inbox accepts the info read and never answers', async () => {
   const hung = await sealedStub({ key: KEY, infoHang: true });
   const home = tmpHome();
   try {
     hung.locked = false;
     const done = login(`${hung.url}/#token=owner-token&k=${KEY}`, home).then(() => 'saved' as const, (e: unknown) => e);
-    const outcome = await Promise.race([done, new Promise((r) => setTimeout(() => r('still waiting'), 9_000))]);
+    let timer: NodeJS.Timeout | undefined;
+    const outcome = await Promise.race([done, new Promise((r) => { timer = setTimeout(() => r('still waiting'), 9_000); })]);
+    // The timer that lost is cleared, so it cannot hold the process open after the test.
+    if (timer !== undefined) clearTimeout(timer);
     assert.notEqual(outcome, 'still waiting', 'the command ended instead of waiting for ever');
     if (outcome === 'saved') assert.equal(JSON.parse(fs.readFileSync(path.join(home, 'owner.json'), 'utf8')).key, KEY);
   } finally {
