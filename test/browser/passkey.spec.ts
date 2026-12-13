@@ -2,37 +2,20 @@
 // prompt leaving the PIN where it was. The authenticator is Chromium's virtual one: no real credential is involved.
 import { expect, test, type Page } from '@playwright/test';
 import { startInbox, type TestInbox } from './inbox.ts';
+import { atLocalhost, enrolPasskey } from './passkey-page.ts';
 
 let inbox: TestInbox;
 test.beforeEach(async () => { inbox = await startInbox({ pinPrompt: true }); });
 test.afterEach(async () => { await inbox.close(); });
 
-/** The inbox at localhost, which is an RP ID: WebAuthn refuses an IP address, and localhost counts as secure. */
-const at = (hash = '') => `${inbox.server.url.replace('127.0.0.1', 'localhost')}/${hash}`;
-const signIn = (page: Page) => page.goto(at(`#token=${inbox.server.ownerToken}`));
+const at = (hash = '') => atLocalhost(inbox, hash);
 
 /** Playwright's virtual authenticator for the whole context, so every tab of it meets the same one. */
 const virtualAuthenticator = (page: Page) => page.context().credentials.install();
 
-/** Set the PIN on a signed-in tab, which also enrols a passkey of the virtual authenticator. */
-async function enrolPasskey(page: Page) {
-  await signIn(page);
-  await page.getByLabel('New PIN').fill('2468');
-  await page.getByLabel('Again').fill('2468');
-  await page.getByRole('button', { name: 'Set PIN' }).click();
-  await expect(page.getByRole('form', { name: 'Set a PIN' })).toBeHidden();
-  await page.getByRole('button', { name: 'Passkeys' }).click();
-  const panel = page.getByRole('form', { name: 'Passkeys' });
-  await expect(panel).toBeVisible();
-  await panel.getByLabel('Current PIN').fill('2468');
-  await panel.getByRole('button', { name: 'Add a passkey' }).click();
-  await expect(panel.locator('.passkey-label')).toHaveText('This browser');
-  await panel.getByRole('button', { name: 'Close' }).click();
-}
-
 test('a passkey opens a new tab, and the PIN still opens one', async ({ page }) => {
   await virtualAuthenticator(page);
-  await enrolPasskey(page);
+  await enrolPasskey(page, inbox);
   // The credential the page made is a discoverable passkey of this origin.
   const kept = await page.context().credentials.get({ rpId: 'localhost' });
   expect(kept.map((c) => c.rpId)).toEqual(['localhost']);
@@ -68,7 +51,7 @@ test('a passkey opens a new tab, and the PIN still opens one', async ({ page }) 
 
 test('a browser without WebAuthn still lists and removes a passkey', async ({ page }) => {
   await virtualAuthenticator(page);
-  await enrolPasskey(page);
+  await enrolPasskey(page, inbox);
 
   // A page at a plain-HTTP LAN address has no WebAuthn at all. It keeps the PIN, and the panel, because removing a
   // passkey needs nothing but the PIN.
@@ -93,7 +76,7 @@ test('a browser without WebAuthn still lists and removes a passkey', async ({ pa
 
 test('an IP address lists the passkey and offers no way to add one', async ({ page }) => {
   await virtualAuthenticator(page);
-  await enrolPasskey(page);
+  await enrolPasskey(page, inbox);
 
   // The same inbox at 127.0.0.1: a different host, so a fresh sign-in, and a host that no credential can bind to.
   const ip = await page.context().newPage();
@@ -111,7 +94,7 @@ test('an IP address lists the passkey and offers no way to add one', async ({ pa
 
 test('a passkey prompt that never answers leaves the PIN working', async ({ page }) => {
   await virtualAuthenticator(page);
-  await enrolPasskey(page);
+  await enrolPasskey(page, inbox);
 
   const tab = await page.context().newPage();
   await tab.goto(at());
@@ -132,7 +115,7 @@ test('a passkey prompt that never answers leaves the PIN working', async ({ page
 
 test('a lockout holds back the PIN, and the passkey still opens the tab', async ({ page }) => {
   await virtualAuthenticator(page);
-  await enrolPasskey(page);
+  await enrolPasskey(page, inbox);
   // Five wrong keys, as another tab would send them, start the lockout the page shows.
   for (let i = 0; i < 5; i++) await inbox.server.inbox.pin.check('0'.repeat(64));
   expect(inbox.server.inbox.pin.status().lockedUntil).toBeTruthy();
@@ -150,7 +133,7 @@ test('a lockout holds back the PIN, and the passkey still opens the tab', async 
 
 test('a cancelled passkey leaves the PIN working, with a message and no wait', async ({ page }) => {
   await virtualAuthenticator(page);
-  await enrolPasskey(page);
+  await enrolPasskey(page, inbox);
 
   // The person dismisses the sheet: the browser rejects with NotAllowedError, as a cancel or a timeout does.
   const tab = await page.context().newPage();
