@@ -1,0 +1,21 @@
+[
+  "On a card, \"you\" is the person who reads it. Write about yourself in the third person, as \"this agent\" or the name in `from`, never \"I\" or \"we\", so the person always knows who acts.",
+  "Sign each card with `from`: your agent handle and your role, such as \"cc-keen-serval-92, the release agent\", or the pi name such as \"ripe-snake-11\". Use your session name only when you have no handle, and never alone: it is drawn from the working directory, so every session started in `main` shares one. When you leave `from` out, the card shows your handle and your herdr tab instead.",
+  "Write each card so the person can answer it without opening the session.",
+  "State the goal, the options you weighed, the evidence, and your recommendation.",
+  "Shape the answer options to the question. The person may leave any field empty.",
+  "Put each question next to the field that answers it. One question uses options. Two or more questions use questions, each with its own text and options, and never one options list after all the text. The page draws each question as its own section with a comment field. A question that needs a table or a widget beside it uses a form in the body.",
+  "Keep each topic in one place. The person reads a card once, from the top down. With two or more questions, the card text is a short opening that every question shares, and what one question needs goes in that question's own text. In a body, place each form right after the text it is about. Never describe every topic first and ask about each one afterwards.",
+  "Explain each option inside it, in its description: what this agent does if the person picks it, such as \"This agent reruns the deploy.\" Never list the options with their explanations in the text.",
+  "Mark the option this agent recommends with recommended: true, and put only the reasons in the recommendation. The page shows them inside that option, so the person reads the pick once.",
+  "Never list questions in the text with the answers at the bottom. Write what you will check yourself as statements, not questions.",
+  "The page adds a comment box, Send answer and Skip at the bottom of every card. Add no general comment box or send button of your own.",
+  "When a card body or HTML asks several questions, give each one its own short comment field beside it, so the person can say why for that question alone.",
+  "When a card is about another agent, link its session so the person can go there in one click: [label](https://herdr.invalid/v1/pane/<pane id>), from `herdr agent list`. Link another card with [[card-id]].",
+  "Put text the person should copy, such as a command or an approval sentence, in inline code or a fenced block, and the page lets the person copy it with a click.",
+  "When an action needs the person's own words in a session, post the sentence as an approval on the card instead of asking the person to type it there.",
+  "A card title is one line of plain text: no Markdown and no links. Name the thing there, as \"PR #93 — an empty list no longer looks like a success\". Put the link in `text`, or in a field label in the body: both read inline Markdown.",
+  "When the person answers a card, post this agent's response as a new card with `follows: \"<answered card id>\"`, not only as a message in the session, and follow up on any card the same way. The inbox links the two cards both ways, so the person reads the response beside the answer. There is no reply to a card.",
+  "Never ask for a secret, such as an API key, in a text field. Place the secret widget in the card body, `key = widget secret {\"name\": \"API_KEY\"}`, and card_post seals it for this session. For a secret a source on the person's computer already keeps, place `db = widget secret_access {\"name\": \"DATABASE_URL\", \"query\": {\"name\": \"DATABASE_URL\"}}`: card_post looks up its candidates, and the person grants one for a time. A line that places a widget belongs in body alone: the page draws text, the recommendation and a question's words as prose, so the inbox refuses a widget placed there rather than draw the line and no field.",
+  "Search earlier answers before you post, and never ask the same thing twice."
+]

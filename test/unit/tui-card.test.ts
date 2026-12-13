@@ -336,6 +336,21 @@ describe('a guidance card', () => {
     assert.doesNotMatch(shown, /− /);
   });
 
+  const release = card({
+    ...proposal,
+    broadcast: { message: 'A new release changes the default guidance.', from: 'release', against: 1, release: [
+      { version: 11, reason: 'Reason eleven.', edits: [{ old: 'Give two options.', new: 'Give two options.\nName the files.' }] },
+      { version: 12, reason: 'Reason twelve.', edits: [{ old: 'Use a table.', new: 'Use a small table.', state: 'missing' }] },
+    ] },
+  });
+
+  it('lists each changed passage of a release by version, and nothing else of the guidance', () => {
+    const shown = draw(release).text();
+    for (const part of [/Version 11/, /Reason eleven\./, /Name the files\./, /Version 12/, /Reason twelve\./, /Use a small table\./, /add it by hand/]) assert.match(shown, part);
+    assert.doesNotMatch(shown, /Lead with the goal|End with a recommendation|unchanged line/);
+    assert.ok(shown.indexOf('Version 11') < shown.indexOf('Version 12'), shown);
+  });
+
   it('lists only the agents online now, all ticked, with the count and the line about offline agents', () => {
     const presence: InboxState['presence'] = Object.fromEntries([
       ...Array.from({ length: 25 }, (_, i) => [`gone-${i}`, { agent: `gone-${i}`, online: false, lastSeen: 0 }]),

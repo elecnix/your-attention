@@ -1817,6 +1817,12 @@ export function TriagePushback({ card }) {
         : h('div', { className: 'field' }, 'No feedback from the agent on this one.'))));
 }
 
+// Why approving a release card leaves a passage alone.
+const PASSAGE_STATE = {
+  missing: 'You changed the old passage, so approving leaves it. To take this change, add it by hand.',
+  present: 'Your guidance already holds this, so approving leaves it.',
+};
+
 // The system card for new guidance: the proposal as a diff against the current guidance, the agents to send it to,
 // all of them at first, and the comment, which goes with the answer to the agent that proposed the text.
 export function BroadcastForm({ card, cards = [], presence = {}, guidance, onDone, onSkip, onDismiss }) {
@@ -1850,14 +1856,16 @@ export function BroadcastForm({ card, cards = [], presence = {}, guidance, onDon
   const current = guidance || b.base || { text: '', version: 0 };
   // A proposal of edits arrives with its text derived from the guidance stored now, so only a whole new text can miss
   // what was added since it was proposed.
-  const changed = !b.edits && !!(b.base && guidance && b.base.version !== guidance.version);
+  const changed = !b.edits && !b.release && !!(b.base && guidance && b.base.version !== guidance.version);
   const rows = guidanceDiff(current.text, b.text ?? current.text, changed ? b.base.text : undefined);
   const same = rows.filter((r) => r.kind === 'same').length;
   const matches = same === rows.length;
   // A copy of an edit proposal derived from an older version than the state holds is fetched again at once, and its
   // diff would show lines that approving keeps. A stale proposal changes nothing. Neither one draws a diff.
-  const behind = !!(b.edits && b.base && guidance && b.base.version !== guidance.version);
-  const noDiff = !!b.stale || behind;
+  // A release card says, per passage, what approving would do, so a copy checked against an older version waits too.
+  const behind = !!(guidance && (b.edits ? b.base && b.base.version !== guidance.version : b.release && b.against !== guidance.version));
+  // A release card lists its passages, and never the guidance around them.
+  const noDiff = !!b.stale || behind || !!b.release;
   // A failed answer keeps the comment and says why, so the person can send it again.
   async function send(choice) {
     setError(null);
@@ -1886,11 +1894,18 @@ export function BroadcastForm({ card, cards = [], presence = {}, guidance, onDon
       sign, r.words ? marked(r.words) : r.text, r.undone && h('span', { className: 'undone' }, ' (added after the proposal)')));
   }
   return h('div', { className: 'broadcast' },
-    h('div', { className: 'field' }, `${b.from ? `${agentName(b.from, cards, presence)} proposes` : 'Proposed'} changes to card guidance version ${current.version}`),
+    h('div', { className: 'field' }, `${b.release ? 'A release proposes' : b.from ? `${agentName(b.from, cards, presence)} proposes` : 'Proposed'} changes to card guidance version ${current.version}`),
     b.message && h('p', { className: 'broadcast-message' }, b.message),
     b.stale && h('div', { className: 'note warn' }, `This proposal no longer applies, because the guidance changed after the agent proposed it: ${b.stale}. Approving changes nothing, and the agent hears why.`),
     b.edits && !b.stale && h('div', { className: 'note' }, `The agent proposes ${b.edits.length === 1 ? 'one edit' : `${b.edits.length} edits`}. Approving applies ${b.edits.length === 1 ? 'it' : 'them'} to the guidance as it is then, so the rest of the text stays as it is.`),
-    !b.edits && h('div', { className: 'note' }, 'The agent proposes a whole new text: approving replaces every rule with it.'),
+    !b.edits && !b.release && h('div', { className: 'note' }, 'The agent proposes a whole new text: approving replaces every rule with it.'),
+    b.release && b.release.map((c) => h('section', { key: c.version, className: 'release' },
+      h('h4', null, `Version ${c.version}`),
+      h('p', null, c.reason),
+      c.edits.map((e, i) => h('div', { key: i, className: 'passage' },
+        h('blockquote', { className: 'passage-old' }, e.old),
+        h('div', { className: 'passage-new' }, e.new),
+        !behind && e.state && h('div', { className: 'note warn' }, PASSAGE_STATE[e.state]))))),
     changed && h('div', { className: 'note warn' }, `The guidance changed after the agent proposed this text: the proposal starts from version ${b.base.version}, and the guidance is now version ${guidance.version}. Approving replaces version ${guidance.version}, so it removes the lines marked as added after the proposal.`),
     behind && !b.stale && h('div', { className: 'note warn' }, `The guidance changed to version ${guidance.version} since this copy of the card. The diff shows again once the card is read against it, and Approve and send waits until then.`),
     !noDiff && h('div', { className: 'guidance-diff' }, matches && !whole ? h('div', { className: 'same-run' }, 'The proposal matches the current guidance.') : lines),
@@ -1907,7 +1922,7 @@ export function BroadcastForm({ card, cards = [], presence = {}, guidance, onDon
       }),
       h('span', { className: 'hint' }, 'Offline agents get the new guidance when they reconnect, or when they call card_guidance.')),
     h('div', { className: 'html-answer' },
-      h('label', null, 'Comment', h('textarea', { rows: 3, value: comment, placeholder: b.from ? 'Anything to tell the agent that proposed it?' : 'Anything to add?', onChange: (e) => { setComment(e.target.value); store.set(draftKey, e.target.value); } })),
+      h('label', null, 'Comment', h('textarea', { rows: 3, value: comment, placeholder: b.from && !b.release ? 'Anything to tell the agent that proposed it?' : 'Anything to add?', onChange: (e) => { setComment(e.target.value); store.set(draftKey, e.target.value); } })),
       h('div', { className: 'html-answer-actions' },
         // Approving waits until the diff of these edits shows, so the person never approves a change they did not see.
         h('button', { type: 'button', className: 'btn primary', disabled: behind && !b.stale, title: behind && !b.stale ? 'Wait for the diff against the current guidance' : undefined, onClick: () => send('approve') }, 'Approve and send'),
