@@ -844,6 +844,8 @@ export function App() {
   const refusal = async (res) => {
     const body = await res.json().catch(() => ({}));
     return body.error || `the inbox answered ${res.status}`;  };
+  // Send an answer. A request that gets no reply reads as one the inbox refused, so the card comes back with its draft.
+  const postAnswer = (id, body) => api(`${BASE}v1/cards/${id}/answer`, body).catch(() => Response.json({ error: 'the inbox did not answer. Try again in a moment' }, { status: 503 }));
   const open = (id) => { go(id); setFresh((f) => ({ ...f, [id]: false })); };
   // Dismiss closes the card without telling the agent, and the inbox keeps what the person had on screen as a draft that
   // only the owner reads. The card leaves the queue for Sent, as an answer does.
@@ -926,7 +928,7 @@ export function App() {
     const comments = readRemarks(c.id);
     // The secrets the person unchecked on this card go with the answer, which is the only thing that revokes them.
     const revokeSecrets = secretMarks[c.id] || [];
-    const res = await api(`${BASE}v1/cards/${c.id}/answer`, { values, comment, ...(comments.length ? { comments } : {}), version: c.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
+    const res = await postAnswer(c.id, { values, comment, ...(comments.length ? { comments } : {}), version: c.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
     // A refusal brings the card back, with its text and the reason, and the answers the person sends next still go.
     if (!res.ok) {
       const why = await refusal(res);
@@ -954,7 +956,7 @@ export function App() {
     const revokeSecrets = secretMarks[c.id] || [];
     // The remarks the card waited with travel with the late answer, as the answer draft does.
     const comments = readRemarks(c.id);
-    const res = await api(`${BASE}v1/cards/${c.id}/answer`, { values: { ...draft.values, ...sealed }, comment: draft.comment, ...(comments.length ? { comments } : {}), version: c.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
+    const res = await postAnswer(c.id, { values: { ...draft.values, ...sealed }, comment: draft.comment, ...(comments.length ? { comments } : {}), version: c.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
     if (!res.ok) return (await res.json().catch(() => ({}))).error || `the inbox answered ${res.status}`;
     clearPasted(c.id);
     forgetSecrets(c.id);
@@ -1196,7 +1198,7 @@ export function App() {
           const comments = readRemarks(current.id);
           // The card opens the next one now, as any other card does, and comes back if the inbox refuses.
           const entry = sendCard(current);
-          const res = await api(`${BASE}v1/cards/${current.id}/answer`, { values: { ...values, ...approvalValues(current, picksOf(current)) }, comment, ...(comments.length ? { comments } : {}), version: current.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
+          const res = await postAnswer(current.id, { values: { ...values, ...approvalValues(current, picksOf(current)) }, comment, ...(comments.length ? { comments } : {}), version: current.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
           if (!res.ok) { restore(current, entry, await refusal(res)); return false; }
           applyAnswer(current.id, await res.json().catch(() => null));
           sweepRef.current(stateRef.current, true, current.id);

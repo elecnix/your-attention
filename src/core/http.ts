@@ -143,6 +143,8 @@ export interface HandlerOptions {
   /** The files of this machine, which your own inbox serves for a card's file: links. `host` is this machine's name, as
    * a client puts it in a card's origin. A build with no file system has none, and GET /v1/cards/<id>/file answers 404. */
   localFiles?: { host: string; file(path: string, folder?: string): Promise<{ size: number; read(): Promise<Uint8Array<ArrayBuffer>> } | undefined> };
+  /** Where a request that failed inside the inbox leaves its cause, one line of JSON. The default is the console. */
+  log?: (line: string) => void;
 }
 
 /** The largest body each kind of route reads. A card post carries its files as data: URLs. */
@@ -215,6 +217,18 @@ function eventStream(start: (send: (event: string, data: unknown) => void, end: 
     },
   });
   return new Response(body, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' } });
+}
+
+/** The log line of a request that failed inside the inbox: what threw, and where. It leaves out every id, ticket and
+ * file name of the address, and the message of a parse error, which quotes the text the parser could not read. */
+function failureLine(ref: string, req: Request, e: unknown): string {
+  const [, a = '', b, c] = new URL(req.url).pathname.split('/').filter(Boolean);
+  const route = `/v1/${a}${b === undefined ? '' : '/:id'}${a === 'cards' && c !== undefined ? `/${c}` : ''}`;
+  const error = e instanceof Error ? e : undefined;
+  const message = error ? error.message : String(e);
+  // A stack starts with the message, so the frames are what follows it.
+  const frames = error?.stack?.slice(error.stack.indexOf(message) + message.length).split('\n').map((l) => l.trim()).filter((l) => l.startsWith('at ')).slice(0, 8) ?? [];
+  return JSON.stringify({ event: 'request-failed', ref, method: req.method, route, name: error?.name ?? typeof e, ...(error?.name === 'SyntaxError' ? {} : { message: message.slice(0, 500) }), at: frames.join(' | ') });
 }
 
 export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req: Request) => Promise<Response> {
@@ -896,6 +910,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
         }
         case 'answer': {
           owner();
+          if (!body || typeof body !== 'object' || Array.isArray(body)) throw new InboxError(400, 'an answer is a JSON object, with its values and its comment');
           const saved = await inbox.answer(b, {
             images: body['images'] as Parameters<Inbox['answer']>[1]['images'],
             values: body['values'] as Record<string, unknown> | undefined,
@@ -987,7 +1002,10 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     } catch (e) {
       if (e instanceof InboxError) return json({ error: e.message }, e.status, e.retryAfter ? { 'retry-after': String(e.retryAfter) } : {});
       if (e instanceof KeyNeeded) return keyNeeded();
-      return json({ error: 'internal error' }, 500);
+      const ref = randomId(4);
+      (options.log ?? ((line: string) => console.error(line)))(failureLine(ref, req, e));
+      // The page ends this with its own full stop. What threw stays in the log.
+      return json({ error: `the inbox failed and logged it as ${ref}. Try again in a moment` }, 500);
     }
   };
 }
