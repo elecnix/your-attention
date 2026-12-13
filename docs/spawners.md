@@ -51,6 +51,8 @@ This design keeps Bellwether's `resume-request` and every guard behind it ([elec
 
 Like any client, a spawner pairs ([DP38](../PRINCIPLES.md#dp38-every-client-proves-who-it-is-even-on-a-lan)), with `POST /v1/pair {name, role: "spawner", hosts, machines}`. Its `hosts` list names the hosts it asks to serve, at most 16, and `machines` lists at most 16 `{host, id}` pairs for the same machines. The person approves or denies the whole request on a pairing card that shows the name, the code, each host and each id. The token's record keeps the approved hosts and ids.
 
+A spawner that will also type approved sentences is a carrier, and pairs with `carrierKey` as well. The reference spawner does so with `pair --carrier`, and keeps the private key and the pinned passkey in `carrier.json`, mode 0600. Its `trust` command pins a passkey the page offered, after the person compares fingerprints ([SPEC.md, "Enrolling a carrier"](../SPEC.md#enrolling-a-carrier)). No inbox delivers an approval to a carrier yet.
+
 A spawner may declare fewer hosts when it connects, as when one of its machines is offline. It may never declare more. To serve another host, it pairs again. A compromised spawner cannot widen the hosts it serves without a card the person approves.
 
 On your own inbox, a spawner on the same machine reads `server.json` the way an agent does ([Which inbox a client uses](../AGENTS.md#which-inbox-a-client-uses)). It still pairs once for its own `spawner` token, because an `agent` token must never start a session.
