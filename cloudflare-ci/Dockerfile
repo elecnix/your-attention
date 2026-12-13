@@ -3,8 +3,9 @@
 FROM docker.io/cloudflare/sandbox:0.12.1@sha256:ea9b35e61c800eddbc4450fad333e5dd26033a06f7d36624388b0711bef9f8c5
 
 # The unit tier needs what a GitHub runner has: python3 (scripts/terminal-shot.sh), and a user that file modes bind,
-# because the sandbox runs commands as root. ci-run is that user's way in.
-RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/* \
+# because the sandbox runs commands as root. ci-run is that user's way in. tini is there to reap: PID 1 here is the
+# sandbox server, which leaves an orphaned process as a zombie, and a test that kills a process group then sees it alive.
+RUN apt-get update && apt-get install -y --no-install-recommends python3 tini && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home ci
 COPY --chmod=0755 ci-run.sh /usr/local/bin/ci-run
 

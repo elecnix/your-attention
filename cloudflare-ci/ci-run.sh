@@ -12,4 +12,5 @@ if ! as_ci git rev-parse -q --verify HEAD >/dev/null 2>&1; then
   as_ci git add -A
   as_ci git -c user.name=ci -c user.email=ci@localhost commit -qm 'CI checkout'
 fi
-exec runuser -u ci -- env HOME=/home/ci "$@"
+# tini as a subreaper takes the command's orphans and reaps them.
+exec tini -s -- runuser -u ci -- env HOME=/home/ci "$@"
