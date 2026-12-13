@@ -6,8 +6,8 @@ import { confirmOffer, offerFingerprint, pageSigned, receiveOffer, type CarrierT
 import { toB64url } from '../../src/core/passkey.ts';
 import { newSealKeys } from '../../src/core/sealed.ts';
 import { checkOwnPasskey, enrollmentFingerprint } from '../../web/approval-seal.js';
-import { credentialsGet, pinPage } from './approval-fixture.ts';
-import { FakeAuthenticator, ORIGIN } from './passkey-fixture.ts';
+import { credentialsGet, pinPage, type AssertOptions } from './approval-fixture.ts';
+import { FLAG_UP, FakeAuthenticator, ORIGIN } from './passkey-fixture.ts';
 
 const offerOf = async (auth: FakeAuthenticator): Promise<PasskeyOffer> => ({ credential: toB64url(auth.id), origin: ORIGIN, rpId: 'inbox.test', ...(await auth.pinned()) });
 
@@ -70,6 +70,13 @@ describe('the page', () => {
     await assert.rejects(pageCheck(r.auth, { ...r.offer, credential: attacker.offer.credential }, r.carrier), /does not hold/);
   });
 
+  it('shows none for a signature over other bytes than the record', async () => {
+    const r = await setup();
+    await assert.rejects(checkOwnPasskey(r.offer, r.carrier, {
+      sign: async (_bytes, passkey) => (await pinPage(credentialsGet(r.auth))).signEnrollment('other bytes', passkey),
+    }), /does not hold/);
+  });
+
   it('signs the enrollment prefix, never a bare hash or an approval challenge', async () => {
     const r = await setup();
     let asked = new Uint8Array();
@@ -111,6 +118,24 @@ describe('the carrier', () => {
       const trust = receiveOffer({}, { passkey, proof: sent.proof }, log);
       assert.equal(await pageSigned(trust.offered!, r.carrier), false);
       await assert.rejects(confirmOffer(trust, await offerFingerprint(passkey, r.carrier), r.carrier), /did not sign/);
+    }
+  });
+
+  it('refuses a proof with another signature or credential id, or from another origin, or with no user verification', async () => {
+    const r = await setup();
+    const { log } = logged();
+    const sent = await frame(r.auth, r.offer, r.carrier);
+    const again = await frame(r.auth, r.offer, r.carrier);
+    const signedWith = async (opts: AssertOptions) => (await checkOwnPasskey(r.offer, r.carrier, {
+      sign: async (bytes, passkey) => (await pinPage(credentialsGet(r.auth, opts))).signEnrollment(bytes, passkey),
+    })).proof;
+    const proofs: OfferProof[] = [
+      { ...sent.proof, signature: again.proof.signature }, { ...sent.proof, id: 'another' },
+      await signedWith({ origin: 'https://evil.test' }), await signedWith({ flags: FLAG_UP }),
+    ];
+    for (const proof of proofs) {
+      const trust = receiveOffer({}, { passkey: r.offer, proof }, log);
+      assert.equal(await pageSigned(trust.offered!, r.carrier), false);
     }
   });
 

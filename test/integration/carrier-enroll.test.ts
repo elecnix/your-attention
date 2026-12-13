@@ -10,6 +10,8 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { offerFingerprint, type PasskeyOffer } from '../../src/core/carrier-enroll.ts';
 import type { CreationOptions } from '../../src/core/passkey.ts';
 import { pinKey } from '../../src/core/pin.ts';
+import { spawnerSocket } from '../../src/core/spawners.ts';
+import { newSealKeys } from '../../src/core/sealed.ts';
 import { checkOwnPasskey } from '../../web/approval-seal.js';
 import { credentialsGet, pinPage } from '../unit/approval-fixture.ts';
 import { FakeAuthenticator } from '../unit/passkey-fixture.ts';
@@ -157,6 +159,27 @@ describe('enrolling the reference carrier', () => {
     assert.deepEqual(trust().pinned, pinned);
     assert.equal((await typed('yes\n')).code, 1);
     assert.deepEqual(trust().pinned, pinned);
+  });
+
+  it('answers 409 for a connected spawner that did not pair as a carrier', async () => {
+    const box = h.server.inbox;
+    const { token } = await box.createToken('plain', 'spawner', { hosts: ['hawthorne'] });
+    const frames: string[] = [];
+    const conn = spawnerSocket(box, 'plain-1', { send: (text: string) => { frames.push(text); }, close: () => {} }, { token: token.id, role: token.role });
+    await conn.message(JSON.stringify({ type: 'spawner-hello', protocol: 1, self: 'hawthorne', hosts: ['hawthorne'], harnesses: ['claude'], capabilities: ['resume'] }));
+    const [passkey] = await passkeys();
+    const proof = { id: 'x', clientDataJSON: 'x', authenticatorData: 'x', signature: 'x' };
+    assert.equal((await h.owner('POST', '/v1/spawners/plain-1/passkey', { passkey: passkey?.id, proof })).status, 409);
+    assert.ok(!frames.some((f) => f.includes('passkey-offer')));
+  });
+
+  it('pairs a carrier only for a spawner, and only with a public RSA key', async () => {
+    const ask = async (role: string, carrierKey: unknown) => (await fetch(`${h.server.url}/v1/pair`, { method: 'POST', body: JSON.stringify({ name: 'x', role, ...(role === 'spawner' ? { hosts: ['hawthorne'] } : {}), carrierKey }) })).status;
+    const ec = (await (await FakeAuthenticator.make()).pinned()).publicKey;
+    const { publicKey } = await newSealKeys();
+    for (const bad of [null, 'k', ec, { ...publicKey, d: 'private' }]) assert.equal(await ask('spawner', bad), 400);
+    assert.equal(await ask('agent', publicKey), 400);
+    assert.equal(await ask('spawner', publicKey), 201);
   });
 
   it('answers 404 for an unknown passkey or spawner, 400 without a proof, and 403 to an agent', async () => {
