@@ -14,13 +14,16 @@
   ],
   "durable_objects": { "bindings": [{ "name": "SANDBOX", "class_name": "CiSandbox" }] },
   "exports": { "CiSandbox": { "type": "durable-object", "storage": "sqlite" } },
-  "workflows": [{ "name": "your-attention-trial-ci", "binding": "CI_WORKFLOW", "class_name": "CI" }],
+  "workflows": [
+    { "name": "your-attention-trial-ci", "binding": "CI_WORKFLOW", "class_name": "CI" },
+    { "name": "your-attention-trial-measure", "binding": "MEASURE_WORKFLOW", "class_name": "Measure" }
+  ],
   "triggers": {
     "events": [
       {
         "type": "cf.artifacts.repo.pushed",
         "filter": { "namespace": "ya-ci-trial", "repo_name": "your-attention-trial" },
-        "targets": [{ "type": "workflow", "workflow_name": "your-attention-trial-ci" }]
+        "targets": [{ "type": "workflow", "workflow_name": "your-attention-trial-measure" }]
       }
     ]
   },
