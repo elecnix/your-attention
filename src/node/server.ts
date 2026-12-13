@@ -159,6 +159,8 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
   const usage = opts.telemetry ?? telemetryEnv();
   const handle = createHandler(inbox, {
     log: (line) => log(line),
+    // This log is the console of the person who owns the inbox.
+    logMessages: true,
     openOrigin: (card) => focusHerdrPane(card),
     focusSession: (href) => focusSessionLink(href),
     // Where a phone on the same network reaches this inbox, which the page's phone dialog reads.

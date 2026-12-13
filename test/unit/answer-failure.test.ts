@@ -1,6 +1,7 @@
 // An answer the inbox cannot take gets a 4xx with a sentence, and a request that fails inside the inbox leaves a log
 // line that names the cause. The card is an ask card with no body and no options, whose text holds file: links.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { describe, it } from 'node:test';
 import { createHandler } from '../../src/core/http.ts';
 import { Inbox } from '../../src/core/inbox.ts';
@@ -79,7 +80,7 @@ describe('an answer to an ask card with no body and file: links in its text', ()
     assert.doesNotMatch(res.body.error ?? '', /rows written/);
     assert.equal(logged.length, 1);
     const line = JSON.parse(logged[0]!) as Record<string, unknown>;
-    assert.deepEqual([line['event'], line['ref'], line['method'], line['route'], line['name'], line['message']], ['request-failed', ref, 'POST', '/v1/cards/:id/answer', 'Error', 'Exceeded allowed rows written']);
+    assert.deepEqual([line['event'], line['ref'], line['method'], line['route'], line['name'], line['message']], ['request-failed', ref, 'POST', '/v1/cards/:id/answer', 'Error', undefined]);
     assert.match(String(line['at']), /answer-failure\.test/);
     // The reference is random and can spell the card id, so only the route is searched for the id.
     assert.doesNotMatch(String(line['route']), /c1/);
@@ -88,11 +89,26 @@ describe('an answer to an ask card with no body and file: links in its text', ()
     assert.equal((await call('GET', '/v1/cards/c1')).body.answer, undefined);
   });
 
-  it('leaves the message of a parse error out of the log, since it quotes the text it could not read', async () => {
+  // The handler as the Worker builds it: whoever runs a hosted inbox reads its logs, and must not read its cards.
+  it('logs the length and the hash of the message, never its text', async () => {
     const { store, call, logged } = await setup();
-    store.failure = new SyntaxError('Unexpected token in "private words"');
-    assert.equal((await call('POST', '/v1/cards/c1/answer', {})).status, 500);
-    assert.doesNotMatch(logged[0]!, /private words/);
-    assert.equal((JSON.parse(logged[0]!) as { name: string }).name, 'SyntaxError');
+    const marker = 'planted-marker';
+    const changed = new Error(`${marker}\n    at ${marker} (card.ts:1:1)`);
+    void changed.stack;
+    changed.message = 'shorter';
+    for (const failure of [
+      new Error(`no card reads "${marker}"`),
+      new SyntaxError(`Unexpected token in "${marker}"`),
+      new Error(`first\n    at ${marker} (card.ts:1:1)`),
+      changed,
+    ]) {
+      store.failure = failure;
+      assert.equal((await call('POST', '/v1/cards/c1/answer', {})).status, 500);
+      const written = logged.at(-1)!;
+      assert.doesNotMatch(written, new RegExp(marker));
+      const line = JSON.parse(written) as Record<string, unknown>;
+      assert.equal('message' in line, false);
+      assert.deepEqual([line['name'], line['messageLength'], line['messageHash']], [failure.name, failure.message.length, createHash('sha256').update(failure.message).digest('hex').slice(0, 8)]);
+    }
   });
 });

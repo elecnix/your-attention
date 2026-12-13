@@ -1,6 +1,6 @@
 // The HTTP protocol, with fetch Request and Response only, so the same handler
 // runs on Node, Bun, Deno and Workers. SPEC.md lists each route.
-import { randomId } from './crypto.ts';
+import { randomId, sha256 } from './crypto.ts';
 import { shortHostName } from './spawners.ts';
 import { fileLinkPaths, folderFilePath } from './file-links.ts';
 import { parseSessionLink } from './session-link.ts';
@@ -145,6 +145,9 @@ export interface HandlerOptions {
   localFiles?: { host: string; file(path: string, folder?: string): Promise<{ size: number; read(): Promise<Uint8Array<ArrayBuffer>> } | undefined> };
   /** Where a request that failed inside the inbox leaves its cause, one line of JSON. The default is the console. */
   log?: (line: string) => void;
+  /** Whether that line carries the text of the error. Set it only where the log goes to the inbox's own owner. Without it
+   * the line carries the length and the hash of the message, since a message can quote a card. */
+  logMessages?: boolean;
 }
 
 /** The largest body each kind of route reads. A card post carries its files as data: URLs. */
@@ -220,15 +223,21 @@ function eventStream(start: (send: (event: string, data: unknown) => void, end: 
 }
 
 /** The log line of a request that failed inside the inbox: what threw, and where. It leaves out every id, ticket and
- * file name of the address, and the message of a parse error, which quotes the text the parser could not read. */
-function failureLine(ref: string, req: Request, e: unknown): string {
+ * file name of the address. `full` puts the message in it, and otherwise only its length and the start of its SHA-256. */
+async function failureLine(ref: string, req: Request, e: unknown, full: boolean): Promise<string> {
   const [, a = '', b, c] = new URL(req.url).pathname.split('/').filter(Boolean);
   const route = `/v1/${a}${b === undefined ? '' : '/:id'}${a === 'cards' && c !== undefined ? `/${c}` : ''}`;
   const error = e instanceof Error ? e : undefined;
   const message = error ? error.message : String(e);
-  // A stack starts with the message, so the frames are what follows it.
-  const frames = error?.stack?.slice(error.stack.indexOf(message) + message.length).split('\n').map((l) => l.trim()).filter((l) => l.startsWith('at ')).slice(0, 8) ?? [];
-  return JSON.stringify({ event: 'request-failed', ref, method: req.method, route, name: error?.name ?? typeof e, ...(error?.name === 'SyntaxError' ? {} : { message: message.slice(0, 500) }), at: frames.join(' | ') });
+  // A stack starts with the message, so the frames are what follows it. A stack that does not hold the message as it is
+  // now may hold an older one, so none of it is read.
+  const stack = error?.stack ?? '';
+  const found = stack.indexOf(message);
+  const end = message ? found + message.length : 0;
+  const after = found >= 0 && (!message || end === stack.length || stack[end] === '\n') ? stack.slice(end) : '';
+  const frames = after.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('at ')).slice(0, 8);
+  const said = full ? { message } : { messageLength: message.length, messageHash: (await sha256(message)).slice(0, 8) };
+  return JSON.stringify({ event: 'request-failed', ref, method: req.method, route, name: error?.name ?? typeof e, ...said, at: frames.join(' | ') });
 }
 
 export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req: Request) => Promise<Response> {
@@ -1003,7 +1012,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       if (e instanceof InboxError) return json({ error: e.message }, e.status, e.retryAfter ? { 'retry-after': String(e.retryAfter) } : {});
       if (e instanceof KeyNeeded) return keyNeeded();
       const ref = randomId(4);
-      (options.log ?? ((line: string) => console.error(line)))(failureLine(ref, req, e));
+      (options.log ?? ((line: string) => console.error(line)))(await failureLine(ref, req, e, options.logMessages === true));
       // The page ends this with its own full stop. What threw stays in the log.
       return json({ error: `the inbox failed and logged it as ${ref}. Try again in a moment` }, 500);
     }
