@@ -74,12 +74,14 @@ async function holds({ alg, publicKey }, assertion, challenge) {
 }
 
 /** The fingerprint to show for `passkey` and the carrier of `carrierKey`, once the person's passkey proved it holds that
- * public key. `sign(bytes, passkey)` is pin.js's signEnrollment. */
+ * public key, with that proof for the carrier. `sign(bytes, passkey)` is pin.js's signEnrollment. */
 export async function checkOwnPasskey(passkey, carrierKey, { sign }) {
   const bytes = await enrollment(passkey, carrierKey);
   const assertion = await sign(bytes, passkey);
-  if (!(await holds(passkey, assertion, await enrollChallenge(bytes)).catch(() => false))) {
+  if (assertion.id !== passkey.credential || !(await holds(passkey, assertion, await enrollChallenge(bytes)).catch(() => false))) {
     throw new Error('Your passkey does not hold the public key the inbox names for it, so this page shows no fingerprint. Do not confirm anything on the carrier.');
   }
-  return fingerprintOf(bytes);
+  const r = assertion.response;
+  const proof = { id: assertion.id, clientDataJSON: b64url(r.clientDataJSON), authenticatorData: b64url(r.authenticatorData), signature: b64url(r.signature) };
+  return { fingerprint: await fingerprintOf(bytes), proof };
 }

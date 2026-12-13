@@ -23,4 +23,4 @@ export function checkOwnPasskey(
   passkey: EnrolledPasskey,
   carrierKey: JsonWebKey,
   opts: { sign: (bytes: string, passkey: PagePasskey) => Promise<PageAssertion> },
-): Promise<string>;
+): Promise<{ fingerprint: string; proof: { id: string; clientDataJSON: string; authenticatorData: string; signature: string } }>;
