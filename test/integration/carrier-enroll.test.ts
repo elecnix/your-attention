@@ -86,8 +86,9 @@ before(async () => {
   pairing.stderr?.on('data', (d) => { out += String(d); });
   const card = await until(async () => (await h.stored()).cards.find((c) => c.id.startsWith('pair-')), 30_000, () => `the pairing card; the carrier said: ${out}`);
   assert.match(card.text ?? '', /sentences you approve/);
-  const fingerprint = /key fingerprint ([0-9a-f-]+)/.exec(out)?.[1];
-  assert.ok(fingerprint && card.text?.includes(fingerprint), `the card shows the fingerprint the carrier printed: ${out}`);
+  // The card can reach the inbox before the carrier has read the answer to its request and printed the code.
+  const fingerprint = await until(() => /key fingerprint ([0-9a-f-]+)\./.exec(out)?.[1], 10_000, () => `the printed fingerprint; the carrier said: ${out}`);
+  assert.ok(card.text?.includes(fingerprint), `the card shows the fingerprint the carrier printed: ${out}`);
   await h.owner('POST', `/v1/cards/${card.id}/answer`, { values: { choice: 'approve' } });
   await new Promise((r) => pairing.once('exit', r));
 
