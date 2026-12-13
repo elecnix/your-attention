@@ -18,18 +18,36 @@ export const credentialsGet = (auth: FakeAuthenticator, opts: AssertOptions = {}
   return { id: a.id, response: { clientDataJSON: fromB64url(a.clientDataJSON, 'c').buffer, authenticatorData: fromB64url(a.authenticatorData, 'a').buffer, signature: fromB64url(a.signature, 's').buffer } };
 };
 
-/** web/pin.js on a stand-in browser: its inbox answers `answer`, and its passkey is `get`. */
+/** web/pin.js on a stand-in browser: its inbox answers `answer`, and its passkey is `get`. The browser globals exist
+ * only while a function of the page runs, because the unit tests share one process. */
 export async function pinPage(get: (o: { publicKey: { challenge: Uint8Array; rpId: string } }) => unknown, answer: (path: string, body: string) => unknown = () => ({})) {
-  const g = globalThis as unknown as Record<string, unknown>;
-  g['location'] = { pathname: '/', href: 'https://inbox.test/', origin: ORIGIN };
-  g['document'] = { visibilityState: 'hidden', addEventListener: () => {} };
-  g['window'] = { __OpenUI: { React: { createElement: () => null } }, PublicKeyCredential: true, addEventListener: () => {}, fetch: () => Promise.reject(new Error('unused')) };
-  g['fetch'] = async (path: string, init: { body: string }) => Response.json(answer(path, init.body));
-  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { credentials: { create: () => null, get } } });
+  const stubs: Record<string, unknown> = {
+    location: { pathname: '/', href: 'https://inbox.test/', origin: ORIGIN },
+    document: { visibilityState: 'hidden', addEventListener: () => {} },
+    window: { __OpenUI: { React: { createElement: () => null } }, PublicKeyCredential: true, addEventListener: () => {}, fetch: () => Promise.reject(new Error('unused')) },
+    fetch: async (path: string, init: { body: string }) => Response.json(answer(path, init.body)),
+    navigator: { credentials: { create: () => null, get } },
+  };
+  const inBrowser = async <T>(run: () => Promise<T>): Promise<T> => {
+    const before = Object.keys(stubs).map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
+    for (const [name, value] of Object.entries(stubs)) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+    try {
+      return await run();
+    } finally {
+      for (const [name, descriptor] of before) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else delete (globalThis as unknown as Record<string, unknown>)[name];
+      }
+    }
+  };
   const module = '../../web/pin.js';
-  return (await import(module)) as {
+  const page = await inBrowser(async () => (await import(module)) as {
     passkeyUnlock: () => Promise<{ status: number; body: { error?: string } }>;
     signApprovalPayload: (payload: string, passkey: { credential: string; rpId: string }) => Promise<PageAssertion>;
+  });
+  return {
+    passkeyUnlock: () => inBrowser(() => page.passkeyUnlock()),
+    signApprovalPayload: (payload: string, passkey: { credential: string; rpId: string }) => inBrowser(() => page.signApprovalPayload(payload, passkey)),
   };
 }
 

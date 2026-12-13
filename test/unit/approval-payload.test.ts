@@ -42,9 +42,8 @@ describe('a sealed approval', () => {
   it('asks the passkey to verify the person, for the pinned credential alone', async () => {
     const r = await setup();
     let asked: Record<string, unknown> = {};
-    const page = await pinPage((o) => { asked = o.publicKey as unknown as Record<string, unknown>; return new Promise(() => {}); });
-    void page.signApprovalPayload('{}', r.passkey);
-    await new Promise((done) => setTimeout(done, 20));
+    const page = await pinPage((o) => { asked = o.publicKey as unknown as Record<string, unknown>; throw new Error('seen'); });
+    await assert.rejects(page.signApprovalPayload('{}', r.passkey), /seen/);
     assert.equal(asked['userVerification'], 'required');
     assert.equal(asked['rpId'], 'inbox.test');
     assert.equal((asked['allowCredentials'] as unknown[]).length, 1);
@@ -77,9 +76,8 @@ describe('a sealed approval', () => {
   it('signs 59 bytes: the approval prefix, a zero byte and the hash of the payload', async () => {
     const r = await setup();
     let asked = new Uint8Array();
-    const page = await pinPage((o) => { asked = new Uint8Array(o.publicKey.challenge); return new Promise(() => {}); });
-    void page.signApprovalPayload('{}', r.passkey);
-    await new Promise((done) => setTimeout(done, 20));
+    const page = await pinPage((o) => { asked = new Uint8Array(o.publicKey.challenge); throw new Error('seen'); });
+    await assert.rejects(page.signApprovalPayload('{}', r.passkey), /seen/);
     const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('{}')));
     assert.equal(asked.length, 59);
     assert.equal(new TextDecoder().decode(asked.subarray(0, 27)), 'your-attention approval v1\0');
