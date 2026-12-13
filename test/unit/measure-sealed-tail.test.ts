@@ -36,7 +36,8 @@ async function until(done: () => boolean): Promise<void> {
   for (let i = 0; i < 100 && !done(); i++) await delay(50);
 }
 
-describe('the tail of the staging Worker', () => {
+// The workflow runs on Ubuntu. The stand-in wrangler is a script with a shebang, in a process group, and Windows has neither.
+describe('the tail of the staging Worker', { skip: process.platform === 'win32' }, () => {
   before(() => {
     fs.mkdirSync(temp, { recursive: true });
     fs.writeFileSync(path.join(dir, 'wrangler.jsonc'), fs.readFileSync(new URL('../../wrangler.jsonc', import.meta.url)));
