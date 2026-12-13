@@ -42,6 +42,16 @@ describe('a hostile inbox', () => {
     }
   });
 
+  it('gets no approval out of a registration: a signature of type webauthn.create is refused', async () => {
+    // The inbox also chooses the challenge of navigator.credentials.create, so a self-attestation could carry the
+    // approval challenge of a payload it wrote. This one is worse than a browser can give, since it is signed with the
+    // pinned key and a registration signs with its new one.
+    const r = await setup();
+    const forged = JSON.stringify({ card: PLACE.card, carrier: r.carrier, expiresAt: r.clock.at + 60_000, index: 0, nonce: 'AAAAAAAAAAAAAAAAAAAAAA', pane: PLACE.pane, text: 'I authorize this session to do what the inbox wrote.', version: PLACE.version });
+    const sealed = await r.envelope(forged, { type: 'webauthn.create' });
+    await assert.rejects(openApproval(sealed, r.pins, { expected: PLACE, nonces: r.nonces, now: r.now }), (e: unknown) => e instanceof PayloadRefusal && /webauthn\.get/.test(e.message));
+  });
+
   it('finds one call that signs and one that makes a credential in the whole page', () => {
     const web = new URL('../../web/', import.meta.url);
     const calls = fs.readdirSync(web).filter((f) => f.endsWith('.js')).flatMap((f) => (fs.readFileSync(new URL(f, web), 'utf8').match(/navigator\.credentials\.(get|create)\(/g) ?? []).map((c) => `${f} ${c}`));
