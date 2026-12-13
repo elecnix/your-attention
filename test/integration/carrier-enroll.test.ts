@@ -176,6 +176,31 @@ describe('enrolling the reference carrier', () => {
     await until(() => !trust().offered, 10_000, () => `the offer to reach the carrier; its log: ${log}`);
   });
 
+  it('keeps an offer that arrives while `trust` waits for the answer', async () => {
+    // Back to a carrier that pinned nothing, so `trust` asks about the person's own passkey.
+    fs.writeFileSync(path.join(home, 'carrier.json'), JSON.stringify({ ...file<object>('carrier.json'), trust: {} }), { mode: 0o600 });
+    substitute = undefined;
+    const { res, passkey } = await offer();
+    assert.equal(res.status, 200);
+    await until(() => trust().offered, 10_000, () => `the offer; carrier log: ${log}`);
+    const child = run('trust');
+    let out = '';
+    child.stdout?.on('data', (d) => { out += String(d); });
+    child.stderr?.on('data', (d) => { out += String(d); });
+    const closed = new Promise<number | null>((r) => child.once('close', r));
+    try {
+      await until(() => out.includes('Type yes'), 10_000, () => `the question; trust said: ${out}`);
+      substitute = (await (await FakeAuthenticator.make()).pinned()).publicKey;
+      const later = substitute.x;
+      await offer();
+      await until(() => trust().offered?.publicKey.x === later, 10_000, () => `the later offer; carrier log: ${log}`);
+      child.stdin?.end('yes\n');
+      assert.equal(await closed, 0, out);
+      assert.equal(trust().pinned?.publicKey.x, passkey.publicKey.x);
+      assert.equal(trust().offered?.publicKey.x, later);
+    } finally { child.kill(); }
+  });
+
   it('stays up and logs it when carrier.json cannot be written', async () => {
     substitute = undefined;
     // A folder where the carrier writes its next copy makes that write fail.

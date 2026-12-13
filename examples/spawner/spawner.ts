@@ -198,7 +198,10 @@ async function trust(): Promise<void> {
   const answer = await Promise.race([lines.question('Does the page show the same fingerprint? Type yes to pin it: '), closed]);
   lines.close();
   if (answer.trim() !== 'yes') throw new Error('nothing is pinned');
-  writePrivate(CARRIER, { ...kept, trust: await confirmOffer(kept.trust, fingerprint, kept.key.publicKey) });
+  const confirmed = await confirmOffer(kept.trust, fingerprint, kept.key.publicKey);
+  // `run` may have kept another offer while the question waited, so take what waits now against the new pin.
+  const { proof, ...passkey } = carrier()?.trust.offered ?? offer;
+  writePrivate(CARRIER, { ...kept, trust: receiveOffer(confirmed, { passkey, proof }, (line) => console.error(line)) });
   console.log('Pinned.');
 }
 
