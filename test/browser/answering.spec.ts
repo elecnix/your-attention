@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { Storage } from '../../src/core/storage.ts';
 import type { Card, NewCard } from '../../src/core/types.ts';
 import { SecretRequests } from '../../src/integrations/secrets.ts';
-import { startInbox, type TestInbox } from './inbox.ts';
+import { startInbox, type TestInbox, htmlCardFrame } from './inbox.ts';
 
 let inbox: TestInbox;
 test.beforeAll(async () => { inbox = await startInbox(); });
@@ -272,7 +272,7 @@ test('an HTML card stays hidden until the owner allows it, then answers from its
   await expect(page.locator('.note.warn')).toContainText('can open a page in a new tab');
   await page.getByRole('button', { name: 'Always show HTML cards' }).click();
   expect(await page.locator('iframe.html-card').getAttribute('srcdoc')).toContain("default-src 'none'");
-  const frame = page.frameLocator('iframe.html-card');
+  const frame = await htmlCardFrame(page);
   await frame.locator('#b').click();
   await expect.poll(async () => (await inbox.state()).answers['html']?.values).toEqual({ colour: 'blue' });
 });
@@ -286,7 +286,7 @@ test('a link in an HTML card opens in a new tab', async ({ page, context }) => {
   const show = page.getByRole('button', { name: 'Show this card' });
   if (await show.isVisible()) await show.click();
   const opened = context.waitForEvent('page');
-  await page.frameLocator('iframe.html-card').locator('#l').click();
+  await (await htmlCardFrame(page)).locator('#l').click();
   const tab = await opened;
   await tab.waitForLoadState();
   expect(tab.url()).toBe('https://example.com/pr/12');
@@ -317,7 +317,7 @@ test('an HTML card ends with the page comment box: Send answer collects the fram
   const heard = inbox.listen('s-html-footer');
   await inbox.open(page);
   await page.locator('.q', { hasText: 'Footer on an HTML card' }).click();
-  const frame = page.frameLocator('iframe.html-card');
+  const frame = await htmlCardFrame(page);
   await frame.locator('input[value=large]').check();
   await frame.locator('input[value=tests]').check();
   await frame.locator('input[name=ticket]').fill('T-9');
@@ -328,7 +328,7 @@ test('an HTML card ends with the page comment box: Send answer collects the fram
   expect(first?.type === 'answer' && [first.answer.values, first.answer.comment]).toEqual([{ size: 'large', extras: ['tests'], ticket: 'T-9' }, 'Large, with tests.']);
   await page.locator('.q', { hasText: 'Second HTML card' }).click();
   await page.locator('.html-answer textarea').fill('Sent from inside.');
-  await page.frameLocator('iframe.html-card').locator('#own').click();
+  await (await htmlCardFrame(page)).locator('#own').click();
   await expect.poll(() => heard.events.filter((e) => e.type === 'answer').length).toBe(2);
   const second = heard.events.filter((e) => e.type === 'answer')[1];
   expect(second?.type === 'answer' && [second.answer.values, second.answer.comment]).toEqual([{ size: 'small' }, 'Sent from inside.']);
