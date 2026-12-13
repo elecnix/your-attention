@@ -179,7 +179,8 @@ const carrier = (): Carrier | undefined => readJson<Carrier | undefined>(CARRIER
 function offered(frame: unknown): void {
   const kept = carrier();
   if (!kept) { console.error('ignored a passkey offer: this spawner did not pair with --carrier'); return; }
-  writePrivate(CARRIER, { ...kept, trust: receiveOffer(kept.trust, frame, (line) => console.error(line)) });
+  // A write that fails costs this offer, which the person sends again, and not the spawner.
+  try { writePrivate(CARRIER, { ...kept, trust: receiveOffer(kept.trust, frame, (line) => console.error(line)) }); } catch (e) { console.error(`could not keep a passkey offer: ${(e as Error).message}`); }
 }
 
 /** Show the offered passkey's fingerprint, and pin it once the person says the page shows the same one. */

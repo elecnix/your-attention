@@ -171,6 +171,18 @@ describe('enrolling the reference carrier', () => {
     try { assert.equal((await offer()).res.status, 200); } finally { box.storageFull = full; }
   });
 
+  it('stays up and logs it when carrier.json cannot be written', async () => {
+    substitute = undefined;
+    // A folder where the carrier writes its next copy makes that write fail.
+    const next = path.join(home, `carrier.json.${carrier.pid}`);
+    fs.mkdirSync(next);
+    try {
+      assert.equal((await offer()).res.status, 200);
+      await until(() => log.includes('could not keep a passkey offer'), 10_000, () => `the failed write; carrier log: ${log}`);
+      assert.equal(carrier.exitCode, null);
+    } finally { fs.rmdirSync(next); }
+  });
+
   it('answers 409 for a connected spawner that did not pair as a carrier', async () => {
     const box = h.server.inbox;
     const { token } = await box.createToken('plain', 'spawner', { hosts: ['hawthorne'] });
