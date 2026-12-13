@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { expect, type Page } from '@playwright/test';
+import { expect, type FrameLocator, type Page } from '@playwright/test';
 import { Client } from '../../src/client.ts';
 import type { TypingClient } from '../../src/core/inbox.ts';
 import type { PreviewClient } from '../../src/core/previews.ts';
@@ -11,6 +11,15 @@ import type { PrivilegedRunner } from '../../src/core/privileged.ts';
 import type { Storage } from '../../src/core/storage.ts';
 import type { AgentEvent, Answer, Card, Origin, Presence } from '../../src/core/types.ts';
 import { serve, type RunningServer } from '../../src/node/server.ts';
+
+/** The HTML card's frame, once it has painted. Chromium drops a click on a sandboxed frame before its first paint, and
+ * Playwright does not wait for that paint, so wait here before a click inside the card. */
+export async function htmlCardFrame(page: Page): Promise<FrameLocator> {
+  await page.locator('iframe.html-card').scrollIntoViewIfNeeded();
+  const frame = page.frameLocator('iframe.html-card');
+  await frame.locator('body').evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  return frame;
+}
 
 /** Open the dialog that the button of that name in the bar opens, and return it once its content shows. */
 export async function openDialog(page: Page, name: string) {
