@@ -187,9 +187,10 @@ async function trust(): Promise<void> {
   const kept = carrier();
   const offer = kept?.trust.offered;
   if (!kept || !offer) throw new Error('no passkey waits for a confirmation: send one from the Passkeys panel of the page, while `run` is connected');
+  // Checked first, so the terminal shows no fingerprint of a record the passkey never signed.
+  if (!await pageSigned(offer, kept.key.publicKey)) throw new Error('your passkey did not sign this offer for this carrier, so nothing is pinned');
   const fingerprint = await offerFingerprint(offer, kept.key.publicKey);
   console.log(`The inbox offers a passkey of ${offer.origin}${kept.trust.pinned ? ', in place of the one pinned here' : ''}.\nIts fingerprint here: ${fingerprint}`);
-  if (!await pageSigned(offer, kept.key.publicKey)) throw new Error('your passkey did not sign this offer for this carrier, so nothing is pinned');
   const lines = createInterface({ input: process.stdin, output: process.stdout });
   // A closed input answers nothing, which is a no.
   const closed = new Promise<string>((r) => lines.once('close', () => r('')));

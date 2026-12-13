@@ -15,7 +15,7 @@ import { newSealKeys } from '../../src/core/sealed.ts';
 import { checkOwnPasskey } from '../../web/approval-seal.js';
 import { credentialsGet, pinPage } from '../unit/approval-fixture.ts';
 import { FakeAuthenticator } from '../unit/passkey-fixture.ts';
-import { ROOT, start, until, type Harness } from './harness.ts';
+import { ROOT, spawnerRows, start, until, type Harness } from './harness.ts';
 
 const SPAWNER = path.join(ROOT, 'examples', 'spawner', 'spawner.ts');
 
@@ -36,7 +36,7 @@ const run = (...args: string[]) => spawn(process.execPath, ['--disable-warning=E
 const file = <T>(name: string): T => JSON.parse(fs.readFileSync(path.join(home, name), 'utf8')) as T;
 interface Kept { trust: { pinned?: PasskeyOffer; offered?: PasskeyOffer } }
 const trust = () => file<Kept>('carrier.json').trust;
-const spawners = async () => ((await (await h.owner('GET', '/v1/spawners')).json()) as { spawners: { id: string; connected: boolean; carrierKey?: JsonWebKey }[] }).spawners;
+const spawners = () => spawnerRows<{ id: string; connected: boolean; carrierKey?: JsonWebKey }>(h);
 const passkeys = async () => ((await (await h.owner('GET', '/v1/passkeys')).json()) as { passkeys: (PasskeyOffer & { id: string })[] }).passkeys;
 
 /** Run the `trust` command as the person would, and give it what they type. */
@@ -46,7 +46,7 @@ async function typed(answer: string): Promise<{ code: number | null; out: string
   child.stdout?.on('data', (d) => { out += String(d); });
   child.stderr?.on('data', (d) => { out += String(d); });
   child.stdin?.end(answer);
-  const code = await new Promise<number | null>((r) => child.once('exit', r));
+  const code = await new Promise<number | null>((r) => child.once('close', r));
   return { code, out };
 }
 
@@ -135,6 +135,7 @@ describe('enrolling the reference carrier', () => {
     assert.equal(code, 1, out);
     assert.match(out, /did not sign this offer/);
     assert.ok(!out.includes(fingerprint), 'the terminal shows another fingerprint than the page');
+    assert.doesNotMatch(out, /fingerprint here/i, 'no fingerprint to compare for a record the passkey never signed');
     assert.equal(trust().pinned, undefined);
   });
 
@@ -160,6 +161,14 @@ describe('enrolling the reference carrier', () => {
     assert.deepEqual(trust().pinned, pinned);
     assert.equal((await typed('yes\n')).code, 1);
     assert.deepEqual(trust().pinned, pinned);
+  });
+
+  it('sends a passkey from a full inbox, since the offer stores nothing', async () => {
+    substitute = undefined;
+    const box = h.server.inbox;
+    const full = box.storageFull;
+    box.storageFull = () => true;
+    try { assert.equal((await offer()).res.status, 200); } finally { box.storageFull = full; }
   });
 
   it('answers 409 for a connected spawner that did not pair as a carrier', async () => {

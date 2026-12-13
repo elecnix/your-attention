@@ -215,6 +215,9 @@ export function record(h: Harness, client: Client, agent: string, signal?: Abort
   };
 }
 
+/** The spawners the owner reads at GET /v1/spawners. */
+export const spawnerRows = async <T>(h: Harness): Promise<T[]> => ((await (await h.owner('GET', '/v1/spawners')).json()) as { spawners: T[] }).spawners;
+
 /** Wait until `check` returns a value, or fail after `ms`, saying what it waited for. A wait names its condition with
  * `what` when a test's reader would not recognize it from the check alone, and the check's own source stands in when it
  * does, so a bare "timed out" never names nothing. When `what` is a function, the timeout calls it, so it can quote a log

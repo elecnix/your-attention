@@ -95,11 +95,14 @@ export async function passkeyEnrol(current, label) {
   return send('POST', 'v1/passkeys', { clientDataJSON: b64url(r.clientDataJSON), attestationObject: b64url(r.attestationObject), transports: typeof r.getTransports === 'function' ? r.getTransports() : [], label, current });
 }
 
-/** The passkeys enrolled at this inbox, as the owner's route lists them. */
-const passkeyList = () => fetch(`${BASE}v1/passkeys`).then((r) => (r.ok ? r.json() : null)).then((d) => (d && d.passkeys) || null, () => null);
+/** One list of an owner's route, or null when the inbox did not answer with it. */
+const ownerList = (route, key) => fetch(`${BASE}v1/${route}`).then((r) => (r.ok ? r.json() : null)).then((d) => (d && d[key]) || null, () => null);
+
+/** The passkeys enrolled at this inbox. */
+const passkeyList = () => ownerList('passkeys', 'passkeys');
 
 /** The carriers paired with this inbox: the spawners whose pairing card the person approved with a key. */
-const carrierList = () => fetch(`${BASE}v1/spawners`).then((r) => (r.ok ? r.json() : null)).then((d) => ((d && d.spawners) || []).filter((s) => s.carrierKey), () => []);
+const carrierList = () => ownerList('spawners', 'spawners').then((list) => (list || []).filter((s) => s.carrierKey));
 
 // A loopback, private network or .local address means a computer runs the inbox, and its CLI resets the PIN.
 const LAPTOP = /^(localhost|127(\.\d{1,3}){3}|\[::1\]|10(\.\d{1,3}){3}|192\.168(\.\d{1,3}){2}|172\.(1[6-9]|2\d|3[01])(\.\d{1,3}){2}|\[f[cd][0-9a-f:]*\]|\[fe80:[0-9a-f:]*\]|[\w-]+\.local)$/i;

@@ -58,17 +58,13 @@ describe('the page', () => {
 
   // The inbox gives the page the public key. A changed database could give the page and the carrier one key of its own,
   // and the two fingerprints would match.
-  it('shows none for a public key the person\'s passkey does not hold', async () => {
-    const r = await setup();
-    const attacker = await setup();
-    await assert.rejects(pageCheck(r.auth, { ...r.offer, publicKey: attacker.offer.publicKey }, r.carrier), /does not hold/);
-  });
-
-  it('shows none for a credential id other than the one that signed', async () => {
-    const r = await setup();
-    const attacker = await setup();
-    await assert.rejects(pageCheck(r.auth, { ...r.offer, credential: attacker.offer.credential }, r.carrier), /does not hold/);
-  });
+  for (const [what, field] of [['a public key the person\'s passkey does not hold', 'publicKey'], ['a credential id other than the one that signed', 'credential']] as const) {
+    it(`shows none for ${what}`, async () => {
+      const r = await setup();
+      const attacker = await setup();
+      await assert.rejects(pageCheck(r.auth, { ...r.offer, [field]: attacker.offer[field] }, r.carrier), /does not hold/);
+    });
+  }
 
   it('shows none for a signature over other bytes than the record', async () => {
     const r = await setup();
