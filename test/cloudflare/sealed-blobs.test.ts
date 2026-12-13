@@ -30,6 +30,15 @@ function bucket(objects: Map<string, { bytes: Uint8Array; type: string }>) {
   return { bucket: b, puts };
 }
 
+test('a deployment with no files binding fails where the bucket is handed over, and names the binding', () => {
+  const store = { sealed: true, filesPending: () => true, filesDone: () => {}, openKeys: () => ({ sealFile: async (_at: string, plain: Uint8Array) => plain }) };
+  // A Worker whose configuration has no r2_buckets line passes an undefined FILES to the object that holds the files.
+  assert.throws(
+    () => new SealedBlobs(undefined as never, 'i/x', store as never),
+    (err: unknown) => err instanceof Error && /FILES binding is required/.test(err.message),
+  );
+});
+
 /** The world the sweep tests start from: one plaintext file at `i/x/a`, a fake bucket over it, and a store whose file
  * flag starts pending. `duringWrite` answers the upload that arrives while the sweep runs, as the text the file then
  * holds, and the conditional write it answers for fails and leaves the newer bytes in place; null lets the write
