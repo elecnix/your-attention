@@ -188,6 +188,28 @@ test('a pairing approved in the terminal client brings the key, sealed to the se
   }
 });
 
+test('a re-pairing without a key keeps the key the pairing file already held for that inbox', async () => {
+  const approver = await sealedStub({ key: KEY });
+  approver.locked = false;
+  const m = machine({ 'client.json': { url: approver.url, token: 'old-token', key: KEY } });
+  const child = spawn(process.execPath, [...CLI, 'pair', approver.url, '--name', 'again'], { env: m.env, stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    let out = '';
+    child.stdout.on('data', (c: Buffer) => { out += c.toString(); });
+    const exited = new Promise<number | null>((r) => child.on('close', r));
+    const [id] = await until(() => [...approver.pairings.entries()].find(([, p]) => p.name === 'again'), 10_000, 'the pairing request');
+    await new InboxApi({ url: approver.url, token: 'owner' }).post(`/v1/cards/pair-${id}/answer`, { values: { choice: 'approve' }, comment: '' });
+    assert.equal(await exited, 0, out);
+    const saved = m.file('client.json');
+    assert.equal(saved['token'], `token-${id}`, 'the new token replaced the old one');
+    assert.equal(saved['key'], KEY, 'the key the inbox already had stays');
+  } finally {
+    child?.kill('SIGTERM');
+    await approver.close();
+    m.done();
+  }
+});
+
 test('a pairing approved without the key brings the token alone, and the session says how to get the key', async () => {
   const approver = await sealedStub({ key: KEY });
   approver.locked = false;
@@ -249,7 +271,10 @@ test('a wait that fails still ends the pairing child, so its pipes never hold th
   }
   // What matters is that `close` arrives, so no pipe is left holding the test: Windows ends a killed child with a null
   // code and no signal, so there the fact of the close is the whole assertion, and elsewhere the signal is read as well.
-  const closed = await Promise.race([exited.then(() => 'closed' as const), new Promise<'waiting'>((r) => setTimeout(() => r('waiting'), 8_000))]);
+  let timer: NodeJS.Timeout | undefined;
+  const closed = await Promise.race([exited.then(() => 'closed' as const), new Promise<'waiting'>((r) => { timer = setTimeout(() => r('waiting'), 8_000); })]);
+  // The timer that lost is cleared, so it cannot hold the process open after the test.
+  if (timer !== undefined) clearTimeout(timer);
   assert.equal(closed, 'closed', 'the child ended with the test, so its pipes let go');
   if (process.platform !== 'win32') assert.equal((await exited).signal, 'SIGTERM');
 });

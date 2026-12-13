@@ -873,8 +873,17 @@ switch (command) {
     process.once('SIGINT', () => stop.abort());
     // An owner pairing gets a file of its own, so it never replaces the agent pairing the agents on this machine use.
     const file = path.join(homeDir(), values.role === 'owner' ? 'owner.json' : 'client.json');
-    // The token and the key go to disk in one write, before the pairing counts as done.
-    const save = (p: { token: string; id?: string; key?: string }): void => writePrivate(file, JSON.stringify({ url, token: p.token, id: p.id, ...(p.key ? { key: p.key } : {}) }));
+    // The token and the key go to disk in one write, before the pairing counts as done. An approval that brings no key
+    // keeps the one this file already held for the same inbox: a new token does not change the inbox's key.
+    const save = (p: { token: string; id?: string; key?: string }): void => {
+      let held: string | undefined;
+      try {
+        const before = JSON.parse(fs.readFileSync(file, 'utf8')) as { url?: unknown; key?: unknown };
+        if (typeof before.url === 'string' && before.url.replace(/\/$/, '') === url && isInboxKey(before.key)) held = before.key;
+      } catch { /* no pairing yet */ }
+      const key = p.key ?? held;
+      writePrivate(file, JSON.stringify({ url, token: p.token, id: p.id, ...(key ? { key } : {}) }));
+    };
     const p = await pairWithInbox(url, { name: values.name, role: values.role }, { say: (line) => console.log(line), save, signal: stop.signal }).catch((e: Error) => fail(stop.signal.aborted ? 'Stopped before the pairing finished.' : e.message));
     console.log(p.key ? `Paired. The token and the inbox's key are in ${file}.` : `Paired. The token is in ${file}.`);
     if (p.sealed && !p.key) console.log('This inbox is sealed and its approval sent no key, so run `your-attention login` and paste the inbox\'s full address from a device that has it.');
