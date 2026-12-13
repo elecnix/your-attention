@@ -30,55 +30,54 @@ function bucket(objects: Map<string, { bytes: Uint8Array; type: string }>) {
   return { bucket: b, puts };
 }
 
-test('the file sweep leaves a file deleted while it read it deleted', async () => {
-  const objects = new Map([['i/x/a', { bytes: new TextEncoder().encode('hello'), type: 'text/plain' }]]);
-  const { bucket: b, puts } = bucket(objects);
-  let pending = true;
-  const store = { sealed: true, filesPending: () => pending, filesDone: () => { pending = false; }, openKeys: () => ({ sealFile: async (_at: string, plain: Uint8Array) => plain }) };
-  const blobs = new SealedBlobs(b, 'i/x', store as never);
-  // The person deletes the file between the sweep's read and its write, which is the gap the guard closes.
-  const get = b.get.bind(b);
-  b.get = async (key: string) => { const obj = await get(key); if (obj) await b.delete(key); return obj; };
-  await blobs.sealExisting();
-  assert.equal(objects.has('i/x/a'), false, 'the sweep wrote back a file that had been deleted');
-  assert.deepEqual(puts, []);
-});
-
-test('the file sweep seals bytes that landed while it sealed', async () => {
+/** The world the sweep tests start from: one plaintext file at `i/x/a`, a fake bucket over it, and a store whose file
+ * flag starts pending. `duringWrite` answers the upload that arrives while the sweep runs, as the text the file then
+ * holds, and the conditional write it answers for fails and leaves the newer bytes in place; null lets the write
+ * through. */
+function blobWorld(duringWrite: (key: string, attempt: number) => string | null) {
   const enc = new TextEncoder();
   const dec = new TextDecoder();
   const objects = new Map([['i/x/a', { bytes: enc.encode('first'), type: 'text/plain' }]]);
-  const { bucket: b } = bucket(objects);
-  let swaps = 1;
+  const { bucket: b, puts } = bucket(objects);
   const put = b.put.bind(b);
-  // An upload lands between the sweep's read and its conditional write, which fails the etag and writes nothing.
+  let attempts = 0;
   b.put = async (key, value, options) => {
-    if (options.onlyIf && swaps-- > 0) { objects.set(key, { bytes: enc.encode('second'), type: 'text/plain' }); return null; }
+    const arriving = options.onlyIf ? duringWrite(key, attempts++) : null;
+    if (arriving !== null) { objects.set(key, { bytes: enc.encode(arriving), type: 'text/plain' }); return null; }
     return put(key, value, options);
   };
   let pending = true;
   const store = { sealed: true, filesPending: () => pending, filesDone: () => { pending = false; }, openKeys: () => ({ sealFile: async (_at: string, plain: Uint8Array) => plain }) };
-  await new SealedBlobs(b, 'i/x', store as never).sealExisting();
-  const left = objects.get('i/x/a')!;
+  return { objects, b, puts, dec, pending: () => pending, sealExisting: () => new SealedBlobs(b, 'i/x', store as never).sealExisting() };
+}
+
+test('the file sweep leaves a file deleted while it read it deleted', async () => {
+  const world = blobWorld(() => null);
+  // The person deletes the file between the sweep's read and its write, which is the gap the guard closes.
+  const b = world.b;
+  const get = b.get.bind(b);
+  b.get = async (key: string) => { const obj = await get(key); if (obj) await b.delete(key); return obj; };
+  await world.sealExisting();
+  assert.equal(world.objects.has('i/x/a'), false, 'the sweep wrote back a file that had been deleted');
+  assert.deepEqual(world.puts, []);
+});
+
+test('the file sweep seals bytes that landed while it sealed', async () => {
+  let swaps = 1;
+  // An upload lands between the sweep's read and its conditional write, which fails the etag and writes nothing.
+  const world = blobWorld(() => (swaps-- > 0 ? 'second' : null));
+  await world.sealExisting();
+  const left = world.objects.get('i/x/a')!;
   assert.equal(left.type, SEALED_FILE_TYPE, 'the newer bytes were left unsealed');
   // The fake seals by returning its input, so the bytes are the object's own content type and then the newer bytes.
-  assert.equal(dec.decode(left.bytes), 'text/plain\nsecond');
-  assert.equal(pending, false);
+  assert.equal(world.dec.decode(left.bytes), 'text/plain\nsecond');
+  assert.equal(world.pending(), false);
 });
 
 test('the file sweep leaves the files pending when one keeps changing', async () => {
-  const enc = new TextEncoder();
-  const objects = new Map([['i/x/a', { bytes: enc.encode('first'), type: 'text/plain' }]]);
-  const { bucket: b } = bucket(objects);
-  const put = b.put.bind(b);
   // Every conditional write fails, as a file that is uploaded again at each attempt would make it.
-  b.put = async (key, value, options) => {
-    if (options.onlyIf) { objects.set(key, { bytes: enc.encode(`upload ${Math.random()}`), type: 'text/plain' }); return null; }
-    return put(key, value, options);
-  };
-  let pending = true;
-  const store = { sealed: true, filesPending: () => pending, filesDone: () => { pending = false; }, openKeys: () => ({ sealFile: async (_at: string, plain: Uint8Array) => plain }) };
-  await new SealedBlobs(b, 'i/x', store as never).sealExisting();
-  assert.equal(pending, true, 'the sweep marked the files done while one is still plaintext');
-  assert.equal(objects.get('i/x/a')!.type, 'text/plain');
+  const world = blobWorld(() => `upload ${Math.random()}`);
+  await world.sealExisting();
+  assert.equal(world.pending(), true, 'the sweep marked the files done while one is still plaintext');
+  assert.equal(world.objects.get('i/x/a')!.type, 'text/plain');
 });

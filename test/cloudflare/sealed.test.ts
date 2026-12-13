@@ -1,7 +1,7 @@
 // A sealed hosted inbox: the key routes, the locked state, what storage holds, and what a locked inbox still does.
 // "Hibernation" builds a new object on the same storage, which is how the object forgets the key.
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { describe, it, type TestContext } from 'node:test';
 import { FakeSocket, call, init, openSocket, runtime, storedPages, type Fault } from './object-harness.ts';
 import { encodeKey, parseInboxKey } from '../../src/core/store-seal.ts';
 import { RowKeys } from '../../src/cloudflare/row-seal.ts';
@@ -77,6 +77,22 @@ async function sealed(extra: Record<string, unknown> = {}, opts: Parameters<type
   const owner = await init(obj);
   assert.equal((await call(obj, 'POST', '/v1/key', owner, { key })).status, 204);
   return { rt, obj, owner, key };
+}
+
+/** The world every locked purge retry test starts from: a sealed inbox holding one card, `old`, that the owner cleared
+ * long ago, with the clock past the purge window and the purge's own delete failing. The fault goes into the list the
+ * harness matches each statement against, so the test's next `alarm()` is the one that meets the failure. */
+async function duePurge(t: TestContext) {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
+  const faults: Fault[] = [];
+  const { rt, obj: open, owner } = await sealed({}, { faults });
+  await call(open, 'POST', '/v1/cards', owner, { id: 'old', agent: 's1', title: 'cleared long ago', options: [{ id: 'o1', label: 'Yes' }] });
+  await call(open, 'POST', '/v1/cards/old/answer', owner, { values: { choice: 'o1' } });
+  assert.equal((await call(open, 'POST', '/v1/archive', owner)).status, 200);
+  t.mock.timers.setTime(1_000_000_000 + PURGE_AFTER_MS + 1);
+  // The purge cannot remove the card's record, so its deadline survives the run.
+  faults.push({ sql: /^DELETE FROM docs WHERE collection = \? AND id = \?/, bound: ['cleared', 'old'] });
+  return rt;
 }
 
 describe('a sealed hosted inbox', () => {
@@ -275,17 +291,8 @@ describe('a sealed hosted inbox', () => {
   });
 
   it('retries a locked purge that did not clear after a minute, not after the floor', async (t) => {
-    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
-    const faults: Fault[] = [];
-    const { rt, obj: first, owner, key } = await sealed({}, { faults });
-    await call(first, 'POST', '/v1/cards', owner, { id: 'old', agent: 's1', title: 'cleared long ago', options: [{ id: 'o1', label: 'Yes' }] });
-    await call(first, 'POST', '/v1/cards/old/answer', owner, { values: { choice: 'o1' } });
-    assert.equal((await call(first, 'POST', '/v1/archive', owner)).status, 200);
-    t.mock.timers.setTime(1_000_000_000 + PURGE_AFTER_MS + 1);
-    const obj = rt.make();
-    // The purge cannot remove the card's record, so its deadline survives the run.
-    faults.push({ sql: /^DELETE FROM docs WHERE collection = \? AND id = \?/, bound: ['cleared', 'old'] });
-    await obj.alarm();
+    const rt = await duePurge(t);
+    await rt.make().alarm();
     const at = rt.alarm();
     assert.ok(at !== undefined && at >= Date.now() + 60_000, `the next alarm is ${at === undefined ? 'missing' : `${(at - Date.now()) / 1000} s away`}`);
   });
@@ -315,15 +322,8 @@ describe('a sealed hosted inbox', () => {
   });
 
   it('keeps a locked purge retry through a request, rather than re-arming it at the floor', async (t) => {
-    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
-    const faults: Fault[] = [];
-    const { rt, obj: first, owner } = await sealed({}, { faults });
-    await call(first, 'POST', '/v1/cards', owner, { id: 'old', agent: 's1', title: 'cleared long ago', options: [{ id: 'o1', label: 'Yes' }] });
-    await call(first, 'POST', '/v1/cards/old/answer', owner, { values: { choice: 'o1' } });
-    assert.equal((await call(first, 'POST', '/v1/archive', owner)).status, 200);
-    t.mock.timers.setTime(1_000_000_000 + PURGE_AFTER_MS + 1);
+    const rt = await duePurge(t);
     const obj = rt.make();
-    faults.push({ sql: /^DELETE FROM docs WHERE collection = \? AND id = \?/, bound: ['cleared', 'old'] });
     await obj.alarm();
     const armed = rt.alarm();
     assert.ok(armed !== undefined && armed >= Date.now() + 60_000);
@@ -333,15 +333,8 @@ describe('a sealed hosted inbox', () => {
   });
 
   it('keeps a locked purge retry across an eviction, so a wake after it still waits a minute', async (t) => {
-    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
-    const faults: Fault[] = [];
-    const { rt, obj: first, owner } = await sealed({}, { faults });
-    await call(first, 'POST', '/v1/cards', owner, { id: 'old', agent: 's1', title: 'cleared long ago', options: [{ id: 'o1', label: 'Yes' }] });
-    await call(first, 'POST', '/v1/cards/old/answer', owner, { values: { choice: 'o1' } });
-    assert.equal((await call(first, 'POST', '/v1/archive', owner)).status, 200);
-    t.mock.timers.setTime(1_000_000_000 + PURGE_AFTER_MS + 1);
+    const rt = await duePurge(t);
     let obj = rt.make();
-    faults.push({ sql: /^DELETE FROM docs WHERE collection = \? AND id = \?/, bound: ['cleared', 'old'] });
     await obj.alarm();
     assert.ok(rt.alarm() !== undefined && rt.alarm()! >= Date.now() + 60_000);
     // The object hibernates between the failed run and the request, so nothing of that run is in memory any more.
@@ -377,14 +370,7 @@ describe('a sealed hosted inbox', () => {
   });
 
   it('keeps the same retry while a locked client keeps asking', async (t) => {
-    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000 });
-    const faults: Fault[] = [];
-    const { rt, obj: first, owner } = await sealed({}, { faults });
-    await call(first, 'POST', '/v1/cards', owner, { id: 'old', agent: 's1', title: 'cleared long ago', options: [{ id: 'o1', label: 'Yes' }] });
-    await call(first, 'POST', '/v1/cards/old/answer', owner, { values: { choice: 'o1' } });
-    assert.equal((await call(first, 'POST', '/v1/archive', owner)).status, 200);
-    t.mock.timers.setTime(1_000_000_000 + PURGE_AFTER_MS + 1);
-    faults.push({ sql: /^DELETE FROM docs WHERE collection = \? AND id = \?/, bound: ['cleared', 'old'] });
+    const rt = await duePurge(t);
     await rt.make().alarm();
     const armed = rt.alarm();
     assert.ok(armed !== undefined && armed >= Date.now() + 60_000);
