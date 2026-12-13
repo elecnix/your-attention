@@ -85,6 +85,8 @@ export async function sealedStub(opts: { key: string; sealed?: boolean; relockAf
     if (route === '/v1/info' && !opts.upstream) return json(res, 200, { name: 'your-attention', kind: 'hosted', id: opts.id ?? 'stub', sealed, locked: stub.locked });
     if (route === '/v1/key/open' && req.method === 'POST') {
       if (!sealed) return json(res, 409, { error: 'this inbox is not sealed' });
+      // The key opens the inbox only for a caller that sends its token: the real inbox answers 401 without one.
+      if (!req.headers.authorization) return json(res, 401, { error: 'pair first: POST /v1/pair' });
       // A token the inbox no longer takes opens nothing, as after an address change that paired it again.
       if (opts.openToken !== undefined && req.headers.authorization !== `Bearer ${opts.openToken}`) return json(res, 401, { error: 'unknown token' });
       const parsed = parseObject(body);

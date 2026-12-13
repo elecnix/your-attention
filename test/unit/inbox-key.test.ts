@@ -247,11 +247,26 @@ test('login with an owner token refuses another inbox that owns owner.json, and 
   }
 });
 
+test('a key on the open buys nothing without the token: the stand-in refuses it as the inbox does', async () => {
+  const stub = await sealedStub({ key: KEY });
+  try {
+    stub.locked = false;
+    const noToken = await fetch(`${stub.url}/v1/key/open`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key: KEY }) });
+    assert.equal(noToken.status, 401);
+    await noToken.body?.cancel();
+    const withToken = await fetch(`${stub.url}/v1/key/open`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer agent-token' }, body: JSON.stringify({ key: KEY }) });
+    assert.equal(withToken.status, 204);
+    await withToken.body?.cancel();
+  } finally {
+    await stub.close();
+  }
+});
+
 test('a request whose body parses to null gets a refusal, never a handler that stops answering', async () => {
   const stub = await sealedStub({ key: KEY });
   try {
     stub.locked = false;
-    const res = await fetch(`${stub.url}/v1/key/open`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: 'null' });
+    const res = await fetch(`${stub.url}/v1/key/open`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer agent-token' }, body: 'null' });
     assert.equal(res.status, 400);
     await res.body?.cancel();
   } finally {

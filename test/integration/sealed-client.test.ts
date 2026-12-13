@@ -214,9 +214,12 @@ test('a stream aborted while it reads whether the inbox is locked opens no socke
 test('an inbox that is not sealed works with no key, and gets none', async () => {
   const plain = await sealedStub({ key: KEY, sealed: false, upstream: h.server.url });
   try {
-    const c = new Client({ url: plain.url, token: h.agentToken, key: KEY });
+    // No key at all: an inbox that is not sealed never asks for one.
+    const c = new Client({ url: plain.url, token: h.agentToken });
     await c.post({ agent: 'plain', title: 'Plain?' });
+    assert.deepEqual(await c.list(), await c.list(), 'a read works too');
     assert.ok(plain.calls.every((x) => !(x.body ?? '').includes(KEY)));
+    assert.equal(plain.calls.some((x) => x.route === '/v1/key/open'), false, 'nothing tried to open it');
   } finally {
     await plain.close();
   }
