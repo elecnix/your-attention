@@ -1,4 +1,4 @@
-// The Cloudflare calls of the staging measurement (#534): make and delete its KV namespace and its Worker, and read the
+// The Cloudflare calls of the staging measurement (#534): make and delete its KV namespace, R2 bucket and Worker, and read the
 // plan and the CPU limit the deploy got. Each takes `fetch`, so a unit test answers for the API. Every delete refuses a
 // name that does not start with your-attention-measure-, and a name that is not found counts as already deleted.
 import { assertStagingName, STAGING_PREFIX } from './measure-sealed-lib.ts';
@@ -65,6 +65,46 @@ export async function deleteNamespace(a: Account, title: string): Promise<string
   return `the KV namespace ${title}`;
 }
 
+export async function createBucket(a: Account, name: string): Promise<void> {
+  assertStagingName(name);
+  const r = await api(a, 'POST', '/r2/buckets', JSON.stringify({ name }));
+  if (r.status !== 200) fail('creating the R2 bucket', r);
+}
+
+/** Empties and deletes the bucket a run made. R2 refuses to delete a bucket that still holds an object. */
+export async function deleteBucket(a: Account, name: string): Promise<string> {
+  assertStagingName(name);
+  const objects = `/r2/buckets/${name}/objects`;
+  let cursor = '';
+  do {
+    const page = await api(a, 'GET', cursor ? `${objects}?cursor=${encodeURIComponent(cursor)}` : objects);
+    if (page.status === 404) return `no R2 bucket ${name}, already gone`;
+    if (page.status !== 200) fail('listing the objects of the R2 bucket', page);
+    for (const o of (page.json?.result ?? []) as { key: string }[]) {
+      const r = await api(a, 'DELETE', `${objects}/${encodeURIComponent(o.key)}`);
+      if (r.status !== 200 && r.status !== 404) fail('deleting an object of the R2 bucket', r);
+    }
+    cursor = page.json?.result_info?.is_truncated ? String(page.json.result_info.cursor) : '';
+  } while (cursor);
+  const r = await api(a, 'DELETE', `/r2/buckets/${name}`);
+  if (r.status === 404) return `no R2 bucket ${name}, already gone`;
+  if (r.status !== 200) fail('deleting the R2 bucket', r);
+  return `the R2 bucket ${name}`;
+}
+
+/** The names of the account's buckets that start with the measurement's prefix. */
+async function stagingBuckets(a: Account): Promise<string[]> {
+  const names: string[] = [];
+  let cursor = '';
+  do {
+    const r = await api(a, 'GET', `/r2/buckets?per_page=1000${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+    if (r.status !== 200) fail('listing R2 buckets', r);
+    names.push(...((r.json?.result?.buckets ?? []) as { name?: string }[]).map((b) => b.name ?? ''));
+    cursor = String(r.json?.result_info?.cursor ?? '');
+  } while (cursor);
+  return names.filter((n) => n.startsWith(STAGING_PREFIX));
+}
+
 /** Deletes the Worker, which takes its Durable Object namespace and their storage with it. */
 export async function deleteWorker(a: Account, name: string): Promise<string> {
   assertStagingName(name);
@@ -103,12 +143,13 @@ export async function sweep(a: Account): Promise<{ deleted: string[]; left: stri
   const names = new Set<string>([
     ...((scripts.json?.result ?? []) as { id?: string }[]).map((s) => s.id ?? ''),
     ...(spaces as { title?: string }[]).map((n) => n.title ?? ''),
+    ...await stagingBuckets(a),
   ].filter((n) => n.startsWith(STAGING_PREFIX)));
   const deleted: string[] = [];
   const left: string[] = [];
   for (const name of names) {
     try { assertStagingName(name); } catch { left.push(name); continue; }
-    deleted.push(await deleteWorker(a, name), await deleteNamespace(a, name));
+    deleted.push(await deleteWorker(a, name), await deleteBucket(a, name), await deleteNamespace(a, name));
   }
   return { deleted: deleted.filter((d) => !/already gone/.test(d)), left };
 }

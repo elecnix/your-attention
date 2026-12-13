@@ -128,6 +128,13 @@ describe('the generated file', () => {
       assert.throws(() => assertGeneratedConfig(JSON.stringify(bad), prod), /refusing|names|binds/, JSON.stringify(bad));
     }
   });
+  it('passes a bucket of the run\'s own, and refuses any other bucket', () => {
+    const bucket = (b: object) => JSON.stringify({ ...staging, r2_buckets: [{ binding: 'FILES', ...b }] });
+    assertGeneratedConfig(bucket({ bucket_name: 'your-attention-measure-12' }), prod);
+    for (const bad of [{ bucket_name: 'your-attention-files' }, { bucket_name: 'your-attention-measure-13' }, { bucket_name: 'your-attention-measure-123' }, { bucket_name: 'your-attention-measure-12-files' }, { bucket_name: 'your-attention-measure-12', preview_bucket_name: 'shared' }]) {
+      assert.throws(() => assertGeneratedConfig(bucket(bad), prod), /names|binds/, JSON.stringify(bad));
+    }
+  });
   it('refuses a main or an assets directory that points into a checkout of the ref', () => {
     for (const bad of [{ ...staging, main: 'src/cloudflare/worker.ts' }, { ...staging, main: '../target/dist/worker.js' }, { ...staging, assets: { directory: '.cloudflare/assets' } }]) {
       assert.throws(() => assertGeneratedConfig(JSON.stringify(bad), prod), /main|assets/, JSON.stringify(bad));
@@ -356,6 +363,15 @@ describe('the end of the run', () => {
     assert.match(finish, /needs: \[build, socket, measure\]/);
     assert.match(finish, /\n {4}if: always\(\)/);
     assert.deepEqual(commands(finish).match(/node scripts\/measure-sealed\.ts [\w-]+/g), ['node scripts/measure-sealed.ts judge', 'node scripts/measure-sealed.ts teardown']);
+  });
+  it('ends the tail, then uploads what it wrote, then deletes the Worker, each after a failed step too', () => {
+    const steps = stepsOf(job('measure'));
+    const at = [/measure-sealed\.ts tail-stop/, /upload-artifact@[\s\S]*name: socket-tail-[\s\S]*path: \$\{\{ runner\.temp \}\}\/tail-out/, /measure-sealed\.ts teardown/]
+      .map((pattern) => steps.findIndex((s) => pattern.test(commands(s))));
+    assert.ok(at.every((i) => i >= 0), `a step is missing: ${at}`);
+    assert.deepEqual(at, [...at].sort((a, b) => a - b), 'tail-stop, upload, teardown');
+    for (const i of at) assert.match(commands(steps[i]!), /(^|\n)\s*if: always\(\)/, steps[i]!.split('\n')[0]);
+    before(job('measure'), 'measure-sealed.ts tail-start', 'name: seal the socket inbox');
   });
   it('also tears down as the last step of measure, under always(), since a cancelled run may never reach finish', () => {
     const steps = stepsOf(job('measure'));

@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { cpuLimit, createNamespace, deleteNamespace, deleteWorker, plan, sweep, type Account } from '../../scripts/measure-sealed-cf.ts';
+import { cpuLimit, createBucket, createNamespace, deleteBucket, deleteNamespace, deleteWorker, plan, sweep, type Account } from '../../scripts/measure-sealed-cf.ts';
 
 function account(answer: (method: string, url: string) => { status: number; body?: unknown }) {
-  const calls: { method: string; url: string }[] = [];
+  const calls: { method: string; url: string; body?: unknown }[] = [];
   const a: Account = {
     accountId: 'acct', token: 'tok',
     fetch: (async (input: string | URL | Request, init?: RequestInit) => {
       const method = init?.method ?? 'GET';
-      calls.push({ method, url: String(input) });
+      calls.push({ method, url: String(input), ...(init?.body === undefined ? {} : { body: init.body }) });
       const r = answer(method, String(input));
       return new Response(JSON.stringify(r.body ?? {}), { status: r.status });
     }) as typeof fetch,
@@ -48,6 +48,41 @@ describe('deleting', () => {
     const { a, calls } = account((m) => (m === 'GET' ? { status: 200, body: { result: [{ id: 'p', title: 'prod' }, { id: 'm', title: 'your-attention-measure-7' }] } } : { status: 200 }));
     await deleteNamespace(a, 'your-attention-measure-7');
     assert.deepEqual(calls.filter((c) => c.method === 'DELETE').map((c) => c.url.split('/').pop()), ['m']);
+  });
+});
+
+describe('the R2 bucket of a run', () => {
+  const name = 'your-attention-measure-7';
+  it('is made and deleted only under the measurement\'s own name', async () => {
+    const { a, calls } = account(() => ({ status: 200 }));
+    for (const other of ['your-attention-files', 'your-attention-measure-', 'your-attention-measure-7/../x']) {
+      await assert.rejects(createBucket(a, other), /refusing/, other);
+      await assert.rejects(deleteBucket(a, other), /refusing/, other);
+    }
+    assert.equal(calls.length, 0);
+    await createBucket(a, name);
+    assert.deepEqual(calls.map((c) => [c.method, c.url.split('/accounts/acct')[1], c.body]), [['POST', '/r2/buckets', JSON.stringify({ name })]]);
+  });
+  it('is emptied over every page before it is deleted', async () => {
+    const { a, calls } = account((m, u) => {
+      if (m !== 'GET') return { status: 200 };
+      return u.includes('cursor=next') ? { status: 200, body: { result: [{ key: 'c' }] } } : { status: 200, body: { result: [{ key: 'in/a b' }, { key: 'b' }], result_info: { is_truncated: true, cursor: 'next' } } };
+    });
+    assert.equal(await deleteBucket(a, name), `the R2 bucket ${name}`);
+    assert.deepEqual(calls.filter((c) => c.method === 'DELETE').map((c) => c.url.split('/r2/buckets/')[1]), [`${name}/objects/in%2Fa%20b`, `${name}/objects/b`, `${name}/objects/c`, name]);
+  });
+  it('counts as already gone when it is not there, and fails with Cloudflare\'s own words otherwise', async () => {
+    assert.match(await deleteBucket(account(() => ({ status: 404 })).a, name), /already gone/);
+    await assert.rejects(createBucket(account(() => ({ status: 403, body: { errors: [{ message: 'no R2' }] } })).a, name), /creating the R2 bucket answered 403: no R2/);
+  });
+  it('is swept when it is all that an earlier run left', async () => {
+    const { a, calls } = account((m, u) => {
+      if (m === 'GET' && u.includes('/r2/buckets?')) return { status: 200, body: { result: { buckets: [{ name: 'your-attention-files' }, { name }] } } };
+      if (m === 'GET' && u.includes('/settings')) return { status: 404 };
+      return { status: m === 'DELETE' && u.includes('/workers/') ? 404 : 200, body: { result: [] } };
+    });
+    assert.deepEqual(await sweep(a), { deleted: [`the R2 bucket ${name}`], left: [] });
+    assert.ok(!calls.some((c) => c.url.includes('your-attention-files')));
   });
 });
 
