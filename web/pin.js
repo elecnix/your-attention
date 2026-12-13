@@ -2,7 +2,7 @@
 // prompt that offers to set a PIN, and the controls to change it or lock the tab.
 import { BASE, J, h, unlockToken } from './env.js';
 import { newPinKey, pinKey } from './pin-key.js';
-import { approvalChallenge } from './approval-seal.js';
+import { approvalChallenge, enrollChallenge } from './approval-seal.js';
 
 const { React } = window.__OpenUI;
 
@@ -44,6 +44,11 @@ const askPasskey = (challenge, { rpId, timeout, userVerification, allowCredentia
 
 /** The signature of a sealed approval, over a challenge made here from the payload bytes, never one the inbox sent. */
 export const signApprovalPayload = async (payload, { credential, rpId, transports }) => askPasskey(await approvalChallenge(payload), {
+  rpId, timeout: 60_000, userVerification: 'required', allowCredentials: [{ id: credential, transports }],
+});
+
+/** The proof that this person's passkey holds the key a carrier is about to pin, over its own challenge form. */
+export const signEnrollment = async (bytes, { credential, rpId, transports }) => askPasskey(await enrollChallenge(bytes), {
   rpId, timeout: 60_000, userVerification: 'required', allowCredentials: [{ id: credential, transports }],
 });
 
