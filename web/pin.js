@@ -1,5 +1,5 @@
 // The PIN of the inbox, on the page: the screen that unlocks a new tab, the
-// prompt that offers to set a PIN, and the controls to change it or lock the tab.
+// prompt that offers to set a PIN, the forms that change it and enrol a passkey, and the request that locks the tab.
 import { BASE, J, h, unlockToken } from './env.js';
 import { newPinKey, pinKey } from './pin-key.js';
 import { approvalChallenge, checkOwnPasskey, enrollChallenge } from './approval-seal.js';
@@ -181,7 +181,7 @@ export function PinUnlock({ onUnlocked }) {
 }
 
 /** Set a PIN, or change it with the current one. `offer` adds Skip and Never ask again, for an inbox that has none. */
-export function PinForm({ set, offer, onDone, onSkip, onNever, onBusy = () => {} }) {
+export function PinForm({ set, offer, onDone, onSkip, onNever, onBusy = () => {}, className = 'usage-notice pin-form' }) {
   const [current, setCurrent] = React.useState('');
   const [pin, setPin] = React.useState('');
   const [again, setAgain] = React.useState('');
@@ -205,7 +205,7 @@ export function PinForm({ set, offer, onDone, onSkip, onNever, onBusy = () => {}
     if (r.body.unlock) unlockToken.set(r.body.unlock);
     onDone();
   };
-  return h('form', { className: 'usage-notice pin-form', 'aria-label': set ? 'Change the PIN' : 'Set a PIN', onSubmit: submit },
+  return h('form', { className, 'aria-label': set ? 'Change the PIN' : 'Set a PIN', onSubmit: submit },
     h('p', null, set
       ? 'Change the PIN of this inbox. Every other tab types the new PIN.'
       : 'Protect this inbox with a PIN. Anyone who gets its address or a sign-in link can answer your agents\' cards. With a PIN, each new tab asks for it first.'),
@@ -224,7 +224,7 @@ export function PinForm({ set, offer, onDone, onSkip, onNever, onBusy = () => {}
 
 /** The passkeys of this inbox: the ones enrolled, and a way to add one on this browser. Adding asks for the current
  * PIN, because a credential outlives the tab it was made on. */
-export function PasskeyForm({ onClose, host = location.hostname }) {
+export function PasskeyForm({ onClose, host = location.hostname, className = 'usage-notice pin-form' }) {
   const [current, setCurrent] = React.useState('');
   const [label, setLabel] = React.useState('This browser');
   const [list, setList] = React.useState(null);
@@ -290,7 +290,7 @@ export function PasskeyForm({ onClose, host = location.hostname }) {
     setNote('That passkey is gone. Its device types the PIN from now on.');
     load();
   };
-  return h('form', { className: 'usage-notice pin-form', 'aria-label': 'Passkeys', onSubmit: add },
+  return h('form', { className, 'aria-label': 'Passkeys', onSubmit: add },
     h('p', null, 'A passkey opens a tab of this inbox after your fingerprint or face, on this browser and on the others you enrol. It never replaces the PIN: a lost device types the PIN, or resets it on the computer that runs the inbox.'),
     list === null && !error && h('p', { className: 'muted' }, 'Reading the passkeys…'),
     list && !list.length && h('p', { className: 'pin-help' }, 'This inbox holds no passkey yet.'),
@@ -315,16 +315,6 @@ export function PasskeyForm({ onClose, host = location.hostname }) {
           ? 'This address is an IP address, and a passkey belongs to a domain. Open the inbox at its name, such as localhost or an https address.'
           : 'This browser has no passkey support. Use a browser with WebAuthn, at localhost or an https address.'),
       h('button', { type: 'button', className: 'btn', onClick: onClose }, 'Close')));
-}
-
-/** At the foot of the queue: set or change the PIN, add a passkey, and lock this tab. */
-export function PinControls({ pin, onEdit, onLock, onPasskey = () => {} }) {
-  if (!pin) return null;
-  return h('div', { className: 'pin-controls' },
-    h('button', { type: 'button', className: 'btn', onClick: onEdit }, pin.set ? 'Change PIN' : 'Set a PIN'),
-    // The panel lists and removes a credential with the PIN alone, so a browser without WebAuthn still reaches it.
-    pin.set && h('button', { type: 'button', className: 'btn', onClick: onPasskey }, 'Passkeys'),
-    pin.set && h('button', { type: 'button', className: 'btn', onClick: onLock }, 'Lock this tab'));
 }
 
 /** End this tab's unlock token on the inbox, then forget it. */

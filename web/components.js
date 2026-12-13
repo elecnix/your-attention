@@ -2027,7 +2027,8 @@ export function useTelemetry(signedIn) {
   return [t, change];
 }
 
-const WHAT_COUNTS = 'how many cards were posted and answered, pairing requests, page opens, and how many agents, agent processes and tokens connected';
+/** What a usage report counts, which the notice and the settings pane both name. */
+export const WHAT_COUNTS = 'how many cards were posted and answered, pairing requests, page opens, and how many agents, agent processes and tokens connected';
 
 // Shown until the person picks. On your own inbox it offers the counts, which stay off unless they say yes.
 // On the hosted service it says once that the counts are always on.
@@ -2075,24 +2076,6 @@ export function StartLine({ card, start, presence, answer }) {
     line && h('span', null, line.text),
     offer && h('button', { type: 'button', className: 'btn', disabled: asking, onClick: ask }, asking ? 'Asking the spawner…' : 'Start this session'),
     error && h('span', { className: 'start-error' }, error));
-}
-
-// When the inbox asks a spawner to start a session that has no connection: the `resume` setting.
-export function ResumeSetting({ value, onChange }) {
-  return h('label', { className: 'notify resume-setting', title: 'A spawner is a program on a machine that starts sessions there. It never reads a card or its answer.' },
-    'Start a session with no connection: ',
-    h('select', { value: value || 'answer', onChange: (e) => onChange(e.target.value) },
-      h('option', { value: 'answer' }, 'when you answer'),
-      h('option', { value: 'command' }, 'only from Start this session'),
-      h('option', { value: 'off' }, 'never')));
-}
-
-export function UsageToggle({ telemetry: t, onChange }) {
-  if (!t || t.notice) return null;
-  if (t.alwaysOn) return h('p', { className: 'notify usage-toggle', title: `Once a day, this hosted inbox sends the operator of this service ${WHAT_COUNTS}. Never card text or answers.` }, 'Usage counts: always on');
-  const tip = t.blocked ? `This inbox sends nothing: ${t.blocked}` : `Once a day, send the maintainers an anonymous report: ${WHAT_COUNTS}. Never card text or answers.`;
-  return h('label', { className: 'notify usage-toggle', title: tip },
-    h('input', { type: 'checkbox', role: 'switch', checked: t.enabled && !t.blocked, disabled: !!t.blocked, onChange: (e) => onChange({ enabled: e.target.checked }) }), 'Send anonymous usage counts');
 }
 
 // The inbox address as a QR code, to open the inbox on a phone. The code in the QR signs one phone in once, within five

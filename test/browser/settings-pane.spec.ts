@@ -1,0 +1,127 @@
+// The settings pane and the icons that leave the bar's foot for the top bar: the gear opens the pane in the card column,
+// and the passkeys and lock icons appear once a PIN is set.
+import { expect, test, type Page } from '@playwright/test';
+import { startInbox, type TestInbox } from './inbox.ts';
+
+let inbox: TestInbox;
+test.beforeEach(async () => { inbox = await startInbox(); });
+test.afterEach(async () => { await inbox.close(); });
+
+const pane = (page: Page) => page.getByRole('region', { name: 'Settings' });
+const settings = async () => (await (await fetch(`${inbox.server.url}/v1/settings`, { headers: { authorization: `Bearer ${inbox.server.ownerToken}` } })).json()) as { resume?: string };
+
+/** Sign a page in on an inbox with a PIN, and unlock it. */
+async function unlocked(page: Page) {
+  await inbox.server.inbox.pin.set('2468');
+  await page.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}`);
+  await page.getByLabel('PIN').fill('2468');
+  await page.getByRole('button', { name: 'Unlock' }).click();
+  await page.locator('.bar .pill.on').waitFor();
+}
+
+test('the bar holds the queue, and nothing follows the last section', async ({ page }) => {
+  await inbox.open(page);
+  const queue = page.locator('.queue');
+  for (const gone of ['Start a session with no connection', 'Send anonymous usage counts', 'Usage counts', 'Set a PIN', 'Change PIN', 'Passkeys', 'Lock this tab']) {
+    await expect(queue.getByText(gone), `${gone} left the bar`).toHaveCount(0);
+  }
+  await expect(queue.getByRole('switch')).toHaveCount(0);
+  // After the last heading come that section's own rows and nothing else.
+  const tail = await queue.evaluate((q) => {
+    const kids = [...q.children];
+    const last = kids.findLastIndex((k) => k.matches('.fold-heading'));
+    return { heading: kids[last]?.textContent ?? '', after: kids.slice(last + 1).filter((k) => !k.matches('.q, .empty')).map((k) => k.outerHTML.slice(0, 80)) };
+  });
+  expect(tail.heading).toContain('Sent');
+  expect(tail.after).toEqual([]);
+});
+
+test('the gear opens the settings pane with its three rows, and Escape, the x, the gear and Back each close it', async ({ page }) => {
+  await inbox.open(page);
+  const gear = page.getByRole('button', { name: 'Settings', exact: true });
+  await gear.click();
+  await expect(pane(page)).toBeVisible();
+  await expect(pane(page).getByRole('heading', { name: 'Settings' })).toBeVisible();
+  expect(new URL(page.url()).hash).toBe('#settings');
+  // The pane takes the card column.
+  await expect(page.locator('.layout main .settings-pane')).toBeVisible();
+  for (const kicker of ['Sessions', 'Privacy', 'Security']) await expect(pane(page).getByText(kicker, { exact: true })).toBeVisible();
+  await expect(pane(page).locator('.setting-row')).toHaveCount(3);
+  const resume = pane(page).getByRole('combobox', { name: 'Start a session with no connection' });
+  await expect(resume).toHaveValue('answer');
+  await expect(pane(page).getByText('A spawner is a program on a machine that starts sessions there.')).toBeVisible();
+  // A test inbox blocks usage counts, so the switch is off, disabled, and says why.
+  const usage = pane(page).getByRole('switch', { name: 'Send anonymous usage counts' });
+  await expect(usage).toBeDisabled();
+  await expect(usage).not.toBeChecked();
+  await expect(pane(page).getByText('a test inbox sends nothing')).toBeVisible();
+  await expect(pane(page).getByRole('button', { name: 'Set a PIN' })).toBeVisible();
+
+  await resume.selectOption('off');
+  await expect.poll(async () => (await settings()).resume).toBe('off');
+
+  await page.keyboard.press('Escape');
+  await expect(pane(page)).toBeHidden();
+  expect(new URL(page.url()).hash).not.toBe('#settings');
+
+  await gear.click();
+  await expect(pane(page)).toBeVisible();
+  await expect(resume, 'the select reads the saved setting').toHaveValue('off');
+  await pane(page).getByRole('button', { name: 'Close settings' }).click();
+  await expect(pane(page)).toBeHidden();
+
+  await gear.click();
+  await expect(pane(page)).toBeVisible();
+  await gear.click();
+  await expect(pane(page)).toBeHidden();
+
+  await gear.click();
+  await expect(pane(page)).toBeVisible();
+  await page.goBack();
+  await expect(pane(page)).toBeHidden();
+  await page.goForward();
+  await expect(pane(page), 'the address opens the pane again').toBeVisible();
+});
+
+test('the address #settings opens the pane, and its PIN button opens the PIN form inside it', async ({ page }) => {
+  await page.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}`);
+  await page.locator('.bar .pill.on').waitFor();
+  await page.goto(`${inbox.server.url}/#settings`);
+  await expect(pane(page)).toBeVisible();
+  await pane(page).getByRole('button', { name: 'Set a PIN' }).click();
+  const form = pane(page).getByRole('form', { name: 'Set a PIN' });
+  await expect(form).toBeVisible();
+  await form.getByRole('button', { name: 'Cancel' }).click();
+  await expect(form).toBeHidden();
+  await expect(pane(page)).toBeVisible();
+});
+
+test('the passkeys and lock icons wait for a PIN, and the lock icon locks the tab', async ({ page }) => {
+  await inbox.open(page);
+  await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Passkeys' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Lock this tab' })).toHaveCount(0);
+
+  await unlocked(page);
+  await page.getByRole('button', { name: 'Passkeys' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Passkeys' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(dialog).toBeHidden();
+  await page.getByRole('button', { name: 'Lock this tab' }).click();
+  await expect(page.getByRole('heading', { name: 'Unlock your inbox' })).toBeVisible();
+});
+
+test('each new icon control names its action in aria-label and data-tip, with no native title', async ({ page }) => {
+  await unlocked(page);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(pane(page)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Close settings' })).toHaveAttribute('data-tip', 'Esc  Close settings');
+  for (const name of ['Passkeys', 'Lock this tab', 'Settings', 'Close settings']) {
+    const control = page.getByRole('button', { name, exact: true });
+    await expect(control).toHaveAttribute('aria-label', name);
+    // A tip may name its key first, as Skip for now does, and then names the action.
+    await expect(control).toHaveAttribute('data-tip', new RegExp(`^(?:\\S+  )?${name}$`));
+    expect(await control.getAttribute('title'), `${name} has no native title`).toBeNull();
+  }
+});

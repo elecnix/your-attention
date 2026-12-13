@@ -29,7 +29,8 @@ test('an inbox without a PIN offers one; Skip asks again on the next open, Never
   await page.reload();
   await page.locator('.bar .pill.on').waitFor();
   await expect(offer(page)).toBeHidden();
-  await expect(page.getByRole('button', { name: 'Set a PIN' })).toBeVisible();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Settings' }).getByRole('button', { name: 'Set a PIN' })).toBeVisible();
 });
 
 test('setting a PIN keeps this tab open, and a new tab must unlock', async ({ page, browser }) => {
@@ -152,6 +153,7 @@ test('changing the PIN on the page needs the current one', async ({ page }) => {
   await page.getByLabel('PIN').fill('2468');
   await page.getByRole('button', { name: 'Unlock' }).click();
   await page.locator('.bar .pill.on').waitFor();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page.getByRole('button', { name: 'Change PIN' }).click();
   const form = page.getByRole('form', { name: 'Change the PIN' });
   await form.getByLabel('Current PIN').fill('0000');

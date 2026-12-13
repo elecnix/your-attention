@@ -67,9 +67,6 @@
   .usage-notice p { margin: 0 0 8px; }
   .usage-notice pre { font: calc(12px * var(--text-scale))/1.4 var(--font-code); background: var(--bg); padding: 8px; border-radius: 6px; overflow: auto; }
   .usage-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-  .usage-toggle { margin: 16px 8px 4px; }
-  .resume-setting { margin: 4px 8px; display: block; }
-  .resume-setting select { font: inherit; margin-left: 4px; }
   .start-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; padding: 8px 10px; border-radius: 8px; font-size: calc(13px * var(--text-scale)); color: var(--muted); background: var(--bg); }
   .start-line.fail { color: var(--warn); background: var(--warn-bg); }
   .start-line.note { color: var(--ok); background: var(--ok-bg); }
@@ -299,7 +296,6 @@
   .pin-error { color: var(--bad); margin: 8px 0; }
   .pin-help { color: var(--muted); }
   .pin-help code { white-space: nowrap; }
-  .pin-controls { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px; }
   /* The passkey offer above the PIN field: the PIN stays the fallback, so the button sits beside its help line. */
   .pin-passkey { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin: 8px 0; }
   .passkeys { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 8px; }
@@ -673,8 +669,28 @@
   .resizer:hover::after, .resizer:focus-visible::after, .resizer.dragging::after { background: var(--accent); }
   .resizer:focus-visible { outline: none; }
   .clear-dealt { display: block; margin: 16px 0 4px; }
-  .phone, .devices-open, .templates-open, .codes-open { display: inline-flex; color: var(--muted); background: none; border: 0; padding: 0; cursor: pointer; }
-  .phone:hover, .phone:focus-visible, .devices-open:hover, .devices-open:focus-visible, .templates-open:hover, .templates-open:focus-visible, .codes-open:hover, .codes-open:focus-visible { color: var(--ink); }
+  .phone, .devices-open, .templates-open, .codes-open, .bar-tip { display: inline-flex; color: var(--muted); background: none; border: 0; padding: 0; cursor: pointer; }
+  .phone:hover, .phone:focus-visible, .devices-open:hover, .devices-open:focus-visible, .templates-open:hover, .templates-open:focus-visible, .codes-open:hover, .codes-open:focus-visible, .bar-tip:hover, .bar-tip:focus-visible, .bar-tip[aria-pressed="true"] { color: var(--ink); }
+  /* The top bar is the page's top edge, so a tip there opens under its icon, and its right edge stays on screen. */
+  .bar button[data-tip]:hover::after, .bar button[data-tip]:focus-visible::after { top: calc(100% + 6px); bottom: auto; left: auto; right: 0; transform: none; }
+  /* The settings pane takes the card column: a heading with its close icon, then a kicker per section and a row per
+     setting, with the name and what it does on the left and the control on the right. */
+  .settings-pane { container-type: inline-size; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px 20px; }
+  .settings-head { display: flex; align-items: center; gap: 8px; }
+  .settings-head h2 { flex: 1; margin: 0; font-size: calc(18px * var(--text-scale)); }
+  .settings-close svg { width: 16px; height: 16px; }
+  .setting-kicker { margin: 20px 0 0; font-size: calc(12px * var(--text-scale)); font-weight: inherit; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .setting-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 24px; align-items: start; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .setting-name { color: var(--ink); }
+  .setting-desc { margin: 2px 0 0; color: var(--body-text); }
+  .setting-control { display: flex; justify-content: flex-end; }
+  .setting-switch { width: 18px; height: 18px; margin: 3px 0 0; accent-color: var(--accent); }
+  .settings-pin-form { padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .settings-pin-form p { margin: 0 0 8px; }
+  @container (max-width: 560px) {
+    .setting-row { grid-template-columns: minmax(0, 1fr); }
+    .setting-control { justify-content: flex-start; }
+  }
   .muted { color: var(--muted); }
   .dialog-frame { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--ink); padding: 20px; width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; }
   .dialog-frame::backdrop { background: rgb(0 0 0 / .45); }
@@ -801,7 +817,7 @@
     .phone, .devices-open, .repo { order: 1; min-width: 44px; min-height: 44px; align-items: center; justify-content: center; }
     /* Five icons and the title do not fit one row of a phone: the templates and one-time codes buttons share the row the
        notify switch has, so the title, the status dot and the links keep the row they have. */
-    .templates-open, .codes-open { order: 3; min-width: 44px; min-height: 44px; align-items: center; justify-content: center; }
+    .templates-open, .codes-open, .bar-tip { order: 3; min-width: 44px; min-height: 44px; align-items: center; justify-content: center; }
     /* A version drawn beside its source needs a wider screen: on a phone the source sits under the drawing. */
     .saved-grid { grid-template-columns: 1fr; }
     /* The section heading already says which kind a row is, and a phone needs the line it would take. */
