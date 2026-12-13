@@ -305,11 +305,12 @@ describe('guidance', () => {
     assert.equal(b.filter((e) => e.type === 'guidance').length, 0);
   });
 
-  it('tells the agent the page draws the title above the body', () => {
+  it('tells the agent the page draws the title above its text', () => {
     const { inbox } = setup();
     const text = inbox.guidance().text;
-    assert.match(text, /draws the card's title above the text/);
-    assert.match(text, /never with a heading that repeats or restates the title/);
+    assert.match(text, /draws the card's title above its text/);
+    assert.match(text, /start the text with its first sentence/);
+    assert.match(text, /don't open the text with `## Restored: 35 messages`/);
   });
 
   it('leaves guidance as it was when the person rejects it', async () => {
