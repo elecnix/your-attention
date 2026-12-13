@@ -247,7 +247,11 @@ test('a wait that fails still ends the pairing child, so its pipes never hold th
     await approver.close();
     m.done();
   }
-  assert.equal((await exited).signal, 'SIGTERM', 'the child ended with the test, so its pipes let go');
+  const end = await exited;
+  // Windows has no POSIX signals: `kill` ends the child there and `close` reports a code with no signal, so the test
+  // reads that the child ended rather than which signal ended it.
+  if (process.platform === 'win32') assert.notEqual(end.code, null, 'the child ended');
+  else assert.equal(end.signal, 'SIGTERM', 'the child ended with the test, so its pipes let go');
 });
 
 test('the terminal client keeps its socket through a lock, opens the inbox on the locked frame, and gets the change', async () => {
