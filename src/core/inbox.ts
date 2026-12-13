@@ -3503,6 +3503,8 @@ export class Inbox {
 
   async answer(id: string, input: AnswerInput, handOver?: { to: string; note: string }): Promise<Answer> {
     const posted = this.getCard(id);
+    requireScalar(input.comment, 'comment');
+    requireScalar(input.version, 'version');
     // The inbox key sealed to a pairing session goes to its record, never into the answer, a remark, the history or a webhook.
     const pairingKey = input.pairingKey === undefined ? undefined : this.checkPairingKey(posted, input.pairingKey, input.values);
     // The version the person read decides the IDs the agent gets back with each value, so it must be one the card had.
@@ -3521,6 +3523,7 @@ export class Inbox {
     if (input.revokeSecrets !== undefined) {
       if (!Array.isArray(input.revokeSecrets) || input.revokeSecrets.length > 100) throw new InboxError(400, 'revokeSecrets takes at most 100 secret ids');
       if (input.by && input.by.role !== 'owner') throw new InboxError(403, 'only the person revokes a secret from a card');
+      for (const secret of input.revokeSecrets) requireScalar(secret, 'revokeSecrets');
       revokes = [...new Set(input.revokeSecrets.map(String))];
       for (const secret of revokes) {
         const record = this.store.get<SecretRecord>('secrets', secret);
@@ -4464,6 +4467,7 @@ export class Inbox {
     if (!Array.isArray(input)) throw new InboxError(400, 'images must be a list');
     if (input.length > MAX_ANSWER_IMAGES) throw new InboxError(400, `${what} takes at most ${MAX_ANSWER_IMAGES} images`);
     const decoded = input.map((f, i) => {
+      for (const key of ['src', 'name', 'field'] as const) requireScalar(f?.[key], `image ${i + 1}: ${key}`);
       if (!f || typeof f !== 'object' || !/^data:/.test(String(f.src ?? ''))) throw new InboxError(400, `image ${i + 1}: src must be a base64 data: URL`);
       return decodeDataUrl(i, f);
     });
@@ -5837,6 +5841,12 @@ function cappedText(v: unknown, max: number, field: string): string | undefined 
 /** The remarks an answer carries, each with the text it is about. The quote keeps the line breaks where the selection
  * crossed from one block to the next and collapses other whitespace, and a longer quote keeps its two ends and says how
  * much it left out between them. */
+/** Refuse an object or a list where a request takes text or a number. One that names its own `toString` cannot be read
+ * as text at all, and reading it would fail the request inside the inbox. */
+function requireScalar(value: unknown, what: string): void {
+  if (value !== null && typeof value === 'object') throw new InboxError(400, `${what} must be text`);
+}
+
 function anchoredComments(v: unknown): AnchoredComment[] | undefined {
   if (v === undefined || v === null) return undefined;
   if (!Array.isArray(v)) throw new InboxError(400, 'comments must be a list of {quote, text}');
@@ -5844,6 +5854,7 @@ function anchoredComments(v: unknown): AnchoredComment[] | undefined {
   const out = v.map((c, i): AnchoredComment => {
     const o = (c && typeof c === 'object' && !Array.isArray(c) ? c : {}) as Record<string, unknown>;
     const at = `comment ${i + 1}`;
+    for (const key of ['quote', 'quoteEnd', 'text'] as const) requireScalar(o[key], `${at}: ${key}`);
     const cut = quoteParts(o, at);
     const text = String(o['text'] ?? '').trim();
     if (!text) throw new InboxError(400, `${at}: text is what the person said about the quote, and it is required`);
