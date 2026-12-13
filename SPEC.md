@@ -1910,7 +1910,7 @@ The enrollment record is JSON with these fields alone, its keys sorted and no wh
 
 An offer that differs from the pinned passkey doesn't change the pin: the carrier logs the refusal and keeps what it pinned until the person runs `trust` again.
 
-The two checks answer different questions. A matching fingerprint shows that the page and the carrier got one record, and the page's own check shows that the record's key belongs to the person's authenticator. The two checks don't cover changed page code: on a hosted inbox, an operator who serves a changed page can show any fingerprint and sign what it likes.
+Each check answers its own question. A matching fingerprint shows that the page and the carrier got one record, and the page's own check shows that the record's key belongs to the person's authenticator. Changed page code is outside both checks: on a hosted inbox, an operator who serves a changed page can show any fingerprint and sign what it likes.
 
 ### The sealed approval
 
