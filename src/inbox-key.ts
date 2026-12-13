@@ -118,6 +118,8 @@ export type LockState = 'open' | 'opened' | 'needs-key';
 /** The one place a client opens a sealed inbox. It holds the token and the key of one pairing. */
 /** How long one open of the inbox may take, since the callers that share it cannot end it. */
 const OPEN_DEADLINE_MS = 30_000;
+/** How long a read of `GET /v1/info` may take: a host that accepts and never answers must not hold a command open. */
+const INFO_DEADLINE_MS = 5_000;
 
 /** `work`, or the abort of `signal` if that comes first. The work goes on for whoever else waits on it. */
 function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -209,7 +211,7 @@ export class InboxOpener {
     try {
       // A caller's signal ends its own wait, and the deadline ends it as well: a host that accepts and never answers
       // holds nothing open.
-      const res = await fetch(`${url}/v1/info`, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000) });
+      const res = await fetch(`${url}/v1/info`, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(INFO_DEADLINE_MS)]) : AbortSignal.timeout(INFO_DEADLINE_MS) });
       locked = ((await res.json().catch(() => ({}))) as { locked?: unknown }).locked === true;
     } catch {
       return 'open';
@@ -259,7 +261,7 @@ export async function login(address: string, home = homeDir()): Promise<{ url: s
   const { url, key, token } = parsed;
   const file = (f: string): string => path.join(home, f);
   if (token) {
-    const id = await fetch(`${url}/v1/info`).then(async (r) => ((await r.json()) as { id?: unknown }).id).catch(() => undefined);
+    const id = await fetch(`${url}/v1/info`, { signal: AbortSignal.timeout(INFO_DEADLINE_MS) }).then(async (r) => ((await r.json()) as { id?: unknown }).id).catch(() => undefined);
     // One inbox per person: owner.json holds one owner pairing, and a second one is refused rather than grown in place.
     const owned = (() => { try { return JSON.parse(fs.readFileSync(file('owner.json'), 'utf8')) as { url?: unknown; id?: unknown }; } catch { return undefined; } })();
     if (owned && typeof owned.url === 'string') {

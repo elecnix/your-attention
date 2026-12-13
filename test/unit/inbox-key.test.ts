@@ -235,6 +235,21 @@ test('a login-url address carries the key to a machine already paired with that 
   }
 });
 
+test('login ends when the inbox accepts the info read and never answers', async () => {
+  const hung = await sealedStub({ key: KEY, infoHang: true });
+  const home = tmpHome();
+  try {
+    hung.locked = false;
+    const done = login(`${hung.url}/#token=owner-token&k=${KEY}`, home).then(() => 'saved' as const, (e: unknown) => e);
+    const outcome = await Promise.race([done, new Promise((r) => setTimeout(() => r('still waiting'), 9_000))]);
+    assert.notEqual(outcome, 'still waiting', 'the command ended instead of waiting for ever');
+    if (outcome === 'saved') assert.equal(JSON.parse(fs.readFileSync(path.join(home, 'owner.json'), 'utf8')).key, KEY);
+  } finally {
+    await hung.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('login with an owner token refuses another inbox that owns owner.json, and writes nothing', async () => {
   const home = tmpHome();
   try {
