@@ -814,10 +814,18 @@ test.describe('on a phone', () => {
       const r = window.getSelection()!.getRangeAt(0).getBoundingClientRect();
       return { x: r.x, y: r.y, bottom: r.bottom };
     });
-    // A thumb needs 44 pixels, and the handles hang below the line, so the icon sits below them.
+    // A thumb needs 44 pixels. The icon clears the line it belongs to by at least 16 pixels on whichever side it took,
+    // and that side is the one the iPhone's edit menu leaves free: above the words when the selection sits high on the
+    // screen, which is where this selection is, and below when it sits low.
     expect(placed.width).toBeGreaterThanOrEqual(44);
     expect(placed.height).toBeGreaterThanOrEqual(44);
-    expect(placed.y).toBeGreaterThanOrEqual(line.bottom + 16);
+    const above = placed.y + placed.height <= line.y - 16;
+    const below = placed.y >= line.bottom + 16;
+    expect(above || below).toBe(true);
+    // The page follows the rule in web/remark-side.js: the roomier side takes the system menu, so the icon takes the
+    // other one. Reading it here pins the page to the module rather than to a position that happens to look right.
+    expect(above).toBe(line.y < 844 - line.bottom);
+    expect(placed.y).toBeGreaterThanOrEqual(0);
     expect(placed.x).toBeGreaterThanOrEqual(0);
     expect(placed.x + placed.width).toBeLessThanOrEqual(390);
     await icon(page).tap();
