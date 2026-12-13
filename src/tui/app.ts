@@ -147,7 +147,8 @@ export async function runTui(opts: TuiOptions): Promise<number> {
     if (c.broadcast && !c.closed) {
       // An edit proposal read against an older guidance than the state's shows no diff yet, so approving waits for it.
       const b = c.broadcast;
-      if (msg === 'approve' && b.edits && !b.stale && b.base && m.state?.guidance && b.base.version !== m.state.guidance.version) {
+      const read = b.release ? b.against : b.edits ? b.base?.version : undefined;
+      if (msg === 'approve' && !b.stale && read !== undefined && m.state?.guidance && read !== m.state.guidance.version) {
         view.notice = { text: 'Approve and send waits until the diff against the current guidance shows.', style: 'warn' };
         schedule();
         return;

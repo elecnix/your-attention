@@ -580,6 +580,11 @@
   .broadcast .guidance-diff mark { color: inherit; border-radius: 3px; padding: 0 2px; }
   .broadcast .guidance-diff .del mark { background: var(--bad-bg); }
   .broadcast .guidance-diff .add mark { background: var(--ok-bg); }
+  .broadcast .release h4 { margin: 12px 0 0; font-weight: 600 !important; font-size: calc(14px * var(--text-scale)); }
+  .broadcast .release p { margin: 2px 0 0; font-size: calc(14px * var(--text-scale)); }
+  .broadcast .release .passage { margin: 8px 0; }
+  .broadcast .release .passage-old { margin: 0; padding-left: 8px; border-left: 3px solid var(--line); color: var(--muted); font-size: calc(12px * var(--text-scale)); white-space: pre-wrap; }
+  .broadcast .release .passage-new { margin-top: 4px; background: var(--bg); padding: 10px; border-radius: 8px; font-size: calc(14px * var(--text-scale)); white-space: pre-wrap; }
   .broadcast .broadcast-message { margin: 8px 0 0; white-space: pre-wrap; font-size: calc(14px * var(--text-scale)); }
   .broadcast .agents { display: grid; gap: 4px; margin: 8px 0; padding: 0; border: 0; font-size: calc(14px * var(--text-scale)); }
   .broadcast .agents legend { font-weight: 600 !important; padding: 0; margin-bottom: 4px; }

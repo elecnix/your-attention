@@ -32,6 +32,7 @@ import { cleanTags, publicMove, SummarizedStorage, tagText, type AnswerSummary, 
 import { Usage } from './telemetry.ts';
 import { generateVapid, sendPush, b64urlDecode, type Vapid } from './webpush.ts';
 import { DEFAULT_MAX_TAG_CHARS, MAX_PULL_REQUESTS, MAX_TAG_CHARS_LIMIT, MAX_TAGS, MIN_TAG_CHARS, RESUME_MODES, STREAM_VERSION, tagLimit } from './types.ts';
+import { GUIDANCE_BASELINE_VERSION, GUIDANCE_CHANGES, planRelease, type GuidanceChange } from './guidance-changes.ts';
 import { UNKNOWN_BUILD, type Build, type InboxKind } from './version.ts';
 import type {
   Reassignment, AgentEvent, AnchoredComment, Answer, RemarkBlock, RemarkPlace, AnswerEvent, AskQuestion, Broadcast, Card, CardGuidance, CardState, CardVersion, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, ForwardedAnswer, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
@@ -178,6 +179,8 @@ function agentList(v: unknown): string[] {
 }
 
 export interface InboxOptions {
+  /** The changes to the default guidance, which a test replaces. */
+  guidanceChanges?: GuidanceChange[] | undefined;
   /** The build this inbox runs, which GET /v1/info and the usage reports name. The platform reads it. */
   build?: Build;
   /** Which inbox this is, which GET /v1/info names so a client knows what it may send before it sends it. The default is
@@ -400,6 +403,8 @@ export const DEFAULT_PRIORITIES: PriorityLevel[] = [
 export const PRIORITY_TAG = 'priority';
 /** The version of `DEFAULT_GUIDANCE`. It moves whenever that text changes, so a client reads the words it has not seen. */
 export const DEFAULT_GUIDANCE_VERSION = 11;
+/** The agent name on the card that proposes a release's default guidance. */
+const RELEASE_AGENT = 'release';
 export const DEFAULT_GUIDANCE = [
   'On a card, "you" is the person who reads it. Write about yourself in the third person, as "this agent" or the name in `from`, never "I" or "we", so the person always knows who acts.',
   'Sign each card with `from`: your agent handle and your role, such as "cc-keen-serval-92, the release agent", or the pi name such as "ripe-snake-11". Use your session name only when you have no handle, and never alone: it is drawn from the working directory, so every session started in `main` shares one. When you leave `from` out, the card shows your handle and your herdr tab instead.',
@@ -736,7 +741,10 @@ export class Inbox {
    * `storageLimitBytes` caps what the inbox keeps in its storage now. A full inbox takes only writes that free space, and
  * a post holds the room its card will take until it commits, so one that arrives meanwhile counts it as stored.
    * `attachmentReadsPerDay` caps how many files the inbox serves in a day. */
+  private readonly guidanceChanges: GuidanceChange[];
+
   constructor(store: Storage, now: () => number = Date.now, blobs: BlobStore = new MemoryBlobs(), opts: InboxOptions = {}) {
+    this.guidanceChanges = opts.guidanceChanges ?? GUIDANCE_CHANGES;
     // Each write to a card or an answer also writes the card's summary, which GET /v1/state reads, and the card's row in
     // the live index, which every reader of live work reads instead of the whole history.
     this.summaries = new SummarizedStorage(store);
@@ -795,6 +803,7 @@ export class Inbox {
       }
       this.spawners.disconnectAll();
     }
+    this.proposeReleaseGuidance();
   }
 
   /** Store a token whose secret the deployment chose, such as an owner token set as a Worker secret. */
@@ -2814,7 +2823,7 @@ export class Inbox {
    * text alone from the first read, so every later read gives the same answer and no diff shows the catalog as lines
    * the approval deletes. The repair keeps the version, so no agent hears of it. */
   guidance(): Guidance {
-    const stored = this.store.get<Guidance>('meta', 'guidance') ?? { text: DEFAULT_GUIDANCE, version: DEFAULT_GUIDANCE_VERSION, at: 0 };
+    const stored = this.store.get<Guidance>('meta', 'guidance') ?? { text: DEFAULT_GUIDANCE, version: DEFAULT_GUIDANCE_VERSION, at: 0, defaultVersion: DEFAULT_GUIDANCE_VERSION };
     const text = guidanceTextOnly(stored.text, this.widgetCatalog());
     if (text === stored.text) return stored;
     const repaired: Guidance = { ...stored, text };
@@ -2871,6 +2880,58 @@ export class Inbox {
       .map(({ key, values }) => ({ key, values: values.slice(0, MAX_TAG_VALUES) }));
   }
 
+  /** The newest default version the guidance has seen. */
+  private seenDefault(): number {
+    return this.guidance().defaultVersion ?? GUIDANCE_BASELINE_VERSION;
+  }
+
+  private markDefaultSeen(version: number): void {
+    if (version <= this.seenDefault()) return;
+    this.store.put<Guidance>('meta', 'guidance', { ...this.guidance(), defaultVersion: version });
+  }
+
+  /** At start: when stored guidance has not seen a change to the default, post one card that proposes every such change.
+   * The card's id names the newest version, so a restart while it waits posts no second card. */
+  private proposeReleaseGuidance(): void {
+    if (!this.store.get<Guidance>('meta', 'guidance')) return;
+    const seen = this.seenDefault();
+    const fresh = this.guidanceChanges.filter((c) => c.version > seen);
+    const to = fresh.at(-1)?.version;
+    if (to === undefined) return;
+    const id = `guidance-release-${to}`;
+    if (this.store.get<Card>('cards', id)) return;
+    const planned = planRelease(this.guidance().text, fresh).changes;
+    if (planned.every((c) => c.edits.every((e) => e.state === 'present'))) { this.markDefaultSeen(to); return; }
+    const release = fresh.map((c) => ({ version: c.version, reason: c.reason, edits: c.edits.map((e) => ({ ...e })) }));
+    const message = 'A new release changes the default guidance for writing cards. Approving applies these changes to yours.';
+    const passages = release.map((c) => `Version ${c.version}: ${c.reason}\n\n${c.edits.map((e) => `Replaces:\n\n${quote(e.old)}\n\nwith:\n\n${quote(e.new)}`).join('\n\n')}`);
+    try {
+      // An open card for an earlier release holds a part of these changes, so this one takes its place.
+      for (const s of this.store.list<CardSummary>('summaries')) {
+        if (s.kind !== 'system' || s.closed || !s.id.startsWith('guidance-release-')) continue;
+        this.closeAs(this.getCard(s.id), 'retracted', 'A later release replaced this card.');
+      }
+      this.postGuidanceCard(id, `${message}\n\n${passages.join('\n\n')}`, { release, message, from: RELEASE_AGENT }, { proposedBy: RELEASE_AGENT });
+    } catch (e) {
+      // An inbox that is out of room still has to start, so the card waits for the next start.
+      this.notice(`the card for default guidance version ${to} was not posted: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  /** The system card that asks the person about new guidance. */
+  private postGuidanceCard(id: string, text: string, broadcast: Broadcast, fields: Partial<Card>): Card {
+    this.postCard({ token: '', role: 'owner' }, {
+      id, agent: SYSTEM_AGENT, kind: 'system', deliver: 'none', priority: this.priorities()[0]?.id,
+      title: 'Send new card guidance to agents?',
+      text,
+      options: [{ id: 'approve', label: 'Approve and send' }, { id: 'reject', label: 'Reject' }],
+    });
+    const card: Card = { ...this.getCard(id), ...fields, broadcast };
+    this.store.put('cards', id, card);
+    this.emit({ type: 'change', card: id });
+    return card;
+  }
+
   /** An agent proposes new card guidance. The person approves it, and picks who receives it, on a system card. With `by`,
    * the answer and its comment go to the agent that proposed the text, which may acknowledge it or retract the card.
    * A list of edits is the usual proposal: each `old` occurs exactly once in the guidance, and the card keeps the edits,
@@ -2905,21 +2966,10 @@ export class Inbox {
     // whole before anything is stored. The margin covers the card's other fields, which stay under a kilobyte.
     const size = new TextEncoder().encode(JSON.stringify({ text: cardText, broadcast })).length + 2048;
     if (size > MAX_CARD_BYTES) throw new InboxError(413, `the guidance card would be ${size} bytes, over the limit of ${MAX_CARD_BYTES}: propose a shorter text`);
-    this.postCard({ token: '', role: 'owner' }, {
-      id, agent: SYSTEM_AGENT, kind: 'system', deliver: 'none', priority: this.priorities()[0]?.id,
-      title: 'Send new card guidance to agents?',
-      text: cardText,
-      options: [{ id: 'approve', label: 'Approve and send' }, { id: 'reject', label: 'Reject' }],
-    });
-    const card: Card = {
-      ...this.getCard(id),
+    return this.postGuidanceCard(id, cardText, broadcast, {
       ...(from && by?.caller.token ? { token: by.caller.token } : {}),
       ...this.requester(from, by?.origin),
-      broadcast,
-    };
-    this.store.put('cards', id, card);
-    this.emit({ type: 'change', card: id });
-    return card;
+    });
   }
 
   /** The agent that asked for a system card, and where it ran: the origin its request carried, else the one its
@@ -2936,7 +2986,7 @@ export class Inbox {
     for (const s of this.store.list<CardSummary>('summaries')) {
       if (s.kind !== 'system' || s.closed || !s.id.startsWith('guidance-')) continue;
       const card = this.store.get<Card>('cards', s.id);
-      if (!card?.broadcast?.edits) continue;
+      if (!card?.broadcast?.edits && !card?.broadcast?.release) continue;
       this.store.put('cards', card.id, card);
       this.emit({ type: 'change', card: card.id });
     }
@@ -2947,6 +2997,10 @@ export class Inbox {
    * is gone shows no change and says why in `stale`. */
   private shownBroadcast<C extends Card>(card: C): C {
     const b = card.broadcast;
+    if (b?.release) {
+      const g = this.guidance();
+      return { ...card, broadcast: { ...b, release: planRelease(g.text, b.release).changes, against: g.version } };
+    }
     if (!b?.edits) return card;
     const now = this.guidance();
     const base = { version: now.version, text: now.text };
@@ -2966,13 +3020,18 @@ export class Inbox {
 
   private applyBroadcast(broadcast: NonNullable<Card['broadcast']>, answer: Answer): string {
     if ([answer.values['choice']].flat()[0] !== 'approve') return 'Rejected: the guidance did not change.';
+    const release = broadcast.release && planRelease(this.guidance().text, broadcast.release);
+    // What the person rewrote is theirs to edit, so the outcome gives each passage that did not apply.
+    const missed = (release?.changes ?? []).flatMap((c) => c.edits.filter((e) => e.state === 'missing').map((e) => e.new));
+    const byHand = missed.length ? `\n\nThe old passage is no longer in your guidance, so add by hand:\n\n${missed.map(quote).join('\n\n')}` : '';
+    if (release && release.text === this.guidance().text) return byHand ? `Not applied: the guidance did not change.${byHand}` : 'Your guidance already holds these changes.';
     // The ticked agents, or every connected one when the answer names none. Only connected agents get the event.
     const picked = Array.isArray(answer.values['agents']) ? new Set((answer.values['agents'] as unknown[]).map(String)) : undefined;
     // Edits apply to the guidance as it is now, in this same step, so an approval never overwrites a rule that another
     // approval added since the proposal. An edit whose passage is gone applies nothing, and the agent hears which one.
     let edited: string;
     try {
-      edited = broadcast.edits ? editGuidance(this.guidance(), broadcast.edits) : String(broadcast.text ?? '');
+      edited = release ? release.text : broadcast.edits ? editGuidance(this.guidance(), broadcast.edits) : String(broadcast.text ?? '');
     } catch (e) {
       return `Not applied: ${e instanceof Error ? e.message : String(e)}. The guidance changed after the proposal, so it did not change now: read it and propose again.`;
     }
@@ -2981,7 +3040,7 @@ export class Inbox {
     // A card kept before this change may hold nothing but the catalog or the tag lines, and storing that would leave
     // every agent reading a blank guidance. The approval changes nothing instead, and the card says so.
     if (!text) return 'Rejected: that text was only the widget catalog or the tag lines, so the guidance did not change.';
-    const guidance: Guidance = { text, version: this.guidance().version + 1, at: this.now() };
+    const guidance: Guidance = { text, version: this.guidance().version + 1, at: this.now(), defaultVersion: this.seenDefault() };
     this.store.put('meta', 'guidance', guidance);
     this.reshowEditProposals();
     let sent = 0;
@@ -2991,7 +3050,7 @@ export class Inbox {
       for (const send of subs) send({ type: 'guidance', id: randomId(6), guidance });
       sent++;
     }
-    return `Sent guidance version ${guidance.version} to ${sent} connected agent${sent === 1 ? '' : 's'}. The others get it when they connect.`;
+    return `Sent guidance version ${guidance.version} to ${sent} connected agent${sent === 1 ? '' : 's'}. The others get it when they connect.${byHand}`;
   }
 
   /** The title, text preview, clear time and outcome of each card the caller may read, by id, for the card links on screen.
@@ -3032,6 +3091,10 @@ export class Inbox {
     const kept = draft ?? current.closed?.draft;
     const closed: Card = { ...current, triage, closed: { kind, outcome, at: this.now(), ...(kept ? { draft: kept } : {}) } };
     this.store.put('cards', card.id, closed);
+    // However the person ends a release card, the inbox never asks about that release again. A retraction is the inbox
+    // replacing the card with one for a later release.
+    const release = closed.broadcast?.release?.at(-1);
+    if (release && kind !== 'retracted') this.markDefaultSeen(release.version);
     for (const c of this.capabilities) for (const field of c.fields(closed)) c.revoke(closed, field);
     this.emit({ type: 'change', card: card.id });
     // The notice the person may still see for this card goes with it, in a push that shows nothing.

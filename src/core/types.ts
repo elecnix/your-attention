@@ -69,6 +69,20 @@ export interface GuidanceEdit {
   new: string;
 }
 
+/** An edit of a release's default guidance. On a card as read, `state` says why approving would not apply it:
+ * `missing` when its `old` no longer occurs once, so the person adds `new` by hand, or `present` when the guidance
+ * already holds `new`. */
+export interface ReleaseEdit extends GuidanceEdit {
+  state?: 'missing' | 'present';
+}
+
+/** The changes one version of the default guidance made, and why. */
+export interface ReleaseChange {
+  version: number;
+  reason: string;
+  edits: ReleaseEdit[];
+}
+
 /** On a system card that proposes new guidance. A proposal holds either `edits`, the default, or `text`, a whole new
  * text that replaces every rule. `from` is the agent that proposed it, which receives the answer. `base` is the
  * guidance it starts from. For a proposal of edits, each read fills `text` from the edits and the guidance as stored
@@ -76,6 +90,11 @@ export interface GuidanceEdit {
  * edit no longer applies. `agents` is on cards stored before the page listed the online agents from live presence,
  * and nothing reads it. */
 export interface Broadcast {
+  /** On the card a new release posts for its changed default guidance: each changed passage, grouped by version. Such a
+   * card holds no `edits`, `text` or `base`, so it never carries the whole guidance. */
+  release?: ReleaseChange[];
+  /** On a release card as read: the guidance version each edit's `state` was checked against. */
+  against?: number;
   text?: string;
   edits?: GuidanceEdit[];
   stale?: string;
@@ -349,6 +368,9 @@ export interface Guidance {
   text: string;
   version: number;
   at: number;
+  /** The newest version of the default guidance this text has seen: the person answered its release card, or the text
+   * started from that default. Absent on guidance stored before release cards, which counts as version 10. */
+  defaultVersion?: number;
 }
 
 /** A tag value and how many cards carry it, as GET /v1/guidance counts them. */

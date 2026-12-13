@@ -10,7 +10,7 @@ import { startLine } from '../../web/start-line.js';
 import { CLOSED_LABEL, STATE_LABEL, agentName, attribution, pickerName, presenceOf, reassignments, waitingAnswer, type InboxState, type Queue } from '../../web/queue.js';
 import { bodyFields } from '../core/sealed.ts';
 import type { CardSummary } from '../core/summary.ts';
-import type { Answer, Attachment, Card, CardReplace, Presence, SecretInfo, StartView } from '../core/types.ts';
+import type { Answer, Attachment, Card, CardReplace, Presence, SecretInfo, StartView, ReleaseChange } from '../core/types.ts';
 import { BodyRenderer, FormStore, parse, type Action, type BodyContext, type Widget } from './body.ts';
 import { Doc, type Span } from './doc.ts';
 import type { KeyEvent } from './input.ts';
@@ -34,6 +34,12 @@ export interface CardViewHost {
   now(): number;
 }
 
+/** Why approving a release card leaves a passage alone. */
+const PASSAGE_STATE = {
+  missing: 'You changed the old passage, so approving leaves it. To take this change, add it by hand.',
+  present: 'Your guidance already holds this, so approving leaves it.',
+};
+
 /** OpenUI Lang for the cards the page draws with its own components: broadcast and HTML cards. */
 export function terminalSource(c: Card, cards: CardSummary[], online: string[] = [], presence: Record<string, Presence> = {}): string {
   const buttons = (list: [string, string, string][]) => `b = Buttons([${list.map(([label, msg, variant]) => `Button(${J(label)}, @ToAssistant(${J(msg)}), ${J(variant)})`).join(', ')}], "row")`;
@@ -46,7 +52,7 @@ export function terminalSource(c: Card, cards: CardSummary[], online: string[] =
       `f = Form("broadcast", b, [${agents.length ? 'fa, ' : ''}fh, fc])`,
       ...(agents.length ? [`fa = FormControl(${J(`Send to ${agents.length} online agent${agents.length === 1 ? '' : 's'}`)}, CheckBoxGroup("agents", [${agents.map((a) => `CheckBoxItem(${J(pickerName(a, cards, presence))}, "", ${J(a)}, true)`).join(', ')}]))`] : []),
       `fh = TextContent(${J(`${agents.length ? '' : 'Send to 0 online agents. '}Offline agents get the new guidance when they reconnect, or when they call card_guidance.`)})`,
-      `fc = FormControl("Comment", TextArea("comment", ${J(c.broadcast.from ? 'Anything to tell the agent that proposed it?' : 'Anything to add?')}, 3))`,
+      `fc = FormControl("Comment", TextArea("comment", ${J(c.broadcast.from && !c.broadcast.release ? 'Anything to tell the agent that proposed it?' : 'Anything to add?')}, 3))`,
       buttons([['Approve and send', 'approve', 'primary'], ['Reject', 'reject', 'secondary'], ['Skip for now', 'skip', 'secondary']]),
     ].join('\n');
   }
@@ -503,20 +509,21 @@ export class CardView {
     const b = this.card.broadcast!;
     const current = s.guidance ?? b.base ?? { text: '', version: 0 };
     // A proposal of edits arrives with its text derived from the guidance stored now, as on the page.
-    const changed = !b.edits && !!(b.base && s.guidance && b.base.version !== s.guidance.version);
+    const changed = !b.edits && !b.release && !!(b.base && s.guidance && b.base.version !== s.guidance.version);
     const rows = guidanceDiff(current.text, b.text ?? current.text, changed ? b.base!.text : undefined);
     const same = rows.filter((r) => r.kind === 'same').length;
     doc.gap();
-    doc.para([{ text: `${b.from ? `${sanitize(agentName(b.from, s.cards, s.presence))} proposes` : 'Proposed'} changes to card guidance version ${current.version}`, style: st.dim }]);
+    doc.para([{ text: `${b.release ? 'A release proposes' : b.from ? `${sanitize(agentName(b.from, s.cards, s.presence))} proposes` : 'Proposed'} changes to card guidance version ${current.version}`, style: st.dim }]);
     if (b.message) { doc.gap(); doc.para([{ text: sanitize(b.message) }]); }
     if (b.stale) doc.para([{ text: `Warning: this proposal no longer applies, because the guidance changed after the agent proposed it: ${sanitize(b.stale)}. Approving changes nothing, and the agent hears why.`, style: st.warn }]);
     else if (b.edits) doc.para([{ text: `The agent proposes ${b.edits.length === 1 ? 'one edit' : `${b.edits.length} edits`}. Approving applies ${b.edits.length === 1 ? 'it' : 'them'} to the guidance as it is then, so the rest of the text stays as it is.`, style: st.dim }]);
-    else doc.para([{ text: 'The agent proposes a whole new text: approving replaces every rule with it.', style: st.dim }]);
+    else if (!b.release) doc.para([{ text: 'The agent proposes a whole new text: approving replaces every rule with it.', style: st.dim }]);
     if (changed) doc.para([{ text: `Warning: the guidance changed after the agent proposed this text. The proposal starts from version ${b.base!.version}, and the guidance is now version ${s.guidance!.version}. Approving removes the lines marked as added after the proposal.`, style: st.warn }]);
     // An edit proposal derived from an older version than the state holds is fetched again at once, and a stale one
     // changes nothing, so neither draws a diff, as on the page.
-    const behind = !!(b.edits && b.base && s.guidance && b.base.version !== s.guidance.version);
-    if (behind && !b.stale) doc.para([{ text: `Warning: the guidance changed to version ${s.guidance!.version} since this copy of the card. The diff shows again once the card is read against it, and Approve and send waits until then.`, style: st.warn }]);
+    const behind = !!(s.guidance && (b.edits ? b.base && b.base.version !== s.guidance.version : b.release && b.against !== s.guidance.version));
+    if (behind && !b.stale) doc.para([{ text: `Warning: the guidance changed to version ${s.guidance!.version} since this copy of the card. ${b.release ? 'The passages are checked again' : 'The diff shows again'} once the card is read against it, and Approve and send waits until then.`, style: st.warn }]);
+    if (b.release) { this.release(doc, b.release, behind); return; }
     if (b.stale || behind) return;
     const whole = same > 0 && toggle('meta:guidance-full', `Show the full text (${same} unchanged line${same === 1 ? '' : 's'})`);
     if (same === rows.length && !whole) { doc.para([{ text: 'The proposal matches the current guidance.', style: st.dim }]); return; }
@@ -535,6 +542,23 @@ export class CardView {
         ? r.words.map(([w, marked]) => ({ text: sanitize(w), style: marked && w.trim() ? { ...style, bold: true, underline: true } : style }))
         : [{ text: sanitize(r.text), style }];
       doc.para([{ text: sign, style }, ...words, ...(r.undone ? [{ text: ' (added after the proposal)', style: st.dim }] : [])]);
+    }
+  }
+
+  /** The changed passages of a release by version: the old text dim behind a bar, then the new text. */
+  private release(doc: Doc, changes: ReleaseChange[], behind: boolean): void {
+    const { s: st, g } = this.host.theme;
+    const bar: Span[] = [{ text: `${g.quote} `, style: st.dim }];
+    for (const c of changes) {
+      doc.gap();
+      doc.para([{ text: `Version ${c.version}`, style: st.bold }]);
+      doc.para([{ text: sanitize(c.reason) }]);
+      for (const e of c.edits) {
+        doc.gap();
+        for (const line of e.old.split('\n')) doc.para([{ text: sanitize(line), style: st.dim }], { first: bar, rest: bar });
+        for (const line of e.new.split('\n')) doc.para([{ text: sanitize(line), style: st.ok }]);
+        if (!behind && e.state) doc.para([{ text: PASSAGE_STATE[e.state], style: st.warn }]);
+      }
     }
   }
 
