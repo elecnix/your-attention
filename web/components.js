@@ -1907,7 +1907,7 @@ export function BroadcastForm({ card, cards = [], presence = {}, guidance, onDon
         h('div', { className: 'passage-new' }, e.new),
         !behind && e.state && h('div', { className: 'note warn' }, PASSAGE_STATE[e.state]))))),
     changed && h('div', { className: 'note warn' }, `The guidance changed after the agent proposed this text: the proposal starts from version ${b.base.version}, and the guidance is now version ${guidance.version}. Approving replaces version ${guidance.version}, so it removes the lines marked as added after the proposal.`),
-    behind && !b.stale && h('div', { className: 'note warn' }, `The guidance changed to version ${guidance.version} since this copy of the card. The diff shows again once the card is read against it, and Approve and send waits until then.`),
+    behind && !b.stale && h('div', { className: 'note warn' }, `The guidance changed to version ${guidance.version} since this copy of the card. ${b.release ? 'The passages are checked again' : 'The diff shows again'} once the card is read against it, and Approve and send waits until then.`),
     !noDiff && h('div', { className: 'guidance-diff' }, matches && !whole ? h('div', { className: 'same-run' }, 'The proposal matches the current guidance.') : lines),
     !noDiff && same > 0 && h('button', { type: 'button', className: 'link', onClick: () => setWhole((w) => !w) }, whole ? 'Hide the unchanged lines' : `Show the full text (${same} unchanged line${same === 1 ? '' : 's'})`),
     h('fieldset', { className: 'agents' },

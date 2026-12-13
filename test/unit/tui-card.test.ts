@@ -351,6 +351,13 @@ describe('a guidance card', () => {
     assert.ok(shown.indexOf('Version 11') < shown.indexOf('Version 12'), shown);
   });
 
+  it('says the passages of a release are checked again when the copy is behind, and speaks of no diff', () => {
+    const shown = draw(card({ ...release, broadcast: { ...release.broadcast!, against: 0 } })).text().replace(/\s+/g, ' ');
+    assert.match(shown, /changed to version 1 since this copy of the card\. The passages are checked again/);
+    assert.match(shown, /Name the files\./);
+    assert.doesNotMatch(shown, /diff|add it by hand/);
+  });
+
   it('lists only the agents online now, all ticked, with the count and the line about offline agents', () => {
     const presence: InboxState['presence'] = Object.fromEntries([
       ...Array.from({ length: 25 }, (_, i) => [`gone-${i}`, { agent: `gone-${i}`, online: false, lastSeen: 0 }]),

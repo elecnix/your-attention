@@ -522,7 +522,7 @@ export class CardView {
     // An edit proposal derived from an older version than the state holds is fetched again at once, and a stale one
     // changes nothing, so neither draws a diff, as on the page.
     const behind = !!(s.guidance && (b.edits ? b.base && b.base.version !== s.guidance.version : b.release && b.against !== s.guidance.version));
-    if (behind && !b.stale) doc.para([{ text: `Warning: the guidance changed to version ${s.guidance!.version} since this copy of the card. The diff shows again once the card is read against it, and Approve and send waits until then.`, style: st.warn }]);
+    if (behind && !b.stale) doc.para([{ text: `Warning: the guidance changed to version ${s.guidance!.version} since this copy of the card. ${b.release ? 'The passages are checked again' : 'The diff shows again'} once the card is read against it, and Approve and send waits until then.`, style: st.warn }]);
     if (b.release) { this.release(doc, b.release, behind); return; }
     if (b.stale || behind) return;
     const whole = same > 0 && toggle('meta:guidance-full', `Show the full text (${same} unchanged line${same === 1 ? '' : 's'})`);
