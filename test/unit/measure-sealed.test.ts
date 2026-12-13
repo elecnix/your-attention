@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { describe, it } from 'node:test';
 import {
-  BUDGET_EXTRA_MS, cardBody, joinCpu, parseTail, productionNames, redact, stagingConfig, summarize, verdict, withCpu,
+  BUDGET_EXTRA_MS, OMITTED_BINDINGS, assertGeneratedConfig, cardBody, joinCpu, parseTail, productionNames, redact, stagingConfig, summarize, verdict, withCpu,
   tailArgs, type Sample,
 } from '../../scripts/measure-sealed-lib.ts';
 
@@ -16,7 +16,7 @@ describe('the staging configuration', () => {
     assert.equal(config.name, 'your-attention-measure-4242');
     const text = JSON.stringify(config);
     for (const name of productionNames(base)) assert.ok(!text.includes(JSON.stringify(name)), `the staging config names ${name}`);
-    assert.equal(config.r2_buckets, undefined);
+    assert.deepEqual(config.r2_buckets, [{ binding: 'FILES', bucket_name: 'your-attention-measure-4242' }]);
     assert.equal(config.analytics_engine_datasets, undefined);
     assert.equal(config.kv_namespaces[0].id, 'abc123');
     assert.notEqual(config.migrations[0].tag, base.migrations[0].tag);
@@ -44,6 +44,36 @@ describe('the staging configuration', () => {
   });
 });
 
+/** Every name the Worker's code can read from `env`, as a wrangler config declares it, in any section. */
+function bindings(node: unknown, key = ''): string[] {
+  if (Array.isArray(node)) return node.flatMap((n) => bindings(n, key));
+  if (!node || typeof node !== 'object') return [];
+  const o = node as Record<string, unknown>;
+  const named = typeof o['binding'] === 'string' ? o['binding'] : ['bindings', 'ratelimits', 'send_email'].includes(key) ? o['name'] : undefined;
+  return [...(typeof named === 'string' ? [named] : []), ...(key === 'vars' ? Object.keys(o) : []), ...Object.entries(o).flatMap(([k, v]) => bindings(v, k))];
+}
+const missing = (production: unknown): string[] => {
+  const staged = bindings(stagingConfig(production as typeof base, { runId: '4242', kvNamespaceId: 'abc123' }));
+  return bindings(production).filter((b) => !staged.includes(b) && !OMITTED_BINDINGS.includes(b)).sort();
+};
+
+describe('the bindings of the staging configuration', () => {
+  it('include every binding wrangler.jsonc declares, except the ones left out by name', () => {
+    for (const b of ['ASSETS', 'INBOX', 'REGISTRY', 'FILES', 'INVITES', 'TELEMETRY', 'LIMITER', 'ANON_LIMITER', 'MODE']) assert.ok(bindings(base).includes(b), `the walk misses ${b}`);
+    assert.deepEqual(missing(base), []);
+    for (const b of OMITTED_BINDINGS) assert.ok(bindings(base).includes(b), `${b} is listed as left out, and wrangler.jsonc no longer declares it`);
+  });
+  it('would report a binding that a later change adds and the staging config drops', () => {
+    assert.deepEqual(missing({ ...base, d1_databases: [{ binding: 'DB', database_id: 'x' }], send_email: [{ name: 'MAIL' }] }), ['DB', 'MAIL']);
+  });
+  it('give each R2 binding a bucket of the run\'s own, which the check before wrangler accepts', () => {
+    const two = { ...base, r2_buckets: [...base.r2_buckets, { binding: 'MORE', bucket_name: 'other-files' }] };
+    const c = stagingConfig(two, { runId: '4242', kvNamespaceId: 'abc123', main: 'measured/dist/worker.js', assetsDirectory: 'measured/assets' });
+    assert.deepEqual(c.r2_buckets, [{ binding: 'FILES', bucket_name: 'your-attention-measure-4242' }, { binding: 'MORE', bucket_name: 'your-attention-measure-4242-1' }]);
+    assertGeneratedConfig(JSON.stringify(c), productionNames(two));
+  });
+});
+
 describe('the cards', () => {
   it('are 500 characters of generated text, with tags, and the same for the same index', () => {
     const a = cardBody(7);
@@ -65,12 +95,13 @@ describe('the measured commit', () => {
 });
 
 describe('the run', () => {
-  it('ends the tail in a finally, so a failed measurement leaves no process streaming', () => {
+  it('ends the tail in a finally, after its last events arrive, so a failed measurement keeps them and leaves no process', () => {
     const src = fs.readFileSync(new URL('../../scripts/measure-sealed.ts', import.meta.url), 'utf8');
     const from = src.indexOf('async function run()');
     const run = src.slice(from, src.indexOf('\n}\n', from));
-    assert.match(run, /try \{[\s\S]*await Promise\.all\(\[measure\([\s\S]*\} finally \{\s*stopTail\(\);\s*\}/);
-    assert.equal([...run.matchAll(/stopTail\(\)/g)].length, 1);
+    assert.match(run, /try \{[\s\S]*await Promise\.all\(\[measure\([\s\S]*\} finally \{\s*await tailStop\(\);\s*\}/);
+    // A kill without the wait would lose the event of the request that just failed.
+    assert.doesNotMatch(run, /stopTail\(\)/);
   });
 });
 
@@ -205,7 +236,8 @@ describe('the tail', () => {
   });
   it('writes its output to a file and drops its errors, never to the job log', () => {
     const src = fs.readFileSync(new URL('../../scripts/measure-sealed.ts', import.meta.url), 'utf8');
-    assert.match(src, /stdio: \['ignore', fs\.openSync\(TAIL_LOG\(\), 'w'\), 'ignore'\]/);
+    assert.match(src, /\[process\.argv\[1\]!?, 'tail-relay'\][^\n]*stdio: 'ignore'/);
+    assert.match(src, /tailArgs\([^\n]*stdio: \['ignore', 'pipe', 'ignore'\]/);
     assert.doesNotMatch(src, /console\.log\([^)]*(tailLog|TAIL_LOG|readFileSync\(tailLog)/);
   });
 });

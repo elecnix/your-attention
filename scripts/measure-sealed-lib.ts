@@ -26,9 +26,15 @@ export function productionNames(base: Json): string[] {
 }
 
 /**
+ * The bindings of the production Worker that the staging one leaves out on purpose. TELEMETRY: a measured inbox writes
+ * no usage count. A test fails when wrangler.jsonc declares a binding that is neither carried over nor listed here.
+ */
+export const OMITTED_BINDINGS = ['TELEMETRY'];
+
+/**
  * The configuration of the staging Worker, built from an allow-list of fields of the production one. A field that a
- * later change adds to wrangler.jsonc, such as a bucket or a route, is absent here until someone adds it on purpose.
- * No R2 bucket, so the cards carry no files, and no dataset, so a measured inbox writes no usage count.
+ * later change adds to wrangler.jsonc, such as a route, is absent here until someone adds it on purpose. Each R2 bucket
+ * binding gets a bucket of the run's own, since the Worker reads its bucket to seal an inbox.
  */
 export function stagingConfig(base: Json, o: { runId: string; kvNamespaceId: string; main?: string; assetsDirectory?: string }): Json {
   if (!/^[a-z0-9]+$/.test(o.runId)) throw new Error('the run id must be letters and digits');
@@ -46,6 +52,7 @@ export function stagingConfig(base: Json, o: { runId: string; kvNamespaceId: str
     // A tag of its own, so the Worker has its own Durable Object namespace and storage.
     migrations: [{ tag: 'measure-v1', new_sqlite_classes: base.migrations.flatMap((m: Json) => m.new_sqlite_classes ?? []) }],
     kv_namespaces: [{ binding: 'INVITES', id: o.kvNamespaceId }],
+    r2_buckets: (base.r2_buckets ?? []).map((b: Json, i: number) => ({ binding: b.binding, bucket_name: i ? `${name}-${i}` : name })),
     // Namespaces of their own, and room for 2,000 posts from one address in a few minutes.
     ratelimits: (base.ratelimits ?? []).map((r: Json, i: number) => ({ name: r.name, namespace_id: String(9001 + i), simple: { limit: 100000, period: 60 } })),
     vars: { ...base.vars },
@@ -193,7 +200,10 @@ export function assertGeneratedConfig(text: string, production: string[]): void 
   // The deploy step publishes the downloaded bundle, never a path in a checkout of the ref.
   if (!/^measured\/dist\/[\w.-]+\.js$/.test(String(config.main))) throw new Error(`wrangler.measure.jsonc main is ${String(config.main)}, not a bundle under measured/dist`);
   if (config.assets?.directory !== 'measured/assets') throw new Error('wrangler.measure.jsonc takes its assets from somewhere other than measured/assets');
-  if (config.r2_buckets || config.routes || config.route || config.analytics_engine_datasets) throw new Error('wrangler.measure.jsonc binds a resource the measurement never makes');
+  // A bucket is the run's own, never one that something else reads or writes.
+  const own = new RegExp(`^${String(config.name)}(-\\d+)?$`);
+  if (config.r2_buckets && !(config.r2_buckets.length && config.r2_buckets.every((b: Json) => own.test(String(b.bucket_name)) && !b.preview_bucket_name))) throw new Error('wrangler.measure.jsonc binds an R2 bucket that is not of this run');
+  if (config.routes || config.route || config.analytics_engine_datasets) throw new Error('wrangler.measure.jsonc binds a resource the measurement never makes');
 }
 
 /** The arguments after the wrangler binary, for `wrangler tail`: only a Worker this measurement deployed, and JSON that the job writes to a file. */

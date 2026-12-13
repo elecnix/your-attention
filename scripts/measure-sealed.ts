@@ -4,11 +4,13 @@
 //   secret     prints the staging Worker's INBOX_ID_SECRET, for `wrangler secret put`
 //   run        times the inboxes, reads the CPU from the Worker's tail, writes the summary and sets the exit code
 //   tail-start starts the tail of the staging Worker in the background, before anything calls it
+//   tail-relay is that background process: it writes each event of `wrangler tail` to disk as it arrives
+//   tail-stop  gives the last events time to arrive and ends the tail, after a failed step too
 //   socket-box seals the address, owner token and key of a staging inbox to the public key of the socket job
 //   socket-holder, socket-run and socket-checks run in the socket job, which holds no Cloudflare token: the holder keeps
 //              the private key, the run step streams what the holder prints, and the checks run the ref's client
 //   judge      reads the socket job's facts and the measure job's tail, and decides criteria 15 and 16
-//   teardown   deletes the Worker and the KV namespace, from the run id alone, so it runs in a job of its own
+//   teardown   deletes the Worker, the R2 bucket and the KV namespace, from the run id alone, so it runs in a job of its own
 // The Cloudflare token reaches this process as CLOUDFLARE_API_TOKEN, in a job that checks out only this workflow's own
 // commit and runs nothing from the measured ref: the ref's Worker arrives built, in measured/. Nothing here prints the
 // token, a key or an owner token.
@@ -16,12 +18,13 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { cpuLimit, createNamespace, deleteNamespace, deleteWorker, plan, putInvite, sweep, type Account } from './measure-sealed-cf.ts';
+import { cpuLimit, createBucket, createNamespace, deleteBucket, deleteNamespace, deleteWorker, plan, putInvite, sweep, type Account } from './measure-sealed-cf.ts';
 import { assertGeneratedConfig, CARDS, STAGING_PREFIX, joinCpu, parseTail, productionNames, readJsonc, redact, stagingConfig, summarize, tailArgs, verdict, withCpu, type Sample } from './measure-sealed-lib.ts';
 import { createInbox, Inbox, measure, seed, type Deps, type Options } from './measure-sealed-run.ts';
 import { readPublicKey, seal } from './measure-sealed-box.ts';
 import { holder, stream } from './measure-sealed-holder.ts';
 import { clientHandlesFrame, EXPECTED, judgeSocket, notPassing, parseFactsFile, parseRequestsFile, parseTailRequests, runSocketChecks, socketTable, type FactsFile, type SocketResult } from './measure-sealed-socket.ts';
+import { tailWriter } from './measure-sealed-tail.ts';
 import { loadClient, socketWorld } from './measure-sealed-world.ts';
 
 const env = (name: string): string => {
@@ -34,6 +37,11 @@ const STATE = (): string => `${env('RUNNER_TEMP')}/measure-state.json`;
 const CONFIG = 'wrangler.measure.jsonc';
 const TAIL_LOG = (): string => `${env('RUNNER_TEMP')}/tail.jsonl`;
 const TAIL_PID = (): string => `${env('RUNNER_TEMP')}/tail.pid`;
+/** The folder the workflow uploads as the socket-tail artifact. */
+const TAIL_OUT = (): string => `${env('RUNNER_TEMP')}/tail-out`;
+/** How long the tail gets to attach, and how long the last events get to arrive. A test shortens both. */
+const tailSettleMs = (): number => Number(process.env['MEASURE_TAIL_SETTLE_MS'] ?? 15_000);
+const tailDrainMs = (): number => Number(process.env['MEASURE_TAIL_DRAIN_MS'] ?? 15_000);
 /** How long the timing waits for the socket job's last marker after its own work ends. */
 const SOCKET_WAIT_MS = 10 * 60_000;
 const account = (): Account => ({ fetch, accountId: env('CLOUDFLARE_ACCOUNT_ID'), token: env('CLOUDFLARE_API_TOKEN') });
@@ -56,6 +64,8 @@ async function prepare(): Promise<void> {
   // State first, so a failure after this point still has its namespace named for the teardown.
   fs.writeFileSync(STATE(), JSON.stringify({ runId, name, kv, invite, inboxIdSecret, key, swept: swept.deleted }), { mode: 0o600 });
   await putInvite(account(), kv, invite, Date.now());
+  // The run's own bucket, under the run's own name: sealing an inbox reads it, and the sealed files go into it.
+  await createBucket(account(), name);
   // The fields come from the ref's own wrangler.jsonc, which the build job uploaded as data, and the allow-list keeps only
   // the ones the measurement needs. The bundle and the assets are the build job's, in measured/.
   const config = stagingConfig(readJsonc(fs.readFileSync('measured/wrangler.jsonc', 'utf8')), { runId, kvNamespaceId: kv, main: 'measured/dist/worker.js', assetsDirectory: 'measured/assets' });
@@ -83,7 +93,8 @@ async function run(): Promise<void> {
   // never to the log, since an event can hold a request address.
   const tailLog = TAIL_LOG();
 
-  // A failed measurement still ends the tail, so no process keeps streaming into the rest of the job.
+  // A failed measurement still ends the tail, so no process keeps streaming into the rest of the job. It waits first, since
+  // the event of a request that just failed may still be on its way.
   let sealed!: Inbox;
   let plain!: Inbox;
   try {
@@ -98,11 +109,10 @@ async function run(): Promise<void> {
     // The socket job runs while the timing does. The tail stays up until its last marker request shows, or the wait ends.
     const sawSocket = await waitForMarker(tailLog, 'socket-done', SOCKET_WAIT_MS);
     summary(sawSocket ? 'The socket job reported that it ended.' : `The socket job's last marker request did not reach the tail within ${SOCKET_WAIT_MS / 60000} minutes, so its checks fail or read as not run.`);
-    await delay(15000);
   } finally {
-    stopTail();
+    await tailStop();
   }
-  const reduced = `${env('RUNNER_TEMP')}/tail-out`;
+  const reduced = TAIL_OUT();
   fs.mkdirSync(reduced, { recursive: true });
   // Only what the judge reads: method, path without its query, the measure id, and whether the request upgrades to a socket.
   fs.writeFileSync(`${reduced}/requests.json`, JSON.stringify(parseTailRequests(fs.readFileSync(tailLog, 'utf8'))));
@@ -121,16 +131,43 @@ async function run(): Promise<void> {
 async function tailStart(): Promise<void> {
   check();
   const s = state();
-  const child = spawn(env('MEASURE_WRANGLER'), tailArgs(s.name), { stdio: ['ignore', fs.openSync(TAIL_LOG(), 'w'), 'ignore'], detached: true });
+  // Both files exist before the first event, so the upload finds its folder whenever the job fails.
+  fs.writeFileSync(TAIL_LOG(), '', { mode: 0o600 });
+  fs.mkdirSync(TAIL_OUT(), { recursive: true });
+  fs.writeFileSync(`${TAIL_OUT()}/events.jsonl`, '');
+  const child = spawn(process.execPath, [process.argv[1]!, 'tail-relay'], { stdio: 'ignore', detached: true });
   child.unref();
   fs.writeFileSync(TAIL_PID(), String(child.pid), { mode: 0o600 });
-  await delay(15000);
+  await delay(tailSettleMs());
   console.log(`tailing ${s.name}`);
 }
 
-/** Stops the tail this job started, by the pid it recorded and never by name. */
+/** Runs `wrangler tail` for as long as the job wants it, and writes each event down as it arrives. */
+function tailRelay(): void {
+  const s = state();
+  const write = tailWriter(TAIL_LOG(), `${TAIL_OUT()}/events.jsonl`, [s.invite, s.inboxIdSecret, s.key, process.env['CLOUDFLARE_API_TOKEN'] ?? '', process.env['CLOUDFLARE_ACCOUNT_ID'] ?? '']);
+  const child = spawn(env('MEASURE_WRANGLER'), tailArgs(s.name), { stdio: ['ignore', 'pipe', 'ignore'] });
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', write);
+}
+
+/** The process group of the tail this job started: the relay and the wrangler under it. Never found by name. */
+function tailGroup(): number | undefined {
+  const pid = Number(readOrUndefined(TAIL_PID()));
+  return pid > 1 ? -pid : undefined;
+}
+
 function stopTail(): void {
-  try { process.kill(Number(fs.readFileSync(TAIL_PID(), 'utf8'))); } catch { /* it already ended */ }
+  const group = tailGroup();
+  try { if (group) process.kill(group); } catch { /* it already ended */ }
+}
+
+/** Ends a tail that is still up, after a wait for the events of the step that just ran. */
+async function tailStop(): Promise<void> {
+  const group = tailGroup();
+  try { if (!group) return; process.kill(group, 0); } catch { return; }
+  await delay(tailDrainMs());
+  stopTail();
 }
 
 /** Waits until a request with this measure id shows in the tail file, or the time runs out. */
@@ -242,10 +279,11 @@ async function teardown(): Promise<void> {
   const name = runName();
   const done: string[] = [];
   const problems: string[] = [];
-  for (const step of [() => deleteWorker(account(), name), () => deleteNamespace(account(), name)]) {
+  // The Worker goes first, so nothing writes to the bucket while it empties.
+  for (const step of [() => deleteWorker(account(), name), () => deleteBucket(account(), name), () => deleteNamespace(account(), name)]) {
     try { done.push(await step()); } catch (e) { problems.push((e as Error).message); }
   }
-  summary(`Teardown deleted: ${done.join(', ') || 'nothing'}.${problems.length ? `\n\nTeardown failed: ${problems.join('; ')}. Delete the Worker and the KV namespace named ${name} by hand.` : ''}`);
+  summary(`Teardown deleted: ${done.join(', ') || 'nothing'}.${problems.length ? `\n\nTeardown failed: ${problems.join('; ')}. Delete the Worker, the R2 bucket and the KV namespace named ${name} by hand.` : ''}`);
   if (problems.length) process.exitCode = 1;
 }
 
@@ -254,6 +292,8 @@ if (command === 'prepare') await prepare();
 else if (command === 'check') check();
 else if (command === 'secret') process.stdout.write(state().inboxIdSecret);
 else if (command === 'tail-start') await tailStart();
+else if (command === 'tail-relay') tailRelay();
+else if (command === 'tail-stop') await tailStop();
 else if (command === 'socket-box') await socketBox();
 else if (command === 'run') await run();
 else if (command === 'socket-holder') await socketHolder();
@@ -261,4 +301,4 @@ else if (command === 'socket-run') await socketRun();
 else if (command === 'socket-checks') await socketChecks();
 else if (command === 'judge') judge();
 else if (command === 'teardown') await teardown();
-else { console.error('usage: measure-sealed.ts prepare|check|secret|tail-start|socket-box|run|socket-holder|socket-run|socket-checks|judge|teardown'); process.exitCode = 2; }
+else { console.error('usage: measure-sealed.ts prepare|check|secret|tail-start|tail-relay|tail-stop|socket-box|run|socket-holder|socket-run|socket-checks|judge|teardown'); process.exitCode = 2; }

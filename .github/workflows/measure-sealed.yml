@@ -1,8 +1,8 @@
 name: measure-sealed
 
 # Run by hand from the Actions tab, to measure a ref before it merges (#534). It deploys the Worker of that ref under a
-# name of its own, your-attention-measure-<run>, with its own Durable Object namespace and its own KV namespace, and
-# deletes both at the end, also when a step failed. It never names, binds or routes to the production Worker, so it
+# name of its own, your-attention-measure-<run>, with its own Durable Object namespace, KV namespace and R2 bucket, and
+# deletes them at the end, also when a step failed. It never names, binds or routes to the production Worker, so it
 # shares nothing with deploy-cloudflare.yml.
 #
 # Four jobs keep the ref's code away from the token. `build` runs the ref's install and build with no secret, and
@@ -13,8 +13,8 @@ name: measure-sealed
 # long jobs start together and pass data through artifacts: `socket` publishes a public key, `measure` seals the owner
 # token and the inbox key of a staging inbox to it, and each waits for the other's artifact with a deadline. It needs,
 # in the "cloudflare" environment:
-#   secret    CLOUDFLARE_MEASURE_TOKEN: Workers Scripts Write, Workers Tail Read, Workers KV Storage Write and Account
-#             Analytics Read, used by this workflow only
+#   secret    CLOUDFLARE_MEASURE_TOKEN: Workers Scripts Write, Workers Tail Read, Workers KV Storage Write, Workers R2 Storage
+#             Write and Account Analytics Read, used by this workflow only
 #   secret    CLOUDFLARE_ACCOUNT_ID
 #   variable  WORKERS_SUBDOMAIN, the account's workers.dev subdomain
 on:
@@ -221,6 +221,10 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_MEASURE_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: node scripts/measure-sealed.ts run
+      # A step above that failed seconds ago may still have events on their way, and the Worker is deleted below.
+      - name: keep the last events of the tail, and end it
+        if: always()
+        run: node scripts/measure-sealed.ts tail-stop
       - uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1  # v4.6.1
         if: always()
         with:
