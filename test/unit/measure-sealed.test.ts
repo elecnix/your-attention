@@ -95,12 +95,13 @@ describe('the measured commit', () => {
 });
 
 describe('the run', () => {
-  it('ends the tail in a finally, so a failed measurement leaves no process streaming', () => {
+  it('ends the tail in a finally, after its last events arrive, so a failed measurement keeps them and leaves no process', () => {
     const src = fs.readFileSync(new URL('../../scripts/measure-sealed.ts', import.meta.url), 'utf8');
     const from = src.indexOf('async function run()');
     const run = src.slice(from, src.indexOf('\n}\n', from));
-    assert.match(run, /try \{[\s\S]*await Promise\.all\(\[measure\([\s\S]*\} finally \{\s*stopTail\(\);\s*\}/);
-    assert.equal([...run.matchAll(/stopTail\(\)/g)].length, 1);
+    assert.match(run, /try \{[\s\S]*await Promise\.all\(\[measure\([\s\S]*\} finally \{\s*await tailStop\(\);\s*\}/);
+    // A kill without the wait would lose the event of the request that just failed.
+    assert.doesNotMatch(run, /stopTail\(\)/);
   });
 });
 

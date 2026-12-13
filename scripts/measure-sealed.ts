@@ -93,7 +93,8 @@ async function run(): Promise<void> {
   // never to the log, since an event can hold a request address.
   const tailLog = TAIL_LOG();
 
-  // A failed measurement still ends the tail, so no process keeps streaming into the rest of the job.
+  // A failed measurement still ends the tail, so no process keeps streaming into the rest of the job. It waits first, since
+  // the event of a request that just failed may still be on its way.
   let sealed!: Inbox;
   let plain!: Inbox;
   try {
@@ -108,9 +109,8 @@ async function run(): Promise<void> {
     // The socket job runs while the timing does. The tail stays up until its last marker request shows, or the wait ends.
     const sawSocket = await waitForMarker(tailLog, 'socket-done', SOCKET_WAIT_MS);
     summary(sawSocket ? 'The socket job reported that it ended.' : `The socket job's last marker request did not reach the tail within ${SOCKET_WAIT_MS / 60000} minutes, so its checks fail or read as not run.`);
-    await delay(tailDrainMs());
   } finally {
-    stopTail();
+    await tailStop();
   }
   const reduced = TAIL_OUT();
   fs.mkdirSync(reduced, { recursive: true });

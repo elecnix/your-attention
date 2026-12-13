@@ -47,7 +47,9 @@ describe('the tail of the staging Worker', { skip: process.platform === 'win32' 
     fs.writeFileSync(env.MEASURE_WRANGLER, `#!/usr/bin/env node\nconsole.log(JSON.stringify(${JSON.stringify(EVENT)}, null, 4));\nsetInterval(() => {}, 1000);\n`, { mode: 0o755 });
   });
   after(() => {
-    try { process.kill(-Number(read(path.join(temp, 'tail.pid'))), 'SIGKILL'); } catch { /* it already ended */ }
+    // With no tail.pid, the number is 0, and a kill of -0 would signal this test's own process group.
+    const pid = Number(read(path.join(temp, 'tail.pid')));
+    try { if (pid > 1) process.kill(-pid, 'SIGKILL'); } catch { /* it already ended */ }
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
