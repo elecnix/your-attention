@@ -721,6 +721,25 @@ function addressIn(text: string): string {
 /** A card-id link, which the page draws through its own cardLink: `[[card-id]]`. */
 const CARD_ID = /^\[\[[\w.:-]+\]\]$/;
 
+/** A card's id as the inbox mints it: sixteen hexadecimal characters. Agents also name a card by the first eight. */
+const CARD_REF = /(?<![\w-])[0-9a-f]{8}(?:[0-9a-f]{8})?(?![\w-])/g;
+/** Each other card that a run of plain text names by its id, once. An id of sixteen characters is a card wherever it
+ * stands. One of eight could be a commit, so it counts only right after the word "card", and only with a letter and
+ * a digit in it, as a number or a word of letters alone is neither. An id already inside `[[ ]]` is a link. */
+function plainCardRefs(text: string): string[] {
+  const refs: string[] = [];
+  for (const m of text.matchAll(CARD_REF)) {
+    const [id, at] = [m[0], m.index ?? 0];
+    if (!/\d/.test(id) || !/[a-f]/.test(id)) continue;
+    const before = text.slice(Math.max(0, at - 12), at);
+    if (before.endsWith('[[')) continue;
+    if (id.length === 8 && !/\bcards?[\s:#("'*_]{1,3}$/i.test(before)) continue;
+    if (!refs.includes(id)) refs.push(id);
+  }
+  return refs;
+}
+const cardLinkFix = (id: string): string => (id.length === 16 ? `Write it as [[${id}]], which the page draws as a link to that card.` : 'Write the whole id of that card as [[id]], which the page draws as a link to it.');
+
 /** The findings of a field the page draws as Markdown. */
 function markdownLines(field: Field): string[] {
   const d = drawn(field.text);
@@ -728,6 +747,9 @@ function markdownLines(field: Field): string[] {
   const asLink = (ref: string): string => `[${ref}](${prUrl(ref)})`;
   for (const run of d.plain) for (const ref of plainRefs(run)) {
     lines.push(`${field.name}: ${ref} shows as plain text. Write it as ${asLink(ref)}.`);
+  }
+  for (const id of [...new Set(d.plain.flatMap(plainCardRefs))]) {
+    lines.push(`${field.name}: card ${id} shows as plain text, so the person cannot open it. ${cardLinkFix(id)}`);
   }
   // A reference or an address inside backticks draws as code, which is not a link either.
   for (const code of d.code) {
@@ -763,6 +785,10 @@ function literalLines(field: Field): string[] {
   for (const m of written.matchAll(ANY_URL)) {
     const url = addressIn(m[0]);
     lines.push(`${field.name}: ${url} shows as plain text, in a field that draws no Markdown. Write the link in the card's text as [a label](${url}).`);
+  }
+  // An address was reported above, and an id inside one is part of it.
+  for (const id of plainCardRefs(written.replace(ANY_URL, ' '))) {
+    lines.push(`${field.name}: card ${id} shows as plain text, in a field that draws no Markdown. Write ${id.length === 16 ? `[[${id}]]` : 'the whole id of that card as [[id]]'} in the card's text.`);
   }
   return lines;
 }

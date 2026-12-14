@@ -877,6 +877,33 @@ describe('the example triage agent follows the local policy', () => {
 
 describe('the example triage agent checks that every reference renders as a link', () => {
   const links = (over: Partial<Card>): string[] => linksCheck({ ...card, ...over }, config({})).sections.flatMap((s) => s.lines);
+
+  describe('a card named by its id', () => {
+    const id = '594875268ecb9373';
+    it('asks for a card link when the text names another card by its id', () => {
+      assert.deepEqual(links({ text: `Design card ${id} proposed the change.` }), [`text: card ${id} shows as plain text, so the person cannot open it. Write it as [[${id}]], which the page draws as a link to that card.`]);
+      assert.deepEqual(links({ text: `It follows up on cards ${id}, as agreed.`, recommendation: `See ${id}.` }).map((l) => l.split(':')[0]), ['text', 'recommendation'], 'an id of sixteen characters needs no word before it');
+    });
+    it('asks for the whole id when the card gives its first characters', () => {
+      assert.deepEqual(links({ text: 'The earlier card (5948a526) was answered.' }), ['text: card 5948a526 shows as plain text, so the person cannot open it. Write the whole id of that card as [[id]], which the page draws as a link to it.']);
+    });
+    it('says where the link goes when a title names a card', () => {
+      assert.deepEqual(links({ title: `Follow-up to card ${id}` }), [`title: card ${id} shows as plain text, in a field that draws no Markdown. Write [[${id}]] in the card's text.`]);
+    });
+    it('reports one card once per field', () => {
+      assert.equal(links({ text: `Card ${id} asked. Card ${id} was answered.` }).length, 1);
+    });
+    it('leaves a card link, a link to the inbox, code, and other hexadecimal words alone', () => {
+      for (const text of [
+        `See [[${id}]] for the design.`,
+        `See [the design card](http://127.0.0.1:4815/#card=${id}).`,
+        `Run \`card_read ${id}\` to see it.`,
+        'Commit 594875268ecb fixed it, and the card 12345678 units were sold.',
+        'The session 594875268ecb9373-aa and the digest 594875268ecb9373594875268ecb9373 are not cards.',
+        'A card deadbeef is a word of letters alone.',
+      ]) assert.deepEqual(links({ text }), [], text);
+    });
+  });
   const pr = 'AcmeCo/RouteDesk#1234';
 
   it('names each finding by its field, the exact text and the fix, and reads a plain field as written', () => {
