@@ -689,7 +689,8 @@
   .settings-head { display: flex; align-items: center; gap: 8px; }
   .settings-head h2 { flex: 1; margin: 0; font-size: calc(18px * var(--text-scale)); }
   .settings-close svg { width: 16px; height: 16px; }
-  .setting-kicker { margin: 20px 0 0; font-size: calc(12px * var(--text-scale)); font-weight: inherit; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  /* The page's font rule and its heading rule set tracking and weight with !important, so a kicker needs it too. */
+  .setting-kicker { margin: 20px 0 0; font-size: calc(12px * var(--text-scale)); font-weight: inherit !important; text-transform: uppercase; letter-spacing: .06em !important; color: var(--muted); }
   .setting-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 24px; align-items: start; padding: 12px 0; border-bottom: 1px solid var(--line); }
   .setting-name { color: var(--ink); }
   .setting-desc { margin: 2px 0 0; color: var(--body-text); }

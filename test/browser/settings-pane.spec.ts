@@ -174,6 +174,17 @@ test('a role=switch control is drawn as a switch, and a disabled one is dimmed',
   expect(await pane(page).getByRole('switch', { name: 'Send anonymous usage counts' }).evaluate((el) => getComputedStyle(el).marginTop)).toBe('2px');
 });
 
+test('a section kicker keeps its own tracking and the weight of the pane', async ({ page }) => {
+  await inbox.open(page);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const kicker = await pane(page).locator('.setting-kicker').first().evaluate((el) => {
+    const s = getComputedStyle(el);
+    return { spacing: parseFloat(s.letterSpacing) / parseFloat(s.fontSize), weight: s.fontWeight, pane: getComputedStyle(el.parentElement!).fontWeight };
+  });
+  expect(kicker.spacing).toBeCloseTo(0.06, 3);
+  expect(kicker.weight).toBe(kicker.pane);
+});
+
 test('the last settings row has no line under it', async ({ page }) => {
   await inbox.open(page);
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
