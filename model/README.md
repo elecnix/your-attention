@@ -20,7 +20,7 @@ model/check.sh -json -workers 2 -config model/Sealed-RevokeStopsNextRead.cfg mod
 
 `check.sh` comes from `bellwether/model`, unchanged, and the ceiling matters. The checker keeps every state it has seen in memory, so a configuration without a bound grows until the machine swaps: on 2026-11-27 an unbounded run reached 19.8 GB and the kernel killed it.
 
-The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 GB by default. `-workers 2` keeps a loaded machine responsive. The five `Pair` configurations reach 4,764 distinct states, the `Pin` configurations 3,610, the `Otp` ones at most 127,720, the `SameName` ones that hold: four at 10,134 and the fifth at 17,506, and the shipped `HandOver` configuration 68,784, because a hand-over may land in any state and four agents give it more places to go. Everything else stays under 1,600, so a run that climbs past these has lost a guard rather than found a bigger problem. The largest `Otp` run holds about 43 MB at its peak, measured with `/usr/bin/time -l`, far under the ceiling. `EVERYSTATE` names the checker when `PATH` holds none. This machine keeps it at `~/.local/guards/everystate`.
+The wrapper stops the checker's whole process tree past `EVERYSTATE_MEMORY`, 4 GB by default. `-workers 2` keeps a loaded machine responsive. The five `Pair` configurations reach 4,764 distinct states, the `Pin` configurations 3,610, the `Otp` ones at most 127,720, the `SameName` ones that hold: four at 10,134 and the fifth at 17,506, and the shipped `HandOver` configuration 68,784, because a hand-over may land in any state and four agents give it more places to go. The `Claim` configurations reach 2,128 with the sweep that drops settled lines. Everything else stays under 2,200, so a run that climbs past these has lost a guard rather than found a bigger problem. The largest `Otp` run holds about 43 MB at its peak, measured with `/usr/bin/time -l`, far under the ceiling. `EVERYSTATE` names the checker when `PATH` holds none. This machine keeps it at `~/.local/guards/everystate`.
 
 `package.json` stays as it is. The model needs nothing from the package, and the package runs exactly as before.
 
@@ -138,10 +138,10 @@ The reading column uses three answers. **Holds in the code** means the shipped c
 | `OneCommandOnOneMachine` |Approve| **Holds**, 41 states | **Holds in the code.** `commandDifference` and `machineDifference` refuse the run on the first differing character. `ApproveNoCheck-OneCommandOnOneMachine` breaks in 11 states without them. |
 | `PasswordStaysWithTheBroker` |Approve| **Holds**, 41 states | **Holds in the code.** The page seals to the key `GET /v1/privileged/key` answers, and `openPrivileged` deletes the field from `values` before it runs anything. `ApproveAgentKey-PasswordStaysWithTheBroker` breaks in 2 states when the page seals to the key on the card. |
 | `NoAgentReachesThePane` |Approve| **Holds**, 41 states | **Holds in the code.** `sendApprovals` returns early unless the answer came from an owner. |
-| `SentWasTyped` |Claim| **Holds**, 927 states | At `876e5d7`: **Holds in the code.** Each claim has a random id, and `approvals.decide` writes an outcome only where that id still is. `ClaimBlind-SentWasTyped` breaks when a send writes onto whichever claim it finds, as #589 reports. |
-| `OneSendPerSentence` |Claim| **Holds**, 927 states | At `876e5d7`: **Holds in the code.** An answer starts no send while the record says the sentence is typed or on its way. `ClaimBlind-OneSendPerSentence` breaks after an earlier send marks the later claim refused. |
-| `UntypedWasNot` |Claim| **Holds**, 927 states | At `876e5d7`: **Holds in the code.** The carrier writes `started` in its journal before it types, and `approvals.recover` reads it after a restart, so a claim it calls never typed reached no pane. `ClaimNoJournal-UntypedWasNot` breaks when the restart does not ask the journal. |
-| `NoStuckClaim` |Claim| **Holds**, 927 states | At `876e5d7`: **Holds in the code.** `recoverActs` settles each unfinished claim before the server reads a request. |
+| `SentWasTyped` |Claim| **Holds**, 2,128 states | At `940471d`: **Holds in the code.** Each claim has a random id, and `approvals.decide` writes an outcome only where that id still is. The sweep drops only the line of a settled claim, so a send still writing onto its claim keeps its line. `ClaimBlind-SentWasTyped` breaks when a send writes onto whichever claim it finds, as #589 reports. |
+| `OneSendPerSentence` |Claim| **Holds**, 2,128 states | At `940471d`: **Holds in the code.** An answer starts no send while the record says the sentence is typed or on its way. `ClaimBlind-OneSendPerSentence` breaks after an earlier send marks the later claim refused. |
+| `UntypedWasNot` |Claim| **Holds**, 2,128 states | At `940471d`: **Holds in the code.** The carrier writes `started` in its journal before it types, and `approvals.recover` reads it after a restart, so a claim it calls never typed reached no pane. The sweep that runs after recovery drops a line only once no answer holds that id as `sendingAt`, and an id it still holds keeps its line, so every line a restart asks about is still there. `ClaimNoJournal-UntypedWasNot` breaks when the restart does not ask the journal, and `ClaimPruneUnsettled-UntypedWasNot` breaks in 126 states when the sweep drops a line the record still says is on its way, as an age rule alone does. |
+| `NoStuckClaim` |Claim| **Holds**, 2,128 states | At `940471d`: **Holds in the code.** `recoverActs` settles each unfinished claim before the server reads a request, and `serve` runs the carrier's sweep after it. |
 | `OneKeyOneSession` |Start| **Holds**, 29 states | At `4dc104f`: **Holds in the code** with a spawner that keeps the keys it saw, as `examples/spawner/` does and SPEC.md asks. The inbox keeps one request per key and sends again only what has no stored step. `StartNoDedupe-OneKeyOneSession` breaks in 26 states when the spawner keeps no record: a start sent again after a drop starts a second session. |
 | `LeavesOutboxOnlyAfterFrame` |Start| **Holds**, 29 states | At `4dc104f`: **Holds in the code.** `Spawners.frame` writes the step before it answers `ack`, and only a step moves a request out of `stored` and `sent`. `StartDropOnSend-LeavesOutboxOnlyAfterFrame` breaks in 6 states when the send takes the request out of the outbox. |
 | `OnlyThePersonStarts` |Resume| **Holds**, 1,598 states | At `d393a5d`: **Holds in the code.** `askSpawner` runs only inside the owner's answer and forward, and returns unless `resume` is `answer`. `requestStart` answers 403 to every role but the owner and 409 under `off`. `ResumeCommand-` and `ResumeOff-OnlyThePersonStarts` hold under the other two settings. `ResumeAgentAsks-OnlyThePersonStarts` breaks in 4 states when the command takes an agent token, and `ResumeIgnoreSetting-OnlyThePersonStarts` in 2 when the answer asks under `off`. |
@@ -450,7 +450,7 @@ Two more claims are asserted in the code and by the unit tests rather than in th
 
 `Approve.tla` holds at 41 states. Only an owner's answer started a run, the command and the machine that ran were the card's, the password went to the broker alone, and no agent path typed into a pane. Each of the four breaks when its own guard goes: `ApproveAgent-` skips the role check, `ApproveNoCheck-` drops the two comparisons, `ApproveAgentKey-` seals to the card's key, `ApproveKeepPassword-` makes the record keep the password, and `ApproveAgentTypes-` types an agent's sentence into a pane.
 
-`Claim.tla` holds at 927 states, with the inbox stopping and starting at any point. A record that says sent named a sentence that reached the pane, and no sentence was on its way twice. Both break when a send writes onto whichever claim it finds. A claim a restart called never typed had reached no pane, and no claim stayed on its way in a running inbox. The first of those two breaks when the restart does not ask the journal.
+`Claim.tla` holds at 2,128 states, with the inbox stopping and starting at any point and the carrier's sweep dropping the lines of claims the inbox has settled. A record that says sent named a sentence that reached the pane, and no sentence was on its way twice. Both break when a send writes onto whichever claim it finds. A claim a restart called never typed had reached no pane, and no claim stayed on its way in a running inbox. The first of those two breaks when the restart does not ask the journal. The sweep keeps the line of a claim the record still says is on its way. Removing that guard breaks `UntypedWasNot` in 126 states, where a line the restart still needs has gone.
 
 ## Configurations
 
@@ -481,13 +481,14 @@ Each row is one file, named without `.cfg`, as `run-all.sh` prints it.
 | `Budget-RefusedReadSpendsNothing` | **Breaks**, 5 states |
 | `BudgetReserve-WriteBudgetNotExceeded` | **Holds**, 30 states |
 | `Budget-WriteBudgetNotExceeded` | **Breaks**, 6 states |
-| `Claim-NoStuckClaim` | **Holds**, 927 states |
-| `Claim-OneSendPerSentence` | **Holds**, 927 states |
+| `Claim-NoStuckClaim` | **Holds**, 2,128 states |
+| `Claim-OneSendPerSentence` | **Holds**, 2,128 states |
 | `ClaimBlind-OneSendPerSentence` | **Breaks**, 56 states |
 | `ClaimBlind-SentWasTyped` | **Breaks**, 88 states |
 | `ClaimNoJournal-UntypedWasNot` | **Breaks**, 65 states |
-| `Claim-SentWasTyped` | **Holds**, 927 states |
-| `Claim-UntypedWasNot` | **Holds**, 927 states |
+| `ClaimPruneUnsettled-UntypedWasNot` | **Breaks**, 126 states |
+| `Claim-SentWasTyped` | **Holds**, 2,128 states |
+| `Claim-UntypedWasNot` | **Holds**, 2,128 states |
 | `FreeBypass-FreeEndsActs` | **Breaks**, 9 states |
 | `FreeBypass-FreeEndsReading` | **Breaks**, 10 states |
 | `Free-FreeEndsActs` | **Holds**, 16 states |

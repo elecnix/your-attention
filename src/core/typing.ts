@@ -30,9 +30,16 @@ export interface TypingClient {
   recall(claim: string): TypeOutcome | undefined;
   /** The pane's agent and tab, when the machine knows them. */
   describe?(pane: string): Promise<ApprovalPlace>;
+  /** Drops the journal lines of the claims the inbox has settled, keeping the recent ones and every claim in `live`,
+   * which the inbox still holds as on its way. A start and the server's alarm call it. */
+  prune?(live: ReadonlySet<string>, life: number): void;
 }
 
 export const requestId = (card: string, version: number, index: number, claim: string): string => `${card}@${version}#${index}/${claim}`;
+
+/** The claim an id names, after its last slash. A revision re-stamps the claim with the card's new version, so the sweep
+ * and the recall both go by this part alone. */
+export const claimOf = (id: string): string => id.slice(id.lastIndexOf('/') + 1);
 
 /** A check that failed before any typing, so the same id may be tried again. */
 export class TypeRefusal extends Error {
@@ -63,14 +70,21 @@ export interface Journal {
   /** The entry of the request a claim made. */
   find(claim: string): JournalEntry | undefined;
   write(id: string, state: JournalEntry['state'], at: number): void;
+  /** Drops the lines of the claims the inbox has settled, once a line is older than `life`, and keeps the last line of
+   * each id. A line whose claim is in `live`, one the inbox still holds as on its way, stays however old it is, because
+   * the next start reads the journal for it. */
+  prune(live: ReadonlySet<string>, life: number): void;
 }
 
-export function memoryJournal(): Journal {
+export function memoryJournal(now: () => number = Date.now): Journal {
   const entries = new Map<string, JournalEntry>();
   return {
     read: (id) => entries.get(id),
-    find: (claim) => [...entries.values()].find((e) => e.id.endsWith(`/${claim}`)),
+    find: (claim) => [...entries.values()].find((e) => claimOf(e.id) === claim),
     write: (id, state, at) => { entries.set(id, { id, state, at }); },
+    prune(live, life) {
+      for (const [id, e] of entries) if (!live.has(claimOf(id)) && now() - e.at > life) entries.delete(id);
+    },
   };
 }
 
@@ -123,5 +137,6 @@ export function carrier(typer: PaneTyper, journal: Journal, now: () => number = 
       return entry && past(entry);
     },
     ...(typer.describe ? { describe: typer.describe.bind(typer) } : {}),
+    prune: journal.prune,
   };
 }

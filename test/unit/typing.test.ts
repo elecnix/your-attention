@@ -7,6 +7,7 @@ import { describe, it } from 'node:test';
 import { describeAnswer } from '../../src/client.ts';
 import { Inbox } from '../../src/core/inbox.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
+import { APPROVAL_MAX_MS } from '../../src/core/approval-payload.ts';
 import { carrier, memoryJournal, requestId, type TypeRequest } from '../../src/core/typing.ts';
 import type { ApprovalResult } from '../../src/core/types.ts';
 import { herdrTyper } from '../../src/integrations/herdr/approve.ts';
@@ -30,6 +31,14 @@ function herdr(box: string, calls: string[][] = [], prompt: () => void = () => {
   };
 }
 const prompts = (calls: string[][]) => calls.filter((c) => c[0] === 'agent').length;
+
+/** A clock a test moves, so an entry ages without waiting for one. */
+function clock(at: number) {
+  let now = at;
+  return { now: () => now, set: (to: number) => { now = to; } };
+}
+/** The lines the journal file holds, as a reader would find them. */
+const lines = (file: string): unknown[] => fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
 
 describe('a carrier and its journal', () => {
   it('writes started before it types and sent after, and never types a sent id again', async () => {
@@ -94,7 +103,7 @@ describe('a carrier and its journal', () => {
   it('skips a line of the journal file that is JSON and not an entry', () => {
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ya-typed-')), 'typed.jsonl');
     fs.writeFileSync(file, ['123', 'null', '"a string"', '{}', '{"id":7,"state":"sent","at":1}', '{"id":"c1@1#0/x","state":"gone","at":1}', '{"id":"c1@1#0/a","state":"sent","at":2}', ''].join('\n'));
-    const journal = fileJournal(file);
+    const journal = fileJournal(file, () => 10);
     assert.equal(journal.find('a')?.at, 2);
     assert.equal(journal.find('nobody'), undefined);
     assert.equal(journal.read('c1@1#0/x'), undefined);
@@ -102,18 +111,58 @@ describe('a carrier and its journal', () => {
 
   it('keeps its journal in a file only its user reads, across restarts', () => {
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ya-typed-')), 'typed.jsonl');
-    const first = fileJournal(file);
+    const now = () => 10;
+    const first = fileJournal(file, now);
     first.write('c1@1#0/a', 'started', 1);
     first.write('c1@1#0/a', 'sent', 2);
     first.write('c1@1#1/b', 'started', 3);
     fs.appendFileSync(file, '{"id":"torn');
-    const again = fileJournal(file);
+    const again = fileJournal(file, now);
     assert.deepEqual(again.read('c1@1#0/a'), { id: 'c1@1#0/a', state: 'sent', at: 2 });
     assert.equal(again.find('b')?.state, 'started');
     assert.equal(again.find('nobody'), undefined);
     again.write('c1@1#2/c', 'started', 4);
-    assert.equal(fileJournal(file).read('c1@1#2/c')?.at, 4, 'a torn line does not swallow the next one');
+    assert.equal(fileJournal(file, now).read('c1@1#2/c')?.at, 4, 'a torn line does not swallow the next one');
     if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  });
+
+  it('keeps the last line for one id when it writes, and leaves the other lines alone', () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ya-typed-')), 'typed.jsonl');
+    const time = clock(1_000_000);
+    const journal = fileJournal(file, time.now);
+    journal.write('c1@1#0/a', 'started', time.now());
+    journal.write('c1@1#0/a', 'sent', time.now() + 1_000);
+    journal.write('c1@1#1/b', 'started', time.now() + 2_000);
+    assert.deepEqual(lines(file), [
+      { id: 'c1@1#0/a', state: 'sent', at: 1_001_000 },
+      { id: 'c1@1#1/b', state: 'started', at: 1_002_000 },
+    ], 'one line for the id, and it is the last one');
+    assert.equal(journal.find('a')?.state, 'sent', 'a retry still finds what it needs');
+  });
+
+  it('sweeps the journal through the client a carrier builds, so a start can call it', () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ya-typed-')), 'typed.jsonl');
+    const time = clock(2_000);
+    const journal = fileJournal(file, time.now);
+    journal.write('c1@1#0/settled', 'sent', time.now());
+    time.set(2_000 + APPROVAL_MAX_MS + 1);
+    carrier(herdrTyper(herdr('', [])), journal).prune?.(new Set(), APPROVAL_MAX_MS);
+    assert.deepEqual(lines(file), [], 'the settled line past the life is gone');
+  });
+
+  it('drops a settled line past the longest claim life when it prunes, and keeps a recent one', () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ya-typed-')), 'typed.jsonl');
+    const time = clock(1_000_000);
+    const journal = fileJournal(file, time.now);
+    journal.write('c1@1#0/a', 'sent', time.now());
+    journal.write('c1@1#1/b', 'sent', time.now() + 30_000);
+    journal.write('c1@1#2/c', 'sent', time.now() + 60_000);
+    // The inbox settles every claim before it prunes, and the clock has moved past the life of the first two lines.
+    time.set(1_060_000 + APPROVAL_MAX_MS);
+    journal.prune(new Set(), APPROVAL_MAX_MS);
+    assert.deepEqual(lines(file), [{ id: 'c1@1#2/c', state: 'sent', at: 1_060_000 }], 'the settled lines past the life go, and the recent one stays');
+    assert.equal(journal.find('a'), undefined, 'no line of a settled claim past its life is left');
+    assert.equal(journal.find('c')?.state, 'sent', 'a line inside the life keeps the outcome it recorded');
   });
 });
 
@@ -224,6 +273,49 @@ describe('approvals reach a carrier', () => {
       assert.match(String(r['error']), /stopped before/);
       await next.answer('c1', { values: { approval_0: true }, version: 1, by: owner });
       assert.ok('sentAt' in result(next)!);
+    });
+
+    it('keeps the line of a claim no start settled, however old, and drops a settled one', () => {
+      const store = new MemoryStorage();
+      // The card went, so recovery has nothing to settle this claim against, and it stays on its way. Its result names
+      // version 2, as a revision re-stamps a live claim, while the send wrote its line under version 1: the sweep goes by
+      // the claim, not by the whole id.
+      store.put('answers', 'gone', { card: 'gone', version: 2, values: {}, comment: '', delivery: 'default', savedAt: 1, deliveredAt: null, readAt: null, forcedAt: null, previous: [], approvalResults: [{ approvedAt: 1_000, sendingAt: 1_000, claim: 'k', version: 2 }] });
+      const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ya-typed-')), 'typed.jsonl');
+      const time = clock(2_000);
+      const journal = fileJournal(file, time.now);
+      const live = requestId('gone', 1, 0, 'k');
+      journal.write(live, 'started', time.now());
+      journal.write(requestId('c1', 1, 0, 'settled'), 'sent', time.now());
+      time.set(2_000 + APPROVAL_MAX_MS + 1);
+      const inbox = make({ serves: () => true, ...carrier(herdrTyper(herdr('', [])), journal) }, store, time.now);
+      inbox.recoverActs();
+      journal.prune(inbox.sendingClaims(), APPROVAL_MAX_MS);
+      assert.deepEqual(lines(file), [{ id: live, state: 'started', at: 2_000 }], 'the claim no start settled keeps its line, and the settled one goes');
+      assert.equal(journal.find('k')?.state, 'started', 'a later start still reads it');
+    });
+
+    it('settles a crash inside the send window after more than the claim life as uncertain, since its line stays', async () => {
+      const store = new MemoryStorage();
+      let id = '';
+      const first = make(typing({ type: (r) => { id = r.id; return new Promise(() => {}); } }), store, () => 1000);
+      post(first);
+      void answer(first);
+      await new Promise((r) => setImmediate(r));
+      const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ya-typed-')), 'typed.jsonl');
+      const time = clock(2_000);
+      const journal = fileJournal(file, time.now);
+      journal.write(id, 'started', time.now());
+      // The next start comes more than the longest claim life later. Nothing settled the claim while the inbox was down,
+      // so the sweep has not touched its line.
+      time.set(2_000 + APPROVAL_MAX_MS + 1);
+      const reopened = fileJournal(file, time.now);
+      const next = make({ serves: () => true, ...carrier(herdrTyper(herdr('', [])), reopened) }, store, time.now);
+      next.recoverActs();
+      assert.equal(result(next)['reason'], 'uncertain', 'the line says the sentence may be in the pane, not that it never was');
+      // The claim is settled now, so the sweep drops its old line.
+      reopened.prune(next.sendingClaims(), APPROVAL_MAX_MS);
+      assert.equal(reopened.find(id.slice(id.lastIndexOf('/') + 1)), undefined);
     });
   });
 

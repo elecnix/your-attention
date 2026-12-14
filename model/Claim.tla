@@ -13,10 +13,15 @@
 \* `ChecksClaim` prices the first guard: a send writes only onto the claim that carries its own id.
 \* Without it a send writes onto whichever claim it finds. `ReadsJournal` prices the second: the
 \* restart asks the journal. Without it the restart takes every unfinished claim as never typed.
+\* `Prunes` adds the carrier's sweep, which drops the lines of claims the inbox has settled. Its
+\* own guard, `KeepsUnsettled`, prices the rule that a claim the record still says is on its way
+\* keeps its line, so a restart never reads a line the sweep removed.
 EXTENDS Naturals
 
 CONSTANTS ChecksClaim,  \* TRUE: a send writes only onto the claim it made
-          ReadsJournal  \* TRUE: a restart settles a claim from the carrier's journal
+          ReadsJournal, \* TRUE: a restart settles a claim from the carrier's journal
+          Prunes,       \* TRUE: the journal drops the lines of the claims the inbox has settled
+          KeepsUnsettled \* TRUE: the sweep keeps the line of a claim the record still says is on its way
 
 Sentences == 1..2
 Ids == 1..3
@@ -105,8 +110,20 @@ Restart == /\ ~up
                        ELSE "untyped")
            /\ UNCHANGED <<sentence, of, id, flights, journal, typed>>
 
+\* The carrier's sweep, which the code runs at start after it settles what the last one left. A line
+\* goes once the record no longer says that id is on its way. The code's age threshold removes fewer
+\* lines than this action does, so leaving it out reaches more states than the code does. The model
+\* lets the sweep run while the inbox is down too, which also reaches more than the code does.
+Prune(i) == /\ Prunes
+           /\ i \in Ids
+           /\ journal[i] # "none"
+           /\ ~(KeepsUnsettled /\ kind = "sending" /\ id = i)
+           /\ journal' = [journal EXCEPT ![i] = "none"]
+           /\ UNCHANGED <<sentence, kind, of, id, flights, typed, up>>
+
 Next == \/ Revise \/ Answer \/ Stop \/ Restart
         \/ \E f \in flights : Start(f) \/ Type(f) \/ Sent(f) \/ Refused(f)
+        \/ \E i \in Ids : Prune(i)
 Spec == Init /\ [][Next]_vars
 
 \* ---- Invariants ----
