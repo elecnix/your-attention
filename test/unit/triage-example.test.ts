@@ -97,6 +97,11 @@ describe('the example triage agent renders a card', () => {
     assert.ok(text.includes('Approvals:\n- Restart the watcher: "Restart the watcher with the bot on."'), text);
   });
 
+  it('tells the classifier which card a follow-up follows, since the page links the two', () => {
+    assert.match(cardText({ ...card, follows: '594875268ecb9373' }), /\n\nFollows: 594875268ecb9373(\n|$)/);
+    assert.doesNotMatch(cardText(card), /Follows:/);
+  });
+
   it('writes the card as text for the classifier, with each option, what it does and the recommended one', () => {
     const text = cardText({ ...card, tags: { pr: 'acme/api#7' } });
     for (const part of [`Title: ${card.title}`, 'Retry once (recommended): This agent adds the retry', 'Keep paging: This agent closes the branch.', `Recommendation: ${card.recommendation}`, 'pr=acme/api#7']) assert.ok(text.includes(part), part);
