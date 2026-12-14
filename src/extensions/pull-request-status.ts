@@ -163,6 +163,21 @@ export async function runningChecks(pr: PullRequest, opts: GhOptions = {}): Prom
   return [...new Set(names)];
 }
 
+/** True when GitHub says the pull request still needs an approving review before it can merge, such as one from a
+ * code owner: `gh pr view --json reviewDecision` answers REVIEW_REQUIRED. An approved pull request, one with changes
+ * requested, and one in a repository that requires no review all answer otherwise. */
+export async function reviewRequired(pr: PullRequest, opts: GhOptions = {}): Promise<boolean> {
+  const res = await (opts.run ?? ghRun)([...(opts.gh ?? ['gh']), 'pr', 'view', prAddress(pr), '--json', 'reviewDecision'], opts.signal);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(res.stdout);
+  } catch {
+    const why = (res.stderr.trim() || res.stdout.trim()).slice(0, 300);
+    throw new Error(`gh pr view exited with ${res.code === null ? 'a signal' : res.code}${why ? `: ${why}` : ''}`);
+  }
+  return !!parsed && typeof parsed === 'object' && (parsed as { reviewDecision?: unknown }).reviewDecision === 'REVIEW_REQUIRED';
+}
+
 /** The failing checks that the pull request requires, among `names`. A failing check that the ruleset does not require
  * blocks no merge, so it is not the card's problem. A repository with no required checks answers none, and gh prints
  * that on stderr as its exit code 1. */

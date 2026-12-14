@@ -365,13 +365,13 @@ describe('the example triage agent re-checks a pull request as it stands now', (
   interface FakeGh { run: RunCommand; calls: string[][] }
   type Answer = { code?: number; stdout?: string; stderr?: string };
   /** A runner that answers gh monitor's one-off check and gh pr checks with what the test gives, and records each call. */
-  const fakeGh = (monitor: Answer, required: Answer = { stdout: '[]' }, running: Answer = { stdout: '[]' }): FakeGh => {
+  const fakeGh = (monitor: Answer, required: Answer = { stdout: '[]' }, running: Answer = { stdout: '[]' }, review: Answer = { stdout: '{"reviewDecision":""}' }): FakeGh => {
     const calls: string[][] = [];
     return {
       calls,
       run: async (argv) => {
         calls.push(argv);
-        const a = argv[1] === 'monitor' ? monitor : argv.includes('--required') ? required : running;
+        const a = argv[1] === 'monitor' ? monitor : argv[2] === 'view' ? review : argv.includes('--required') ? required : running;
         return { code: a.code ?? 0, stdout: a.stdout ?? '', stderr: a.stderr ?? '' };
       },
     };
@@ -386,6 +386,50 @@ describe('the example triage agent re-checks a pull request as it stands now', (
     const monitor = gh.calls.find((c) => c[1] === 'monitor') ?? [];
     assert.deepEqual(monitor.slice(1, 3), ['monitor', 'https://github.com/acme/api/pull/42']);
     assert.ok(monitor.includes('--once'));
+  });
+
+  describe('with a review widget named in the local config', () => {
+    const withWidget = withStatus({ reviewWidget: 'review-request' });
+    const needsReview = (): FakeGh => fakeGh({ stdout: '' }, { stdout: '[]' }, { stdout: '[]' }, { stdout: '{"reviewDecision":"REVIEW_REQUIRED"}' });
+    const body = 'root = Card([ask])\nask = widget review-request {"message": "> Retries the export once."}';
+
+    it('sends back a merge card whose pull request waits for an approval and that has no such widget', async () => {
+      const gh = needsReview();
+      const ruling = await checkCard(prCard, config(withWidget), logger().log, { run: gh.run });
+      assert.equal(ruling.verdict, 'return');
+      assert.match(ruling.reason, /PR status, must fix:\n- body: acme\/api#42 needs an approving review it does not have yet, and the card has no `review-request` widget\. Place that widget in the card's body, above the options, so the person can ask for the review from the card\./);
+      assert.deepEqual(gh.calls.find((c) => c[2] === 'view')?.slice(1), ['pr', 'view', 'https://github.com/acme/api/pull/42', '--json', 'reviewDecision']);
+    });
+
+    it('passes the card once the widget is in its body, and a card whose pull request needs no review', async () => {
+      assert.equal((await checkCard({ ...prCard, body }, config(withWidget), logger().log, { run: needsReview().run })).verdict, 'pass');
+      assert.equal((await checkCard(prCard, config(withWidget), logger().log, { run: fakeGh({ stdout: '' }).run })).verdict, 'pass');
+      const approved = fakeGh({ stdout: '' }, { stdout: '[]' }, { stdout: '[]' }, { stdout: '{"reviewDecision":"APPROVED"}' });
+      assert.equal((await checkCard(prCard, config(withWidget), logger().log, { run: approved.run })).verdict, 'pass');
+    });
+
+    it('asks only a merge card, follows the policy, and reads nothing when the config names no widget', async () => {
+      const report: Card = { ...card, ...aboutPr.field };
+      const quiet = needsReview();
+      assert.equal((await checkCard(report, config(withWidget), logger().log, { run: quiet.run })).verdict, 'pass');
+      assert.equal(quiet.calls.some((c) => c[2] === 'view'), false, 'a card with no merge option pays for no read');
+      const advised = await checkCard(prCard, config({ ...withWidget, policy: { ...DEFAULTS.policy, prReviewWidgetMissing: 'advise' } }), logger().log, { run: needsReview().run });
+      assert.equal(advised.verdict, 'pass');
+      assert.match(advised.advice ?? '', /has no `review-request` widget/);
+      const plain = needsReview();
+      assert.equal((await checkCard(prCard, config(withStatus()), logger().log, { run: plain.run })).verdict, 'pass');
+      assert.equal(plain.calls.some((c) => c[2] === 'view'), false);
+    });
+
+    it('finds nothing when gh cannot read the review state, and refuses a widget name that is not one', async () => {
+      const broken = fakeGh({ stdout: '' }, { stdout: '[]' }, { stdout: '[]' }, { code: 1, stderr: 'GitHub answered 502' });
+      assert.equal((await checkCard(prCard, config(withWidget), logger().log, { run: broken.run })).verdict, 'pass');
+      const file = path.join(dir, `review-widget-${n++}.json`);
+      fs.writeFileSync(file, JSON.stringify({ prStatus: { reviewWidget: ' review-request ' } }));
+      assert.equal((loadConfig(file).prStatus as { reviewWidget?: string }).reviewWidget, 'review-request');
+      fs.writeFileSync(file, JSON.stringify({ prStatus: { reviewWidget: 'two words' } }));
+      assert.throws(() => loadConfig(file), /prStatus\.reviewWidget must be the name of a widget/);
+    });
   });
 
   describe('with a status tag named in the local config', () => {
@@ -583,7 +627,7 @@ describe('the example triage agent reads its local config', () => {
     const file = path.join(dir, 'policy.json');
     fs.writeFileSync(file, JSON.stringify({ policy: { classifierMissingContext: 'advise', linksNotClickable: 'advise', prVerdictBlockBelow: 0.3 }, maxReturns: 5 }));
     const cfg = loadConfig(file);
-    assert.deepEqual(cfg.policy, { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'advise', linksNotClickable: 'advise', topicsApartFromQuestions: 'block', answersTriageInCard: 'block', titleTooLong: 'block', prVerdictBlockBelow: 0.3, prStatusBroken: 'block', prStatusRunning: 'block', prStatusTagWrong: 'block', prStatusChangesRequested: 'advise' });
+    assert.deepEqual(cfg.policy, { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'advise', linksNotClickable: 'advise', topicsApartFromQuestions: 'block', answersTriageInCard: 'block', titleTooLong: 'block', prVerdictBlockBelow: 0.3, prStatusBroken: 'block', prStatusRunning: 'block', prStatusTagWrong: 'block', prReviewWidgetMissing: 'block', prStatusChangesRequested: 'advise' });
     assert.equal(cfg.maxReturns, 5);
   });
 
