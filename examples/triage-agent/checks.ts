@@ -647,6 +647,8 @@ export async function prStatusCheck(card: Card, cfg: ExampleConfig, run: RunComm
       const running = await runningChecks(pr, { gh, run: runner, signal: ends }).catch(() => []);
       if (running.length) waiting.push(`- ${ref} still runs ${running.length} ${running.length === 1 ? 'check' : 'checks'}: ${running.join(', ')}. Post this card again when they finish, or say why the card cannot wait.`);
     }
+    // A pull request that only waits for an approval can still be ready for the person, who may be the one to ask for
+    // it, so this finding leaves the status tag's verdict alone.
     // A merge card for a pull request that waits for someone else's approval lets the person ask for it from the card.
     // Only an inbox that names the widget pays for this read, and when gh cannot answer the card is not held for it.
     const widget = cfg.prStatus.reviewWidget;

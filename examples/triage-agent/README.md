@@ -103,7 +103,7 @@ You don't need a config file. With `--config FILE`, the agent reads FILE. Withou
 | `prStatus.statusTag` | off | the tag that says whether a card's pull request is ready, such as `{"key": "pr_status", "ready": "ready", "notReady": "open"}` |
 | `prStatus.reviewWidget` | off | the name of the widget a merge card places to ask for a review, such as `review-request` |
 | `prStatus.gh` | `["gh"]` | the gh program, then any flags before its own, such as `["/opt/homebrew/bin/gh"]` |
-| `prStatus.timeoutMs` | `30000` | how long the whole check may take, every gh call together: up to two for each pull request, or three on a card with a merge option |
+| `prStatus.timeoutMs` | `30000` | how long the whole check may take, every gh call together: up to two for each pull request, or three on a card with a merge option. With `prStatus.reviewWidget`, a merge card that lacks the widget costs one more |
 | `policy.valeErrors` | `block` | what a vale error does: `block`, `advise` or `ignore` |
 | `policy.valeWarnings` | `advise` | what a vale warning does |
 | `policy.classifierMissingContext` | `block` | what a `MISSING_CONTEXT` answer does |
