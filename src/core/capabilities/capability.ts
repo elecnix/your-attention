@@ -68,8 +68,8 @@ export interface Capability {
   /** Settles, at start, what an act left unfinished when the inbox stopped. It returns the answer to store, or nothing
    * when the answer stands. It starts no act. A capability may leave it out. */
   recover?(card: Card, answer: Answer, context: Pick<Decision, 'machine' | 'now' | 'log'>): Answer | undefined;
-  /** The journal ids this answer still holds as on their way after a recovery, so the carrier keeps their lines. A claim
-   * that `recover` settled is not among them, and its line may go. */
+  /** The claims this answer still holds as on their way after a recovery, so the carrier keeps their lines. A claim that
+   * `recover` settled is not among them, and its line may go. */
   pending?(answer: Answer): string[];
   /** Takes back what `decide` gave, when the card closes. */
   revoke(card: Card, field: string): void;

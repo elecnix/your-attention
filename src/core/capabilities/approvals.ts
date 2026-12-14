@@ -207,12 +207,11 @@ export const approvals: Capability = {
     return { ...answer, approvalResults: next };
   },
 
-  // The journal ids this answer still holds as waiting after a recovery, so the carrier keeps their lines. A claim
-  // `recover` settled leaves this list, and its line may go at the next start.
+  // The claims this answer still holds as waiting after a recovery, so the carrier keeps their lines. A claim `recover`
+  // settled leaves this list, and its line may go at the next sweep. The claim alone names the line: a revision
+  // re-stamps a live claim with the card's new version, so the id it was written under no longer says the version.
   pending(answer) {
-    return (answer.approvalResults ?? []).flatMap((r, i) => (r && 'sendingAt' in r
-      ? [requestId(answer.card, r.version ?? answer.version, i, r.claim ?? '')]
-      : []));
+    return (answer.approvalResults ?? []).flatMap((r) => (r && 'sendingAt' in r && r.claim ? [r.claim] : []));
   },
 
   // An approval is a yes or a no, and what became of it: observers may see both.

@@ -4445,8 +4445,8 @@ export class Inbox {
     }
   }
 
-  /** The journal ids the inbox still holds as on their way after a recovery, which the carrier must keep: a later start
-   * reads the journal for each one. A claim recovery settled is no longer here, and the carrier may drop its line. */
+  /** The claims the inbox still holds as on their way after a recovery, which the carrier must keep: a later start reads
+   * the journal for each one. A claim recovery settled is no longer here, and the carrier may drop its line. */
   sendingClaims(): Set<string> {
     const ids = new Set<string>();
     for (const answer of this.store.list<Answer>('answers')) {

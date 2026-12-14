@@ -140,6 +140,16 @@ describe('a carrier and its journal', () => {
     assert.equal(journal.find('a')?.state, 'sent', 'a retry still finds what it needs');
   });
 
+  it('sweeps the journal through the client a carrier builds, so a start can call it', () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ya-typed-')), 'typed.jsonl');
+    const time = clock(2_000);
+    const journal = fileJournal(file, time.now);
+    journal.write('c1@1#0/settled', 'sent', time.now());
+    time.set(2_000 + APPROVAL_MAX_MS + 1);
+    carrier(herdrTyper(herdr('', [])), journal).prune?.(new Set(), APPROVAL_MAX_MS);
+    assert.deepEqual(lines(file), [], 'the settled line past the life is gone');
+  });
+
   it('drops a settled line past the longest claim life when it prunes, and keeps a recent one', () => {
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ya-typed-')), 'typed.jsonl');
     const time = clock(1_000_000);
@@ -267,8 +277,10 @@ describe('approvals reach a carrier', () => {
 
     it('keeps the line of a claim no start settled, however old, and drops a settled one', () => {
       const store = new MemoryStorage();
-      // The card went, so recovery has nothing to settle this claim against, and it stays on its way.
-      store.put('answers', 'gone', { card: 'gone', version: 1, values: {}, comment: '', delivery: 'default', savedAt: 1, deliveredAt: null, readAt: null, forcedAt: null, previous: [], approvalResults: [{ approvedAt: 1_000, sendingAt: 1_000, claim: 'k', version: 1 }] });
+      // The card went, so recovery has nothing to settle this claim against, and it stays on its way. Its result names
+      // version 2, as a revision re-stamps a live claim, while the send wrote its line under version 1: the sweep goes by
+      // the claim, not by the whole id.
+      store.put('answers', 'gone', { card: 'gone', version: 2, values: {}, comment: '', delivery: 'default', savedAt: 1, deliveredAt: null, readAt: null, forcedAt: null, previous: [], approvalResults: [{ approvedAt: 1_000, sendingAt: 1_000, claim: 'k', version: 2 }] });
       const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ya-typed-')), 'typed.jsonl');
       const time = clock(2_000);
       const journal = fileJournal(file, time.now);
