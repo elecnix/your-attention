@@ -383,6 +383,63 @@ describe('the example triage agent re-checks a pull request as it stands now', (
     assert.ok(monitor.includes('--once'));
   });
 
+  describe('with a status tag named in the local config', () => {
+    const tagged = withStatus({ statusTag: { key: 'pr_status', ready: 'ready', notReady: 'open' } });
+    const clean = (): FakeGh => fakeGh({ stdout: '' });
+    const conflict = (): FakeGh => fakeGh({ stdout: events({ type: 'conflict', message: 'Merge conflicts detected on acme/api#42' }) });
+    const withTag = (value: string): Card => ({ ...prCard, tags: { ...prCard.tags, pr_status: value } });
+
+    it('sends back a card about a pull request that has no status tag, and names both values', async () => {
+      const ruling = await checkCard(prCard, config(tagged), logger().log, { run: clean().run });
+      assert.equal(ruling.verdict, 'return');
+      assert.match(ruling.reason, /PR status, must fix:\n- tags: the card has no `pr_status` tag\. Post it again with `pr_status: ready` when acme\/api#42 can merge as it stands, and with `pr_status: open` in every other open state\./);
+    });
+
+    it('names the value triage read when the pull request is not ready', async () => {
+      const ruling = await checkCard(prCard, config(tagged), logger().log, { run: conflict().run });
+      assert.match(ruling.reason, /- tags: the card has no `pr_status` tag\. Post it again with `pr_status: open`, since acme\/api#42 is not ready to merge\./);
+    });
+
+    it('sends back a value the config does not name', async () => {
+      const ruling = await checkCard(withTag('green'), config(tagged), logger().log, { run: clean().run });
+      assert.equal(ruling.verdict, 'return');
+      assert.match(ruling.reason, /- tags: `pr_status: green` is not a value this inbox reads\. Use `ready` or `open`\./);
+    });
+
+    it('sends back a card tagged ready whose pull request is not', async () => {
+      const ruling = await checkCard(withTag('ready'), config(tagged), logger().log, { run: conflict().run });
+      assert.match(ruling.reason, /- tags: the card says `pr_status: ready`, but acme\/api#42 is not ready to merge\. Post it again with `pr_status: open`, or once the pull request is ready\./);
+    });
+
+    it('passes a card whose tag agrees with the pull request, and reads the tag on a card that offers no merge', async () => {
+      assert.equal((await checkCard(withTag('ready'), config(tagged), logger().log, { run: clean().run })).verdict, 'pass');
+      assert.equal((await checkCard(withTag('open'), config(tagged), logger().log, { run: clean().run })).verdict, 'pass', 'triage cannot see every reason a pull request is open');
+      const report: Card = { ...card, ...aboutPr.field };
+      assert.equal((await checkCard(report, config(tagged), logger().log, { run: clean().run })).verdict, 'return');
+    });
+
+    it('follows the policy, and asks for nothing when the config names no tag', async () => {
+      const advised = await checkCard(prCard, config({ ...tagged, policy: { ...DEFAULTS.policy, prStatusTagWrong: 'advise' } }), logger().log, { run: clean().run });
+      assert.equal(advised.verdict, 'pass');
+      assert.match(advised.advice ?? '', /the card has no `pr_status` tag/);
+      assert.equal((await checkCard(prCard, config(withStatus()), logger().log, { run: clean().run })).verdict, 'pass');
+    });
+
+    it('leaves a card about several pull requests alone, since one tag cannot describe them all', async () => {
+      const several: Card = { ...prCard, text: `${prCard.text} See also [acme/api#43](https://github.com/acme/api/pull/43).`, pullRequests: [{ owner: 'acme', repo: 'api', number: 42 }, { owner: 'acme', repo: 'api', number: 43 }] };
+      const ruling = await checkCard(several, config(tagged), logger().log, { run: clean().run });
+      assert.equal(ruling.verdict, 'pass', ruling.reason);
+    });
+
+    it('refuses a status tag setting that lacks a part', () => {
+      const file = path.join(dir, `status-tag-${n++}.json`);
+      fs.writeFileSync(file, JSON.stringify({ prStatus: { statusTag: { key: 'pr_status', ready: 'ready', notReady: 'open' } } }));
+      assert.deepEqual((loadConfig(file).prStatus as { statusTag?: unknown }).statusTag, { key: 'pr_status', ready: 'ready', notReady: 'open' });
+      fs.writeFileSync(file, JSON.stringify({ prStatus: { statusTag: { key: 'pr_status', ready: 'ready' } } }));
+      assert.throws(() => loadConfig(file), /prStatus\.statusTag must be an object such as/);
+    });
+  });
+
   // The person answered merge cards that had checks running with "CI is not done. Only send a card when the PR is green",
   // and merged 44 in 100 of them against 58 in 100 of the cards whose checks had all passed.
   it('returns a merge card while its pull request still runs checks, and names them', async () => {
@@ -526,7 +583,7 @@ describe('the example triage agent reads its local config', () => {
     const file = path.join(dir, 'policy.json');
     fs.writeFileSync(file, JSON.stringify({ policy: { classifierMissingContext: 'advise', linksNotClickable: 'advise', prVerdictBlockBelow: 0.3 }, maxReturns: 5 }));
     const cfg = loadConfig(file);
-    assert.deepEqual(cfg.policy, { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'advise', linksNotClickable: 'advise', topicsApartFromQuestions: 'block', answersTriageInCard: 'block', titleTooLong: 'block', prVerdictBlockBelow: 0.3, prStatusBroken: 'block', prStatusRunning: 'block', prStatusChangesRequested: 'advise' });
+    assert.deepEqual(cfg.policy, { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'advise', linksNotClickable: 'advise', topicsApartFromQuestions: 'block', answersTriageInCard: 'block', titleTooLong: 'block', prVerdictBlockBelow: 0.3, prStatusBroken: 'block', prStatusRunning: 'block', prStatusTagWrong: 'block', prStatusChangesRequested: 'advise' });
     assert.equal(cfg.maxReturns, 5);
   });
 

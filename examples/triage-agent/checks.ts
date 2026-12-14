@@ -80,6 +80,9 @@ export interface PrStatusConfig {
   gh: string[];
   /** What the whole check may take, both gh calls together. A stalled gh is not worth the person's wait. */
   timeoutMs: number;
+  /** The tag that says, on a card about one pull request, whether it is ready to merge, with its two values. An inbox
+   * whose guidance asks agents for such a tag names it here, and the check then asks every such card for it. */
+  statusTag?: { key: string; ready: string; notReady: string };
 }
 
 /** What a finding does: `block` sends the card back, `advise` lets it through and tells the agent, `ignore` drops it. */
@@ -103,6 +106,8 @@ export interface Policy {
   prStatusBroken: Level;
   /** A merge card whose pull request still runs checks blocks, by default: the card says ready before the checks do. */
   prStatusRunning: Level;
+  /** A card about one pull request without the status tag the config names, or with a value that is wrong. */
+  prStatusTagWrong: Level;
   /** A review that asks for changes advises, by default: a reviewer may ask for something the card does not depend on. */
   prStatusChangesRequested: Level;
 }
@@ -138,7 +143,7 @@ export interface ExampleConfig {
 
 export const DEFAULTS: ExampleConfig = {
   vale: ['vale'], classifier: ['pr-context-classifier'], valeTimeoutMs: 30_000, classifierTimeoutMs: 150_000, titleMaxChars: 120, reader: DEFAULT_READER,
-  policy: { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'block', linksNotClickable: 'block', topicsApartFromQuestions: 'block', answersTriageInCard: 'block', titleTooLong: 'block', prVerdictBlockBelow: 0.5, prStatusBroken: 'block', prStatusRunning: 'block', prStatusChangesRequested: 'advise' },
+  policy: { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'block', linksNotClickable: 'block', topicsApartFromQuestions: 'block', answersTriageInCard: 'block', titleTooLong: 'block', prVerdictBlockBelow: 0.5, prStatusBroken: 'block', prStatusRunning: 'block', prStatusTagWrong: 'block', prStatusChangesRequested: 'advise' },
   prStatus: { gh: ['gh'], timeoutMs: 30_000 },
   maxReturns: 3,
   stateFile: path.join(os.homedir(), '.local', 'state', 'your-attention', 'triage-example.json'),
@@ -182,7 +187,7 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
   if (raw['valeTimeoutMs'] !== undefined) cfg.valeTimeoutMs = ms('valeTimeoutMs', raw['valeTimeoutMs']);
   if (raw['classifierTimeoutMs'] !== undefined) cfg.classifierTimeoutMs = ms('classifierTimeoutMs', raw['classifierTimeoutMs'], 2);
   const policy = (raw['policy'] ?? {}) as Record<string, unknown>;
-  for (const k of ['valeErrors', 'valeWarnings', 'classifierMissingContext', 'linksNotClickable', 'topicsApartFromQuestions', 'answersTriageInCard', 'titleTooLong', 'prStatusBroken', 'prStatusRunning', 'prStatusChangesRequested'] as const) if (policy[k] !== undefined) cfg.policy[k] = level(`policy.${k}`, policy[k]);
+  for (const k of ['valeErrors', 'valeWarnings', 'classifierMissingContext', 'linksNotClickable', 'topicsApartFromQuestions', 'answersTriageInCard', 'titleTooLong', 'prStatusBroken', 'prStatusRunning', 'prStatusTagWrong', 'prStatusChangesRequested'] as const) if (policy[k] !== undefined) cfg.policy[k] = level(`policy.${k}`, policy[k]);
   if (policy['prVerdictBlockBelow'] !== undefined) {
     const t = policy['prVerdictBlockBelow'];
     cfg.policy.prVerdictBlockBelow = typeof t === 'number' && t >= 0 && t <= 1 ? t : bad('policy.prVerdictBlockBelow must be a number from 0 to 1');
@@ -244,6 +249,13 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
       gh: s['gh'] === undefined ? defaults.gh : strings('prStatus.gh', s['gh']),
       timeoutMs: s['timeoutMs'] === undefined ? defaults.timeoutMs : ms('prStatus.timeoutMs', s['timeoutMs']),
     };
+    const tag = s['statusTag'];
+    if (tag !== undefined) {
+      const part = (k: string): string | undefined => (typeof tag === 'object' && tag !== null && typeof (tag as Record<string, unknown>)[k] === 'string' && ((tag as Record<string, string>)[k] as string).trim() ? (tag as Record<string, string>)[k] : undefined);
+      const [key, ready, notReady] = [part('key'), part('ready'), part('notReady')];
+      if (!key || !ready || !notReady || ready === notReady) return bad('prStatus.statusTag must be an object such as {"key": "pr_status", "ready": "ready", "notReady": "open"}');
+      cfg.prStatus.statusTag = { key, ready, notReady };
+    }
   }
   return cfg;
 }
@@ -553,6 +565,23 @@ export async function prVerdictCheck(card: Card, cfg: ExampleConfig, run: RunCom
   return { check: 'PR verdict', sections: section('PR verdict', ...mergeLevel(card, level, lines)), detail };
 }
 
+/** What the status tag of a card about one pull request gets wrong. Triage sees a conflict, a failing required check, a
+ * review that requests changes and, on a merge card, a running check. It cannot see every reason a pull request is not
+ * ready, such as a draft, so it never faults a card that says not ready. */
+function statusTagFindings(card: Card, tag: PrStatusConfig['statusTag'], refs: string[], read: boolean, notReady: boolean): string[] {
+  if (!tag || refs.length !== 1) return [];
+  const ref = refs[0]!;
+  const value = card.tags?.[tag.key];
+  const k = (v: string): string => `\`${tag.key}: ${v}\``;
+  if (value === undefined || value === '') {
+    if (read && notReady) return [`- tags: the card has no \`${tag.key}\` tag. Post it again with ${k(tag.notReady)}, since ${ref} is not ready to merge.`];
+    return [`- tags: the card has no \`${tag.key}\` tag. Post it again with ${k(tag.ready)} when ${ref} can merge as it stands, and with ${k(tag.notReady)} in every other open state.`];
+  }
+  if (value !== tag.ready && value !== tag.notReady) return [`- tags: ${k(value)} is not a value this inbox reads. Use \`${tag.ready}\` or \`${tag.notReady}\`.`];
+  if (value === tag.ready && read && notReady) return [`- tags: the card says ${k(tag.ready)}, but ${ref} is not ready to merge. Post it again with ${k(tag.notReady)}, or once the pull request is ready.`];
+  return [];
+}
+
 export async function prStatusCheck(card: Card, cfg: ExampleConfig, run: RunCommand = runCommand, signal?: AbortSignal): Promise<CheckReport> {
   const check: CheckName = 'PR status';
   if (cfg.prStatus === false) return { check, sections: [], skipped: 'PR status is off: the local config turns it off' };
@@ -605,7 +634,7 @@ export async function prStatusCheck(card: Card, cfg: ExampleConfig, run: RunComm
   if (seen.length) detail['prStatus'] = seen;
   return {
     check,
-    sections: mergeSections([...section(check, ...mergeLevel(card, cfg.policy.prStatusBroken, blocking)), ...section(check, cfg.policy.prStatusRunning, waiting), ...section(check, cfg.policy.prStatusChangesRequested, advice)]),
+    sections: mergeSections([...section(check, ...mergeLevel(card, cfg.policy.prStatusBroken, blocking)), ...section(check, cfg.policy.prStatusRunning, waiting), ...section(check, cfg.policy.prStatusTagWrong, statusTagFindings(card, cfg.prStatus.statusTag, prs.map(prRef), seen.length === prs.length, blocking.length + waiting.length + seen.reduce((n, s) => n + s.changesRequested.length, 0) > 0)), ...section(check, cfg.policy.prStatusChangesRequested, advice)]),
     ...(unread.length ? { skipped: `PR status ${unread.join('; ')}` } : {}),
     ...(seen.length ? { detail } : {}),
   };

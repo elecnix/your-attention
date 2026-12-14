@@ -22,6 +22,7 @@
     "prVerdictBlockBelow": 0.5,
     "prStatusBroken": "block",
     "prStatusRunning": "block",
+    "prStatusTagWrong": "block",
     "prStatusChangesRequested": "advise"
   },
   "maxReturns": 3,
