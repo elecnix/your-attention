@@ -180,6 +180,8 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = React.useState(() => location.hash === '#settings');
   const settingsOpenRef = React.useRef(settingsOpen);
   settingsOpenRef.current = settingsOpen;
+  // The change form lives in the pane, so every way out of the pane closes it: the x, Escape, Back and a card click.
+  React.useEffect(() => { if (!settingsOpen) setPinForm((f) => (f === 'change' ? null : f)); }, [settingsOpen]);
   const closeSettingsRef = React.useRef(() => {});
   // While the page sets a PIN, the inbox closes the page socket, and the page must not show the lock screen meanwhile.
   const settingPinRef = React.useRef(false);
@@ -1087,7 +1089,6 @@ export function App() {
   // address opened has no step of its own to go back to, so closing it leaves the address without #settings.
   const openSettings = () => { history.pushState({ settings: true }, '', `${location.pathname}#settings`); setSettingsOpen(true); };
   const closeSettings = () => {
-    if (pinForm === 'change') setPinForm(null);
     if (history.state && history.state.settings) { history.back(); return; }
     history.replaceState(null, '', current ? cardAddress(current.id) : location.pathname);
     setSettingsOpen(false);

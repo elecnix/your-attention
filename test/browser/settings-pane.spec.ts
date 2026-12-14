@@ -108,6 +108,29 @@ test('the gear opens the pane while a linked card is still loading', async ({ pa
   await expect(page.getByText('Loading the card…')).toBeHidden();
 });
 
+test('Back and a card click close the PIN form with the pane', async ({ page }) => {
+  await inbox.agent.post({ id: 'c1', agent: 's-pane', title: 'A waiting card', priority: 'now' });
+  await unlocked(page);
+  const gear = page.getByRole('button', { name: 'Settings', exact: true });
+  const form = page.getByRole('form', { name: 'Change the PIN' });
+  await gear.click();
+  await pane(page).getByRole('button', { name: 'Change PIN' }).click();
+  await expect(form).toBeVisible();
+  await page.goBack();
+  await expect(pane(page)).toBeHidden();
+  await gear.click();
+  await expect(pane(page).getByRole('button', { name: 'Change PIN' })).toBeVisible();
+  await expect(form).toBeHidden();
+
+  await pane(page).getByRole('button', { name: 'Change PIN' }).click();
+  await expect(form).toBeVisible();
+  await page.locator('.queue .q', { hasText: 'A waiting card' }).click();
+  await expect(pane(page)).toBeHidden();
+  await gear.click();
+  await expect(pane(page).getByRole('button', { name: 'Change PIN' })).toBeVisible();
+  await expect(form).toBeHidden();
+});
+
 test('the passkeys and lock icons wait for a PIN, and the lock icon locks the tab', async ({ page }) => {
   await inbox.open(page);
   await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeVisible();
