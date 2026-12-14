@@ -46,6 +46,14 @@
   .pasted-remove { position: absolute; top: 2px; right: 2px; width: 20px; height: 20px; padding: 0; border: 1px solid var(--line); border-radius: 50%; background: var(--panel); color: var(--ink); font: inherit; line-height: 1; cursor: pointer; }
   .notify { display: inline-flex; align-items: center; gap: 6px; font-size: calc(13px * var(--text-scale)); color: var(--muted); cursor: pointer; }
   .notify input { accent-color: var(--accent); }
+  /* Every role=switch checkbox is drawn as a switch: a track that is --line when off and --ok when on, with a knob on
+     the side of its state. A disabled one is dimmed, so a hosted inbox shows its usage switch on and out of reach. */
+  input[type=checkbox][role=switch] { appearance: none; position: relative; flex: none; box-sizing: border-box; width: 34px; height: 20px; margin: 0; border-radius: 999px; background: var(--line); cursor: pointer; transition: background .15s; }
+  input[type=checkbox][role=switch]::before { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--ink); transition: transform .15s; }
+  input[type=checkbox][role=switch]:checked { background: var(--ok); }
+  input[type=checkbox][role=switch]:checked::before { transform: translateX(14px); }
+  input[type=checkbox][role=switch]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  input[type=checkbox][role=switch]:disabled { opacity: .5; cursor: default; }
   .notify.off { cursor: not-allowed; opacity: 0.75; color: var(--muted); background: none; }
   .notify:has(.notify-why) { white-space: nowrap; }
   .notify-why { font-size: calc(12px * var(--text-scale)); font-style: italic; white-space: normal; }
@@ -271,6 +279,8 @@
   /* A button that names a key in its tooltip sits the bubble over itself, and the wrapper the page gives it draws no box,
      so the button keeps the place it has without a tooltip. */
   button[data-tip] { position: relative; }
+  /* A tap would leave the bubble drawn, so a touch screen shows none, and the aria-label names the control there. */
+  @media (hover: none) { .ico:hover::after, .ico:focus-visible::after, button[data-tip]:hover::after, button[data-tip]:focus-visible::after { content: none; } }
   .skip-tip-box { display: contents; }
   .q .ico:hover::after { left: auto; right: 0; transform: none; }
   .collapse { overflow: hidden; transition: max-height .6s ease, opacity .6s ease; }
@@ -684,7 +694,9 @@
   .setting-name { color: var(--ink); }
   .setting-desc { margin: 2px 0 0; color: var(--body-text); }
   .setting-control { display: flex; justify-content: flex-end; }
-  .setting-switch { width: 18px; height: 18px; margin: 3px 0 0; accent-color: var(--accent); }
+  .setting-switch { margin-top: 2px; }
+  /* A line goes between two rows, and none under the last one. */
+  .setting-row:last-child, .settings-pin-form:last-child { border-bottom: 0; }
   .settings-pin-form { padding: 12px 0; border-bottom: 1px solid var(--line); }
   .settings-pin-form p { margin: 0 0 8px; }
   @container (max-width: 560px) {
@@ -811,13 +823,13 @@
     /* One page scroll on a phone: the queue grows with its cards instead of scrolling inside itself. */
     .queue { position: static; max-height: none; overflow: visible; }
     .bar { position: static; }
-    .bar-inner { padding: 6px 16px 8px; gap: 0 12px; }
-    .bar h1 { order: 0; }
+    .bar-inner { padding: 6px 16px 8px; gap: 0; }
+    /* The title and the connection dot take the first row, every icon takes the second in the desktop order, and the
+       notify switch the third. Eight 44px targets fit in 358px only with no gap between them. */
+    .bar h1 { order: 0; margin-right: 12px; }
     .status-pill { order: 1; }
-    .phone, .devices-open, .repo { order: 1; min-width: 44px; min-height: 44px; align-items: center; justify-content: center; }
-    /* Five icons and the title do not fit one row of a phone: the templates and one-time codes buttons share the row the
-       notify switch has, so the title, the status dot and the links keep the row they have. */
-    .templates-open, .codes-open, .bar-tip { order: 3; min-width: 44px; min-height: 44px; align-items: center; justify-content: center; }
+    .templates-open, .devices-open, .codes-open, .bar-tip, .phone, .repo { order: 3; min-width: 44px; min-height: 44px; align-items: center; justify-content: center; }
+    .bar-inner::before { content: ""; order: 4; flex-basis: 100%; height: 0; }
     /* A version drawn beside its source needs a wider screen: on a phone the source sits under the drawing. */
     .saved-grid { grid-template-columns: 1fr; }
     /* The section heading already says which kind a row is, and a phone needs the line it would take. */
@@ -825,8 +837,7 @@
     .saved-source { max-height: 40vh; }
     .bar-inner::after { content: ""; order: 2; flex-basis: 100%; height: 0; }
     .queue-head .search-field { order: 2; flex: 1 1 100%; margin: 4px 0; height: 36px; font-size: 16px; }
-    .notify { order: 3; min-height: 40px; }
-    .notify input { width: 20px; height: 20px; }
+    .notify { order: 5; min-height: 40px; }
     /* Connected shows as its dot alone; a lost connection keeps its words. */
     .status-pill.on { padding: 6px; }
     .status-pill.on .pill-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

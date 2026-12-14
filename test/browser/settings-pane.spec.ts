@@ -160,3 +160,41 @@ test('each new icon control names its action in aria-label and data-tip, with no
     expect(await control.getAttribute('title'), `${name} has no native title`).toBeNull();
   }
 });
+
+test('a role=switch control is drawn as a switch, and a disabled one is dimmed', async ({ page }) => {
+  await inbox.open(page);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const drawn = (el: Element) => { const s = getComputedStyle(el); return { appearance: s.appearance, width: s.width, height: s.height, radius: s.borderTopLeftRadius, opacity: s.opacity }; };
+  // The test inbox sends nothing, so its usage switch is disabled.
+  const usage = await pane(page).getByRole('switch', { name: 'Send anonymous usage counts' }).evaluate(drawn);
+  expect(usage).toEqual({ appearance: 'none', width: '34px', height: '20px', radius: '999px', opacity: '0.5' });
+  const notify = await page.locator('.notify input[role=switch]').evaluate(drawn);
+  expect({ ...notify, opacity: undefined }).toEqual({ appearance: 'none', width: '34px', height: '20px', radius: '999px', opacity: undefined });
+});
+
+test('the last settings row has no line under it', async ({ page }) => {
+  await inbox.open(page);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const lines = await pane(page).locator('.setting-row').evaluateAll((rows) => rows.map((r) => getComputedStyle(r).borderBottomWidth));
+  expect(lines).toEqual(['1px', '1px', '0px']);
+});
+
+test.describe('on a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+  test('every top-bar icon shares one row under the title, and a tap draws no tooltip', async ({ page }) => {
+    await unlocked(page);
+    const rows = await page.locator('.bar-inner').evaluate((bar) => {
+      const top = (sel: string) => Math.round(bar.querySelector(sel)!.getBoundingClientRect().top);
+      const icons = ['.templates-open', '.devices-open', '.codes-open', '.passkeys-open', '.lock-tab', '.phone', '.settings-open', '.repo'];
+      return { title: top('h1'), status: top('.status-pill'), icons: icons.map(top) };
+    });
+    expect(rows.status).toBeLessThan(rows.icons[0]!);
+    expect(new Set(rows.icons).size).toBe(1);
+    expect(Math.abs(rows.title - rows.status)).toBeLessThan(20);
+    const gear = page.getByRole('button', { name: 'Settings', exact: true });
+    await gear.tap();
+    await expect(pane(page)).toBeVisible();
+    expect(await gear.evaluate((el) => getComputedStyle(el, '::after').content)).toBe('none');
+  });
+});
