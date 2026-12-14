@@ -873,6 +873,7 @@
     /* iOS zooms the page into a field whose text is under 16px. */
     input, textarea, select { font-size: max(16px, 1em); }
     .queue select, .group-by select { min-height: 36px; font-size: 16px; }
+    .all-agents .agents-search { font-size: 16px; }
     .queue .fold-heading .fold { min-height: 36px; }
     .pin-move-btn { width: 28px; height: 28px; }
     /* A terminal screen keeps its lines, so it scrolls sideways; smaller text and padding show more of each line. The highlighter sets both inline or as important. */

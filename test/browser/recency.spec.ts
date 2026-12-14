@@ -114,7 +114,7 @@ test('a group with no card has no heading', async ({ page }) => {
   await inbox.open(page);
   await groupBy(page, 'recency');
   // The whole list of headings, so a heading for the empty Earlier group fails here too.
-  expect(await headings(page)).toEqual(['this week', 'outbox: not read by the agent yet', 'sent, newest first']);
+  expect(await headings(page)).toEqual(['this week', 'outbox', 'sent']);
   expect(await titles(page)).toEqual(['Monday morning']);
 });
 
