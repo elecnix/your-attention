@@ -318,6 +318,8 @@ export function cardText(card: Card): string {
   if (card.secrets?.length) lines.push('', `Secret fields: ${card.secrets.join(', ')}`);
   if (card.body) lines.push('', 'Body (OpenUI):', card.body.slice(0, 4000));
   if (card.html) lines.push('', 'HTML:', card.html.slice(0, 4000));
+  // The page links a follow-up to the card it follows, so a classifier can tell "the earlier card" has a link.
+  if (card.follows) lines.push('', `Follows: ${card.follows}`);
   const tags = Object.entries(card.tags ?? {});
   if (tags.length) lines.push('', `Tags: ${tags.map(([k, v]) => `${k}=${v}`).join(', ')}`);
   return lines.join('\n');
