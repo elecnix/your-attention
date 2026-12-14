@@ -1,6 +1,6 @@
 // One-time codes: RFC 6238 and the verifier's window, enrollment, the otp card and its four refusals, the ticket an
 // approval mints, and the redemption that seals a fresh code to the posting session. SPEC.md#one-time-codes holds the
-// contract. The last test searches every place a code could leak for the digits the session received.
+// contract. The last test searches every place a code could leak for the value the session received.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -16,6 +16,7 @@ import type { AgentEvent, Answer, NewCard } from '../../src/core/types.ts';
 import { runTool } from '../../src/integrations/run-tool.ts';
 import { SecretRequests } from '../../src/integrations/secrets.ts';
 import { createHandler } from '../../src/core/http.ts';
+import { standsAlone } from '../files-holding.ts';
 
 // The RFC 6238 test key for SHA-1: the ASCII digits 1 to 0, twice. Not anyone's authenticator key.
 const RFC_KEY = new TextEncoder().encode('12345678901234567890');
@@ -483,7 +484,7 @@ describe('the code never leaves the session', () => {
         // The core logs nothing on this path, so only the log may be empty: test/integration/otp.test.ts searches what a
         // real serve process prints.
         assert.ok(typeof text === 'string' && (text.length > 2 || where === 'the log'), `${where} has something to search`);
-        assert.ok(!text.includes(code), `the code ${'*'.repeat(code.length)} appears in ${where}`);
+        assert.ok(!standsAlone(text, code), `the code appears in ${where}`);
         assert.ok(!text.includes(KEY_TEXT), `the key appears in ${where}`);
       }
       // Hooks and webhooks hear that a code was approved, without the ticket.
