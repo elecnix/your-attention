@@ -374,6 +374,34 @@ describe('clearing the inbox', () => {
     assert.throws(() => inbox.archive(agentA), (e: InboxError) => e.status === 403);
   });
 
+  it('clears only the states its list names, and refuses a state it does not clear', async () => {
+    const { inbox, agentA } = setup();
+    inbox.postCard(agentA, { id: 'waits', agent: 's1', title: 'Still waiting' });
+    inbox.postCard(agentA, { id: 'outbox', agent: 's1', title: 'Answered, not read yet' });
+    inbox.postCard(agentA, { id: 'read', agent: 's1', title: 'Answered and read' });
+    inbox.postCard(agentA, { id: 'gone', agent: 's1', title: 'Retracted' });
+    await inbox.answer('outbox', { values: {} });
+    await inbox.answer('read', { values: {} });
+    inbox.ack(agentA, 'read');
+    inbox.close(agentA, 'gone', 'retracted', 'Not needed.');
+    assert.deepEqual(inbox.archive(owner, ['read', 'closed']), { archived: 2 });
+    assert.deepEqual(inbox.state().cards.map((c) => c.id).sort(), ['outbox', 'waits']);
+    assert.throws(() => inbox.archive(owner, ['open']), (e: InboxError) => e.status === 400);
+    assert.deepEqual(inbox.archive(owner, ['answered', 'delivered']), { archived: 1 }, 'the route still clears an unread answer when its body names that state');
+    assert.deepEqual(inbox.state().cards.map((c) => c.id), ['waits']);
+    assert.throws(() => inbox.archive(owner, []), (e: InboxError) => e.status === 400);
+  });
+
+  it("leaves a handed-over card for its new agent, and clears it once that agent reads the answer", async () => {
+    const { inbox, agentA } = setup();
+    inbox.postCard(agentA, { id: 'moved', agent: 's1', title: 'Handed over' });
+    inbox.handOver(owner, 'moved', { to: 's2' });
+    assert.deepEqual(inbox.archive(owner, ['read', 'closed']), { archived: 0 });
+    await inbox.answer('moved', { values: {} });
+    inbox.ack(agentA, 'moved');
+    assert.deepEqual(inbox.archive(owner, ['read', 'closed']), { archived: 1 });
+  });
+
   it('brings an archived card back when its agent revises it', async () => {
     const { inbox, agentA } = setup();
     inbox.postCard(agentA, { id: 'a1', agent: 's1', title: 'v1' });

@@ -547,7 +547,14 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       const body = (await readJson<{ why?: unknown } | null>(req, BODY_LIMIT.open)) ?? {};
       return json(publicPresence(inbox.reportLost(me, b, String(body.why ?? ''))));
     }
-    if (method === 'POST' && a === 'archive' && !b) return json(inbox.archive(me));
+    if (method === 'POST' && a === 'archive' && !b) {
+      // An empty body clears every state the inbox clears. The page's broom names the states that Sent shows.
+      const body = (await readJson<{ states?: unknown } | null>(req, BODY_LIMIT.open)) ?? {};
+      if (body.states !== undefined && !(Array.isArray(body.states) && body.states.every((s) => typeof s === 'string'))) {
+        throw new InboxError(400, 'states must be a list of state names');
+      }
+      return json(inbox.archive(me, body.states as string[] | undefined));
+    }
     if (method === 'POST' && a === 'sign-in-codes' && !b) return json(inbox.createSignInCode(me), 201);
     // The person's alone, so an agent cannot use the inbox to read GitHub or Linear.
     if (method === 'POST' && a === 'previews' && !b) {
