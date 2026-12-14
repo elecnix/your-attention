@@ -389,27 +389,19 @@ describe('the example triage agent re-checks a pull request as it stands now', (
     const conflict = (): FakeGh => fakeGh({ stdout: events({ type: 'conflict', message: 'Merge conflicts detected on acme/api#42' }) });
     const withTag = (value: string): Card => ({ ...prCard, tags: { ...prCard.tags, pr_status: value } });
 
-    it('sends back a card about a pull request that has no status tag, and names both values', async () => {
-      const ruling = await checkCard(prCard, config(tagged), logger().log, { run: clean().run });
-      assert.equal(ruling.verdict, 'return');
-      assert.match(ruling.reason, /PR status, must fix:\n- tags: the card has no `pr_status` tag\. Post it again with `pr_status: ready` when acme\/api#42 can merge as it stands, and with `pr_status: open` in every other open state\./);
-    });
-
-    it('names the value triage read when the pull request is not ready', async () => {
-      const ruling = await checkCard(prCard, config(tagged), logger().log, { run: conflict().run });
-      assert.match(ruling.reason, /- tags: the card has no `pr_status` tag\. Post it again with `pr_status: open`, since acme\/api#42 is not ready to merge\./);
-    });
-
-    it('sends back a value the config does not name', async () => {
-      const ruling = await checkCard(withTag('green'), config(tagged), logger().log, { run: clean().run });
-      assert.equal(ruling.verdict, 'return');
-      assert.match(ruling.reason, /- tags: `pr_status: green` is not a value this inbox reads\. Use `ready` or `open`\./);
-    });
-
-    it('sends back a card tagged ready whose pull request is not', async () => {
-      const ruling = await checkCard(withTag('ready'), config(tagged), logger().log, { run: conflict().run });
-      assert.match(ruling.reason, /- tags: the card says `pr_status: ready`, but acme\/api#42 is not ready to merge\. Post it again with `pr_status: open`, or once the pull request is ready\./);
-    });
+    const findings: [string, () => Card, () => FakeGh, RegExp][] = [
+      ['sends back a card that has no status tag, and names both values', () => prCard, clean, /PR status, must fix:\n- tags: the card has no `pr_status` tag\. Post it again with `pr_status: ready` when acme\/api#42 can merge as it stands, and with `pr_status: open` in every other open state\./],
+      ['names the value triage read when the pull request is not ready', () => prCard, conflict, /- tags: the card has no `pr_status` tag\. Post it again with `pr_status: open`, since acme\/api#42 is not ready to merge\./],
+      ['sends back a value the config does not name', () => withTag('green'), clean, /- tags: `pr_status: green` is not a value this inbox reads\. Use `ready` or `open`\./],
+      ['sends back a card tagged ready whose pull request is not', () => withTag('ready'), conflict, /- tags: the card says `pr_status: ready`, but acme\/api#42 is not ready to merge\. Post it again with `pr_status: open`, or once the pull request is ready\./],
+    ];
+    for (const [what, posted, gh, finding] of findings) {
+      it(what, async () => {
+        const ruling = await checkCard(posted(), config(tagged), logger().log, { run: gh().run });
+        assert.equal(ruling.verdict, 'return');
+        assert.match(ruling.reason, finding);
+      });
+    }
 
     it('passes a card whose tag agrees with the pull request, and reads the tag on a card that offers no merge', async () => {
       assert.equal((await checkCard(withTag('ready'), config(tagged), logger().log, { run: clean().run })).verdict, 'pass');
@@ -434,6 +426,9 @@ describe('the example triage agent re-checks a pull request as it stands now', (
     it('refuses a status tag setting that lacks a part', () => {
       const file = path.join(dir, `status-tag-${n++}.json`);
       fs.writeFileSync(file, JSON.stringify({ prStatus: { statusTag: { key: 'pr_status', ready: 'ready', notReady: 'open' } } }));
+      assert.deepEqual((loadConfig(file).prStatus as { statusTag?: unknown }).statusTag, { key: 'pr_status', ready: 'ready', notReady: 'open' });
+      // A space copied with a value would make a tag no card can carry.
+      fs.writeFileSync(file, JSON.stringify({ prStatus: { statusTag: { key: ' pr_status ', ready: 'ready ', notReady: ' open' } } }));
       assert.deepEqual((loadConfig(file).prStatus as { statusTag?: unknown }).statusTag, { key: 'pr_status', ready: 'ready', notReady: 'open' });
       fs.writeFileSync(file, JSON.stringify({ prStatus: { statusTag: { key: 'pr_status', ready: 'ready' } } }));
       assert.throws(() => loadConfig(file), /prStatus\.statusTag must be an object such as/);

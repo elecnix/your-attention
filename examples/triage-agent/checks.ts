@@ -251,7 +251,11 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
     };
     const tag = s['statusTag'];
     if (tag !== undefined) {
-      const part = (k: string): string | undefined => (typeof tag === 'object' && tag !== null && typeof (tag as Record<string, unknown>)[k] === 'string' && ((tag as Record<string, string>)[k] as string).trim() ? (tag as Record<string, string>)[k] : undefined);
+      // Each part is trimmed, since a space copied with the key would name a tag that no card carries.
+      const part = (k: string): string | undefined => {
+        const v = typeof tag === 'object' && tag !== null ? (tag as Record<string, unknown>)[k] : undefined;
+        return typeof v === 'string' && v.trim() ? v.trim() : undefined;
+      };
       const [key, ready, notReady] = [part('key'), part('ready'), part('notReady')];
       if (!key || !ready || !notReady || ready === notReady) return bad('prStatus.statusTag must be an object such as {"key": "pr_status", "ready": "ready", "notReady": "open"}');
       cfg.prStatus.statusTag = { key, ready, notReady };
