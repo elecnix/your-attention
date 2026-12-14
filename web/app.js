@@ -438,8 +438,10 @@ export function App() {
   React.useEffect(() => {
     const back = () => { setSettingsOpen(location.hash === '#settings'); const id = cardInAddress(); setCleared(!id && !!(history.state && history.state.cleared)); pinnedRef.current = id; setFocus(id); };
     // Escape in a field belongs to the field, so a half-typed answer stays on screen. Escape in a dialog closes the dialog.
+    // A switch or a select of the settings pane holds no typing, so Escape there still closes the pane.
     const escape = (e) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || inField(e.target) || e.target.closest?.('dialog')) return;
+      const paneControl = !!e.target.closest?.('.settings-pane') && !!e.target.matches?.('input[type=checkbox], select');
+      if (e.key !== 'Escape' || e.defaultPrevented || (inField(e.target) && !paneControl) || e.target.closest?.('dialog')) return;
       // The settings pane closes first, and gives back the card it covered.
       if (settingsOpenRef.current) { closeSettingsRef.current(); return; }
       // In focus mode, Escape ends focus and leaves the card on screen. A second Escape clears the pane.
