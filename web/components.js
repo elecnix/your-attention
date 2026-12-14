@@ -1160,7 +1160,7 @@ export function forgetSecrets(card) {
 /** A pin control, dimmed while the value it names is not pinned and bright once it is. The tooltip names that value, so the
  * person reads what a click pins or unpins. */
 function PinButton({ on, tip, onClick }) {
-  return h('button', { type: 'button', className: `tag-pin${on ? ' on' : ''}`, title: tip, 'aria-label': tip, 'aria-pressed': on, onClick: (e) => { e.stopPropagation(); onClick(); } },
+  return h('button', { type: 'button', className: `tag-pin${on ? ' on' : ''}`, 'data-tip': tip, 'aria-label': tip, 'aria-pressed': on, onClick: (e) => { e.stopPropagation(); onClick(); } },
     h('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, ICONS.pin.map((d) => h('path', { key: d, d }))));
 }
 
@@ -1173,7 +1173,7 @@ export function TagPin({ tag: [key, value], on, onToggle }) {
 /** The pin on the agent that posted the card, or on a pinned agent's heading: dimmed while that agent is not pinned,
  * bright once it is. */
 export function AgentPin({ agent, name, on, onToggle }) {
-  const tip = on ? `Unpin agent ${name}` : `Pin agent ${name} to the top`;
+  const tip = on ? `Unpin ${name}` : `Pin ${name}`;
   return h(PinButton, { on, tip, onClick: () => onToggle({ agent }) });
 }
 
@@ -1426,7 +1426,7 @@ export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forwa
  * to the session that just answered without finding one of its cards first. */
 export function AgentSendIcon({ agent, name, onOpen }) {
   return h('button', {
-    type: 'button', className: 'send-open', title: `Send ${name} a card`, 'aria-label': `Send ${name} a card`,
+    type: 'button', className: 'send-open', 'data-tip': `Send ${name} a card`, 'aria-label': `Send ${name} a card`,
     'aria-haspopup': 'dialog', onClick: () => onOpen({ agent, name }),
   }, h('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, ICONS.delivered.map((d) => h('path', { key: d, d }))));
 }
@@ -2417,9 +2417,12 @@ async function searchInboxAgents(query) {
  * replies with a card of its own (DP24). Its search sits in the section's own header, beside the list it filters, and
  * each row carries what the list is for: send that agent a card, pin it to the top of the queue, and open its pane when
  * presence reported one. The column holds the list, so no dialog hides it. */
-export function AllAgents({ state, pins = [], onTogglePin = () => {}, open: startOpen = false, find = searchInboxAgents }) {
-  // A story opens the section, since nothing clicks there.
-  const [open, setOpen] = React.useState(startOpen);
+export function AllAgents({ state, pins = [], onTogglePin = () => {}, open: startOpen = false, onToggleOpen, find = searchInboxAgents }) {
+  // The page keeps the fold in the groups this device collapsed, and passes it in with onToggleOpen. A story only opens
+  // the section, since nothing clicks there, and the section keeps that fold itself.
+  const [ownOpen, setOwnOpen] = React.useState(startOpen);
+  const open = onToggleOpen ? startOpen : ownOpen;
+  const toggle = onToggleOpen || (() => setOwnOpen((was) => !was));
   const [query, setQuery] = React.useState('');
   // The agent whose message field is open, at most one at a time, so the column keeps its height.
   const [writing, setWriting] = React.useState(null);
@@ -2453,7 +2456,7 @@ export function AllAgents({ state, pins = [], onTogglePin = () => {}, open: star
   return h('section', { className: 'all-agents', 'aria-labelledby': 'all-agents-title' },
     // The section heads the column, above the groups of cards it holds, so its heading stands a level above theirs.
     h('h2', { className: 'fold-heading' },
-      h('button', { type: 'button', className: 'fold', 'aria-expanded': open, onClick: () => setOpen((was) => !was) },
+      h('button', { type: 'button', className: 'fold', 'aria-expanded': open, onClick: toggle },
         h('span', { className: 'fold-tri', 'aria-hidden': 'true' }, '\u25b8'),
         h('span', { className: 'fold-name', id: 'all-agents-title' }, AGENTS_LABEL, !open && online.length > 0 && ` (${online.length})`))),
     open && h('div', { className: 'all-agents-body' },
@@ -2514,11 +2517,10 @@ function WorkspaceGroup({ group, pinnedAgent, sameName, onTogglePin, writing, on
     h('div', { className: 'workspace-line' },
       h('span', { className: 'workspace-name', title: group.workspace === null ? 'Its session reported no herdr workspace' : group.key }, group.label),
       // A workspace is a recipient of its own, so one message reaches every agent in it that is online now.
-      whole && h('button', {
-        type: 'button', className: 'btn workspace-send', 'aria-expanded': writing === composeKey,
-        'aria-label': `Send a card to the ${online.length === 1 ? 'agent' : `${online.length} agents`} of ${group.label} online now`,
-        onClick: () => onWrite(composeKey),
-      }, online.length === 1 ? 'Send' : `Send to all ${online.length}`)),
+      whole && h(SendIconButton, {
+        cls: 'workspace-send', expanded: writing === composeKey, onClick: () => onWrite(composeKey),
+        label: online.length === 1 ? `Send ${online[0].name} a card` : `Send to all ${online.length} agents in ${group.label}`,
+      })),
     whole && writing === composeKey && h('form', { className: 'agent-compose workspace-compose', onSubmit: sendAll },
       h('textarea', {
         rows: 2, 'aria-label': `Message to ${group.label}`, value: text, placeholder: `Message to ${names}`,
@@ -2536,8 +2538,14 @@ function WorkspaceGroup({ group, pinnedAgent, sameName, onTogglePin, writing, on
     }))));
 }
 
-/** One agent of the list: the name its session reports, its id, what presence says, and where its newest card said it
- * runs. The message field opens under the row, so the person writes beside the agent the card goes to. */
+/** The paper plane of an agent row or a workspace heading: a click opens the message field under it. */
+function SendIconButton({ cls, label, expanded, onClick }) {
+  return h('button', { type: 'button', className: `icon-btn ${cls}`, 'aria-label': label, 'data-tip': label, 'aria-expanded': expanded, onClick },
+    h('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, ICONS.delivered.map((d) => h('path', { key: d, d }))));
+}
+
+/** One agent of the list, on one line: a dot for what presence says, the name its session reports, and its icons. The
+ * message field opens under the row, so the person writes beside the agent the card goes to. */
 function AgentRow({ agent, pinned, showId, onTogglePin, writing, onWrite, onClose }) {
   const [text, setText] = React.useState('');
   const [busy, setBusy] = React.useState(false);
@@ -2562,21 +2570,20 @@ function AgentRow({ agent, pinned, showId, onTogglePin, writing, onWrite, onClos
       setBusy(false);
     }
   }
+  const paneTip = `Open ${agent.name}'s pane`;
   return h('li', { className: agent.online ? 'agent-row' : 'agent-row offline', 'data-agent': agent.id },
-    // One line names the agent and holds its two controls, and the line under it says what presence reports and where
-    // the session runs, so a row stays two lines of the column however narrow it is.
+    // One line per agent: a dot for its connection, its name, and its icons, send first and the pin last. The id joins
+    // the name only when two sessions report that name, since it is what tells them apart.
     h('div', { className: 'agent-line' },
+      // The dot's tip keeps what the line under the name used to say: connected now, or when the inbox last saw it.
+      h('span', { className: `agent-dot ${agent.status}`, 'data-tip': agent.label, role: 'img', 'aria-label': agent.label }),
       h('span', { className: 'agent-name', title: agent.id === agent.name ? undefined : agent.id }, agent.name),
-      h('span', { className: 'agent-actions' },
-        h('button', {
-          type: 'button', className: 'btn agent-send', 'aria-label': `Send ${agent.name} a card`,
-          'aria-expanded': writing, onClick: onWrite,
-        }, 'Send'),
-        h(AgentPin, { agent: agent.id, name: agent.name, on: pinned, onToggle: onTogglePin }))),
-    h('div', { className: 'agent-sub' },
-      h('span', { className: `agent-state ${agent.status}`, title: agent.label }, agent.label),
       showId && h('code', { className: 'agent-id', title: agent.id }, agent.id),
-      agent.pane && h('a', { className: 'session-link', href: `https://herdr.invalid/v1/pane/${agent.pane}`, title: 'Open this pane in herdr' }, 'Open pane')),
+      h('span', { className: 'agent-actions' },
+        h(SendIconButton, { cls: 'agent-send', label: `Send ${agent.name} a card`, expanded: writing, onClick: onWrite }),
+        agent.pane && h('a', { className: 'icon-btn agent-pane', href: `https://herdr.invalid/v1/pane/${agent.pane}`, 'aria-label': paneTip, 'data-tip': paneTip },
+          h('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, ICONS['square-arrow-out-up-right'].map((d) => h('path', { key: d, d })))),
+        h(AgentPin, { agent: agent.id, name: agent.name, on: pinned, onToggle: onTogglePin }))),
     writing && h('form', { className: 'agent-compose', onSubmit: send },
       h('textarea', {
         rows: 2, 'aria-label': 'Message', value: text, placeholder: `Message to ${agent.name}`,

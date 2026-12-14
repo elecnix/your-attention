@@ -6,7 +6,7 @@ import { BarTipButton, PasskeysLink, SettingsPane } from './settings.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
 import { ImageZoomHost, StartLine, OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardHeader, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardView, ClosedCard, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, AllAgents, ForwardDialog, MAX_FORWARD_NOTE, answerValues, approvalValues, forgetComment, forgetDrafts, holdsSealedField, unsentComment, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, hasCommentField, formValues, presenceOf, recommendedOptions, waitingAnswer } from './components.js';
 import { CardMarks, PresencePill } from './card-marks.js';
-import { after, agentName, beside, buildQueue, drawnCards, groupByFits, handedOver, movePin, notifies, reassignments, samePin, SECTION_ID, withMoves } from './queue.js';
+import { after, agentName, beside, buildQueue, drawnCards, groupByFits, handedOver, movePin, notifies, reassignments, samePin, BROOM_STATES, SECTION_ID, withMoves } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
 import { sweepNotices } from './push.js';
 import { TemplatesLink } from './saved-view.js';
@@ -690,7 +690,7 @@ export function App() {
   // put the card back among the waiting ones.
   const read = withMoves(state, movesRef.current);
   const all = buildQueue(awaitingAnswer(read, sending), groupBy, pins, collapsedGroups);
-  const { byId, st, levelOf, label, waiting, pending, tagKeys, dealt } = all;
+  const { byId, st, levelOf, label, waiting, pending, tagKeys, clearable } = all;
   // A search shows the cards that match, from the summaries and from every whole card the page has fetched. The counts that
   // belong to the whole inbox, such as how many cards Clear removes, still come from the unfiltered queue.
   const matches = new Map();
@@ -1020,7 +1020,8 @@ export function App() {
   // A group heading is a button: a triangle at the left of its name opens or collapses the group, and a collapsed
   // group keeps its heading and its count while its cards hide. A collapsed group that holds a card new since the page
   // opened shows the card's own new label once on its heading, never a count of new cards.
-  const group = (title, items, empty, cls, action, collapseId, key = title, note) => {
+  // A heading's tip says what the group holds, and its lead sits right after the name, such as a pinned agent's send icon.
+  const group = (title, items, empty, cls, action, collapseId, key = title, note, { tip, lead } = {}) => {
     const shut = !!collapseId && collapsedGroups.has(collapseId);
     if (terms.length && !items.length) return null;
     const hidesNew = shut && items.some(isFresh);
@@ -1028,12 +1029,14 @@ export function App() {
       // A group heading folds like the Agents section above it, so both share the fold-heading rules; the level tells
       // the section apart from the groups of cards it holds.
       h('h3', { className: cls ? `${cls} fold-heading` : 'fold-heading' },
-        collapseId
-          ? h('button', { type: 'button', className: 'fold', 'aria-expanded': !shut, onClick: () => toggleGroup(collapseId) },
-            h('span', { className: 'fold-tri', 'aria-hidden': 'true' }, '▸'),
-            h('span', { className: 'fold-name' }, title, shut && items.length > 0 && ` (${items.length})`),
-            hidesNew && h('span', { className: 'new' }, 'new'))
-          : title,
+        h('span', { className: 'fold-lead' },
+          collapseId
+            ? h('button', { type: 'button', className: 'fold', 'aria-expanded': !shut, 'data-tip': tip, onClick: () => toggleGroup(collapseId) },
+              h('span', { className: 'fold-tri', 'aria-hidden': 'true' }, '▸'),
+              h('span', { className: 'fold-name' }, title, shut && items.length > 0 && ` (${items.length})`),
+              hidesNew && h('span', { className: 'new' }, 'new'))
+            : title,
+          lead),
         action),
       note && h('p', { className: 'note ok agent-sent', role: 'status' }, note),
       // The cards you sent are done with: they read dimmer than the ones that wait for you.
@@ -1071,22 +1074,22 @@ export function App() {
         h('option', { value: 'recency' }, 'last modified'),
         groupTags.map((k) => h('option', { key: k, value: `tag:${k}` }, k)))),
       searchField),
-    // Every agent the inbox knows, folded away above the cards: the column holds the list, so no dialog hides it.
-    h(AllAgents, { state, pins, onTogglePin: togglePin }),
     systems.length > 0 && group('Needs your approval', systems, '', 'system', undefined, SECTION_ID.system),
     pinnedGroups.map(({ pin, title, id, items }, i) => group(title, items, 'Nothing waiting', 'pinned',
       h(React.Fragment, null,
-        // A tag pin names a value, and only an agent pin has a session to write to, so only it carries the paper plane.
-        !Array.isArray(pin) && h(AgentSendIcon, { agent: pin.agent, name: title, onOpen: setSendTo }),
         h(PinMove, { title, up: i > 0, down: i < pinnedGroups.length - 1, onMove: (delta) => movePinBy(pin, delta) }),
         pinControl(pin, true)),
       id, id,
-      !Array.isArray(pin) && sentNotes[pin.agent])),
+      !Array.isArray(pin) && sentNotes[pin.agent],
+      // A tag pin names a value, and only an agent pin has a session to write to, so only it carries the paper plane,
+      // right after the name it sends to.
+      { lead: !Array.isArray(pin) && h(AgentSendIcon, { agent: pin.agent, name: title, onOpen: setSendTo }) })),
     groups.length ? groups.map(([title, items, tag, id]) => group(title, items, 'Nothing waiting', undefined, tag && h(TagPin, { tag, on: false, onToggle: togglePin }), id)) : group('Waiting for you', [], 'Nothing waiting'),
-    group('Outbox: not read by the agent yet', outbox, 'Empty', 'sent', undefined, SECTION_ID.outbox),
-    group('Sent, newest first', sent, 'Nothing sent yet', 'sent', dealt.length > 0 && h(ClearButton, { count: dealt.length }), SECTION_ID.sent),
-    dealt.length > 0 && h('button', { className: 'btn clear-dealt', onClick: () => api(`${BASE}v1/archive`, {}) },
-      `Clear ${dealt.length} answered or closed card${dealt.length === 1 ? '' : 's'}`));
+    group('Outbox', outbox, 'Empty', 'sent', undefined, SECTION_ID.outbox, undefined, undefined, { tip: 'Answered, not read by the agent yet' }),
+    group('Sent', sent, 'Nothing sent yet', 'sent', clearable.length > 0 && h(ClearButton, { count: clearable.length }), SECTION_ID.sent, undefined, undefined, { tip: 'Newest first' }),
+    // Every agent the inbox knows, at the foot of the column below the cards: the column holds the list, so no dialog
+    // hides it, and this device remembers whether it is folded.
+    h(AllAgents, { state, pins, onTogglePin: togglePin, open: !collapsedGroups.has(SECTION_ID.agents), onToggleOpen: () => toggleGroup(SECTION_ID.agents) }));
 
   // The gear opens the pane as a step in the history, and closing it steps back, so Back and the gear agree. A pane the
   // address opened has no step of its own to go back to, so closing it leaves the address without #settings.
@@ -1365,10 +1368,11 @@ function FocusToggle({ on, arrived, onToggle }) {
     on && arrived > 0 && h('span', { className: 'focus-count', 'aria-hidden': 'true' }, arrived > 99 ? '99+' : String(arrived)));
 }
 
-// A broom beside the Sent header, so clearing the cards you dealt with needs no scroll to the bottom of the list.
+// A broom beside the Sent header, the one control that clears. It clears the read and closed cards, and never the outbox,
+// whose answers still wait for their agent, nor a handed-over card, which waits for the agent that took it.
 function ClearButton({ count }) {
-  const tip = `Clear ${count} answered or closed card${count === 1 ? '' : 's'}`;
-  return h('button', { type: 'button', className: 'icon-btn clear-sent', title: tip, 'aria-label': tip, onClick: () => api(`${BASE}v1/archive`, {}) },
+  const tip = `Clear ${count} read or closed card${count === 1 ? '' : 's'}`;
+  return h('button', { type: 'button', className: 'icon-btn clear-sent', 'data-tip': tip, 'aria-label': tip, onClick: () => api(`${BASE}v1/archive`, { states: BROOM_STATES }) },
     h('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, ICONS.broom.map((d) => h('path', { key: d, d }))));
 }
 

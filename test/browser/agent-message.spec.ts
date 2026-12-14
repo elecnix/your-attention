@@ -50,8 +50,8 @@ test('the agent chip opens a message dialog that names the agent of the card it 
   // The pin beside the chip still pins, and opens no dialog of its own.
   await page.keyboard.press('Escape');
   await expect(dialog(page)).toHaveCount(0);
-  await chip(page).getByRole('button', { name: 'Pin agent storage to the top' }).click();
-  await expect(chip(page).getByRole('button', { name: 'Unpin agent storage' })).toHaveAttribute('aria-pressed', 'true');
+  await chip(page).getByRole('button', { name: 'Pin storage' }).click();
+  await expect(chip(page).getByRole('button', { name: 'Unpin storage' })).toHaveAttribute('aria-pressed', 'true');
   await expect(dialog(page)).toHaveCount(0);
 
   // The other card names its own agent in the same dialog.

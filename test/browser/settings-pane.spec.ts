@@ -19,21 +19,21 @@ async function unlocked(page: Page) {
   await page.locator('.bar .pill.on').waitFor();
 }
 
-test('the bar holds the queue, and nothing follows the last section', async ({ page }) => {
+test('the bar holds the queue, and nothing follows the Agents section at its foot', async ({ page }) => {
   await inbox.open(page);
   const queue = page.locator('.queue');
   for (const gone of ['Start a session with no connection', 'Send anonymous usage counts', 'Usage counts', 'Set a PIN', 'Change PIN', 'Passkeys', 'Lock this tab']) {
     await expect(queue.getByText(gone), `${gone} left the bar`).toHaveCount(0);
   }
   await expect(queue.getByRole('switch')).toHaveCount(0);
-  // After the last heading come that section's own rows and nothing else.
+  // After the last heading of cards come its own rows, then the Agents section, and nothing else.
   const tail = await queue.evaluate((q) => {
     const kids = [...q.children];
     const last = kids.findLastIndex((k) => k.matches('.fold-heading'));
-    return { heading: kids[last]?.textContent ?? '', after: kids.slice(last + 1).filter((k) => !k.matches('.q, .empty')).map((k) => k.outerHTML.slice(0, 80)) };
+    return { heading: kids[last]?.textContent ?? '', after: kids.slice(last + 1).filter((k) => !k.matches('.q, .empty')).map((k) => k.className) };
   });
   expect(tail.heading).toContain('Sent');
-  expect(tail.after).toEqual([]);
+  expect(tail.after).toEqual(['all-agents']);
 });
 
 test('the gear opens the settings pane with its three rows, and Escape, the x, the gear and Back each close it', async ({ page }) => {

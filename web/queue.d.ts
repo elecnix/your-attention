@@ -21,7 +21,8 @@ export type ShownState = CardState;
 export const CLOSED_LABEL: Record<string, string>;
 export const STATE_LABEL: Record<string, string>;
 /** The ids of the sections every Group by choice shows. */
-export const SECTION_ID: { system: string; outbox: string; sent: string };
+export const SECTION_ID: { system: string; outbox: string; sent: string; agents: string };
+export const BROOM_STATES: readonly string[];
 export function agentName(id: string, cards: Card[], presence?: Record<string, Presence>): string;
 /** An agent's label in a picker: its session name with its handle, `First Mate (cc-rustic-lark-57)`. */
 export function pickerName(id: string, cards: Card[], presence?: Record<string, Presence>): string;
@@ -66,6 +67,8 @@ export interface Queue {
   sent: Card[];
   tagKeys: string[];
   dealt: Card[];
+  /** The cards the broom clears: read and closed, never the outbox, and never a handed-over card that still waits. */
+  clearable: Card[];
   /** Each waiting group as [title, cards], with [key, value] third under a tag grouping when the group has a value, and its collapse id fourth. */
   groups: [string, Card[], [string, string] | undefined, string][];
   /** The collapse id of the group each card sits in: a pinned group, a grouped group, or a section. */
