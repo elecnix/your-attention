@@ -30,6 +30,9 @@ export interface TypingClient {
   recall(claim: string): TypeOutcome | undefined;
   /** The pane's agent and tab, when the machine knows them. */
   describe?(pane: string): Promise<ApprovalPlace>;
+  /** Drops the journal lines of the claims the inbox has settled, keeping the recent ones and every claim in `live`,
+   * which the inbox still holds as on its way. A start calls it once, after it settles what the last one left. */
+  prune?(live: ReadonlySet<string>, life: number): void;
 }
 
 export const requestId = (card: string, version: number, index: number, claim: string): string => `${card}@${version}#${index}/${claim}`;
@@ -63,14 +66,21 @@ export interface Journal {
   /** The entry of the request a claim made. */
   find(claim: string): JournalEntry | undefined;
   write(id: string, state: JournalEntry['state'], at: number): void;
+  /** Drops the lines of the claims the inbox has settled, once a line is older than `life`, and keeps the last line of
+   * each id. A line whose id is in `live`, one the inbox still holds as on its way, stays however old it is, because
+   * the next start reads the journal for it. */
+  prune(live: ReadonlySet<string>, life: number): void;
 }
 
-export function memoryJournal(): Journal {
+export function memoryJournal(now: () => number = Date.now): Journal {
   const entries = new Map<string, JournalEntry>();
   return {
     read: (id) => entries.get(id),
     find: (claim) => [...entries.values()].find((e) => e.id.endsWith(`/${claim}`)),
     write: (id, state, at) => { entries.set(id, { id, state, at }); },
+    prune(live, life) {
+      for (const [id, e] of entries) if (!live.has(id) && now() - e.at > life) entries.delete(id);
+    },
   };
 }
 

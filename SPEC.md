@@ -595,6 +595,7 @@ The client keeps a journal, so that it types each request at most once. It write
 - For an id with `sent`, the client types nothing and reports `type-sent` again.
 - For an id with `started` and no `sent`, the client types nothing and reports reason `uncertain`: the sentence may be in the pane. A `herdr agent prompt` that fails gives the same reason.
 - After a failure before `started`, the client may try the same id again.
+- The client drops a line at start, once the inbox has recorded an outcome for that line's claim. The line also has to pass the longest a claim can live, ten minutes: the furthest ahead a claim's payload may set its expiry ([The sealed approval](#the-sealed-approval)). The last line of each id stays. A claim the inbox still holds as `sendingAt` keeps its line however old it is, because a start reads the journal for it.
 
 The outcome is `type-sent {id, at}` or `type-failed {id, reason, detail}`, where `reason` is `no-pane`, `wrong-harness` for a pane with no input box the client can read, `busy`, `error` or `uncertain`. After an `uncertain` one, the person checks the pane and approves again, which makes a new claim and a new id.
 
