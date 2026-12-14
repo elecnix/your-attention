@@ -877,14 +877,14 @@ describe('the example triage agent follows the local policy', () => {
 
 describe('the example triage agent checks that every reference renders as a link', () => {
   const links = (over: Partial<Card>): string[] => linksCheck({ ...card, ...over }, config({})).sections.flatMap((s) => s.lines);
-  const pr = 'PrizmalAi/PrizmalSwitch#3750';
+  const pr = 'AcmeCo/RouteDesk#1234';
 
   it('names each finding by its field, the exact text and the fix, and reads a plain field as written', () => {
     const cases: [string, Partial<Card>, RegExp][] = [
       ['a reference in the text', { text: `Merge ${pr} once CI passes.` },
-        /^text: PrizmalAi\/PrizmalSwitch#3750 shows as plain text\. Write it as \[PrizmalAi\/PrizmalSwitch#3750\]\(https:\/\/github\.com\/PrizmalAi\/PrizmalSwitch\/pull\/3750\)\.$/],
+        /^text: AcmeCo\/RouteDesk#1234 shows as plain text\. Write it as \[AcmeCo\/RouteDesk#1234\]\(https:\/\/github\.com\/AcmeCo\/RouteDesk\/pull\/1234\)\.$/],
       ['a reference in the title', { title: `Merge ${pr}` },
-        /^title: PrizmalAi\/PrizmalSwitch#3750 shows as plain text, in a field that draws no Markdown\. Write the link in the card's text as \[/],
+        /^title: AcmeCo\/RouteDesk#1234 shows as plain text, in a field that draws no Markdown\. Write the link in the card's text as \[/],
       ['a reference inside inline code', { text: 'Merge `acme/api#42` once CI passes.' },
         /^text: acme\/api#42 sits inside `backticks`, so it shows as code, not a link\. Move it out of the code span and write it as \[acme\/api#42\]\(https:\/\/github\.com\/acme\/api\/pull\/42\)\.$/],
       ['a Markdown link in the title', { title: 'See [the run](https://ci.test/run)' },
@@ -944,7 +944,7 @@ describe('the example triage agent checks that every reference renders as a link
   });
 
   it('leaves a reference that is already a link, or inside a link, alone', () => {
-    const text = `See [${pr}](https://github.com/PrizmalAi/PrizmalSwitch/pull/3750), [the run](https://ci.test/each#12) and [[c9]].`;
+    const text = `See [${pr}](https://github.com/AcmeCo/RouteDesk/pull/1234), [the run](https://ci.test/each#12) and [[c9]].`;
     assert.deepEqual(links({ text }), []);
     assert.deepEqual(links({ text: 'A bare https://ci.test/run and [it](mailto:me@example.test).' }), []);
   });
@@ -967,7 +967,7 @@ describe('the example triage agent checks that every reference renders as a link
     assert.equal((await checkCard(broken, config({}), logger().log)).verdict, 'return');
     const advised = await checkCard(broken, config({ policy: { ...DEFAULTS.policy, linksNotClickable: 'advise' } }), logger().log);
     assert.equal(advised.verdict, 'pass');
-    assert.match(advised.advice ?? '', /Links, advice:[\s\S]*PrizmalAi\/PrizmalSwitch#3750/);
+    assert.match(advised.advice ?? '', /Links, advice:[\s\S]*AcmeCo\/RouteDesk#1234/);
     const ignored = await checkCard(broken, config({ policy: { ...DEFAULTS.policy, linksNotClickable: 'ignore' } }), logger().log);
     assert.deepEqual([ignored.verdict, ignored.advice], ['pass', undefined]);
   });
@@ -977,7 +977,7 @@ describe('the example triage agent checks that every reference renders as a link
     const broken = { ...card, text: `Merge ${pr} once CI passes.` };
     const ruling = await checkCard(broken, config({ vale: vale.argv }), logger().log);
     assert.equal(ruling.verdict, 'return');
-    assert.match(ruling.reason, /Vale, must fix:[\s\S]*Links, must fix:[\s\S]*PrizmalAi\/PrizmalSwitch#3750/);
+    assert.match(ruling.reason, /Vale, must fix:[\s\S]*Links, must fix:[\s\S]*AcmeCo\/RouteDesk#1234/);
   });
 
   it('reports a Links check that throws as skipped, and keeps the other findings', async () => {
@@ -989,7 +989,7 @@ describe('the example triage agent checks that every reference renders as a link
   });
 
   it('runs inside runChecks with the other checks, and passes a card whose references all render', async () => {
-    const reports = await runChecks({ ...card, text: `See [${pr}](https://github.com/PrizmalAi/PrizmalSwitch/pull/3750) and https://ci.test/run.` }, config({}), undefined);
+    const reports = await runChecks({ ...card, text: `See [${pr}](https://github.com/AcmeCo/RouteDesk/pull/1234) and https://ci.test/run.` }, config({}), undefined);
     assert.ok(reports.some((r) => r.check === 'Links'));
     assert.deepEqual(reports.find((r) => r.check === 'Links')?.sections, []);
   });

@@ -43,7 +43,7 @@ describe('the channels options of the parent', () => {
 
   it('reads the flag after a settings value that ps split at a space', () => {
     // `ps` joins the arguments with spaces, so a settings JSON that holds a quoted command splits into several words.
-    const line = ['claude', '--settings', '{"apiKeyHelper":"\"/Users/me/prizmal\" auth token","model":"core[1m]"}', '--resume', '8d935d18', '--allow-dangerously-skip-permissions', '--dangerously-load-development-channels', 'server:your-attention'].join(' ');
+    const line = ['claude', '--settings', '{"apiKeyHelper":"\"/Users/me/keytool\" auth token","model":"core[1m]"}', '--resume', '8d935d18', '--allow-dangerously-skip-permissions', '--dangerously-load-development-channels', 'server:your-attention'].join(' ');
     assert.equal(channelEnabled(['claude', ...psOptions(line)]), true);
   });
 
