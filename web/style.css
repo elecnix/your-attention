@@ -694,7 +694,7 @@
   .setting-name { color: var(--ink); }
   .setting-desc { margin: 2px 0 0; color: var(--body-text); }
   .setting-control { display: flex; justify-content: flex-end; }
-  .setting-switch { margin-top: 2px; }
+  input[type=checkbox][role=switch].setting-switch { margin-top: 2px; }
   /* A line goes between two rows, and none under the last one. */
   .setting-row:last-child, .settings-pin-form:last-child { border-bottom: 0; }
   .settings-pin-form { padding: 12px 0; border-bottom: 1px solid var(--line); }

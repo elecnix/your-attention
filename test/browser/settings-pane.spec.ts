@@ -170,6 +170,8 @@ test('a role=switch control is drawn as a switch, and a disabled one is dimmed',
   expect(usage).toEqual({ appearance: 'none', width: '34px', height: '20px', radius: '999px', opacity: '0.5' });
   const notify = await page.locator('.notify input[role=switch]').evaluate(drawn);
   expect({ ...notify, opacity: undefined }).toEqual({ appearance: 'none', width: '34px', height: '20px', radius: '999px', opacity: undefined });
+  // A switch in a settings row sits 2px down, level with the name beside it, although the switch rule zeroes its margin.
+  expect(await pane(page).getByRole('switch', { name: 'Send anonymous usage counts' }).evaluate((el) => getComputedStyle(el).marginTop)).toBe('2px');
 });
 
 test('the last settings row has no line under it', async ({ page }) => {
