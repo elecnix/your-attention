@@ -22,7 +22,7 @@ import type { Card } from '../../src/core/types.ts';
 // The page's own Markdown renderer, so the Links check and the page cannot disagree about what draws as a link.
 import { renderMarkdown } from '../../web/markdown.js';
 import type { Ruling } from '../../src/extensions/card-hook.ts';
-import { cardPullRequests, prAddress, prRef, readPullRequestStatus, requiredFailing, runningChecks } from '../../src/extensions/pull-request-status.ts';
+import { cardPullRequests, prAddress, prRef, readPullRequestStatus, requiredFailing, reviewRequired, runningChecks } from '../../src/extensions/pull-request-status.ts';
 import { logRuling, type LoggedCheck, type RulingLine } from './log.ts';
 import { TriageState } from './state.ts';
 
@@ -83,6 +83,9 @@ export interface PrStatusConfig {
   /** The tag that says, on a card about one pull request, whether it is ready to merge, with its two values. An inbox
    * whose guidance asks agents for such a tag names it here, and the check then asks every such card for it. */
   statusTag?: { key: string; ready: string; notReady: string };
+  /** The widget a merge card places in its body to ask for a review, by its name in the inbox. An inbox whose
+   * guidance asks for such a widget names it here, and the check then asks GitHub whether a review is still needed. */
+  reviewWidget?: string;
 }
 
 /** What a finding does: `block` sends the card back, `advise` lets it through and tells the agent, `ignore` drops it. */
@@ -108,6 +111,8 @@ export interface Policy {
   prStatusRunning: Level;
   /** A card about one pull request without the status tag the config names, or with a value that is wrong. */
   prStatusTagWrong: Level;
+  /** A merge card whose pull request still needs an approving review, without the widget the config names. */
+  prReviewWidgetMissing: Level;
   /** A review that asks for changes advises, by default: a reviewer may ask for something the card does not depend on. */
   prStatusChangesRequested: Level;
 }
@@ -143,7 +148,7 @@ export interface ExampleConfig {
 
 export const DEFAULTS: ExampleConfig = {
   vale: ['vale'], classifier: ['pr-context-classifier'], valeTimeoutMs: 30_000, classifierTimeoutMs: 150_000, titleMaxChars: 120, reader: DEFAULT_READER,
-  policy: { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'block', linksNotClickable: 'block', topicsApartFromQuestions: 'block', answersTriageInCard: 'block', titleTooLong: 'block', prVerdictBlockBelow: 0.5, prStatusBroken: 'block', prStatusRunning: 'block', prStatusTagWrong: 'block', prStatusChangesRequested: 'advise' },
+  policy: { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'block', linksNotClickable: 'block', topicsApartFromQuestions: 'block', answersTriageInCard: 'block', titleTooLong: 'block', prVerdictBlockBelow: 0.5, prStatusBroken: 'block', prStatusRunning: 'block', prStatusTagWrong: 'block', prReviewWidgetMissing: 'block', prStatusChangesRequested: 'advise' },
   prStatus: { gh: ['gh'], timeoutMs: 30_000 },
   maxReturns: 3,
   stateFile: path.join(os.homedir(), '.local', 'state', 'your-attention', 'triage-example.json'),
@@ -187,7 +192,7 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
   if (raw['valeTimeoutMs'] !== undefined) cfg.valeTimeoutMs = ms('valeTimeoutMs', raw['valeTimeoutMs']);
   if (raw['classifierTimeoutMs'] !== undefined) cfg.classifierTimeoutMs = ms('classifierTimeoutMs', raw['classifierTimeoutMs'], 2);
   const policy = (raw['policy'] ?? {}) as Record<string, unknown>;
-  for (const k of ['valeErrors', 'valeWarnings', 'classifierMissingContext', 'linksNotClickable', 'topicsApartFromQuestions', 'answersTriageInCard', 'titleTooLong', 'prStatusBroken', 'prStatusRunning', 'prStatusTagWrong', 'prStatusChangesRequested'] as const) if (policy[k] !== undefined) cfg.policy[k] = level(`policy.${k}`, policy[k]);
+  for (const k of ['valeErrors', 'valeWarnings', 'classifierMissingContext', 'linksNotClickable', 'topicsApartFromQuestions', 'answersTriageInCard', 'titleTooLong', 'prStatusBroken', 'prStatusRunning', 'prStatusTagWrong', 'prReviewWidgetMissing', 'prStatusChangesRequested'] as const) if (policy[k] !== undefined) cfg.policy[k] = level(`policy.${k}`, policy[k]);
   if (policy['prVerdictBlockBelow'] !== undefined) {
     const t = policy['prVerdictBlockBelow'];
     cfg.policy.prVerdictBlockBelow = typeof t === 'number' && t >= 0 && t <= 1 ? t : bad('policy.prVerdictBlockBelow must be a number from 0 to 1');
@@ -259,6 +264,12 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
       const [key, ready, notReady] = [part('key'), part('ready'), part('notReady')];
       if (!key || !ready || !notReady || ready === notReady) return bad('prStatus.statusTag must be an object such as {"key": "pr_status", "ready": "ready", "notReady": "open"}');
       cfg.prStatus.statusTag = { key, ready, notReady };
+    }
+    const widget = s['reviewWidget'];
+    if (widget !== undefined) {
+      const name = typeof widget === 'string' ? widget.trim() : '';
+      if (!/^[\w.-]+$/.test(name)) return bad('prStatus.reviewWidget must be the name of a widget, such as "review-request"');
+      cfg.prStatus.reviewWidget = name;
     }
   }
   return cfg;
@@ -601,6 +612,7 @@ export async function prStatusCheck(card: Card, cfg: ExampleConfig, run: RunComm
   const blocking: string[] = [];
   const advice: string[] = [];
   const waiting: string[] = [];
+  const unasked: string[] = [];
   const unread: string[] = [];
   const detail: NonNullable<CheckReport['detail']> = {};
   const seen: { pr: string; conflict: boolean; failing: string[]; required: string[]; changesRequested: string[] }[] = [];
@@ -635,12 +647,18 @@ export async function prStatusCheck(card: Card, cfg: ExampleConfig, run: RunComm
       const running = await runningChecks(pr, { gh, run: runner, signal: ends }).catch(() => []);
       if (running.length) waiting.push(`- ${ref} still runs ${running.length} ${running.length === 1 ? 'check' : 'checks'}: ${running.join(', ')}. Post this card again when they finish, or say why the card cannot wait.`);
     }
+    // A merge card for a pull request that waits for someone else's approval lets the person ask for it from the card.
+    // Only an inbox that names the widget pays for this read, and when gh cannot answer the card is not held for it.
+    const widget = cfg.prStatus.reviewWidget;
+    if (widget && asksToMerge(card) && !new RegExp(String.raw`\bwidget\s+${widget.replace(/[.]/g, '\\.')}(?![\w.-])`).test(card.body ?? '')) {
+      if (await reviewRequired(pr, { gh, run: runner, signal: ends }).catch(() => false)) unasked.push(`- body: ${ref} needs an approving review it does not have yet, and the card has no \`${widget}\` widget. Place that widget in the card's body, above the options, so the person can ask for the review from the card.`);
+    }
     seen.push({ pr: ref, conflict: status.conflict, failing: status.failingChecks, required, changesRequested: status.changesRequested });
   }
   if (seen.length) detail['prStatus'] = seen;
   return {
     check,
-    sections: mergeSections([...section(check, ...mergeLevel(card, cfg.policy.prStatusBroken, blocking)), ...section(check, cfg.policy.prStatusRunning, waiting), ...section(check, cfg.policy.prStatusTagWrong, statusTagFindings(card, cfg.prStatus.statusTag, prs.map(prRef), seen.length === prs.length, blocking.length + waiting.length + seen.reduce((n, s) => n + s.changesRequested.length, 0) > 0)), ...section(check, cfg.policy.prStatusChangesRequested, advice)]),
+    sections: mergeSections([...section(check, ...mergeLevel(card, cfg.policy.prStatusBroken, blocking)), ...section(check, cfg.policy.prStatusRunning, waiting), ...section(check, cfg.policy.prReviewWidgetMissing, unasked), ...section(check, cfg.policy.prStatusTagWrong, statusTagFindings(card, cfg.prStatus.statusTag, prs.map(prRef), seen.length === prs.length, blocking.length + waiting.length + seen.reduce((n, s) => n + s.changesRequested.length, 0) > 0)), ...section(check, cfg.policy.prStatusChangesRequested, advice)]),
     ...(unread.length ? { skipped: `PR status ${unread.join('; ')}` } : {}),
     ...(seen.length ? { detail } : {}),
   };

@@ -23,6 +23,7 @@
     "prStatusBroken": "block",
     "prStatusRunning": "block",
     "prStatusTagWrong": "block",
+    "prReviewWidgetMissing": "block",
     "prStatusChangesRequested": "advise"
   },
   "maxReturns": 3,
