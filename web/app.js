@@ -1,9 +1,10 @@
 // The built-in front-end. It is one client of the protocol among others:
 // it reads GET /v1/state, listens on the page WebSocket or GET /v1/events, and posts answers.
 import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api, h, notify, report, store, time, unlockToken, withUnlock } from './env.js';
-import { PasskeyForm, PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
+import { PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
+import { BarTipButton, PasskeysLink, SettingsPane } from './settings.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
-import { ImageZoomHost, ResumeSetting, StartLine, OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardHeader, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardView, ClosedCard, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, ForwardDialog, MAX_FORWARD_NOTE, answerValues, approvalValues, forgetComment, forgetDrafts, holdsSealedField, unsentComment, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, hasCommentField, formValues, presenceOf, recommendedOptions, waitingAnswer } from './components.js';
+import { ImageZoomHost, StartLine, OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardHeader, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardView, ClosedCard, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, AllAgents, ForwardDialog, MAX_FORWARD_NOTE, answerValues, approvalValues, forgetComment, forgetDrafts, holdsSealedField, unsentComment, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, hasCommentField, formValues, presenceOf, recommendedOptions, waitingAnswer } from './components.js';
 import { CardMarks, PresencePill } from './card-marks.js';
 import { after, agentName, beside, buildQueue, drawnCards, groupByFits, handedOver, movePin, notifies, reassignments, samePin, SECTION_ID, withMoves } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
@@ -175,6 +176,13 @@ export function App() {
   // The PIN state, read once the page is signed in. `pinForm` is the form on screen: the offer to set one, or a change.
   const [pin, setPin] = React.useState(null);
   const [pinForm, setPinForm] = React.useState(null);
+  // The settings pane takes the card column while the address is #settings, so Back closes it.
+  const [settingsOpen, setSettingsOpen] = React.useState(() => location.hash === '#settings');
+  const settingsOpenRef = React.useRef(settingsOpen);
+  settingsOpenRef.current = settingsOpen;
+  // The change form lives in the pane, so every way out of the pane closes it: the x, Escape, Back and a card click.
+  React.useEffect(() => { if (!settingsOpen) setPinForm((f) => (f === 'change' ? null : f)); }, [settingsOpen]);
+  const closeSettingsRef = React.useRef(() => {});
   // While the page sets a PIN, the inbox closes the page socket, and the page must not show the lock screen meanwhile.
   const settingPinRef = React.useRef(false);
   const connRef = React.useRef(null);
@@ -428,10 +436,15 @@ export function App() {
   }, [codeReady]);
 
   React.useEffect(() => {
-    const back = () => { const id = cardInAddress(); setCleared(!id && !!(history.state && history.state.cleared)); pinnedRef.current = id; setFocus(id); };
+    const back = () => { setSettingsOpen(location.hash === '#settings'); const id = cardInAddress(); setCleared(!id && !!(history.state && history.state.cleared)); pinnedRef.current = id; setFocus(id); };
     // Escape in a field belongs to the field, so a half-typed answer stays on screen. Escape in a dialog closes the dialog.
+    // A switch, a radio or a select holds no typing, so Escape there still closes an open settings pane, wherever the
+    // control sits.
     const escape = (e) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || inField(e.target) || e.target.closest?.('dialog')) return;
+      const choice = settingsOpenRef.current && !!e.target.matches?.('input[type=checkbox], input[type=radio], select');
+      if (e.key !== 'Escape' || e.defaultPrevented || (inField(e.target) && !choice) || e.target.closest?.('dialog')) return;
+      // The settings pane closes first, and gives back the card it covered.
+      if (settingsOpenRef.current) { closeSettingsRef.current(); return; }
       // In focus mode, Escape ends focus and leaves the card on screen. A second Escape clears the pane.
       if (focusModeRef.current) { leaveFocusRef.current(); return; }
       // The sign-in token or code stays in the address until the sign-in request has used it.
@@ -724,7 +737,7 @@ export function App() {
     reportedFocus.current = current ? current.id : null;
     report({ focus: reportedFocus.current, active: true });
   }
-  if (current && cardInAddress() !== current.id && !/(?:token|signin)=/.test(location.hash)) history.replaceState({ card: current.id }, '', cardAddress(current.id));
+  if (current && !settingsOpen && cardInAddress() !== current.id && !/(?:token|signin)=/.test(location.hash)) history.replaceState({ card: current.id }, '', cardAddress(current.id));
 
   // Focus mode. Turning it on keeps this card on screen, alone, and each card the person moves on to fills the screen the
   // same way. Turning it off gives the page back as the person left it, with one notification for the cards that arrived
@@ -765,7 +778,9 @@ export function App() {
 
   // Each card you open is a step in the browser's history, so back and forward move between them.
   const go = (id) => {
-    if (id && id !== (current && current.id)) history.pushState({ card: id }, '', cardAddress(id));
+    // A card the person opens from the queue takes the column back from the settings pane.
+    if (id && (id !== (current && current.id) || settingsOpen)) history.pushState({ card: id }, '', cardAddress(id));
+    setSettingsOpen(false);
     if (current && current.id !== id) previousRef.current = current.id;
     setCleared(false);
     setFocus(id);
@@ -1071,13 +1086,39 @@ export function App() {
     group('Outbox: not read by the agent yet', outbox, 'Empty', 'sent', undefined, SECTION_ID.outbox),
     group('Sent, newest first', sent, 'Nothing sent yet', 'sent', dealt.length > 0 && h(ClearButton, { count: dealt.length }), SECTION_ID.sent),
     dealt.length > 0 && h('button', { className: 'btn clear-dealt', onClick: () => api(`${BASE}v1/archive`, {}) },
-      `Clear ${dealt.length} answered or closed card${dealt.length === 1 ? '' : 's'}`),
-    h(UsageToggle, { telemetry, onChange: changeTelemetry }),
-    h(ResumeSetting, { value: (state.settings || {}).resume, onChange: (resume) => api(`${BASE}v1/settings`, { resume }, 'PUT') }),
-    h(PinControls, { pin, onEdit: () => setPinForm('change'), onPasskey: () => setPinForm('passkey'), onLock: () => lockTab().then(() => setAuth('locked')) }));
+      `Clear ${dealt.length} answered or closed card${dealt.length === 1 ? '' : 's'}`));
+
+  // The gear opens the pane as a step in the history, and closing it steps back, so Back and the gear agree. A pane the
+  // address opened has no step of its own to go back to, so closing it leaves the address without #settings.
+  const openSettings = () => { history.pushState({ settings: true }, '', `${location.pathname}#settings`); setSettingsOpen(true); };
+  const closeSettings = () => {
+    if (history.state && history.state.settings) { history.back(); return; }
+    history.replaceState(null, '', current ? cardAddress(current.id) : location.pathname);
+    setSettingsOpen(false);
+  };
+  closeSettingsRef.current = closeSettings;
+  const pinDone = () => { settingPinRef.current = false; setPinForm(null); reloadPin(); if (connRef.current) connRef.current.connect(); };
+  const pinFormOf = (offer) => h(PinForm, {
+    set: !!(pin && pin.set),
+    offer,
+    onDone: pinDone,
+    onBusy: (busy) => { settingPinRef.current = busy; },
+    // Skip asks again the next time the page opens. Never ask again is stored in the inbox.
+    onSkip: () => setPinForm(null),
+    onNever: () => neverAsk().then(() => { setPinForm(null); reloadPin(); }),
+    ...(offer ? {} : { className: 'pin-form settings-pin-form' }),
+  });
 
   let main;
-  if (!current && fetchingOutside) {
+  // The settings pane comes first, so a card that is still loading never hides it.
+  if (settingsOpen) {
+    main = h(SettingsPane, {
+      resume: (state.settings || {}).resume, onResume: (resume) => api(`${BASE}v1/settings`, { resume }, 'PUT'),
+      telemetry, onTelemetry: changeTelemetry,
+      pin, pinForm: pinForm === 'change' && pinFormOf(false), onPin: () => setPinForm('change'),
+      onClose: closeSettings,
+    });
+  } else if (!current && fetchingOutside) {
     main = h('div', { className: 'focus-card done', 'aria-busy': 'true' }, 'Loading the card…');
   } else if (!current && notFound) {
     main = h('div', { className: 'focus-card done' }, `This inbox has no card ${notFound}. The inbox deletes a cleared card 30 days after you clear it.`);
@@ -1250,21 +1291,16 @@ export function App() {
       h(TemplatesLink, { cards: state ? state.cards : [], presence: state ? state.presence : {} }),
       h(DevicesLink),
       h(OneTimeCodesLink, { onKek: () => { if (connRef.current) connRef.current.connect(); } }),
+      // Passkeys and the lock need a PIN, so they show once the inbox has one.
+      pin && pin.set && h(PasskeysLink),
+      pin && pin.set && h(BarTipButton, { className: 'lock-tab', label: 'Lock this tab', icon: 'lock', onClick: () => lockTab().then(() => setAuth('locked')) }),
       h(PhoneLink),
+      h(BarTipButton, { className: 'settings-open', label: 'Settings', icon: 'settings', pressed: settingsOpen, onClick: () => (settingsOpen ? closeSettings() : openSettings()) }),
       // The release the inbox runs, on hover, so a deployment can be told apart without opening anything.
       h('a', { className: 'repo', href: 'https://github.com/elecnix/your-attention', target: '_blank', rel: 'noopener noreferrer', 'aria-label': 'Your Attention on GitHub', title: release ? `Your Attention ${release} on GitHub` : 'Your Attention on GitHub' },
         h('svg', { viewBox: '0 0 16 16', width: 22, height: 22, 'aria-hidden': 'true', fill: 'currentColor' }, h('path', { d: OCTOCAT }))))),
     h(UsageNotice, { telemetry, onChange: changeTelemetry }),
-    pinForm === 'passkey' && h(PasskeyForm, { onClose: () => setPinForm(null) }),
-    pinForm && pinForm !== 'passkey' && h(PinForm, {
-      set: !!(pin && pin.set),
-      offer: pinForm === 'offer',
-      onDone: () => { settingPinRef.current = false; setPinForm(null); reloadPin(); if (connRef.current) connRef.current.connect(); },
-      onBusy: (busy) => { settingPinRef.current = busy; },
-      // Skip asks again the next time the page opens. Never ask again is stored in the inbox.
-      onSkip: () => setPinForm(null),
-      onNever: () => neverAsk().then(() => { setPinForm(null); reloadPin(); }),
-    }),
+    pinForm === 'offer' && pinFormOf(true),
     h('div', { className: 'layout', style: { '--queue-w': `${queueWidth}px` } },
       queue, h(QueueResizer, { width: queueWidth, onResize: setQueueWidth }), h('main', null,
         // On a phone the queue sits below the card, so a button above the card says how many wait and jumps there.
