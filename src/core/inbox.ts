@@ -3062,7 +3062,7 @@ export class Inbox {
     if (!wake) {
       // A low update wakes nothing. Each picked agent, online or not, gets it with its next message.
       for (const agent of targets) this.store.put<GuidanceQueued>('guidanceq', agent, { agent, pending: guidance.version });
-      return `Queued guidance version ${guidance.version} for ${targets.length} agent${targets.length === 1 ? '' : 's'}: each gets it with its next message.`;
+      return `Queued guidance version ${guidance.version} for ${targets.length} agent${targets.length === 1 ? '' : 's'}: each gets it with its next message.${byHand}`;
     }
     for (const agent of targets) this.store.delete('guidanceq', agent);
     let sent = 0;
