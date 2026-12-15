@@ -180,11 +180,23 @@ export class Spawners {
   }
 
   /** The rows as the owner reads them: no token id, with the pairing's time, its approved hosts and its approved machine ids. */
-  publicList(): (Omit<SpawnerRow, 'token'> & { pairedAt: number; approvedHosts: string[]; approvedMachines: MachineId[] })[] {
+  publicList(): (Omit<SpawnerRow, 'token'> & { pairedAt: number; approvedHosts: string[]; approvedMachines: MachineId[]; carrierKey?: JsonWebKey })[] {
     return this.list().map(({ token, ...row }) => {
       const t = this.store.get<Token>('tokens', token);
-      return { ...row, pairedAt: t?.createdAt ?? 0, approvedHosts: t?.hosts ?? [], approvedMachines: t?.machines ?? [] };
+      return { ...row, pairedAt: t?.createdAt ?? 0, approvedHosts: t?.hosts ?? [], approvedMachines: t?.machines ?? [], ...(t?.carrierKey ? { carrierKey: t.carrierKey } : {}) };
     });
+  }
+
+  /** Send the passkey offer to a spawner that pairs as a carrier. Nothing is stored: the carrier holds the offer, and
+   * only its `trust` command pins it (SPEC.md, "Enrolling a carrier"). */
+  offerPasskey(id: string, offer: unknown): 'sent' | 'unknown' | 'no carrier' | 'offline' {
+    const row = this.store.get<SpawnerRow>('spawners', id);
+    if (!row) return 'unknown';
+    if (!this.store.get<Token>('tokens', row.token)?.carrierKey) return 'no carrier';
+    const open = this.links.get(id);
+    if (!open) return 'offline';
+    open.link.send(offer);
+    return 'sent';
   }
 
   start(id: string): StartRequest | undefined {

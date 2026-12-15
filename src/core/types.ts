@@ -775,6 +775,8 @@ export interface Token {
   hosts?: string[];
   /** The machines it may start sessions for, by key id, as the person approved them. A start carrying one of these ids reaches this spawner whatever the host is called today. */
   machines?: MachineId[];
+  /** A carrier's public key, as the person approved it on its pairing card: the key an approved sentence is sealed to. */
+  carrierKey?: JsonWebKey;
 }
 
 /** What a client asks of the inbox on a system card. */
@@ -820,6 +822,8 @@ export interface Pairing {
   /** The public key a session sends with its request, from `newSealKeys`, so the owner's client can seal the inbox key
    * to it. The pairing card shows it in GET /v1/cards/<id>. */
   publicKey?: JsonWebKey;
+  /** The public key of a spawner that asks to type approved sentences. */
+  carrierKey?: JsonWebKey;
   /** The inbox key, sealed to `publicKey` by the owner's client in its approval. Ciphertext only the session opens, it
    * goes to the client with its token and leaves the record with it. */
   key?: Sealed;

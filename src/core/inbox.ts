@@ -865,10 +865,10 @@ export class Inbox {
   }
 
   /** Create a token and return its secret. The secret is shown once. */
-  async createToken(name: string, role: Role, opts: { pinExempt?: boolean; hosts?: string[]; machines?: MachineId[] } = {}): Promise<{ token: Token; secret: string }> {
+  async createToken(name: string, role: Role, opts: { pinExempt?: boolean; hosts?: string[]; machines?: MachineId[]; carrierKey?: JsonWebKey } = {}): Promise<{ token: Token; secret: string }> {
     const id = randomId(6);
     const secret = newSecret(id);
-    const token: Token = { id, hash: await sha256(secret), name, role, createdAt: this.now(), ...(opts.pinExempt && role === 'owner' ? { pinExempt: true } : {}), ...(role === 'spawner' ? { hosts: opts.hosts ?? [], ...(opts.machines?.length ? { machines: opts.machines } : {}) } : {}) };
+    const token: Token = { id, hash: await sha256(secret), name, role, createdAt: this.now(), ...(opts.pinExempt && role === 'owner' ? { pinExempt: true } : {}), ...(role === 'spawner' ? { hosts: opts.hosts ?? [], ...(opts.machines?.length ? { machines: opts.machines } : {}), ...(opts.carrierKey ? { carrierKey: opts.carrierKey } : {}) } : {}) };
     this.store.put('tokens', id, token);
     return { token, secret };
   }
@@ -974,7 +974,7 @@ export class Inbox {
 
   /** A client asks to pair. The person sees a system card with the code. A spawner names the hosts it asks to serve,
    * and the card shows each one. */
-  requestPairing(name: string, role: Role, hosts?: unknown, machines?: unknown, publicKey?: unknown): Pairing {
+  requestPairing(name: string, role: Role, hosts?: unknown, machines?: unknown, publicKey?: unknown, carrier?: { key: unknown; fingerprint: string }): Pairing {
     const clean = String(name || '').trim().slice(0, 80);
     if (!clean) throw new InboxError(400, 'name is required');
     if (publicKey !== undefined) {
@@ -983,6 +983,11 @@ export class Inbox {
     }
     if (role !== 'agent' && role !== 'owner' && role !== 'extension' && role !== 'spawner') throw new InboxError(400, 'role must be agent, owner, extension or spawner');
     if (role !== 'spawner' && (hosts !== undefined || machines !== undefined)) throw new InboxError(400, 'only a spawner pairs with hosts and machines');
+    if (carrier) {
+      if (role !== 'spawner') throw new InboxError(400, 'only a spawner pairs with a carrierKey');
+      if (!carrier.key || typeof carrier.key !== 'object' || Array.isArray(carrier.key)) throw new InboxError(400, 'carrierKey must be the public JSON Web Key that newSealKeys makes');
+      checkPublicKey('a carrier', JSON.stringify(carrier.key));
+    }
     let served: string[] | undefined;
     let ids: MachineId[] | undefined;
     if (role === 'spawner') {
@@ -991,7 +996,7 @@ export class Inbox {
     }
     const pending = this.store.list<Pairing>('pairings').filter((p) => p.status === 'pending');
     if (pending.length >= MAX_PENDING_PAIRINGS) throw new InboxError(429, 'too many pairing requests are waiting');
-    const pairing: Pairing = { id: randomId(8), name: clean, role, code: pairingCode(), status: 'pending', createdAt: this.now(), ...(served ? { hosts: served } : {}), ...(ids?.length ? { machines: ids } : {}), ...(publicKey !== undefined ? { publicKey: publicKey as JsonWebKey } : {}) };
+    const pairing: Pairing = { id: randomId(8), name: clean, role, code: pairingCode(), status: 'pending', createdAt: this.now(), ...(served ? { hosts: served } : {}), ...(ids?.length ? { machines: ids } : {}), ...(publicKey !== undefined ? { publicKey: publicKey as JsonWebKey } : {}), ...(carrier ? { carrierKey: carrier.key as JsonWebKey } : {}) };
     // The request shows as a card, so it needs room before it counts as waiting.
     this.makeRoom(`pair-${pairing.id}`);
     this.store.put('pairings', pairing.id, pairing);
@@ -1001,7 +1006,7 @@ export class Inbox {
       agent: SYSTEM_AGENT,
       kind: 'system',
       title: `Pair ${role === 'owner' ? 'a front-end' : role === 'extension' ? 'an extension' : role === 'spawner' ? 'a spawner' : 'an agent client'}: ${clean}`,
-      text: `A client asks for ${role === 'owner' ? 'full access, as a front-end' : role === 'extension' ? 'extension access: it reads every card and can hold or return them' : role === 'spawner' ? `spawner access: it may resume sessions you ask to start, on ${served?.join(', ')}${ids?.length ? ` (machine ${ids.map((m) => `${m.host} ${m.id}`).join(', ')})` : ''}. It reads no card and no answer` : 'agent access'}. It shows the code ${pairing.code}. Approve only if the client shows the same code.`,
+      text: `A client asks for ${role === 'owner' ? 'full access, as a front-end' : role === 'extension' ? 'extension access: it reads every card and can hold or return them' : role === 'spawner' ? `spawner access: it may resume sessions you ask to start, on ${served?.join(', ')}${ids?.length ? ` (machine ${ids.map((m) => `${m.host} ${m.id}`).join(', ')})` : ''}. It reads no card and no answer${carrier ? `. It also asks to type sentences you approve with your passkey, and its key's fingerprint is ${carrier.fingerprint}: check that the client shows the same one` : ''}` : 'agent access'}. It shows the code ${pairing.code}. Approve only if the client shows the same code.`,
       options: [
         { id: 'approve', label: 'Approve', description: `The client shows ${pairing.code}` },
         { id: 'deny', label: 'Deny' },
@@ -1049,7 +1054,7 @@ export class Inbox {
       // Mark the request first, so a second answer during the await mints nothing.
       this.store.put<Pairing>('pairings', id, { ...p, status: 'approved' });
       // The person approved this client on an unlocked page, and its token stays on that machine.
-      const { secret } = await this.createToken(p.name, p.role, { pinExempt: p.role === 'owner', hosts: p.hosts, ...(p.machines?.length ? { machines: p.machines } : {}) });
+      const { secret } = await this.createToken(p.name, p.role, { pinExempt: p.role === 'owner', hosts: p.hosts, ...(p.machines?.length ? { machines: p.machines } : {}), ...(p.carrierKey ? { carrierKey: p.carrierKey } : {}) });
       // The sealed inbox key lands with the token, so no collect ever reads one without the other.
       this.store.put<Pairing>('pairings', id, { ...p, status: 'approved', secret, ...(key ? { key } : {}) });
       this.closeAs(card, 'resolved', `Paired ${p.name}.`);

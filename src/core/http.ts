@@ -1,5 +1,6 @@
 // The HTTP protocol, with fetch Request and Response only, so the same handler
 // runs on Node, Bun, Deno and Workers. SPEC.md lists each route.
+import { carrierFingerprint } from './carrier-enroll.ts';
 import { randomId, sha256 } from './crypto.ts';
 import { shortHostName } from './spawners.ts';
 import { fileLinkPaths, folderFilePath } from './file-links.ts';
@@ -362,8 +363,10 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     if (method === 'GET' && a === 'info') return json({ name: 'your-attention', ...inbox.build, kind: inbox.kind, protocol: PROTOCOL_VERSION, id: inbox.id(), pair: '/v1/pair', checks: inbox.checks(), ...(options.seal?.status() ?? { sealed: false, locked: false }) });
     if (method === 'POST' && a === 'pair' && !b) {
       if (inbox.storageFull()) return json({ error: 'this inbox is full' }, 507);
-      const body = await readJson<{ name?: string; role?: Role; hosts?: unknown; machines?: unknown; publicKey?: unknown }>(req, BODY_LIMIT.open);
-      const p = inbox.requestPairing(String(body.name ?? ''), body.role ?? 'agent', body.hosts, body.machines, body.publicKey);
+      const body = await readJson<{ name?: string; role?: Role; hosts?: unknown; machines?: unknown; publicKey?: unknown; carrierKey?: unknown }>(req, BODY_LIMIT.open);
+      // requestPairing checks the key. Only its fingerprint, for the card, needs a hash, which is asynchronous.
+      const carrier = body.carrierKey === undefined ? undefined : { key: body.carrierKey, fingerprint: await carrierFingerprint(Object(body.carrierKey) as JsonWebKey) };
+      const p = inbox.requestPairing(String(body.name ?? ''), body.role ?? 'agent', body.hosts, body.machines, body.publicKey, carrier);
       return json({ id: p.id, code: p.code }, 201);
     }
     if (method === 'GET' && a === 'pair' && b) return json(inbox.collectPairing(b));
@@ -402,10 +405,10 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     if (gate.locked && !pinRoute && !fileRoute) return json({ error: 'this inbox is locked: type its PIN to open it', locked: true }, 423);
     const me: Caller = { token: who.token.id, role: who.token.role };
     // A full inbox takes the writes that free space or answer cards, and the reply route, which writes nothing, and the
-    // two previews, which store nothing, and refuses the rest.
+    // two previews and the passkey offer to a carrier, which store nothing, and refuses the rest.
     // Acknowledging a card's notice frees its live row, so the route that acknowledges a return is one of these writes: a
     // full inbox that refused it would keep the notice, and hand it to every connection of the agent from then on.
-    const frees = method === 'DELETE' || pinRoute || (method === 'POST' && (a === 'reset' || a === 'archive' || a === 'logout' || a === 'person' || a === 'preview' || a === 'previews' || c === 'close' || c === 'dismiss' || c === 'return' || c === 'answer' || c === 'reply' || c === 'ack' || c === 'file-ticket' || c === 'revoke' || a === 'secrets' || (a === 'agents' && c === 'lost')));
+    const frees = method === 'DELETE' || pinRoute || (method === 'POST' && (a === 'reset' || a === 'archive' || a === 'logout' || a === 'person' || a === 'preview' || a === 'previews' || c === 'close' || c === 'dismiss' || c === 'return' || c === 'answer' || c === 'reply' || c === 'ack' || c === 'file-ticket' || c === 'revoke' || a === 'secrets' || (a === 'agents' && c === 'lost') || (a === 'spawners' && c === 'passkey')));
     if (method !== 'GET' && !frees && inbox.storageFull()) return json({ error: 'this inbox is full: remove cards, templates or widgets to make room' }, 507);
     // A message that arrives over two links, or again after a retry, is applied once: the inbox
     // keeps the first result for each x-message-id, per client.
@@ -780,6 +783,21 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     if (method === 'GET' && a === 'tokens') { owner(); return json(inbox.listTokens()); }
     // The spawners and their start requests, for the owner. The page shows what a start request's spawner reported.
     if (method === 'GET' && a === 'spawners' && !b) { owner(); return json({ spawners: inbox.spawners.publicList() }); }
+    // Offer a passkey to a carrier: the page's proof goes with it, and the carrier alone checks and pins it.
+    if (method === 'POST' && a === 'spawners' && b && c === 'passkey') {
+      owner();
+      const body = (await readJson<{ passkey?: unknown; proof?: unknown } | null>(req, BODY_LIMIT.other)) ?? {};
+      const proof = Object(body.proof) as Record<string, unknown>;
+      const { id, clientDataJSON, authenticatorData, signature } = proof;
+      if (![id, clientDataJSON, authenticatorData, signature].every((v) => typeof v === 'string')) return json({ error: 'proof must be the assertion the page got over the enrollment record' }, 400);
+      const passkey = inbox.passkeys.list().find((p) => p.id === body.passkey);
+      if (!passkey) return json({ error: 'no such passkey' }, 404);
+      const { credential, alg, publicKey, origin, rpId } = passkey;
+      const sent = inbox.spawners.offerPasskey(b, { type: 'passkey-offer', passkey: { credential, alg, publicKey, origin, rpId }, proof: { id, clientDataJSON, authenticatorData, signature } });
+      if (sent === 'unknown') return json({ error: 'no such spawner' }, 404);
+      if (sent !== 'sent') return json({ error: sent === 'offline' ? 'this spawner is not connected' : 'this spawner did not pair as a carrier' }, 409);
+      return json({ ok: true });
+    }
     if (method === 'GET' && a === 'starts' && !b) { owner(); return json({ starts: inbox.spawners.starts(url.searchParams.get('card') ?? undefined) }); }
     if (method === 'DELETE' && a === 'tokens' && b) { owner(); inbox.revokeToken(b); return json({ ok: true }); }
 

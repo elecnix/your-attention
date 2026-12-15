@@ -2,7 +2,7 @@
 // prompt that offers to set a PIN, and the controls to change it or lock the tab.
 import { BASE, J, h, unlockToken } from './env.js';
 import { newPinKey, pinKey } from './pin-key.js';
-import { approvalChallenge } from './approval-seal.js';
+import { approvalChallenge, checkOwnPasskey, enrollChallenge } from './approval-seal.js';
 
 const { React } = window.__OpenUI;
 
@@ -44,6 +44,11 @@ const askPasskey = (challenge, { rpId, timeout, userVerification, allowCredentia
 
 /** The signature of a sealed approval, over a challenge made here from the payload bytes, never one the inbox sent. */
 export const signApprovalPayload = async (payload, { credential, rpId, transports }) => askPasskey(await approvalChallenge(payload), {
+  rpId, timeout: 60_000, userVerification: 'required', allowCredentials: [{ id: credential, transports }],
+});
+
+/** The proof that this person's passkey holds the key a carrier is about to pin, over its own challenge form. */
+export const signEnrollment = async (bytes, { credential, rpId, transports }) => askPasskey(await enrollChallenge(bytes), {
   rpId, timeout: 60_000, userVerification: 'required', allowCredentials: [{ id: credential, transports }],
 });
 
@@ -90,8 +95,14 @@ export async function passkeyEnrol(current, label) {
   return send('POST', 'v1/passkeys', { clientDataJSON: b64url(r.clientDataJSON), attestationObject: b64url(r.attestationObject), transports: typeof r.getTransports === 'function' ? r.getTransports() : [], label, current });
 }
 
-/** The passkeys enrolled at this inbox, as the owner's route lists them. */
-const passkeyList = () => fetch(`${BASE}v1/passkeys`).then((r) => (r.ok ? r.json() : null)).then((d) => (d && d.passkeys) || null, () => null);
+/** One list of an owner's route, or null when the inbox did not answer with it. */
+const ownerList = (route, key) => fetch(`${BASE}v1/${route}`).then((r) => (r.ok ? r.json() : null)).then((d) => (d && d[key]) || null, () => null);
+
+/** The passkeys enrolled at this inbox. */
+const passkeyList = () => ownerList('passkeys', 'passkeys');
+
+/** The carriers paired with this inbox: the spawners whose pairing card the person approved with a key. */
+const carrierList = () => ownerList('spawners', 'spawners').then((list) => (list || []).filter((s) => s.carrierKey));
 
 // A loopback, private network or .local address means a computer runs the inbox, and its CLI resets the PIN.
 const LAPTOP = /^(localhost|127(\.\d{1,3}){3}|\[::1\]|10(\.\d{1,3}){3}|192\.168(\.\d{1,3}){2}|172\.(1[6-9]|2\d|3[01])(\.\d{1,3}){2}|\[f[cd][0-9a-f:]*\]|\[fe80:[0-9a-f:]*\]|[\w-]+\.local)$/i;
@@ -220,6 +231,9 @@ export function PasskeyForm({ onClose, host = location.hostname }) {
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState(null);
   const [note, setNote] = React.useState(null);
+  const [carriers, setCarriers] = React.useState([]);
+  // The passkey this tab last sent to a carrier, with the fingerprint the person compares there.
+  const [offer, setOffer] = React.useState(null);
   // A list that did not load says so and ends the reading state, and a list already on screen stays there.
   const load = () => {
     setError(null);
@@ -227,7 +241,26 @@ export function PasskeyForm({ onClose, host = location.hostname }) {
       ? setError('The inbox did not answer with its passkeys. Close this panel and open it again.')
       : setList(p)));
   };
-  React.useEffect(() => { load(); }, []);
+  React.useEffect(() => { load(); carrierList().then(setCarriers); }, []);
+  // The passkey signs the record the carrier will pin before this page shows a fingerprint of it, and the carrier gets
+  // that signature: SPEC.md, "Enrolling a carrier".
+  const sendTo = async (passkey, carrier) => {
+    setBusy(true);
+    setError(null);
+    setNote(null);
+    setOffer(null);
+    let checked;
+    try {
+      checked = await checkOwnPasskey(passkey, carrier.carrierKey, { sign: signEnrollment });
+    } catch (e) {
+      setBusy(false);
+      return setError(cancelled(e) ? 'The passkey was cancelled or timed out. Nothing was sent.' : (e && e.message) || 'This page could not check the passkey, so nothing was sent.');
+    }
+    const r = await send('POST', `v1/spawners/${encodeURIComponent(carrier.id)}/passkey`, { passkey: passkey.id, proof: checked.proof }).catch(() => ({ status: 0, body: { error: 'The inbox did not answer.' } }));
+    setBusy(false);
+    if (r.status !== 200) return setError(r.body.error || 'The inbox did not send that passkey.');
+    setOffer({ name: carrier.name, fingerprint: checked.fingerprint });
+  };
   const add = async (e) => {
     e.preventDefault();
     if (current.length !== 4) return setError('Type the current PIN.');
@@ -264,7 +297,12 @@ export function PasskeyForm({ onClose, host = location.hostname }) {
     list && list.length > 0 && h('ul', { className: 'passkeys' }, list.map((p) => h('li', { key: p.id, className: 'passkey' },
       h('span', { className: 'passkey-label' }, p.label),
       h('span', { className: 'passkey-facts' }, `${p.origin} · added ${new Date(p.createdAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}${p.usedAt ? ` · last used ${new Date(p.usedAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}` : ' · never used'}`),
-      h('button', { type: 'button', className: 'btn', onClick: () => remove(p.id), disabled: busy || current.length !== 4 }, 'Remove')))),
+      h('button', { type: 'button', className: 'btn', onClick: () => remove(p.id), disabled: busy || current.length !== 4 }, 'Remove'),
+      // A browser signs only with a passkey of its own origin.
+      PASSKEYS && p.origin === location.origin && carriers.map((c) => h('button', { key: c.id, type: 'button', className: 'btn', onClick: () => sendTo(p, c), disabled: busy || !c.connected },
+        c.connected ? `Send to ${c.name}` : `${c.name} is not connected`))))),
+    offer && h('p', { className: 'pin-help', role: 'status' }, `Sent to ${offer.name}. In its terminal, run its trust command, and confirm only if it shows the same fingerprint: `,
+      h('code', { className: 'carrier-fingerprint' }, offer.fingerprint)),
     h('div', { className: 'pin-row' },
       h('label', null, 'Current PIN ', pinInput({ value: current, onChange: setCurrent, autoComplete: 'current-password' })),
       h('label', null, 'Name ', h('input', { className: 'passkey-name', value: label, maxLength: 60, onChange: (e) => setLabel(e.target.value), 'aria-label': 'Name' }))),

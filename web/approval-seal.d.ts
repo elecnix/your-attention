@@ -13,3 +13,14 @@ export function signApproval(
   to: { carrierKey: JsonWebKey; passkey: PagePasskey },
   opts: { sign: (payload: string, passkey: PagePasskey) => Promise<PageAssertion>; now?: () => number },
 ): Promise<Sealed>;
+
+export const ENROLL_PREFIX: string;
+export function enrollChallenge(bytes: string): Promise<Uint8Array<ArrayBuffer>>;
+/** The passkey as GET /v1/passkeys lists it, as far as this reads it. */
+export interface EnrolledPasskey { credential: string; alg: number; publicKey: JsonWebKey; origin: string; rpId: string; transports?: string[] }
+export function enrollmentFingerprint(passkey: EnrolledPasskey, carrierKey: JsonWebKey): Promise<string>;
+export function checkOwnPasskey(
+  passkey: EnrolledPasskey,
+  carrierKey: JsonWebKey,
+  opts: { sign: (bytes: string, passkey: PagePasskey) => Promise<PageAssertion> },
+): Promise<{ fingerprint: string; proof: { id: string; clientDataJSON: string; authenticatorData: string; signature: string } }>;
