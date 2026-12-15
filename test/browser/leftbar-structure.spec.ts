@@ -144,3 +144,28 @@ test('Group by and the settings select share one style (AC9)', async ({ page }) 
   expect(shown.radius).toBe('6px');
   expect(shown.height).toBe('26px');
 });
+
+test('a click on the blank part of a heading folds its group, beside a lead or not', async ({ page }) => {
+  await seed();
+  inbox.listen('claude:on', { name: 'docs-beta' } as never);
+  await inbox.agent.post({ agent: 'claude:on', title: 'Pinned card', priority: 'now', origin: { name: 'docs-beta' } as never });
+  await ownerPut('/v1/settings', { pins: [{ agent: 'claude:on' }] });
+  await inbox.open(page);
+  // The blank part runs from the end of the name, or of the lead after it, to the end of the heading's left part.
+  const blank = (heading: ReturnType<Page['locator']>) => heading.evaluate((h) => {
+    const left = h.querySelector('.fold-lead') ?? h;
+    const parts = [h.querySelector('.fold-name'), ...[...left.children].filter((k) => !k.matches('.fold'))];
+    const end = Math.max(...parts.map((k) => k!.getBoundingClientRect().right));
+    const box = left.getBoundingClientRect();
+    return { x: (end + box.right) / 2, y: box.top + box.height / 2, room: box.right - end };
+  });
+  const sent = queue(page).locator('h3.fold-heading').filter({ has: page.getByRole('button', { name: 'Sent' }) });
+  for (const heading of [queue(page).locator('h3.pinned').first(), sent, agentsSection(page).locator('h2.fold-heading')]) {
+    const fold = heading.locator('.fold');
+    const before = await fold.getAttribute('aria-expanded');
+    const at = await blank(heading);
+    expect(at.room, 'the heading has a blank part to click').toBeGreaterThan(20);
+    await page.mouse.click(at.x, at.y);
+    await expect(fold).toHaveAttribute('aria-expanded', before === 'true' ? 'false' : 'true');
+  }
+});

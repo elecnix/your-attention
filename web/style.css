@@ -100,7 +100,10 @@
   /* The fold and what follows the name, such as a pinned agent's send icon, share the heading's left part, and the
      controls after it sit at the right edge. */
   .queue .fold-heading .fold-lead { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
-  .queue .fold-heading .fold { display: flex; align-items: center; gap: 5px; flex: 0 1 auto; min-width: 0; padding: 0; border: 0; background: none; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; text-align: left; cursor: pointer; border-radius: 4px; }
+  .queue .fold-heading .fold { display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0; padding: 0; border: 0; background: none; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; text-align: left; cursor: pointer; border-radius: 4px; }
+  /* A lead after the name keeps the button to its name's width, and the blank part after the lead folds the group. */
+  .queue .fold-heading .fold-lead > .fold:not(:last-child) { flex: 0 1 auto; }
+  .queue .fold-heading .fold-lead.folds { cursor: pointer; }
   .queue .fold-heading .fold:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
   .queue .fold-heading .fold-tri { font-size: calc(10px * var(--text-scale)); transform: rotate(90deg); transition: transform .18s ease; }
   .queue .fold-heading .fold[aria-expanded="false"] .fold-tri { transform: rotate(0deg); }

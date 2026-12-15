@@ -1029,7 +1029,10 @@ export function App() {
       // A group heading folds like the Agents section above it, so both share the fold-heading rules; the level tells
       // the section apart from the groups of cards it holds.
       h('h3', { className: cls ? `${cls} fold-heading` : 'fold-heading' },
-        h('span', { className: 'fold-lead' },
+        // A click on the blank part after a lead folds the group as the button does; the button itself takes the keys.
+        h('span', collapseId && lead
+          ? { className: 'fold-lead folds', onClick: (e) => { if (e.target === e.currentTarget) toggleGroup(collapseId); } }
+          : { className: 'fold-lead' },
           collapseId
             ? h('button', { type: 'button', className: 'fold', 'aria-expanded': !shut, 'data-tip': tip, onClick: () => toggleGroup(collapseId) },
               h('span', { className: 'fold-tri', 'aria-hidden': 'true' }, '▸'),
