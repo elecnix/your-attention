@@ -859,6 +859,13 @@ export function linksCheck(card: Card, cfg: ExampleConfig): CheckReport {
   // The repo tag names the repository as owner/name, which gives the fix for a bare number its address.
   const repo = /^[\w.-]+\/[\w.-]+$/.test(card.tags?.['repo'] ?? '') ? card.tags?.['repo'] : undefined;
   const lines = fields.flatMap((f) => linkLines(f, repo));
+  // A field that draws no Markdown, such as the title, cannot hold the link. Its number is fine when a link the page
+  // draws elsewhere on the card opens that pull request or issue, and it is a dead end when none does.
+  const hrefs = fields.filter((f) => f.markdown).flatMap((f) => drawn(f.text).links);
+  const opened = (ref: string): boolean => hrefs.some((href) => new RegExp(`/(?:pull|issues)/${ref.slice(1)}(?:[/?#]|$)`).test(href));
+  for (const f of fields.filter((f) => !f.markdown)) for (const ref of plainNumbers(f.text)) {
+    if (!opened(ref)) lines.push(`${f.name}: ${ref} shows as plain text, in a field that draws no Markdown, and no link on the card opens it. Link that pull request or issue in the card's text.`);
+  }
   // A card about a pull request gives the person a way to open it. The page draws no link from the pr tag, and a
   // reference that shows as plain text already has its finding above, with the same fix.
   for (const pr of cardPullRequests(card, { tag: true })) {
