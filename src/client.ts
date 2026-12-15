@@ -2,6 +2,8 @@
 // 1. YOUR_ATTENTION_URL and YOUR_ATTENTION_TOKEN
 // 2. ~/.your-attention/client.json, written by `your-attention pair`
 // 3. the inbox running on this machine, with its local agent token
+import type { Capability } from './core/capabilities/capability.ts';
+import { CAPABILITIES } from './core/capabilities/index.ts';
 import type { PrivilegedRun } from './core/privileged.ts';
 import { isOtpApproval, isOtpDecline, TICKET_MS, utc, type OtpKeyInfo } from './core/otp.ts';
 import fs from 'node:fs';
@@ -13,6 +15,7 @@ import type { AccessGrant, Candidate, SecretQuery, SourceInfo } from './core/sec
 import type { AgentEvent, Answer, Card, CardGuidance, CardReplace, CardState, CloseKind, DefaultTags, DefaultTagsWrite, FeedbackFinding, FeedbackVerdict, Guidance, GuidanceEdit, NewCard, OpenCards, Origin, PublicSubscription, PullRequest, Sealed, SecretInfo, SentCard, StartView, Template } from './core/types.ts';
 import type { InboxKind } from './core/version.ts';
 import { homeDir } from './node/home.ts';
+import { InboxOpener, isInboxKey, KeyMissing, KeyRefused, keyForUrl, StillLocked } from './inbox-key.ts';
 import { questionLines, remarkLine } from '../web/answers.js';
 import { answerFields, cardAt, cardFields, describeFields, type FieldId } from '../web/field-ids.js';
 import { cardAge } from '../web/age.js';
@@ -24,6 +27,8 @@ export interface ClientConfig {
   urls?: string[];
   /** The inbox id from GET /v1/info. Pairing saves it. Without it, the client learns it from the first link only. */
   id?: string;
+  /** The key of a sealed inbox, which opens it when it answers 428. Only a pairing file holds it, beside the token. */
+  key?: string;
   /** The file or variable this config came from, as `loadConfig` fills it in: `YOUR_ATTENTION_URL`, `client.json` or
    * `server.json`. A running client follows an address change only within the source it began with. */
   source?: string;
@@ -63,7 +68,11 @@ export function inboxKindOf(info: InboxInfo | undefined): InboxKind {
 export function loadExtensionConfig(home = homeDir()): ClientConfig | undefined {
   const url = process.env['YOUR_ATTENTION_URL'];
   const token = process.env['YOUR_ATTENTION_TOKEN'];
-  if (url && token) return { url, token, source: 'YOUR_ATTENTION_URL' };
+  if (url && token) {
+    // As for an agent: the key of a sealed inbox comes from this machine's pairing of that address, never the environment.
+    const key = keyForUrl(url, home);
+    return { url, token, source: 'YOUR_ATTENTION_URL', ...(key ? { key } : {}) };
+  }
   try {
     const server = JSON.parse(fs.readFileSync(path.join(home, 'server.json'), 'utf8')) as { url: string };
     return { url: server.url, token: fs.readFileSync(path.join(home, 'extension-token'), 'utf8').trim() };
@@ -79,7 +88,12 @@ export function loadConfig(home = homeDir(), opts: { only?: string } = {}): Clie
   const from = (source: string): boolean => opts.only === undefined || opts.only === source;
   const url = process.env['YOUR_ATTENTION_URL'];
   const token = process.env['YOUR_ATTENTION_TOKEN'];
-  if (url && token && from('YOUR_ATTENTION_URL')) return { url, token, source: 'YOUR_ATTENTION_URL' };
+  if (url && token && from('YOUR_ATTENTION_URL')) {
+    // The key never travels in the environment: a client the environment points at an inbox takes the key that a
+    // pairing of this machine keeps for that same address.
+    const key = keyForUrl(url, home);
+    return { url, token, source: 'YOUR_ATTENTION_URL', ...(key ? { key } : {}) };
+  }
   const read = (f: string): string | undefined => {
     try { return fs.readFileSync(path.join(home, f), 'utf8').trim(); } catch { return undefined; }
   };
@@ -94,12 +108,12 @@ export function loadConfig(home = homeDir(), opts: { only?: string } = {}): Clie
   // failing on `undefined.replace` or on a URL of 42.
   const usable = (value: unknown): ClientConfig | undefined => {
     if (typeof value !== 'object' || value === null) return undefined;
-    const { url, token, urls, id } = value as { url?: unknown; token?: unknown; urls?: unknown; id?: unknown };
+    const { url, token, urls, id, key } = value as { url?: unknown; token?: unknown; urls?: unknown; id?: unknown; key?: unknown };
     if (typeof url !== 'string' || url === '' || typeof token !== 'string' || token === '') return undefined;
     // `urls` reaches `Client`, which calls `.replace` on each entry, so anything but a list of strings is dropped here
     // rather than crashing there. So is every other field a file may carry.
     const mirrors = Array.isArray(urls) ? urls.filter((u): u is string => typeof u === 'string' && u !== '') : [];
-    return { url, token, ...(mirrors.length ? { urls: mirrors } : {}), ...(typeof id === 'string' ? { id } : {}) };
+    return { url, token, ...(mirrors.length ? { urls: mirrors } : {}), ...(typeof id === 'string' ? { id } : {}), ...(isInboxKey(key) ? { key } : {}) };
   };
   const paired = usable(read('client.json') === undefined ? undefined : parse(read('client.json')));
   if (paired && from('client.json')) return { ...paired, source: 'client.json' };
@@ -187,6 +201,8 @@ export class Client {
 
   /** The deadline every request without its own signal takes. */
   private readonly deadlineMs: number | undefined;
+  /** Every request goes through it, so a sealed inbox that locked opens with the key and the request goes again. */
+  private opener: InboxOpener;
 
   /**
    * Move this client to the inbox a config names, for a session that outlives an address change: the inbox rewrites
@@ -198,7 +214,11 @@ export class Client {
   follow(config: ClientConfig): boolean {
     if (config.id !== this.pairedId) return false;
     const urls = [config.url, ...(config.urls ?? [])].map((u) => u.replace(/\/$/, ''));
-    if (config.token === this.token && urls.join(',') === this.urls.join(',')) return false;
+    // A key that appears after the session began, as a pairing writes it, is a move too: the opener held no key.
+    if (config.token === this.token && urls.join(',') === this.urls.join(',') && (config.key === undefined || this.opener.hasKey)) return false;
+    // The opener signs in with this client's token and key, so a move that changes either rebuilds it: otherwise the
+    // next lock would open the inbox with the token or no key it had before.
+    if (config.token !== this.token || config.key !== undefined) this.opener = this.opener.withToken(config.token, config.key ?? undefined);
     this.token = config.token;
     this.urls = urls;
     this.url = urls[0] ?? '';
@@ -213,6 +233,7 @@ export class Client {
     this.inboxId = config.id;
     this.pairedId = config.id;
     this.deadlineMs = config.deadlineMs;
+    this.opener = new InboxOpener(config.token, config.key);
   }
 
   /** Check that a link leads to the same inbox as the first link. A link to another inbox is skipped,
@@ -242,8 +263,10 @@ export class Client {
       let res: Response;
       try {
         if (url !== this.url && !(await this.sameInbox(url, signal))) continue;
-        res = await fetch(`${url}${route}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal });
+        res = await this.opener.fetch(url, route, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), ...(signal ? { signal } : {}) });
       } catch (e) {
+        // A lock the key cannot open is the same on every link to this inbox, so the caller hears it now.
+        if (isKeyError(e)) throw e;
         lastError = e;
         continue;
       }
@@ -283,11 +306,12 @@ export class Client {
     for (const url of [this.url, ...this.urls.filter((u) => u !== this.url)]) {
       try {
         if (url !== this.url && !(await this.sameInbox(url))) continue;
-        const res = await fetch(`${url}/v1/attachments/${encodeURIComponent(id)}`, { headers: { authorization: `Bearer ${this.token}` } });
+        const res = await this.opener.fetch(url, `/v1/attachments/${encodeURIComponent(id)}`, { headers: { authorization: `Bearer ${this.token}` } });
         if (!res.ok) throw new Error(`GET /v1/attachments/${id}: ${res.status}`);
         this.url = url;
         return new Uint8Array(await res.arrayBuffer());
       } catch (e) {
+        if (isKeyError(e)) throw e;
         lastError = e;
       }
     }
@@ -298,7 +322,10 @@ export class Client {
    * took from the agent's default tags, and `openCards` lists the agent's other open cards. */
   /** Post a card. The reply carries `fields`, the IDs of its forms, fields and options at the version saved. */
   async post(card: NewCard): Promise<Card & { warning?: string; inheritedTags?: string[]; openCards?: OpenCards; fields: FieldId[] }> {
-    await this.checkFirst('POST /v1/cards', { card: { ...card, attachments: undefined } });
+    // A data: payload is left out of the preview, which only needs the names, and an entry that is no object spreads to
+    // nothing here so the inbox refuses it in its own words rather than this line throwing.
+    const attachments = Array.isArray(card.attachments) ? card.attachments.map((a) => ({ ...a, src: typeof a?.src === 'string' ? a.src.replace(/^(data:[^,]*,).*$/s, '$1') : a?.src })) : card.attachments;
+    await this.checkFirst('POST /v1/cards', { card: { ...card, attachments } });
     const posted = await this.call<Card & { warning?: string; inheritedTags?: string[]; openCards?: OpenCards }>('POST', '/v1/cards', card);
     return { ...posted, fields: cardFields(posted) };
   }
@@ -389,12 +416,17 @@ export class Client {
       .then((i) => i.checks ?? { diagrams: true, body: true }, (e: unknown) => { this.inboxChecks = undefined; throw e; });
     const checks = await this.inboxChecks;
     if (checks.diagrams && checks.body) return;
-    const fields = await this.call<{ text?: string; recommendation?: string; body?: string }>('POST', '/v1/preview', req);
+    const fields = await this.call<{ text?: string; recommendation?: string; body?: string; attachments?: ({ name: string; type: string } | string)[] }>('POST', '/v1/preview', req);
     try {
       // Mermaid loads on the first diagram, and the OpenUI parser on the first body.
       const diagrams = findDiagrams(fields);
       if (!checks.diagrams && diagrams.length) await checkDiagrams(diagrams, (await import('./adapters/mermaid.ts')).checkMermaid);
-      const problems = !checks.body && fields.body !== undefined ? (await import('./adapters/openui-body.ts')).bodyErrors(fields.body) : [];
+      // A reply the inbox did not shape as a list is read as no list, so the Image name check waits for one that it did.
+      // An entry that names nothing is dropped, as the other lists this file reads drop what they cannot use.
+      const attached = Array.isArray(fields.attachments)
+        ? fields.attachments.flatMap((a) => (typeof a === 'string' ? [{ name: a, type: 'image/*' }] : a && typeof a.name === 'string' && typeof a.type === 'string' ? [{ name: a.name, type: a.type }] : []))
+        : undefined;
+      const problems = !checks.body && fields.body !== undefined ? (await import('./adapters/openui-body.ts')).bodyErrors(fields.body, attached) : [];
       if (problems.length) throw new InboxError(400, bodyProblemsMessage(problems));
     } catch (e) {
       if (e instanceof InboxError) throw new Error(`${route}: ${e.status} ${e.message}`);
@@ -686,7 +718,14 @@ export class Client {
         } catch (e) {
           if (signal.aborted) return;
           const status = (e as { status?: number }).status;
-          if (status === 410) {
+          if (e instanceof KeyRefused) {
+            // A key the inbox refuses stays refused, as a token does.
+            throw e;
+          } else if (e instanceof KeyMissing || e instanceof StillLocked) {
+            // A lock is no refusal of this session: the stream waits, and connects once the inbox is open.
+            failures++;
+            wait = backoff();
+          } else if (status === 410) {
             // The inbox serves events over its socket only, as a hosted inbox does. An explicit transport asked for
             // a stream that this link will never serve, so it reports instead of retrying.
             if (transport !== 'auto') throw e;
@@ -727,7 +766,7 @@ export class Client {
   /** Tell the inbox that this session's channel stopped, so the person reads a lost channel and not an agent that is
    * away. Best effort: the inbox may be the thing that cannot answer. */
   private async reportLost(agent: string, why: string): Promise<void> {
-    await fetch(`${this.url}/v1/agents/${encodeURIComponent(agent)}/lost`, {
+    await this.opener.fetch(this.url, `/v1/agents/${encodeURIComponent(agent)}/lost`, {
       method: 'POST',
       headers: { authorization: `Bearer ${this.token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ why }),
@@ -740,7 +779,7 @@ export class Client {
   }
 
   private async overSse(url: string, agent: string, deliver: (ev: AgentEvent) => Promise<void>, signal: AbortSignal, params: string): Promise<void> {
-    const res = await fetch(`${url}/v1/stream?agent=${encodeURIComponent(agent)}&instance=${this.instance}${params}`, {
+    const res = await this.opener.fetch(url, `/v1/stream?agent=${encodeURIComponent(agent)}&instance=${this.instance}${params}`, {
       headers: { authorization: `Bearer ${this.token}`, accept: 'text/event-stream' },
       signal,
     });
@@ -763,11 +802,25 @@ export class Client {
     }
   }
 
-  /** Resolves when the socket closes: true if it opened first, false if it never did. */
-  /** `setOrigin` receives the function that sends a new origin over the open socket. */
-  private overSocket(url: string, agent: string, deliver: (ev: AgentEvent) => Promise<void>, signal: AbortSignal, params: string, setOrigin: (send: ((o: Origin) => void) | undefined) => void = () => {}): Promise<boolean> {
-    return new Promise((resolve) => {
+  /** Resolves when the socket closes: true if it opened first, false if it never did. It rejects with `KeyRefused` when a
+   * locked frame meets a key the inbox refuses. `setOrigin` receives the function that sends a new origin over the open
+   * socket. */
+  private async overSocket(url: string, agent: string, deliver: (ev: AgentEvent) => Promise<void>, signal: AbortSignal, params: string, setOrigin: (send: ((o: Origin) => void) | undefined) => void = () => {}): Promise<boolean> {
+    // The upgrade to a locked inbox gets 428 and never opens, so a locked inbox opens first. Without the key the stream
+    // waits, since the page may open the inbox meanwhile. The event stream and the long-poll go through the opener,
+    // which opens the inbox on their 428.
+    if ((await this.opener.openIfLocked(url, signal)) === 'needs-key') throw new KeyMissing();
+    // An abort during that read has fired already, so its listener below would never run: stop before the socket.
+    signal.throwIfAborted();
+    return new Promise((resolve, reject) => {
       let opened = false;
+      let refused: KeyRefused | undefined;
+      // A sealed inbox that locked keeps the socket and answers a message with a locked frame, so the client keeps the
+      // last message it sent, opens the inbox on the frame, and sends that message again. A frame of the server's that
+      // follows shows the message went through. Origins only replace each other, so sending the latest one twice is
+      // harmless.
+      let last: string | undefined;
+      const sendKept = (text: string): void => { last = text; ws.send(text); };
       const ws = new WebSocket(`${url.replace(/^http/, 'ws')}/v1/ws?agent=${encodeURIComponent(agent)}&instance=${this.instance}${params}`);
       // An abort ends the stream now: a socket close waits for the far end's answer, and an idle inbox may not send
       // one for as long as the process lives, which would leave a stopped client unable to exit.
@@ -778,13 +831,27 @@ export class Client {
       let beat: ReturnType<typeof setInterval> | undefined;
       ws.addEventListener('open', () => {
         opened = true;
-        ws.send(JSON.stringify({ type: 'auth', token: this.token }));
+        sendKept(JSON.stringify({ type: 'auth', token: this.token }));
         beat = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.send('{"type":"ping"}'); }, 20_000);
-        setOrigin((origin) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'origin', origin })); });
+        setOrigin((origin) => { if (ws.readyState === WebSocket.OPEN) sendKept(JSON.stringify({ type: 'origin', origin })); });
       });
       ws.addEventListener('message', (m) => {
         let ev: { type?: string } | null;
         try { ev = JSON.parse(String(m.data)) as { type?: string } | null; } catch { return ws.close(); }
+        if (ev?.type === 'locked') {
+          // The inbox locked and could not take the last message, or holds content it cannot read: open it, then send
+          // that message again. Without the key the socket waits, since the page may open the inbox meanwhile.
+          const again = last;
+          this.opener.open(url, signal).then(() => {
+            if (again !== undefined && ws.readyState === WebSocket.OPEN) ws.send(again);
+          }, (e: unknown) => {
+            if (e instanceof KeyRefused) { refused = e; ws.close(); }
+          });
+          return;
+        }
+        // The last message stays until a newer one replaces it, rather than ending with any frame. Auth and origin do
+        // the same thing when they arrive twice, so a message sent again after a later lock is harmless, while a frame
+        // between the message and the locked frame would otherwise lose it.
         // A beat only says the stream is alive, as it does over the event stream and the long-poll, so it never reaches
         // the caller as an agent event.
         if (ev && typeof ev === 'object' && ev.type !== 'pong' && ev.type !== 'error' && ev.type !== 'beat') deliver(ev as AgentEvent).catch(() => ws.close());
@@ -797,7 +864,8 @@ export class Client {
         setOrigin(undefined);
         signal.removeEventListener('abort', stop);
         ws.close();
-        resolve(opened);
+        if (refused) reject(refused);
+        else resolve(opened);
       };
       ws.addEventListener('close', done);
       // A socket that fails to connect fires error and may never fire close.
@@ -808,7 +876,7 @@ export class Client {
   /** Each request reads `params` again, so a changed origin rides on the next one. */
   private async overPoll(url: string, agent: string, deliver: (ev: AgentEvent) => Promise<void>, signal: AbortSignal, params: () => string): Promise<void> {
     while (!signal.aborted) {
-      const res = await fetch(`${url}/v1/poll?agent=${encodeURIComponent(agent)}&instance=${this.instance}${params()}&wait=25`, { headers: { authorization: `Bearer ${this.token}` }, signal });
+      const res = await this.opener.fetch(url, `/v1/poll?agent=${encodeURIComponent(agent)}&instance=${this.instance}${params()}&wait=25`, { headers: { authorization: `Bearer ${this.token}` }, signal });
       if (!res.ok) throw new TransportRefused('poll', res.status);
       for (const ev of ((await res.json()) as { events: AgentEvent[] }).events) await deliver(ev);
     }
@@ -875,6 +943,11 @@ class StreamLost extends Error {
   }
 }
 
+/** A lock the key could not open: no key, a key of another inbox, or an inbox that locked again at once. */
+function isKeyError(e: unknown): boolean {
+  return e instanceof KeyMissing || e instanceof KeyRefused || e instanceof StillLocked;
+}
+
 /** A credential the inbox refused, which no retry clears: the session stops listening, and the message says why. */
 class TokenRefused extends Error {
   readonly status: number;
@@ -902,7 +975,7 @@ export function describeReturned(ev: Extract<AgentEvent, { type: 'returned' }>):
 function describeReturnedAlone(ev: Extract<AgentEvent, { type: 'returned' }>): string {
   const notice = `${ev.by ?? 'Triage'} sent back card ${ev.card.id} ("${ev.card.title}"): ${ev.reason} Revise it with card_patch or post a better card.`;
   // Only a triage extension's return takes feedback, so only its notice asks for it.
-  return ev.extension ? `${notice} If this pushback was wrong, or right only in part, say so with card_triage_feedback, so the person can tune the gate.` : notice;
+  return ev.extension ? `${notice} If this pushback was wrong, or right only in part, say so with card_triage_feedback, so the person can tune the gate. Answer triage there and never in the card: the person did not see this notice, so the card must stand on its own and say nothing of it.` : notice;
 }
 
 /** The guidance that rode with a message, as a paragraph to add to that message: the person approved it without asking
@@ -919,7 +992,7 @@ export function describeAdvice(ev: Extract<AgentEvent, { type: 'advice' }>): str
 function describeAdviceAlone(ev: Extract<AgentEvent, { type: 'advice' }>): string {
   // Advice comes only from a triage extension's pass, and the inbox records it as a pushback entry, so every advice
   // notice can take feedback. A return can come from the inbox page as well, which is why describeReturned checks.
-  return `${ev.by ?? 'Triage'} let card ${ev.card.id} ("${ev.card.title}") through to the person, with advice for this card and the next ones: ${ev.advice} The card is with the person now, so revise it with card_patch only if the advice changes what the person needs to decide. If this advice was wrong, or right only in part, say so with card_triage_feedback, so the person can tune the gate.`;
+  return `${ev.by ?? 'Triage'} let card ${ev.card.id} ("${ev.card.title}") through to the person, with advice for this card and the next ones: ${ev.advice} The card is with the person now, so revise it with card_patch only if the advice changes what the person needs to decide. If this advice was wrong, or right only in part, say so with card_triage_feedback, so the person can tune the gate. Answer triage there and never in the card: the person did not see this notice, so the card must stand on its own and say nothing of it.`;
 }
 
 /** What an integration tells the agent about a card the person sent it from the inbox page. It asks for no answer:
@@ -945,7 +1018,11 @@ function describeSentCardAlone(ev: Extract<AgentEvent, { type: 'card' }>, base?:
   const original = ev.forwardOf
     ? `\n\nIt is a copy of card ${ev.forwardOf.id}.${base ? ` That card opens at ${new URL(`#card=${encodeURIComponent(ev.forwardOf.id)}`, `${base.replace(/\/$/, '')}/`).toString()}` : ''}`
     : '';
-  return `The person ${ev.forwardOf ? 'forwarded this session' : 'sent this session'} a card, ${ev.card.id}: "${ev.card.title}"${text}${appendix}${original} Reply with a card of your own if there is something to say, and carry on with what you were doing.`;
+  // The answer the person sent with the copy reads as the agent that wrote the card reads it.
+  const given = ev.answered
+    ? `\n\nThe person answered it, and ${ev.answered.card.agent} received that answer:\n${describeAnswer(ev.answered.card, ev.answered.answer)}`
+    : '';
+  return `The person ${ev.forwardOf ? 'forwarded this session' : 'sent this session'} a card, ${ev.card.id}: "${ev.card.title}"${text}${appendix}${original}${given}\n\nReply with a card of your own if there is something to say, and carry on with what you were doing.`;
 }
 
 /** The one line a session hears when the inbox gives it a card whose agent retired, or one the person handed over. */
@@ -1016,7 +1093,7 @@ export function describeCardFields(card: Card): string {
   return `\n\nIDs of version ${card.version}, which the answer repeats beside each value and the comment:\n${describeFields(fields)}`;
 }
 
-export function describeAnswer(card: Card, answer: Answer, imagePaths?: string[]): string {
+export function describeAnswer(card: Card, answer: Answer, imagePaths?: string[], capabilities: readonly Capability[] = CAPABILITIES): string {
   const lines: string[] = [];
   // Each value and the comment start with the ID of their field at the version the person answered. An answer to an
   // earlier version says so first, so the agent reads it against what that version asked.
@@ -1031,17 +1108,16 @@ export function describeAnswer(card: Card, answer: Answer, imagePaths?: string[]
   const late = answer.late;
   if (late) lines.push(`Late answer: you had already closed this card when the person sent this. You ${LATE_CLOSE[late.kind] ?? 'closed it'}, with the outcome "${late.outcome}". Act on it if it still matters, or post a new card that follows this one.`, '');
   if (card.questions?.length) lines.push(...questionLines(card, answer.values, Object.fromEntries(byName)));
-  card.approvals?.forEach((a, i) => {
-    const r = answer.approvalResults?.[i];
-    // Only a recorded send reads as sent: an answer with no result entry says nothing about the pane.
-    const done = late ? 'not sent, because the card was closed when the person answered'
-      : !answer.values[`approval_${i}`] ? 'not approved'
-      : r && 'sentAt' in r ? 'approved, and the inbox typed it into the pane as the person\'s message'
-      : r && 'error' in r ? `approved, but not sent: ${r.error}`
-      : r && 'sendingAt' in r ? 'approved, and the inbox is typing it into the pane now'
-      : 'approved, but the inbox recorded no send';
-    lines.push(`${tag(`approval_${i}`)}Approval ${i + 1} for pane ${a.pane}, "${a.text}": ${done}`);
-  });
+  // What each capability says of its fields. A field it speaks for is not read again as a plain value below.
+  const covered = new Set<string>();
+  for (const capability of capabilities) {
+    for (const field of capability.fields(card)) {
+      const line = capability.describe(card, field, answer);
+      if (line === undefined) continue;
+      covered.add(field);
+      if (line) lines.push(`${tag(field)}${line}`);
+    }
+  }
   // A secret_access field says whether the person granted it, never its value. One the answer leaves out was declined.
   const access = new Set(card.body === undefined ? [] : (() => { try { return secretAccesses(String(card.body)).map((f) => f.name); } catch { return []; } })());
   for (const name of access) {
@@ -1075,7 +1151,7 @@ export function describeAnswer(card: Card, answer: Answer, imagePaths?: string[]
     if (card.privileged?.includes(k) || card.otp?.includes(k)) continue;
     if (access.has(k) && !isSealed(v)) continue;
     if (card.questions?.length && /^q\d+(_comment)?$/.test(k)) continue;
-    if (card.approvals?.length && /^approval_\d+$/.test(k)) continue;
+    if (covered.has(k)) continue;
     // A sealed secret is never written out: the session opens it into a grant in memory.
     if (isSealed(v)) { lines.push(`${tag(k)}${k}: (sealed)`); continue; }
     // A check box or switch group answers with each item on or off, by the item names the agent gave.

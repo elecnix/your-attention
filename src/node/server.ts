@@ -12,23 +12,25 @@ import { checkMermaid } from '../adapters/mermaid.ts';
 import { PRISM_SCRIPTS } from '../../web/highlight.js';
 import { bodyErrors, fallbackBody } from '../adapters/openui-body.ts';
 import { SqliteStorage } from '../adapters/sqlite.ts';
+import { APPROVAL_MAX_MS } from '../core/approval-payload.ts';
 import { randomId } from '../core/crypto.ts';
 import type { OtpKeyStore } from '../core/otp.ts';
+import type { PreviewClient } from '../core/previews.ts';
 import type { SecretSources } from '../core/secret-sources.ts';
 import type { Storage } from '../core/storage.ts';
 import { createHandler, originParam } from '../core/http.ts';
 import { nodeBuild } from './build.ts';
-import type { ApprovalSender, Caller } from '../core/inbox.ts';
+import type { Caller, TypingClient } from '../core/inbox.ts';
 import type { PrivilegedRunner } from '../core/privileged.ts';
 import { instanceName } from '../secrets/registry.ts';
 import { loadMachines, localRunner, MACHINES_FILE, sshRunner } from './privileged.ts';
 import { fileOtpKeys } from './otp-keys.ts';
 import { agentSocket, frameBudget, pageSocket } from '../core/socket.ts';
 import { spawnerSocket } from '../core/spawners.ts';
+import { builtinTyping } from './typing.ts';
 import { guardUpgrade } from './upgrade-socket.ts';
 import { WebSocketServer } from 'ws';
 import { Inbox } from '../core/inbox.ts';
-import { herdrApprovals } from '../integrations/herdr/approve.ts';
 import { focusHerdrPane, focusSessionLink } from '../integrations/herdr/focus.ts';
 import { notifies } from '../../web/queue.js';
 import { homeDir, writePrivate } from './home.ts';
@@ -72,8 +74,10 @@ export interface ServeOptions {
   telemetry?: TelemetryEnv;
   /** Offer usage counts in the terminal the inbox runs in, once. Without it, the page offers them. */
   ask?: (question: string) => Promise<boolean>;
-  /** Types approved sentences into panes. The default runs herdr. */
-  approvals?: ApprovalSender;
+  /** The machine client that types approvals, in place of the built-in one for this computer. */
+  typing?: TypingClient;
+  /** The machine client that reads link previews. `serve` of the command line passes the built-in one. */
+  previews?: PreviewClient;
   /** How the inbox calls webhooks. Tests take the calls here, since a webhook is https only. */
   fetch?: typeof fetch;
   /** Whether a name resolves to an address the inbox must not call. Tests pass their own; the default asks this
@@ -145,7 +149,8 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
   const home = opts.home ?? homeDir();
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const store = new SqliteStorage(path.join(home, 'inbox.sqlite'));
-  const inbox = new Inbox(store, Date.now, new FileBlobs(path.join(home, 'files')), { build: nodeBuild(), checkDiagram: checkMermaid, checkBody: bodyErrors, fallbackBody, approvals: opts.approvals ?? herdrApprovals(), fetch: opts.fetch, privateAddress: opts.privateAddress ?? askResolver, probeFetch: opts.probeFetch ?? opts.fetch ?? guardedFetch, secretSources: opts.secretSources, privileged: opts.privileged === false ? undefined : opts.privileged ?? defaultRunners(home, log), otpKeys: opts.otpKeys?.(store) ?? fileOtpKeys(home, instanceName()), pushRule: (state, card, collapsed, clock) => notifies(state, card, collapsed, (state.settings || {}).groupBy || 'none', (state.settings || {}).pins || [], clock), notice: (line) => log(line) });
+  const typing = opts.typing ?? builtinTyping({ home });
+  const inbox = new Inbox(store, Date.now, new FileBlobs(path.join(home, 'files')), { build: nodeBuild(), checkDiagram: checkMermaid, checkBody: bodyErrors, fallbackBody, typing, previews: opts.previews, fetch: opts.fetch, privateAddress: opts.privateAddress ?? askResolver, probeFetch: opts.probeFetch ?? opts.fetch ?? guardedFetch, secretSources: opts.secretSources, privileged: opts.privileged === false ? undefined : opts.privileged ?? defaultRunners(home, log), otpKeys: opts.otpKeys?.(store) ?? fileOtpKeys(home, instanceName()), pushRule: (state, card, collapsed, clock) => notifies(state, card, collapsed, (state.settings || {}).groupBy || 'none', (state.settings || {}).pins || [], clock), notice: (line) => log(line) });
   const secret = await localToken(inbox, home, 'owner');
   await localToken(inbox, home, 'agent');
   await localToken(inbox, home, 'extension');
@@ -155,6 +160,9 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
   let listening = 0;
   const usage = opts.telemetry ?? telemetryEnv();
   const handle = createHandler(inbox, {
+    log: (line) => log(line),
+    // This log is the console of the person who owns the inbox.
+    logMessages: true,
     openOrigin: (card) => focusHerdrPane(card),
     focusSession: (href) => focusSessionLink(href),
     // Where a phone on the same network reaches this inbox, which the page's phone dialog reads.
@@ -307,6 +315,20 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
     // net.ipv6.bindv6only. The browser this machine opens needs that address, and the file records the host it bound.
     server.listen({ port: opts.port, host: opts.host, ipv6Only: false }, resolve);
   });
+  // Only the process that holds the port settles what the last one left unfinished, and it does so before it reads a
+  // request. Then the carrier drops each journal line whose claim recovery settled, keeping the lines of the claims no
+  // answer settles and the recent ones a reader may want.
+  inbox.recoverActs();
+  /** A line goes once no answer holds its claim as `sendingAt`, and only once it is older than the claim life. The start
+   * sweeps here; the alarm sweeps again at each life, so a process that serves for days keeps a small file. */
+  let prunedAt = Date.now();
+  const pruneJournal = (): void => {
+    prunedAt = Date.now();
+    // A disk that cannot take the rewrite must not take the inbox with it: the next sweep tries again, and until then
+    // the journal holds a line too many.
+    try { typing.prune?.(inbox.sendingClaims(), APPROVAL_MAX_MS); } catch (e) { log(`journal not pruned: ${(e as Error).message}`); }
+  };
+  pruneJournal();
   const address = server.address();
   const port = typeof address === 'object' && address ? address.port : opts.port;
   listening = port;
@@ -338,6 +360,7 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
   let purging: Promise<unknown> | undefined;
   const alarm = setInterval(() => {
     inbox.sweep();
+    if (Date.now() - prunedAt >= APPROVAL_MAX_MS) pruneJournal();
     void inbox.deliverAnswers().catch(() => {});
     // A machine that gained an address while the inbox ran gets it into server.json, so a reader that waits for one
     // never keeps a loopback a network could have replaced.

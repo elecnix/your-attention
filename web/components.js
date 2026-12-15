@@ -10,14 +10,14 @@ import { highlightCode } from './highlight.js';
 import { copyText, installCopy } from './copy.js';
 import { groupCode, readSignIn } from './sign-in.js';
 import { imageSize, naturalSize, zoomSize, zoomedSvg } from './zoom.js';
-import { CEILINGS, DEFAULT_CEILING, clock, DISMISS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, sealedNowhere, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
+import { ANSWER_STAYS, outwardWords, CEILINGS, DEFAULT_CEILING, FEEDBACK_WORD, clock, DISMISS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, sealedNowhere, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
 
-import { agentName, cardOrigin, presenceOf, splitPath, triageState, waitingAnswer } from './queue.js';
+import { agentName, pickerName, cardOrigin, presenceOf, splitPath, triageState, waitingAnswer } from './queue.js';
 import { canStart, startLine } from './start-line.js';
 import { agentGroups, agentList, harnessName, searchAgents, visibleAgents, workspaceNotice, withPresence } from './agents.js';
 import { linkOutcome } from './details.js';
 import { ZOOM_IMAGE_EVENT, drawStrips, onPastedChange, pastedImages } from './paste-images.js';
-import { skipAria, skipKeyName } from './shortcuts.js';
+import { skipAria, skipTip } from './shortcuts.js';
 
 export { agentName, answerValues, approvalValues, cardSource, describe, formValues, parseSource, presenceOf, recommendedOptions, secretFieldsOf, triageState, waitingAnswer };
 
@@ -31,7 +31,7 @@ installCopy();
 // shows as the page's own tooltip while the pointer rests on the button or the keyboard focuses it. The tooltip stays out
 // of the button's name, which is the label alone, and it takes no room, so the button measures as it does without a key.
 export function SkipButton({ onClick }) {
-  return h('button', { type: 'button', className: 'btn', 'aria-keyshortcuts': skipAria(), 'data-tip': skipKeyName(), onClick }, 'Skip for now');
+  return h('button', { type: 'button', className: 'btn', 'aria-keyshortcuts': skipAria(), 'data-tip': skipTip(), onClick }, 'Skip for now');
 }
 
 // CheckWithText(label, check, [content]): a check box, and a label that shows the content when clicked, such as text the
@@ -258,7 +258,17 @@ function ZoomOverlay({ kind, size, returnFocus, onClosed, holder: holderProps = 
 
 // A field label reads Markdown, as card text does, so a label can link to the pull request it asks about.
 const PlainFormControl = openuiChatLibrary.components.FormControl.component;
-const MarkdownFormControl = (args) => PlainFormControl({ ...args, props: { ...args.props, label: h(React.Fragment, null, renderInline(h, args.props.label)) } });
+// What the page asks the person beside the card's own fields, such as its approvals, drawn just before the comment
+// field. `cardSource` names that field's statement fcComment, or yaFcComment under a body with forms of its own.
+const BeforeComment = React.createContext(null);
+const COMMENT_STATEMENTS = ['fcComment', 'yaFcComment'];
+/** Whether the form a card draws has that comment field: a blocked card's may have none. */
+export const hasCommentField = (card) => new RegExp(`^(${COMMENT_STATEMENTS.join('|')}) = `, 'm').test(cardSource(card));
+function MarkdownFormControl(args) {
+  const before = React.useContext(BeforeComment);
+  const control = PlainFormControl({ ...args, props: { ...args.props, label: h(React.Fragment, null, renderInline(h, args.props.label)) } });
+  return before && COMMENT_STATEMENTS.includes(args.statementId) ? h(React.Fragment, null, before, control) : control;
+}
 // The option a card recommends shows a Recommended tag, and the card's recommendation, below its description.
 // CardView gives the recommended option values by field name: the `choice` field the page builds from the options, with
 // the recommendation, and each question's field, with the tag alone.
@@ -304,10 +314,29 @@ function ProseTextContent(args) {
   // A size the statement asks for stays the size it asked for, by the same token OpenUI's own TextContent sets.
   return token ? h('div', { style: { font: `var(${token})` } }, drawn) : drawn;
 }
-// An icon button's name is its accessible label in OpenUI, and the page shows it as a tooltip too. Every card's row of
-// buttons ends with Dismiss, whose name says what it does to the agent.
+// An icon button's name is its accessible label in OpenUI, and the page shows it as its own tooltip too. Every card's row
+// of buttons ends with Dismiss, whose name says what it does to the agent.
 const PlainIconButton = openuiChatLibrary.components.IconButton.component;
-const TitledIconButton = (args) => h('span', { className: 'ib-titled', title: String(args.props.name ?? '') }, h(PlainIconButton, args));
+const TitledIconButton = (args) => {
+  const host = React.useRef(null);
+  React.useEffect(() => { host.current?.querySelector('button')?.setAttribute('data-tip', String(args.props.name ?? '')); });
+  return h('span', { ref: host, className: 'ib-titled' }, h(PlainIconButton, args));
+};
+// Whether the card on screen holds a filled field that only the asking session can use, so Forward and Hand over leave
+// the answers behind. The page says so on the button while the pointer rests on it or the keyboard focuses it.
+const AnswerStays = React.createContext(null);
+const OUTWARD = new Set(['Forward', 'Hand over']);
+function sayIfTheAnswerStays(e, stays) {
+  const button = e.target.closest('button');
+  if (!button) return;
+  if (stays?.()) button.setAttribute('data-tip', ANSWER_STAYS);
+  else button.removeAttribute('data-tip');
+}
+/** Forward and Hand over for the cards the page draws itself, such as an HTML card's footer. */
+function OutwardButton({ label, onClick, stays }) {
+  const say = (e) => sayIfTheAnswerStays(e, stays);
+  return h('button', { type: 'button', className: 'btn', onPointerEnter: say, onFocus: say, onClick }, label);
+}
 // OpenUI's Button takes no prop for a key or a tooltip, so the page wraps the one labelled Skip for now: it writes both on
 // the button itself, and the label stays the button's name. The wrapper draws no box, so the button sits in its row as it
 // did before it had a tooltip.
@@ -319,12 +348,72 @@ const ButtonWithSkipKey = (args) => {
     const button = skip && host.current ? host.current.querySelector('button') : null;
     if (!button) return;
     button.setAttribute('aria-keyshortcuts', skipAria());
-    button.setAttribute('data-tip', skipKeyName());
+    button.setAttribute('data-tip', skipTip());
   });
+  const stays = React.useContext(AnswerStays);
+  const label = String(args.props?.label ?? '');
+  if (OUTWARD.has(label)) {
+    const say = (e) => sayIfTheAnswerStays(e, stays);
+    return h('span', { className: 'outward-box', onPointerOver: say, onFocus: say }, h(PlainButton, args));
+  }
   return skip ? h('span', { ref: host, className: 'skip-tip-box' }, h(PlainButton, args)) : h(PlainButton, args);
 };
 
+// A picture in a body: Image(alt, src, width?). A `src` that names a picture among the card's attachments draws that
+// attachment where the Image sits, at its own size and never wider than the column, and opens full screen as a gallery
+// picture does. Any other `src` draws as OpenUI draws it. The card's files come from CardView, and an attachment drawn
+// here leaves the gallery, which asks this store which names a body already shows.
+const CardFiles = React.createContext(null);
+const PlainImage = openuiChatLibrary.components.Image.component;
+const drawnImages = new Map();
+const drawnListeners = new Set();
+const drawnKey = (card) => [...(drawnImages.get(card)?.keys() ?? [])].sort().join('\n');
+// An attachment is identified by its id, or by its address when it has none: a legacy card may hold two pictures under
+// one name, and only the file the body drew leaves the gallery.
+const fileKey = (f) => f.id || f.url || f.name;
+function markDrawn(card, name) {
+  const names = drawnImages.get(card) ?? new Map();
+  names.set(name, (names.get(name) ?? 0) + 1);
+  drawnImages.set(card, names);
+  drawnListeners.forEach((f) => f());
+  return () => {
+    const left = (names.get(name) ?? 1) - 1;
+    if (left > 0) names.set(name, left); else names.delete(name);
+    if (!names.size) drawnImages.delete(card);
+    drawnListeners.forEach((f) => f());
+  };
+}
+const subscribeDrawn = (f) => { drawnListeners.add(f); return () => drawnListeners.delete(f); };
+/** The names of the attachments of a card that an Image of its body draws now. */
+function useDrawnImages(card) {
+  const key = React.useSyncExternalStore(subscribeDrawn, () => (card ? drawnKey(card) : ''));
+  const [, bump] = React.useReducer((n) => n + 1, 0);
+  // The body marks its pictures in a layout effect that runs before this one, while the subscription React makes is
+  // passive, so without this the gallery would draw a picture the body drew for the frame before the subscription.
+  React.useLayoutEffect(() => { if ((card ? drawnKey(card) : '') !== key) bump(); });
+  return React.useMemo(() => new Set(key ? key.split('\n') : []), [key]);
+}
+function BodyImage(args) {
+  const card = React.useContext(CardFiles);
+  const { alt, src, width } = args.props;
+  const file = card && typeof src === 'string' ? card.files.find((f) => f.name === src && isImage(f.type)) : undefined;
+  if (file) return h(AttachedImage, { card: card.id, file, alt: String(alt ?? ''), width });
+  // A name that is no attachment and no address would draw a broken picture: show its description instead.
+  return typeof src === 'string' && src && !/^(https?:|data:|blob:|\/\/)/i.test(src) ? h('p', { className: 'muted body-image-missing' }, String(alt ?? '')) : h(PlainImage, args);
+}
+// A picture is drawn as a plain image, as OpenUI draws an address, so the click that opens the viewer is CardBody's own and
+// a picture inside a control, such as an option card's, keeps that control's click.
+function AttachedImage({ card, file, alt, width }) {
+  // Before the first paint, so the gallery never shows the picture the body draws.
+  React.useLayoutEffect(() => markDrawn(card, fileKey(file)), [card, file.id, file.url, file.name]);
+  const px = Number(width) > 0 ? Math.round(Number(width)) : undefined;
+  const title = alt || file.name;
+  return h('span', { className: 'body-image' },
+    h('img', { src: fileUrl(file), alt: title, title, ...(px ? { style: { width: `${px}px` } } : {}) }));
+}
+
 const library = extendLibrary(openuiChatLibrary, {
+  Image: BodyImage,
   CheckWithText,
   Mermaid: ({ props }) => h(Diagram, { source: String(props.source ?? '') }),
   SecretInput,
@@ -354,7 +443,7 @@ function BodyCheck({ body, onParsed }) {
 // A body may not draw whole: one stored before your own inbox checked bodies, for which the inbox sends `bodyFallback`,
 // or one the hosted inbox took unchecked. For that one the page finds the faults itself, draws the same fallback, and
 // reports the faults, so the card goes back to its agent.
-export function CardView({ draftKey, card, onAction, recommendationText }) {
+export function CardView({ draftKey, card, onAction, recommendationText, beforeComment = null, answerStays }) {
   const faultsTo = React.useContext(DrawFaults);
   const [own, setOwn] = React.useState(null);
   const body = card.body;
@@ -379,8 +468,9 @@ export function CardView({ draftKey, card, onAction, recommendationText }) {
   if (values.length) rec.choice = { values, note: text && recommendationText ? recommendationText(text) : null };
   // A one-time code field shows who asks and which inbox holds the key, which the inbox sets and the agent cannot.
   const otp = { holder: card.otpHolder || '', asker: agentName(card.agent, [card]), host: card.origin?.host || '', version: card.version };
-  return h(React.Fragment, null, checker, h(SecretScope.Provider, { value: card.id }, h(SealedNowhere.Provider, { value: sealedNowhere(card) }, h(OtpScope.Provider, { value: otp }, h(Recommended.Provider, { value: rec },
-    h(CardBody, { draftKey, response: cardSource(fallback !== undefined ? { ...card, body: fallback } : card), broken: fallback !== undefined, onAction }))))));
+  const files = React.useMemo(() => ({ id: card.id, files: card.attachments || [] }), [card.id, card.attachments]);
+  return h(AnswerStays.Provider, { value: answerStays }, h(BeforeComment.Provider, { value: beforeComment }, checker, h(CardFiles.Provider, { value: files }, h(SecretScope.Provider, { value: card.id }, h(SealedNowhere.Provider, { value: sealedNowhere(card) }, h(OtpScope.Provider, { value: otp }, h(Recommended.Provider, { value: rec },
+    h(CardBody, { draftKey, response: cardSource(fallback !== undefined ? { ...card, body: fallback } : card), broken: fallback !== undefined, onAction }))))))));
 }
 
 function CardBody({ draftKey, response, broken, onAction }) {
@@ -400,7 +490,8 @@ function CardBody({ draftKey, response, broken, onAction }) {
   const zoomImage = (e) => {
     const img = e.target instanceof Element ? e.target.closest('img') : null;
     const src = img && (img.currentSrc || img.getAttribute('src'));
-    if (!src || img.closest('a[href], button, label, [role="radio"], [role="checkbox"], [role="option"]')) return;
+    // An image already open full screen sits in its own dialog, which a click closes.
+    if (!src || img.closest('dialog, a[href], button, label, [role="radio"], [role="checkbox"], [role="option"]')) return;
     e.preventDefault();
     e.stopPropagation();
     setZoom({ src, alt: img.alt, from: { current: img } });
@@ -564,7 +655,7 @@ function LateDraft({ card, kind, onSend, onDiscard }) {
 // The icon button that dismisses the card on screen, for the rows the page draws itself: an HTML card's footer and a
 // guidance proposal.
 export function DismissButton({ onClick }) {
-  return h('button', { type: 'button', className: 'icon-btn dismiss', title: DISMISS, 'aria-label': DISMISS, onClick },
+  return h('button', { type: 'button', className: 'icon-btn dismiss', 'data-tip': DISMISS, 'aria-label': DISMISS, onClick },
     h('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, ICONS.dismissed.map((d) => h('path', { key: d, d }))));
 }
 
@@ -1041,6 +1132,15 @@ export function refusePrivileged(card, names, why) {
   secretsChanged();
 }
 
+/** Whether the person filled a field on this card that is sealed to the asking session, or that acts for it. Only a field
+ * the card still asks for counts, since a revision may drop one, and a secret_access field once it would send
+ * something. An enrolment counts for the card version it was typed on, as sealSecrets sends it. */
+export const holdsSealedField = (card) => {
+  const names = secretFieldsOf(card);
+  const sends = ([name, f]) => names.includes(name) && (!f.access || (f.access.pick === 'type' ? !!f.access.value : accessValue(f.access, f.candidates, Date.now()) !== undefined));
+  return [...(typedSecrets.get(card.id) ?? [])].some(sends) || [...(typedEnrols.get(card.id)?.values() ?? [])].some((f) => f.version === card.version && !!String(f.text ?? '').trim());
+};
+
 /** The broker's public key, read fresh for each answer: the inbox makes a new one when it restarts. */
 async function brokerKey() {
   const res = await fetch(`${BASE}v1/privileged/key`);
@@ -1191,20 +1291,11 @@ function FolderPath({ path }) {
 
 /**
  * The open card's header, in three rows. The first holds the card's state, `lead`, then its age and one group of icons:
- * Open session, Forward, Hand over, and `focusToggle` last. An action a card does not offer has no icon. The second row
+ * Open session, when `onOpenSession` is given, and `focusToggle` last. The second row
  * says who sent the card: the Agent chip, the `from` the agent wrote, and one quiet line with the harness, the machine,
  * the folder and the place in herdr. The third holds the card's own tags, and a card with none has no third row.
- *
- * **Forward** sends a copy with the note the person writes, and the card stays with its own agent, which keeps the
- * answer. **Hand over** moves the card itself, so its answer goes to the agent they picked, the agent that had it hears
- * that it moved, and the page hands the move to `onMoved`, which takes the card out of the queue: the caller decides what
- * the page does next, since only it knows what the person was looking at. `forwardable` and `movable` each say whether the
- * card offers that action, and `onOpenSession`, when given, opens the card's session in herdr.
  */
-export function CardHeader({ card, state, lead, status, focusToggle, forwardable = false, movable = false, onMoved, onOpenSession, tags }) {
-  const [open, setOpen] = React.useState('');
-  const [sent, setSent] = React.useState('');
-  const holder = agentName(card.agent, state.cards, state.presence);
+export function CardHeader({ card, state, lead, status, focusToggle, onOpenSession, tags }) {
   const agent = card.proposedBy || card.agent;
   // The card's own origin names its agent too, so a cleared card, which the state no longer lists, keeps that name.
   // `agentName` skips a card that moved, whose origin names the agent that posted it.
@@ -1228,45 +1319,24 @@ export function CardHeader({ card, state, lead, status, focusToggle, forwardable
         h('div', { className: 'head-state' }, status, h(CardAge, { card })),
         h('div', { className: 'card-actions', role: 'group', 'aria-label': 'Card actions' },
             onOpenSession && h(ActionIcon, { name: 'Open session', icon: 'terminal', className: 'open-session', onClick: onOpenSession }),
-            forwardable && h(ActionIcon, { name: 'Forward to another agent', icon: 'forward', className: 'forward-open', popup: true, onClick: () => { setSent(''); setOpen('forward'); } }),
-            movable && h(ActionIcon, { name: 'Hand over to another agent', icon: 'hand-over', className: 'hand-over-open', popup: true, onClick: () => { setSent(''); setOpen('hand-over'); } }),
           focusToggle)),
       h('div', { className: 'head-row head-who' },
         h('div', { className: 'who-line' },
           h(AgentMessageChip, { agent, name: chip, pinned: tags.agentPinned, onTogglePin: tags.onToggle }),
           who.from && h('span', { className: 'from' }, `From ${who.from}`)),
         quiet.length > 0 && h('div', { className: 'origin' }, h('div', { className: 'origin-items' }, quiet))),
-      ownTags && h('div', { className: 'head-row head-tags' }, ownTags)),
-    sent && h('div', { className: 'note ok forward-sent', role: 'status' }, sent),
-    open === 'forward' && h(ForwardDialog, {
-      card, state,
-      onClose: () => setOpen(''),
-      onForwarded: (name, noted) => {
-        setSent(noted ? `Sent a copy to ${name}, with your note. The card stays with ${holder}, which still gets its answer.` : `Sent a copy to ${name}. The card stays with ${holder}, which still gets its answer.`);
-        setOpen('');
-      },
-    }),
-    open === 'hand-over' && h(ForwardDialog, {
-      card, state, mode: 'hand-over',
-      // The comment the person typed in the answer box travels with the move, which is what they see in the dialog's note.
-      // The answer box takes more than a hand-over note does, so the note starts from what the dialog can send, and the
-      // dialog says when it cut the comment: the person reads what will be shortened before they send it.
-      note: unsentComment(card).slice(0, MAX_FORWARD_NOTE),
-      // The cut is the answer box's own text, and the person keeps all of it: the page claims the comment travelled only
-      // when the whole of it fitted the note, which is what tells the dialog it left nothing behind.
-      longer: unsentComment(card).length > MAX_FORWARD_NOTE,
-      whole: unsentComment(card).length <= MAX_FORWARD_NOTE,
-      onClose: () => setOpen(''),
-      // The card moved, so there is no line to leave under it: the page moves on, and the card carries the move for the next
-      // time the person opens it. A comment the move carried leaves the answer box, since it has been sent.
-      onForwarded: (_name, _noted, moved, carried) => { if (carried === true) forgetComment(card); setOpen(''); onMoved?.(moved); },
-    }));
+      ownTags && h('div', { className: 'head-row head-tags' }, ownTags)));
 }
 
 /** The agents either action can name, as the Agents section lists them: a connection now first, then the ones seen, or
  * heard from on a card, most recently. Each row names the harness and the machine the session reported, so the person
- * picks a session rather than an id. */
-export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forward', note: typed = '', longer = false, whole = true }) {
+ * picks a session rather than an id.
+ *
+ * **Forward** sends a copy with the note the person writes, and the card stays with its own agent. **Hand over** moves the
+ * card itself, and the agent that had it hears that it moved. `answer`, when the person filled something in, goes with
+ * either one: to the card's own agent and the copy after a forward, and to the agent picked alone after a hand-over.
+ * `stays` says the form holds a field only the asking session can use, so no answer goes. */
+export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forward', note: typed = '', longer = false, whole = true, answer = null, stays = false }) {
   const ref = React.useRef(null);
   const noteRef = React.useRef(null);
   const [to, setTo] = React.useState('');
@@ -1301,7 +1371,7 @@ export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forwa
     // Nothing but whitespace is no note: it goes as it always did, and the inbox stores no empty comment for it.
     const text = note.trim();
     try {
-      const res = await api(`${BASE}v1/cards/${encodeURIComponent(card.id)}/${handOver ? 'hand-over' : 'forward'}`, { to: picked.id, ...(text ? { note: text } : {}) });
+      const res = await api(`${BASE}v1/cards/${encodeURIComponent(card.id)}/${handOver ? 'hand-over' : 'forward'}`, { to: picked.id, ...(text ? { note: text } : {}), ...(answer ? { answer } : {}) });
       if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) || {}).error || `the inbox answered ${res.status}`);
       // A hand-over answers with the card as the inbox stored it, which the page reads to take the card out of the queue.
       const reply = handOver ? await res.json().catch(() => null) : null;
@@ -1317,9 +1387,7 @@ export function ForwardDialog({ card, state, onClose, onForwarded, mode = 'forwa
     }
   }
   return h(BarDialog, { dialogRef: ref, className: 'dialog-frame forward-dialog', titleId: 'forward-title', title: handOver ? 'Hand over this card' : 'Forward this card', onClose },
-    h('p', { className: 'muted' }, handOver
-      ? `The card moves to the agent you pick, and its answer goes there now. ${holder} hears that it moved, and stops waiting for the answer.`
-      : `A copy goes to the agent you pick, with your note. The card stays with ${holder}, which still receives its answer, and nothing tells it that the card moved.`),
+    h('p', { className: 'muted' }, outwardWords({ handOver, answer, stays, holder, picked: picked?.name, nowhere: card.deliver === 'none' })),
     h('label', { className: 'forward-note-label' }, 'Note for the receiving agent (optional)',
       h('textarea', {
         ref: noteRef, className: 'forward-note-field', rows: 3, maxLength: MAX_FORWARD_NOTE, value: note,
@@ -1505,8 +1573,9 @@ export function LinkedText({ text, byId, open, diagrams = true, files, lookup = 
 }
 
 export const isImage = (t) => /^image\/(png|jpeg|gif|webp)$/.test(t);
-// An agent's URL is used only when it is https: a javascript: or data: link must never reach an href.
-export const fileUrl = (f) => (f.id ? `${BASE}v1/attachments/${encodeURIComponent(f.id)}` : /^https:\/\//i.test(String(f.url || '')) ? f.url : 'about:blank');
+// An agent's URL is used only when it is https: a javascript: link must never reach an href. A data: image comes from a
+// story alone, since an attachment a card posts with one is stored as bytes, under an id.
+export const fileUrl = (f) => (f.id ? `${BASE}v1/attachments/${encodeURIComponent(f.id)}` : /^(https:|data:image\/)/i.test(String(f.url || '')) ? f.url : 'about:blank');
 export const sizeText = (n) => (n == null ? '' : n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 
 // One attached file, rendered by its type: Markdown, CSV and JSON in place, PDF in a frame, anything else behind its name.
@@ -1537,8 +1606,10 @@ export function FileView({ file }) {
   return h('div', { className: 'file' }, h('div', { className: 'file-head' }, download, h('span', { className: 'file-size' }, [file.type, sizeText(file.size)].filter(Boolean).join(' · '))), body);
 }
 
-export function Attachments({ files }) {
-  const images = files.filter((f) => isImage(f.type));
+export function Attachments({ files, card }) {
+  const drawn = useDrawnImages(card);
+  // A picture an Image in the card's body draws shows there, and not a second time here.
+  const images = files.filter((f) => isImage(f.type) && !drawn.has(fileKey(f)));
   const others = files.filter((f) => !isImage(f.type));
   return h('div', { className: 'attachments' },
     images.length > 0 && h('div', { className: 'gallery' }, images.map((f, i) => h(ImageFigure, { key: i, file: f }))),
@@ -1642,7 +1713,7 @@ export function Approvals({ card, answer, picks, onToggle }) {
 }
 
 // A card with the agent's own HTML. It shows only when the owner allows HTML cards, or asks to see this one.
-export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss }) {
+export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward, onHandOver, answerStays, beforeComment = null }) {
   const ref = React.useRef(null);
   // The comment draft belongs to the card, not its version, so a revision keeps what the person typed.
   const draftKey = `draft:${card.id}:comment`;
@@ -1682,10 +1753,13 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss }) {
     frame.postMessage({ yourAttention: 'collect', id }, '*');
   });
   const footer = h('div', { className: 'html-answer' },
+    beforeComment,
     h('label', null, 'Comment', h('textarea', { rows: 3, value: comment, placeholder: 'Anything to add?', onChange: (e) => { setComment(e.target.value); store.set(draftKey, e.target.value); draftsChanged(); } })),
     h('div', { className: 'html-answer-actions' },
       h('button', { type: 'button', className: 'btn primary', onClick: async () => { if (await onAnswer(await collect(), comment.trim())) store.del(draftKey); } }, 'Send answer'),
       h(SkipButton, { onClick: onSkip }),
+      onForward && h('span', { className: 'outward-box' }, h(OutwardButton, { label: 'Forward', stays: answerStays, onClick: async () => onForward(await collect(), comment.trim()) })),
+      onHandOver && h('span', { className: 'outward-box' }, h(OutwardButton, { label: 'Hand over', stays: answerStays, onClick: async () => onHandOver(await collect(), comment.trim()) })),
       onDismiss && h(DismissButton, { onClick: async () => onDismiss(await collect(), comment.trim()) })));
   if (!always && once !== card.id) {
     return h(React.Fragment, null, h('div', { className: 'note warn html-gate' },
@@ -1711,8 +1785,8 @@ const marked = (words) => words.map(([w, changed], k) => (changed && w.trim() ? 
 export function Changes({ card }) {
   const steps = changeSteps(card);
   if (!steps.length) return null;
-  return h('details', { className: 'changes' },
-    h('summary', null, steps.length === 1 ? 'What changed in the last edit' : `What changed, edit by edit (${steps.length} edits)`),
+  return h('div', { className: 'changes' },
+    steps.length > 1 && h('p', { className: 'muted' }, `Edit by edit (${steps.length} edits)`),
     steps.map((s) => h('div', { key: s.version, className: 'step' },
       h('div', { className: 'step-head' }, `Version ${s.version}`),
       s.fields.map((f) => h('div', { key: f.label },
@@ -1721,16 +1795,13 @@ export function Changes({ card }) {
         f.added.map((l, i) => { const w = i < f.removed.length && wordDiff(f.removed[i], l); return h('div', { key: `a${i}`, className: 'add' }, '+ ', w ? marked(w.add) : l); }))))));
 }
 
-const FEEDBACK_WORD = { agree: 'agrees', disagree: 'disagrees', partly: 'partly agrees' };
-
-// Each time triage pushed back on the card, the reason it gave and what the agent said about it, collapsed until the
-// person opens it. The agent's feedback is how the person tunes the gate, so it sits beside the reason it answers.
+// Each time triage pushed back on the card, the reason it gave and what the agent said about it. The agent's feedback is how the person tunes the gate, so it sits beside the reason it answers.
 export function TriagePushback({ card }) {
   const list = card.pushback || [];
   if (!list.length) return null;
   const answered = list.filter((p) => p.feedback).length;
-  return h('details', { className: 'changes pushback' },
-    h('summary', null, `Triage pushback (${list.length})${answered ? `, agent feedback on ${answered}` : ''}`),
+  return h('div', { className: 'changes pushback' },
+    h('p', { className: 'pushback-count' }, `Triage pushback (${list.length})${answered ? `, agent feedback on ${answered}` : ''}`),
     list.map((p) => h('div', { key: pushbackKey(p), className: 'step' },
       h('div', { className: 'step-head' }, `Version ${p.version}: ${p.by} ${p.kind === 'advice' ? 'passed it with advice' : 'sent it back'} at ${time(p.at)}`),
       h('div', { className: 'reason' }, p.reason),
@@ -1745,6 +1816,12 @@ export function TriagePushback({ card }) {
               f.comment ? `. ${f.comment}` : ''))))
         : h('div', { className: 'field' }, 'No feedback from the agent on this one.'))));
 }
+
+// Why approving a release card leaves a passage alone.
+const PASSAGE_STATE = {
+  missing: 'You changed the old passage, so approving leaves it. To take this change, add it by hand.',
+  present: 'Your guidance already holds this, so approving leaves it.',
+};
 
 // The system card for new guidance: the proposal as a diff against the current guidance, the agents to send it to,
 // all of them at first, and the comment, which goes with the answer to the agent that proposed the text.
@@ -1786,14 +1863,16 @@ export function BroadcastForm({ card, cards = [], presence = {}, guidance, onDon
   const current = guidance || b.base || { text: '', version: 0 };
   // A proposal of edits arrives with its text derived from the guidance stored now, so only a whole new text can miss
   // what was added since it was proposed.
-  const changed = !b.edits && !!(b.base && guidance && b.base.version !== guidance.version);
+  const changed = !b.edits && !b.release && !!(b.base && guidance && b.base.version !== guidance.version);
   const rows = guidanceDiff(current.text, b.text ?? current.text, changed ? b.base.text : undefined);
   const same = rows.filter((r) => r.kind === 'same').length;
   const matches = same === rows.length;
   // A copy of an edit proposal derived from an older version than the state holds is fetched again at once, and its
   // diff would show lines that approving keeps. A stale proposal changes nothing. Neither one draws a diff.
-  const behind = !!(b.edits && b.base && guidance && b.base.version !== guidance.version);
-  const noDiff = !!b.stale || behind;
+  // A release card says, per passage, what approving would do, so a copy checked against an older version waits too.
+  const behind = !!(guidance && (b.edits ? b.base && b.base.version !== guidance.version : b.release && b.against !== guidance.version));
+  // A release card lists its passages, and never the guidance around them.
+  const noDiff = !!b.stale || behind || !!b.release;
   // A failed answer keeps the comment and says why, so the person can send it again.
   async function send(choice) {
     setError(null);
@@ -1822,13 +1901,20 @@ export function BroadcastForm({ card, cards = [], presence = {}, guidance, onDon
       sign, r.words ? marked(r.words) : r.text, r.undone && h('span', { className: 'undone' }, ' (added after the proposal)')));
   }
   return h('div', { className: 'broadcast' },
-    h('div', { className: 'field' }, `${b.from ? `${agentName(b.from, cards, presence)} proposes` : 'Proposed'} changes to card guidance version ${current.version}`),
+    h('div', { className: 'field' }, `${b.release ? 'A release proposes' : b.from ? `${agentName(b.from, cards, presence)} proposes` : 'Proposed'} changes to card guidance version ${current.version}`),
     b.message && h('p', { className: 'broadcast-message' }, b.message),
     b.stale && h('div', { className: 'note warn' }, `This proposal no longer applies, because the guidance changed after the agent proposed it: ${b.stale}. Approving changes nothing, and the agent hears why.`),
     b.edits && !b.stale && h('div', { className: 'note' }, `The agent proposes ${b.edits.length === 1 ? 'one edit' : `${b.edits.length} edits`}. Approving applies ${b.edits.length === 1 ? 'it' : 'them'} to the guidance as it is then, so the rest of the text stays as it is.`),
-    !b.edits && h('div', { className: 'note' }, 'The agent proposes a whole new text: approving replaces every rule with it.'),
+    !b.edits && !b.release && h('div', { className: 'note' }, 'The agent proposes a whole new text: approving replaces every rule with it.'),
+    b.release && b.release.map((c) => h('section', { key: c.version, className: 'release' },
+      h('h4', null, `Version ${c.version}`),
+      h('p', null, c.reason),
+      c.edits.map((e, i) => h('div', { key: i, className: 'passage' },
+        h('blockquote', { className: 'passage-old' }, e.old),
+        h('div', { className: 'passage-new' }, e.new),
+        !behind && e.state && h('div', { className: 'note warn' }, PASSAGE_STATE[e.state]))))),
     changed && h('div', { className: 'note warn' }, `The guidance changed after the agent proposed this text: the proposal starts from version ${b.base.version}, and the guidance is now version ${guidance.version}. Approving replaces version ${guidance.version}, so it removes the lines marked as added after the proposal.`),
-    behind && !b.stale && h('div', { className: 'note warn' }, `The guidance changed to version ${guidance.version} since this copy of the card. The diff shows again once the card is read against it, and Approve and send waits until then.`),
+    behind && !b.stale && h('div', { className: 'note warn' }, `The guidance changed to version ${guidance.version} since this copy of the card. ${b.release ? 'The passages are checked again' : 'The diff shows again'} once the card is read against it, and Approve and send waits until then.`),
     !noDiff && h('div', { className: 'guidance-diff' }, matches && !whole ? h('div', { className: 'same-run' }, 'The proposal matches the current guidance.') : lines),
     !noDiff && same > 0 && h('button', { type: 'button', className: 'link', onClick: () => setWhole((w) => !w) }, whole ? 'Hide the unchanged lines' : `Show the full text (${same} unchanged line${same === 1 ? '' : 's'})`),
     h('fieldset', { className: 'agents' },
@@ -1838,7 +1924,7 @@ export function BroadcastForm({ card, cards = [], presence = {}, guidance, onDon
       listed.map((a) => {
         const pane = paneOf(a);
         return h('div', { key: a, className: 'agent' },
-          h('label', null, h('input', { type: 'checkbox', checked: ticked(a), onChange: () => toggle(a) }), agentName(a, cards, presence) + (online.includes(a) ? '' : ' (offline)')),
+          h('label', null, h('input', { type: 'checkbox', checked: ticked(a), onChange: () => toggle(a) }), pickerName(a, cards, presence) + (online.includes(a) ? '' : ' (offline)')),
           pane && chip(pane));
       }),
       h('span', { className: 'hint' }, 'Agents that are offline are not listed, unless you unticked them. With every listed agent ticked, they get the update with their next message. Otherwise they read it when they call card_guidance.'),
@@ -1846,7 +1932,7 @@ export function BroadcastForm({ card, cards = [], presence = {}, guidance, onDon
         h('input', { type: 'checkbox', checked: wake, onChange: (e) => setWake(e.target.checked) }), 'Wake idle sessions to send this now'),
       h('span', { className: 'hint' }, 'Unchecked, no session wakes: each agent gets the update with the next message it receives, such as an answer or a card. Checked, every session you picked hears it at once.')),
     h('div', { className: 'html-answer' },
-      h('label', null, 'Comment', h('textarea', { rows: 3, value: comment, placeholder: b.from ? 'Anything to tell the agent that proposed it?' : 'Anything to add?', onChange: (e) => { setComment(e.target.value); store.set(draftKey, e.target.value); } })),
+      h('label', null, 'Comment', h('textarea', { rows: 3, value: comment, placeholder: b.from && !b.release ? 'Anything to tell the agent that proposed it?' : 'Anything to add?', onChange: (e) => { setComment(e.target.value); store.set(draftKey, e.target.value); } })),
       h('div', { className: 'html-answer-actions' },
         // Approving waits until the diff of these edits shows, so the person never approves a change they did not see.
         h('button', { type: 'button', className: 'btn primary', disabled: behind && !b.stale, title: behind && !b.stale ? 'Wait for the diff against the current guidance' : undefined, onClick: () => send('approve') }, 'Approve and send'),

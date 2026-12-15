@@ -3,9 +3,8 @@
 // storage and sockets, as the runtime does when it wakes the object.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
-import { FakeSocket, NodeResponse, call, init, openSocket, runtime } from './object-harness.ts';
+import { FakeSocket, NodeResponse, call, init, openSocket, runtime, sqlOn } from './object-harness.ts';
 
 const { InboxObject, RegistryObject, uploadLimit } = await import('../../src/cloudflare/inbox-object.ts');
 const { PURGE_AFTER_MS } = await import('../../src/core/inbox.ts');
@@ -486,12 +485,7 @@ describe('fixes from the review of the limits', () => {
 
   it('counts storage the way SQLite measures it, so rewrites with emoji do not inflate it', async () => {
     const { DurableSqlStorage } = await import('../../src/cloudflare/storage.ts');
-    const db = new DatabaseSync(':memory:');
-    const sql = { exec: (q: string, ...b: unknown[]) => {
-      const stmt = db.prepare(q);
-      const rows = /^\s*select/i.test(q) ? stmt.all(...(b as never[])) as Record<string, unknown>[] : (stmt.run(...(b as never[])), []);
-      return { toArray: () => rows };
-    } };
+    const sql = sqlOn();
     const store = new DurableSqlStorage(sql);
     const start = store.bytes();
     for (let i = 0; i < 50; i++) { store.put('cards', 'c1', { text: '🙂'.repeat(100) }); store.index('c1', '🙂'.repeat(100)); }

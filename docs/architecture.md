@@ -55,7 +55,7 @@ Every feature the system has today is one of these, or a combination of two.
 | **Session** | an agent id under a credential, with a presence row | which connections receive what. A card has one session at a time, and a move changes it |
 | **Outbox** | everything the inbox owes a session, kept until acknowledged | delivery, repeats, acknowledgments, dead letters |
 | **Capability** | a widget whose answer acts | its check at post time, its act inside the answer, what observers may see, what a close takes back |
-| **Machine** | a paired client on one computer that acts there for the inbox | starting a session, typing an approval, and later any act that needs that computer |
+| **Machine** | a paired client on one computer that acts there for the inbox | starting a session or typing an approval. Reading a link preview is one too, as any later act that needs that computer will be |
 
 People often ask about three things that the table deliberately leaves out.
 
@@ -110,14 +110,17 @@ A capability is a module in `src/core/capabilities/` that exports one object.
 
 | Member | When the inbox calls it | What it does |
 | -- | -- | -- |
-| `fields(card)` | at post and at patch | lists the answer fields it covers, or refuses the card with a sentence |
-| `decide(card, field, value, context)` | in an owner's answer, before the inbox stores it | acts, and returns what the answer stores for that field |
-| `redact(value)` | before a hook, a webhook, search or a non-recipient reads the answer | returns what an observer may see |
-| `describe(value)` | when the inbox builds the answer text for the agent | returns the one line the model reads |
+| `fields(card, post)` | at post and patch with `post`, and whenever it needs the names | lists the answer fields it covers. With `post`, it checks the draft card, keeps its part in its stored form, or refuses the card with a sentence |
+| `needs(input)` | at post | `none`, or the machine act the card asks for, with the sentence that refuses the card on a build without it |
+| `prepare(input, machine)` | at a post that can wait, before the card is made. A capability may leave it out | looks up what the card needs, such as the name of a pane, and hands it to `fields` |
+| `decide(card, values, context)` | in an answer, before the inbox stores it, once over all its fields and without a wait | returns what the answer stores for them, what it records beside them, and the act to run once that is stored |
+| `redact(field, value)` | before a hook or a webhook reads the answer | returns what an observer may see |
+| `describe(card, field, answer)` | when a client builds the answer text for the agent | returns the line the model reads |
 | `revoke(card, field)` | on a close, a dismissal, a revoke or a deadline | takes back what `decide` gave |
-| `needs` | at post | `none`, or `machine` with the host |
 
-All capabilities of today fit it, five of them. A sixth arrives as one module and one entry in a list, and the answer route does not change.
+`decide` runs once for a capability, not once for a field, because one answer may record its fields together, as approvals do in one list. The act runs after the answer and its record are stored, so a crash during the act leaves a pending record.
+
+All capabilities of today fit it, five of them. Approvals are behind it, and the other four still have their own branches in `inbox.ts`. A sixth arrives as one module and one entry in a list, and the answer route does not change.
 
 ### Trust
 

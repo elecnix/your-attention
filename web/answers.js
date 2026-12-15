@@ -28,6 +28,45 @@ export function sealedNowhere(card) {
   return null;
 }
 
+// The same sentence the inbox refuses such an answer with, shown on the button before the person presses it.
+export const ANSWER_STAYS = 'Send this answer first: it holds a field only the agent that asked can use.';
+
+/** The actions a card offers besides an answer. A forward sends a copy, so every card but one of the inbox's own offers it.
+ * A hand-over moves the card: a blocked or dialog card keeps its own session, whose prompt takes the answer. */
+export const offersForward = (c) => !c.archivedAt && c.kind !== 'system';
+export const offersHandOver = (c) => offersForward(c) && !c.dialog && c.kind !== 'blocked' && c.deliver !== 'none';
+
+/** The statements of those buttons and their names, which every row of buttons puts before Dismiss. */
+function outwardButtons(c, prefix = '') {
+  const all = [
+    offersForward(c) && ['forward', 'Forward', 'forward'],
+    offersHandOver(c) && ['handOver', 'Hand over', 'hand over'],
+  ].filter(Boolean).map(([name, label, message]) => [prefix ? `${prefix}${name[0].toUpperCase()}${name.slice(1)}` : name, label, message]);
+  return {
+    names: all.map(([name]) => `${name}, `).join(''),
+    lines: all.map(([name, label, message]) => `${name} = Button(${J(label)}, @ToAssistant(${J(message)}), "secondary")`),
+  };
+}
+
+/** Whether a value of an answer says anything: a box left off, an empty field and an empty list say nothing. */
+export const isFilled = (v) => (v && typeof v === 'object' ? Object.values(v).some(isFilled) : v !== undefined && v !== null && v !== '' && v !== false);
+
+/** What a forward or a hand-over is about to do with the card and with what the person filled in. `nowhere` is a card
+ * that delivers its answer to no agent, which only a forward takes. */
+export function outwardWords({ handOver, answer, stays, holder, picked = 'the agent you pick', nowhere = false }) {
+  if (answer && nowhere) return `Your answers are saved on this card, which sends its answer to no agent. ${picked} receives a copy with the same answers and your note. The card stays with ${holder}.`;
+  if (answer) {
+    return handOver
+      ? `Your answers go with the card to ${picked}, which receives them as the card's answer. ${holder} hears that the card moved, and never receives the answers.`
+      : `Your answers go with the card. ${holder} receives them as your answer, and ${picked} receives a copy with the same answers and your note. The card stays with ${holder}.`;
+  }
+  const none = stays ? `Your answers stay on this card: it holds a field only ${holder} can use.` : 'You have filled in nothing, so no answer goes with the card.';
+  if (nowhere) return `${none} A copy goes to ${picked}, with your note. The card stays with ${holder}, and sends its answer to no agent.`;
+  return handOver
+    ? `${none} The card moves to ${picked}, and its answer goes there now. ${holder} hears that it moved, and stops waiting for the answer.`
+    : `${none} A copy goes to ${picked}, with your note. The card stays with ${holder}, which still receives its answer, and nothing tells it that the card moved.`;
+}
+
 // OpenUI Lang for a card that brings no body of its own.
 export function cardSource(c) {
   // A secret card that an older inbox stored asks for one value, in the field `sealed`, as the secret widget draws it.
@@ -36,11 +75,12 @@ export function cardSource(c) {
       'root = Form("secret", secretButtons, [secretField])',
       'secretButtons = Buttons([])',
       `secretField = FormControl(${J(c.secret.name)}, SecretInput("sealed", ${J(JSON.stringify(c.secret.publicKey))}))`,
-    ].join('\n'));
+    ].join('\n'), c);
   }
   // A body with forms of its own keeps them where the agent placed them, and gets the comment and buttons below.
   // So does a body with no form and no options or questions, so the card stays answerable.
-  if (keepsOwnForm(c)) return withAnswerFooter(c.body);
+  if (keepsOwnForm(c)) return withAnswerFooter(c.body, c);
+  const out = outwardButtons(c);
   if (c.kind === 'blocked' && c.options && c.options.length) {
     // The sidecar read these choices from the agent's dialog, and presses the one you pick in that pane.
     return [
@@ -50,10 +90,11 @@ export function cardSource(c) {
       'fcChoice = FormControl("Your answer", choice)',
       `choice = OptionCards("choice", "single", [${c.options.map((_, j) => `c${j}`).join(', ')}])`,
       ...c.options.map((o, j) => `c${j} = OptionCard(${J(optionValue(o))}, ${J(o.label)}, "")`),
-      'buttons = Buttons([save, go, skip, dismiss], "row")',
+      `buttons = Buttons([save, go, skip, ${out.names}dismiss], "row")`,
       'save = Button("Press it in the session", @ToAssistant("send answer"), "primary")',
       'go = Button("Open session", @ToAssistant("open session"), "secondary")',
       'skip = Button("Skip for now", @ToAssistant("skip"), "secondary")',
+      ...out.lines,
       dismissButton('dismiss'),
     ].join('\n');
   }
@@ -61,9 +102,10 @@ export function cardSource(c) {
     return [
       'root = Card([screen, buttons])',
       `screen = CodeBlock("text", ${J(c.screen || '(screen unavailable)')})`,
-      'buttons = Buttons([go, skip, dismiss], "row")',
+      `buttons = Buttons([go, skip, ${out.names}dismiss], "row")`,
       'go = Button("Open session", @ToAssistant("open session"), "primary")',
       'skip = Button("Skip for now", @ToAssistant("skip"), "secondary")',
+      ...out.lines,
       dismissButton('dismiss'),
     ].join('\n');
   }
@@ -98,25 +140,28 @@ export function cardSource(c) {
   L.push('fcComment = FormControl("Comment", comment)', 'comment = TextArea("comment", "Anything to add?", 3)');
   parts.push('form');
   L.push(`form = Form(${J(c.id)}, buttons, [${controls.join(', ')}])`,
-    'buttons = Buttons([save, skip, dismiss], "row")',
+    `buttons = Buttons([save, skip, ${out.names}dismiss], "row")`,
     'save = Button("Send answer", @ToAssistant("send answer"), "primary")',
     'skip = Button("Skip for now", @ToAssistant("skip"), "secondary")',
+    ...out.lines,
     dismissButton('dismiss'));
   return [`root = Card([${parts.join(', ')}])`, ...L].join('\n');
 }
 
 // Every card ends with the page's comment box, Send answer and Skip. The page's statements start with ya, so they leave
 // the agent's names alone. A body with a field of its own named comment keeps it, and the answer joins both texts.
-function withAnswerFooter(body) {
+function withAnswerFooter(body, card) {
+  const out = outwardButtons(card, 'ya');
   return [
     'root = Card([yaBody, yaAnswer])',
     body.replace(/^\s*root\s*=/m, 'yaBody ='),
     'yaAnswer = Form("yaAnswer", yaButtons, [yaFcComment])',
     'yaFcComment = FormControl("Comment", yaComment)',
     'yaComment = TextArea("comment", "Anything to add?", 3)',
-    'yaButtons = Buttons([yaSave, yaSkip, yaDismiss], "row")',
+    `yaButtons = Buttons([yaSave, yaSkip, ${out.names}yaDismiss], "row")`,
     'yaSave = Button("Send answer", @ToAssistant("send answer"), "primary")',
     'yaSkip = Button("Skip for now", @ToAssistant("skip"), "secondary")',
+    ...out.lines,
     dismissButton('yaDismiss'),
   ].join('\n');
 }
@@ -347,6 +392,7 @@ export function approvalResult(a, r) {
   if (!r) return '';
   if (r.sentAt) return `Sent to ${a.pane} at ${new Date(r.sentAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
   if (r.sendingAt) return `Sending to ${a.pane}`;
+  if (r.reason === 'uncertain') return `Maybe sent to ${a.pane}: ${r.error}`;
   return `Not sent to ${a.pane}: ${r.error}`;
 }
 
@@ -572,6 +618,9 @@ function diff(before, after) {
 export function pushbackKey(p) {
   return `${p.version}:${p.at}:${p.kind}:${p.by}`;
 }
+
+/** How the page and the terminal client word an agent's verdict on a triage pushback. */
+export const FEEDBACK_WORD = { agree: 'agrees', disagree: 'disagrees', partly: 'partly agrees' };
 
 export function changeSteps(card) {
   const versions = [...(card.history || []), card];

@@ -9,7 +9,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { SqliteStorage } from '../../src/adapters/sqlite.ts';
 import type { SecretRecord } from '../../src/core/types.ts';
-import { check, secretFiles, staleFiles } from '../../scripts/secret-files.ts';
+import { check, fileHolds, secretFiles, staleFiles } from '../../scripts/secret-files.ts';
 
 const MARKER = 'invented-value-that-must-never-be-reported';
 
@@ -118,6 +118,101 @@ describe('a plaintext secret file in a home', () => {
       fs.symlinkSync(outside, path.join(dir, 'secrets', 'agent', 'linked'));
       assert.deepEqual(secretFiles(dir).map((f) => f.file), ['secrets/agent/linked']);
       assert.equal(check(dir, root).stale.length, 1, 'the link is reported, and the file it points at is never read');
+    } finally { done(); }
+  });
+});
+
+describe('the inbox key in a home', () => {
+  const KEY = 'K'.repeat(42) + 'g';
+  const keyHome = (files: Record<string, string>, modes: Record<string, number> = {}) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-key-files-'));
+    for (const [file, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+      fs.writeFileSync(path.join(dir, file), text, { mode: modes[file] ?? 0o600 });
+      fs.chmodSync(path.join(dir, file), modes[file] ?? 0o600);
+    }
+    return { dir, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
+  };
+  /** What the check reports for a home with these files, and their modes. */
+  const checked = (files: Record<string, string>, modes: Record<string, number> = {}) => {
+    const h = keyHome(files, modes);
+    try { return check(h.dir); } finally { h.done(); }
+  };
+  const pairing = (file: string) => ({ [file]: JSON.stringify({ url: 'https://a', token: 't', key: KEY }) });
+
+  it('passes a key that sits in client.json, mode 0600, and nowhere else', () => {
+    assert.deepEqual(checked({ ...pairing('client.json'), 'claude-channel.log': 'connected\n' }).stale, []);
+  });
+
+  it('fails a key in a log a session wrote, and the report names the file, never the key', () => {
+    const r = checked({ ...pairing('owner.json'), 'logs/pi-extension.log': `opened with ${KEY}\n` });
+    assert.deepEqual(r.stale.map((s) => [s.file, s.kind]), [['logs/pi-extension.log', 'inbox key outside its pairing']]);
+    assert.equal(r.lines.join('\n').includes(KEY), false);
+  });
+
+  it('finds a key in a file of any size, across the boundary of the parts it reads', () => {
+    // The scan reads a file in parts, so a big log is read whole without holding it in memory, and a key that straddles
+    // two parts is still found.
+    const h = keyHome({ 'big.log': `${'x'.repeat(100)}${KEY}${'y'.repeat(100)}` });
+    try {
+      const file = path.join(h.dir, 'big.log');
+      for (const part of [16, 50, 120, 1 << 20]) assert.equal(fileHolds(file, [KEY], part), true, `parts of ${part} bytes`);
+      assert.equal(fileHolds(file, ['Z'.repeat(42) + 'A'], 16), false);
+    } finally {
+      h.done();
+    }
+  });
+
+  it('never opens a file in the secrets folder, which the check only lists by name', () => {
+    // A file there holding the key would be found only by reading it, so its absence from the key findings shows that
+    // the scan did not open it.
+    assert.deepEqual(checked({ ...pairing('client.json'), 'secrets/left-over': `x ${KEY} y` }).stale.filter((s) => s.kind === 'inbox key outside its pairing'), []);
+  });
+
+  it('finds the key of a pairing file that does not parse, so a copy of it in a log is still reported', () => {
+    // The JSON is broken, but the 43 characters of the key are in it: the scan takes them from the text.
+    const r = checked({ 'client.json': `{"url": "https://a", "token": "t", "key": "${KEY}",}`, 'logs/leak.log': `x ${KEY} y` });
+    assert.deepEqual(r.stale.map((s) => [s.file, s.kind]), [['logs/leak.log', 'inbox key outside its pairing']]);
+  });
+
+  it('reports a keyless pairing file that other users can read, since the file holds the key once this machine pairs', { skip: process.platform === 'win32' ? 'mode bits do not stop this user from reading' : false }, () => {
+    assert.deepEqual(checked({ 'client.json': JSON.stringify({ url: 'https://a', token: 't' }) }, { 'client.json': 0o644 }).stale.map((s) => [s.file, s.kind]), [['client.json', 'inbox key file mode']]);
+  });
+
+  it('reports a pairing file that does not parse and that other users can read, since it may hold the key', { skip: process.platform === 'win32' ? 'mode bits do not stop this user from reading' : false }, () => {
+    assert.deepEqual(checked({ 'client.json': '{"url": "https://a", "token": "t",}' }, { 'client.json': 0o644 }).stale.map((s) => [s.file, s.kind]), [['client.json', 'inbox key file mode']]);
+  });
+
+  it('reports a file or a folder it cannot read, by path, and goes on with the rest', { skip: process.platform === 'win32' || process.getuid?.() === 0 ? 'mode bits do not stop this user from reading' : false }, () => {
+    const h = keyHome({ ...pairing('client.json'), 'locked.log': 'x', 'shut/inner.log': 'y', 'logs/leak.log': `with ${KEY}` });
+    try {
+      fs.chmodSync(path.join(h.dir, 'locked.log'), 0o000);
+      fs.chmodSync(path.join(h.dir, 'shut'), 0o000);
+      const r = check(h.dir);
+      assert.deepEqual(r.stale.map((s) => [s.file, s.kind]).sort(), [['locked.log', 'unread by the key scan'], ['logs/leak.log', 'inbox key outside its pairing'], ['shut', 'unread by the key scan']]);
+    } finally {
+      fs.chmodSync(path.join(h.dir, 'shut'), 0o700);
+      h.done();
+    }
+  });
+
+  it('fails a pairing file that holds a key and that other users can read', { skip: process.platform === 'win32' }, () => {
+    assert.deepEqual(checked(pairing('client.json'), { 'client.json': 0o644 }).stale.map((s) => [s.file, s.kind]), [['client.json', 'inbox key file mode']]);
+  });
+});
+
+describe('the linear-key file of a home', () => {
+  it('passes at mode 0600, and fails at a wider one without reading it', { skip: process.platform === 'win32' }, () => {
+    const { home: dir, root, done } = home([]);
+    try {
+      const file = path.join(dir, 'linear-key');
+      fs.writeFileSync(file, MARKER, { mode: 0o600 });
+      assert.deepEqual(check(dir, root).stale, []);
+      fs.chmodSync(file, 0o640);
+      const result = check(dir, root);
+      assert.deepEqual(result.stale.map((s) => [s.file, s.kind]), [['linear-key', 'linear key file mode']]);
+      assert.match(result.lines.join('\n'), /only mode 600 keeps other users out/);
+      assert.ok(!result.lines.join('\n').includes(MARKER), 'the report never holds a value');
     } finally { done(); }
   });
 });

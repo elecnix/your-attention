@@ -3,19 +3,22 @@
 import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api, h, notify, report, store, time, unlockToken, withUnlock } from './env.js';
 import { PasskeyForm, PinControls, PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
-import { ImageZoomHost, ResumeSetting, StartLine, OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardHeader, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardView, Changes, ClosedCard, TriagePushback, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, answerValues, approvalValues, forgetDrafts, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, formValues, presenceOf, recommendedOptions, triageState, waitingAnswer } from './components.js';
+import { ImageZoomHost, ResumeSetting, StartLine, OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardHeader, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardView, ClosedCard, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, UsageToggle, AllAgents, ForwardDialog, MAX_FORWARD_NOTE, answerValues, approvalValues, forgetComment, forgetDrafts, holdsSealedField, unsentComment, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, hasCommentField, formValues, presenceOf, recommendedOptions, waitingAnswer } from './components.js';
+import { CardMarks, PresencePill } from './card-marks.js';
 import { after, agentName, beside, buildQueue, drawnCards, groupByFits, handedOver, movePin, notifies, reassignments, samePin, SECTION_ID, withMoves } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
 import { sweepNotices } from './push.js';
 import { TemplatesLink } from './saved-view.js';
 import { cardDetails, linkIds, linkLookup, ownLinkIds, summaryOutcome } from './details.js';
 import { highlightParts, matchCard, searchTerms } from './search.js';
+import { LinkPreviews } from './link-previews.js';
 import { clearCardHighlight, highlightCard } from './card-highlight.js';
 import { arrivals, notifiable, readFocusMode, releaseNotice } from './focus.js';
 import { IS_MAC, bindCardStepKeys, bindSkipKey, inField } from './shortcuts.js';
 import { Anchors, clearRemarks, readRemarks } from './remarks.js';
 import { settingsWrites } from './settings-writes.js';
 import { answerOpen } from './otp-device.js';
+import { isFilled, offersForward, offersHandOver } from './answers.js';
 
 const { React, createRoot } = window.__OpenUI;
 
@@ -96,6 +99,9 @@ export function App() {
   const movesRef = React.useRef({});
   // The reason the inbox gave for refusing an answer, by card, until the person sends it again.
   const [answerErrors, setAnswerErrors] = React.useState({});
+  // The forward or hand-over whose dialog is open, with the answer it takes along, and what each forwarded card says.
+  const [outgoing, setOutgoing] = React.useState(null);
+  const [forwardNotes, setForwardNotes] = React.useState({});
   const pinnedRef = React.useRef(null);
   const focusRef = React.useRef(null);
   // Skip for now for the key, while a card is on screen: the button's own handler, or nothing without a card.
@@ -423,9 +429,9 @@ export function App() {
 
   React.useEffect(() => {
     const back = () => { const id = cardInAddress(); setCleared(!id && !!(history.state && history.state.cleared)); pinnedRef.current = id; setFocus(id); };
-    // Escape in a field belongs to the field, so a half-typed answer stays on screen.
+    // Escape in a field belongs to the field, so a half-typed answer stays on screen. Escape in a dialog closes the dialog.
     const escape = (e) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || inField(e.target)) return;
+      if (e.key !== 'Escape' || e.defaultPrevented || inField(e.target) || e.target.closest?.('dialog')) return;
       // In focus mode, Escape ends focus and leaves the card on screen. A second Escape clears the pane.
       if (focusModeRef.current) { leaveFocusRef.current(); return; }
       // The sign-in token or code stays in the address until the sign-in request has used it.
@@ -838,6 +844,8 @@ export function App() {
   const refusal = async (res) => {
     const body = await res.json().catch(() => ({}));
     return body.error || `the inbox answered ${res.status}`;  };
+  // Send an answer. A request that gets no reply reads as one the inbox refused, so the card comes back with its draft.
+  const postAnswer = (id, body) => api(`${BASE}v1/cards/${id}/answer`, body).catch(() => new Response(JSON.stringify({ error: 'the inbox did not answer. Try again in a moment' }), { status: 503, headers: { 'content-type': 'application/json' } }));
   const open = (id) => { go(id); setFresh((f) => ({ ...f, [id]: false })); };
   // Dismiss closes the card without telling the agent, and the inbox keeps what the person had on screen as a draft that
   // only the owner reads. The card leaves the queue for Sent, as an answer does.
@@ -870,10 +878,43 @@ export function App() {
     return null;
   };
 
+  // Forward and Hand over take what the person filled in with them, unless a field on the card acts for the asking
+  // session alone: then the answer stays, and the card goes without it.
+  const answerStays = (c) => holdsSealedField(c) || (!c.closed && Object.values(picksOf(c)).some(Boolean)) || (secretMarks[c.id] || []).length > 0;
+  const passOn = (c, mode, values, comment) => {
+    const stays = answerStays(c);
+    const images = pastedImages.payload(c.id);
+    const comments = readRemarks(c.id);
+    const all = { ...values, ...(c.closed ? {} : approvalValues(c, picksOf(c))) };
+    const filled = !!(comment || images.length || comments.length) || isFilled(all);
+    const answer = !stays && filled ? { values: all, comment, ...(comments.length ? { comments } : {}), version: c.version, ...(images.length ? { images } : {}) } : null;
+    // A comment that does not travel in an answer can travel as the note of a hand-over, which starts from it.
+    setOutgoing({ card: c, mode, stays, answer, typed: mode === 'hand-over' && !answer ? unsentComment(c) : '' });
+  };
+  const passedOn = ({ card: c, mode, answer }, name, noted, moved, carried) => {
+    setOutgoing(null);
+    if (answer) {
+      clearPasted(c.id);
+      forgetDrafts(c.id);
+      clearRemarks(c.id);
+    } else if (carried === true) forgetComment(c);
+    // A hand-over moved the card, so it carries the move for the next time the person opens it, and needs no line.
+    if (mode === 'hand-over') return handedOverTo(moved);
+    const holder = agentName(c.agent, state.cards, state.presence);
+    const sent = `Sent a copy to ${name}${noted ? ', with your note' : ''}. `;
+    const gets = c.deliver === 'none' ? 'and sends its answer to no agent' : answer ? 'which received your answer' : 'which still gets its answer';
+    setForwardNotes((all) => ({ ...all, [c.id]: `${sent}The card stays with ${holder}, ${gets}.` }));
+    if (answer) answered(c.id);
+    else { pinnedRef.current = null; go(next(c.id)); }
+    refreshSoonRef.current();
+  };
+
   async function onAction(c, ev) {
     if (ev.humanFriendlyMessage === 'skip' || ev.humanFriendlyMessage === 'Skip for now') return skip();
     const { values: picked, comment } = formValues(ev.formState);
     if (ev.humanFriendlyMessage === 'dismiss') return dismiss(c, answerValues(c, picked), comment);
+    if (ev.humanFriendlyMessage === 'forward') return passOn(c, 'forward', answerValues(c, picked), comment);
+    if (ev.humanFriendlyMessage === 'hand over') return passOn(c, 'hand-over', answerValues(c, picked), comment);
     if (c.kind === 'blocked' && ev.humanFriendlyMessage !== 'send answer') return api(`${BASE}v1/cards/${c.id}/open`, {});
     // The next card opens now, and the answer goes behind it. Nothing the page draws reads the reply.
     const entry = sendCard(c);
@@ -887,7 +928,7 @@ export function App() {
     const comments = readRemarks(c.id);
     // The secrets the person unchecked on this card go with the answer, which is the only thing that revokes them.
     const revokeSecrets = secretMarks[c.id] || [];
-    const res = await api(`${BASE}v1/cards/${c.id}/answer`, { values, comment, ...(comments.length ? { comments } : {}), version: c.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
+    const res = await postAnswer(c.id, { values, comment, ...(comments.length ? { comments } : {}), version: c.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
     // A refusal brings the card back, with its text and the reason, and the answers the person sends next still go.
     if (!res.ok) {
       const why = await refusal(res);
@@ -915,7 +956,7 @@ export function App() {
     const revokeSecrets = secretMarks[c.id] || [];
     // The remarks the card waited with travel with the late answer, as the answer draft does.
     const comments = readRemarks(c.id);
-    const res = await api(`${BASE}v1/cards/${c.id}/answer`, { values: { ...draft.values, ...sealed }, comment: draft.comment, ...(comments.length ? { comments } : {}), version: c.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
+    const res = await postAnswer(c.id, { values: { ...draft.values, ...sealed }, comment: draft.comment, ...(comments.length ? { comments } : {}), version: c.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
     if (!res.ok) return (await res.json().catch(() => ({}))).error || `the inbox answered ${res.status}`;
     clearPasted(c.id);
     forgetSecrets(c.id);
@@ -1060,8 +1101,6 @@ export function App() {
     // A card the state leaves out has its state in its own copy.
     const s = st(current) || detail.state;
     const pres = presenceOf(current, state);
-    // The state carries only the triage state on each card summary, so the badge reads the full card the pane loaded.
-    const [triageTone, triageWhy] = triageState(detail.card);
     const prevDetail = current.follows ? details.get(byId[current.follows]) : undefined;
     const prev = prevDetail && prevDetail.card;
     const texts = [current.text, current.recommendation, ...current.replies.map((r) => r.text), prev && prev.text];
@@ -1077,6 +1116,13 @@ export function App() {
     const recommendationText = (text) => h(LinkedText, { ...links, text, diagrams: current.kind !== 'system', files: current.localFiles ? current.id : undefined });
     // A body's prose draws as the card's text does, and keeps the heading levels it writes, as a body always drew them.
     const proseText = (text) => h(LinkedText, { ...links, text, diagrams: current.kind !== 'system', files: current.localFiles ? current.id : undefined, headings: 0 });
+    // Approvals are the person's input, so they sit in the answer area, before the comment field, and never between the
+    // parts the agent wrote. Approvals on a closed card are never sent, so a card closed before a live answer offers none.
+    const approvals = current.approvals && current.approvals.length > 0 && !(current.closed && (!a || a.late))
+      ? h(Approvals, { card: current, answer: a, picks: picksOf(current), onToggle: (i, on) => toggleApproval(current, i, on) })
+      : null;
+    // A form with no comment field, and a card that takes no answer, show them where the form is or would be.
+    const inForm = !current.archivedAt && !(current.broadcast && !current.closed) && (current.html !== undefined || hasCommentField(current));
     const card = h('div', { className: 'focus-card', 'data-card': current.id, ref: (el) => {
       cardBoxRef.current = el;
       if (!el || scrollToRef.current !== current.id) return;
@@ -1087,25 +1133,19 @@ export function App() {
       h(CardHeader, { key: `head:${current.id}`, card: current, state, lead: h(React.Fragment, null,
         h('span', { className: `prio ${levelOf(current)}`, title: (levels.find((l) => l.id === levelOf(current)) || {}).definition }, label(levelOf(current))),
         current.asked && askedChip(),
-        // The tone is namespaced: a bare `done` picked up the app's own `.done` panel rule and its 24px padding.
-        h('span', { className: `triage-dot tone-${triageTone}`, title: triageWhy, role: 'img', 'aria-label': triageWhy })),
+        // The state carries only the triage state on each card summary, so the mark reads the full card the pane loaded.
+        h(CardMarks, { card: current, loaded: detail.card })),
         status: h(React.Fragment, null,
         current.status && h('span', { className: 'status' }, current.status),
         // An orphaned card's one notice is its presence pill, which says both that the session is not connected
         // and that another session can take the card.
         STATE_LABEL[s] && ['in-triage', 'held'].includes(s) && h('span', { className: 'status warn' }, STATE_LABEL[s]),
-        pres && !current.archivedAt && h('span', { className: `pill small ${pres[0]}` }, pres[1])),
+        pres && !current.archivedAt && h(PresencePill, { pres })),
         focusToggle: h(FocusToggle, { on: !!focusMode, arrived: arrived.length, onToggle: () => toggleFocusRef.current() }),
-        // A card on screen goes to an agent the person picks, whatever state it is in. A forward sends a copy, so it
-        // changes nothing about the card and every card that shows it offers one. A hand-over moves the card itself: a
-        // blocked or dialog card keeps its own session, whose prompt takes the answer, a system card takes none at all,
-        // and a cleared card is no longer the person's to move.
-        forwardable: !current.archivedAt && current.kind !== 'system',
-        movable: !current.archivedAt && current.kind !== 'system' && !current.dialog && current.kind !== 'blocked' && current.deliver !== 'none',
-        onMoved: handedOverTo,
         onOpenSession: o.herdrPane && current.kind !== 'blocked' ? () => api(`${BASE}v1/cards/${current.id}/open`, {}) : undefined,
         // A system card an agent asked for names that agent, as the agent's own card does, and the person still answers it.
         tags: { tags: current.tags, isPinned, onToggle: togglePin, maxChars: (state.settings || {}).maxTagChars, agentPinned: isAgentPinned(current.proposedBy || current.agent) } }),
+      forwardNotes[current.id] && h('div', { className: 'note ok forward-sent', role: 'status' }, forwardNotes[current.id]),
       // Under the pill, what happens to the answer of a session with no connection, and the command that starts it.
       !current.archivedAt && h(StartLine, { key: current.id, card: current, start: detail.start, presence: state.presence[current.agent], answer: a }),
       // The inbox refused the answer this card sent, and the card came back with what the person typed.
@@ -1123,6 +1163,10 @@ export function App() {
         h('div', { className: 'note reassigned', key: `reassigned-${r.at}` }, `${r.text} · ${time(r.at)}`),
         r.note && h('div', { className: 'note hand-over-note-text', key: `hand-over-note-${r.at}` }, r.note),
       ]),
+      // A name this card asks for that its agent already holds from another card: a value sent here replaces that one, and
+      // the person reads so above the form rather than learning it from the agent's next command.
+      !a && !current.archivedAt && (current.replaces || []).map((r) => h('div', { key: `replaces-${r.secret.id}`, className: 'note warn', role: 'note' },
+        `The agent already holds ${r.secret.name} from "${(state.cards.find((c) => c.id === r.secret.card) || {}).title || r.secret.card}", until ${new Date(r.secret.expiresAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}. A value you send here replaces it.`)),
       after && h('div', { className: 'chain' }, 'Followed by ', h('a', { onClick: () => open(after.id) }, after.title)),
       // Replies agents sent before linked follow-ups stay on the card. No new reply can appear: a follow-up is a card that follows this one.
       current.replies.slice().reverse().map((r) => h('div', { className: 'reply-msg', key: r.at }, h('b', null, `Agent reply · ${time(r.at)}`), h(LinkedText, { ...links, text: r.text, diagrams: false }))),
@@ -1138,28 +1182,23 @@ export function App() {
       // The agent's recommendation, drawn by the page on every kind of card, so it reads as the conclusion and never gets lost.
       // When it names one of the options, it sits inside that option instead, so the card says it once.
       current.recommendation && !recommendedOptions(current).inside && h('div', { className: 'recommendation' }, h('strong', { className: 'label' }, 'Recommendation'), recommendationText(current.recommendation)),
-      current.attachments && h(Attachments, { files: current.attachments }),
-      h(Changes, { card: current }),
-      h(TriagePushback, { card: current }),
-      // Approvals on a closed card are never sent, so a card closed before a live answer offers none.
-      current.approvals && current.approvals.length > 0 && !(current.closed && (!a || a.late)) && h(Approvals, { card: current, answer: a, picks: picksOf(current), onToggle: (i, on) => toggleApproval(current, i, on) }),
-      // A name this card asks for that its agent already holds from another card: a value sent here replaces that one, and
-      // the person reads so above the form rather than learning it from the agent's next command.
-      !a && !current.archivedAt && (current.replaces || []).map((r) => h('div', { key: `replaces-${r.secret.id}`, className: 'note warn', role: 'note' },
-        `The agent already holds ${r.secret.name} from "${(state.cards.find((c) => c.id === r.secret.card) || {}).title || r.secret.card}", until ${new Date(r.secret.expiresAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}. A value you send here replaces it.`)),
+      current.attachments && h(Attachments, { files: current.attachments, card: current.id }),
       // The remarks on the card's text, each under the words it quotes, so the person sees what the answer will carry before
       // the form that sends it. The icon they add one with is drawn over the selection itself.
       h(Anchors, { key: `anchors:${current.id}`, card: current, boxRef: cardBoxRef, sent: a ? a.comments : undefined, resetAt: a ? a.savedAt : 0, enabled: !current.archivedAt && !current.broadcast && current.closed?.kind !== 'dismissed' }),
+      !inForm && approvals,
       current.archivedAt ? null
         : current.broadcast && !current.closed
         ? h(BroadcastForm, { key: current.id, card: current, cards: state.cards, presence: state.presence, guidance: state.guidance, onDone: skip, onSkip: skip, onDismiss: (comment) => dismiss(current, {}, comment) })
         : current.html !== undefined
-        ? h(HtmlCard, { key: current.id, card: current, onSkip: skip, allowed: !!(state.settings && state.settings.allowHtml), onAnswer: async (values, comment) => {
+        ? h(HtmlCard, { key: current.id, card: current, beforeComment: approvals, onSkip: skip, answerStays: () => answerStays(current),
+          onForward: offersForward(current) ? (values, comment) => passOn(current, 'forward', values, comment) : undefined,
+          onHandOver: offersHandOver(current) ? (values, comment) => passOn(current, 'hand-over', values, comment) : undefined, allowed: !!(state.settings && state.settings.allowHtml), onAnswer: async (values, comment) => {
           const images = pastedImages.payload(current.id);
           const comments = readRemarks(current.id);
           // The card opens the next one now, as any other card does, and comes back if the inbox refuses.
           const entry = sendCard(current);
-          const res = await api(`${BASE}v1/cards/${current.id}/answer`, { values: { ...values, ...approvalValues(current, picksOf(current)) }, comment, ...(comments.length ? { comments } : {}), version: current.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
+          const res = await postAnswer(current.id, { values: { ...values, ...approvalValues(current, picksOf(current)) }, comment, ...(comments.length ? { comments } : {}), version: current.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
           if (!res.ok) { restore(current, entry, await refusal(res)); return false; }
           applyAnswer(current.id, await res.json().catch(() => null));
           sweepRef.current(stateRef.current, true, current.id);
@@ -1167,7 +1206,7 @@ export function App() {
           clearRemarks(current.id);
           return true;
         }, onDismiss: (values, comment) => dismiss(current, values, comment) })
-        : h(CardProse.Provider, { value: proseText }, h(CardView, { key: `${current.id}:${a ? a.savedAt : 0}:${discarded[current.id] || 0}`, draftKey, card: current, recommendationText, onAction: (ev) => onAction(current, ev) })),
+        : h(CardProse.Provider, { value: proseText }, h(CardView, { key: `${current.id}:${a ? a.savedAt : 0}:${discarded[current.id] || 0}`, draftKey, card: current, recommendationText, beforeComment: approvals, answerStays: () => answerStays(current), onAction: (ev) => onAction(current, ev) })),
       // The secrets this agent holds, after the form that answers the card and before its receipt: an unchecked one is
       // taken back with that answer.
       !a && !current.archivedAt && h(SecretHoldings, { secrets: heldSecrets, cards: state.cards, marks: revokeSecrets, onMark: (id, on) => markSecret(current.id, id, on) }),
@@ -1195,6 +1234,15 @@ export function App() {
 
   return h(React.Fragment, null,
     h(ImageZoomHost),
+    outgoing && h(ForwardDialog, {
+      card: outgoing.card, state, mode: outgoing.mode, answer: outgoing.answer, stays: outgoing.stays,
+      // The note starts from what the dialog can send, and the dialog says when it cut the comment. The page clears the
+      // answer box only when the whole comment fitted the note.
+      note: outgoing.typed.slice(0, MAX_FORWARD_NOTE), longer: outgoing.typed.length > MAX_FORWARD_NOTE,
+      whole: outgoing.typed.length <= MAX_FORWARD_NOTE,
+      onClose: () => setOutgoing(null),
+      onForwarded: (...result) => passedOn(outgoing, ...result),
+    }),
     h('div', { className: 'bar' }, h('div', { className: 'bar-inner' },
       h('h1', null, 'Your attention'),
       h(NotifyToggle, { collapsed: collapsedGroups }),
@@ -1222,6 +1270,7 @@ export function App() {
         // On a phone the queue sits below the card, so a button above the card says how many wait and jumps there.
         main && pending.length > 0 && h('button', { type: 'button', className: 'btn to-queue', onClick: () => document.querySelector('.queue')?.scrollIntoView({ behavior: 'smooth' }) }, `${pending.length} waiting · show the queue`),
         main)),
+    h(LinkPreviews, { card: current }),
     sendTo && h(AgentMessageDialog, {
       agent: sendTo.agent, name: sendTo.name,
       onClose: () => setSendTo(null),
@@ -1275,7 +1324,7 @@ const FOCUS_SHORTCUT = IS_MAC ? '⌘.' : 'Ctrl+.';
 function FocusToggle({ on, arrived, onToggle }) {
   const waiting = arrived ? `, ${arrived} new card${arrived === 1 ? '' : 's'} waiting` : '';
   const tip = on ? `Leave focus mode${waiting} (${FOCUS_SHORTCUT} or Escape)` : `Turn on focus mode: fill the screen with this card, then with each card you move on to, and hold notifications until you leave (${FOCUS_SHORTCUT})`;
-  return h('button', { type: 'button', className: `icon-btn focus-toggle${on ? ' on' : ''}`, title: tip, 'aria-label': on ? `Leave focus mode${waiting}` : 'Turn on focus mode', 'aria-pressed': on, 'aria-keyshortcuts': IS_MAC ? 'Meta+.' : 'Control+.', onClick: onToggle },
+  return h('button', { type: 'button', className: `icon-btn focus-toggle${on ? ' on' : ''}`, 'data-tip': tip, 'aria-label': on ? `Leave focus mode${waiting}` : 'Turn on focus mode', 'aria-pressed': on, 'aria-keyshortcuts': IS_MAC ? 'Meta+.' : 'Control+.', onClick: onToggle },
     h('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, ICONS.focus.map((d) => h('path', { key: d, d }))),
     on && arrived > 0 && h('span', { className: 'focus-count', 'aria-hidden': 'true' }, arrived > 99 ? '99+' : String(arrived)));
 }

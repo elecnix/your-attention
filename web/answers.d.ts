@@ -11,6 +11,11 @@ export const NOWHERE_SECRET: string;
  * answer: its agent closed it, or it delivers its answer to no stream. */
 export function sealedNowhere(card: { closed?: { kind: string } | undefined; deliver?: string | undefined }): string | null;
 /** OpenUI Lang for a card: its own body with the page's answer footer, or a form built from its options and questions. */
+export const ANSWER_STAYS: string;
+export function offersForward(card: Card): boolean;
+export function offersHandOver(card: Card): boolean;
+export function isFilled(value: unknown): boolean;
+export function outwardWords(of: { handOver: boolean; answer: unknown; stays: boolean; holder: string; picked?: string | undefined; nowhere?: boolean | undefined }): string;
 export function cardSource(card: Card): string;
 /** The statements of OpenUI Lang source, by name. */
 export function parseSource(source: string | undefined): Record<string, { call: string; args: unknown[] }>;
@@ -42,6 +47,7 @@ export function formValues(formState: unknown): { values: Record<string, unknown
 export function describe(card: Card, answer: Answer | undefined): string;
 /** Every revision, newest first: for each one, the lines it removed and added in each field. */
 export function pushbackKey(p: { version: number; at: number; kind: string; by: string }): string;
+export const FEEDBACK_WORD: Record<'agree' | 'disagree' | 'partly', string>;
 export function changeSteps(card: Card): { version: number; fields: { label: string; removed: string[]; added: string[] }[] }[];
 /** The name a pick and the page's lookups use for an option: its id, or its label when it has none. */
 /** The card id of a link to this inbox's own card address, such as http://host:4815/#card=<id>, else undefined. */

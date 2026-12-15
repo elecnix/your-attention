@@ -5,21 +5,22 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { describeAnswer } from '../../src/client.ts';
 import { createHandler } from '../../src/core/http.ts';
-import { Inbox, cardState, type ApprovalSender } from '../../src/core/inbox.ts';
+import { Inbox, cardState, type TypingClient } from '../../src/core/inbox.ts';
 import { newSealKeys } from '../../src/core/sealed.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import type { AgentEvent } from '../../src/core/types.ts';
 import { seal } from '../../web/sealed.js';
 import { agent, owner, postAs } from './fixture.ts';
+import { sending } from './typing-fixture.ts';
 
-function stub(): ApprovalSender & { sent: [string, string][] } {
+function stub(): TypingClient & { sent: [string, string][] } {
   const sent: [string, string][] = [];
-  return { sent, send: async (pane, text) => { sent.push([pane, text]); }, describe: async () => ({}) };
+  return { sent, ...sending(async (pane, text) => { sent.push([pane, text]); }) };
 }
 
-function setup(sender?: ApprovalSender) {
+function setup(sender?: TypingClient) {
   let t = 1000;
-  const inbox = new Inbox(new MemoryStorage(), () => (t += 10), new MemoryBlobs(), sender ? { approvals: sender } : {});
+  const inbox = new Inbox(new MemoryStorage(), () => (t += 10), new MemoryBlobs(), sender ? { typing: sender } : {});
   const heard: AgentEvent[] = [];
   return { inbox, heard, listen: () => inbox.connect(agent, 's1', (ev) => heard.push(ev)) };
 }
@@ -87,12 +88,12 @@ describe('a late answer', () => {
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [{ pane: 'w6P:p2', text: 'Yes, push it.' }] });
     inbox.close(agent, 'c1', 'retracted', 'Pushed already.');
     listen();
-    const after = await inbox.answer('c1', { values: { approval_0: true }, by: owner });
+    const after = await inbox.answer('c1', { values: { approval_0: true }, version: 1, by: owner });
     assert.deepEqual(sender.sent, [], 'nothing typed into the pane');
     assert.equal(after?.values['approval_0'], undefined, 'the approval is not kept as approved');
     assert.equal(after?.approvalResults, undefined);
     const ev = answers(heard)[0]!;
-    assert.match(describeAnswer(ev.card, ev.answer), /Approval 1 for pane w6P:p2, "Yes, push it\.": not sent, because the card was closed/);
+    assert.match(describeAnswer(ev.card, ev.answer), /Approval 1 for pane w6P:p2: not sent, because the card was closed/);
   });
 
   it('refuses a sealed value, because the close took the request back and no session would receive it', async () => {
@@ -133,14 +134,14 @@ describe('a late answer', () => {
 
   it('goes through the HTTP answer route the page uses, and the route keeps approvals unsent', async () => {
     const sender = stub();
-    const inbox = new Inbox(new MemoryStorage(), Date.now, new MemoryBlobs(), { approvals: sender });
+    const inbox = new Inbox(new MemoryStorage(), Date.now, new MemoryBlobs(), { typing: sender });
     const agentToken = (await inbox.createToken('a', 'agent')).secret;
     const ownerToken = (await inbox.createToken('o', 'owner')).secret;
     const handle = createHandler(inbox);
     const call = (path: string, token: string, body: unknown) => postAs(handle, path, token, body);
     assert.equal((await call('/v1/cards', agentToken, { id: 'h1', agent: 's1', title: 'Push?', approvals: [{ pane: 'w6P:p2', text: 'Yes.' }] })).status, 201);
     assert.equal((await call('/v1/cards/h1/close', agentToken, { kind: 'retracted', outcome: 'Not needed.' })).status, 200);
-    const res = await call('/v1/cards/h1/answer', ownerToken, { values: { approval_0: true }, comment: 'Sending anyway.' });
+    const res = await call('/v1/cards/h1/answer', ownerToken, { values: { approval_0: true }, comment: 'Sending anyway.', version: 1 });
     assert.equal(res.status, 200);
     const body = await res.json() as { late?: { kind: string; outcome: string } };
     assert.equal(body.late?.kind, 'retracted');

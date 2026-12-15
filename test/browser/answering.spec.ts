@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { Storage } from '../../src/core/storage.ts';
 import type { Card, NewCard } from '../../src/core/types.ts';
 import { SecretRequests } from '../../src/integrations/secrets.ts';
-import { startInbox, type TestInbox } from './inbox.ts';
+import { startInbox, type TestInbox, htmlCardFrame } from './inbox.ts';
 
 let inbox: TestInbox;
 test.beforeAll(async () => { inbox = await startInbox(); });
@@ -25,7 +25,7 @@ test('the person picks an option, adds a comment, and the agent receives both at
   await expect(page.locator('.pill.small.on')).toHaveText('Agent listening');
   // No triage extension is connected here, so the header badge says so, in grey, at dot size.
   await expect(page.locator('.triage-dot')).toHaveClass(/tone-none/);
-  await expect(page.locator('.triage-dot')).toHaveAttribute('title', /^Not triaged/);
+  await expect(page.locator('.triage-mark')).toHaveAttribute('title', /^Not triaged/);
   const dot = await page.locator('.triage-dot').boundingBox();
   expect(dot?.width).toBeLessThanOrEqual(18);
   expect(dot?.height).toBeLessThanOrEqual(18);
@@ -76,7 +76,7 @@ for (const { picks, stored, banner, tagged, stripIds, ...card } of LABEL_ONLY) {
   });
 }
 
-test('a card stored without ids keeps its label answer when the agent patches it', async ({ page }) => {
+test('a card stored without ids keeps its label answer, and a patch of it is refused', async ({ page }) => {
   await inbox.agent.post({ id: 'patched', agent: 's-patched', title: 'Ship the release?', text: 'The build is green.', options: [{ label: 'Leave it' }, { label: 'Go ahead' }], priority: 'now' });
   stripOptionIds('patched');
   await inbox.open(page);
@@ -89,10 +89,11 @@ test('a card stored without ids keeps its label answer when the agent patches it
   await page.reload();
   await expect(page.locator('.focus-card .card-title')).toHaveText('Ship the release?');
   await expect(page.locator('.note.ok')).toContainText('Your answer: Go ahead');
-  await inbox.agent.patch('patched', [{ old: 'build is', new: 'build is still' }]);
-  await expect.poll(async () => (await inbox.state()).cards.find((c) => c.id === 'patched')?.text).toContain('build is still');
-  // The stored card keeps its options without ids, and the label answer still shows on the card.
-  expect((await inbox.state()).cards.find((c) => c.id === 'patched')?.options?.map((o) => o.id)).toEqual([undefined, undefined]);
+  // The inbox refuses the patch, so the card and the answer on it stay as the person left them.
+  await expect(inbox.agent.patch('patched', [{ old: 'build is', new: 'build is still' }])).rejects.toThrow(/follows: "patched"/);
+  const kept = (await inbox.state()).cards.find((c) => c.id === 'patched');
+  expect(kept?.text).toBe('The build is green.');
+  expect(kept?.options?.map((o) => o.id)).toEqual([undefined, undefined]);
   await expect(page.locator('.note.ok')).toContainText('Your answer: Go ahead');
 });
 
@@ -271,7 +272,7 @@ test('an HTML card stays hidden until the owner allows it, then answers from its
   await expect(page.locator('.note.warn')).toContainText('can open a page in a new tab');
   await page.getByRole('button', { name: 'Always show HTML cards' }).click();
   expect(await page.locator('iframe.html-card').getAttribute('srcdoc')).toContain("default-src 'none'");
-  const frame = page.frameLocator('iframe.html-card');
+  const frame = await htmlCardFrame(page);
   await frame.locator('#b').click();
   await expect.poll(async () => (await inbox.state()).answers['html']?.values).toEqual({ colour: 'blue' });
 });
@@ -285,7 +286,7 @@ test('a link in an HTML card opens in a new tab', async ({ page, context }) => {
   const show = page.getByRole('button', { name: 'Show this card' });
   if (await show.isVisible()) await show.click();
   const opened = context.waitForEvent('page');
-  await page.frameLocator('iframe.html-card').locator('#l').click();
+  await (await htmlCardFrame(page)).locator('#l').click();
   const tab = await opened;
   await tab.waitForLoadState();
   expect(tab.url()).toBe('https://example.com/pr/12');
@@ -316,7 +317,7 @@ test('an HTML card ends with the page comment box: Send answer collects the fram
   const heard = inbox.listen('s-html-footer');
   await inbox.open(page);
   await page.locator('.q', { hasText: 'Footer on an HTML card' }).click();
-  const frame = page.frameLocator('iframe.html-card');
+  const frame = await htmlCardFrame(page);
   await frame.locator('input[value=large]').check();
   await frame.locator('input[value=tests]').check();
   await frame.locator('input[name=ticket]').fill('T-9');
@@ -327,7 +328,7 @@ test('an HTML card ends with the page comment box: Send answer collects the fram
   expect(first?.type === 'answer' && [first.answer.values, first.answer.comment]).toEqual([{ size: 'large', extras: ['tests'], ticket: 'T-9' }, 'Large, with tests.']);
   await page.locator('.q', { hasText: 'Second HTML card' }).click();
   await page.locator('.html-answer textarea').fill('Sent from inside.');
-  await page.frameLocator('iframe.html-card').locator('#own').click();
+  await (await htmlCardFrame(page)).locator('#own').click();
   await expect.poll(() => heard.events.filter((e) => e.type === 'answer').length).toBe(2);
   const second = heard.events.filter((e) => e.type === 'answer')[1];
   expect(second?.type === 'answer' && [second.answer.values, second.answer.comment]).toEqual([{ size: 'small' }, 'Sent from inside.']);

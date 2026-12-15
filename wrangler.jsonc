@@ -3,6 +3,9 @@
   "name": "app",
   "main": "src/cloudflare/worker.ts",
   "compatibility_date": "2026-10-01",
+  // Keep what the Worker logs, so a request that failed can be read afterwards. Invocation logs stay off: a request's
+  // address holds inbox ids, pairing ids and file tickets.
+  "observability": { "enabled": true, "logs": { "invocation_logs": false } },
   // The Worker serves "/" itself, so the asset layer hands back index.html as a file, never as a redirect to "/".
   "assets": { "directory": ".cloudflare/assets", "binding": "ASSETS", "run_worker_first": true, "html_handling": "none" },
   "durable_objects": {

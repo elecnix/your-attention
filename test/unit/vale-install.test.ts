@@ -77,9 +77,11 @@ describe('the prose jobs take vale from a cache keyed on its version and checksu
     assert.match(commands(body), /scripts\/check-pr-body-prose\.sh/, 'the pr-body job no longer lints the body');
   });
 
-  it('cancels a superseded run of each prose workflow', () => {
-    for (const name of ['prose', 'pr-body']) {
-      assert.match(header(name), /\nconcurrency:\n(?: {2}.*\n)*? {2}cancel-in-progress: true\n/, `${name}.yml has no concurrency group`);
+  it('cancels a superseded run of each prose workflow, and keeps the run of a push to main', () => {
+    // prose.yml also runs on a push to main, so it cancels only on a pull request, as ci.yml does.
+    const cancels = { prose: "\\$\\{\\{ github\\.event_name == 'pull_request' \\}\\}", 'pr-body': 'true' };
+    for (const [name, value] of Object.entries(cancels)) {
+      assert.match(header(name), new RegExp(`\\nconcurrency:\\n(?: {2}.*\\n)*? {2}cancel-in-progress: ${value}\\n`), `${name}.yml has no concurrency group`);
     }
   });
 });

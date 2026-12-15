@@ -8,6 +8,7 @@ import { createPlugin, toolArgs } from '../../src/integrations/opencode/plugin.t
 import { cardTools } from '../../src/integrations/tools.ts';
 import { setHome } from '../home-env.ts';
 import { start, until, type Harness } from './harness.ts';
+import { opencodeClient } from '../opencode-client.ts';
 
 let h: Harness;
 // The plugin reads the herdr pane from the environment of the process that posts a card. These tests run it in this
@@ -30,16 +31,7 @@ after(async () => {
 
 type Hooks = Awaited<ReturnType<ReturnType<typeof createPlugin>>>;
 let hooks: Hooks;
-const prompts: { id: string; text: string }[] = [];
-const client = {
-  session: {
-    promptAsync: async ({ path, body }: { path: { id: string }; body: { parts: { type: string; text: string }[] } }) => {
-      prompts.push({ id: path.id, text: body.parts.map((p) => p.text).join('') });
-      return { response: { status: 204 } };
-    },
-    get: async ({ path }: { path: { id: string } }) => ({ data: { id: path.id, title: 'Release prep' } }),
-  },
-};
+const { client, prompts } = opencodeClient('Release prep');
 const toolCtx = (sessionID: string) => ({ sessionID, messageID: 'm1', agent: 'build', directory: '/repo', worktree: '/repo', abort: new AbortController().signal, metadata: () => {}, ask: async () => {} });
 const state = async () => (await h.stored()) as { states: Record<string, string>; cards: { id: string; agent: string; origin?: Record<string, string> }[] };
 

@@ -82,6 +82,8 @@ export interface BodyContext {
   secrets: Map<string, string>;
   /** Each secret_access field the card draws, by field name: its candidates, and what the person chose there. */
   access: Map<string, { candidates: AccessCandidate[]; choice(): AccessChoice }>;
+  /** Draws what the view puts after the card's content, just before its answer form: the last part of the card. */
+  beforeAnswer?(): void;
   /** A button was pressed. `validated` is false when a rule stopped it. */
   onAction(action: Action, form: string | undefined): void;
   /** The address of this card on the page, for what the terminal cannot draw. */
@@ -164,6 +166,7 @@ export class BodyRenderer {
   private rules = new Map<string, Rule[]>();
   private counter = new Map<string, number>();
   private indent = 0;
+  private root: ElementNode | undefined;
 
   constructor(doc: Doc, ctx: BodyContext) {
     this.doc = doc;
@@ -192,6 +195,7 @@ export class BodyRenderer {
       this.fallback('body', result.meta.errors[0]?.message);
       return;
     }
+    this.root = result.root;
     this.node(result.root, undefined);
   }
 
@@ -201,9 +205,15 @@ export class BodyRenderer {
     const doc = this.doc;
     switch (n.typeName) {
       case 'Card':
-      case 'Carousel':
-        els(p['children']).forEach((c, i) => { if (i) doc.gap(); this.node(c, form); });
+      case 'Carousel': {
+        const children = els(p['children']);
+        children.forEach((c, i) => {
+          if (i) doc.gap();
+          if (n === this.root && i === children.length - 1) this.ctx.beforeAnswer?.();
+          this.node(c, form);
+        });
         return;
+      }
       case 'CardHeader':
         if (str(p['title'])) doc.para(inlineSpans(str(p['title']), this.ctx.md, s.title), { first: this.pad() });
         if (str(p['subtitle'])) doc.para(inlineSpans(str(p['subtitle']), this.ctx.md, s.dim), { first: this.pad() });
@@ -260,7 +270,7 @@ export class BodyRenderer {
         return;
       case 'Image':
       case 'ImageBlock':
-        this.image(str(p['src']), str(p['alt']));
+        this.image(str(p['src']), str(p['alt']), n.typeName === 'Image');
         return;
       case 'ImageGallery':
         for (const im of (lit(p['images']) as { src?: string; alt?: string }[] | undefined) ?? []) this.image(str(im?.src), str(im?.alt));
@@ -377,12 +387,14 @@ export class BodyRenderer {
     try { f(); } finally { this.indent -= by; }
   }
 
-  private image(src: string, alt: string): void {
+  /** `named` is an Image, whose `src` may name an attachment of the card: the terminal draws no picture, so it says which file the page draws, after the description. */
+  private image(src: string, alt: string, named = false): void {
     const { s } = this.ctx.theme;
     const https = /^https:\/\//i.test(src);
     const target = https ? `url:${src}` : undefined;
     if (target) this.ctx.md.onLink?.(target);
-    this.doc.para([{ text: '[image] ', style: s.dim }, { text: sanitize(alt || 'an image'), style: https ? { ...s.link, link: src, ...(this.ctx.md.focused === target ? { inverse: true } : {}) } : {}, target }], { first: this.pad() });
+    const attachment = named && src && !/^(https?|data|blob):/i.test(src) ? [{ text: ` (${sanitize(src)})`, style: s.dim }] : [];
+    this.doc.para([{ text: '[image] ', style: s.dim }, { text: sanitize(alt || 'an image'), style: https ? { ...s.link, link: src, ...(this.ctx.md.focused === target ? { inverse: true } : {}) } : {}, target }, ...attachment], { first: this.pad() });
   }
 
   /** A line that says the terminal cannot draw part of the card, and where the page shows it. */

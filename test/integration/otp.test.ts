@@ -1,18 +1,20 @@
 // A one-time code end to end on a real `your-attention serve`: the owner enrolls the RFC 6238 test key through the CLI,
 // a session posts an otp card with card_post, the owner approves it, the session redeems the ticket with card_otp, and
-// a command gets the code in its environment. Then the digits are searched for in everything the inbox printed, every
-// file under its home, the CLI's output, the agent stream, the owner's state, and what the model read.
+// a command gets the code in its environment. Then the code is looked for in everything the inbox printed, every file
+// under its home, and every row that touches a one-time code, each time as a value of its own: a millisecond time or an
+// id holds six digits only inside a longer run, so a leak is what this finds and chance is not.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { after, before, describe, it } from 'node:test';
 import { Client, describeAnswer } from '../../src/client.ts';
 import { base32Encode, totp, verifyTotp, type OtpApproval } from '../../src/core/otp.ts';
 import type { AgentEvent } from '../../src/core/types.ts';
 import { runTool } from '../../src/integrations/run-tool.ts';
 import { SecretRequests } from '../../src/integrations/secrets.ts';
-import { filesHolding } from '../files-holding.ts';
+import { filesHolding, filesHoldingAlone, standsAlone } from '../files-holding.ts';
 import { runCli, runCliWithInput, serveForTest, until, type CliServer } from './harness.ts';
 
 // The RFC 6238 test key for SHA-1, not anyone's authenticator key.
@@ -28,6 +30,21 @@ after(async () => { await (s as CliServer | undefined)?.close(); });
 
 /** Run the CLI in this inbox's home, with lines on its standard input, as a pipe answers the hidden questions. */
 const cliWithInput = (input: string, ...args: string[]) => runCliWithInput(s.env, input, ...args);
+
+/** The collections a one-time code touches, and the only rows a leak could put the code in. */
+const OTP_COLLECTIONS = ['cards', 'answers', 'otptickets', 'otpkeys', 'otpsealed'] as const;
+
+/** Every row of those collections as the JSON the inbox stored, with the collection and id that hold it. Opens the
+ * database read-only, so the check reads the rows through the write-ahead log and changes nothing. */
+const otpRows = (): { where: string; value: string }[] => {
+  const db = new DatabaseSync(path.join(s.env['YOUR_ATTENTION_HOME']!, 'inbox.sqlite'), { readOnly: true, timeout: 5000 });
+  try {
+    const rows = db.prepare(`SELECT collection, id, value FROM docs WHERE collection IN (${OTP_COLLECTIONS.map((c) => `'${c}'`).join(', ')}) ORDER BY collection, id`).all() as { collection: string; id: string; value: string }[];
+    return rows.map((r) => ({ where: `${r.collection}/${r.id}`, value: r.value }));
+  } finally {
+    db.close();
+  }
+};
 
 describe('a one-time code on your own inbox', () => {
   it('names itself your own in GET /v1/info, with the key list mode a client reads before it enrolls', async () => {
@@ -97,8 +114,14 @@ describe('a one-time code on your own inbox', () => {
         'the owner state': state,
         'the card as the agent reads it': asAgent,
       };
-      for (const [where, text] of Object.entries(places)) assert.ok(!text.includes(code), `the code ${'*'.repeat(code.length)} appears in ${where}`);
-      assert.deepEqual(filesHolding(s.home, code), [], 'no file under the home holds the code');
+      for (const [where, text] of Object.entries(places)) assert.ok(!standsAlone(text, code), `the code appears in ${where}`);
+      // A leak would put the code in a row that touches a one-time code, as the value of one field. Every stored row is
+      // JSON, so this asks for the code as a whole value there, which a stored time or id cannot be.
+      const rows = otpRows();
+      assert.ok(rows.some((r) => r.where.startsWith('otptickets/')), 'the store holds the ticket the redemption updated');
+      assert.ok(rows.some((r) => r.where === 'answers/otp-card'), 'the store holds the answer the person gave');
+      for (const row of rows) assert.ok(!standsAlone(row.value, code), `the row ${row.where} holds the code`);
+      assert.deepEqual(filesHoldingAlone(s.home, code), [], 'no file under the home holds the code as a value');
       // The key is in its own file and nowhere else: not in the database, nor in what anything printed.
       assert.deepEqual(filesHolding(s.home, KEY_TEXT), [keyFile]);
       for (const [where, text] of Object.entries(places)) assert.ok(!text.includes(KEY_TEXT), `the key appears in ${where}`);

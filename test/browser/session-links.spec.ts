@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
-import { startInbox, type TestInbox } from './inbox.ts';
+import { startInbox, type TestInbox, htmlCardFrame } from './inbox.ts';
 
 let inbox: TestInbox;
 let calls: string;
@@ -52,7 +52,7 @@ test('a session link in an HTML card focuses that workspace', async ({ page }) =
   await page.locator('.q', { hasText: 'A workspace to look at' }).click();
   await page.getByRole('button', { name: 'Show this card' }).click();
   const pages = page.context().pages().length;
-  await page.frameLocator('iframe.html-card').locator('#go').click();
+  await (await htmlCardFrame(page)).locator('#go').click();
   await expect.poll(focused).toEqual(['workspace focus w9']);
   expect(page.context().pages().length).toBe(pages);
 });

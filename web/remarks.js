@@ -3,6 +3,7 @@
 // the agent. The page only reads the selection and never cancels a pointer event: on a phone the browser's own selection
 // handles stay in charge, and the icon sits below them, so a thumb never fights a handle.
 import { h, store } from './env.js';
+import { iconAbove } from './remark-side.js';
 import { markAt, nestedMarks } from './mark-pick.js';
 import { cutQuote, headOf, shownQuote, tailOf } from './answers.js';
 
@@ -106,14 +107,17 @@ function anchorIn(box) {
   const last = rects[rects.length - 1] || range.getBoundingClientRect();
   const frame = box.getBoundingClientRect();
   const size = coarse() ? 44 : 32;
-  // Below the last line, far enough on a touch screen that the handles the browser draws there keep their own space.
+  // Below the last line on a mouse, far enough on a touch screen that the handles the browser draws there keep their
+  // own space — and above the words instead when the selection sits high, because that is where an iPhone's edit menu
+  // opens and it would hide the icon. `iconAbove` carries the rule and its tests.
   const gap = coarse() ? 34 : 14;
+  const above = iconAbove({ lastTop: last.top, lastBottom: last.bottom, viewportHeight: window.innerHeight || 0, touch: coarse() });
   const width = Math.min(360, frame.width - 8);
   return {
     ...around,
     size,
     left: clamp(last.right - frame.left - size / 2, 2, frame.width - size - 2),
-    top: last.bottom - frame.top + gap,
+    top: above ? last.top - frame.top - gap - size : last.bottom - frame.top + gap,
     formLeft: clamp(last.left - frame.left, 4, frame.width - width - 4),
     formTop: last.bottom - frame.top + gap + size + 6,
     formWidth: width,

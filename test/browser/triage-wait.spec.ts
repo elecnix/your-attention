@@ -38,7 +38,7 @@ test('a card under triage shows a dot that pulses while the extension checks it'
   await page.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}&card=${id}`);
   const dot = page.locator('.triage-dot');
   await expect(dot).toHaveClass(/tone-checking/);
-  await expect(dot).toHaveAttribute('title', /^Not triaged yet: pulse is checking this card/);
+  await expect(page.locator('.triage-mark')).toHaveAttribute('title', /^Not triaged yet: pulse is checking this card/);
   const anim = await dot.evaluate((el) => getComputedStyle(el).animationName);
   expect(anim).not.toBe('none');
   // The reduced-motion sheet stops the pulse without the test emulating the media query.

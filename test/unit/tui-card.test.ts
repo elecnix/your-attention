@@ -69,6 +69,37 @@ describe('the card pane of a card whose agent has no connection', () => {
   });
 });
 
+describe("the inbox's own parts of a card pane", () => {
+  const earlier = { version: 1, title: 'Ship it?', text: 'The old export fails.', at: 0 };
+  const pushback = [{ id: 'p1', kind: 'returned' as const, by: 'triage', reason: 'The card states no goal.', version: 1, at: 1, feedback: { verdict: 'partly' as const, comment: 'It is in the title.', agent: 'a1', at: 2 } }];
+  const withParts = (c: Partial<Card>) => card({ id: 'parts', title: 'Ship it?', text: 'Goal: an export by 6:00.', version: 2, history: [earlier], pushback, ...c });
+  const attachments = [{ name: 'plan.md', type: 'text/plain', size: 4, url: 'data:text/plain;base64,cGxhbg==' }];
+  const order = (drawn: string, ...words: string[]) => {
+    const at = words.map((w) => drawn.indexOf(w));
+    assert.ok(at.every((i) => i >= 0), `${words.filter((_, i) => at[i]! < 0).join(', ')} missing:\n${drawn}`);
+    assert.deepEqual(at, [...at].sort((x, y) => x - y), `${words.join(' then ')}:\n${drawn}`);
+  };
+
+  it('draws them after the body an agent wrote, and before the answer form', () => {
+    const body = 'root = Card([why])\nwhy = TextContent("The body explains the two ways.")';
+    const { text } = setup(withParts({ body, attachments }));
+    order(text(), 'Goal: an export', 'plan.md', 'The body explains', 'What changed in the last edit', 'Triage pushback (1), agent feedback on 1', 'Comment', 'Send answer');
+  });
+
+  it('draws them after the content of a card with options, and before its form', () => {
+    const { text } = setup(withParts({ attachments, options: [{ id: 'a', label: 'Ship today' }] }));
+    order(text(), 'Goal: an export', 'plan.md', 'What changed in the last edit', 'Triage pushback (1)', 'Ship today', 'Send answer');
+  });
+
+  it('opens each pushback with the reason and what the agent said', () => {
+    const t = setup(withParts({}));
+    assert.doesNotMatch(t.text(), /The card states no goal/);
+    t.focus('meta:pushback');
+    t.key('enter');
+    order(t.text(), 'Triage pushback (1)', 'Version 1: triage sent it back', 'The card states no goal.', 'The agent partly agrees', 'It is in the title.', 'Send answer');
+  });
+});
+
 describe('the card pane', () => {
   it('draws a closed card as closed while the state has no summary of it yet', () => {
     const c = card({ id: 'gone', title: 'Closed meanwhile', closed: { kind: 'resolved', outcome: 'Fixed upstream.', at: 1 } });
@@ -152,7 +183,7 @@ describe('the card pane', () => {
     const t = setup(card({ id: 'forms', title: 'Two pull requests', body: FORMS }));
     const stops = t.view.stops();
     assert.deepEqual(stops.slice(0, 5), ['field:pr12/merge12', 'field:pr12/checks12', 'field:pr13/merge13', 'field:pr13/flags13', 'field:pr13/ticket']);
-    assert.equal(stops.at(-3), 'button:Send answer');
+    assert.deepEqual(stops.slice(-5), ['button:Send answer', 'button:Skip for now', 'button:Forward', 'button:Hand over', 'button:Dismiss without telling the agent']);
     assert.equal(stops.at(-1), 'button:Dismiss without telling the agent');
     t.view.focus = undefined;
     assert.equal(t.view.move(1), true);
@@ -305,6 +336,28 @@ describe('a guidance card', () => {
     assert.doesNotMatch(shown, /− /);
   });
 
+  const release = card({
+    ...proposal,
+    broadcast: { message: 'A new release changes the default guidance.', from: 'release', against: 1, release: [
+      { version: 11, reason: 'Reason eleven.', edits: [{ old: 'Give two options.', new: 'Give two options.\nName the files.' }] },
+      { version: 12, reason: 'Reason twelve.', edits: [{ old: 'Use a table.', new: 'Use a small table.', state: 'missing' }] },
+    ] },
+  });
+
+  it('lists each changed passage of a release by version, and nothing else of the guidance', () => {
+    const shown = draw(release).text();
+    for (const part of [/Version 11/, /Reason eleven\./, /Name the files\./, /Version 12/, /Reason twelve\./, /Use a small table\./, /add it by hand/]) assert.match(shown, part);
+    assert.doesNotMatch(shown, /Lead with the goal|End with a recommendation|unchanged line/);
+    assert.ok(shown.indexOf('Version 11') < shown.indexOf('Version 12'), shown);
+  });
+
+  it('says the passages of a release are checked again when the copy is behind, and speaks of no diff', () => {
+    const shown = draw(card({ ...release, broadcast: { ...release.broadcast!, against: 0 } })).text().replace(/\s+/g, ' ');
+    assert.match(shown, /changed to version 1 since this copy of the card\. The passages are checked again/);
+    assert.match(shown, /Name the files\./);
+    assert.doesNotMatch(shown, /diff|add it by hand/);
+  });
+
   it('lists only the agents online now, all ticked, with the count and the line about offline agents', () => {
     const presence: InboxState['presence'] = Object.fromEntries([
       ...Array.from({ length: 25 }, (_, i) => [`gone-${i}`, { agent: `gone-${i}`, online: false, lastSeen: 0 }]),
@@ -329,6 +382,17 @@ describe('a guidance card', () => {
     assert.deepEqual(listedAgents(s, { s1: true, s2: false }), ['s1', 's2']);
     assert.match(text(), /s2 \(offline\)/);
     assert.doesNotMatch(text(), /s3/);
+  });
+
+  it('labels each agent with its session name and its handle, as the page does', () => {
+    const presence: InboxState['presence'] = {
+      s1: { agent: 's1', online: true, lastSeen: 0, origin: { name: 'First Mate', handle: 'cc-rustic-lark-57' } },
+      s2: { agent: 's2', online: true, lastSeen: 0, origin: { name: 'ripe-snake-11: the task', handle: 'ripe-snake-11' } },
+    };
+    const shown = draw(proposal, presence).text();
+    assert.match(shown, /First Mate \(cc-rustic-lark-57\)/);
+    assert.match(shown, /ripe-snake-11: the task/);
+    assert.doesNotMatch(shown, /ripe-snake-11: the task \(/);
   });
 
   it('has a comment field, Skip for now, and sends the comment with the answer', () => {
@@ -390,6 +454,14 @@ describe('Markdown in the card pane', () => {
     const text = t.text();
     assert.match(text, /A diagram, drawn on the page in the browser\. Its source:\n│ graph TD\n│   A-->B/);
     assert.match(text, /Its source:\n│ sequenceDiagram\n│   A->>B: hi/);
+  });
+
+  it('shows an Image as its alt text and the name of the attachment it draws, and an address as a link', () => {
+    const t = setup(card({ id: 'im', title: 'Scan', attachments: [{ name: 'repo-qr.png', type: 'image/png', id: 'f1' }], body: 'root = Card([qr, web])\nqr = Image("QR code for the repository", "repo-qr.png", 240)\nweb = Image("A chart", "https://example.com/chart.png")' }));
+    const text = t.text();
+    assert.match(text, /\[image\] QR code for the repository \(repo-qr\.png\)/);
+    assert.match(text, /\[image\] A chart/);
+    assert.doesNotMatch(text, /\(https:\/\/example\.com/, 'an address is a link, not a name');
   });
 
   it('drops a pick for a question a revision removed, and stores no day the calendar lacks', () => {

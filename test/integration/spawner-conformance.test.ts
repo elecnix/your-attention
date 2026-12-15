@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { start, until, type Harness } from './harness.ts';
+import { spawnerRows, start, until, type Harness } from './harness.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const SPAWNER = path.join(ROOT, 'examples', 'spawner', 'spawner.ts');
@@ -82,7 +82,7 @@ async function stopSpawner(): Promise<void> {
   await exited;
 }
 
-const spawners = async () => ((await (await h.owner('GET', '/v1/spawners')).json()) as { spawners: { id: string; connected: boolean; harnesses: string[]; self: string }[] }).spawners;
+const spawners = () => spawnerRows<{ id: string; connected: boolean; harnesses: string[]; self: string }>(h);
 const startOf = async (card: string) => ((await (await h.owner('GET', `/v1/starts?card=${card}`)).json()) as { starts: { id: string; key: string; state: string; frames: { type: string; reason?: string; place?: string }[]; reported?: { state: string } }[] }).starts;
 const card = (id: string, session: string) => h.postAsAgent({ id, agent: `claude:${session}`, title: 'Which one?', origin: { harness: 'claude', session, host: 'hawthorne', cwd: path.join(dir, 'work') } });
 

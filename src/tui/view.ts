@@ -2,12 +2,14 @@
 // the keys at the bottom. A pane under 60 columns shows the list or the card, one at a time.
 import type { InboxState, Queue } from '../../web/queue.js';
 import { SECTION_ID, handedOver } from '../../web/queue.js';
+import { outwardWords } from '../../web/answers.js';
 // The list and the model hold the card summaries of GET /v1/state. The card on screen is whole, in its CardView.
 import type { CardSummary as Card } from '../core/summary.ts';
 import type { CardView } from './cardview.ts';
 import { drawLines, type Hit } from './doc.ts';
+import type { Pass } from './pass.ts';
 import { Grid, type Style } from './screen.ts';
-import { clip, pad, sanitize, textWidth } from './text.ts';
+import { clip, pad, sanitize, textWidth, wrap } from './text.ts';
 import type { Theme } from './theme.ts';
 
 export interface Model {
@@ -33,6 +35,8 @@ export interface Model {
   status?: { text: string; kind: 'info' | 'ok' | 'warn' };
   help: boolean;
   confirm?: string;
+  /** The picker of Forward or Hand over, while it is open. */
+  pass?: Pass | undefined;
   pin?: { typed: number; message?: string };
   cleared: boolean;
   now: number;
@@ -252,6 +256,8 @@ export function drawFrame(m: Model): Frame {
   }
 
   if (m.help) drawHelp(grid, m);
+  // The picker takes the screen's clicks: only its own rows answer.
+  if (m.pass) { hits.length = 0; drawPass(grid, m, m.pass, hits); }
   if (m.pin) drawPin(grid, m);
   return { grid, hits, listCards, listHeight: bodyH, cardHeight: bodyH, cardLines, listBox: { x: listX, w: showList ? listW : 0 }, cardBox: { x: cardX, w: showCard ? cardW : 0 } };
 }
@@ -294,6 +300,45 @@ function drawHelp(grid: Grid, m: Model): void {
     grid.text(x0 + 25, y, cut(m, d, w - 27));
   });
   grid.text(x0 + 2, y0 + h - 2, cut(m, 'Any key closes this. No color: NO_COLOR=1 or --mono.', w - 4), st.dim);
+}
+
+/** Forward or Hand over: what goes with the card, the person's note, and the agents to pick one of. */
+function drawPass(grid: Grid, m: Model, p: Pass, hits: Hit[]): void {
+  const { s: st, g } = m.theme;
+  const w = Math.max(8, Math.min(m.width - 4, 72));
+  const inner = w - 4;
+  const picked = p.agents[p.picked];
+  const words = wrap(outwardWords({ handOver: p.mode === 'hand-over', answer: p.answer, stays: p.stays, holder: p.holder, picked: picked?.name, nowhere: p.card.deliver === 'none' }), inner);
+  // The note shows its end, where the person types.
+  const note = wrap(`Note: ${sanitize(p.note).replace(/\n/g, ' ')}█`, inner).slice(-3);
+  const rows = Math.max(1, Math.min(p.agents.length, m.height - words.length - note.length - 9));
+  const h = Math.min(m.height - 2, words.length + note.length + rows + 6);
+  // A short pane loses the blank lines first, then the end of the sentence, so the note, an agent and the keys stay.
+  const room = h - 3;
+  const gap = words.length + note.length + rows + 2 <= room ? 1 : 0;
+  const fits = Math.max(0, room - note.length - rows - 2 * gap);
+  const said = words.length <= fits ? words : words.slice(0, fits).map((line, i) => (i === fits - 1 ? cut(m, `${line} …`, inner) : line));
+  const x0 = Math.floor((m.width - w) / 2);
+  const y0 = Math.max(1, Math.floor((m.height - h) / 2));
+  box(grid, x0, y0, w, h, g.focusBox, st.focus);
+  grid.text(x0 + 2, y0, p.mode === 'forward' ? ' Forward this card ' : ' Hand over this card ', st.bold);
+  let y = y0 + 1;
+  for (const line of said) grid.text(x0 + 2, y++, line);
+  y += gap;
+  for (const line of note) grid.text(x0 + 2, y++, line, st.accent);
+  y += gap;
+  // The list scrolls to keep the picked row in it.
+  const first = Math.max(0, Math.min(p.picked - rows + 1, p.agents.length - rows));
+  if (!p.agents.length) grid.text(x0 + 2, y++, cut(m, 'No other agent has connected to this inbox or posted a card here.', inner), st.dim);
+  p.agents.slice(first, first + rows).forEach((a, i) => {
+    const on = first + i === p.picked;
+    const mark = on ? (m.theme.caps.unicode ? '(•)' : '(x)') : '( )';
+    grid.text(x0 + 2, y, cut(m, `${mark} ${a.name} · ${[a.facts, a.state].filter(Boolean).join(' · ')}`, inner), on ? { ...st.accent, bold: true } : {});
+    hits.push({ y, x0: x0 + 2, x1: x0 + 2 + inner, target: `pass:${first + i}`, row: 0, col: 0 });
+    y++;
+  });
+  const foot = p.error ?? (p.busy ? 'Sending…' : `↑↓ agent · Enter ${p.mode === 'forward' ? 'forwards' : 'hands over'} · Esc cancels`);
+  grid.text(x0 + 2, y0 + h - 2, cut(m, m.theme.caps.unicode ? foot : foot.replace('↑↓', 'Up/Down'), inner), p.error ? st.error : st.dim);
 }
 
 function drawPin(grid: Grid, m: Model): void {

@@ -1,5 +1,6 @@
 // Sealed secrets: the agent side, a key pair per card and opening what the page sealed with web/sealed.js, and the
 // inbox side, the fields of a card that take only a sealed value. Web Crypto only.
+import { toBase64 } from './crypto.ts';
 import { InboxError } from './inbox.ts';
 import { isOtpApproval, MAX_PURPOSE_CHARS } from './otp.ts';
 import type { Candidate } from './secret-sources.ts';
@@ -14,13 +15,6 @@ export async function newSealKeys(): Promise<{ publicKey: JsonWebKey; privateKey
   return { publicKey: (await crypto.subtle.exportKey('jwk', pair.publicKey)) as JsonWebKey, privateKey: pair.privateKey };
 }
 
-/** Base64 in chunks, since spreading a large buffer into one call overflows the stack. */
-function base64(buf: ArrayBuffer | Uint8Array): string {
-  const all = new Uint8Array(buf);
-  let text = '';
-  for (let i = 0; i < all.length; i += 0x8000) text += String.fromCharCode(...all.subarray(i, i + 0x8000));
-  return btoa(text);
-}
 
 /** Seal `text` to an agent's public key, as web/sealed.js does in the page. A secret source seals with it, so the value
  * leaves the source only as ciphertext. */
@@ -30,7 +24,7 @@ export async function sealValue(publicKey: JsonWebKey, text: string): Promise<Se
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aes, new TextEncoder().encode(text));
   const key = await crypto.subtle.wrapKey('raw', aes, pub, { name: 'RSA-OAEP' });
-  return { alg: SEAL_ALG, key: base64(key), iv: base64(iv), data: base64(data) };
+  return { alg: SEAL_ALG, key: toBase64(key), iv: toBase64(iv), data: toBase64(data) };
 }
 
 export async function openSealed(privateKey: CryptoKey, sealed: Sealed): Promise<string> {
@@ -217,6 +211,31 @@ function literalCalls(body: string, counts: Record<string, number>): { word: str
     out.push({ word, args: whole ? args : undefined });
     if (!whole) return out;
     i = at + 1;
+  }
+  return out;
+}
+
+/** The components of a body that place a field, and those among them whose value acts for the posting session. */
+const FIELD_CALLS = new Set(['Input', 'TextArea', 'Select', 'DatePicker', 'Slider', 'CheckBoxGroup', 'RadioGroup', 'SwitchGroup', 'OptionCards', 'Chips', 'EditableTable', 'SecretInput', 'SecretAccess', 'PrivilegedAction', 'OneTimeCode']);
+const ACTING_CALLS = new Set(['SecretInput', 'SecretAccess', 'PrivilegedAction', 'OneTimeCode']);
+
+/** The field names a body places, and which of them act for the posting session: the first string literal of each call
+ * to a field component. It refuses nothing, so it also reads a body that an earlier version of the card held. */
+export function bodyFields(body: string): { name: string; acts: boolean }[] {
+  const src = withoutComments(fencedCode(body.trim())).trim();
+  const out: { name: string; acts: boolean }[] = [];
+  const space = (i: number) => { while (/\s/.test(src[i] ?? '')) i++; return i; };
+  let i = 0;
+  while (i < src.length) {
+    // A quote that follows a letter is an apostrophe in prose, such as "Don't", and opens no string.
+    const str = src[i] === "'" && /\w/.test(src[i - 1] ?? '') ? undefined : stringAt(src, i);
+    if (str) { i = str.end; continue; }
+    const word = /^[A-Za-z_]\w*/.exec(src.slice(i, i + 64))?.[0];
+    if (!word) { i++; continue; }
+    i += word.length;
+    if (!FIELD_CALLS.has(word) || src[space(i)] !== '(') continue;
+    const name = stringAt(src, space(space(i) + 1));
+    if (name) out.push({ name: name.value, acts: ACTING_CALLS.has(word) });
   }
   return out;
 }

@@ -1,6 +1,7 @@
 // The message model, version 1. SPEC.md describes each field and rule.
 import type { MachineId } from './machine-key.ts';
 import type { OtpOpen } from './otp.ts';
+import type { TypeFailure } from './typing.ts';
 
 export const PROTOCOL_VERSION = 1;
 /** The version of the events an agent's stream carries, which `hello` reports. Version 2 replaced the `forwarded` notice
@@ -68,6 +69,20 @@ export interface GuidanceEdit {
   new: string;
 }
 
+/** An edit of a release's default guidance. On a card as read, `state` says why approving would not apply it:
+ * `missing` when its `old` no longer occurs once, so the person adds `new` by hand, or `present` when the guidance
+ * already holds `new`. */
+export interface ReleaseEdit extends GuidanceEdit {
+  state?: 'missing' | 'present';
+}
+
+/** The changes one version of the default guidance made, and why. */
+export interface ReleaseChange {
+  version: number;
+  reason: string;
+  edits: ReleaseEdit[];
+}
+
 /** On a system card that proposes new guidance. A proposal holds either `edits`, the default, or `text`, a whole new
  * text that replaces every rule. `from` is the agent that proposed it, which receives the answer. `base` is the
  * guidance it starts from. For a proposal of edits, each read fills `text` from the edits and the guidance as stored
@@ -75,6 +90,11 @@ export interface GuidanceEdit {
  * edit no longer applies. `agents` is on cards stored before the page listed the online agents from live presence,
  * and nothing reads it. */
 export interface Broadcast {
+  /** On the card a new release posts for its changed default guidance: each changed passage, grouped by version. Such a
+   * card holds no `edits`, `text` or `base`, so it never carries the whole guidance. */
+  release?: ReleaseChange[];
+  /** On a release card as read: the guidance version each edit's `state` was checked against. */
+  against?: number;
   text?: string;
   edits?: GuidanceEdit[];
   stale?: string;
@@ -222,8 +242,11 @@ export interface ApprovalPlace {
   workspace?: string;
 }
 
-/** What became of one approval: sent, refused with the reason, or on its way. null for an approval the person left off. */
-export type ApprovalResult = { sentAt: number } | { error: string } | { sendingAt: number } | null;
+/** What became of one approval: sent, refused with the reason, or on its way. null for an approval the person left off.
+ * `version` is the card version whose sentence the result describes, since the answer that holds it may state an older
+ * one. A result stored before the inbox recorded it has none, and counts under the version of the answer that holds it.
+ * `claim` identifies the send a `sendingAt` waits for, since only that send may write its outcome there. */
+export type ApprovalResult = (({ sentAt: number } | { error: string; reason?: TypeFailure } | { sendingAt: number; claim?: string }) & { version?: number; approvedAt?: number }) | null;
 
 /** An earlier version of a card, kept when the agent revises it. */
 export interface CardVersion {
@@ -345,6 +368,9 @@ export interface Guidance {
   text: string;
   version: number;
   at: number;
+  /** The newest version of the default guidance this text has seen: the person answered its release card, or the text
+   * started from that default. Absent on guidance stored before release cards, which counts as version 10. */
+  defaultVersion?: number;
   /** The person asked to wake idle sessions to send this version now. Absent and false mean it waits for each agent's
    * next message. */
   wake?: boolean;
@@ -358,7 +384,6 @@ export interface GuidanceQueued {
   sent?: number;
   by?: string[];
 }
-
 
 /** A tag value and how many cards carry it, as GET /v1/guidance counts them. */
 export interface TagValueCount {
@@ -762,6 +787,8 @@ export interface Token {
   hosts?: string[];
   /** The machines it may start sessions for, by key id, as the person approved them. A start carrying one of these ids reaches this spawner whatever the host is called today. */
   machines?: MachineId[];
+  /** A carrier's public key, as the person approved it on its pairing card: the key an approved sentence is sealed to. */
+  carrierKey?: JsonWebKey;
 }
 
 /** What a client asks of the inbox on a system card. */
@@ -804,6 +831,14 @@ export interface Pairing {
   machines?: MachineId[];
   /** Set once when approved, removed after the client collects it. */
   secret?: string;
+  /** The public key a session sends with its request, from `newSealKeys`, so the owner's client can seal the inbox key
+   * to it. The pairing card shows it in GET /v1/cards/<id>. */
+  publicKey?: JsonWebKey;
+  /** The public key of a spawner that asks to type approved sentences. */
+  carrierKey?: JsonWebKey;
+  /** The inbox key, sealed to `publicKey` by the owner's client in its approval. Ciphertext only the session opens, it
+   * goes to the client with its token and leaves the record with it. */
+  key?: Sealed;
   createdAt: number;
 }
 
@@ -894,6 +929,15 @@ export interface SentCard {
   /** On a copy the person forwarded: the card it carries, which stays with its own agent. The copy names it in its text
    * too, so a session that reads nothing else still finds the card the person meant. */
   forwardOf?: { id: string; agent: string; title: string };
+  /** On a copy the person forwarded with their answer: the card as it was answered, and that answer, so the session reads
+   * both as the agent that wrote the card does. Images the person pasted are on the copy itself. */
+  answered?: ForwardedAnswer;
+}
+
+/** The answer a forwarded copy carries, with the card its fields and questions are read against. */
+export interface ForwardedAnswer {
+  card: Card;
+  answer: Answer;
 }
 
 export type AgentEvent =
@@ -914,7 +958,7 @@ export type AgentEvent =
   | { type: 'advice'; id: string; card: Card; advice: string; by: string; pushback?: string; guidance?: Guidance }
   /** A card the person sent to this agent, as the panel in the page sends it. `forwardOf` is on a copy the person
    * forwarded: the card it carries, which stays with its own agent. */
-  | { type: 'card'; id: string; card: Card; sentAt: number; forwardOf?: { id: string; agent: string; title: string }; guidance?: Guidance }
+  | { type: 'card'; id: string; card: Card; sentAt: number; forwardOf?: { id: string; agent: string; title: string }; answered?: ForwardedAnswer; guidance?: Guidance }
   /** The person revoked the grant of a secret_access field. `case` is the grant's case id. An inbox keeps a revoke for
    * an agent with no open stream, and sends it first when one opens. */
   | { type: 'revoke'; id: string; card: Card; field: string; case: string }

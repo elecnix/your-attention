@@ -3,11 +3,33 @@
 import { expect, test, type Page } from '@playwright/test';
 import { startInbox, type TestInbox } from './inbox.ts';
 
-// Wednesday 25 November 2026 at 15:00 in Toronto, which is UTC-5 in November, in a locale whose week starts on Sunday.
-test.use({ timezoneId: 'America/Toronto', locale: 'en-US', colorScheme: 'dark' });
-const NOW = Date.parse('2026-11-25T15:00:00-05:00');
 const MIN = 60_000;
 const DAY = 86_400_000;
+const ZONE = 'America/Toronto';
+
+/** The latest Wednesday at 15:00 in Toronto, at or before `now`. The server stamps and purges cards by its own clock,
+ * which removes a card 30 days after its moment, so the page's clock stays within a week of the server's and the
+ * oldest card here, ten days back, stays in the inbox on any date the suite runs. */
+function lastWednesdayAfternoon(now: number): number {
+  const parts = (at: number) => Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: ZONE, hourCycle: 'h23', weekday: 'short', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' })
+    .formatToParts(at).map((p) => [p.type, p.value]));
+  for (let back = 0; back <= 7; back += 1) {
+    const day = parts(now - back * DAY);
+    if (day.weekday !== 'Wed') continue;
+    // 15:00 on that date as if Toronto were UTC, moved by Toronto's offset at that moment, which follows daylight time.
+    const wall = Date.UTC(Number(day.year), Number(day.month) - 1, Number(day.day), 15);
+    const seen = parts(wall);
+    const offset = Date.UTC(Number(seen.year), Number(seen.month) - 1, Number(seen.day), Number(seen.hour), Number(seen.minute)) - wall;
+    const at = wall - offset;
+    if (at <= now) return at;
+  }
+  throw new Error('no Wednesday afternoon in the last eight days');
+}
+
+// A Wednesday at 15:00 in Toronto, in a locale whose week starts on Sunday. Keep this clock relative to the real date
+// and never pin it to a fixed day: the server purges by its own clock, so a fixed day fails 30 days after it is written.
+test.use({ timezoneId: ZONE, locale: 'en-US', colorScheme: 'dark' });
+const NOW = lastWednesdayAfternoon(Date.now());
 
 let inbox: TestInbox;
 test.beforeEach(async () => { inbox = await startInbox(); });

@@ -35,8 +35,8 @@ export interface Passkey {
   usedAt?: number;
 }
 
-/** What GET /v1/passkeys lists: no key material. */
-export interface PasskeyView { id: string; label: string; origin: string; createdAt: number; usedAt: number | null }
+/** What GET /v1/passkeys lists: the public half a carrier pins, and nothing secret. */
+export interface PasskeyView { id: string; label: string; origin: string; createdAt: number; usedAt: number | null; credential: string; alg: number; publicKey: JsonWebKey; rpId: string }
 
 /** A challenge keeps the id of the owner token that asked, which is its name in storage and never its secret. */
 interface Challenge { key: string; kind: 'create' | 'get'; tokenId: string; origin: string; at: number }
@@ -217,12 +217,31 @@ export function passkeyOrigin(header: string | null): { origin: string; rpId: st
 
 interface ClientData { type: string; challenge: string; origin: string; crossOrigin?: boolean }
 
-function clientData(bytes: Uint8Array): ClientData {
+export function clientData(bytes: Uint8Array): ClientData {
   let data: unknown;
   try { data = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)); } catch { throw new PasskeyError(400, 'clientDataJSON is not JSON'); }
   const d = (data && typeof data === 'object' ? data : {}) as Partial<ClientData>;
   if (typeof d.type !== 'string' || typeof d.challenge !== 'string' || typeof d.origin !== 'string') throw new PasskeyError(400, 'clientDataJSON lacks type, challenge or origin');
   return d as ClientData;
+}
+
+/** The document type and origin every assertion this project accepts must name. */
+export function checkAssertionData(data: ClientData, origin: string): void {
+  if (data.type !== 'webauthn.get') refuse('clientDataJSON is not for webauthn.get');
+  if (data.origin !== origin || data.crossOrigin === true) refuse(`the passkey answered for ${data.origin}, not for ${origin}`);
+}
+
+/** The rest of an assertion: the RP ID, the presence and verification flags, and the signature over the authenticator
+ * data and the hash of the client data. */
+export async function checkAssertionSignature(key: { rpId: string; alg: number; publicKey: JsonWebKey }, dataBytes: Uint8Array, authBytes: Uint8Array<ArrayBuffer>, signature: Uint8Array<ArrayBuffer>): Promise<AuthData> {
+  const auth = parseAuthData(authBytes);
+  if (!equalBytes(auth.rpIdHash, await digest(new TextEncoder().encode(key.rpId)))) refuse(`the passkey answered for another RP ID than ${key.rpId}`);
+  if (!(auth.flags & FLAG_UP) || !(auth.flags & FLAG_UV)) refuse('the authenticator did not verify the person');
+  const signed = new Uint8Array(authBytes.length + 32);
+  signed.set(authBytes);
+  signed.set(await digest(dataBytes), authBytes.length);
+  if (!(await verifySignature(key.alg, key.publicKey, signed, signature).catch(() => false))) refuse('the passkey signature does not verify');
+  return auth;
 }
 
 /** What the page passes to navigator.credentials.create, with each binary field in base64url. */
@@ -249,6 +268,8 @@ export interface RequestOptions {
 export interface Registration { clientDataJSON?: unknown; attestationObject?: unknown; transports?: unknown; label?: unknown }
 export interface Assertion { id?: unknown; clientDataJSON?: unknown; authenticatorData?: unknown; signature?: unknown }
 
+const view = (p: Passkey): PasskeyView => ({ id: p.id, label: p.label, origin: p.origin, createdAt: p.createdAt, usedAt: p.usedAt ?? null, credential: p.credential, alg: p.alg, publicKey: p.publicKey, rpId: p.rpId });
+
 export class PasskeyLock {
   private readonly store: Storage;
   private readonly pin: PinLock;
@@ -268,7 +289,7 @@ export class PasskeyLock {
   /** The enrolled passkeys, oldest first, without their keys. */
   list(): PasskeyView[] {
     return this.all().sort((a, b) => a.createdAt - b.createdAt)
-      .map((p) => ({ id: p.id, label: p.label, origin: p.origin, createdAt: p.createdAt, usedAt: p.usedAt ?? null }));
+      .map(view);
   }
 
   remove(id: string): boolean {
@@ -323,7 +344,7 @@ export class PasskeyLock {
     const label = (typeof r.label === 'string' ? r.label.trim().slice(0, LABEL_MAX) : '') || 'Passkey';
     const p: Passkey = { key: `passkey:${id}`, id, credential, label, origin, rpId, alg, publicKey: jwk, signCount: auth.signCount, transports, createdAt: this.now() };
     this.store.put<Passkey>('meta', p.key, p);
-    return { id, label, origin, createdAt: p.createdAt, usedAt: null };
+    return view(p);
   }
 
   /** Options to open a locked tab with a passkey of this origin. Only this inbox's credentials are allowed, so a
@@ -350,8 +371,7 @@ export class PasskeyLock {
     const data = clientData(dataBytes);
     // The challenge goes before any await, so one assertion opens one tab once.
     this.consume(data.challenge, 'get', token, origin);
-    if (data.type !== 'webauthn.get') refuse('clientDataJSON is not for webauthn.get');
-    if (data.origin !== origin || data.crossOrigin === true) refuse(`the passkey answered for ${data.origin}, not for ${origin}`);
+    checkAssertionData(data, origin);
     const authBytes = fromB64url(a.authenticatorData, 'authenticatorData');
     const signature = fromB64url(a.signature, 'signature');
     const credential = toB64url(fromB64url(a.id, 'id'));
@@ -360,13 +380,7 @@ export class PasskeyLock {
     if (!p || p.credential !== credential) refuse('this inbox has no such passkey');
     const key = p as Passkey;
     if (key.origin !== origin || key.rpId !== rpId) refuse(`this passkey was enrolled on ${key.origin}, not on ${origin}`);
-    const auth = parseAuthData(authBytes);
-    if (!equalBytes(auth.rpIdHash, await digest(new TextEncoder().encode(key.rpId)))) refuse(`the passkey answered for another RP ID than ${key.rpId}`);
-    if (!(auth.flags & FLAG_UP) || !(auth.flags & FLAG_UV)) refuse('the authenticator did not verify the person');
-    const signed = new Uint8Array(authBytes.length + 32);
-    signed.set(authBytes);
-    signed.set(await digest(dataBytes), authBytes.length);
-    if (!(await verifySignature(key.alg, key.publicKey, signed, signature).catch(() => false))) refuse('the passkey signature does not verify');
+    const auth = await checkAssertionSignature(key, dataBytes, authBytes, signature);
     // Read again after the awaits: a passkey removed meanwhile, or a PIN removed with its passkeys, opens nothing.
     const kept = this.store.get<Passkey>('meta', key.key);
     if (!kept || !this.pin.isSet()) refuse('this inbox has no such passkey');

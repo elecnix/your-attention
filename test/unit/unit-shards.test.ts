@@ -1,7 +1,7 @@
 // The split of the unit tier a CI matrix takes: every file once, the shards close in size, and the same tree always
 // splits the same way, so a rerun compares like with like.
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
+import fs, { globSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -41,5 +41,15 @@ describe('splitting the unit tier into shards', () => {
   it('refuses a count that cannot be a shard', () => {
     const files = makeFiles([1]);
     for (const count of [0, -1, 1.5]) assert.throws(() => shardsOf(files, count), /whole number/);
+  });
+
+  it('cuts the real unit tier into twelve groups with none empty and none much heavier than the mean', () => {
+    const files = globSync('test/unit/**/*.test.ts');
+    const groups = shardsOf(files, 12);
+    const sizes = groups.map((group) => group.reduce((sum, file) => sum + fs.statSync(file).size, 0));
+    const mean = sizes.reduce((sum, size) => sum + size, 0) / sizes.length;
+    assert.ok(groups.every((group) => group.length > 0), 'a group has no file, so its job would test nothing');
+    assert.ok(Math.max(...sizes) <= mean * 1.5, `the heaviest group holds ${Math.max(...sizes)} bytes against a mean of ${Math.round(mean)}`);
+    assert.deepEqual(groups.flat().sort(), [...files].sort(), 'the groups do not hold every file exactly once');
   });
 });

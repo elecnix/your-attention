@@ -15,9 +15,10 @@ test('a comment and a pick are recorded, then Dismiss moves the card to Sent and
   await page.locator('.q', { hasText: 'Pick a plan' }).click();
   await page.getByText('Large', { exact: true }).click();
   await page.locator('.focus-card textarea').last().fill('Changed my mind about this.');
-  const dismiss = page.locator('.focus-card .openui-buttons .ib-titled');
-  await expect(dismiss).toHaveAttribute('title', 'Dismiss without telling the agent');
-  await dismiss.getByRole('button', { name: 'Dismiss without telling the agent' }).click();
+  const dismiss = page.locator('.focus-card .openui-buttons .ib-titled button');
+  await expect(dismiss).toHaveAttribute('data-tip', 'Dismiss without telling the agent');
+  await expect(dismiss).toHaveAccessibleName('Dismiss without telling the agent');
+  await dismiss.click();
   // The card leaves the queue for Sent, and reads Dismissed with the draft the person had on screen.
   await expect(page.locator('nav.queue .q.dim', { hasText: 'Pick a plan' })).toBeVisible();
   await page.locator('nav.queue .q.dim', { hasText: 'Pick a plan' }).click();

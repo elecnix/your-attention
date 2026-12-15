@@ -80,14 +80,14 @@ describe('the state sends card summaries', () => {
     assert.notEqual((await state()).cards[0]!.rev, after, 'a close changes the rev');
   });
 
-  it('leaves cleared cards out, and a revision brings one back', async () => {
+  it('leaves cleared cards out, and a repost of an answered one is refused, so it stays out', async () => {
     const { call, agent, owner, state } = await setup();
     await call('POST', '/v1/cards', agent, { id: 'c1', agent: 's', title: 'Q' });
     await call('POST', '/v1/cards/c1/answer', owner, {});
     await call('POST', '/v1/archive', owner, {});
     assert.deepEqual((await state()).cards, []);
-    await call('POST', '/v1/cards', agent, { id: 'c1', agent: 's', title: 'Q again' });
-    assert.equal((await state()).cards[0]?.title, 'Q again');
+    assert.equal((await call('POST', '/v1/cards', agent, { id: 'c1', agent: 's', title: 'Q again' })).status, 409);
+    assert.deepEqual((await state()).cards, []);
   });
 
   it('writes the summaries of an inbox stored before them', async () => {

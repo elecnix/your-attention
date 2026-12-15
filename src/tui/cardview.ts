@@ -1,14 +1,16 @@
 // The card on screen, drawn as the page draws it: its meta line, where it comes from, the agent's replies, your
-// answer, the title, the text as Markdown, the recommendation, the files, what changed, the form, and the receipt.
+// answer, the title, the text as Markdown, the recommendation, the files, the body, what changed and what triage pushed
+// back on, the answer form, and the receipt.
 // A recommendation that names an option shows inside that option instead.
 // Each interactive part is a Tab stop. Broadcast and HTML cards get forms in OpenUI Lang too, so one renderer draws
 // every card.
-import { accessValue, answerValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, questionRecommendations, recommendedOptions, sealedNowhere } from '../../web/answers.js';
+import { FEEDBACK_WORD, accessValue, answerValues, cardSource, isFilled, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, questionRecommendations, recommendedOptions, sealedNowhere, offersForward, offersHandOver } from '../../web/answers.js';
 import { cardAge } from '../../web/age.js';
 import { startLine } from '../../web/start-line.js';
-import { CLOSED_LABEL, STATE_LABEL, agentName, attribution, presenceOf, reassignments, waitingAnswer, type InboxState, type Queue } from '../../web/queue.js';
+import { CLOSED_LABEL, STATE_LABEL, agentName, attribution, pickerName, presenceOf, reassignments, waitingAnswer, type InboxState, type Queue } from '../../web/queue.js';
+import { bodyFields } from '../core/sealed.ts';
 import type { CardSummary } from '../core/summary.ts';
-import type { Answer, Attachment, Card, CardReplace, Presence, SecretInfo, StartView } from '../core/types.ts';
+import type { Answer, Attachment, Card, CardReplace, Presence, SecretInfo, StartView, ReleaseChange } from '../core/types.ts';
 import { BodyRenderer, FormStore, parse, type Action, type BodyContext, type Widget } from './body.ts';
 import { Doc, type Span } from './doc.ts';
 import type { KeyEvent } from './input.ts';
@@ -16,6 +18,7 @@ import { codeBlock, linkTarget, markdown, table, type MdContext } from './md.ts'
 import type { Style } from './screen.ts';
 import { sanitize, textWidth } from './text.ts';
 import type { Theme } from './theme.ts';
+import type { PassingAnswer } from './pass.ts';
 
 const J = JSON.stringify;
 
@@ -31,6 +34,12 @@ export interface CardViewHost {
   now(): number;
 }
 
+/** Why approving a release card leaves a passage alone. */
+const PASSAGE_STATE = {
+  missing: 'You changed the old passage, so approving leaves it. To take this change, add it by hand.',
+  present: 'Your guidance already holds this, so approving leaves it.',
+};
+
 /** OpenUI Lang for the cards the page draws with its own components: broadcast and HTML cards. */
 export function terminalSource(c: Card, cards: CardSummary[], online: string[] = [], presence: Record<string, Presence> = {}): string {
   const buttons = (list: [string, string, string][]) => `b = Buttons([${list.map(([label, msg, variant]) => `Button(${J(label)}, @ToAssistant(${J(msg)}), ${J(variant)})`).join(', ')}], "row")`;
@@ -41,10 +50,10 @@ export function terminalSource(c: Card, cards: CardSummary[], online: string[] =
     return [
       'root = Card([f])',
       `f = Form("broadcast", b, [${agents.length ? 'fa, ' : ''}fh, fw, fc])`,
-      ...(agents.length ? [`fa = FormControl(${J(`Send to ${agents.filter((a) => presence[a]?.online).length} online agent${agents.filter((a) => presence[a]?.online).length === 1 ? '' : 's'}`)}, CheckBoxGroup("agents", [${agents.map((a) => `CheckBoxItem(${J(agentName(a, cards, presence) + (presence[a]?.online ? '' : ' (offline)'))}, "", ${J(a)}, true)`).join(', ')}]))`] : []),
+      ...(agents.length ? [`fa = FormControl(${J(`Send to ${agents.filter((a) => presence[a]?.online).length} online agent${agents.filter((a) => presence[a]?.online).length === 1 ? '' : 's'}`)}, CheckBoxGroup("agents", [${agents.map((a) => `CheckBoxItem(${J(pickerName(a, cards, presence) + (presence[a]?.online ? '' : ' (offline)'))}, "", ${J(a)}, true)`).join(', ')}]))`] : []),
       `fh = TextContent(${J(`${agents.length ? '' : 'Send to 0 online agents. '}Agents that are offline are not listed, unless you unticked them. With every listed agent ticked, they get the update with their next message. Otherwise they read it when they call card_guidance.`)})`,
       `fw = FormControl("Wake idle sessions to send this now", CheckBoxGroup("wake", [CheckBoxItem("Unchecked, no session wakes: each agent gets the update with its next message", "", "wake", false)]))`,
-      `fc = FormControl("Comment", TextArea("comment", ${J(c.broadcast.from ? 'Anything to tell the agent that proposed it?' : 'Anything to add?')}, 3))`,
+      `fc = FormControl("Comment", TextArea("comment", ${J(c.broadcast.from && !c.broadcast.release ? 'Anything to tell the agent that proposed it?' : 'Anything to add?')}, 3))`,
       buttons([['Approve and send', 'approve', 'primary'], ['Reject', 'reject', 'secondary'], ['Skip for now', 'skip', 'secondary']]),
     ].join('\n');
   }
@@ -53,7 +62,9 @@ export function terminalSource(c: Card, cards: CardSummary[], online: string[] =
       'root = Card([f])',
       'f = Form("html", b, [fc])',
       'fc = FormControl("Comment", TextArea("comment", "Anything to add?", 3))',
-      buttons([['Send answer', 'send answer', 'primary'], ['Skip for now', 'skip', 'secondary']]),
+      buttons([['Send answer', 'send answer', 'primary'], ['Skip for now', 'skip', 'secondary'],
+        ...(offersForward(c) ? [['Forward', 'forward', 'secondary'] as [string, string, string]] : []),
+        ...(offersHandOver(c) ? [['Hand over', 'hand over', 'secondary'] as [string, string, string]] : [])]),
     ].join('\n');
   }
   return cardSource(c);
@@ -141,6 +152,29 @@ export class CardView {
       }
     }
     return { values, comment };
+  }
+
+  /** The answer a forward or a hand-over takes with it: null for an empty form, and null with `stays` when a field acts
+   * for the asking session alone, as the page decides it. */
+  passing(): { answer: PassingAnswer | null; stays: boolean } {
+    const { values, comment } = this.answer();
+    const approvals = (this.card.approvals ?? []).map((_, i) => `approval_${i}`);
+    const acting = [...(this.card.privileged ?? []), ...(this.card.otp ?? []), ...approvals];
+    // Only the fields on the card now count, since a revision may have dropped one the person filled in. A secret_access
+    // field counts once it would send something: a grant, a decline, or a value typed under "Type a value".
+    const filled = (name: string): boolean => {
+      const access = this.access.get(name);
+      const choice = access?.choice();
+      return access && choice?.pick !== 'type' ? accessValue(choice, access.candidates, Date.now()) !== undefined : isFilled(values[name]);
+    };
+    const stays = [...this.secrets.keys()].some(filled) || acting.some((name) => isFilled(values[name]));
+    if (stays) return { answer: null, stays };
+    for (const name of this.everSecret) delete values[name];
+    // The store keeps what was filled into a field a revision has since dropped. The inbox leaves that behind, so the
+    // dialog counts only the fields the card has now.
+    const placed = new Set([...bodyFields(terminalSource(this.card, [])).map((f) => f.name), ...approvals]);
+    for (const name of Object.keys(values)) if (!placed.has(name)) delete values[name];
+    return { answer: comment || isFilled(values) ? { values, comment, version: this.card.version } : null, stays };
   }
 
   /** What a dismissal records: the answer without the secret fields, which a dismissal never seals. */
@@ -345,7 +379,15 @@ export class CardView {
       for (const f of card.attachments) this.file(doc, f, md);
       linkStops();
     }
-    this.changes(doc, toggle);
+    // What the inbox knows about the card goes after its content, so nothing splits the text from the body.
+    let inboxDrawn = false;
+    const inboxParts = (): void => {
+      if (inboxDrawn) return;
+      inboxDrawn = true;
+      this.changes(doc, toggle);
+      this.pushback(doc, toggle);
+      doc.gap();
+    };
 
     doc.gap();
     if (card.html !== undefined) {
@@ -360,6 +402,7 @@ export class CardView {
       address: this.host.address(card.id),
       otpHolder: card.otpHolder,
       nowhere: sealedNowhere(card) ?? undefined,
+      beforeAnswer: inboxParts,
       onAction: (action) => this.host.act(this, action),
       recommended: {
         ...Object.fromEntries(Object.entries(questionRecommendations(card)).map(([name, values]) => [name, { values }])),
@@ -377,11 +420,13 @@ export class CardView {
     }
 
     const result = parse(terminalSource(card.bodyFallback ? { ...card, body: card.bodyFallback.body } : card, s.cards, listedAgents(s, (this.store.get('broadcast', 'agents') ?? {}) as Record<string, boolean>), s.presence));
-    if (!result) doc.para([{ text: 'Loading the form…', style: st.dim }]);
+    if (!result) { inboxParts(); doc.para([{ text: 'Loading the form…', style: st.dim }]); }
     else {
       this.renderer = new BodyRenderer(doc, ctx);
       this.renderer.render(result);
       for (const name of this.secrets.keys()) this.everSecret.add(name);
+      // A body that drew no parts of its own to put them between gets them after it.
+      inboxParts();
       linkStops();
     }
 
@@ -474,20 +519,21 @@ export class CardView {
     const b = this.card.broadcast!;
     const current = s.guidance ?? b.base ?? { text: '', version: 0 };
     // A proposal of edits arrives with its text derived from the guidance stored now, as on the page.
-    const changed = !b.edits && !!(b.base && s.guidance && b.base.version !== s.guidance.version);
+    const changed = !b.edits && !b.release && !!(b.base && s.guidance && b.base.version !== s.guidance.version);
     const rows = guidanceDiff(current.text, b.text ?? current.text, changed ? b.base!.text : undefined);
     const same = rows.filter((r) => r.kind === 'same').length;
     doc.gap();
-    doc.para([{ text: `${b.from ? `${sanitize(agentName(b.from, s.cards, s.presence))} proposes` : 'Proposed'} changes to card guidance version ${current.version}`, style: st.dim }]);
+    doc.para([{ text: `${b.release ? 'A release proposes' : b.from ? `${sanitize(agentName(b.from, s.cards, s.presence))} proposes` : 'Proposed'} changes to card guidance version ${current.version}`, style: st.dim }]);
     if (b.message) { doc.gap(); doc.para([{ text: sanitize(b.message) }]); }
     if (b.stale) doc.para([{ text: `Warning: this proposal no longer applies, because the guidance changed after the agent proposed it: ${sanitize(b.stale)}. Approving changes nothing, and the agent hears why.`, style: st.warn }]);
     else if (b.edits) doc.para([{ text: `The agent proposes ${b.edits.length === 1 ? 'one edit' : `${b.edits.length} edits`}. Approving applies ${b.edits.length === 1 ? 'it' : 'them'} to the guidance as it is then, so the rest of the text stays as it is.`, style: st.dim }]);
-    else doc.para([{ text: 'The agent proposes a whole new text: approving replaces every rule with it.', style: st.dim }]);
+    else if (!b.release) doc.para([{ text: 'The agent proposes a whole new text: approving replaces every rule with it.', style: st.dim }]);
     if (changed) doc.para([{ text: `Warning: the guidance changed after the agent proposed this text. The proposal starts from version ${b.base!.version}, and the guidance is now version ${s.guidance!.version}. Approving removes the lines marked as added after the proposal.`, style: st.warn }]);
     // An edit proposal derived from an older version than the state holds is fetched again at once, and a stale one
     // changes nothing, so neither draws a diff, as on the page.
-    const behind = !!(b.edits && b.base && s.guidance && b.base.version !== s.guidance.version);
-    if (behind && !b.stale) doc.para([{ text: `Warning: the guidance changed to version ${s.guidance!.version} since this copy of the card. The diff shows again once the card is read against it, and Approve and send waits until then.`, style: st.warn }]);
+    const behind = !!(s.guidance && (b.edits ? b.base && b.base.version !== s.guidance.version : b.release && b.against !== s.guidance.version));
+    if (behind && !b.stale) doc.para([{ text: `Warning: the guidance changed to version ${s.guidance!.version} since this copy of the card. ${b.release ? 'The passages are checked again' : 'The diff shows again'} once the card is read against it, and Approve and send waits until then.`, style: st.warn }]);
+    if (b.release) { this.release(doc, b.release, behind); return; }
     if (b.stale || behind) return;
     const whole = same > 0 && toggle('meta:guidance-full', `Show the full text (${same} unchanged line${same === 1 ? '' : 's'})`);
     if (same === rows.length && !whole) { doc.para([{ text: 'The proposal matches the current guidance.', style: st.dim }]); return; }
@@ -506,6 +552,44 @@ export class CardView {
         ? r.words.map(([w, marked]) => ({ text: sanitize(w), style: marked && w.trim() ? { ...style, bold: true, underline: true } : style }))
         : [{ text: sanitize(r.text), style }];
       doc.para([{ text: sign, style }, ...words, ...(r.undone ? [{ text: ' (added after the proposal)', style: st.dim }] : [])]);
+    }
+  }
+
+  /** The changed passages of a release by version: the old text dim behind a bar, then the new text. */
+  private release(doc: Doc, changes: ReleaseChange[], behind: boolean): void {
+    const { s: st, g } = this.host.theme;
+    const bar: Span[] = [{ text: `${g.quote} `, style: st.dim }];
+    for (const c of changes) {
+      doc.gap();
+      doc.para([{ text: `Version ${c.version}`, style: st.bold }]);
+      doc.para([{ text: sanitize(c.reason) }]);
+      for (const e of c.edits) {
+        doc.gap();
+        for (const line of e.old.split('\n')) doc.para([{ text: sanitize(line), style: st.dim }], { first: bar, rest: bar });
+        for (const line of e.new.split('\n')) doc.para([{ text: sanitize(line), style: st.ok }]);
+        if (!behind && e.state) doc.para([{ text: PASSAGE_STATE[e.state], style: st.warn }]);
+      }
+    }
+  }
+
+  /** Each time triage pushed back on the card, the reason it gave and what the agent said about it, behind a toggle. */
+  private pushback(doc: Doc, toggle: (id: string, label: string) => boolean): void {
+    const { s: st } = this.host.theme;
+    const list = this.card.pushback ?? [];
+    if (!list.length) return;
+    const answered = list.filter((p) => p.feedback).length;
+    doc.gap();
+    if (!toggle('meta:pushback', `Triage pushback (${list.length})${answered ? `, agent feedback on ${answered}` : ''}`)) return;
+    const indent = { first: [{ text: '  ' }], rest: [{ text: '  ' }] };
+    const deeper = { first: [{ text: '    ' }], rest: [{ text: '    ' }] };
+    for (const p of list) {
+      doc.para([{ text: `Version ${p.version}: ${sanitize(p.by)} ${p.kind === 'advice' ? 'passed it with advice' : 'sent it back'} at ${time(p.at)}`, style: st.bold }], indent);
+      doc.para([{ text: sanitize(p.reason) }], indent);
+      const f = p.feedback;
+      if (!f) { doc.para([{ text: 'No feedback from the agent on this one.', style: st.dim }], deeper); continue; }
+      doc.para([{ text: `The agent ${FEEDBACK_WORD[f.verdict]} at ${time(f.at)}`, style: st.dim }], deeper);
+      if (f.comment) doc.para([{ text: sanitize(f.comment) }], deeper);
+      for (const x of f.findings ?? []) doc.para([{ text: `${x.index !== undefined ? `Finding ${x.index}` : `"${sanitize(x.quote ?? '')}"`}: ${FEEDBACK_WORD[x.verdict]}${x.comment ? `. ${sanitize(x.comment)}` : ''}` }], deeper);
     }
   }
 

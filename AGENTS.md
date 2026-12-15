@@ -95,7 +95,10 @@ flowchart TB
     ET["extension-token: extension"]
   end
   subgraph INBOX["inbox: your own, on a Node server, or hosted on a Durable Object at /i/inbox-id/"]
-    DB[("SHA-256 of each token, SHA-256 of the PIN key, PIN salt, sign-in codes, pairings, answer webhook headers and signing secrets, the VAPID private key, the push subscriptions of the owner's devices, each one-time code key's label, allowlist and SHA-256 checksum, the id of each device that sealed it and the wrap that device made, with its tickets, and each secret record: ciphertext sealed to the session that received it, with its agent, name, deadline and how it ended, each passkey's credential id and public key with the origin it was made on, and one one-time challenge for a passkey sign-in, each spawner token's approved hosts, each spawner's last hello, and each start request with the steps its spawner reported")]
+    DB[("SHA-256 of each token, SHA-256 of the PIN key, PIN salt, sign-in codes, pairings, answer webhook headers and signing secrets, the VAPID private key, the push subscriptions of the owner's devices, each one-time code key's label, allowlist and SHA-256 checksum, the id of each device that sealed it and the wrap that device made, with its tickets, and each secret record: ciphertext sealed to the session that received it, with its agent, name, deadline and how it ended, each passkey's credential id and public key with the origin it was made on, and one one-time challenge for a passkey sign-in, each spawner token's approved hosts and a carrier's public key, each spawner's last hello, and each start request with the steps its spawner reported. A sealed hosted inbox keeps every content row as AES-256-GCM ciphertext under keys derived from K, an HMAC check of K, and on a pairing record the session's public key and K sealed to it until the session collects its token")]
+  end
+  subgraph OBJMEM["sealed hosted inbox object: memory only"]
+    KM["K, the keys derived from it, and each row a request opened, while a client has the inbox open, until it sleeps"]
   end
   subgraph OTPK["one-time code keys"]
     OK["your own inbox: otp-keys.json, mode 0600, beside owner-token. Hosted: ciphertext under the opening secret a client holds, which the inbox cannot open"]
@@ -113,9 +116,10 @@ flowchart TB
     PK["authenticator: a passkey's private key, which never leaves the device"]
   end
   subgraph CLIENT["paired machine: ~/.your-attention"]
-    CJ["client.json: agent token"]
-    OJ["owner.json: owner token, PIN-exempt"]
+    CJ["client.json: agent token, and K of a sealed inbox"]
+    OJ["owner.json: owner token, PIN-exempt, and K of a sealed inbox"]
     SJ["a spawner's own file: spawner token, which opens only its socket"]
+    CR["a carrier's carrier.json, mode 0600: its private key, and the passkey it pinned"]
   end
   PERSON(("person"))
   LF[("inbox machine's files, each one a card from this machine contains as a file: address")]
@@ -129,10 +133,13 @@ flowchart TB
   SC -- "short code typed or link pasted on the sign-in page, then POST /v1/login: 10 wrong per 15 min" --> CK
   PERSON -- "invite code" --> WORKER
   WORKER -- "POST /new: #token=owner token, once, then POST /v1/login" --> CK
-  CLIENT -- "POST /v1/pair: name, role" --> PC["pairing id + 6-digit code: 10 min"]
+  CLIENT -- "POST /v1/pair: name, role, a public key whose private half stays in the pairing process" --> PC["pairing id + 6-digit code: 10 min"]
   PC -- "system card shows the code" --> PERSON
   PERSON -- "approves on a signed-in page" --> INBOX
-  INBOX -- "GET /v1/pair/id: token, once" --> CLIENT
+  INBOX -- "GET /v1/pair/id: token, once, and K sealed to the public key the request sent when the approval carried it" --> CLIENT
+  BROWSER -- "POST /v1/key, owner, once: K, which seals every stored value" --> KM
+  CLIENT -- "POST /v1/key/open: K, from an owner, agent or extension token" --> KM
+  BROWSER -- "inside the pairing approval: K sealed to the session's public key" --> INBOX
   BROWSER -- "PIN key, derived in the tab: POST /v1/unlock" --> INBOX
   PK -- "an assertion over a one-time challenge: POST /v1/unlock/passkey" --> INBOX
   INBOX -- "that challenge, once, for a passkey of its own origin: POST /v1/unlock/passkey/options" --> PK
@@ -141,8 +148,14 @@ flowchart TB
   INBOX -- "unlock token" --> UT
   AT -- "bearer" --> INBOX
   CJ -- "bearer" --> INBOX
+  CLIENT -- "POST /v1/key/open: K, after a 428, held in the inbox's memory only" --> INBOX
+  PERSON -- "your-attention login: the full address, #k=K, on standard input" --> CLIENT
   SJ -- "bearer, GET /v1/ws?spawner=id: a hello that lists only hosts the person approved" --> INBOX
   INBOX -- "start frames: card id, agent, session and host, never a card's text or answer" --> SJ
+  PK -- "a signature over the enrollment record, which the page checks before it shows a fingerprint" --> BROWSER
+  BROWSER -- "the passkey's id and that signature" --> INBOX
+  INBOX -- "a passkey offer on the carrier's socket, which the inbox does not keep" --> CR
+  PERSON -- "trust, in the carrier's terminal: both fingerprints are the same" --> CR
   ET -- "bearer" --> INBOX
   ET -- "POST /v1/cards/id/return, while its connection is on card.changed" --> INBOX
   CJ -- "system card: webhook url and headers" --> INBOX
@@ -155,6 +168,14 @@ flowchart TB
   CLIENT -- "POST /v1/secrets/id/open: a public key, for a live source-backed record" --> INBOX
   INBOX -- "hand-on: the source seals it again to that key, and the inbox re-checks the record" --> SRC
   SRC -- "the value, sealed to the card's public key" --> INBOX
+  subgraph PREVIEW["your own inbox's serve process: memory only"]
+    PV["the Linear API key, and each link preview for 90 seconds"]
+  end
+  APIS(("GitHub, as this computer's gh is signed in, and Linear"))
+  INBOX -- "POST /v1/previews, owner only: the links of the card on screen" --> PV
+  LK["linear-key, mode 0600, in the inbox's home, or LINEAR_API_KEY of serve"] -- "the Linear API key" --> PV
+  PV -- "the repository and number, or the ticket id, of each link" --> APIS
+  APIS -- "title, state and the other preview fields" --> PV
   INBOX -- "agent stream: the sealed grant, which only the posting session opens" --> CLIENT
   INBOX -- "agent stream: a sent card's images, each a URL with a ticket that answers for 15 minutes" --> CLIENT
   CLIENT -- "GET /v1/send-images/id/image?ticket=: the bytes that URL buys, no token needed" --> INBOX
@@ -197,10 +218,13 @@ flowchart TB
   INBOX -- "POST /v1/otp/redeem by the posting session: one code, sealed to the card's key" --> GR
 ```
 
+- A [link preview](SPEC.md#link-previews) is read with the credentials of the inbox's computer, for the owner alone, so an agent can't use the inbox to read GitHub or Linear, although the links come from its card. The inbox keeps each answer in memory for 90 seconds, and writes none to storage or its log. The Linear key is a credential of that machine, in the environment of `serve` or in `linear-key`. A preview doesn't read a secret source, so each release from one still goes in front of the person.
 - pi and Claude Code refuse a command that reads a name their session asked for on a card, while no live grant holds that name, and the refusal reports the card and its purpose. opencode doesn't refuse one yet, and a session there reads the sentence about the grant alone. A command that ran with the variable empty would fail as the tool's own authentication error, which sends its reader after the wrong problem.
+- A sealed hosted inbox holds K in the memory of its object only, and storage, logs and telemetry never get it. The object opens each row when a request reads it and writes each change sealed within the call, and when it sleeps it drops K with every opened row. A locked inbox answers 428 to a route that needs content and keeps its sockets, while its alarm only purges. Every client keeps K, so a revoked token keeps the key it had. [SPEC.md](SPEC.md#a-sealed-hosted-inbox) holds the details.
 - The inbox stores a hash of each token, never the token. Only the machine or tab named in its box holds the secret.
 - An owner token is the only key that signs in a new browser. A browser gets one from a sign-in code, or once from `POST /new`. A sign-in code has a long form for links and an 8-character short form to type. The inbox refuses every short code for 15 minutes after 10 wrong ones. The page removes `#token=` and `#signin=` from the address bar, so a bookmarked address signs nobody in.
 - Losing every owner credential closes the page. A cloud inbox's address does not sign a browser in, its sign-in link works once within five minutes, and an agent token cannot make a sign-in code, so recovery means a new inbox. The cards in the old one remain in a place nobody can open.
+- A carrier pins a passkey only when the person confirms in its terminal that the page shows the same fingerprint, and only when that passkey signed the record for this carrier's key. An offer from the inbox alone pins nothing and replaces nothing. This covers a changed database, and not changed page code from a hosted operator. [SPEC.md](SPEC.md#enrolling-a-carrier) holds the steps.
 - A spawner token opens its socket at `/v1/ws?spawner=<id>` and nothing else: every HTTP route answers it 403, and an agent socket refuses it. Its hello may list only hosts that the person approved on its pairing card, so a stolen spawner token can't reach another machine. A start frame identifies a session, and it never contains card text or an answer, so a spawner never reads what the person wrote. It runs as the person's user on its machine, so the token doesn't give it more power there.
 - An agent token can't make a sign-in code, approve a pairing or read the state. On a machine paired only as an agent, the owner commands, `open`, `tui` and `pin`, say to pair as owner. That pairing goes in `owner.json` and leaves `client.json` to the agents.
 - The PIN never leaves the device that types it. The tab, the CLI and the terminal client derive a key from it with PBKDF2, using the salt from `GET /v1/pin`, and send the key. The inbox stores a SHA-256 hash of that key.
@@ -214,6 +238,7 @@ flowchart TB
 - A privileged action on another machine runs over an `ssh` connection that the broker opens to the machine on the card, and to that one only. The password goes to the standard input of `ssh`, and from there to `sudo -S` on the far side. Argument lists, environment variables and files on either machine don't get it. When the connection fails, the run ends there, and the broker doesn't fall back to its own machine. The far side checks its own name, and writes the audit line to its system log before `sudo` starts. The broker uses the inbox user's `ssh` key. An agent that runs as that user can read the key too. On a machine whose sudoers rule doesn't ask for a password, an agent with that key can run the allowed commands.
 - A granted secret opens only in the memory of the session that posted the card, and each command gets it in its environment, never in argv or a file. In Claude Code the shell reads it from the channel's socket, mode 0600 in a folder of mode 0700, with a token that works once within 30 minutes. A revoke ends the grant before the next command.
 - A TOTP key is the one secret your own inbox keeps whole, which is the exception to the first rule above: each code comes from an HMAC keyed by the key itself, and a hash of the key computes nothing. Your own inbox keeps the keys in `otp-keys.json`, mode 0600, beside `owner-token`, and stores only each key's label, allowlist and SHA-256 checksum in SQLite. The hosted inbox receives the key only under the opening secret on a client, which is 32 bytes as 64 hex digits. The client checks the code against the key and seals the key with that secret, then sends the ciphertext. The storage keeps only that ciphertext, and the Worker's environment has no secret that opens it, so `OTP_KEY_SECRET` opens nothing a client sealed. That secret still opens a row the old scheme wrote, until the person enrolls that key again, and the inbox refuses such a row meanwhile. After enrollment, no route, page, terminal client or agent gets the key back. A code is computed only when the session that posted an approved otp card redeems its ticket. Your own inbox computes it. A hosted inbox requests the opening secret from a page of the owner. It opens the key inside that one request, and the redemption fails when no page with the secret answers. The code leaves sealed to that card's public key alone, and the inbox records when it issued a code, never the code. A key the old Worker-secret scheme enrolled is refused with a sentence that says to enroll it again. [SPEC.md](SPEC.md#key-storage) holds the details.
+- `client.json` and `owner.json` keep a sealed inbox's key `K` beside the token, mode 0600, for every client but the page. A client sends `K` in `POST /v1/key/open` alone, after a 428. When a pairing is approved, the owner client that approves it seals `K` to the public key that the pairing process sent. An environment variable, an argument list, a log line and an error message never get `K`, and `npm run check:secrets` fails a home where another file contains it.
 - An agent's answer webhook gets nothing until the person approves it on its system card. The inbox keeps the header values the agent gave, and sends them only to that webhook, never to a client or a page. The signing secret goes to the agent once.
 - The inbox makes its own VAPID key pair for Web Push and keeps the private half in its storage, never in a route, a log or the repository. Each push device belongs to the owner token that saved it, and revoking the token removes it. A push contains only the card's title and id, encrypted for the device, so the service that relays it cannot read it.
 - An invite code is the operator's secret. The hosted inbox keeps only its invite id, the first 16 hex digits of the code's SHA-256, for usage counts.
@@ -226,7 +251,7 @@ npm run typecheck        # tsgo and tsc-rs, and both must pass
 npm test                 # unit, then integration
 npm run test:cloudflare  # the Durable Object, and the hosted build on wrangler dev
 npm run check:principles # every PRINCIPLES.md link reaches a heading, and the unit tests run it too
-npm run check:secrets    # no plaintext secret file sits in a home that no live grant names
+npm run check:secrets    # no plaintext secret file sits in a home that no live grant names, and linear-key is mode 0600
 npm run storybook:build && npm run test:browser   # Playwright, after building the stories
 vale *.md                # prose rules, the same ones CI runs
 scripts/check-vale-styles.sh   # fails when a vendored style, or its ai-tells notice, is missing

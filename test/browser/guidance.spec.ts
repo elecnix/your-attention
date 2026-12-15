@@ -302,3 +302,33 @@ test('an edit whose passage another approval removed says so, and approving it c
   await expect.poll(async () => (await inbox.state()).cards.find((c) => c.id === b.id)?.closed?.outcome).toMatch(/^Not applied: edit 1/);
   expect((await inbox.agent.guidance()).version).toBe(version);
 });
+
+test('the card labels each agent with its session name and its handle', async ({ page }) => {
+  const live = inbox.listen('claude:s-mate', { harness: 'claude-code', session: 's-mate', name: 'First Mate', handle: 'cc-rustic-lark-57' });
+  await expect.poll(() => inbox.server.inbox.isOnline('claude:s-mate')).toBe(true);
+  await inbox.agent.proposeGuidance('Always attach a screenshot.', { message: 'Adds a rule.', agent: 'claude:s-mate' });
+  await inbox.open(page);
+  await expect(page.locator('.broadcast .agents .agent label').filter({ hasText: 'First Mate (cc-rustic-lark-57)' })).toHaveCount(1);
+  live.stop();
+});
+
+test('a release card lists only the changed passages, and approving applies them', async ({ page }) => {
+  const current = (await inbox.agent.guidance()).text;
+  const before = 'Write each card so the person can answer it without opening the session.';
+  const lines = current.split('\n').filter((l) => !l.startsWith("The page draws the card's title"));
+  seedStoredGuidance(lines.join('\n'), 11);
+  // What a restart does on a release with a changed default.
+  (inbox.server.inbox as unknown as { proposeReleaseGuidance(): void }).proposeReleaseGuidance();
+  await inbox.open(page);
+  const release = page.locator('.broadcast .release');
+  await expect(release).toHaveCount(1);
+  await expect(release.locator('h4')).toHaveText('Version 11');
+  await expect(release.locator('.passage-old')).toHaveText(before);
+  // The new text reads in the card's own text colour, at full size.
+  await expect(release.locator('.passage-new')).toHaveCSS('color', await page.locator('.card-title').evaluate((el) => getComputedStyle(el).color));
+  await expect(release.locator('.passage-new')).toContainText("The page draws the card's title above its text");
+  await expect(page.locator('.broadcast')).not.toContainText(lines[0]!);
+  await expect(page.locator('.guidance-diff')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Approve and send' }).click();
+  await expect.poll(async () => (await inbox.agent.guidance()).text).toBe(current);
+});
