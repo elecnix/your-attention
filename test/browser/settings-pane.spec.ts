@@ -30,10 +30,13 @@ test('the bar holds the queue, and nothing follows the Agents section at its foo
   const tail = await queue.evaluate((q) => {
     const kids = [...q.children];
     const last = kids.findLastIndex((k) => k.matches('.fold-heading'));
-    return { heading: kids[last]?.textContent ?? '', after: kids.slice(last + 1).filter((k) => !k.matches('.q, .empty')).map((k) => k.className) };
+    const rest = kids.slice(last + 1);
+    // Only that heading's rows come before the Agents section, and the section is the last child of the queue.
+    return { heading: kids[last]?.textContent ?? '', rows: rest.slice(0, -1).filter((k) => !k.matches('.q, .empty')).map((k) => k.className), end: rest.at(-1)?.className };
   });
   expect(tail.heading).toContain('Sent');
-  expect(tail.after).toEqual(['all-agents']);
+  expect(tail.rows).toEqual([]);
+  expect(tail.end).toBe('all-agents');
 });
 
 test('the gear opens the settings pane with its three rows, and Escape, the x, the gear and Back each close it', async ({ page }) => {
