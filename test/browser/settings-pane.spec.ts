@@ -174,12 +174,15 @@ test('a role=switch control is drawn as a switch, and a disabled one is dimmed',
   expect(await pane(page).getByRole('switch', { name: 'Send anonymous usage counts' }).evaluate((el) => getComputedStyle(el).marginTop)).toBe('2px');
 });
 
-test('Escape closes the pane while its select has focus', async ({ page }) => {
+test('Escape closes the pane while a select has focus, in the pane or in the queue', async ({ page }) => {
   await inbox.open(page);
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await pane(page).locator('select').focus();
-  await page.keyboard.press('Escape');
-  await expect(pane(page)).toHaveCount(0);
+  for (const select of [pane(page).locator('select'), page.locator('.queue .group-by select')]) {
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await expect(pane(page)).toHaveCount(1);
+    await select.focus();
+    await page.keyboard.press('Escape');
+    await expect(pane(page)).toHaveCount(0);
+  }
 });
 
 test('a section kicker keeps its own tracking and the weight of the pane', async ({ page }) => {
