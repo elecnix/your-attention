@@ -778,7 +778,7 @@ function plainCardRefs(text: string): string[] {
 const cardLinkFix = (id: string): string => (id.length === 16 ? `Write it as [[${id}]], which the page draws as a link to that card.` : 'Write the whole id of that card as [[id]], which the page draws as a link to it.');
 
 /** The findings of a field the page draws as Markdown. */
-function markdownLines(field: Field, repo = 'owner/repo'): string[] {
+function markdownLines(field: Field, repo?: string): string[] {
   const d = drawn(field.text);
   const lines: string[] = [];
   const asLink = (ref: string): string => `[${ref}](${prUrl(ref)})`;
@@ -787,7 +787,9 @@ function markdownLines(field: Field, repo = 'owner/repo'): string[] {
   }
   // The page cannot tell which repository a number alone belongs to, so it draws no link from it.
   for (const ref of [...new Set(d.plain.flatMap(plainNumbers))]) {
-    lines.push(`${field.name}: ${ref} shows as plain text, so the person cannot open it. Write it as a link, such as [${ref}](https://github.com/${repo}/pull/${ref.slice(1)}).`);
+    // Without the repository, the notice writes no address: an agent would copy a made-up one, and it would pass as a link.
+    const fix = repo ? `Write it as a link, such as [${ref}](https://github.com/${repo}/pull/${ref.slice(1)}).` : 'Write it as a link to that pull request or issue on GitHub.';
+    lines.push(`${field.name}: ${ref} shows as plain text, so the person cannot open it. ${fix}`);
   }
   for (const id of [...new Set(d.plain.flatMap(plainCardRefs))]) {
     lines.push(`${field.name}: card ${id} shows as plain text, so the person cannot open it. ${cardLinkFix(id)}`);
