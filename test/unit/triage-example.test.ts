@@ -967,6 +967,7 @@ describe('the example triage agent checks that every reference renders as a link
     it('asks for a link in the text when a title names a number that nothing on the card opens', () => {
       assert.deepEqual(links({ title: 'Merge #4159: one retry before paging', text: 'One retry before paging.' }), ["title: #4159 shows as plain text, in a field that draws no Markdown, and no link on the card opens it. Link that pull request or issue in the card's text."]);
       assert.deepEqual(links({ title: 'Merge #4159', text: 'See [#415](https://github.com/AcmeCo/RouteDesk/pull/415) and https://github.com/AcmeCo/RouteDesk/pull/41590.' }).length, 1, 'a link to another number does not open it');
+      assert.equal(links({ title: 'Merge #4159', text: 'Read [the notes](https://example.com/pull/4159) and [the mail](mailto:pull/4159@example.com).' }).length, 1, 'only an address shaped as owner/repo/pull/number opens a pull request');
       assert.deepEqual(links({ title: 'Close #4159?', text: 'It is [the report](https://github.com/AcmeCo/RouteDesk/issues/4159#issuecomment-1).' }), [], 'an issue link opens it');
     });
     it('leaves a link, a full reference, code, a title and other uses of a hash alone', () => {

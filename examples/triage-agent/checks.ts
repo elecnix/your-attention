@@ -862,7 +862,13 @@ export function linksCheck(card: Card, cfg: ExampleConfig): CheckReport {
   // A field that draws no Markdown, such as the title, cannot hold the link. Its number is fine when a link the page
   // draws elsewhere on the card opens that pull request or issue, and it is a dead end when none does.
   const hrefs = fields.filter((f) => f.markdown).flatMap((f) => drawn(f.text).links);
-  const opened = (ref: string): boolean => hrefs.some((href) => new RegExp(`/(?:pull|issues)/${ref.slice(1)}(?:[/?#]|$)`).test(href));
+  // A number alone names no repository, so any web address shaped as owner/repo/pull/number or owner/repo/issues/number
+  // counts, on github.com or on a company's own GitHub host.
+  const opened = (ref: string): boolean => hrefs.some((href) => {
+    let link: URL;
+    try { link = new URL(href); } catch { return false; }
+    return /^https?:$/.test(link.protocol) && new RegExp(`^/[^/]+/[^/]+/(?:pull|issues)/${ref.slice(1)}(?:/|$)`).test(link.pathname);
+  });
   for (const f of fields.filter((f) => !f.markdown)) for (const ref of plainNumbers(f.text)) {
     if (!opened(ref)) lines.push(`${f.name}: ${ref} shows as plain text, in a field that draws no Markdown, and no link on the card opens it. Link that pull request or issue in the card's text.`);
   }
