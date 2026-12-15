@@ -6,7 +6,10 @@ import { lastModified, recencyBuckets, RECENCY_GROUPS } from './recency.js';
 export const CLOSED_LABEL = { retracted: 'Retracted by agent', 'self-answered': 'Answered by agent', 'answered-in-terminal': 'Answered in the terminal', resolved: 'No longer waiting', expired: 'Expired', returned: 'Sent back to its agent', dismissed: 'Dismissed' };
 export const STATE_LABEL = { open: 'to answer', 'in-triage': 'being checked by triage', held: 'held by an extension', orphaned: 'not connected', answered: 'stored', delivered: 'delivered', read: 'read', closed: 'closed' };
 /** The ids of the sections that every Group by choice shows, so a collapsed one keeps its state across the choices. */
-export const SECTION_ID = { system: 'section: system', outbox: 'section: outbox', sent: 'section: sent' };
+export const SECTION_ID = { system: 'section: system', outbox: 'section: outbox', sent: 'section: sent', agents: 'section: agents' };
+
+/** The states the broom on the Sent heading clears. The outbox keeps its answers, since they wait for their agent. */
+export const BROOM_STATES = ['read', 'closed'];
 
 // A group's id is its kind and value, such as tag: topic: billing. The ':' and '%' of a part are escaped, because an
 // agent picks tag keys and values: without the escape, a tag named `section: outbox` would take the outbox's id.
@@ -415,6 +418,8 @@ export function buildQueue(state, groupBy, pins = [], collapsed = new Set(), opt
   const groupKey = (c) => (groupBy === 'priority' ? label(levelOf(c)) : groupBy === 'agent' ? agentName(c.agent, visible, state.presence) : bucketOf ? bucketOf(changedAt(c)) : tagKey !== null ? tagOf(c, tagKey) || `No ${tagKey}` : 'Waiting for you');
   // The cards the inbox clears: answered or closed. Search still finds them.
   const dealt = visible.filter((c) => ['closed', 'answered', 'delivered', 'read'].includes(st(c)));
+  // The cards the broom clears, which is what Sent holds but a handed-over card, since its new agent still waits on it.
+  const clearable = visible.filter((c) => BROOM_STATES.includes(st(c)));
   // The last-modified groups keep their order whatever order the cards arrived in, and a group with no card is left out.
   const byGroup = unpinned.reduce((m, c) => m.set(groupKey(c), [...(m.get(groupKey(c)) || []), c]), new Map());
   const grouped = groupBy === 'none' ? [['Waiting for you', unpinned]] : recency ? RECENCY_GROUPS.filter((name) => byGroup.has(name)).map((name) => [name, byGroup.get(name)]) : [...byGroup];
@@ -443,7 +448,7 @@ export function buildQueue(state, groupBy, pins = [], collapsed = new Set(), opt
     ...pinned.flatMap((p) => (collapsed.has(p.id) ? [] : p.items)),
     ...groups.flatMap(([, items, , id]) => (collapsed.has(id) ? [] : items)),
   ];
-  return { byId, st, levelOf, label, waiting, pending, systems, pinned, outbox, sent, tagKeys, dealt, groups, groupOf, hidden, order };
+  return { byId, st, levelOf, label, waiting, pending, systems, pinned, outbox, sent, tagKeys, dealt, clearable, groups, groupOf, hidden, order };
 }
 
 /** Whether a card that just arrived raises a notification. A card in a collapsed group raises none, unless it is at the highest

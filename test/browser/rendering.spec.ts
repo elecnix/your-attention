@@ -436,35 +436,20 @@ test('the tab icon is the ✋ emoji, with a red dot while a card waits for you',
   } finally { await own.close(); }
 });
 
-test('the queue clears answered and closed cards in one click, and keeps the waiting ones', async ({ page }) => {
-  const own = await startInbox();
-  try {
-    await own.agent.post({ id: 'cl-wait', agent: 's-clear', title: 'Keep me waiting', priority: 'now' });
-    await own.agent.post({ id: 'cl-gone', agent: 's-clear', title: 'Retract me', priority: 'later' });
-    await own.agent.close('cl-gone', 'retracted', 'Not needed.');
-    await own.open(page);
-    const button = page.locator('button.clear-dealt');
-    await expect(button).toHaveText('Clear 1 answered or closed card');
-    await button.click();
-    await expect(button).toHaveCount(0);
-    await expect(page.locator('.q', { hasText: 'Retract me' })).toHaveCount(0);
-    await expect(page.locator('.q', { hasText: 'Keep me waiting' })).toBeVisible();
-  } finally { await own.close(); }
-});
-
-test('a broom in the Sent header clears answered and closed cards, without scrolling to the bottom', async ({ page }) => {
+test('a broom in the Sent header clears read and closed cards, without scrolling to the bottom', async ({ page }) => {
   const own = await startInbox();
   try {
     await own.agent.post({ id: 'br-wait', agent: 's-broom', title: 'Still waiting here', priority: 'now' });
     await own.agent.post({ id: 'br-gone', agent: 's-broom', title: 'Closed already', priority: 'later' });
     await own.agent.close('br-gone', 'retracted', 'Not needed.');
     await own.open(page);
-    const broom = page.locator('.queue h3', { hasText: 'Sent, newest first' }).getByRole('button', { name: 'Clear 1 answered or closed card' });
+    const sent = page.locator('.queue h3', { has: page.locator('.fold-name', { hasText: /^Sent$/ }) });
+    const broom = sent.getByRole('button', { name: 'Clear 1 read or closed card' });
     await expect(broom).toBeVisible();
     await broom.click();
     await expect(page.locator('.q', { hasText: 'Closed already' })).toHaveCount(0);
     await expect(page.locator('.q', { hasText: 'Still waiting here' })).toBeVisible();
-    await expect(page.locator('.queue h3', { hasText: 'Sent, newest first' }).getByRole('button', { name: /^Clear \d+ answered or closed card/ })).toHaveCount(0);
+    await expect(sent.locator('.clear-sent')).toHaveCount(0);
   } finally { await own.close(); }
 });
 
@@ -656,7 +641,7 @@ test('the queue headers use the text color, and the cards you sent are dimmer th
   const muted = await page.evaluate(() => { const d = document.createElement('div'); d.style.color = 'var(--muted)'; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; });
   const inkRgb = await page.evaluate((v) => { const d = document.createElement('div'); d.style.color = v; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; }, ink);
   await page.locator('.focus-card').click();
-  await expect.poll(() => color(page.locator('.queue h3', { hasText: 'Sent, newest first' }))).toBe(inkRgb);
+  await expect.poll(() => color(page.locator('.queue h3', { has: page.locator('.fold-name', { hasText: /^Sent$/ }) }))).toBe(inkRgb);
   await expect.poll(() => color(page.locator('.q', { hasText: 'Already sent' }).locator('.t'))).toBe(muted);
   expect(await color(page.locator('.q', { hasText: 'Still waits' }).locator('.t'))).toBe(inkRgb);
 });

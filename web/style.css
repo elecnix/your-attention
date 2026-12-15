@@ -28,8 +28,10 @@
   }
   :root[data-theme="dark"] { color-scheme: dark; }
   * { box-sizing: border-box; }
-  /* Every drop-down and its options take the panel and ink of the theme. A rule on a class, such as Group by's, refines it. */
-  select { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; }
+  /* Every drop-down on the page has this one look, Group by's and the settings pane's alike, in the font of the row it
+     sits in. Its height is fixed, so no vertical padding: the browser centres the text in it. */
+  select { font: inherit; line-height: normal; height: 26px; padding: 0 6px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; }
+  select:focus-visible { outline: none; border-color: var(--accent); }
   option, optgroup { background: var(--panel); color: var(--ink); }
   /* The option the drop-down holds keeps a fill, mixed opaque from the accent so no white shows through it. */
   option:checked { background: color-mix(in srgb, var(--accent) 35%, var(--panel)); }
@@ -95,7 +97,13 @@
   .queue .fold-heading.sent { border-top: 1px solid var(--line); padding-top: 12px; }
   .queue .fold-heading { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid color-mix(in srgb, var(--muted) 60%, transparent); padding-bottom: 0; margin-bottom: 6px; }
   /* The whole heading toggles a group, and the triangle at the left of its name turns from right to down. */
+  /* The fold and what follows the name, such as a pinned agent's send icon, share the heading's left part, and the
+     controls after it sit at the right edge. */
+  .queue .fold-heading .fold-lead { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
   .queue .fold-heading .fold { display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0; padding: 0; border: 0; background: none; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; text-align: left; cursor: pointer; border-radius: 4px; }
+  /* A lead after the name keeps the button to its name's width, and the blank part after the lead folds the group. */
+  .queue .fold-heading .fold-lead > .fold:not(:last-child) { flex: 0 1 auto; }
+  .queue .fold-heading .fold-lead.folds { cursor: pointer; }
   .queue .fold-heading .fold:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
   .queue .fold-heading .fold-tri { font-size: calc(10px * var(--text-scale)); transform: rotate(90deg); transition: transform .18s ease; }
   .queue .fold-heading .fold[aria-expanded="false"] .fold-tri { transform: rotate(0deg); }
@@ -266,21 +274,21 @@
   .ico.dim { opacity: .35; }
   .ico path.fill { fill: currentColor; }
   .ico path.gap { stroke: var(--info-bg); stroke-width: 1.5; }
-  .ico:hover::after, .ico:focus-visible::after, button[data-tip]:hover::after, button[data-tip]:focus-visible::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); white-space: nowrap; background: var(--ink); color: var(--bg); font-size: calc(12px * var(--text-scale)); font-weight: 500; padding: 4px 8px; border-radius: 6px; z-index: 20; pointer-events: none; }
+  .ico:hover::after, .ico:focus-visible::after, button[data-tip]:hover::after, button[data-tip]:focus-visible::after, a[data-tip]:hover::after, a[data-tip]:focus-visible::after, .agent-dot[data-tip]:hover::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); white-space: nowrap; background: var(--ink); color: var(--bg); font-size: calc(12px * var(--text-scale)); font-weight: 500; padding: 4px 8px; border-radius: 6px; z-index: 20; pointer-events: none; }
   /* Alternate text keeps the bubble out of the name a screen reader reads. A browser that cannot parse that form keeps the
      plain content above and still draws the bubble, where the icons' names come from their aria-label and a button's name
      would grow by the tooltip's words. */
   @supports (content: "a" / "") {
-    .ico:hover::after, .ico:focus-visible::after, button[data-tip]:hover::after, button[data-tip]:focus-visible::after { content: attr(data-tip) / ""; }
+    .ico:hover::after, .ico:focus-visible::after, button[data-tip]:hover::after, button[data-tip]:focus-visible::after, a[data-tip]:hover::after, a[data-tip]:focus-visible::after, .agent-dot[data-tip]:hover::after { content: attr(data-tip) / ""; }
   }
   /* A button's tooltip is muted rather than inverted: it rests inside a row of card buttons, where a bubble of ink reads as
      a piece of the button. It keeps the size and the radius above, takes the panel's colour, and draws a hairline. */
-  button[data-tip]:hover::after, button[data-tip]:focus-visible::after { background: var(--panel); color: var(--muted); border: 1px solid var(--line); }
+  button[data-tip]:hover::after, button[data-tip]:focus-visible::after, a[data-tip]:hover::after, a[data-tip]:focus-visible::after, .agent-dot[data-tip]:hover::after { background: var(--panel); color: var(--muted); border: 1px solid var(--line); }
   /* A button that names a key in its tooltip sits the bubble over itself, and the wrapper the page gives it draws no box,
      so the button keeps the place it has without a tooltip. */
-  button[data-tip] { position: relative; }
+  button[data-tip], a[data-tip] { position: relative; }
   /* A tap would leave the bubble drawn, so a touch screen shows none, and the aria-label names the control there. */
-  @media (hover: none) { .ico:hover::after, .ico:focus-visible::after, button[data-tip]:hover::after, button[data-tip]:focus-visible::after { content: none; } }
+  @media (hover: none) { .ico:hover::after, .ico:focus-visible::after, button[data-tip]:hover::after, button[data-tip]:focus-visible::after, a[data-tip]:hover::after, a[data-tip]:focus-visible::after, .agent-dot[data-tip]:hover::after { content: none; } }
   .skip-tip-box { display: contents; }
   .q .ico:hover::after { left: auto; right: 0; transform: none; }
   .collapse { overflow: hidden; transition: max-height .6s ease, opacity .6s ease; }
@@ -404,7 +412,6 @@
   .late-draft-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
   .queue-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 4px 8px; }
   .group-by { display: flex; gap: 6px; align-items: center; font-size: calc(12px * var(--text-scale)); color: var(--muted); white-space: nowrap; }
-  .group-by select { font: inherit; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 2px 4px; }
   /* How triage treated the card: a hollow dot when nothing checked it, one that breathes while an extension checks it,
      filled when something did, red after a bypass. */
   /* The mark is a button: the dot, and beside it the count of pushbacks, in a target wider than the dot. */
@@ -678,7 +685,6 @@
   .resizer::after { content: ""; position: absolute; top: 0; bottom: 0; left: 5px; width: 2px; border-radius: 1px; }
   .resizer:hover::after, .resizer:focus-visible::after, .resizer.dragging::after { background: var(--accent); }
   .resizer:focus-visible { outline: none; }
-  .clear-dealt { display: block; margin: 16px 0 4px; }
   .phone, .devices-open, .templates-open, .codes-open, .bar-tip { display: inline-flex; color: var(--muted); background: none; border: 0; padding: 0; cursor: pointer; }
   .phone:hover, .phone:focus-visible, .devices-open:hover, .devices-open:focus-visible, .templates-open:hover, .templates-open:focus-visible, .codes-open:hover, .codes-open:focus-visible, .bar-tip:hover, .bar-tip:focus-visible, .bar-tip[aria-pressed="true"] { color: var(--ink); }
   /* The top bar is the page's top edge, so a tip there opens under its icon, and its right edge stays on screen. */
@@ -761,7 +767,7 @@
   .all-agents .agents-search::placeholder { color: var(--muted); }
   .all-agents .agents-search:focus-visible { outline: none; border-color: var(--accent); }
   .all-agents .agents-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-  .all-agents .agent-row { border: 1px solid transparent; border-radius: 8px; padding: 4px 6px; }
+  .all-agents .agent-row { border: 1px solid transparent; border-radius: 8px; padding: 2px 6px; }
   .all-agents .agent-row:hover, .all-agents .agent-row:focus-within { border-color: var(--line); }
   .all-agents .agent-line { display: flex; align-items: center; gap: 5px; min-width: 0; }
   .all-agents .agent-name { min-width: 0; font-size: calc(14px * var(--text-scale)); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -769,17 +775,22 @@
      says at a glance which rows a card waits for. */
   .all-agents .agent-row.offline .agent-name { color: var(--muted); }
   /* The line under the name says what presence reports, then where the session runs, cut to the column's width. */
-  .all-agents .agent-sub { display: flex; align-items: baseline; gap: 8px; min-width: 0; overflow: hidden; }
+  .all-agents .agent-dot { position: relative; flex: none; width: 8px; height: 8px; border-radius: 50%; border: 1px solid var(--muted); background: transparent; }
+  .all-agents .agent-dot.online { border-color: var(--ok); background: var(--ok); }
   /* The state gives way to an id that tells two sessions apart and to the link that opens a pane, and a state too long
      for the column ends in an ellipsis that its tooltip completes. */
-  .all-agents .agent-state { flex: 1 1 auto; min-width: 0; font-size: calc(11px * var(--text-scale)); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .all-agents .agent-id { flex: none; font-family: var(--font-code); font-size: calc(11px * var(--text-scale)); color: var(--muted); }
   /* A dot marks a connected agent, so the list reads at a glance whether a card reaches it now. */
-  .all-agents .agent-state.online { color: var(--ok); }
-  .all-agents .agent-state.online::before { content: "\25cf "; }
   .all-agents .agent-actions { display: flex; align-items: center; gap: 2px; margin-left: auto; flex: none; }
-  .all-agents .agent-send { font-size: calc(12px * var(--text-scale)); padding: 1px 7px; }
-  .all-agents .agent-sub .session-link { flex: none; margin-left: auto; font-size: calc(11px * var(--text-scale)); }
+  .all-agents .agent-actions .icon-btn, .all-agents .workspace-send { position: relative; margin: 0; width: 24px; height: 24px; flex: none; }
+  .all-agents .agent-actions .icon-btn svg, .all-agents .workspace-send svg { width: 16px; height: 16px; }
+  .all-agents .agent-actions .icon-btn[data-tip]::after { left: auto; right: 0; transform: none; }
+  /* The pane is a herdr link, drawn as the row's icon rather than as the chip a herdr link takes in a card's text. */
+  .all-agents a.agent-pane { color: var(--muted); border: 1px solid transparent; padding: 0; gap: 0; vertical-align: middle; }
+  .all-agents a.agent-pane::before { content: none; }
+  .all-agents a.agent-pane:hover, .all-agents a.agent-pane:focus-visible { color: var(--ink); border-color: var(--line); }
+  /* The dot sits at the column's left edge, so its tip opens rightward and stays inside the column. */
+  .all-agents .agent-dot[data-tip]:hover::after { left: 0; transform: none; }
   /* A pin stays dim until the row is under the pointer or focused, as the pin on a card does. */
   .all-agents .agent-actions .tag-pin { opacity: .55; }
   .all-agents .agent-row:hover .tag-pin, .all-agents .agent-row:focus-within .tag-pin, .all-agents .tag-pin.on { opacity: 1; }
@@ -793,7 +804,6 @@
   .all-agents .workspace-line { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 2px 6px; border-bottom: 1px solid var(--line); }
   .all-agents .workspace-name { flex: 1 1 auto; min-width: 0; font-size: calc(11px * var(--text-scale)); text-transform: uppercase; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .all-agents .agent-workspace.unnamed .workspace-name { font-style: italic; }
-  .all-agents .workspace-send { flex: none; font-size: calc(12px * var(--text-scale)); padding: 1px 7px; }
   .all-agents .agents-group { list-style: none; margin: 0; padding: 0 0 0 12px; display: flex; flex-direction: column; gap: 2px; }
   .all-agents .workspace-compose { margin: 4px 0 4px 12px; }
   .all-agents .workspace-recipients { margin: 0; font-size: calc(11px * var(--text-scale)); }
@@ -866,6 +876,7 @@
     /* iOS zooms the page into a field whose text is under 16px. */
     input, textarea, select { font-size: max(16px, 1em); }
     .queue select, .group-by select { min-height: 36px; font-size: 16px; }
+    .all-agents .agents-search { font-size: 16px; }
     .queue .fold-heading .fold { min-height: 36px; }
     .pin-move-btn { width: 28px; height: 28px; }
     /* A terminal screen keeps its lines, so it scrolls sideways; smaller text and padding show more of each line. The highlighter sets both inline or as important. */
