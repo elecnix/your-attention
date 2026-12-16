@@ -240,6 +240,9 @@ test('a settings address keeps the key, and opens the pane without the stored ke
   await expect.poll(() => new URL(page.url()).hash).toMatch(new RegExp(`^#settings&k=${KEY}$`));
   const settingsAddress = page.url();
   await page.evaluate(() => localStorage.clear());
+  // A new document without the stored key shows the sealed screen at the bare address, then the gear's address opens.
+  await page.goto(`${inbox.server.url}/`);
+  await expect(page.getByRole('heading', { name: 'This inbox is sealed' })).toBeVisible();
   await page.goto(settingsAddress);
   await expect(page.locator('.settings-pane')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'This inbox is sealed' })).toHaveCount(0);
