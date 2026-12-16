@@ -16,6 +16,8 @@ export interface InboxState {
   settings?: Settings;
   /** The current card guidance, which a guidance card diffs its proposal against. */
   guidance?: Guidance;
+  /** The messages the person sent that no session acknowledged, and the ones the owner closed and has not cleared. */
+  sent?: SentMessage[];
 }
 export type ShownState = CardState;
 export const CLOSED_LABEL: Record<string, string>;
@@ -24,9 +26,15 @@ export const STATE_LABEL: Record<string, string>;
 export const SECTION_ID: { system: string; outbox: string; sent: string; agents: string };
 export const BROOM_STATES: readonly string[];
 /** The broom's tip, with the read or closed cards and the answers nobody will read that it clears. */
-export function broomTip(cards: number, held: number): string;
+export function broomTip(cards: number, held: number, messages?: number): string;
 /** The tip of a closed card's row, `Cleared: <reason>` for a card the owner cleared. */
-export function closedTip(closed: { kind: string; outcome: string }): string;
+export function closedTip(closed: { kind: string; outcome?: string }): string;
+/** A message the person sent, as `state.sent` carries it. */
+export interface SentMessage { id: string; agent: string; title: string; sentAt: number; deliveredAt?: number; series?: string; held?: { at: number; why: string }; closed?: { kind: string; outcome?: string; at: number } }
+/** The icon and tip of a message the person sent, or undefined for one still on its way. */
+export function messageMark(m: SentMessage | undefined): [string, string] | undefined;
+/** The line under an entry in Sent that the owner forwarded or marked handled. */
+export function handledOutcome(closed: { kind: string; outcome?: string } | undefined): string | undefined;
 /** Whether no session will read this card's answer. */
 export function heldAnswer(card: Pick<Card, 'id'>, state: InboxState): boolean;
 /** The icon and tip of an outbox row whose answer nobody will read, or undefined for any other row. */
@@ -79,6 +87,9 @@ export interface Queue {
   clearable: Card[];
   /** The answers in the outbox that no session will read, which the broom clears with Sent. */
   held: Card[];
+  outboxMessages: SentMessage[];
+  sentMessages: SentMessage[];
+  heldMessages: SentMessage[];
   /** Each waiting group as [title, cards], with [key, value] third under a tag grouping when the group has a value, and its collapse id fourth. */
   groups: [string, Card[], [string, string] | undefined, string][];
   /** The collapse id of the group each card sits in: a pinned group, a grouped group, or a section. */

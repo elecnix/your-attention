@@ -10,7 +10,7 @@ import { parseTagsFlag } from './integrations/tags.ts';
 import { base32Encode, keyChecksum, readKey, verifyTotp } from './core/otp.ts';
 import { sealValue } from './core/sealed.ts';
 import { inboxFetch, isInboxKey, keyAddress, KeyMissing, KeyRefused, login, loginAddress, OPEN_SEALED, pairWithInbox, printedAddress, StillLocked } from './inbox-key.ts';
-import type { Option, Priority, PublicSubscription } from './core/types.ts';
+import type { Option, OutboxEntry, Priority, PublicSubscription } from './core/types.ts';
 import type { ReassignInbox } from './integrations/bellwether/watch.ts';
 import { homeDir, readHome, writePrivate } from './node/home.ts';
 import { ensureKek, OTP_KEK_FILE, readKek } from './node/otp-keys.ts';
@@ -42,6 +42,19 @@ process.on('uncaughtException', (e) => {
 function fail(message: string): never {
   console.error(message);
   process.exit(1);
+}
+
+/** One call to the inbox with the owner's token, as the owner commands make it: an agent token gets the advice to pair as
+ * owner, and any other refusal prints the inbox's own reason. */
+async function ownerCall<T>(route: string, method: 'GET' | 'POST', body?: unknown): Promise<T> {
+  const target = ownerConfig() ?? fail('This machine runs no inbox and is not paired with one as owner. Pair it as owner with `your-attention pair <url> --role owner`, or start an inbox with `your-attention start`.');
+  const headers: Record<string, string> = { authorization: `Bearer ${target.token}`, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) };
+  const res = await inboxFetch({ url: target.url, token: target.token }, route, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) }).catch(() => undefined);
+  if (!res) fail(`The inbox at ${target.url} did not answer.`);
+  const read = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (res.status === 403) fail(notOwnerAdvice(target.url));
+  if (!res.ok) fail(`The inbox refused: ${read.error ?? res.status}`);
+  return read;
 }
 
 function client(): Client {
@@ -787,13 +800,38 @@ switch (command) {
     const { values } = parseCommand(command, { args: rest, options: { states: { type: 'string' } } });
     const states = values.states?.split(',').map((s) => s.trim()).filter(Boolean);
     if (!states?.length) usageError(command, '--states takes a comma-separated list, such as --states held or --states read,closed,held');
-    const target = ownerConfig() ?? fail('This machine runs no inbox and is not paired with one as owner. Pair it as owner with `your-attention pair <url> --role owner`, or start an inbox with `your-attention start`.');
-    const res = await inboxFetch({ url: target.url, token: target.token }, '/v1/archive', { method: 'POST', headers: { authorization: `Bearer ${target.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ states }) }).catch(() => undefined);
-    if (!res) fail(`The inbox at ${target.url} did not answer.`);
-    const body = (await res.json().catch(() => ({}))) as { archived?: number; error?: string };
-    if (res.status === 403) fail(notOwnerAdvice(target.url));
-    if (!res.ok) fail(`The inbox refused: ${body.error ?? res.status}`);
+    const body = await ownerCall<{ archived?: number }>('/v1/archive', 'POST', { states });
     console.log(`Cleared ${body.archived} card${body.archived === 1 ? '' : 's'}. Search still finds them.`);
+    break;
+  }
+  case 'outbox': {
+    // The owner's outbox: what the person sent that no session acknowledged. The owner lists it, forwards an entry to a
+    // live agent, or records what became of one, all with the owner's token, so a session never reads another's messages.
+    const { values, positionals } = parseCommand(command, { args: rest, allowPositionals: true, options: { to: { type: 'string' }, note: { type: 'string' }, outcome: { type: 'string' }, json: { type: 'boolean', default: false } } });
+    const [sub = 'list', id, ...extra] = positionals;
+    if (!['list', 'forward', 'handle'].includes(sub)) usageError(command, `unknown subcommand ${sub}: outbox takes list, forward or handle`);
+    if (extra.length || (sub === 'list' && id)) usageError(command, `unexpected argument ${extra[0] ?? id}`);
+    if (sub !== 'list' && !id) usageError(command, `outbox ${sub} needs the id of the entry, which \`your-attention outbox\` lists`);
+    if (sub === 'forward' && !values.to) usageError(command, 'outbox forward needs --to, the agent the entry goes to');
+    if (sub === 'handle' && !values.outcome?.trim()) usageError(command, 'outbox handle needs --outcome, what became of the entry');
+    if (sub === 'list') {
+      const { entries } = await ownerCall<{ entries: OutboxEntry[] }>('/v1/outbox', 'GET');
+      if (values.json) { console.log(JSON.stringify(entries, null, 2)); break; }
+      if (!entries.length) { console.log('The outbox is empty: a session acknowledged everything you sent.'); break; }
+      // Each column is as wide as its widest value, so the titles line up.
+      const target = (e: OutboxEntry) => `${e.agent}${e.series ? ` (${e.series})` : ''}`;
+      const width = (f: (e: OutboxEntry) => string) => Math.max(...entries.map((e) => f(e).length));
+      const [idW, kindW, liveW, targetW] = [width((e) => e.id), width((e) => e.kind), width((e) => e.liveness), width(target)];
+      for (const e of entries) console.log(`${e.id.padEnd(idW)}  ${e.kind.padEnd(kindW)}  ${e.liveness.padEnd(liveW)}  ${target(e).padEnd(targetW)}  ${e.title}`);
+      break;
+    }
+    if (sub === 'forward') {
+      const copy = await ownerCall<{ id: string; agent: string }>(`/v1/outbox/${encodeURIComponent(id ?? '')}/forward`, 'POST', { to: values.to, ...(values.note ? { note: values.note } : {}) });
+      console.log(`Forwarded ${id} to ${copy.agent} as ${copy.id}, and closed ${id} as forwarded.`);
+      break;
+    }
+    await ownerCall(`/v1/outbox/${encodeURIComponent(id ?? '')}/handle`, 'POST', { outcome: values.outcome });
+    console.log(`Marked ${id} handled. It moves from Outbox to Sent with your outcome.`);
     break;
   }
   case 'clear':

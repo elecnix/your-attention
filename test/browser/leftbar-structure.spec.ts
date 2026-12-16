@@ -51,7 +51,7 @@ test('Outbox and Sent read one word each, and their tips say what they hold', as
   const sent = queue(page).locator('h3', { hasText: 'Sent' });
   await expect(outbox.locator('.fold-name')).toHaveText('Outbox');
   await expect(sent.locator('.fold-name')).toHaveText('Sent');
-  await expect(outbox.locator('.fold')).toHaveAttribute('data-tip', 'Answered, not read by the agent yet');
+  await expect(outbox.locator('.fold')).toHaveAttribute('data-tip', 'Answered or sent, not read by the agent yet');
   await expect(sent.locator('.fold')).toHaveAttribute('data-tip', 'Newest first');
 });
 

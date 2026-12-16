@@ -67,6 +67,8 @@ test/browser/      Playwright on the page, two people in two browser contexts, a
 | `open` | its agent retires, and no ancestor runs | `orphaned` |
 | `orphaned`, or `answered` with a held answer | the next run of its series connects with the same credential | `open`, or `delivered` once that run takes the answer |
 | `answered` with a held answer | the owner clears it: the broom, or `your-attention archive --states held` | `closed`, as `cleared` |
+| `answered` or `delivered` | the owner marks it handled with an outcome: `your-attention outbox handle` | `closed`, as `cleared` with that outcome |
+| `answered` or `delivered` | the owner forwards it to a live agent: `your-attention outbox forward` | `closed`, as `forwarded` |
 
 `orphaned` reads a card in `open` whose agent has been offline for an hour, or whose agent retired with no living ancestor, and another session may then claim it. A closed stream doesn't move a card. A retirement that Bellwether reports moves it, and so does the next run of its series once the run that posted it has been gone an hour or retired with no living ancestor ([SPEC.md](SPEC.md#a-card-whose-agent-retired), [SPEC.md](SPEC.md#a-recurring-jobs-series)).
 
