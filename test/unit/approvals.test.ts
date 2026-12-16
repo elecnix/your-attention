@@ -230,8 +230,8 @@ describe('the send rule', () => {
     const card = { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval] } as never;
     const said = (a: Record<string, unknown>) => describeAnswer(card, a as never);
     assert.match(said({ values: { approval_0: true }, approvalResults: [{ sentAt: Date.UTC(2026, 11, 12, 7, 12) }] }), /Approval 1 for pane w6P:p2: approved, and your sentence was typed into the pane at 07:12 UTC\.$/m);
-    assert.match(said({ values: { approval_0: true }, approvalResults: [{ error: 'the input box holds a draft' }] }), /but not sent: the inbox could not type it\./);
-    assert.match(said({ values: { approval_0: true }, approvalResults: [{ sendingAt: 1793760000000 }] }), /typing it into the pane now/);
+    assert.match(said({ values: { approval_0: true }, approvalResults: [{ error: 'the input box holds a draft' }] }), /but not sent: it could not be typed\./);
+    assert.match(said({ values: { approval_0: true }, approvalResults: [{ sendingAt: 1793760000000 }] }), /being typed into the pane now/);
     assert.doesNotMatch(said({ values: { approval_0: true }, approvalResults: [{ sendingAt: 1793760000000 }] }), /recorded no send/);
     assert.match(said({ values: { approval_0: true } }), /recorded no send/);
     assert.match(said({ values: { approval_0: false } }), /not approved/);
@@ -244,8 +244,8 @@ describe('the send rule', () => {
     // A failure of herdr itself quotes the command it ran, sentence included.
     const outcomes = [
       [{ values: { approval_0: true }, approvalResults: [{ sentAt }] }, 'approved, and your sentence was typed into the pane at 07:12 UTC'],
-      [{ values: { approval_0: true }, approvalResults: [{ error: `Command failed: herdr agent prompt w6P:p2 ${approval.text} ${label}` }] }, 'approved, but not sent: the inbox could not type it'],
-      [{ values: { approval_0: true }, approvalResults: [{ sendingAt: sentAt }] }, 'approved, and the inbox is typing it into the pane now'],
+      [{ values: { approval_0: true }, approvalResults: [{ error: `Command failed: herdr agent prompt w6P:p2 ${approval.text} ${label}` }] }, 'approved, but not sent: it could not be typed'],
+      [{ values: { approval_0: true }, approvalResults: [{ sendingAt: sentAt }] }, 'approved, and it is being typed into the pane now'],
       [{ values: { approval_0: true } }, 'approved, but the inbox recorded no send'],
       [{ values: { approval_0: false } }, 'not approved'],
       [{ values: {}, late: { kind: 'retracted', outcome: 'Done.', at: sentAt } }, 'not sent, because the card was closed when the person answered'],
@@ -262,8 +262,8 @@ describe('the send rule', () => {
     const failures = [
       ['no-pane', 'no pane'],
       ['busy', 'the input box held text'],
-      ['wrong-harness', 'the inbox could not read the input box of that pane'],
-      ['error', 'the inbox could not type it'],
+      ['wrong-harness', 'the input box of that pane could not be read'],
+      ['error', 'it could not be typed'],
     ] as const;
     for (const [reason, clause] of failures) {
       const message = 'Command failed: herdr agent prompt w6P:p2 Yes,  push the tag';

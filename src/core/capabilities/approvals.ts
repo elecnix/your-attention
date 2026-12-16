@@ -24,9 +24,9 @@ const CHANGED = 'the card changed after you answered it: answer it again to send
  * result. */
 const CLAUSES: Record<TypeFailure, string> = {
   'no-pane': 'no pane',
-  'wrong-harness': 'the inbox could not read the input box of that pane',
+  'wrong-harness': 'the input box of that pane could not be read',
   busy: 'the input box held text',
-  error: 'the inbox could not type it',
+  error: 'it could not be typed',
   uncertain: 'it may or may not have been typed, so check the pane',
   refused: 'the machine that types it refused the approval',
   expired: 'it was not typed, because it never reached the machine',
@@ -286,7 +286,7 @@ export const approvals: Capability = {
       : !answer.values[field] ? 'not approved'
       : r && 'sentAt' in r ? `approved, and your sentence was typed into the pane at ${new Date(r.sentAt).toISOString().slice(11, 16)} UTC`
       : r && 'error' in r ? (r.reason === 'uncertain' ? `approved, and ${CLAUSES.uncertain}` : `approved, but not sent: ${failure(r)}`)
-      : r && 'sendingAt' in r ? 'approved, and the inbox is typing it into the pane now'
+      : r && 'sendingAt' in r ? 'approved, and it is being typed into the pane now'
       : 'approved, but the inbox recorded no send';
     return `Approval ${i + 1} for pane ${a.pane}: ${done}.`;
   },
