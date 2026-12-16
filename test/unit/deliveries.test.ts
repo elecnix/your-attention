@@ -290,7 +290,9 @@ describe('what the carrier reports', () => {
     await t.c.conn.message(JSON.stringify({ type: 'type-failed', id: t.id, reason: 'made-up', detail: 'x' }));
     assert.equal(t.c.ws.of('error').length, 1);
     assert.deepEqual(t.answers(), [], 'the answer is still held');
-    assert.equal(results(stored(t)!).every((r) => r && 'sendingAt' in r), true);
+    const held = results(stored(t)!);
+    assert.equal(held.length, 1, 'the answer still carries its one approval result');
+    assert.ok(held[0] && 'sendingAt' in held[0] && 'claim' in held[0], 'and its claim still waits');
   });
 
   it('ends a record that still reads stored when its own carrier reports it, and refuses another spawner\'s report of it', async () => {
