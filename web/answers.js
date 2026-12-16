@@ -583,7 +583,7 @@ const BLOCK_WORDS = { heading: 'in a heading', list: 'in a list', code: 'in a co
  * column of a table. */
 export function placeWords(where) {
   // Only the object's own keys are parts of a card: an ID such as toString names a field, not an inherited member.
-  const parts = [Object.hasOwn(FIELD_WORDS, where.field) ? FIELD_WORDS[where.field] : `field [${where.field}]`];
+  const parts = [where.file !== undefined ? `the attached file "${where.file}"` : Object.hasOwn(FIELD_WORDS, where.field) ? FIELD_WORDS[where.field] : `field [${where.field}]`];
   if (where.under) parts.push(`under "${where.under}"`);
   if (where.kind === 'table') {
     // A selection that starts in the header row has no row of its own, and may end in one below it.
@@ -600,7 +600,8 @@ export function placeWords(where) {
  * place, when the page sent one, then the quote in its context, then what the person said. A line break inside it starts
  * an indented line, so the remark stays one item of the answer. */
 export function remarkLine(c) {
-  const head = c.where ? `Comment on ${placeWords(c.where)}, on "${anchoredQuote(c)}"` : `Comment on "${anchoredQuote(c)}"`;
+  // A remark in an attached file reads "in the attached file", since the file is a place the agent opens, not a part of the card.
+  const head = c.where ? `Comment ${c.where.file !== undefined ? 'in' : 'on'} ${placeWords(c.where)}, on "${anchoredQuote(c)}"` : `Comment on "${anchoredQuote(c)}"`;
   return `${head}: ${String(c.text)}`.split('\n').join('\n  ');
 }
 
