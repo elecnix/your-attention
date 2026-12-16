@@ -35,7 +35,7 @@ export interface Deliverer {
 
 export interface DelivererOptions {
   /** The key pair and the one passkey this carrier believes, or none until the person pins one. */
-  pins: CarrierPins | undefined | (() => CarrierPins | undefined);
+  pins: CarrierPins | undefined | (() => CarrierPins | undefined | Promise<CarrierPins | undefined>);
   nonces: Nonces;
   typer: PaneTyper;
   journal: Journal;
@@ -57,7 +57,7 @@ export function deliverer(opts: DelivererOptions): Deliverer {
       const { id, card, version, index, pane } = frame;
       const failed = (reason: TypeFailure, detail: string): TypeOutcome => ({ type: 'type-failed', id, reason, detail });
       if (opts.journal.read(id)) return typing.type({ id, card, version, index, pane, text: '' });
-      const pins = typeof opts.pins === 'function' ? opts.pins() : opts.pins;
+      const pins = typeof opts.pins === 'function' ? await opts.pins() : opts.pins;
       if (!pins) return failed('refused', 'this carrier has no passkey pinned: pin one with trust here first');
       let payload;
       try {

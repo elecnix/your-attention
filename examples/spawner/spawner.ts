@@ -13,6 +13,9 @@
 //
 // With --carrier it also pairs to type approved sentences (SPEC.md, "Enrolling a carrier"). carrier.json holds its
 // private key and the passkey it believes, mode 0600. `run` keeps what the inbox offers, and only `trust` pins it.
+// Once a passkey is pinned, `run` answers each `type` frame of the inbox (SPEC.md, "Delivering to a carrier"): it keeps
+// typed.jsonl, the journal of what it typed, and nonces.jsonl, the nonces it took, both mode 0600 beside carrier.json.
+// It types into a herdr pane through HERDR_BIN_PATH, and only a sentence that the pinned passkey signed for this carrier.
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -21,10 +24,15 @@ import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { promisify } from 'node:util';
 import WebSocket from 'ws';
+import type { CarrierPins } from '../../src/core/approval-payload.ts';
 import { carrierFingerprint, confirmOffer, offerFingerprint, pageSigned, receiveOffer, type CarrierTrust } from '../../src/core/carrier-enroll.ts';
-import { newSealKeys } from '../../src/core/sealed.ts';
+import { deliverer, parseTypeFrame, type Deliverer } from '../../src/core/delivery.ts';
+import { importSealKey, newSealKeys } from '../../src/core/sealed.ts';
 import type { StartFrame } from '../../src/core/types.ts';
 import { claudeConfigDir } from '../../src/integrations/claude/config-dir.ts';
+import { herdrTyper } from '../../src/integrations/herdr/approve.ts';
+import { fileNonces } from '../../src/node/nonces.ts';
+import { fileJournal } from '../../src/node/typing.ts';
 
 const execFileP = promisify(execFile);
 
@@ -183,6 +191,25 @@ function offered(frame: unknown): void {
   try { writePrivate(CARRIER, { ...kept, trust: receiveOffer(kept.trust, frame, (line) => console.error(line)) }); } catch (e) { console.error(`could not keep a passkey offer: ${(e as Error).message}`); }
 }
 
+/** What this carrier does with a `type` frame. The pins are read each time, since `trust` pins in another process, and
+ * the private key is imported once. Both journal and nonces are files, so a restart forgets neither. The journal is never
+ * pruned here: a line stays as long as the inbox may send the id again, and a reference carrier keeps them all. */
+function typing(): Deliverer {
+  let key: CryptoKey | undefined;
+  return deliverer({
+    pins: async (): Promise<CarrierPins | undefined> => {
+      const kept = carrier();
+      if (!kept?.trust.pinned) return undefined;
+      key ??= await importSealKey(kept.key.privateKey);
+      return { privateKey: key, publicKey: kept.key.publicKey, passkey: kept.trust.pinned };
+    },
+    nonces: fileNonces(path.join(HOME, 'nonces.jsonl')),
+    typer: herdrTyper(),
+    journal: fileJournal(path.join(HOME, 'typed.jsonl')),
+    log: (line) => console.error(line),
+  });
+}
+
 /** Show the offered passkey's fingerprint, and pin it once the person says the page shows the same one. */
 async function trust(): Promise<void> {
   const kept = carrier();
@@ -229,6 +256,7 @@ function machine(config: Config): StartDeps {
 function serve(config: Config): void {
   const deps = machine(config);
   const instance = randomBytes(8).toString('hex');
+  let deliveries: Deliverer | undefined;
   let wait = 1000;
   const connect = (): void => {
     const url = `${config.url.replace(/^http/, 'ws').replace(/\/$/, '')}/v1/ws?spawner=${encodeURIComponent(config.id)}`;
@@ -237,7 +265,9 @@ function serve(config: Config): void {
     const send = (s: unknown): void => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(s)); };
     ws.on('open', () => {
       wait = 1000;
-      send({ type: 'spawner-hello', protocol: 1, self: deps.self, hosts: deps.hosts, harnesses: deps.harnesses, capabilities: ['resume'], instance });
+      // A carrier says `type`, and which passkey it pinned, so the page asks only for that one.
+      const kept = carrier();
+      send({ type: 'spawner-hello', protocol: 1, self: deps.self, hosts: deps.hosts, harnesses: deps.harnesses, capabilities: kept ? ['resume', 'type'] : ['resume'], ...(kept?.trust.pinned ? { passkey: kept.trust.pinned.credential } : {}), instance });
       // The requests this spawner has on record, so the inbox sends again only the ones it no longer knows.
       const records = readJson<Record<string, { id: string; steps: Step[] }>>(path.join(HOME, 'starts.json'), {});
       const requests = Object.values(records).slice(-500).map((r) => ({ id: r.id, state: String(r.steps.at(-1)?.type ?? '').replace(/^start-/, '') }));
@@ -249,6 +279,13 @@ function serve(config: Config): void {
       let frame: { type?: string } & Partial<Omit<StartFrame, 'type'>>;
       try { frame = JSON.parse(String(data)) as typeof frame; } catch { return; }
       if (frame.type === 'passkey-offer') offered(frame);
+      else if (frame.type === 'type') {
+        const request = parseTypeFrame(frame);
+        if (!request) { console.error('ignored a type frame that lacks a field'); return; }
+        // The id is reported by the outcome, which a carrier that never paired as one still gives.
+        (carrier() ? (deliveries ??= typing()).handle(request) : Promise.resolve({ type: 'type-failed' as const, id: request.id, reason: 'refused' as const, detail: 'this spawner did not pair with --carrier' }))
+          .then(send, (e: unknown) => send({ type: 'type-failed', id: request.id, reason: 'error', detail: (e as Error).message.slice(0, 300) }));
+      }
       else if (frame.type === 'start') handleStart(frame as StartFrame, deps, send).catch((e: unknown) => console.error(`start ${String(frame.id)}: ${(e as Error).message}`));
       else if (frame.type === 'error') console.error(`inbox: ${String((frame as { error?: unknown }).error)}`);
     });
