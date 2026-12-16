@@ -81,8 +81,6 @@ export function notify(title, body, id) {
 }
 
 export const ICONS = {
-  // Lucide's lock: the mark of a sealed inbox.
-  lock: ['M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z', 'M7 11V7a5 5 0 0 1 10 0v4'],
   // Lucide's key: a secret field shows it at its left.
   key: ['m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4', 'm21 2-9.6 9.6', 'M13 15.5a5.5 5.5 0 1 1-11 0a5.5 5.5 0 1 1 11 0'],
   // Lucide's brush-cleaning.
