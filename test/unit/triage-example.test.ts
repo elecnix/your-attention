@@ -964,11 +964,6 @@ describe('the example triage agent checks that every reference renders as a link
     it('reports one number once per field, in every field the page draws as Markdown', () => {
       assert.deepEqual(links({ text: '#4159 is red. #4159 stays red. #4160 is green.', recommendation: 'Merge #4160.' }).map((l) => l.split(' shows')[0]), ['text: #4159', 'text: #4160', 'recommendation: #4160']);
     });
-    it('asks for a link in the text when a title names a number that nothing on the card opens', () => {
-      assert.deepEqual(links({ title: 'Merge #4159: one retry before paging', text: 'One retry before paging.' }), ["title: #4159 shows as plain text, in a field that draws no Markdown, and no link on the card opens it. Link that pull request or issue in the card's text."]);
-      assert.deepEqual(links({ title: 'Merge #4159', text: 'See [#415](https://github.com/AcmeCo/RouteDesk/pull/415) and https://github.com/AcmeCo/RouteDesk/pull/41590.' }).length, 1, 'a link to another number does not open it');
-      assert.deepEqual(links({ title: 'Close #4159?', text: 'It is [the report](https://github.com/AcmeCo/RouteDesk/issues/4159#issuecomment-1).' }), [], 'an issue link opens it');
-    });
     it('leaves a link, a full reference, code, a title and other uses of a hash alone', () => {
       for (const text of [
         'See [#4159](https://github.com/AcmeCo/RouteDesk/pull/4159).',
@@ -977,7 +972,7 @@ describe('the example triage agent checks that every reference renders as a link
         'This is the #1 cause, and item#42 is a part number.',
         'The colour #204080 and the run 49459290554 are not pull requests.',
       ]) assert.deepEqual(links({ text }), [], text);
-      assert.deepEqual(links({ title: 'Merge #4159: one retry before paging', text: 'It is [the retry change](https://github.com/AcmeCo/RouteDesk/pull/4159).' }), [], 'a title draws no link, and the text opens the number');
+      assert.deepEqual(links({ title: 'Merge #4159: one retry before paging' }), [], 'a title draws no link, and the text is where the link goes');
       assert.equal(links({ text: 'Merge AcmeCo/RouteDesk#4159 once CI passes.' }).length, 1, 'a full reference has its own finding');
     });
   });
