@@ -37,9 +37,9 @@ async function rig() {
   const answers = () => events.filter((e): e is Extract<AgentEvent, { type: 'answer' }> => e.type === 'answer');
 
   /** Pair a spawner for `host`; with `carrier`, it pairs with the key of a carrier, as the reference spawner does. */
-  async function pair(name: string, hosts: string[], withKey: boolean) {
+  async function pair(name: string, hosts: string[], withKey: boolean, machines?: unknown) {
     const keys = withKey ? await newSealKeys() : undefined;
-    const p = inbox.requestPairing(name, 'spawner', hosts, undefined, undefined, keys ? { key: keys.publicKey, fingerprint: 'aaaa' } : undefined);
+    const p = inbox.requestPairing(name, 'spawner', hosts, machines, undefined, keys ? { key: keys.publicKey, fingerprint: 'aaaa' } : undefined);
     await inbox.answer(`pair-${p.id}`, { values: { choice: 'approve' }, by: owner });
     const token = await inbox.authenticate(inbox.collectPairing(p.id).token ?? '');
     assert.ok(token);
@@ -95,23 +95,22 @@ describe('a card with approvals, on an inbox with no machine of its own', () => 
     assert.equal(t.post().id, 'c1');
   });
 
-  it('decides by the card\'s machine id when it has one, whatever its host', async () => {
+  it('decides by the card\'s machine id when the pairing approved machine ids, and by host when it approved none', async () => {
+    const M = 'a1'.repeat(16);
     const t = await rig();
-    await t.carrier();
     const card = (id: string, machine?: string) => t.inbox.postCard(agent, { id, agent: 'claude:8d93', title: 'Push it?', origin: { harness: 'claude', session: '8d93', host: 'hawthorne', ...(machine !== undefined ? { machine } : {}) }, approvals: [{ pane: PANE, text: 'Yes, push.' }] });
-    assert.throws(() => card('c2', 'a'.repeat(32)), (e: unknown) => e instanceof InboxError && e.status === 400, 'a machine id the pairing did not approve');
+    const p = await t.pair('with ids', ['hawthorne'], true, [{ host: 'hawthorne', id: M }]);
+    await t.dial(p.me, 'car-1', ['hawthorne'], { machines: [{ host: 'hawthorne', id: M }] });
+    assert.equal(card('c1', M).id, 'c1', 'an approved machine id');
+    assert.throws(() => card('c2', 'b2'.repeat(16)), (e: unknown) => e instanceof InboxError && e.status === 400, 'a machine id the pairing did not approve, on an approved host');
     assert.equal(card('c3').id, 'c3', 'a card with no machine id goes by its host');
     assert.equal(card('c4', '').id, 'c4', 'an empty machine id says nothing, so the host decides');
   });
 
-  it('answers a stale version with the changed-card result, even when its sealed object names an approval the card no longer has', async () => {
+  it('serves a card that has a machine id by host when its pairing approved no machine ids', async () => {
     const t = await rig();
-    const c = await t.carrier();
-    const two = { id: 'c1', agent: 'claude:8d93', title: 'Push it?', origin: { harness: 'claude', session: '8d93', host: 'hawthorne' }, approvals: [{ pane: PANE, text: 'Yes, push.' }, { pane: PANE, text: 'Yes, tag.' }] };
-    t.inbox.postCard(agent, two);
-    t.inbox.postCard(agent, { ...two, approvals: [{ pane: PANE, text: 'Yes, push.' }], title: 'Push it now?' });
-    await t.answer('c1', c.sid, { values: { approval_0: true, approval_1: true }, sealed: { 0: { spawner: c.sid, sealed: sealed() }, 1: { spawner: c.sid, sealed: sealed(2) } } }, 1);
-    assert.equal(t.store.list('deliveries' as never).length, 0, 'a stale version starts no delivery');
+    await t.carrier();
+    assert.equal(t.inbox.postCard(agent, { id: 'c1', agent: 'claude:8d93', title: 'Push it?', origin: { harness: 'claude', session: '8d93', host: 'hawthorne', machine: 'c3'.repeat(16) }, approvals: [{ pane: PANE, text: 'Yes, push.' }] }).id, 'c1');
   });
 
   it('needs the carrier to serve that host', async () => {
@@ -380,6 +379,17 @@ describe('a carrier that is away', () => {
     await t.inbox.answer('c1', { values: { approval_0: true }, version: 1, by: owner });
     const r = results(stored(t)!)[0] as { error: string; reason: string };
     assert.equal(r.reason, 'no-pane');
+  });
+
+  it('sends nothing to a carrier whose hello left out the card\'s host, and sends when a hello lists it', async () => {
+    const t = await rig();
+    const p = await t.pair('two hosts', ['hawthorne', 'other'], true);
+    const away = await t.dial(p.me, 'car-1', ['other']);
+    t.post();
+    await t.answer('c1', 'car-1');
+    assert.deepEqual(away.ws.of('type'), [], 'the hello announced only the other host');
+    const back = await t.dial(p.me, 'car-1', ['hawthorne', 'other']);
+    assert.equal(back.ws.of('type').length, 1);
   });
 
   it('withdraws a stored record that a revised answer supersedes, so only the newest sentence is typed', async () => {

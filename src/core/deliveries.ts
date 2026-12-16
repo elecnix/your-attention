@@ -49,7 +49,7 @@ export class Deliveries {
         if (!this.store.get<DeliveryRecord>('deliveries', id)) {
           // An earlier claim of this approval that no socket took is superseded by this one, and is not typed.
           for (const old of this.store.list<DeliveryRecord>('deliveries')) if (old.card === card && old.index === index && old.state === 'stored') this.store.delete('deliveries', old.id);
-          const record: DeliveryRecord = { id, card, version, index, pane, claim: claimOf(id), spawner: delivery.spawner, sealed: delivery.sealed, state: 'stored', createdAt: this.now() };
+          const record: DeliveryRecord = { id, card, version, index, pane, claim: claimOf(id), spawner: delivery.spawner, sealed: delivery.sealed, ...(request.origin ? { origin: { ...(typeof request.origin.host === 'string' ? { host: request.origin.host } : {}), ...(typeof request.origin.machine === 'string' ? { machine: request.origin.machine } : {}) } } : {}), state: 'stored', createdAt: this.now() };
           this.store.put('deliveries', id, record);
           this.send(record);
         }
@@ -69,6 +69,8 @@ export class Deliveries {
   /** Put a record on its carrier's socket when one is open. */
   private send(record: DeliveryRecord): void {
     const { id, card, version, index, pane, sealed } = record;
+    // A carrier whose last hello left out the card's machine waits, as a start request does.
+    if (!this.spawners.carriers(record.origin).some((c) => c.row.id === record.spawner && c.connected)) return;
     if (!this.spawners.sendTo(record.spawner, { type: 'type', id, card, version, index, pane, sealed })) return;
     if (record.state === 'stored') this.store.put<DeliveryRecord>('deliveries', id, { ...record, state: 'sent' });
   }

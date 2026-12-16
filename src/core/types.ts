@@ -1122,6 +1122,8 @@ export interface DeliveryRecord {
   /** The spawner id of the carrier the page sealed it to. */
   spawner: string;
   sealed: Sealed;
+  /** The card's host and machine id, which say whether the carrier's last hello announced the machine. */
+  origin?: { host?: string; machine?: string };
   /** `stored` has not been put on a socket, and `sent` has been, so the carrier may have typed it. */
   state: 'stored' | 'sent';
   createdAt: number;
