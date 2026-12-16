@@ -20,11 +20,14 @@ test('the laptop page offers usage counts, which stay off until the person turns
   await notice.getByRole('button', { name: 'Turn usage counts on' }).click();
   await expect(notice).toBeHidden();
   expect(await status()).toMatchObject({ enabled: true, notified: true });
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
   const toggle = page.getByRole('switch', { name: 'Send anonymous usage counts' });
   await expect(toggle).toBeChecked();
   await toggle.uncheck();
   await expect.poll(async () => (await status()).enabled).toBe(false);
+  // The address keeps #settings, so the reload opens the pane again.
   await page.reload();
   await expect(page.locator('.usage-notice')).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Settings' })).toBeVisible();
   await expect(page.getByRole('switch', { name: 'Send anonymous usage counts' })).not.toBeChecked();
 });

@@ -114,7 +114,8 @@ test('the resume setting off says the answer waits, and takes the command away',
   await page.locator('.q', { hasText: 'Rotate the key?' }).click();
   const line = page.locator('.focus-card .start-line');
   await expect(line.getByRole('button', { name: 'Start this session' })).toHaveCount(1);
-  await page.getByLabel('Start a session with no connection:').selectOption('off');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByLabel('Start a session with no connection').selectOption('off');
   await expect.poll(() => inbox.server.inbox.settings().resume).toBe('off');
   await page.reload();
   await page.locator('.q', { hasText: 'Rotate the key?' }).click();

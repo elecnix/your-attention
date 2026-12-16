@@ -550,6 +550,9 @@ function waitingSent(s: SentCard): boolean {
 /** What a card link shows of its target: its state, how it closed, and when the person answered or the card closed.
  * The outcome text of a close and the person's draft stay out, since a link only says which way the card ended. */
 export interface LinkOutcome { state: CardState; kind?: CloseKind; at?: number }
+/** The states `POST /v1/archive` clears, and the ones its `states` field may name. */
+export const CLEARABLE_STATES: readonly string[] = ['closed', 'answered', 'delivered', 'read'];
+
 export interface LinkedCard { title: string; preview?: string; archivedAt?: number; outcome: LinkOutcome }
 
 export function linkOutcome(card: Pick<Card, 'closed' | 'triage'>, answer: Pick<Answer, 'savedAt' | 'readAt' | 'deliveredAt'> | undefined): LinkOutcome {
@@ -5449,17 +5452,22 @@ export class Inbox {
     }
   }
 
-  /** Everything a page needs to draw the inbox. */
-  /** Clear the cards you dealt with: answered, retracted or closed. Search still finds them. */
-  archive(caller: Caller): { archived: number } {
+  /**
+   * Clear the cards you dealt with: answered, retracted or closed. Search still finds them. `states` narrows it to some
+   * of those states, as the page's broom clears what Sent shows and leaves the outbox's answers waiting for their agents.
+   */
+  archive(caller: Caller, states: readonly string[] = CLEARABLE_STATES): { archived: number } {
     if (caller.role !== 'owner') throw new InboxError(403, 'only the owner clears the inbox');
+    if (!states.length || states.some((s) => !CLEARABLE_STATES.includes(s))) {
+      throw new InboxError(400, `states lists what to clear, from ${CLEARABLE_STATES.join(', ')}`);
+    }
     const now = this.now();
     let archived = 0;
     for (const card of this.store.list<Card>('cards')) {
       if (card.archivedAt) continue;
       const answer = this.store.get<Answer>('answers', card.id);
       const s = cardState(card, answer);
-      if (!['closed', 'answered', 'delivered', 'read'].includes(s)) continue;
+      if (!states.includes(s)) continue;
       this.store.put('cards', card.id, { ...card, archivedAt: now });
       archived++;
     }

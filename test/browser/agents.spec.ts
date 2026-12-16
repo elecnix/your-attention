@@ -1,5 +1,5 @@
-// The Agents section of the queue: the agents an inbox knows, folded away by default, with the search, the send and
-// the pin each row carries. Expanded with an empty search it lists the agents online now, and the search reads every
+// The Agents section at the foot of the queue: the agents an inbox knows, open by default, with the search, and the
+// dot, the send, the pane and the pin each one-line row carries. Expanded with an empty search it lists the agents online now, and the search reads every
 // agent, offline ones included. The panel that hid the list behind a dialog is gone, so these tests read the column.
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { cardEvents } from '../unit/fixture.ts';
@@ -16,16 +16,17 @@ const rows = (page: Page) => section(page).locator('.agent-row');
 const row = (page: Page, name: string) => rows(page).filter({ hasText: name });
 const search = (page: Page) => section(page).getByRole('searchbox', { name: 'Search the agents' });
 const message = (page: Page) => section(page).getByRole('textbox', { name: 'Message', exact: true });
+/** The dot of a row, whose tip says what presence reports: connected now, or when the inbox last saw the agent. */
+const dot = (page: Page, name: string) => row(page, name).locator('.agent-dot');
 
-/** The section, opened, since every test that reads a row clicks its fold first. */
+/** The section, which opens by default on a device that never folded it. */
 async function expand(page: Page): Promise<Locator> {
   await inbox.open(page);
-  await fold(page).click();
   await expect(fold(page)).toHaveAttribute('aria-expanded', 'true');
   return section(page);
 }
 
-test('says Agents on its folded line, opens into the agents that are online now, and finds an offline one through the search', async ({ page }) => {
+test('says Agents on its line, opens on the agents that are online now, and finds an offline one through the search', async ({ page }) => {
   // Many agents, few of them connected: a card from each session names it, and two sessions hold a connection open.
   await inbox.agent.post({ agent: 'claude:s1', title: 'Deploy the preview?', origin: { harness: 'claude-code', name: 'storage', cwd: '/home/nicolas/Source/acme/api' } });
   await inbox.agent.post({ agent: 'pi:away', title: 'Which region first?', origin: { harness: 'pi', name: 'release' } });
@@ -36,32 +37,29 @@ test('says Agents on its folded line, opens into the agents that are online now,
   await expect.poll(() => inbox.server.inbox.isOnline('pi:solo')).toBe(true);
   await inbox.open(page);
 
-  // Folded by default: the column shows the section's name and none of its rows.
+  // Open by default, below the cards: the column shows the section's name and its rows.
   await expect(fold(page)).toBeVisible();
-  await expect(fold(page)).toHaveAttribute('aria-expanded', 'false');
+  await expect(fold(page)).toHaveAttribute('aria-expanded', 'true');
   await expect(section(page)).toContainText('Agents');
   await expect(section(page)).not.toContainText('All agents');
-  await expect(rows(page)).toHaveCount(0);
-  // The card in the queue still reads above the section's own line.
   await expect(page.locator('.queue .q', { hasText: 'Deploy the preview?' })).toBeVisible();
 
-  await fold(page).click();
   // Only the connected sessions, each exactly once: the cards of the agents away leave no row.
   await expect(rows(page)).toHaveCount(2);
   const ids = await rows(page).evaluateAll((els) => els.map((el) => el.getAttribute('data-agent')));
   expect(ids.sort()).toEqual(['claude:s1', 'pi:solo']);
-  await expect(row(page, 'storage')).toContainText('Connected now');
+  await expect(dot(page, 'storage')).toHaveAttribute('data-tip', /Connected now/);
   await expect(rows(page).filter({ hasText: 'release' })).toHaveCount(0);
 
   // The search reads every agent the inbox knows, so an offline session is still findable, and its row reads offline.
   await search(page).fill('release');
   await expect(rows(page)).toHaveCount(1);
-  await expect(row(page, 'release')).toContainText('Never connected');
+  await expect(dot(page, 'release')).toHaveAttribute('data-tip', /Never connected/);
   await expect(row(page, 'release')).toHaveClass(/offline/);
-  // An offline row's name takes the muted color the state line uses, so the results say which rows a card waits for.
+  // An offline row's name takes the muted color of its dot's ring, so the results say which rows a card waits for.
   const colors = await row(page, 'release').evaluate((el) => [
     getComputedStyle(el.querySelector('.agent-name') as Element).color,
-    getComputedStyle(el.querySelector('.agent-state') as Element).color,
+    getComputedStyle(el.querySelector('.agent-dot') as Element).borderTopColor,
   ]);
   expect(colors[0]).toBe(colors[1]);
 
@@ -91,7 +89,7 @@ test('filters the rows from the field in its header, reads an offline agent thro
   // The search reaches an agent that is not online, which an empty field leaves out.
   await search(page).fill('release');
   await expect(rows(page)).toHaveCount(1);
-  await expect(row(page, 'release')).toContainText('Never connected');
+  await expect(dot(page, 'release')).toHaveAttribute('data-tip', /Never connected/);
 
   // A word that names no agent says so, rather than an empty column.
   await search(page).fill('kubernetes');
@@ -135,12 +133,12 @@ test('keeps the row and its draft when the agent goes offline while the person w
   await message(page).fill('Rebase on main before you deploy.');
   // The session ends while the message waits in the field: its row leaves the online list, but the draft stays.
   stream.stop();
-  await expect(row(page, 'pi:solo')).toContainText('Last seen');
+  await expect(dot(page, 'pi:solo')).toHaveAttribute('data-tip', /Last seen/);
   await expect(message(page)).toHaveValue('Rebase on main before you deploy.');
   // A search that names another agent does not take the open row away either.
   await search(page).fill('storage');
   await expect(rows(page)).toHaveCount(1);
-  await expect(row(page, 'pi:solo')).toContainText('Last seen');
+  await expect(dot(page, 'pi:solo')).toHaveAttribute('data-tip', /Last seen/);
   await search(page).fill('');
   // The kept row still sends, and the card waits for the session as any send to an offline agent does.
   await row(page, 'pi:solo').getByRole('button', { name: 'Send', exact: true }).click();
@@ -174,7 +172,7 @@ test('says a card waits for an agent that is offline, hands it over when the ses
   // An agent that is not online waits for the search, which reads every agent the inbox knows.
   await expect(rows(page)).toHaveCount(0);
   await search(page).fill('release');
-  await expect(row(page, 'release')).toContainText('Never connected');
+  await expect(dot(page, 'release')).toHaveAttribute('data-tip', /Never connected/);
   await row(page, 'release').getByRole('button', { name: 'Send release a card' }).click();
   await message(page).fill('Ping me when the run is done.');
   await row(page, 'release').getByRole('button', { name: 'Send', exact: true }).click();
@@ -187,8 +185,8 @@ test('says a card waits for an agent that is offline, hands it over when the ses
 
   // When it goes, the row reads it as offline with when the inbox last saw it, and never as connected.
   stream.stop();
-  await expect(row(page, 'release')).toContainText('Last seen');
-  await expect(row(page, 'release')).not.toContainText('Connected now');
+  await expect(dot(page, 'release')).toHaveAttribute('data-tip', /Last seen/);
+  await expect(dot(page, 'release')).not.toHaveAttribute('data-tip', 'Connected now');
 });
 
 test('pins an agent from its row, top of the queue, and unpins it there', async ({ page }) => {
@@ -201,18 +199,18 @@ test('pins an agent from its row, top of the queue, and unpins it there', async 
 
   // The alpha card reads below the beta card until its agent is pinned.
   await expect(page.locator('.queue .q .t-title').first()).toHaveText('Ship the beta fix?');
-  const pin = row(page, 'Alpha session').getByRole('button', { name: 'Pin agent Alpha session to the top' });
+  const pin = row(page, 'Alpha session').getByRole('button', { name: 'Pin Alpha session' });
   await expect(pin).toHaveAttribute('aria-pressed', 'false');
   await pin.click();
 
   // The pin puts that agent's cards in a group of its own above the rest, and its row reads pinned.
-  await expect(row(page, 'Alpha session').getByRole('button', { name: 'Unpin agent Alpha session' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(row(page, 'Alpha session').getByRole('button', { name: 'Unpin Alpha session' })).toHaveAttribute('aria-pressed', 'true');
   const pinned = page.locator('.queue h3', { hasText: 'Alpha session' });
   await expect(pinned).toBeVisible();
   await expect(page.locator('.queue .q .t-title').first()).toHaveText('Ship the alpha fix?');
 
   // A second click takes the pin away, and the queue is what it was.
-  await row(page, 'Alpha session').getByRole('button', { name: 'Unpin agent Alpha session' }).click();
+  await row(page, 'Alpha session').getByRole('button', { name: 'Unpin Alpha session' }).click();
   await expect(page.locator('.queue h3', { hasText: 'Alpha session' })).toHaveCount(0);
   await expect(page.locator('.queue .q .t-title').first()).toHaveText('Ship the beta fix?');
 });
@@ -224,13 +222,13 @@ test('opens the pane presence reports for an agent, and offers no pane where pre
   await expect.poll(() => inbox.server.inbox.isOnline('pi:w7p2')).toBe(true);
   await expand(page);
 
-  const pane = row(page, 'release agent').getByRole('link', { name: 'Open pane' });
+  const pane = row(page, 'release agent').getByRole('link', { name: "Open release agent's pane" });
   await expect(pane).toHaveAttribute('href', 'https://herdr.invalid/v1/pane/w7:p2');
   // The agent that never connected is reachable only through the search, and its row offers no pane.
   await search(page).fill('pi:away');
   const away = section(page).locator('.agent-row[data-agent="pi:away"]');
   await expect(away).toHaveCount(1);
-  await expect(away.getByRole('link', { name: 'Open pane' })).toHaveCount(0);
+  await expect(away.getByRole('link', { name: /pane/ })).toHaveCount(0);
   stream.stop();
 });
 
@@ -285,15 +283,15 @@ test('finds through the search an agent whose row the state leaves out, and keep
 
   // The search reads the whole inbox, so the session that left is still there to write to, by its name and by its pane.
   await search(page).fill('stor');
-  await expect(row(page, 'storage')).toContainText('Last seen');
+  await expect(dot(page, 'storage')).toHaveAttribute('data-tip', /Last seen/);
   await expect(row(page, 'storage')).toHaveClass(/offline/);
-  await expect(row(page, 'storage')).toContainText('Open pane');
+  await expect(row(page, 'storage').getByRole('link', { name: "Open storage's pane" })).toBeVisible();
   await search(page).fill('w12:p3');
   await expect(row(page, 'storage')).toHaveCount(1);
   // The card's agent reads offline from the row the state keeps, and a card still sends to it.
   await search(page).fill('release');
-  await expect(row(page, 'release')).toContainText('Last seen');
-  await expect(row(page, 'release')).not.toContainText('Connected now');
+  await expect(dot(page, 'release')).toHaveAttribute('data-tip', /Last seen/);
+  await expect(dot(page, 'release')).not.toHaveAttribute('data-tip', 'Connected now');
 });
 
 test('searches an inbox whose every row is gone for days, where the state sends no agent at all', async ({ page }) => {
@@ -308,7 +306,7 @@ test('searches an inbox whose every row is gone for days, where the state sends 
   await expect(rows(page)).toHaveCount(0);
   await expect(section(page)).toContainText('No agent is online now. The search finds one that is offline.');
   await search(page).fill('stor');
-  await expect(row(page, 'storage')).toContainText('Last seen');
+  await expect(dot(page, 'storage')).toHaveAttribute('data-tip', /Last seen/);
 });
 
 /** The headings of the section's groups, in the order they draw. */
@@ -355,8 +353,8 @@ test('sends one card to every agent of a workspace online now, and names each on
   await expand(page);
 
   const api = workspaces(page).filter({ hasText: 'api' }).first();
-  await api.getByRole('button', { name: 'Send a card to the 2 agents of api online now' }).click();
-  await expect(api.getByRole('button', { name: 'Send a card to the 2 agents of api online now' })).toHaveText('Send to all 2');
+  await api.getByRole('button', { name: 'Send to all 2 agents in api' }).click();
+  await expect(api.getByRole('button', { name: 'Send to all 2 agents in api' })).toHaveAttribute('data-tip', 'Send to all 2 agents in api');
   // The field names every agent the choice resolved to before the person sends, so the message says whom it reaches.
   await expect(api.locator('.workspace-recipients')).toHaveText('Goes to alpha, delta.');
   await api.getByRole('textbox', { name: 'Message to api' }).fill('Rebase on main before you deploy.');
@@ -378,7 +376,7 @@ test('offers no workspace send to the group of agents that reported no workspace
   await expect.poll(() => workspaceNames(page)).toEqual(['No herdr workspace']);
   const unnamed = workspaces(page).first();
   await expect(unnamed.locator('.agent-name')).toHaveText(['also', 'loose']);
-  await expect(unnamed.getByRole('button', { name: /online now/ })).toHaveCount(0);
+  await expect(unnamed.locator('.workspace-send')).toHaveCount(0);
   await expect(unnamed.getByRole('button', { name: 'Send loose a card' })).toBeVisible();
   for (const s of streams) s.stop();
 });
@@ -392,7 +390,7 @@ test('offers no workspace send for a workspace whose agents are all offline, whi
   // Its row is there to read and to write to one agent, and one message to the workspace as a whole is off: nobody in it
   // takes a card now.
   await expect(archive.locator('.agent-row')).toHaveCount(1);
-  await expect(archive.getByRole('button', { name: /of archive online now/ })).toHaveCount(0);
+  await expect(archive.locator('.workspace-send')).toHaveCount(0);
   await expect(archive.getByRole('button', { name: 'Send gone a card' })).toBeVisible();
 });
 

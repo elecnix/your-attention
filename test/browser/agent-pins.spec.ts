@@ -26,7 +26,7 @@ test('the card shows its agent, with a dimmed pin right after the name', async (
   await page.locator('.q', { hasText: 'Refund the alpha charge?' }).click();
   const chip = page.locator('.focus-card .tag.agent');
   await expect(chip).toContainText('Agent: Alpha session');
-  const pin = chip.getByRole('button', { name: 'Pin agent Alpha session to the top' });
+  const pin = chip.getByRole('button', { name: 'Pin Alpha session' });
   await expect(pin).toHaveAttribute('aria-pressed', 'false');
   expect(await pin.evaluate((el) => Number(getComputedStyle(el).opacity))).toBeLessThan(0.7);
   // The tag pin of the same card sits in the same row, so the two controls read together.
@@ -36,8 +36,8 @@ test('the card shows its agent, with a dimmed pin right after the name', async (
 test('pinning the agent puts every card it posted at the top, including one with no tags, and unpinning restores the order', async ({ page }) => {
   await inbox.open(page);
   await page.locator('.q', { hasText: 'Ship the alpha fix?' }).click();
-  await page.locator('.focus-card .tag.agent').getByRole('button', { name: 'Pin agent Alpha session to the top' }).click();
-  const unpin = page.locator('.focus-card .tag.agent').getByRole('button', { name: 'Unpin agent Alpha session' });
+  await page.locator('.focus-card .tag.agent').getByRole('button', { name: 'Pin Alpha session' }).click();
+  const unpin = page.locator('.focus-card .tag.agent').getByRole('button', { name: 'Unpin Alpha session' });
   await expect(unpin).toHaveAttribute('aria-pressed', 'true');
   expect(await unpin.evaluate((el) => Number(getComputedStyle(el).opacity))).toBe(1);
   // The heading names the session, and both alpha cards sit under it, the one without tags included.
@@ -52,7 +52,7 @@ test('pinning the agent puts every card it posted at the top, including one with
   await page.locator('.bar .pill.on').waitFor();
   expect((await headings(page))[0]?.toLowerCase()).toBe('alpha session');
   // The heading's own pin removes it, and the queue returns to its priority order.
-  await heading(page, 'Alpha session').getByRole('button', { name: 'Unpin agent Alpha session' }).click();
+  await heading(page, 'Alpha session').getByRole('button', { name: 'Unpin Alpha session' }).click();
   await expect(heading(page, 'Alpha session')).toHaveCount(0);
   expect(inbox.server.inbox.settings().pins).toEqual([]);
   const titles = await page.locator('.queue .q .t-title').allInnerTexts();
@@ -64,11 +64,11 @@ test('an agent with no session name is pinned and named by its id', async ({ pag
   await page.locator('.q', { hasText: 'Rename the gamma branch?' }).click();
   const chip = page.locator('.focus-card .tag.agent');
   await expect(chip).toContainText('Agent: s-gamma');
-  await chip.getByRole('button', { name: 'Pin agent s-gamma to the top' }).click();
+  await chip.getByRole('button', { name: 'Pin s-gamma' }).click();
   // The pin and the redraw are two steps, so the queue is read once the chip says the agent is pinned.
-  await expect(page.locator('.focus-card .tag.agent').getByRole('button', { name: 'Unpin agent s-gamma' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.focus-card .tag.agent').getByRole('button', { name: 'Unpin s-gamma' })).toHaveAttribute('aria-pressed', 'true');
   expect((await headings(page))[0]?.toLowerCase()).toBe('s-gamma');
   expect(await groupOf(page, 'Rename the gamma branch?')).toMatch(/s-gamma/);
-  await heading(page, 's-gamma').getByRole('button', { name: 'Unpin agent s-gamma' }).click();
+  await heading(page, 's-gamma').getByRole('button', { name: 'Unpin s-gamma' }).click();
   await expect(heading(page, 's-gamma')).toHaveCount(0);
 });

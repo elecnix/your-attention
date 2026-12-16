@@ -21,12 +21,13 @@ const token = (page: Page, name: string) => page.evaluate((n) => {
   return value;
 }, name);
 
-const RESUME = 'Start a session with no connection:';
+const RESUME = 'Start a session with no connection';
 
 for (const scheme of ['dark', 'light'] as const) {
   test(`in the ${scheme} theme, the page and every drop-down and its options draw in that theme`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: scheme });
     await inbox.open(page);
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
     await expect(page.getByLabel(RESUME)).toBeVisible();
     expect(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe(scheme);
     const panel = await token(page, '--panel');
@@ -50,7 +51,7 @@ for (const scheme of ['dark', 'light'] as const) {
     // page: its options draw with the rules the pop-up uses.
     const dir = path.join('test-results', 'dark-controls');
     fs.mkdirSync(dir, { recursive: true });
-    const label = page.locator('.resume-setting');
+    const label = page.locator('.settings-pane .setting-row').first();
     await label.locator('select').evaluate((e: HTMLSelectElement) => { e.size = 3; });
     await label.screenshot({ path: path.join(dir, `resume-${scheme}.png`) });
   });

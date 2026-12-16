@@ -61,7 +61,7 @@ function MoveArrows({ up = false }) {
 
 /** The pin a pinned heading carries, lit because that group is pinned. */
 function LitPin() {
-  return h('button', { type: 'button', className: 'tag-pin on', 'aria-pressed': true, title: `Unpin agent ${AGENT}`, 'aria-label': `Unpin agent ${AGENT}` }, lucide(ICONS.pin));
+  return h('button', { type: 'button', className: 'tag-pin on', 'aria-pressed': true, title: `Unpin ${AGENT}`, 'aria-label': `Unpin ${AGENT}` }, lucide(ICONS.pin));
 }
 
 /** The left column, as his picture shows it: Group by, the search, the folded Agents section, the pinned agent and

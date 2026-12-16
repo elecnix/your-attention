@@ -28,8 +28,10 @@
   }
   :root[data-theme="dark"] { color-scheme: dark; }
   * { box-sizing: border-box; }
-  /* Every drop-down and its options take the panel and ink of the theme. A rule on a class, such as Group by's, refines it. */
-  select { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; }
+  /* Every drop-down on the page has this one look, Group by's and the settings pane's alike, in the font of the row it
+     sits in. Its height is fixed, so no vertical padding: the browser centres the text in it. */
+  select { font: inherit; line-height: normal; height: 26px; padding: 0 6px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; }
+  select:focus-visible { outline: none; border-color: var(--accent); }
   option, optgroup { background: var(--panel); color: var(--ink); }
   /* The option the drop-down holds keeps a fill, mixed opaque from the accent so no white shows through it. */
   option:checked { background: color-mix(in srgb, var(--accent) 35%, var(--panel)); }
@@ -46,6 +48,14 @@
   .pasted-remove { position: absolute; top: 2px; right: 2px; width: 20px; height: 20px; padding: 0; border: 1px solid var(--line); border-radius: 50%; background: var(--panel); color: var(--ink); font: inherit; line-height: 1; cursor: pointer; }
   .notify { display: inline-flex; align-items: center; gap: 6px; font-size: calc(13px * var(--text-scale)); color: var(--muted); cursor: pointer; }
   .notify input { accent-color: var(--accent); }
+  /* Every role=switch checkbox is drawn as a switch: a track that is --line when off and --ok when on, with a knob on
+     the side of its state. A disabled one is dimmed, so a hosted inbox shows its usage switch on and out of reach. */
+  input[type=checkbox][role=switch] { appearance: none; position: relative; flex: none; box-sizing: border-box; width: 34px; height: 20px; margin: 0; border-radius: 999px; background: var(--line); cursor: pointer; transition: background .15s; }
+  input[type=checkbox][role=switch]::before { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--ink); transition: transform .15s; }
+  input[type=checkbox][role=switch]:checked { background: var(--ok); }
+  input[type=checkbox][role=switch]:checked::before { transform: translateX(14px); }
+  input[type=checkbox][role=switch]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  input[type=checkbox][role=switch]:disabled { opacity: .5; cursor: default; }
   .notify.off { cursor: not-allowed; opacity: 0.75; color: var(--muted); background: none; }
   .notify:has(.notify-why) { white-space: nowrap; }
   .notify-why { font-size: calc(12px * var(--text-scale)); font-style: italic; white-space: normal; }
@@ -67,9 +77,6 @@
   .usage-notice p { margin: 0 0 8px; }
   .usage-notice pre { font: calc(12px * var(--text-scale))/1.4 var(--font-code); background: var(--bg); padding: 8px; border-radius: 6px; overflow: auto; }
   .usage-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-  .usage-toggle { margin: 16px 8px 4px; }
-  .resume-setting { margin: 4px 8px; display: block; }
-  .resume-setting select { font: inherit; margin-left: 4px; }
   .start-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; padding: 8px 10px; border-radius: 8px; font-size: calc(13px * var(--text-scale)); color: var(--muted); background: var(--bg); }
   .start-line.fail { color: var(--warn); background: var(--warn-bg); }
   .start-line.note { color: var(--ok); background: var(--ok-bg); }
@@ -90,7 +97,13 @@
   .queue .fold-heading.sent { border-top: 1px solid var(--line); padding-top: 12px; }
   .queue .fold-heading { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid color-mix(in srgb, var(--muted) 60%, transparent); padding-bottom: 0; margin-bottom: 6px; }
   /* The whole heading toggles a group, and the triangle at the left of its name turns from right to down. */
+  /* The fold and what follows the name, such as a pinned agent's send icon, share the heading's left part, and the
+     controls after it sit at the right edge. */
+  .queue .fold-heading .fold-lead { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
   .queue .fold-heading .fold { display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0; padding: 0; border: 0; background: none; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; text-align: left; cursor: pointer; border-radius: 4px; }
+  /* A lead after the name keeps the button to its name's width, and the blank part after the lead folds the group. */
+  .queue .fold-heading .fold-lead > .fold:not(:last-child) { flex: 0 1 auto; }
+  .queue .fold-heading .fold-lead.folds { cursor: pointer; }
   .queue .fold-heading .fold:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
   .queue .fold-heading .fold-tri { font-size: calc(10px * var(--text-scale)); transform: rotate(90deg); transition: transform .18s ease; }
   .queue .fold-heading .fold[aria-expanded="false"] .fold-tri { transform: rotate(0deg); }
@@ -261,19 +274,21 @@
   .ico.dim { opacity: .35; }
   .ico path.fill { fill: currentColor; }
   .ico path.gap { stroke: var(--info-bg); stroke-width: 1.5; }
-  .ico:hover::after, .ico:focus-visible::after, button[data-tip]:hover::after, button[data-tip]:focus-visible::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); white-space: nowrap; background: var(--ink); color: var(--bg); font-size: calc(12px * var(--text-scale)); font-weight: 500; padding: 4px 8px; border-radius: 6px; z-index: 20; pointer-events: none; }
+  .ico:hover::after, .ico:focus-visible::after, button[data-tip]:hover::after, button[data-tip]:focus-visible::after, a[data-tip]:hover::after, a[data-tip]:focus-visible::after, .agent-dot[data-tip]:hover::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); white-space: nowrap; background: var(--ink); color: var(--bg); font-size: calc(12px * var(--text-scale)); font-weight: 500; padding: 4px 8px; border-radius: 6px; z-index: 20; pointer-events: none; }
   /* Alternate text keeps the bubble out of the name a screen reader reads. A browser that cannot parse that form keeps the
      plain content above and still draws the bubble, where the icons' names come from their aria-label and a button's name
      would grow by the tooltip's words. */
   @supports (content: "a" / "") {
-    .ico:hover::after, .ico:focus-visible::after, button[data-tip]:hover::after, button[data-tip]:focus-visible::after { content: attr(data-tip) / ""; }
+    .ico:hover::after, .ico:focus-visible::after, button[data-tip]:hover::after, button[data-tip]:focus-visible::after, a[data-tip]:hover::after, a[data-tip]:focus-visible::after, .agent-dot[data-tip]:hover::after { content: attr(data-tip) / ""; }
   }
   /* A button's tooltip is muted rather than inverted: it rests inside a row of card buttons, where a bubble of ink reads as
      a piece of the button. It keeps the size and the radius above, takes the panel's colour, and draws a hairline. */
-  button[data-tip]:hover::after, button[data-tip]:focus-visible::after { background: var(--panel); color: var(--muted); border: 1px solid var(--line); }
+  button[data-tip]:hover::after, button[data-tip]:focus-visible::after, a[data-tip]:hover::after, a[data-tip]:focus-visible::after, .agent-dot[data-tip]:hover::after { background: var(--panel); color: var(--muted); border: 1px solid var(--line); }
   /* A button that names a key in its tooltip sits the bubble over itself, and the wrapper the page gives it draws no box,
      so the button keeps the place it has without a tooltip. */
-  button[data-tip] { position: relative; }
+  button[data-tip], a[data-tip] { position: relative; }
+  /* A tap would leave the bubble drawn, so a touch screen shows none, and the aria-label names the control there. */
+  @media (hover: none) { .ico:hover::after, .ico:focus-visible::after, button[data-tip]:hover::after, button[data-tip]:focus-visible::after, a[data-tip]:hover::after, a[data-tip]:focus-visible::after, .agent-dot[data-tip]:hover::after { content: none; } }
   .skip-tip-box { display: contents; }
   .q .ico:hover::after { left: auto; right: 0; transform: none; }
   .collapse { overflow: hidden; transition: max-height .6s ease, opacity .6s ease; }
@@ -299,7 +314,6 @@
   .pin-error { color: var(--bad); margin: 8px 0; }
   .pin-help { color: var(--muted); }
   .pin-help code { white-space: nowrap; }
-  .pin-controls { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px; }
   /* The passkey offer above the PIN field: the PIN stays the fallback, so the button sits beside its help line. */
   .pin-passkey { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin: 8px 0; }
   .passkeys { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 8px; }
@@ -398,7 +412,6 @@
   .late-draft-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
   .queue-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 4px 8px; }
   .group-by { display: flex; gap: 6px; align-items: center; font-size: calc(12px * var(--text-scale)); color: var(--muted); white-space: nowrap; }
-  .group-by select { font: inherit; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 2px 4px; }
   /* How triage treated the card: a hollow dot when nothing checked it, one that breathes while an extension checks it,
      filled when something did, red after a bypass. */
   /* The mark is a button: the dot, and beside it the count of pushbacks, in a target wider than the dot. */
@@ -674,9 +687,31 @@
   .resizer::after { content: ""; position: absolute; top: 0; bottom: 0; left: 5px; width: 2px; border-radius: 1px; }
   .resizer:hover::after, .resizer:focus-visible::after, .resizer.dragging::after { background: var(--accent); }
   .resizer:focus-visible { outline: none; }
-  .clear-dealt { display: block; margin: 16px 0 4px; }
-  .phone, .devices-open, .templates-open, .codes-open { display: inline-flex; color: var(--muted); background: none; border: 0; padding: 0; cursor: pointer; }
-  .phone:hover, .phone:focus-visible, .devices-open:hover, .devices-open:focus-visible, .templates-open:hover, .templates-open:focus-visible, .codes-open:hover, .codes-open:focus-visible { color: var(--ink); }
+  .phone, .devices-open, .templates-open, .codes-open, .bar-tip { display: inline-flex; color: var(--muted); background: none; border: 0; padding: 0; cursor: pointer; }
+  .phone:hover, .phone:focus-visible, .devices-open:hover, .devices-open:focus-visible, .templates-open:hover, .templates-open:focus-visible, .codes-open:hover, .codes-open:focus-visible, .bar-tip:hover, .bar-tip:focus-visible, .bar-tip[aria-pressed="true"] { color: var(--ink); }
+  /* The top bar is the page's top edge, so a tip there opens under its icon, and its right edge stays on screen. */
+  .bar button[data-tip]:hover::after, .bar button[data-tip]:focus-visible::after { top: calc(100% + 6px); bottom: auto; left: auto; right: 0; transform: none; }
+  /* The settings pane takes the card column: a heading with its close icon, then a kicker per section and a row per
+     setting, with the name and what it does on the left and the control on the right. */
+  .settings-pane { container-type: inline-size; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px 20px; }
+  .settings-head { display: flex; align-items: center; gap: 8px; }
+  .settings-head h2 { flex: 1; margin: 0; font-size: calc(18px * var(--text-scale)); }
+  .settings-close svg { width: 16px; height: 16px; }
+  /* The page's font rule and its heading rule set tracking and weight with !important, so a kicker needs it too. */
+  .setting-kicker { margin: 20px 0 0; font-size: calc(12px * var(--text-scale)); font-weight: inherit !important; text-transform: uppercase; letter-spacing: .06em !important; color: var(--muted); }
+  .setting-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 24px; align-items: start; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .setting-name { color: var(--ink); }
+  .setting-desc { margin: 2px 0 0; color: var(--body-text); }
+  .setting-control { display: flex; justify-content: flex-end; }
+  input[type=checkbox][role=switch].setting-switch { margin-top: 2px; }
+  /* A line goes between two rows, and none under the last one. */
+  .setting-row:last-child, .settings-pin-form:last-child { border-bottom: 0; }
+  .settings-pin-form { padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .settings-pin-form p { margin: 0 0 8px; }
+  @container (max-width: 560px) {
+    .setting-row { grid-template-columns: minmax(0, 1fr); }
+    .setting-control { justify-content: flex-start; }
+  }
   .muted { color: var(--muted); }
   .dialog-frame { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--ink); padding: 20px; width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; }
   .dialog-frame::backdrop { background: rgb(0 0 0 / .45); }
@@ -734,7 +769,7 @@
   .all-agents .agents-search::placeholder { color: var(--muted); }
   .all-agents .agents-search:focus-visible { outline: none; border-color: var(--accent); }
   .all-agents .agents-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-  .all-agents .agent-row { border: 1px solid transparent; border-radius: 8px; padding: 4px 6px; }
+  .all-agents .agent-row { border: 1px solid transparent; border-radius: 8px; padding: 2px 6px; }
   .all-agents .agent-row:hover, .all-agents .agent-row:focus-within { border-color: var(--line); }
   .all-agents .agent-line { display: flex; align-items: center; gap: 5px; min-width: 0; }
   .all-agents .agent-name { min-width: 0; font-size: calc(14px * var(--text-scale)); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -742,17 +777,22 @@
      says at a glance which rows a card waits for. */
   .all-agents .agent-row.offline .agent-name { color: var(--muted); }
   /* The line under the name says what presence reports, then where the session runs, cut to the column's width. */
-  .all-agents .agent-sub { display: flex; align-items: baseline; gap: 8px; min-width: 0; overflow: hidden; }
+  .all-agents .agent-dot { position: relative; flex: none; width: 8px; height: 8px; border-radius: 50%; border: 1px solid var(--muted); background: transparent; }
+  .all-agents .agent-dot.online { border-color: var(--ok); background: var(--ok); }
   /* The state gives way to an id that tells two sessions apart and to the link that opens a pane, and a state too long
      for the column ends in an ellipsis that its tooltip completes. */
-  .all-agents .agent-state { flex: 1 1 auto; min-width: 0; font-size: calc(11px * var(--text-scale)); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .all-agents .agent-id { flex: none; font-family: var(--font-code); font-size: calc(11px * var(--text-scale)); color: var(--muted); }
   /* A dot marks a connected agent, so the list reads at a glance whether a card reaches it now. */
-  .all-agents .agent-state.online { color: var(--ok); }
-  .all-agents .agent-state.online::before { content: "\25cf "; }
   .all-agents .agent-actions { display: flex; align-items: center; gap: 2px; margin-left: auto; flex: none; }
-  .all-agents .agent-send { font-size: calc(12px * var(--text-scale)); padding: 1px 7px; }
-  .all-agents .agent-sub .session-link { flex: none; margin-left: auto; font-size: calc(11px * var(--text-scale)); }
+  .all-agents .agent-actions .icon-btn, .all-agents .workspace-send { position: relative; margin: 0; width: 24px; height: 24px; flex: none; }
+  .all-agents .agent-actions .icon-btn svg, .all-agents .workspace-send svg { width: 16px; height: 16px; }
+  .all-agents .agent-actions .icon-btn[data-tip]::after { left: auto; right: 0; transform: none; }
+  /* The pane is a herdr link, drawn as the row's icon rather than as the chip a herdr link takes in a card's text. */
+  .all-agents a.agent-pane { color: var(--muted); border: 1px solid transparent; padding: 0; gap: 0; vertical-align: middle; }
+  .all-agents a.agent-pane::before { content: none; }
+  .all-agents a.agent-pane:hover, .all-agents a.agent-pane:focus-visible { color: var(--ink); border-color: var(--line); }
+  /* The dot sits at the column's left edge, so its tip opens rightward and stays inside the column. */
+  .all-agents .agent-dot[data-tip]:hover::after { left: 0; transform: none; }
   /* A pin stays dim until the row is under the pointer or focused, as the pin on a card does. */
   .all-agents .agent-actions .tag-pin { opacity: .55; }
   .all-agents .agent-row:hover .tag-pin, .all-agents .agent-row:focus-within .tag-pin, .all-agents .tag-pin.on { opacity: 1; }
@@ -766,7 +806,6 @@
   .all-agents .workspace-line { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 2px 6px; border-bottom: 1px solid var(--line); }
   .all-agents .workspace-name { flex: 1 1 auto; min-width: 0; font-size: calc(11px * var(--text-scale)); text-transform: uppercase; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .all-agents .agent-workspace.unnamed .workspace-name { font-style: italic; }
-  .all-agents .workspace-send { flex: none; font-size: calc(12px * var(--text-scale)); padding: 1px 7px; }
   .all-agents .agents-group { list-style: none; margin: 0; padding: 0 0 0 12px; display: flex; flex-direction: column; gap: 2px; }
   .all-agents .workspace-compose { margin: 4px 0 4px 12px; }
   .all-agents .workspace-recipients { margin: 0; font-size: calc(11px * var(--text-scale)); }
@@ -797,13 +836,13 @@
     /* One page scroll on a phone: the queue grows with its cards instead of scrolling inside itself. */
     .queue { position: static; max-height: none; overflow: visible; }
     .bar { position: static; }
-    .bar-inner { padding: 6px 16px 8px; gap: 0 12px; }
-    .bar h1 { order: 0; }
+    .bar-inner { padding: 6px 16px 8px; gap: 0; }
+    /* The title and the connection dot take the first row, every icon takes the second in the desktop order, and the
+       notify switch the third. Eight 44px targets fit in 358px only with no gap between them. */
+    .bar h1 { order: 0; margin-right: 12px; }
     .status-pill { order: 1; }
-    .phone, .devices-open, .repo { order: 1; min-width: 44px; min-height: 44px; align-items: center; justify-content: center; }
-    /* Five icons and the title do not fit one row of a phone: the templates and one-time codes buttons share the row the
-       notify switch has, so the title, the status dot and the links keep the row they have. */
-    .templates-open, .codes-open { order: 3; min-width: 44px; min-height: 44px; align-items: center; justify-content: center; }
+    .templates-open, .devices-open, .codes-open, .bar-tip, .phone, .repo { order: 3; min-width: 44px; min-height: 44px; align-items: center; justify-content: center; }
+    .bar-inner::before { content: ""; order: 4; flex-basis: 100%; height: 0; }
     /* A version drawn beside its source needs a wider screen: on a phone the source sits under the drawing. */
     .saved-grid { grid-template-columns: 1fr; }
     /* The section heading already says which kind a row is, and a phone needs the line it would take. */
@@ -811,8 +850,7 @@
     .saved-source { max-height: 40vh; }
     .bar-inner::after { content: ""; order: 2; flex-basis: 100%; height: 0; }
     .queue-head .search-field { order: 2; flex: 1 1 100%; margin: 4px 0; height: 36px; font-size: 16px; }
-    .notify { order: 3; min-height: 40px; }
-    .notify input { width: 20px; height: 20px; }
+    .notify { order: 5; min-height: 40px; }
     /* Connected shows as its dot alone; a lost connection keeps its words. */
     .status-pill.on { padding: 6px; }
     .status-pill.on .pill-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -840,6 +878,7 @@
     /* iOS zooms the page into a field whose text is under 16px. */
     input, textarea, select { font-size: max(16px, 1em); }
     .queue select, .group-by select { min-height: 36px; font-size: 16px; }
+    .all-agents .agents-search { font-size: 16px; }
     .queue .fold-heading .fold { min-height: 36px; }
     .pin-move-btn { width: 28px; height: 28px; }
     /* A terminal screen keeps its lines, so it scrolls sideways; smaller text and padding show more of each line. The highlighter sets both inline or as important. */

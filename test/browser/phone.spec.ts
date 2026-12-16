@@ -85,13 +85,15 @@ test.describe('on an iPhone', () => {
     await inbox.open(page);
     await expect(page.getByText('Which option on the phone?').first()).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0);
-    // The bar scrolls away with the page, and the title, the status dot and both links share its first row.
+    // The bar scrolls away with the page. The title and the status dot share its first row, and both links sit on the icon row below it.
     expect(await page.locator('.bar').evaluate((e) => getComputedStyle(e).position)).toBe('static');
     const title = await page.locator('.bar h1').boundingBox();
-    for (const sel of ['.status-pill', 'button.phone', 'a.repo']) {
-      const box = await page.locator(sel).boundingBox();
-      expect(Math.abs(box!.y + box!.height / 2 - (title!.y + title!.height / 2)), sel).toBeLessThan(12);
-    }
+    const pill = await page.locator('.status-pill').boundingBox();
+    expect(Math.abs(pill!.y + pill!.height / 2 - (title!.y + title!.height / 2))).toBeLessThan(12);
+    const phone = await page.locator('button.phone').boundingBox();
+    const repo = await page.locator('a.repo').boundingBox();
+    expect(phone!.y).toBeGreaterThanOrEqual(title!.y + title!.height);
+    expect(repo!.y).toBe(phone!.y);
     for (const sel of ['button.phone', 'a.repo']) {
       const box = await page.locator(sel).boundingBox();
       expect(box!.width, sel).toBeGreaterThanOrEqual(44);
