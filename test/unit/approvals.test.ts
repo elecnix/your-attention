@@ -131,7 +131,7 @@ describe('the send rule', () => {
     const read = events.filter((e) => e.type === 'answer').at(-1);
     assert.ok(read && read.type === 'answer');
     assert.ok('sentAt' in (read.answer.approvalResults?.[0] ?? {}), JSON.stringify(read.answer.approvalResults));
-    assert.match(describeAnswer(read.card, read.answer), /typed your sentence into the pane at \d\d:\d\d UTC\./);
+    assert.match(describeAnswer(read.card, read.answer), /approved, and your sentence was typed into the pane at \d\d:\d\d UTC\./);
     assert.deepEqual(s.sent, [['w6P:p2', 'Yes, push the tag v1.2.0.']]);
   });
 
@@ -229,7 +229,7 @@ describe('the send rule', () => {
   it('tells the agent a send only when one was recorded', () => {
     const card = { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval] } as never;
     const said = (a: Record<string, unknown>) => describeAnswer(card, a as never);
-    assert.match(said({ values: { approval_0: true }, approvalResults: [{ sentAt: Date.UTC(2026, 11, 12, 7, 12) }] }), /Approval 1 for pane w6P:p2: approved, and the inbox typed your sentence into the pane at 07:12 UTC\.$/m);
+    assert.match(said({ values: { approval_0: true }, approvalResults: [{ sentAt: Date.UTC(2026, 11, 12, 7, 12) }] }), /Approval 1 for pane w6P:p2: approved, and your sentence was typed into the pane at 07:12 UTC\.$/m);
     assert.match(said({ values: { approval_0: true }, approvalResults: [{ error: 'the input box holds a draft' }] }), /but not sent: the inbox could not type it\./);
     assert.match(said({ values: { approval_0: true }, approvalResults: [{ sendingAt: 1793760000000 }] }), /typing it into the pane now/);
     assert.doesNotMatch(said({ values: { approval_0: true }, approvalResults: [{ sendingAt: 1793760000000 }] }), /recorded no send/);
@@ -243,7 +243,7 @@ describe('the send rule', () => {
     const card = { id: 'c1', agent: 's1', title: 'Push?', approvals: [{ ...approval, label }] } as never;
     // A failure of herdr itself quotes the command it ran, sentence included.
     const outcomes = [
-      [{ values: { approval_0: true }, approvalResults: [{ sentAt }] }, 'approved, and the inbox typed your sentence into the pane at 07:12 UTC'],
+      [{ values: { approval_0: true }, approvalResults: [{ sentAt }] }, 'approved, and your sentence was typed into the pane at 07:12 UTC'],
       [{ values: { approval_0: true }, approvalResults: [{ error: `Command failed: herdr agent prompt w6P:p2 ${approval.text} ${label}` }] }, 'approved, but not sent: the inbox could not type it'],
       [{ values: { approval_0: true }, approvalResults: [{ sendingAt: sentAt }] }, 'approved, and the inbox is typing it into the pane now'],
       [{ values: { approval_0: true } }, 'approved, but the inbox recorded no send'],
@@ -319,7 +319,7 @@ describe('the send rule', () => {
     assert.match((answer.approvalResults?.[0] as { error: string }).error, /the card changed after you answered it/);
     assert.equal(s.sent.length, 1);
     const said = describeAnswer(inbox.getCard('c1'), answer);
-    assert.doesNotMatch(said, /typed your sentence/);
+    assert.doesNotMatch(said, /was typed into the pane/);
   });
 
   it('sends once when a stale tab answers between two answers to the card as it is', async () => {

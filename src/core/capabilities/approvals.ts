@@ -284,7 +284,7 @@ export const approvals: Capability = {
     // Only a recorded send reads as sent: an answer with no result entry says nothing about the pane.
     const done = answer.late ? 'not sent, because the card was closed when the person answered'
       : !answer.values[field] ? 'not approved'
-      : r && 'sentAt' in r ? `approved, and the inbox typed your sentence into the pane at ${new Date(r.sentAt).toISOString().slice(11, 16)} UTC`
+      : r && 'sentAt' in r ? `approved, and your sentence was typed into the pane at ${new Date(r.sentAt).toISOString().slice(11, 16)} UTC`
       : r && 'error' in r ? (r.reason === 'uncertain' ? `approved, and ${CLAUSES.uncertain}` : `approved, but not sent: ${failure(r)}`)
       : r && 'sendingAt' in r ? 'approved, and the inbox is typing it into the pane now'
       : 'approved, but the inbox recorded no send';

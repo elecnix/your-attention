@@ -260,7 +260,7 @@ describe('what the carrier reports', () => {
     const got = stored(t);
     assert.deepEqual(results(got!)[0] && 'sentAt' in results(got!)[0]! && (results(got!)[0] as { sentAt: number }).sentAt, START + 1000);
     assert.equal(t.answers().length, 1);
-    assert.match(describeAnswer(t.inbox.getCard('c1'), t.answers()[0]!.answer), /the inbox typed your sentence into the pane at \d\d:\d\d UTC/);
+    assert.match(describeAnswer(t.inbox.getCard('c1'), t.answers()[0]!.answer), /your sentence was typed into the pane at \d\d:\d\d UTC/);
     assert.equal((t.store.list('deliveries' as never) as unknown[]).length, 0);
     assert.deepEqual(t.c.ws.of('ack').map((a) => a['id']), [t.id]);
     await flush();
