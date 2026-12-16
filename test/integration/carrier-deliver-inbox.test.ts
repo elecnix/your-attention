@@ -62,8 +62,8 @@ after(async () => {
     carrier.kill();
     await exited;
   }
-  await h.stop();
-  fs.rmSync(dir, { recursive: true, force: true });
+  if (dir) fs.rmSync(dir, { recursive: true, force: true });
+  await h?.stop();
 });
 
 describe('a carrier and your own inbox', { skip: WINDOWS ? 'the stand-in herdr is a shell script' : false }, () => {

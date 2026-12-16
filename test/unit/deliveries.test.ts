@@ -343,6 +343,18 @@ describe('a carrier that is away', () => {
     assert.ok(r && 'error' in r && r.reason === 'expired');
   });
 
+  it('types nothing when the card was deleted while the carrier was away', async () => {
+    const t = await rig();
+    const c = await t.carrier();
+    c.conn.close();
+    t.post();
+    await t.answer('c1', c.sid);
+    t.store.delete('cards', 'c1');
+    const back = await t.dial(c.me, c.sid, ['hawthorne']);
+    assert.equal(back.ws.of('type').length, 0);
+    assert.equal(t.store.list('deliveries' as never).length, 0);
+  });
+
   it('ends a record that never reached a socket as expired when the window passes, and gives the agent the answer at once', async () => {
     const t = await rig();
     const c = await t.carrier();

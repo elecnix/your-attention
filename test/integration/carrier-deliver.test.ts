@@ -208,7 +208,7 @@ describe('the reference carrier, given frames by a hostile inbox', { skip: WINDO
       send(f);
       const got = await outcome(f);
       assert.deepEqual([got['type'], got['reason']], ['type-failed', 'error']);
-      assert.equal(carrier?.exitCode, null, 'the carrier is still running');
+      assert.deepEqual([carrier?.exitCode, carrier?.signalCode], [null, null], 'the carrier is still running');
     } finally {
       await stop();
       fs.rmSync(file, { recursive: true, force: true });
