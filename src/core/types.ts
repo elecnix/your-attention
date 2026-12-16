@@ -689,8 +689,12 @@ export type RemarkBlock = 'paragraph' | 'heading' | 'list' | 'table' | 'code';
 /** Which part of the card a remark is about, as a structural selector that refines the quote: the quote says which words,
  * and this says where they are. It has no character offset, since each revision of the card moves one. */
 export interface RemarkPlace {
-  /** `title`, `text`, `recommendation`, `body`, or the name of a form or a field, as its entry in `fields` names it. */
+  /** `title`, `text`, `recommendation`, `body`, `attachment` with `file`, or the name of a form or a field, as its entry in
+   * `fields` names it. */
   field: string;
+  /** With `field: 'attachment'`: the name of the card's attachment the quote is in, such as a Markdown or CSV file the page
+   * draws below the card. `under`, `kind` and `row` then read inside that file. */
+  file?: string;
   /** The nearest heading above the selection, at most 120 characters. */
   under?: string;
   /** The block where the selection starts. */

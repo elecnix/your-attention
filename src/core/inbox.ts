@@ -376,7 +376,9 @@ const MAX_PLACE_FIELD_CHARS = 64;
 /** The highest table row a remark's place names. */
 const MAX_PLACE_ROW = 100_000;
 const PLACE_KINDS = new Set<string>(['paragraph', 'heading', 'list', 'table', 'code']);
-const PLACE_KEYS = new Set<string>(['field', 'under', 'kind', 'row', 'column', 'rowEnd', 'columnEnd']);
+const PLACE_KEYS = new Set<string>(['field', 'file', 'under', 'kind', 'row', 'column', 'rowEnd', 'columnEnd']);
+/** The field a remark's place has when its quote is in a file the card draws. */
+const ATTACHMENT_FIELD = 'attachment';
 /** The most characters of context a remark keeps on each side of its quote. */
 export const MAX_ANCHORED_CONTEXT_CHARS = 32;
 /** The longest remark the person writes about a quote. */
@@ -3541,7 +3543,7 @@ export class Inbox {
     const values = input.values && typeof input.values === 'object' ? { ...input.values } : {};
     // The remarks on selected text come with the answer that carries them, in the order the person sent them. A remark
     // never reaches storage without the quote it is about, since the quote is what says which words it answers.
-    const anchored = anchoredComments(input.comments);
+    const anchored = anchoredComments(input.comments, (posted.attachments ?? []).map((a) => a.name));
     if (input.images !== undefined && !Array.isArray(input.images)) throw new InboxError(400, 'images must be a list');
     // A secret field takes only a sealed value, so plain text never reaches storage. An empty one declines. A
     // secret_access field also takes a grant of one of its candidates, or a decline.
@@ -5870,7 +5872,7 @@ function requireScalar(value: unknown, what: string): void {
   if (value !== null && typeof value === 'object') throw new InboxError(400, `${what} must be text`);
 }
 
-function anchoredComments(v: unknown): AnchoredComment[] | undefined {
+function anchoredComments(v: unknown, files: readonly string[] = []): AnchoredComment[] | undefined {
   if (v === undefined || v === null) return undefined;
   if (!Array.isArray(v)) throw new InboxError(400, 'comments must be a list of {quote, text}');
   if (v.length > MAX_ANCHORED_COMMENTS) throw new InboxError(400, `an answer takes at most ${MAX_ANCHORED_COMMENTS} comments on the text`);
@@ -5887,7 +5889,7 @@ function anchoredComments(v: unknown): AnchoredComment[] | undefined {
     const context = (v: unknown) => (typeof v === 'string' ? plainLines(v) : '');
     const prefix = tailOf(context(o['prefix']), MAX_ANCHORED_CONTEXT_CHARS);
     const suffix = headOf(context(o['suffix']), MAX_ANCHORED_CONTEXT_CHARS);
-    const where = o['where'] === undefined ? undefined : remarkPlace(o['where'], `${at}: where`);
+    const where = o['where'] === undefined ? undefined : remarkPlace(o['where'], `${at}: where`, files);
     return { ...cut, ...(prefix ? { prefix } : {}), ...(suffix ? { suffix } : {}), ...(where ? { where } : {}), text };
   });
   return out.length ? out : undefined;
@@ -5937,7 +5939,7 @@ function tailOf(text: string, n: number): string {
 
 /** Where on the card a remark is, as the page read it. Every key is checked, so the agent's line names only what the page
  * could say. */
-function remarkPlace(v: unknown, at: string): RemarkPlace {
+function remarkPlace(v: unknown, at: string, files: readonly string[]): RemarkPlace {
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw new InboxError(400, `${at} must be an object with field, and optionally under, kind, row, column, rowEnd and columnEnd`);
   const o = v as Record<string, unknown>;
   for (const key of Object.keys(o)) if (!PLACE_KEYS.has(key)) throw new InboxError(400, `${at}.${key} is not a key a remark's place takes`);
@@ -5959,6 +5961,15 @@ function remarkPlace(v: unknown, at: string): RemarkPlace {
   const kind = o['kind'];
   if (kind !== undefined && (typeof kind !== 'string' || !PLACE_KINDS.has(kind))) throw new InboxError(400, `${at}.kind must be one of ${[...PLACE_KINDS].join(', ')}`);
   const place: RemarkPlace = { field };
+  // A file is named by its exact name, which must be one of the card's attachments: the quote is read in that file, and a
+  // name the card does not hold would send the agent looking for a file that is not there. A form field may be called
+  // `attachment` too, and without a file it stays one.
+  const file = o['file'];
+  if (file !== undefined) {
+    if (field !== ATTACHMENT_FIELD) throw new InboxError(400, `${at}.file comes only with field ${ATTACHMENT_FIELD}`);
+    if (typeof file !== 'string' || !files.includes(file)) throw new InboxError(400, `${at}.file must be the name of one of the card's attachments`);
+    place.file = file;
+  }
   const under = words('under', MAX_PLACE_TEXT_CHARS);
   if (under) place.under = under;
   if (kind !== undefined) place.kind = kind as RemarkBlock;
@@ -5983,7 +5994,7 @@ function remarkPlace(v: unknown, at: string): RemarkPlace {
 /** What the search index reads of an answer besides its values: the comment, and each remark with the text it is about. */
 function answerWords(answer: Answer | undefined): string {
   if (!answer) return '';
-  return [answer.comment, ...(answer.comments ?? []).flatMap((c) => [c.quote, c.quoteEnd, c.where?.under, c.text])].filter(Boolean).join('\n');
+  return [answer.comment, ...(answer.comments ?? []).flatMap((c) => [c.quote, c.quoteEnd, c.where?.file, c.where?.under, c.text])].filter(Boolean).join('\n');
 }
 
 /** What a caller hears when it tries to write the inbox's priority tag, or to filter on a value that is not a level.
