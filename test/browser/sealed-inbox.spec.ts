@@ -229,6 +229,22 @@ test('a sealed inbox with a PIN opens with the key, then asks for the PIN, then 
   keyStaysOut(stub, KEY);
 });
 
+test('a settings address keeps the key, and opens the pane without the stored key', async ({ page }) => {
+  const stub = sealedStub();
+  await stub.install(page);
+  await page.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}&k=${KEY}`);
+  await page.locator('.bar .pill.on').waitFor();
+  await page.locator('.bar .settings-open').click();
+  await expect(page.locator('.settings-pane')).toBeVisible();
+  // The gear writes a settings address that still carries the key, so a bookmark made here opens the inbox.
+  await expect.poll(() => new URL(page.url()).hash).toMatch(new RegExp(`^#settings&k=${KEY}$`));
+  const settingsAddress = page.url();
+  await page.evaluate(() => localStorage.clear());
+  await page.goto(settingsAddress);
+  await expect(page.locator('.settings-pane')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'This inbox is sealed' })).toHaveCount(0);
+});
+
 test('a key open that rejects still reconnects on the next tick', async ({ page }) => {
   const stub = sealedStub();
   await stub.install(page);

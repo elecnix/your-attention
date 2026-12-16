@@ -1,7 +1,7 @@
 // The built-in front-end. It is one client of the protocol among others:
 // it reads GET /v1/state, listens on the page WebSocket or GET /v1/events, and posts answers.
 import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api, h, inboxKey, notify, report, store, time, unlockToken, withUnlock } from './env.js';
-import { addressWithKey } from './inbox-key.js';
+import { addressWithKey, hashWithoutKey } from './inbox-key.js';
 import { PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { BarTipButton, PasskeysLink, SettingsPane } from './settings.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
@@ -190,7 +190,7 @@ export function App() {
   const [pin, setPin] = React.useState(null);
   const [pinForm, setPinForm] = React.useState(null);
   // The settings pane takes the card column while the address is #settings, so Back closes it.
-  const [settingsOpen, setSettingsOpen] = React.useState(() => location.hash === '#settings');
+  const [settingsOpen, setSettingsOpen] = React.useState(() => hashWithoutKey(location.hash) === '#settings');
   const settingsOpenRef = React.useRef(settingsOpen);
   settingsOpenRef.current = settingsOpen;
   // The change form lives in the pane, so every way out of the pane closes it: the x, Escape, Back and a card click.
@@ -451,7 +451,7 @@ export function App() {
   }, [codeReady]);
 
   React.useEffect(() => {
-    const back = () => { setSettingsOpen(location.hash === '#settings'); const id = cardInAddress(); setCleared(!id && !!(history.state && history.state.cleared)); pinnedRef.current = id; setFocus(id); };
+    const back = () => { setSettingsOpen(hashWithoutKey(location.hash) === '#settings'); const id = cardInAddress(); setCleared(!id && !!(history.state && history.state.cleared)); pinnedRef.current = id; setFocus(id); };
     // Escape in a field belongs to the field, so a half-typed answer stays on screen. Escape in a dialog closes the dialog.
     // A switch, a radio or a select holds no typing, so Escape there still closes an open settings pane, wherever the
     // control sits.
@@ -1154,10 +1154,10 @@ export function App() {
 
   // The gear opens the pane as a step in the history, and closing it steps back, so Back and the gear agree. A pane the
   // address opened has no step of its own to go back to, so closing it leaves the address without #settings.
-  const openSettings = () => { history.pushState({ settings: true }, '', `${location.pathname}#settings`); setSettingsOpen(true); };
+  const openSettings = () => { history.pushState({ settings: true }, '', addressWithKey(`${location.pathname}#settings`, inboxKey.get())); setSettingsOpen(true); };
   const closeSettings = () => {
     if (history.state && history.state.settings) { history.back(); return; }
-    history.replaceState(null, '', current ? cardAddress(current.id) : location.pathname);
+    history.replaceState(null, '', current ? cardAddress(current.id) : addressWithKey(location.pathname, inboxKey.get()));
     setSettingsOpen(false);
   };
   closeSettingsRef.current = closeSettings;
