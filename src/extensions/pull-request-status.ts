@@ -163,11 +163,21 @@ export async function runningChecks(pr: PullRequest, opts: GhOptions = {}): Prom
   return [...new Set(names)];
 }
 
-/** True when GitHub says the pull request still needs an approving review before it can merge, such as one from a
- * code owner: `gh pr view --json reviewDecision` answers REVIEW_REQUIRED. An approved pull request, one with changes
- * requested, and one in a repository that requires no review all answer otherwise. */
+/** What `reviewRequired` reads about a pull request, in one call. */
+const REVIEW_FIELDS = 'reviewDecision,mergeStateStatus,isDraft,reviewRequests,latestReviews';
+
+/** The review states that settle a pull request one way or the other, so it no longer waits for a first verdict. */
+const REVIEW_VERDICTS = new Set(['APPROVED', 'CHANGES_REQUESTED']);
+
+/** True when the pull request still needs an approving review before it can merge, such as one from a code owner.
+ * `gh pr view` answers a review decision of REVIEW_REQUIRED for it. GitHub can leave that decision empty when a
+ * repository ruleset asks for the review, so an empty decision also counts when the rest of the same answer says so:
+ * the merge is blocked, the pull request is not a draft, a review is requested, and no reviewer's latest review
+ * approves or requests changes. A draft reads as blocked too, which is why the draft flag is read apart. An approved
+ * pull request, one with changes requested, one with no review requested, and one whose merge state GitHub has not
+ * computed yet all answer false. */
 export async function reviewRequired(pr: PullRequest, opts: GhOptions = {}): Promise<boolean> {
-  const res = await (opts.run ?? ghRun)([...(opts.gh ?? ['gh']), 'pr', 'view', prAddress(pr), '--json', 'reviewDecision'], opts.signal);
+  const res = await (opts.run ?? ghRun)([...(opts.gh ?? ['gh']), 'pr', 'view', prAddress(pr), '--json', REVIEW_FIELDS], opts.signal);
   let parsed: unknown;
   try {
     parsed = JSON.parse(res.stdout);
@@ -175,7 +185,15 @@ export async function reviewRequired(pr: PullRequest, opts: GhOptions = {}): Pro
     const why = (res.stderr.trim() || res.stdout.trim()).slice(0, 300);
     throw new Error(`gh pr view exited with ${res.code === null ? 'a signal' : res.code}${why ? `: ${why}` : ''}`);
   }
-  return !!parsed && typeof parsed === 'object' && (parsed as { reviewDecision?: unknown }).reviewDecision === 'REVIEW_REQUIRED';
+  if (!parsed || typeof parsed !== 'object') return false;
+  const view = parsed as { reviewDecision?: unknown; mergeStateStatus?: unknown; isDraft?: unknown; reviewRequests?: unknown; latestReviews?: unknown };
+  if (view.reviewDecision === 'REVIEW_REQUIRED') return true;
+  // Any other decision GitHub names is its answer. Only an empty one leaves the question to the rest of the read.
+  if (view.reviewDecision) return false;
+  if (view.mergeStateStatus !== 'BLOCKED' || view.isDraft === true) return false;
+  if (!Array.isArray(view.reviewRequests) || !view.reviewRequests.length) return false;
+  const reviews = Array.isArray(view.latestReviews) ? view.latestReviews : [];
+  return !reviews.some((r) => !!r && typeof r === 'object' && REVIEW_VERDICTS.has(String((r as { state?: unknown }).state)));
 }
 
 /** The failing checks that the pull request requires, among `names`. A failing check that the ruleset does not require

@@ -311,6 +311,24 @@ export function cardProse(card: Card): { doc: string; fieldAt: (line: number) =>
   return { doc: `${parts.join('\n')}\n`, fieldAt: (line) => owner[line - 1] || 'card' };
 }
 
+/** A line of a body that places a widget, as the inbox reads one: `name = widget review-request {...}`. */
+const PLACEMENT = /^\s*[A-Za-z_]\w*\s*=\s*widget\s+([\w.-]+)/;
+
+/** The names of the widgets a card places, once each. The inbox stores a body with each placement replaced by what the
+ * widget expands to, and records the widgets in the card's `widgets` field, so the stored body no longer names them. A
+ * body that the inbox has not expanded still holds its placements, each on a line of its own. A fenced block is an
+ * example, and prose that mentions a widget places none. */
+export function placedWidgets(card: Card): string[] {
+  const names = (card.widgets ?? []).map((w) => w.name);
+  let fenced = false;
+  for (const line of (card.body ?? '').split(/\r\n|\n|\r/)) {
+    if (/^\s*```/.test(line)) { fenced = !fenced; continue; }
+    const placed = fenced ? null : PLACEMENT.exec(line);
+    if (placed) names.push(placed[1]!);
+  }
+  return [...new Set(names)];
+}
+
 /** The card as plain text for the classifier: every field a person reads, in the order the page draws them. */
 export function cardText(card: Card): string {
   const option = (o: { label: string; description?: string; recommended?: boolean }): string =>
@@ -328,6 +346,9 @@ export function cardText(card: Card): string {
   if (card.approvals?.length) lines.push('', 'Approvals:', ...card.approvals.map((a) => `- ${a.label ?? 'Approve'}: "${a.text}"`));
   if (card.secrets?.length) lines.push('', `Secret fields: ${card.secrets.join(', ')}`);
   if (card.body) lines.push('', 'Body (OpenUI):', card.body.slice(0, 4000));
+  // The stored body shows a widget as the fields it expands to, so its name is written here for the classifier.
+  const widgets = placedWidgets(card);
+  if (widgets.length) lines.push('', `Widgets: ${widgets.join(', ')}`);
   if (card.html) lines.push('', 'HTML:', card.html.slice(0, 4000));
   // The page links a follow-up to the card it follows, so a classifier can tell "the earlier card" has a link.
   if (card.follows) lines.push('', `Follows: ${card.follows}`);
@@ -652,7 +673,7 @@ export async function prStatusCheck(card: Card, cfg: ExampleConfig, run: RunComm
     // A merge card for a pull request that waits for someone else's approval lets the person ask for it from the card.
     // Only an inbox that names the widget pays for this read, and when gh cannot answer the card is not held for it.
     const widget = cfg.prStatus.reviewWidget;
-    if (widget && asksToMerge(card) && !new RegExp(String.raw`\bwidget\s+${widget.replace(/[.]/g, '\\.')}(?![\w.-])`).test(card.body ?? '')) {
+    if (widget && asksToMerge(card) && !placedWidgets(card).includes(widget)) {
       if (await reviewRequired(pr, { gh, run: runner, signal: ends }).catch(() => false)) unasked.push(`- body: ${ref} needs an approving review it does not have yet, and the card has no \`${widget}\` widget. Place that widget in the card's body, above the options, so the person can ask for the review from the card.`);
     }
     seen.push({ pr: ref, conflict: status.conflict, failing: status.failingChecks, required, changesRequested: status.changesRequested });

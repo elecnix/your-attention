@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { Card } from '../../src/core/types.ts';
-import { cardPullRequests, monitorEvents, prAddress, prRef, readPullRequestStatus, requiredFailing, runningChecks, STATUS_EVENTS, type GhRun } from '../../src/extensions/pull-request-status.ts';
+import { cardPullRequests, monitorEvents, prAddress, prRef, readPullRequestStatus, requiredFailing, reviewRequired, runningChecks, STATUS_EVENTS, type GhRun } from '../../src/extensions/pull-request-status.ts';
 
 const pr = { owner: 'acme', repo: 'api', number: 42 };
 const card: Card = { id: 'c1', agent: 's1', kind: 'ask', priority: 'soon', deliver: 'stream', version: 1, createdAt: 1, updatedAt: 1, replies: [], title: 'Merge it?' };
@@ -126,5 +126,42 @@ describe('the required checks among the failing ones', () => {
   it('fails with what gh printed when it cannot read the checks', async () => {
     const { run } = runner(() => ({ code: 1, stderr: 'HTTP 502' }));
     await assert.rejects(requiredFailing(pr, ['test'], { run }), /gh pr checks exited with 1: HTTP 502/);
+  });
+});
+
+describe('whether a pull request still needs an approving review', () => {
+  /** What gh pr view prints for a pull request that a ruleset holds for a requested review: no review decision. */
+  const held = { reviewDecision: '', mergeStateStatus: 'BLOCKED', isDraft: false, reviewRequests: [{ __typename: 'User', login: 'owner' }], latestReviews: [] as { state: string }[] };
+  const answers = async (view: Record<string, unknown>): Promise<boolean> => reviewRequired(pr, { run: runner(() => ({ code: 0, stdout: JSON.stringify(view) })).run });
+
+  it('reads the review decision and what a ruleset leaves in its place, in one call', async () => {
+    const { run, calls } = runner(() => ({ code: 0, stdout: JSON.stringify({ reviewDecision: 'REVIEW_REQUIRED' }) }));
+    assert.equal(await reviewRequired(pr, { run }), true);
+    assert.deepEqual(calls, [['gh', 'pr', 'view', 'https://github.com/acme/api/pull/42', '--json', 'reviewDecision,mergeStateStatus,isDraft,reviewRequests,latestReviews']]);
+  });
+
+  it('counts a blocked merge with a requested review and no approval, when GitHub names no review decision', async () => {
+    assert.equal(await answers(held), true);
+    assert.equal(await answers({ ...held, reviewDecision: null }), true);
+    assert.equal(await answers({ ...held, latestReviews: [{ state: 'COMMENTED' }, { state: 'DISMISSED' }] }), true, 'a comment or a dismissed review approves nothing');
+  });
+
+  it('does not count an approved pull request, one with changes requested, a draft, or one with no review requested', async () => {
+    assert.equal(await answers({ ...held, reviewDecision: 'APPROVED' }), false);
+    assert.equal(await answers({ ...held, reviewDecision: 'CHANGES_REQUESTED' }), false);
+    assert.equal(await answers({ ...held, latestReviews: [{ state: 'APPROVED' }] }), false);
+    assert.equal(await answers({ ...held, latestReviews: [{ state: 'CHANGES_REQUESTED' }] }), false);
+    assert.equal(await answers({ ...held, isDraft: true }), false);
+    assert.equal(await answers({ ...held, reviewRequests: [] }), false);
+    assert.equal(await answers({ ...held, reviewRequests: undefined }), false);
+  });
+
+  it('does not count a pull request whose merge nothing blocks, or whose state GitHub has not computed', async () => {
+    for (const mergeStateStatus of ['CLEAN', 'UNSTABLE', 'BEHIND', 'DIRTY', 'UNKNOWN', undefined]) assert.equal(await answers({ ...held, mergeStateStatus }), false, String(mergeStateStatus));
+  });
+
+  it('fails with what gh printed when it cannot read the pull request', async () => {
+    const { run } = runner(() => ({ code: 1, stderr: 'HTTP 502' }));
+    await assert.rejects(reviewRequired(pr, { run }), /gh pr view exited with 1: HTTP 502/);
   });
 });
