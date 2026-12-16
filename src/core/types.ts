@@ -35,7 +35,8 @@ export const MAX_PULL_REQUESTS = 20;
 export type Priority = string;
 /** `secret` is a card an older inbox stored. The inbox refuses a new one: a body asks for a secret with the secret widget. */
 export type CardKind = 'ask' | 'blocked' | 'system' | 'secret';
-export type CloseKind = 'retracted' | 'self-answered' | 'answered-in-terminal' | 'resolved' | 'expired' | 'returned' | 'dismissed';
+/** `cleared` is a card whose answer no session read, which the owner closed: the broom, or `your-attention archive --states held`. */
+export type CloseKind = 'retracted' | 'self-answered' | 'answered-in-terminal' | 'resolved' | 'expired' | 'returned' | 'dismissed' | 'cleared';
 export type CardState = 'in-triage' | 'held' | 'open' | 'orphaned' | 'answered' | 'delivered' | 'read' | 'closed';
 export type Delivery = 'default' | 'steer' | 'followUp' | 'force';
 /** `spawner` is a client that starts sessions on the hosts its pairing names, and reads no card: SPEC.md, "Spawners". */
@@ -587,6 +588,9 @@ export interface Card {
    * it as a system card. */
   proposedBy?: string;
   origin?: Origin;
+  /** The stable name of the recurring job whose run posted the card, such as `friction-report`, from the session's
+   * `YOUR_ATTENTION_SERIES`. The next run of the series takes the card once the run that posted it has gone. */
+  series?: string;
   /** The name the agent gives itself, such as "the release agent". The page shows it as written. */
   from?: string;
   /** Other properties the agent attaches, for grouping. The inbox's own key `priority` never appears here: a card's
@@ -1004,6 +1008,8 @@ export interface NewCard {
    * states the session's max age here, and the inbox gives the value's record the same deadline, at most 24 hours. */
   secretMaxAge?: number;
   origin?: Origin;
+  /** The series of the run that posts the card: 1 to 64 letters, digits, `-` and `_`. */
+  series?: string;
   from?: string;
   tags?: Record<string, string>;
   /** One pull request, or an array of them, that the card is about. Stored as given; the identifier alone is kept. */

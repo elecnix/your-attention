@@ -67,6 +67,8 @@ export interface CardSummary {
   origin?: { name?: string; handle?: string; harness?: string; cwd?: string; host?: string; herdrWorkspace?: string };
   /** On a system card an agent's request made: that agent, whose session the origin names. */
   proposedBy?: string;
+  /** The series of the run that posted it, so the outbox says whether a later run can still take its answer. */
+  series?: string;
   from?: string;
   follows?: string;
   followedBy?: string;
@@ -116,7 +118,7 @@ export function summarize(card: Card, answer: Answer | undefined): CardSummary {
     : undefined;
   return {
     id: card.id, agent: card.agent, kind: card.kind, title: card.title, priority: card.priority, asked: card.asked, status: card.status, statusAt: card.statusAt, rating: card.rating, tags, origin,
-    proposedBy: card.proposedBy, from: card.from, follows: card.follows, followedBy: card.followedBy, deliver: card.deliver, version: card.version,
+    proposedBy: card.proposedBy, ...(card.series ? { series: card.series } : {}), from: card.from, follows: card.follows, followedBy: card.followedBy, deliver: card.deliver, version: card.version,
     createdAt: card.createdAt, updatedAt: card.updatedAt, expiresAt: card.expiresAt,
     // The whole outcome comes with the card. Triage or the page can write a long one. A dismissal's draft stays in the card:
     // only the owner reads it, and a summary is a small row.

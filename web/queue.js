@@ -3,13 +3,43 @@
 
 import { lastModified, recencyBuckets, RECENCY_GROUPS } from './recency.js';
 
-export const CLOSED_LABEL = { retracted: 'Retracted by agent', 'self-answered': 'Answered by agent', 'answered-in-terminal': 'Answered in the terminal', resolved: 'No longer waiting', expired: 'Expired', returned: 'Sent back to its agent', dismissed: 'Dismissed' };
+export const CLOSED_LABEL = { retracted: 'Retracted by agent', 'self-answered': 'Answered by agent', 'answered-in-terminal': 'Answered in the terminal', resolved: 'No longer waiting', expired: 'Expired', returned: 'Sent back to its agent', dismissed: 'Dismissed', cleared: 'Cleared' };
 export const STATE_LABEL = { open: 'to answer', 'in-triage': 'being checked by triage', held: 'held by an extension', orphaned: 'not connected', answered: 'stored', delivered: 'delivered', read: 'read', closed: 'closed' };
 /** The ids of the sections that every Group by choice shows, so a collapsed one keeps its state across the choices. */
 export const SECTION_ID = { system: 'section: system', outbox: 'section: outbox', sent: 'section: sent', agents: 'section: agents' };
 
-/** The states the broom on the Sent heading clears. The outbox keeps its answers, since they wait for their agent. */
-export const BROOM_STATES = ['read', 'closed'];
+/** What the broom on the Sent heading clears: the read and closed cards, and `held`, the answers in the outbox that no
+ * session will read. The outbox keeps every other answer, since it waits for its agent. */
+export const BROOM_STATES = ['read', 'closed', 'held'];
+
+/** The broom's tip, with the cards it clears from Sent and the answers nobody will read that it clears from the outbox. */
+export function broomTip(cards, held) {
+  const parts = [
+    cards > 0 && `${cards} read or closed card${cards === 1 ? '' : 's'}`,
+    held > 0 && `${held} answer${held === 1 ? '' : 's'} nobody will read`,
+  ].filter(Boolean);
+  return `Clear ${parts.join(' and ')}`;
+}
+
+/** The tip of a closed card's row: its close kind, and for a card the owner cleared, the reason with it. */
+export function closedTip(closed) {
+  return closed.kind === 'cleared' ? `Cleared: ${closed.outcome}` : CLOSED_LABEL[closed.kind];
+}
+
+/** Whether no session will read this card's answer: it waits in the outbox, no stream took it, and the inbox holds it. */
+export const heldAnswer = (card, state) => {
+  const a = state.answers && state.answers[card.id];
+  return !!(a && a.held && !a.deliveredAt && state.states[card.id] === 'answered');
+};
+
+/** The icon and tip an outbox row shows in place of its state's for an answer nobody will read, or undefined. A card
+ * of a series can still go to a later run of it, so its tip says so, and a card without one leaves that out. */
+export function outboxMark(card, state) {
+  if (!heldAnswer(card, state)) return undefined;
+  return ['not-connected', card.series
+    ? 'No session is waiting for this answer. A later run of its series or a claim can still take it'
+    : 'No session is waiting for this answer.'];
+}
 
 // A group's id is its kind and value, such as tag: topic: billing. The ':' and '%' of a part are escaped, because an
 // agent picks tag keys and values: without the escape, a tag named `section: outbox` would take the outbox's id.
@@ -420,6 +450,8 @@ export function buildQueue(state, groupBy, pins = [], collapsed = new Set(), opt
   const dealt = visible.filter((c) => ['closed', 'answered', 'delivered', 'read'].includes(st(c)));
   // The cards the broom clears, which is what Sent holds but a handed-over card, since its new agent still waits on it.
   const clearable = visible.filter((c) => BROOM_STATES.includes(st(c)));
+  // The answers in the outbox the broom clears too: the ones no session will read.
+  const held = outbox.filter((c) => heldAnswer(c, state));
   // The last-modified groups keep their order whatever order the cards arrived in, and a group with no card is left out.
   const byGroup = unpinned.reduce((m, c) => m.set(groupKey(c), [...(m.get(groupKey(c)) || []), c]), new Map());
   const grouped = groupBy === 'none' ? [['Waiting for you', unpinned]] : recency ? RECENCY_GROUPS.filter((name) => byGroup.has(name)).map((name) => [name, byGroup.get(name)]) : [...byGroup];
@@ -448,7 +480,7 @@ export function buildQueue(state, groupBy, pins = [], collapsed = new Set(), opt
     ...pinned.flatMap((p) => (collapsed.has(p.id) ? [] : p.items)),
     ...groups.flatMap(([, items, , id]) => (collapsed.has(id) ? [] : items)),
   ];
-  return { byId, st, levelOf, label, waiting, pending, systems, pinned, outbox, sent, tagKeys, dealt, clearable, groups, groupOf, hidden, order };
+  return { byId, st, levelOf, label, waiting, pending, systems, pinned, outbox, sent, tagKeys, dealt, clearable, held, groups, groupOf, hidden, order };
 }
 
 /** Whether a card that just arrived raises a notification. A card in a collapsed group raises none, unless it is at the highest

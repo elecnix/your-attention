@@ -552,8 +552,26 @@ function waitingSent(s: SentCard): boolean {
 /** What a card link shows of its target: its state, how it closed, and when the person answered or the card closed.
  * The outcome text of a close and the person's draft stay out, since a link only says which way the card ended. */
 export interface LinkOutcome { state: CardState; kind?: CloseKind; at?: number }
-/** The states `POST /v1/archive` clears, and the ones its `states` field may name. */
+/** The states `POST /v1/archive` clears when its body names none. */
 export const CLEARABLE_STATES: readonly string[] = ['closed', 'answered', 'delivered', 'read'];
+/** The one more name `states` may give: an answered card whose answer no session will read. It is not a card state. */
+export const HELD_STATE = 'held';
+/** The reason a held answer that the owner clears closes with, under the close kind `cleared`. */
+export const HELD_CLEARED_REASON = 'no session read the answer';
+/** What a series is: the stable name every run of one recurring job shares. */
+const SERIES_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** Whether a name is a series. */
+export function validSeries(v: string): boolean {
+  return SERIES_PATTERN.test(v);
+}
+
+/** A series a post or a stream names, checked, or undefined when it names none. */
+export function seriesOf(v: unknown): string | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'string' || !SERIES_PATTERN.test(v)) throw new InboxError(400, 'series must be 1 to 64 letters, digits, dashes or underscores');
+  return v;
+}
 
 export interface LinkedCard { title: string; preview?: string; archivedAt?: number; outcome: LinkOutcome }
 
@@ -1281,6 +1299,8 @@ export class Inbox {
       pushed: before ? hadReached(before) || undefined : undefined,
       origin: cleanOrigin(input.origin),
       from: input.from === undefined || input.from === null ? undefined : String(input.from).trim().slice(0, MAX_FROM_CHARS) || undefined,
+      // A revision that names no series keeps the one the card was posted under, so the next run still finds it.
+      ...(seriesOf(input.series) ?? before?.series ? { series: seriesOf(input.series) ?? before?.series } : {}),
       tags: mergedTags.tags,
       // A revision keeps the record of who set each tag for the keys the card still carries. A client never sends it.
       tagFrom: keptTagFrom(before?.tagFrom, mergedTags.tags),
@@ -3117,7 +3137,7 @@ export class Inbox {
   close(caller: Caller, id: string, kind: CloseKind, outcome: string, ifUnanswered = false, agent?: string): Card {
     const card = this.owned(caller, id);
     if (agent !== undefined && caller.role !== 'owner' && agent !== card.agent) {
-      throw new InboxError(403, `card ${id} belongs to ${card.agent} now: it changed hands, and a session that no longer holds it cannot close it`);
+      throw new InboxError(403, `card ${id} belongs to ${card.agent} now: it changed hands, and a session that no longer holds it cannot close it. The person clears it from the outbox, or the owner runs \`your-attention archive --states held\``);
     }
     if (!CLOSE_KINDS.has(kind)) throw new InboxError(400, 'unknown close kind');
     const answer = this.store.get<Answer>('answers', id);
@@ -4933,9 +4953,10 @@ export class Inbox {
    * channel notifications, and a connection that leaves it out keeps what the last one said. `origin` says where the
    * session runs, so a page can label the session before it posts any card, and a connection that leaves it out keeps
    * the origin the row already carries. */
-  connect(caller: Caller, agent: string, send: AgentSend, instance?: string, opts: { resumed?: boolean; channelOff?: boolean; origin?: unknown; deliverOff?: boolean } = {}): () => void {
+  connect(caller: Caller, agent: string, send: AgentSend, instance?: string, opts: { resumed?: boolean; channelOff?: boolean; origin?: unknown; deliverOff?: boolean; series?: unknown } = {}): () => void {
     if (caller.role === 'spawner') throw new InboxError(403, 'a spawner token opens only its socket at /v1/ws?spawner=<id>');
     if (String(agent).length > MAX_AGENT_CHARS) throw new InboxError(400, `agent must be at most ${MAX_AGENT_CHARS} characters`);
+    const series = seriesOf(opts.series);
     if (opts.deliverOff) return this.consult(agent, send, opts.resumed ?? false);
     const k = this.key(caller.token, agent);
     let set = this.agents.get(k);
@@ -4948,6 +4969,8 @@ export class Inbox {
     this.setPresence(agent, true, opts.channelOff, opts.origin, caller.token);
     // A session that connects ends every start request still open for it: it came back.
     this.spawners.connected(agent);
+    // The next run of a series takes the cards of a run that has gone. The notices and the answers below then reach it.
+    if (series) this.takeSeries(caller, agent, series);
     if (!opts.resumed) send({ type: 'hello', agent, version: STREAM_VERSION, guidance: this.guidance().version });
     // A revoke the agent missed goes before anything else, so its session ends the grant before its next command.
     this.sendRevokes(agent);
@@ -5408,16 +5431,24 @@ export class Inbox {
    */
   archive(caller: Caller, states: readonly string[] = CLEARABLE_STATES): { archived: number } {
     if (caller.role !== 'owner') throw new InboxError(403, 'only the owner clears the inbox');
-    if (!states.length || states.some((s) => !CLEARABLE_STATES.includes(s))) {
-      throw new InboxError(400, `states lists what to clear, from ${CLEARABLE_STATES.join(', ')}`);
+    if (!states.length || states.some((s) => !CLEARABLE_STATES.includes(s) && s !== HELD_STATE)) {
+      throw new InboxError(400, `states lists what to clear, from ${[...CLEARABLE_STATES, HELD_STATE].join(', ')}`);
     }
     const now = this.now();
     let archived = 0;
     for (const card of this.store.list<Card>('cards')) {
       if (card.archivedAt) continue;
       const answer = this.store.get<Answer>('answers', card.id);
+      // `held` names an answer no session will read, never a card that triage holds, whose state shares the word.
+      if (states.includes(HELD_STATE) && answer && this.answerHeld(card, answer)) {
+        // Clearing ends the answer: the card closes, so no stream, no claim and no later run of its series takes it.
+        const closed = this.closeAs(card, 'cleared', HELD_CLEARED_REASON);
+        this.store.put('cards', card.id, { ...closed, archivedAt: now });
+        archived++;
+        continue;
+      }
       const s = cardState(card, answer);
-      if (!states.includes(s)) continue;
+      if (s === 'held' || !states.includes(s)) continue;
       this.store.put('cards', card.id, { ...card, archivedAt: now });
       archived++;
     }
@@ -5516,7 +5547,7 @@ export class Inbox {
     const cards = this.store.list<CardSummary>('summaries').sort((a, b) => a.createdAt - b.createdAt)
       .map((c): CardSummary => (c.tags ? { ...c, tags: cleanTags(c.tags, limit) } : c));
     const answers: Record<string, AnswerSummary> = {};
-    for (const c of cards) if (c.answer) answers[c.id] = c.answer;
+    for (const c of cards) if (c.answer) answers[c.id] = this.shownAnswer(c, c.answer);
     const { presence, hidden } = this.shownPresence(cards);
     const levels = this.priorities();
     const states: Record<string, CardState> = {};
@@ -5646,6 +5677,42 @@ export class Inbox {
     return goneAt !== undefined && now - goneAt > ORPHAN_MS;
   }
 
+  /** Whether no open stream of this agent exists, under any credential. */
+  private streamless(agent: string): boolean {
+    return ![...this.agents.keys()].some((k) => k.slice(k.indexOf('\n') + 1) === agent);
+  }
+
+  /** Whether the person's answer to this card waits for a session that will not come: the card waits for its agent's
+   * stream, no stream took the answer, and its agent has no stream and has been gone an hour or retired. This is what
+   * the answer's `held` records at the last flush, read again now, so a hold the flush has not written yet counts. */
+  private answerHeld(card: Card | CardSummary, answer: Pick<Answer, 'savedAt' | 'readAt' | 'deliveredAt'>): boolean {
+    if (card.kind === 'system' || card.deliver !== 'stream' || answer.deliveredAt || cardState(card, answer) !== 'answered') return false;
+    return this.streamless(card.agent) && this.noSessionComing(card, this.store.get<Presence>('presence', card.agent), this.now());
+  }
+
+  /** An answer as a reader sees it: one no session will read carries its hold, although no flush has written it since
+   * its session's hour ran out, so the outbox marks it the moment the inbox would clear it. */
+  private shownAnswer<A extends Pick<Answer, 'savedAt' | 'readAt' | 'deliveredAt' | 'held'>>(card: Card | CardSummary, answer: A): A {
+    if (answer.held || !this.answerHeld(card, answer)) return answer;
+    return { ...answer, held: { at: this.now(), why: this.heldWhy(card) } };
+  }
+
+  /** The next run of a series connects as `agent`: each card of that series whose agent has gone moves to it, as a
+   * reassignment moves a card. A gone agent has no stream, and its card reads orphaned or its answer is held. Only a
+   * card the same credential posted moves, so another token cannot take a series by naming it. The caller then sends
+   * the notices and the answers, so the new session hears each move once, before the answer it brings. */
+  private takeSeries(caller: Caller, agent: string, series: string): void {
+    for (const card of this.store.list<Card>('cards')) {
+      if (card.series !== series || card.agent === agent || card.archivedAt || card.kind === 'system' || card.deliver !== 'stream') continue;
+      if (!card.token || card.token !== caller.token) continue;
+      const answer = this.store.get<Answer>('answers', card.id);
+      const gone = answer ? this.answerHeld(card, answer) : this.orphaned(card, cardState(card, answer), this.store.get<Presence>('presence', card.agent), this.now()) && this.streamless(card.agent);
+      if (!gone) continue;
+      this.writeMove(card, { to: agent, why: `the next run of ${series}` });
+      this.emit({ type: 'change', card: card.id });
+    }
+  }
+
   /** The reason the owner holds an answer, worded for the person. Only a flush builds it. */
   private heldWhy(c: Card | CardSummary): string {
     const kept = 'so the inbox keeps the answer for whichever session takes the card';
@@ -5676,7 +5743,8 @@ export class Inbox {
       // A body stored before the inbox checked bodies may not draw whole, so the page gets what it can draw.
       .map((c) => { const f = c.body !== undefined ? this.fallbackBody?.(c.body) : undefined; return f ? { ...c, bodyFallback: f } : c; });
     const shown = new Set(cards.map((c) => c.id));
-    const answers = Object.fromEntries(this.store.list<Answer>('answers').filter((a) => shown.has(a.card)).map((a) => [a.card, a]));
+    const byId = new Map(cards.map((c) => [c.id, c]));
+    const answers = Object.fromEntries(this.store.list<Answer>('answers').filter((a) => shown.has(a.card)).map((a) => [a.card, this.shownAnswer(byId.get(a.card)!, a)]));
     const { presence, hidden } = this.shownPresence(cards);
     const now = this.now();
     const states = Object.fromEntries(cards.map((c) => {

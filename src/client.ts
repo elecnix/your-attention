@@ -35,6 +35,9 @@ export interface ClientConfig {
   /** How long a request waits for an answer when its caller gives no signal of its own. A hook that must never hold a
    * session sets it: a link that accepts and never answers would otherwise keep it waiting for ever. */
   deadlineMs?: number;
+  /** The series of this session's recurring job, which every card it posts and every stream it opens names. Without
+   * it, the client reads `YOUR_ATTENTION_SERIES`. */
+  series?: string;
 }
 
 /** What `GET /v1/info` answers, as a client reads it. */
@@ -56,6 +59,12 @@ export interface InboxInfo {
  * Code channel, the pi extension and OpenCode all follow it. */
 export function deliverOffFromEnv(env: Record<string, string | undefined> = process.env): boolean {
   return env['YOUR_ATTENTION_DELIVER']?.trim().toLowerCase() === 'off';
+}
+
+/** The series a recurring job's session belongs to, from YOUR_ATTENTION_SERIES: the stable name each of its runs shares,
+ * such as `friction-report`, so the next run receives the answers to the cards of a run that ended. */
+export function seriesFromEnv(env: Record<string, string | undefined> = process.env): string | undefined {
+  return env['YOUR_ATTENTION_SERIES']?.trim() || undefined;
 }
 
 export function inboxKindOf(info: InboxInfo | undefined): InboxKind {
@@ -200,6 +209,8 @@ export class Client {
   private readonly deadlineMs: number | undefined;
   /** Every request goes through it, so a sealed inbox that locked opens with the key and the request goes again. */
   private opener: InboxOpener;
+  /** The series this session belongs to, which its posts and its streams name. */
+  readonly series: string | undefined;
 
   /**
    * Move this client to the inbox a config names, for a session that outlives an address change: the inbox rewrites
@@ -231,6 +242,7 @@ export class Client {
     this.pairedId = config.id;
     this.deadlineMs = config.deadlineMs;
     this.opener = new InboxOpener(config.token, config.key);
+    this.series = config.series ?? seriesFromEnv();
   }
 
   /** Check that a link leads to the same inbox as the first link. A link to another inbox is skipped,
@@ -323,7 +335,9 @@ export class Client {
     // nothing here so the inbox refuses it in its own words rather than this line throwing.
     const attachments = Array.isArray(card.attachments) ? card.attachments.map((a) => ({ ...a, src: typeof a?.src === 'string' ? a.src.replace(/^(data:[^,]*,).*$/s, '$1') : a?.src })) : card.attachments;
     await this.checkFirst('POST /v1/cards', { card: { ...card, attachments } });
-    const posted = await this.call<Card & { warning?: string; inheritedTags?: string[]; openCards?: OpenCards }>('POST', '/v1/cards', card);
+    // A card of a recurring job's run names its series, so the next run takes it once this run has gone.
+    const body = this.series && card.series === undefined ? { ...card, series: this.series } : card;
+    const posted = await this.call<Card & { warning?: string; inheritedTags?: string[]; openCards?: OpenCards }>('POST', '/v1/cards', body);
     return { ...posted, fields: cardFields(posted) };
   }
 
@@ -593,7 +607,7 @@ export class Client {
     reported = originNow();
     // The origin rides in the address, the one place every transport carries at connect: a browser socket sends no
     // headers, and the event stream and the long-poll have no frame for it.
-    const params = (): string => `${opts.channelOff ? '&channel=off' : ''}${deliverOff ? '&deliver=off' : ''}${reported ? `&origin=${encodeURIComponent(JSON.stringify(reported))}` : ''}`;
+    const params = (): string => `${opts.channelOff ? '&channel=off' : ''}${deliverOff ? '&deliver=off' : ''}${this.series ? `&series=${encodeURIComponent(this.series)}` : ''}${reported ? `&origin=${encodeURIComponent(JSON.stringify(reported))}` : ''}`;
     /** What the open transport does with a changed origin. With none open, the next connection carries it. */
     let onOrigin: ((o: Origin) => void) | undefined;
     const watch = typeof opts.origin === 'function'
@@ -1009,6 +1023,7 @@ const LATE_CLOSE: Record<CloseKind, string> = {
   expired: 'let it expire',
   returned: 'had it sent back by triage',
   dismissed: 'saw it dismissed',
+  cleared: 'saw it cleared, because no session read the answer',
 };
 
 /** How a line names the state of a card its agent still waits on. An answer the agent has not read comes first in its

@@ -23,6 +23,14 @@ export const STATE_LABEL: Record<string, string>;
 /** The ids of the sections every Group by choice shows. */
 export const SECTION_ID: { system: string; outbox: string; sent: string; agents: string };
 export const BROOM_STATES: readonly string[];
+/** The broom's tip, with the read or closed cards and the answers nobody will read that it clears. */
+export function broomTip(cards: number, held: number): string;
+/** The tip of a closed card's row, `Cleared: <reason>` for a card the owner cleared. */
+export function closedTip(closed: { kind: string; outcome: string }): string;
+/** Whether no session will read this card's answer. */
+export function heldAnswer(card: Pick<Card, 'id'>, state: InboxState): boolean;
+/** The icon and tip of an outbox row whose answer nobody will read, or undefined for any other row. */
+export function outboxMark(card: Pick<Card, 'id' | 'series'> | undefined, state: InboxState): [string, string] | undefined;
 export function agentName(id: string, cards: Card[], presence?: Record<string, Presence>): string;
 /** An agent's label in a picker: its session name with its handle, `First Mate (cc-rustic-lark-57)`. */
 export function pickerName(id: string, cards: Card[], presence?: Record<string, Presence>): string;
@@ -69,6 +77,8 @@ export interface Queue {
   dealt: Card[];
   /** The cards the broom clears: read and closed, never the outbox, and never a handed-over card that still waits. */
   clearable: Card[];
+  /** The answers in the outbox that no session will read, which the broom clears with Sent. */
+  held: Card[];
   /** Each waiting group as [title, cards], with [key, value] third under a tag grouping when the group has a value, and its collapse id fourth. */
   groups: [string, Card[], [string, string] | undefined, string][];
   /** The collapse id of the group each card sits in: a pinned group, a grouped group, or a section. */

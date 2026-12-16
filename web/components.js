@@ -1530,7 +1530,7 @@ export function FileChip({ card, path }) {
 // the id as plain text.
 // Each link to a card that ended carries a marker with how it ended, answered or taken back, from `outcomeOf(id)` for a
 // card on show and from the lookup for one the state leaves out. Its hover names the outcome and when.
-const OUTCOME_ICON = { answered: 'link-answered', 'taken-back': 'link-taken-back', dismissed: 'dismissed', expired: 'link-expired', returned: 'link-taken-back' };
+const OUTCOME_ICON = { answered: 'link-answered', 'taken-back': 'link-taken-back', dismissed: 'dismissed', expired: 'link-expired', returned: 'link-taken-back', cleared: 'cleared' };
 const outcomeMarker = (o) => o && h('span', { className: 'link-outcome', 'data-outcome': o.key }, chipIcon(OUTCOME_ICON[o.key] || 'circle'), o.word);
 
 export function LinkedText({ text, byId, open, diagrams = true, files, lookup = () => undefined, outcomeOf = () => undefined, headings = 2 }) {

@@ -781,6 +781,21 @@ switch (command) {
     break;
   }
 
+  case 'archive': {
+    // The owner clears the cards of the states it names. `held` closes the answers no session will read as cleared, and
+    // takes the owner's token, so an agent that coordinates on the person's machine clears them with that credential.
+    const { values } = parseCommand(command, { args: rest, options: { states: { type: 'string' } } });
+    const states = values.states?.split(',').map((s) => s.trim()).filter(Boolean);
+    if (!states?.length) usageError(command, '--states takes a comma-separated list, such as --states held or --states read,closed,held');
+    const target = ownerConfig() ?? fail('This machine runs no inbox and is not paired with one as owner. Pair it as owner with `your-attention pair <url> --role owner`, or start an inbox with `your-attention start`.');
+    const res = await inboxFetch({ url: target.url, token: target.token }, '/v1/archive', { method: 'POST', headers: { authorization: `Bearer ${target.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ states }) }).catch(() => undefined);
+    if (!res) fail(`The inbox at ${target.url} did not answer.`);
+    const body = (await res.json().catch(() => ({}))) as { archived?: number; error?: string };
+    if (res.status === 403) fail(notOwnerAdvice(target.url));
+    if (!res.ok) fail(`The inbox refused: ${body.error ?? res.status}`);
+    console.log(`Cleared ${body.archived} card${body.archived === 1 ? '' : 's'}. Search still finds them.`);
+    break;
+  }
   case 'clear':
   case 'reset': {
     parseCommand(command, { args: rest, options: command === 'reset' ? { yes: { type: 'boolean' } } : {} });
