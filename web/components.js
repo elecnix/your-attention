@@ -1295,7 +1295,8 @@ function downloadHtml(card) {
   document.body.append(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
+  // Safari and Firefox can cancel a download whose URL is revoked before they start reading it, so the URL stays for a minute.
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 /** A folder on the quiet line. A long one shortens its middle and keeps its last two parts, which name the checkout. The
