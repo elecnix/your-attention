@@ -1280,6 +1280,24 @@ function ActionIcon({ name, icon, onClick, className = '', popup = false }) {
     h('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, ICONS[icon].map((d) => h('path', { key: d, d }))));
 }
 
+/** The name of the file Download HTML saves: the title in lowercase, its words joined by dashes, at most 60 characters,
+ * then `.html`. A title with no letter or digit has no words, so the file takes the card's id. */
+export function htmlFileName(card) {
+  const slug = String(card.title || '').toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join('-').slice(0, 60).replace(/-+$/, '');
+  return `${slug || `card-${card.id}`}.html`;
+}
+
+/** Saves the card's HTML as a file built here, with no request. The file starts with the frame's policy, so the browser
+ * blocks the card's network requests when the file opens from the disk, and holds none of the frame's helpers. */
+function downloadHtml(card) {
+  const url = URL.createObjectURL(new Blob([FRAME_POLICY + card.html], { type: 'text/html' }));
+  const a = Object.assign(document.createElement('a'), { href: url, download: htmlFileName(card) });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
 /** A folder on the quiet line. A long one shortens its middle and keeps its last two parts, which name the checkout. The
  * whole path is its tooltip, and a tap shows it whole, since a phone has no hover. */
 function FolderPath({ path }) {
@@ -1291,7 +1309,7 @@ function FolderPath({ path }) {
 
 /**
  * The open card's header, in three rows. The first holds the card's state, `lead`, then its age and one group of icons:
- * Open session, when `onOpenSession` is given, and `focusToggle` last. The second row
+ * Download HTML, on a card with `html`, Open session, when `onOpenSession` is given, and `focusToggle` last. The second row
  * says who sent the card: the Agent chip, the `from` the agent wrote, and one quiet line with the harness, the machine,
  * the folder and the place in herdr. The third holds the card's own tags, and a card with none has no third row.
  */
@@ -1318,6 +1336,7 @@ export function CardHeader({ card, state, lead, status, focusToggle, onOpenSessi
         h('div', { className: 'head-lead' }, lead),
         h('div', { className: 'head-state' }, status, h(CardAge, { card })),
         h('div', { className: 'card-actions', role: 'group', 'aria-label': 'Card actions' },
+            card.html && h(ActionIcon, { name: 'Download HTML', icon: 'download', className: 'download-html', onClick: () => downloadHtml(card) }),
             onOpenSession && h(ActionIcon, { name: 'Open session', icon: 'terminal', className: 'open-session', onClick: onOpenSession }),
           focusToggle)),
       h('div', { className: 'head-row head-who' },
