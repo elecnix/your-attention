@@ -52,6 +52,23 @@ describe('a spawner on the Durable Object', () => {
     assert.deepEqual(frames(server).at(-1), { type: 'ack', id: start.id });
   });
 
+  it('keeps a carrier\'s passkey id out of the socket attachment, so its length cannot push the hello past 2 KB, and keeps it in the row', async () => {
+    const rt = runtime();
+    const obj = rt.make();
+    const owner = await init(obj);
+    const token = await pair(obj, owner, ['hawthorne']);
+    assert.equal((await openSocket(obj, 'spawner=sp-1', token)).status, 200);
+    const server = rt.sockets.at(-1)!;
+    const passkey = 'p'.repeat(256);
+    await obj.webSocketMessage(server as never, JSON.stringify({ type: 'spawner-hello', protocol: 1, self: 'hawthorne', hosts: ['hawthorne'], harnesses: ['claude'], capabilities: ['resume', 'type'], passkey, instance: 'p1' }));
+    const a = server.attachment as { hello?: { passkey?: string } };
+    assert.ok(a.hello, 'the hello stays with the socket');
+    assert.equal(a.hello.passkey, undefined);
+    assert.ok(Buffer.byteLength(JSON.stringify(server.attachment)) < 2048, 'the attachment fits the platform limit');
+    const rows = (await (await call(obj, 'GET', '/v1/spawners', owner)).json()) as { spawners: { id: string; passkey?: string }[] };
+    assert.equal(rows.spawners.find((s) => s.id === 'sp-1')?.passkey, passkey, 'the row keeps it');
+  });
+
   it('receives a stored start after a reconnect', async () => {
     const rt = runtime();
     const obj = rt.make();
