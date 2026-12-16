@@ -22,9 +22,9 @@ type Frame = Record<string, unknown> & { type: string };
 type Rig = Awaited<ReturnType<typeof setup>>;
 
 let r: Rig;
-let dir: string;
+let dir = '';
 let home: string;
-let wss: WebSocketServer;
+let wss: WebSocketServer | undefined;
 let socket: WebSocket | undefined;
 let carrier: ChildProcess | undefined;
 let got: Frame[] = [];
@@ -88,9 +88,10 @@ before(async () => {
   home = path.join(dir, 'state');
   fs.mkdirSync(home, { mode: 0o700 });
   herdr();
-  wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
-  await new Promise<void>((res) => wss.once('listening', res));
-  wss.on('connection', (ws) => {
+  const server = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  wss = server;
+  await new Promise<void>((res) => server.once('listening', res));
+  server.on('connection', (ws) => {
     socket = ws;
     ws.on('message', (d) => { got.push(JSON.parse(String(d)) as Frame); });
   });
@@ -102,9 +103,13 @@ before(async () => {
 
 after(async () => {
   await stop();
-  for (const c of wss.clients) c.terminate();
-  await new Promise((res) => wss.close(res));
-  fs.rmSync(dir, { recursive: true, force: true });
+  // Only what setup assigned is closed or removed, so a failed setup shows its own error.
+  if (wss) {
+    const server = wss;
+    for (const c of server.clients) c.terminate();
+    await new Promise((res) => server.close(res));
+  }
+  if (dir) fs.rmSync(dir, { recursive: true, force: true });
 });
 
 describe('the reference carrier, given frames by a hostile inbox', { skip: WINDOWS ? 'the stand-in herdr is a shell script' : false }, () => {
