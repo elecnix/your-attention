@@ -44,6 +44,22 @@ describe('a summary an inbox stored before the origin kept where the session run
   });
 });
 
+describe('a summary an inbox stored before a card kept its series', () => {
+  it('is written again once from the store a version 4 lane left, so the row has the series', async () => {
+    const store = new MemoryStorage();
+    const now = Date.now();
+    const card = { id: 'nightly', agent: 'claude:run-7', kind: 'ask' as const, title: 'Which filter?', priority: 'now', deliver: 'stream' as const, version: 1, createdAt: now, updatedAt: now, replies: [], series: 'friction-report' };
+    store.put('cards', 'nightly', card satisfies Card);
+    // The row version 4 wrote, which had no series.
+    const { series: _series, ...old } = card;
+    store.put('summaries', 'nightly', { ...old, rev: 'old' });
+    store.put('meta', 'summaries', { key: 'summaries', version: 4 });
+    await setup(store);
+    assert.equal(store.get<CardSummary>('summaries', 'nightly')!.series, 'friction-report');
+    assert.equal(store.get<{ version: number }>('meta', 'summaries')!.version, 5);
+  });
+});
+
 describe('the state sends card summaries', () => {
   it('sends what the queue needs and none of the card\'s content', async () => {
     const { call, agent, owner, state } = await setup();

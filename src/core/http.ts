@@ -6,7 +6,7 @@ import { shortHostName } from './spawners.ts';
 import { fileLinkPaths, folderFilePath } from './file-links.ts';
 import { parseSessionLink } from './session-link.ts';
 import type { FailurePolicy, HookName, ScreenMode, Verdict } from './hooks.ts';
-import { attachmentType, Inbox, InboxError, MAX_ATTACHMENT_BYTES, publicCard, publicPresence, type Caller, type PushInput, type SearchFilters } from './inbox.ts';
+import { attachmentType, Inbox, InboxError, MAX_ATTACHMENT_BYTES, publicCard, publicPresence, seriesOf, type Caller, type PushInput, type SearchFilters } from './inbox.ts';
 import { UNLOCK_HEADER, UNLOCK_IDLE_MS, pinKeyError, validKey, type PinKey } from './pin.ts';
 import { PasskeyError, type Registration } from './passkey.ts';
 import { KeyNeeded, parseInboxKey } from './store-seal.ts';
@@ -408,7 +408,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     // two previews and the passkey offer to a carrier, which store nothing, and refuses the rest.
     // Acknowledging a card's notice frees its live row, so the route that acknowledges a return is one of these writes: a
     // full inbox that refused it would keep the notice, and hand it to every connection of the agent from then on.
-    const frees = method === 'DELETE' || pinRoute || (method === 'POST' && (a === 'reset' || a === 'archive' || a === 'logout' || a === 'person' || a === 'preview' || a === 'previews' || c === 'close' || c === 'dismiss' || c === 'return' || c === 'answer' || c === 'reply' || c === 'ack' || c === 'file-ticket' || c === 'revoke' || a === 'secrets' || (a === 'agents' && c === 'lost') || (a === 'spawners' && c === 'passkey')));
+    const frees = method === 'DELETE' || pinRoute || (method === 'POST' && (a === 'reset' || a === 'archive' || a === 'logout' || a === 'person' || a === 'preview' || a === 'previews' || c === 'close' || c === 'dismiss' || (a === 'outbox' && c === 'handle') || c === 'return' || c === 'answer' || c === 'reply' || c === 'ack' || c === 'file-ticket' || c === 'revoke' || a === 'secrets' || (a === 'agents' && c === 'lost') || (a === 'spawners' && c === 'passkey')));
     if (method !== 'GET' && !frees && inbox.storageFull()) return json({ error: 'this inbox is full: remove cards, templates or widgets to make room' }, 507);
     // A message that arrives over two links, or again after a retry, is applied once: the inbox
     // keeps the first result for each x-message-id, per client.
@@ -555,6 +555,19 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       }
       return json(inbox.archive(me, body.states as string[] | undefined));
     }
+    // The owner's outbox: what the person sent that no session acknowledged, which the owner forwards or marks handled.
+    // The route refuses any other token before it reads a body, and each inbox method checks the role again.
+    if (method === 'GET' && a === 'outbox' && !b) { owner(); return json({ entries: inbox.outbox(me) }); }
+    if (method === 'POST' && a === 'outbox' && b && c === 'forward') {
+      owner();
+      const body = (await readJson<{ to?: unknown; note?: unknown } | null>(req, BODY_LIMIT.open)) ?? {};
+      return json(await inbox.outboxForward(me, b, body), 201);
+    }
+    if (method === 'POST' && a === 'outbox' && b && c === 'handle') {
+      owner();
+      const body = (await readJson<{ outcome?: unknown } | null>(req, BODY_LIMIT.open)) ?? {};
+      return json(inbox.outboxHandle(me, b, body));
+    }
     if (method === 'POST' && a === 'sign-in-codes' && !b) return json(inbox.createSignInCode(me), 201);
     // The person's alone, so an agent cannot use the inbox to read GitHub or Linear.
     if (method === 'POST' && a === 'previews' && !b) {
@@ -598,7 +611,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       let wake: () => void = () => {};
       const woken = new Promise<void>((r) => { wake = r; });
       const channelOff = url.searchParams.get('channel') === 'off';
-      const disconnect = inbox.connect(me, agent, (ev) => { if (ev.type !== 'hello') { events.push(ev); wake(); } }, url.searchParams.get('instance') ?? undefined, { channelOff, origin: originParam(url), deliverOff: url.searchParams.get('deliver') === 'off' });
+      const disconnect = inbox.connect(me, agent, (ev) => { if (ev.type !== 'hello') { events.push(ev); wake(); } }, url.searchParams.get('instance') ?? undefined, { channelOff, origin: originParam(url), deliverOff: url.searchParams.get('deliver') === 'off', series: url.searchParams.get('series') ?? undefined });
       let timer: ReturnType<typeof setTimeout> | undefined;
       // A client that drops its connection ends the wait at once, so the inbox lets go of its subscriber and its timer.
       const gone = req.signal.aborted ? Promise.resolve() : new Promise<void>((r) => req.signal.addEventListener('abort', () => r(), { once: true }));
@@ -615,7 +628,9 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     if (method === 'GET' && a === 'stream') {
       const agent = url.searchParams.get('agent');
       if (!agent) return json({ error: 'agent is required' }, 400);
-      return eventStream((send) => inbox.connect(me, agent, (ev) => send(ev.type, ev), url.searchParams.get('instance') ?? undefined, { channelOff: url.searchParams.get('channel') === 'off', origin: originParam(url), deliverOff: url.searchParams.get('deliver') === 'off' }), heartbeatMs);
+      // A series that is not a name is refused before the stream opens, so the client reads a 400 and not a closed stream.
+      const series = seriesOf(url.searchParams.get('series') ?? undefined);
+      return eventStream((send) => inbox.connect(me, agent, (ev) => send(ev.type, ev), url.searchParams.get('instance') ?? undefined, { channelOff: url.searchParams.get('channel') === 'off', origin: originParam(url), deliverOff: url.searchParams.get('deliver') === 'off', series }), heartbeatMs);
     }
     if (method === 'GET' && a === 'search') {
       const q = url.searchParams.get('q') ?? '';

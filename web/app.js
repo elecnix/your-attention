@@ -6,7 +6,7 @@ import { BarTipButton, PasskeysLink, SettingsPane } from './settings.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
 import { ImageZoomHost, StartLine, OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardHeader, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardView, ClosedCard, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, AllAgents, ForwardDialog, MAX_FORWARD_NOTE, answerValues, approvalValues, forgetComment, forgetDrafts, holdsSealedField, unsentComment, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, hasCommentField, formValues, presenceOf, recommendedOptions, waitingAnswer } from './components.js';
 import { CardMarks, PresencePill } from './card-marks.js';
-import { after, agentName, beside, buildQueue, drawnCards, groupByFits, handedOver, movePin, notifies, reassignments, samePin, BROOM_STATES, SECTION_ID, withMoves } from './queue.js';
+import { after, agentName, beside, broomTip, buildQueue, closedIcon, closedTip, drawnCards, searchCount, groupByFits, handedOver, handledOutcome, messageMark, movePin, notifies, outboxMark, reassignments, samePin, BROOM_STATES, SECTION_ID, withMoves } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
 import { sweepNotices } from './push.js';
 import { TemplatesLink } from './saved-view.js';
@@ -690,13 +690,17 @@ export function App() {
   // put the card back among the waiting ones.
   const read = withMoves(state, movesRef.current);
   const all = buildQueue(awaitingAnswer(read, sending), groupBy, pins, collapsedGroups);
-  const { byId, st, levelOf, label, waiting, pending, tagKeys, clearable } = all;
+  const { byId, st, levelOf, label, waiting, pending, tagKeys, clearable, held: heldOutbox, sentMessages: closedMessages, heldMessages } = all;
   // A search shows the cards that match, from the summaries and from every whole card the page has fetched. The counts that
   // belong to the whole inbox, such as how many cards Clear removes, still come from the unfiltered queue.
   const matches = new Map();
   if (terms.length) for (const c of read.cards) { const m = matchCard(terms, c, details.get(c)); if (m) matches.set(c.id, m); }
   const found = terms.length ? buildQueue({ ...awaitingAnswer(read, sending), cards: read.cards.filter((c) => matches.has(c.id)) }, groupBy, pins, collapsedGroups) : all;
   const { systems, pinned: pinnedGroups, outbox, sent, groups, order } = found;
+  // A search shows the messages whose title carries every term, as it shows the cards that match.
+  const titled = (m) => terms.every((t) => m.title.toLowerCase().includes(String(t).toLowerCase()));
+  const outboxMessages = found.outboxMessages.filter(titled);
+  const sentMessages = found.sentMessages.filter(titled);
   // The count above the search reads the queue it filtered, so it never promises a card the list refuses to draw: a card
   // triage is still checking has no row, and a card the person never had counts for nothing.
   const hits = terms.length ? drawnCards(found) : 0;
@@ -1005,25 +1009,39 @@ export function App() {
     const prio = h('span', { className: `prio small ${levelOf(c)}` }, label(levelOf(c)));
     // Every card that waits for you raises its hand.
     const hand = current && current.id === c.id ? 'open-filled' : 'open';
-    const icon = s === 'closed' ? c.closed.kind : handed ? 'moved' : waiting(s) ? hand : s;
-    const tip = s === 'closed' ? CLOSED_LABEL[c.closed.kind]
+    // An answer in the outbox that no session will read shows the not-connected icon in place of the saved one.
+    const mark = outboxMark(c, read);
+    const icon = s === 'closed' ? closedIcon(c.closed) : handed ? 'moved' : waiting(s) ? hand : mark ? mark[0] : s;
+    const tip = s === 'closed' ? closedTip(c.closed)
       : handed ? `Handed over to ${agentName(c.lastReassignment?.to ?? '', state.cards, state.presence)}`
-        : STATE_LABEL[s];
+        : mark ? mark[1] : STATE_LABEL[s];
     // A raised hand takes the color of the card's priority level.
     const color = icon === hand ? (levels.find((l) => l.id === levelOf(c)) || {}).color : undefined;
     const snippet = (matches.get(c.id) || {}).snippet;
     return h('button', { key: c.id, className: `q${current && current.id === c.id ? ' focus' : ''}${dim ? ' dim' : ''}`, onClick: () => open(c.id) },
       h('span', { className: 't' }, h('span', { className: 't-title' }, marked(c.title)), isFresh(c) && h('span', { className: 'new' }, 'new'), waiting(s) && !handed && groupBy !== 'priority' && prio, c.asked && askedChip(),
-        snippet && h('span', { className: 'snippet' }, h('span', { className: 'snippet-label' }, `${snippet.label}: `), snippet.before, h('mark', null, snippet.hit), snippet.after)),
+        snippet && h('span', { className: 'snippet' }, h('span', { className: 'snippet-label' }, `${snippet.label}: `), snippet.before, h('mark', null, snippet.hit), snippet.after),
+        s === 'closed' && handledLine(c.closed)),
       h(Icon, { name: icon, tip, cls: `s ${s}`, color }));
+  };
+  // What the owner recorded when they forwarded an entry or marked it handled, under the entry in Sent.
+  const handledLine = (closed) => { const text = handledOutcome(closed); return text && h('span', { className: 'handled' }, text); };
+  // A message the person sent is no card of the queue, so its row opens nothing. It names the agent it went to, and its
+  // icon says where it stands: on its way, held because its target has gone, or closed by the owner.
+  const messageItem = (m, dim) => {
+    const to = agentName(m.agent, state.cards, state.presence);
+    const [icon, tip] = messageMark(m) ?? (m.deliveredAt ? ['delivered', `Delivered to ${to}, not acknowledged yet`] : ['answered', `Waiting for ${to} to connect`]);
+    return h('div', { key: `message:${m.id}`, className: `q message${dim ? ' dim' : ''}`, 'data-message': m.id },
+      h('span', { className: 't' }, h('span', { className: 't-title' }, m.title), h('span', { className: 'to' }, `To ${to}`), m.closed && handledLine(m.closed)),
+      h(Icon, { name: icon, tip, cls: `s ${m.closed ? 'closed' : m.held ? 'not-connected' : 'answered'}` }));
   };
   // A group heading is a button: a triangle at the left of its name opens or collapses the group, and a collapsed
   // group keeps its heading and its count while its cards hide. A collapsed group that holds a card new since the page
   // opened shows the card's own new label once on its heading, never a count of new cards.
   // A heading's tip says what the group holds, and its lead sits right after the name, such as a pinned agent's send icon.
-  const group = (title, items, empty, cls, action, collapseId, key = title, note, { tip, lead } = {}) => {
+  const group = (title, items, empty, cls, action, collapseId, key = title, note, { tip, lead, messages = [] } = {}) => {
     const shut = !!collapseId && collapsedGroups.has(collapseId);
-    if (terms.length && !items.length) return null;
+    if (terms.length && !items.length && !messages.length) return null;
     const hidesNew = shut && items.some(isFresh);
     return h(React.Fragment, { key },
       // A group heading folds like the Agents section above it, so both share the fold-heading rules; the level tells
@@ -1036,14 +1054,14 @@ export function App() {
           collapseId
             ? h('button', { type: 'button', className: 'fold', 'aria-expanded': !shut, 'data-tip': tip, onClick: () => toggleGroup(collapseId) },
               h('span', { className: 'fold-tri', 'aria-hidden': 'true' }, '▸'),
-              h('span', { className: 'fold-name' }, title, shut && items.length > 0 && ` (${items.length})`),
+              h('span', { className: 'fold-name' }, title, shut && items.length + messages.length > 0 && ` (${items.length + messages.length})`),
               hidesNew && h('span', { className: 'new' }, 'new'))
             : title,
           lead),
         action),
       note && h('p', { className: 'note ok agent-sent', role: 'status' }, note),
       // The cards you sent are done with: they read dimmer than the ones that wait for you.
-      !shut && (items.length ? items.map((c) => item(c, cls === 'sent')) : h('div', { className: 'empty' }, empty)));
+      !shut && (items.length || messages.length ? [...items.map((c) => item(c, cls === 'sent')), ...messages.map((m) => messageItem(m, cls === 'sent'))] : h('div', { className: 'empty' }, empty)));
   };
 
   // A pin's control: a tag pin reads its key and value, and an agent pin the name the person knows that agent by.
@@ -1069,7 +1087,7 @@ export function App() {
     },
   });
   const queue = h('nav', { className: 'queue' },
-    terms.length > 0 && h('div', { className: 'search-count', role: 'status' }, hits ? `${hits} card${hits === 1 ? '' : 's'} match${hits === 1 ? 'es' : ''}` : 'No card matches'),
+    terms.length > 0 && h('div', { className: 'search-count', role: 'status' }, searchCount(hits, outboxMessages.length + sentMessages.length)),
     h('div', { className: 'queue-head' },
       h('label', { className: 'group-by' }, 'Group by ',
       h('select', { value: groupBy, onChange: (e) => { setGroupBy(e.target.value); saveSettings({ groupBy: e.target.value }); } },
@@ -1088,8 +1106,8 @@ export function App() {
       // right after the name it sends to.
       { lead: !Array.isArray(pin) && h(AgentSendIcon, { agent: pin.agent, name: title, onOpen: setSendTo }) })),
     groups.length ? groups.map(([title, items, tag, id]) => group(title, items, 'Nothing waiting', undefined, tag && h(TagPin, { tag, on: false, onToggle: togglePin }), id)) : group('Waiting for you', [], 'Nothing waiting'),
-    group('Outbox', outbox, 'Empty', 'sent', undefined, SECTION_ID.outbox, undefined, undefined, { tip: 'Answered, not read by the agent yet' }),
-    group('Sent', sent, 'Nothing sent yet', 'sent', clearable.length > 0 && h(ClearButton, { count: clearable.length }), SECTION_ID.sent, undefined, undefined, { tip: 'Newest first' }),
+    group('Outbox', outbox, 'Empty', 'sent', undefined, SECTION_ID.outbox, undefined, undefined, { tip: 'Answered or sent, not read by the agent yet', messages: outboxMessages }),
+    group('Sent', sent, 'Nothing sent yet', 'sent', (clearable.length + closedMessages.length > 0 || heldOutbox.length + heldMessages.length > 0) && h(ClearButton, { count: clearable.length, held: heldOutbox.length, messages: heldMessages.length, closedMessages: closedMessages.length }), SECTION_ID.sent, undefined, undefined, { tip: 'Newest first', messages: sentMessages }),
     // Every agent the inbox knows, at the foot of the column below the cards: the column holds the list, so no dialog
     // hides it, and this device remembers whether it is folded.
     h(AllAgents, { state, pins, onTogglePin: togglePin, open: !collapsedGroups.has(SECTION_ID.agents), onToggleOpen: () => toggleGroup(SECTION_ID.agents) }));
@@ -1193,8 +1211,9 @@ export function App() {
         // A system card an agent asked for names that agent, as the agent's own card does, and the person still answers it.
         tags: { tags: current.tags, isPinned, onToggle: togglePin, maxChars: (state.settings || {}).maxTagChars, agentPinned: isAgentPinned(current.proposedBy || current.agent) } }),
       forwardNotes[current.id] && h('div', { className: 'note ok forward-sent', role: 'status' }, forwardNotes[current.id]),
-      // Under the pill, what happens to the answer of a session with no connection, and the command that starts it.
-      !current.archivedAt && h(StartLine, { key: current.id, card: current, start: detail.start, presence: state.presence[current.agent], answer: a }),
+      // Under the pill, what happens to the answer of a session with no connection, and the command that starts it. Its key
+      // differs from the form's: two siblings with the same key make React mount the first again on each render.
+      !current.archivedAt && h(StartLine, { key: `start:${current.id}`, card: current, start: detail.start, presence: state.presence[current.agent], answer: a }),
       // The inbox refused the answer this card sent, and the card came back with what the person typed.
       answerErrors[current.id] && h('div', { className: 'note warn', role: 'alert' }, `Your answer did not reach the inbox: ${answerErrors[current.id]}. What you typed is still on the card.`),
       current.triage && current.triage.state === 'passed' && /did not answer|failed/.test(current.triage.reason || '') && h('div', { className: 'note' }, `Triage did not check this card: ${current.triage.reason}`),
@@ -1371,10 +1390,11 @@ function FocusToggle({ on, arrived, onToggle }) {
     on && arrived > 0 && h('span', { className: 'focus-count', 'aria-hidden': 'true' }, arrived > 99 ? '99+' : String(arrived)));
 }
 
-// A broom beside the Sent header, the one control that clears. It clears the read and closed cards, and never the outbox,
-// whose answers still wait for their agent, nor a handed-over card, which waits for the agent that took it.
-function ClearButton({ count }) {
-  const tip = `Clear ${count} read or closed card${count === 1 ? '' : 's'}`;
+// A broom beside the Sent header, the one control that clears. It clears the read and closed cards, and the answers in
+// the outbox that no session will read, which close as cleared. It never clears an answer that still waits for its agent,
+// nor a handed-over card, which waits for the agent that took it.
+function ClearButton({ count, held = 0, messages = 0, closedMessages = 0 }) {
+  const tip = broomTip(count, held, messages, closedMessages);
   return h('button', { type: 'button', className: 'icon-btn clear-sent', 'data-tip': tip, 'aria-label': tip, onClick: () => api(`${BASE}v1/archive`, { states: BROOM_STATES }) },
     h('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, ICONS.broom.map((d) => h('path', { key: d, d }))));
 }

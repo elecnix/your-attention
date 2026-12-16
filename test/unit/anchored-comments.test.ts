@@ -278,6 +278,47 @@ describe('a remark keeps the lines and cells of its quote', () => {
   });
 });
 
+// A remark may quote a file the card draws, such as a Markdown attachment. Its place names the file, and the inbox checks
+// that the card holds a file of that name (#636).
+describe('a remark on an attached file', () => {
+  const md = 'https://example.com/plan.md';
+  function withFile() {
+    const { inbox, agent, owner } = setup();
+    inbox.postCard(agent, { id: 'c2', agent: 's1', title: 'Review the plan', text: 'Read plan.md.', attachments: [{ src: md, name: 'plan.md' }] });
+    return { inbox, owner };
+  }
+  const place = { field: 'attachment', file: 'plan.md', under: 'Plan', kind: 'paragraph' } as const;
+
+  it('keeps the file the quote is in', async () => {
+    const { inbox, owner } = withFile();
+    const saved = (await inbox.answer('c2', { comments: [{ quote: 'Ship the migration on Friday.', where: place, text: 'Not Friday.' }], by: owner })).comments?.[0];
+    assert.deepEqual(saved?.where, place);
+  });
+
+  it('refuses a file that is not one of the card attachments', async () => {
+    const { inbox, owner } = withFile();
+    for (const file of ['other.md', 'PLAN.md', '']) {
+      await assert.rejects(inbox.answer('c2', { comments: [{ quote: 'Ship', where: { ...place, file }, text: 'x' }], by: owner }), rejects(400, /file/));
+    }
+    // A card with no attachments has no file to name.
+    const { inbox: bare, owner: o } = setup();
+    await assert.rejects(bare.answer('c1', { comments: [{ quote: 'Ship', where: { field: 'attachment', file: 'plan.md' }, text: 'x' }], by: o }), rejects(400, /file/));
+  });
+
+  it('takes a file only with the attachment field, and a form field of that name without one', async () => {
+    const { inbox, owner } = withFile();
+    await assert.rejects(inbox.answer('c2', { comments: [{ quote: 'Ship', where: { field: 'text', file: 'plan.md' }, text: 'x' }], by: owner }), rejects(400, /file/));
+    await assert.rejects(inbox.answer('c2', { comments: [{ quote: 'Ship', where: { field: 'attachment', file: 7 as unknown as string }, text: 'x' }], by: owner }), rejects(400, /file/));
+    assert.deepEqual((await inbox.answer('c2', { comments: [{ quote: 'Ship', where: { field: 'attachment' }, text: 'x' }], by: owner })).comments?.[0]?.where, { field: 'attachment' });
+  });
+
+  it('tells the agent which file, beside the heading and the row', () => {
+    const line = remarkLine({ quote: 'harbor', where: { field: 'attachment', file: 'scores.csv', kind: 'table', row: 2, column: 'name' }, text: 'Check.' });
+    assert.equal(line, 'Comment in the attached file "scores.csv", table row 2, column "name", on "harbor": Check.');
+    assert.equal(remarkLine({ quote: 'Ship', where: place, text: 'x' }), 'Comment in the attached file "plan.md", under "Plan", on "Ship": x');
+  });
+});
+
 describe('a remark says where on the card it is', () => {
   const where = { field: 'body', under: 'Rollout', kind: 'table', row: 3, column: 'Owner' } as const;
 

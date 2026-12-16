@@ -45,6 +45,8 @@ export interface SocketOpts {
   origin?: unknown;
   /** A consultation, which connected with deliver=off and never takes an answer. */
   deliverOff?: boolean;
+  /** The series of the run, which takes the cards of a run of the same series that has gone. */
+  series?: string;
 }
 
 export function agentSocket(inbox: Inbox, agent: string, ws: SocketLike, caller?: Caller, instance?: string, opts: SocketOpts = {}): AgentSocket {
@@ -56,7 +58,7 @@ export function agentSocket(inbox: Inbox, agent: string, ws: SocketLike, caller?
     // A spawner token opens only its own socket, whether it came in the upgrade's header or in an auth frame.
     if (c.role === 'spawner') return ws.close(4403, 'a spawner token opens only its socket at /v1/ws?spawner=<id>');
     me = c;
-    disconnect = inbox.connect(c, agent, (ev) => ws.send(JSON.stringify(ev)), instance, { resumed: quiet, channelOff: opts.channelOff ?? false, origin, deliverOff: opts.deliverOff ?? false });
+    disconnect = inbox.connect(c, agent, (ev) => ws.send(JSON.stringify(ev)), instance, { resumed: quiet, channelOff: opts.channelOff ?? false, origin, deliverOff: opts.deliverOff ?? false, ...(opts.series ? { series: opts.series } : {}) });
   };
   if (me) start(me, opts.resumed ?? false);
   return {

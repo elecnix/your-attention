@@ -784,6 +784,70 @@ test('a remark on a long paragraph keeps its two ends and counts the characters 
   expect(c!.quote.length + c!.omitted! + c!.quoteEnd!.length).toBe(LONG.length);
 });
 
+const b64 = (s: string) => Buffer.from(s).toString('base64');
+const SENTENCE = 'Ship the migration on Friday.';
+/** Post a card with a Markdown file and a CSV file, which the page draws in place below the card's text. */
+async function fileCard(): Promise<{ id: string; title: string }> {
+  posted += 1;
+  const id = `anchor-file-${posted}`;
+  const title = `Review the plan ${posted}`;
+  await inbox.agent.post({ id, agent: 's-anchor', title, text: 'Read the plan and the scores first.', priority: 'now', attachments: [
+    { src: `data:text/markdown;base64,${b64(`# Plan\n\n${SENTENCE} Take a backup first.`)}`, name: 'plan.md' },
+    { src: `data:text/csv;base64,${b64('name,score\nbridge,3\nharbor,5')}`, name: 'scores.csv' },
+  ] });
+  return { id, title };
+}
+const comments = async (id: string) => (await inbox.detail(id)).answer?.comments;
+
+test('a remark on a sentence of a Markdown attachment names the file', async ({ page }) => {
+  const card = await fileCard();
+  await inbox.open(page);
+  await focus(page, card.title);
+  await addRemark(page, '.focus-card .file .markdown', SENTENCE, 'Not Friday.');
+  await expect.poll(() => underlined(page)).toEqual([SENTENCE]);
+  await page.getByRole('button', { name: 'Send answer' }).click();
+  await expect.poll(async () => (await comments(card.id))?.[0]?.where).toEqual({ field: 'attachment', file: 'plan.md', under: 'Plan', kind: 'paragraph' });
+  const remark = (await comments(card.id))![0]!;
+  expect(remark.quote).toBe(SENTENCE);
+  // The context is the file's own words, not the card's.
+  expect(remark.prefix).toBe('Plan\n');
+  expect(remark.suffix).toBe(' Take a backup first.');
+  await focus(page, card.title);
+  await expect(page.locator('.focus-card .note.ok')).toContainText('Comment in the attached file "plan.md", under "Plan", on "');
+});
+
+test('a remark on a CSV cell of an attachment gives its row', async ({ page }) => {
+  const card = await fileCard();
+  await inbox.open(page);
+  await focus(page, card.title);
+  await addRemark(page, '.focus-card table.csv', 'harbor', 'Check this one.');
+  await page.getByRole('button', { name: 'Send answer' }).click();
+  await expect.poll(async () => (await comments(card.id))?.[0]?.where).toEqual({ field: 'attachment', file: 'scores.csv', kind: 'table', row: 2, column: 'name' });
+});
+
+test('the file name row takes no remark, and neither does a selection from the card into a file', async ({ page }) => {
+  const card = await fileCard();
+  await inbox.open(page);
+  await focus(page, card.title);
+  await setSelection(page, '.focus-card .file-name', 'plan.md');
+  await page.waitForTimeout(400);
+  await expect(icon(page)).toHaveCount(0);
+  // From the card's text into a file: one remark cannot quote two places.
+  await page.evaluate(() => {
+    const from = document.querySelector('.focus-card .card-text')!.firstChild!;
+    const to = document.querySelector('.focus-card .file .markdown p')!.firstChild!;
+    const range = document.createRange();
+    range.setStart(from, 0);
+    range.setEnd(to, 5);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+  });
+  await page.waitForTimeout(400);
+  await expect(icon(page)).toHaveCount(0);
+});
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 

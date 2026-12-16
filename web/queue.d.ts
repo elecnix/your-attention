@@ -16,6 +16,8 @@ export interface InboxState {
   settings?: Settings;
   /** The current card guidance, which a guidance card diffs its proposal against. */
   guidance?: Guidance;
+  /** The messages the person sent that no session acknowledged, and the ones the owner closed and has not cleared. */
+  sent?: SentMessage[];
 }
 export type ShownState = CardState;
 export const CLOSED_LABEL: Record<string, string>;
@@ -23,6 +25,22 @@ export const STATE_LABEL: Record<string, string>;
 /** The ids of the sections every Group by choice shows. */
 export const SECTION_ID: { system: string; outbox: string; sent: string; agents: string };
 export const BROOM_STATES: readonly string[];
+/** The broom's tip, with the read or closed cards and the answers nobody will read that it clears. */
+export function broomTip(cards: number, held: number, messages?: number, closedMessages?: number): string;
+/** The tip of a closed card's row, `Cleared: <reason>` for a card the owner cleared. */
+export function closedTip(closed: { kind: string; outcome?: string }): string;
+/** A message the person sent, as `state.sent` carries it. */
+export interface SentMessage { id: string; agent: string; title: string; sentAt: number; deliveredAt?: number; series?: string; held?: { at: number; why: string }; closed?: { kind: string; outcome?: string; at: number }; movedFrom?: { from: string; to: string; at: number; why: string }[] }
+/** The icon of a closed card or message: the close kind's own, and `forward` for a forward. */
+export function closedIcon(closed: { kind: string }): string;
+/** The icon and tip of a message the person sent, or undefined for one still on its way. */
+export function messageMark(m: SentMessage | undefined): [string, string] | undefined;
+/** The line under an entry in Sent that the owner forwarded or marked handled. */
+export function handledOutcome(closed: { kind: string; outcome?: string } | undefined): string | undefined;
+/** Whether no session will read this card's answer. */
+export function heldAnswer(card: Pick<Card, 'id'>, state: InboxState): boolean;
+/** The icon and tip of an outbox row whose answer nobody will read, or undefined for any other row. */
+export function outboxMark(card: Pick<Card, 'id' | 'series'> | undefined, state: InboxState): [string, string] | undefined;
 export function agentName(id: string, cards: Card[], presence?: Record<string, Presence>): string;
 /** An agent's label in a picker: its session name with its handle, `First Mate (cc-rustic-lark-57)`. */
 export function pickerName(id: string, cards: Card[], presence?: Record<string, Presence>): string;
@@ -69,6 +87,11 @@ export interface Queue {
   dealt: Card[];
   /** The cards the broom clears: read and closed, never the outbox, and never a handed-over card that still waits. */
   clearable: Card[];
+  /** The answers in the outbox that no session will read, which the broom clears with Sent. */
+  held: Card[];
+  outboxMessages: SentMessage[];
+  sentMessages: SentMessage[];
+  heldMessages: SentMessage[];
   /** Each waiting group as [title, cards], with [key, value] third under a tag grouping when the group has a value, and its collapse id fourth. */
   groups: [string, Card[], [string, string] | undefined, string][];
   /** The collapse id of the group each card sits in: a pinned group, a grouped group, or a section. */
@@ -109,5 +132,7 @@ export function after(order: Card[], id: string | null): string | null;
 export function beside(order: { id: string }[], id: string | null, step: number): string | null;
 /** How many cards the queue draws, which is what a search above it counts: a card in `in-triage` has no row. */
 export function drawnCards(queue: Queue): number;
+/** The line above a search: how many cards and how many of the person's messages it draws. */
+export function searchCount(cards: number, messages?: number): string;
 /** Whether a card that just arrived raises a notification: not when its group is collapsed, unless it is at the highest level. */
 export function notifies(state: InboxState, card: Card, collapsed?: ReadonlySet<string>, groupBy?: string, pins?: Pin[], clock?: QueueClock): boolean;

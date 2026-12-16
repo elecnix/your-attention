@@ -11,10 +11,11 @@ const { React } = window.__OpenUI;
 
 /** The longest remark, which the inbox refuses past this and the form's text box caps. */
 export const MAX_REMARK = 1000;
-/** Where a selection may start and end: the card's own words, wherever the page draws them. */
-const TEXT = '.card-title, .card-text, .recommendation, .card-body, .body-source';
+/** Where a selection may start and end: the card's own words, wherever the page draws them, and the body of a file the page
+ * draws in place, such as a Markdown or CSV attachment. A PDF sits in a frame, which the page cannot read. */
+const TEXT = '.card-title, .card-text, .recommendation, .card-body, .body-source, .file';
 /** What a selection must stay out of: the card's fields and buttons, the receipt, and this module's own parts. */
-const NOT_TEXT = 'form, textarea, input, select, button, .anchors, .note.ok, .receipt, .meta';
+const NOT_TEXT = 'form, textarea, input, select, button, .anchors, .note.ok, .receipt, .meta, .file-head';
 /** How long a selection must hold still before the icon shows. A phone moves a selection with a drag of a handle, so it
  * waits longer there than a mouse release needs. */
 const SETTLE_MS = 120;
@@ -98,6 +99,9 @@ function anchorIn(box) {
   const start = textAt(range.startContainer, box);
   const end = textAt(range.endContainer, box);
   if (!start || !end) return undefined;
+  // A remark quotes one place: a file, or the card's own words. A selection from one into the other, or from one file into
+  // another, is refused, as one that crosses into a form is.
+  if (start.closest('.file') !== end.closest('.file')) return undefined;
   // A link is not the remark's subject: a drag over a link's own text offers no icon, and no release over it is taken.
   const link = start.closest('a');
   if (link && link === end.closest('a')) return undefined;
@@ -137,15 +141,20 @@ const MARK_SENT_INNER = 'remark-sent-inner';
 export const MAX_CONTEXT = 32;
 /** The block that wraps a line of text: two text nodes in different blocks have a line break between them, which a
  * quote keeps, and two nodes in one block, such as the words around a code span, have none. */
-const BLOCK = 'p, li, td, th, h1, h2, h3, h4, h5, h6, pre, blockquote, .card-title, .card-text, .recommendation, .card-body, .body-source';
+const BLOCK = 'p, li, td, th, h1, h2, h3, h4, h5, h6, pre, blockquote, .card-title, .card-text, .recommendation, .card-body, .body-source, .file';
 const CELL = 'td, th';
 const HEADING = 'h1, h2, h3, h4, h5, h6';
 /** The longest heading or column name a remark's place keeps, as the inbox does. */
 const MAX_PLACE_TEXT = 120;
 
+/** The name of the file a drawn attachment shows, as its name row says it. */
+const fileName = (file) => file.querySelector(':scope > .file-head > .file-name')?.textContent ?? '';
+
 /** The part of the card a text node belongs to, and the name a remark's place gives it. Card text drawn inside the body or
  * the recommendation belongs to them, so the nearest of the parts that hold others is looked for first. */
 function partOf(el) {
+  const file = el.closest('.file');
+  if (file) return { root: file, field: 'attachment', file: fileName(file) };
   const title = el.closest('.card-title');
   if (title) return { root: title, field: 'title' };
   const recommendation = el.closest('.recommendation');
@@ -160,8 +169,9 @@ function partOf(el) {
  * Where the words cross from one block, list item or table row to the next, they take one line break, and between two
  * cells of one table row they take ` | `. A code block keeps its own lines. Each character also says which part of the
  * card it is in, and whether the page added it as a separator. The page writes a quote with this function, and finds the
- * quote again with it, so both read the same text. */
-function cardText(box) {
+ * quote again with it, so both read the same text. With `within`, a drawn file, only that file's words are read, and without
+ * it only the card's own: a file's words are never the context of the card's, and the card's never the file's. */
+function cardText(box, within = null) {
   const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
   let text = '';
   const at = [];
@@ -173,6 +183,7 @@ function cardText(box) {
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const el = node.parentElement;
     if (!el || !el.closest(TEXT) || el.closest(NOT_TEXT) || el.closest(NOT_CURRENT)) continue;
+    if (within ? el.closest('.file') !== within : el.closest('.file')) continue;
     const here = el.closest(BLOCK);
     const inCell = el.closest(CELL);
     const code = !!el.closest('pre');
@@ -225,7 +236,7 @@ function placeOfSelection(startNode, endNode) {
   const el = startNode.parentElement;
   const part = el && partOf(el);
   if (!part) return undefined;
-  const where = { field: part.field };
+  const where = { field: part.field, ...(part.file !== undefined ? { file: part.file } : {}) };
   const above = [...part.root.querySelectorAll(HEADING)].filter((hd) => !hd.contains(el) && !hd.closest(NOT_CURRENT) && (hd.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
   const under = lineOf(above[above.length - 1]);
   if (under) where.under = under;
@@ -252,7 +263,8 @@ function placeOfSelection(startNode, endNode) {
  * the part of the card each end is in, such as its title or its text, so it never runs on into the form the page draws
  * under a card's words, and the suffix follows the real end of the selection, past any cut. */
 function selectionOf(box, range) {
-  const { text, at, parts, added } = cardText(box);
+  const within = range.startContainer && (range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement)?.closest('.file');
+  const { text, at, parts, added } = cardText(box, within ?? null);
   let first = -1;
   let last = -1;
   for (let i = 0; i < at.length; i++) {
@@ -316,8 +328,22 @@ function flattened(text, added) {
 export function rangeOf(box, remark) {
   const r = typeof remark === 'string' ? { quote: remark } : remark;
   if (!r.quote) return undefined;
+  if (r.where?.file !== undefined) {
+    // The file's own words: of the files the card draws under that name, the one whose words fit the remark best.
+    let best;
+    for (const file of box.querySelectorAll('.file')) {
+      if (fileName(file) !== r.where.file) continue;
+      const found = rangeIn(cardText(box, file), r);
+      if (found && (!best || found.fit > best.fit)) best = found;
+    }
+    return best?.range;
+  }
+  return rangeIn(cardText(box), r)?.range;
+}
+
+/** Where a remark's words stand in one reading of the card's text, with how well the words around them fit, or undefined. */
+function rangeIn({ text, at, added }, r) {
   const { prefix = '', suffix = '' } = r;
-  const { text, at, added } = cardText(box);
   const { flat, from } = flattened(text, added);
   // Each reading: the text the quote is looked for in, and the index in `text` of each of its characters.
   const readings = [{ source: text, to: (i) => i }, { source: flat, to: (i) => from[i] }];
@@ -335,7 +361,7 @@ export function rangeOf(box, remark) {
   const range = document.createRange();
   range.setStart(sn, so);
   range.setEnd(en, eo + 1);
-  return range;
+  return { range, fit: score };
 }
 
 /** Where a remark's words are drawn, measured against the card: each line box they cover, and the last one, under which

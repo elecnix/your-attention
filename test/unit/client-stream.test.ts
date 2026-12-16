@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, it } from 'node:test';
-import { Client } from '../../src/client.ts';
+import { Client, seriesFromEnv } from '../../src/client.ts';
 
 /** A token in the shape a client sends; the fake inbox never checks it. */
 const TOKEN = `aaaaaaaaaaaa.${'a'.repeat(64)}`;
@@ -103,6 +103,53 @@ describe('the address of the socket a stream opens', () => {
     assert.equal(at.pathname, '/v1/ws');
     assert.equal(at.searchParams.get('agent'), 'pi:test');
     assert.deepEqual(JSON.parse(at.searchParams.get('origin') ?? 'null'), origin);
+  });
+});
+
+describe('a session of a series', () => {
+  let inbox: FakeInbox | undefined;
+  afterEach(async () => { await inbox?.close(); });
+
+  it('reads the series from YOUR_ATTENTION_SERIES, and only a name counts', () => {
+    assert.equal(seriesFromEnv({ YOUR_ATTENTION_SERIES: 'friction-report' }), 'friction-report');
+    assert.equal(seriesFromEnv({ YOUR_ATTENTION_SERIES: ' friction-report ' }), 'friction-report');
+    assert.equal(seriesFromEnv({}), undefined);
+    assert.equal(seriesFromEnv({ YOUR_ATTENTION_SERIES: '' }), undefined);
+  });
+
+  it('puts the series in the stream address, beside the instance', async () => {
+    inbox = await fakeInbox(410);
+    const client = new Client({ url: inbox.url, token: TOKEN, series: 'friction-report' });
+    const control = new AbortController();
+    const stream = client.stream('pi:test', () => {}, control.signal, 'ws');
+    for (let i = 0; i < 100 && !inbox.upgraded.length; i++) await sleep(10);
+    control.abort();
+    await stream.catch(() => {});
+    const at = new URL(inbox.upgraded[0] ?? '/', 'http://inbox');
+    assert.equal(at.searchParams.get('series'), 'friction-report');
+    assert.ok(at.searchParams.get('instance'));
+  });
+
+  it('posts each card with the series, unless the card names its own', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const server = http.createServer((req, res) => {
+      let data = '';
+      req.on('data', (c) => { data += c; });
+      req.on('end', () => {
+        if (req.url === '/v1/cards') bodies.push(JSON.parse(data) as Record<string, unknown>);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(req.url === '/v1/info' ? '{"name":"your-attention","protocol":1,"checks":{"diagrams":true,"body":true}}' : '{"id":"c1","agent":"pi:test","title":"Which?","version":1}');
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const client = new Client({ url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, token: TOKEN, series: 'friction-report' });
+      await client.post({ agent: 'pi:test', title: 'Which?' });
+      await client.post({ agent: 'pi:test', title: 'Which?', series: 'other' });
+      assert.deepEqual(bodies.map((b) => b['series']), ['friction-report', 'other']);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
 

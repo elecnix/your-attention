@@ -19,6 +19,18 @@ async function setup() {
 }
 
 describe('http', () => {
+  it('refuses an agent token at each outbox route, and changes nothing', async () => {
+    const { inbox, call, owner, agent } = await setup();
+    const sent = (await (await call('POST', '/v1/send', { token: owner, body: { agent: 'run-6', text: 'Rerun the report' } })).json()) as { id: string };
+    const before = JSON.stringify(inbox.summaryState().sent);
+    assert.equal((await call('GET', '/v1/outbox', { token: agent })).status, 403);
+    assert.equal((await call('POST', `/v1/outbox/${sent.id}/forward`, { token: agent, body: { to: 'first-mate' } })).status, 403);
+    assert.equal((await call('POST', `/v1/outbox/${sent.id}/handle`, { token: agent, body: { outcome: 'Done.' } })).status, 403);
+    assert.equal(JSON.stringify(inbox.summaryState().sent), before);
+    assert.equal((await call('GET', '/v1/outbox', { token: owner })).status, 200);
+  });
+
+
   it('serves no file links on a build without local files, such as the hosted inbox', async () => {
     const { call, owner, agent } = await setup();
     await call('POST', '/v1/cards', { token: agent, body: { id: 'f1', agent: 's1', title: 'q', origin: { host: 'laptop' }, text: 'See file:///tmp/a.txt' } });
