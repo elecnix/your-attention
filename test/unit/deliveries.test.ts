@@ -362,3 +362,44 @@ describe('a carrier that is away', () => {
     assert.equal((t.store.list('deliveries' as never) as unknown[]).length, 1);
   });
 });
+
+describe('an inbox that no carrier is paired with', () => {
+  /** A client that serves `hawthorne` and types at once, as your own inbox does for its own machine. */
+  const local = (typed: string[]) => ({
+    serves: (o: { host?: string } | undefined) => o?.host === 'hawthorne',
+    async type(r: { id: string; text: string }) { typed.push(r.text); return { type: 'type-sent' as const, id: r.id, at: START }; },
+    recall: () => undefined,
+  });
+
+  it('refuses a card from a machine nothing serves with the same 400, and takes a card from one its own client serves', () => {
+    const typed: string[] = [];
+    const inbox = new Inbox(new MemoryStorage(), () => START, new MemoryBlobs(), { typing: local(typed) as never });
+    const post = (host: string) => inbox.postCard(agent, { id: `c-${host}`, agent: 'claude:8d93', title: 'Push it?', origin: { harness: 'claude', session: '8d93', host }, approvals: [{ pane: PANE, text: 'Yes, push.' }] });
+    assert.throws(() => post('elsewhere'), (e: unknown) => e instanceof InboxError && e.status === 400 && /elsewhere/.test(e.message) && /inline code/.test(e.message));
+    post('hawthorne');
+  });
+
+  it('answers without `sealed`, types at once, tells the agent at once, and writes no delivery record', async () => {
+    const typed: string[] = [];
+    const store = new MemoryStorage();
+    const inbox = new Inbox(store, () => START, new MemoryBlobs(), { typing: local(typed) as never });
+    const events: AgentEvent[] = [];
+    inbox.connect(agent, 'claude:8d93', (ev) => events.push(ev));
+    inbox.postCard(agent, { id: 'c1', agent: 'claude:8d93', title: 'Push it?', origin: { harness: 'claude', session: '8d93', host: 'hawthorne' }, approvals: [{ pane: PANE, text: 'Yes, push.' }] });
+    await inbox.answer('c1', { values: { approval_0: true }, version: 1, by: owner });
+    assert.deepEqual(typed, ['Yes, push.']);
+    assert.equal(events.filter((e) => e.type === 'answer').length, 1, 'the agent hears at once, with no hold');
+    assert.equal(store.list('deliveries' as never).length, 0);
+  });
+
+  it('lists a spawner row as before: no passkey key, and no type frame goes to a spawner that is not a carrier', async () => {
+    const t = await rig();
+    const p = await t.pair('plain spawner', ['hawthorne'], false);
+    const c = await t.dial(p.me, 'sp-1', ['hawthorne'], { capabilities: ['resume'] });
+    assert.equal(c.ws.of('type').length, 0);
+    assert.equal(c.ws.closed, undefined);
+    assert.equal('passkey' in (t.inbox.spawners.list().find((s) => s.id === 'sp-1') ?? {}), false);
+    assert.throws(() => t.post(), (e: unknown) => e instanceof InboxError && e.status === 400);
+    assert.equal(t.store.list('deliveries' as never).length, 0);
+  });
+});
