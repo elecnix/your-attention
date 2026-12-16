@@ -221,7 +221,8 @@ export class Spawners {
     for (const row of this.list()) {
       const token = this.store.get<Token>('tokens', row.token);
       if (!token?.carrierKey || !row.capabilities.includes('type')) continue;
-      const serves = (machine !== undefined && !!token.machines?.some((m) => m.id === machine)) || (host !== '' && !!token.hosts?.includes(host));
+      // The machine id decides when the card has one, whatever its host, as the built-in client does. A card without one goes by host.
+      const serves = machine !== undefined ? !!token.machines?.some((m) => m.id === machine) : host !== '' && !!token.hosts?.includes(host);
       if (serves) out.push({ row, connected: row.connected && this.links.has(row.id) });
     }
     return out;

@@ -199,6 +199,20 @@ describe('the nonces a carrier keeps', () => {
     }
   });
 
+  it('keeps a nonce added after a line cut short by a crash, across a restart', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-nonces-'));
+    try {
+      const file = path.join(dir, 'nonces.jsonl');
+      fs.writeFileSync(file, `${JSON.stringify({ nonce: 'n1', expiresAt: 5000, id: 'a' })}\n{"nonce":"n2","expi`, { mode: 0o600 });
+      fileNonces(file, () => 1000).add('n3', 5000, 'c');
+      const again = fileNonces(file, () => 1000);
+      assert.equal(again.has('n1', 'b'), true);
+      assert.equal(again.has('n3', 'b'), true, 'the record after the cut line stands on its own line');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('reads a file with a line cut short by a crash, and a line that is no entry', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-nonces-'));
     try {

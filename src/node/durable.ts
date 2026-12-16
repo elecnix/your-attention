@@ -25,9 +25,13 @@ export function rewrite(file: string, text: string): void {
 
 /** Add one line to the end of the file, mode 0600, flushed before this returns. */
 export function append(file: string, line: string): void {
-  const fd = fs.openSync(file, 'a', 0o600);
+  const fd = fs.openSync(file, 'a+', 0o600);
   try {
-    fs.writeSync(fd, line);
+    // A crash can cut the last line short. Starting on a new line keeps the cut one from swallowing this one.
+    const size = fs.fstatSync(fd).size;
+    const last = size > 0 ? Buffer.alloc(1) : undefined;
+    if (last) fs.readSync(fd, last, 0, 1, size - 1);
+    fs.writeSync(fd, last && last[0] !== 0x0a ? `\n${line}` : line);
     fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);

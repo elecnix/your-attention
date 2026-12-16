@@ -95,6 +95,24 @@ describe('a card with approvals, on an inbox with no machine of its own', () => 
     assert.equal(t.post().id, 'c1');
   });
 
+  it('decides by the card\'s machine id when it has one, whatever its host', async () => {
+    const t = await rig();
+    await t.carrier();
+    const card = (id: string, machine?: string) => t.inbox.postCard(agent, { id, agent: 'claude:8d93', title: 'Push it?', origin: { harness: 'claude', session: '8d93', host: 'hawthorne', ...(machine ? { machine } : {}) }, approvals: [{ pane: PANE, text: 'Yes, push.' }] });
+    assert.throws(() => card('c2', 'a'.repeat(32)), (e: unknown) => e instanceof InboxError && e.status === 400, 'a machine id the pairing did not approve');
+    assert.equal(card('c3').id, 'c3', 'a card with no machine id goes by its host');
+  });
+
+  it('answers a stale version with the changed-card result, even when its sealed object names an approval the card no longer has', async () => {
+    const t = await rig();
+    const c = await t.carrier();
+    const two = { id: 'c1', agent: 'claude:8d93', title: 'Push it?', origin: { harness: 'claude', session: '8d93', host: 'hawthorne' }, approvals: [{ pane: PANE, text: 'Yes, push.' }, { pane: PANE, text: 'Yes, tag.' }] };
+    t.inbox.postCard(agent, two);
+    t.inbox.postCard(agent, { ...two, approvals: [{ pane: PANE, text: 'Yes, push.' }], title: 'Push it now?' });
+    await t.answer('c1', c.sid, { values: { approval_0: true, approval_1: true }, sealed: { 0: { spawner: c.sid, sealed: sealed() }, 1: { spawner: c.sid, sealed: sealed(2) } } }, 1);
+    assert.equal(t.store.list('deliveries' as never).length, 0, 'a stale version starts no delivery');
+  });
+
   it('needs the carrier to serve that host', async () => {
     const t = await rig();
     await t.carrier();

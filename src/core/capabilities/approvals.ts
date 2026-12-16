@@ -149,8 +149,8 @@ export const approvals: Capability = {
     if (!sender || context.by?.role !== 'owner' || card.kind === 'system' || !list?.length) return;
     const given = context.sealed;
     if (given !== undefined && given !== null && (typeof given !== 'object' || Array.isArray(given))) throw new InboxError(400, 'sealed must be an object with one entry for each approval: {"0": {"spawner": "...", "sealed": {...}}}');
-    for (const key of Object.keys(given ?? {})) if (!/^\d+$/.test(key) || Number(key) >= list.length) throw new InboxError(400, `sealed.${key.slice(0, 20)} names no approval of this card`);
     if (context.answer.late || context.answer.version !== card.version || !sender.needsSealed?.(card.origin)) return;
+    for (const key of Object.keys(given ?? {})) if (!/^\d+$/.test(key) || Number(key) >= list.length) throw new InboxError(400, `sealed.${key.slice(0, 20)} names no approval of this card`);
     const kept = carried(card, context.before);
     list.forEach((_, i) => {
       const r = kept[i];
