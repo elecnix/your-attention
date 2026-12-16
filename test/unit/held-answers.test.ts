@@ -53,6 +53,10 @@ describe('the broom', () => {
     assert.equal(broomTip(1, 1), 'Clear 1 read or closed card and 1 answer nobody will read');
     assert.equal(broomTip(3, 0), 'Clear 3 read or closed cards');
     assert.equal(broomTip(0, 2), 'Clear 2 answers nobody will read');
+    // Messages count apart from cards: the ones nobody will read, and the ones the owner forwarded or handled.
+    assert.equal(broomTip(0, 0, 0, 2), 'Clear 2 forwarded or handled messages');
+    assert.equal(broomTip(0, 0, 1, 0), 'Clear 1 message nobody will read');
+    assert.equal(broomTip(1, 1, 1, 2), 'Clear 1 read or closed card, 2 forwarded or handled messages, 1 answer nobody will read and 1 message nobody will read');
   });
 
   it('counts no card that triage holds, which waits for the person and which the archive leaves', async () => {

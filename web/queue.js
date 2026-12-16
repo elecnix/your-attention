@@ -13,13 +13,14 @@ export const SECTION_ID = { system: 'section: system', outbox: 'section: outbox'
 export const BROOM_STATES = ['read', 'closed', 'held'];
 
 /** The broom's tip, with the cards it clears from Sent and the answers nobody will read that it clears from the outbox. */
-export function broomTip(cards, held, messages = 0) {
+export function broomTip(cards, held, messages = 0, closedMessages = 0) {
   const parts = [
     cards > 0 && `${cards} read or closed card${cards === 1 ? '' : 's'}`,
+    closedMessages > 0 && `${closedMessages} forwarded or handled message${closedMessages === 1 ? '' : 's'}`,
     held > 0 && `${held} answer${held === 1 ? '' : 's'} nobody will read`,
     messages > 0 && `${messages} message${messages === 1 ? '' : 's'} nobody will read`,
   ].filter(Boolean);
-  return `Clear ${parts.join(' and ')}`;
+  return `Clear ${parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0]}`;
 }
 
 /** The tip of a closed card's row: its close kind, and for a card the owner cleared, the reason with it. */

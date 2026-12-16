@@ -26,7 +26,7 @@ export const STATE_LABEL: Record<string, string>;
 export const SECTION_ID: { system: string; outbox: string; sent: string; agents: string };
 export const BROOM_STATES: readonly string[];
 /** The broom's tip, with the read or closed cards and the answers nobody will read that it clears. */
-export function broomTip(cards: number, held: number, messages?: number): string;
+export function broomTip(cards: number, held: number, messages?: number, closedMessages?: number): string;
 /** The tip of a closed card's row, `Cleared: <reason>` for a card the owner cleared. */
 export function closedTip(closed: { kind: string; outcome?: string }): string;
 /** A message the person sent, as `state.sent` carries it. */

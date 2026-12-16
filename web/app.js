@@ -1107,7 +1107,7 @@ export function App() {
       { lead: !Array.isArray(pin) && h(AgentSendIcon, { agent: pin.agent, name: title, onOpen: setSendTo }) })),
     groups.length ? groups.map(([title, items, tag, id]) => group(title, items, 'Nothing waiting', undefined, tag && h(TagPin, { tag, on: false, onToggle: togglePin }), id)) : group('Waiting for you', [], 'Nothing waiting'),
     group('Outbox', outbox, 'Empty', 'sent', undefined, SECTION_ID.outbox, undefined, undefined, { tip: 'Answered or sent, not read by the agent yet', messages: outboxMessages }),
-    group('Sent', sent, 'Nothing sent yet', 'sent', (clearable.length + closedMessages.length > 0 || heldOutbox.length + heldMessages.length > 0) && h(ClearButton, { count: clearable.length + closedMessages.length, held: heldOutbox.length, messages: heldMessages.length }), SECTION_ID.sent, undefined, undefined, { tip: 'Newest first', messages: sentMessages }),
+    group('Sent', sent, 'Nothing sent yet', 'sent', (clearable.length + closedMessages.length > 0 || heldOutbox.length + heldMessages.length > 0) && h(ClearButton, { count: clearable.length, held: heldOutbox.length, messages: heldMessages.length, closedMessages: closedMessages.length }), SECTION_ID.sent, undefined, undefined, { tip: 'Newest first', messages: sentMessages }),
     // Every agent the inbox knows, at the foot of the column below the cards: the column holds the list, so no dialog
     // hides it, and this device remembers whether it is folded.
     h(AllAgents, { state, pins, onTogglePin: togglePin, open: !collapsedGroups.has(SECTION_ID.agents), onToggleOpen: () => toggleGroup(SECTION_ID.agents) }));
@@ -1393,8 +1393,8 @@ function FocusToggle({ on, arrived, onToggle }) {
 // A broom beside the Sent header, the one control that clears. It clears the read and closed cards, and the answers in
 // the outbox that no session will read, which close as cleared. It never clears an answer that still waits for its agent,
 // nor a handed-over card, which waits for the agent that took it.
-function ClearButton({ count, held = 0, messages = 0 }) {
-  const tip = broomTip(count, held, messages);
+function ClearButton({ count, held = 0, messages = 0, closedMessages = 0 }) {
+  const tip = broomTip(count, held, messages, closedMessages);
   return h('button', { type: 'button', className: 'icon-btn clear-sent', 'data-tip': tip, 'aria-label': tip, onClick: () => api(`${BASE}v1/archive`, { states: BROOM_STATES }) },
     h('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, ICONS.broom.map((d) => h('path', { key: d, d }))));
 }

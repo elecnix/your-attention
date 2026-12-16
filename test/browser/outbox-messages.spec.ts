@@ -43,7 +43,7 @@ test('a message nobody will read shows in the Outbox, and a handled one moves to
   await expect(done.locator('.handled')).toHaveText('Cleared: Dropped it myself.');
   await expect(done).toHaveClass(/dim/);
   const broom = page.locator('.queue h3', { has: page.locator('.fold-name', { hasText: /^Sent$/ }) }).locator('.clear-sent');
-  await expect(broom).toHaveAttribute('data-tip', 'Clear 1 read or closed card and 1 message nobody will read');
+  await expect(broom).toHaveAttribute('data-tip', 'Clear 1 forwarded or handled message and 1 message nobody will read');
   await shots(page, 'outbox-message', row.locator('.ico.s'));
   await shots(page, 'sent-handled', done);
   await broom.click();
