@@ -266,7 +266,7 @@ describe('what the carrier reports', () => {
     const t = await waiting();
     await t.c.conn.message(JSON.stringify({ type: 'type-failed', id: t.id, reason: 'expired', detail: 'the approval expired: approve it again' }));
     const line = describeAnswer(t.inbox.getCard('c1'), t.answers()[0]!.answer).split('\n').find((l) => l.includes('Approval 1'))?.replace(/^\[\S+\] /, '');
-    assert.equal(line, `Approval 1 for pane ${PANE}: approved, but not sent: it expired before the machine reconnected.`);
+    assert.equal(line, `Approval 1 for pane ${PANE}: approved, but not sent: it was not typed, because it never reached the machine.`);
   });
 
   it('refuses a report from another spawner and one with a reason it has none for', async () => {
@@ -366,7 +366,7 @@ describe('a carrier that is away', () => {
     const r = results(stored(t)!)[0] as { error: string; reason: string };
     assert.equal(r.reason, 'expired');
     assert.equal(t.answers().length, 1);
-    assert.match(describeAnswer(t.inbox.getCard('c1'), t.answers()[0]!.answer), /it expired before the machine reconnected/);
+    assert.match(describeAnswer(t.inbox.getCard('c1'), t.answers()[0]!.answer), /it was not typed, because it never reached the machine/);
     assert.equal((t.store.list('deliveries' as never) as unknown[]).length, 0);
   });
 

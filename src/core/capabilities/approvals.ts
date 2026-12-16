@@ -29,7 +29,7 @@ const CLAUSES: Record<TypeFailure, string> = {
   error: 'the inbox could not type it',
   uncertain: 'it may or may not have been typed, so check the pane',
   refused: 'the machine that types it refused the approval',
-  expired: 'it expired before the machine reconnected',
+  expired: 'it was not typed, because it never reached the machine',
 };
 
 function failure(result: { error: string; reason?: TypeFailure }): string {
