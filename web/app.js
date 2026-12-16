@@ -6,7 +6,7 @@ import { BarTipButton, PasskeysLink, SettingsPane } from './settings.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
 import { ImageZoomHost, StartLine, OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardHeader, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardView, ClosedCard, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, AllAgents, ForwardDialog, MAX_FORWARD_NOTE, answerValues, approvalValues, forgetComment, forgetDrafts, holdsSealedField, unsentComment, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, hasCommentField, formValues, presenceOf, recommendedOptions, waitingAnswer } from './components.js';
 import { CardMarks, PresencePill } from './card-marks.js';
-import { after, agentName, beside, broomTip, buildQueue, closedTip, drawnCards, groupByFits, handedOver, handledOutcome, messageMark, movePin, notifies, outboxMark, reassignments, samePin, BROOM_STATES, SECTION_ID, withMoves } from './queue.js';
+import { after, agentName, beside, broomTip, buildQueue, closedTip, drawnCards, searchCount, groupByFits, handedOver, handledOutcome, messageMark, movePin, notifies, outboxMark, reassignments, samePin, BROOM_STATES, SECTION_ID, withMoves } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
 import { sweepNotices } from './push.js';
 import { TemplatesLink } from './saved-view.js';
@@ -1087,7 +1087,7 @@ export function App() {
     },
   });
   const queue = h('nav', { className: 'queue' },
-    terms.length > 0 && h('div', { className: 'search-count', role: 'status' }, hits ? `${hits} card${hits === 1 ? '' : 's'} match${hits === 1 ? 'es' : ''}` : 'No card matches'),
+    terms.length > 0 && h('div', { className: 'search-count', role: 'status' }, searchCount(hits, outboxMessages.length + sentMessages.length)),
     h('div', { className: 'queue-head' },
       h('label', { className: 'group-by' }, 'Group by ',
       h('select', { value: groupBy, onChange: (e) => { setGroupBy(e.target.value); saveSettings({ groupBy: e.target.value }); } },

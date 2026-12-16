@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { HELD_CLEARED_REASON, InboxError, MAX_HANDLED_OUTCOME_CHARS, ORPHAN_MS, PRESENCE_GRACE_MS } from '../../src/core/inbox.ts';
 import type { AgentEvent } from '../../src/core/types.ts';
-import { buildQueue, messageMark } from '../../web/queue.js';
+import { buildQueue, messageMark, searchCount } from '../../web/queue.js';
 import { httpInbox, setup } from './fixture.ts';
 
 const other = { token: 'tb', role: 'agent' as const };
@@ -68,6 +68,14 @@ describe('a message no session will read', () => {
     inbox.connect(agent, 'run-2', (e) => heard.push(e), 'i2', { series: 'friction-report' });
     assert.equal(inbox.sent(sent.id)?.agent, 'run-2');
     assert.deepEqual(heard.filter((e) => e.type === 'card').map((e) => e.type === 'card' && e.id), [sent.id]);
+  });
+
+  it('names the move in the state and in the outbox list', async () => {
+    const { inbox, agent, owner, sent } = await messageToEndedRun();
+    inbox.connect(agent, 'run-2', () => {}, 'i2', { series: 'friction-report' })();
+    const moved = inbox.summaryState().sent.find((m) => m.id === sent.id)?.movedFrom;
+    assert.deepEqual(moved?.map((m) => [m.from, m.to]), [['run-1', 'run-2']]);
+    assert.deepEqual(inbox.outbox(owner).find((e) => e.id === sent.id)?.movedFrom, moved);
   });
 
   it('stays with its target for a run of another series, or of no series', async () => {
@@ -163,6 +171,8 @@ describe('handling an outbox entry', () => {
     const { inbox, owner, sent } = await messageToEndedRun();
     inbox.outboxHandle(owner, sent.id, { outcome: 'Reran it myself.' });
     assert.deepEqual(inbox.sent(sent.id)?.closed, { kind: 'cleared', outcome: 'Reran it myself.', at: inbox.sent(sent.id)?.closed?.at });
+    // A handle sets closed while readAt stays null, and the entry still leaves the outbox.
+    assert.equal(inbox.sent(sent.id)?.readAt, null);
     assert.deepEqual(inbox.outbox(owner), []);
     const state = inbox.summaryState();
     const queue = buildQueue(state, 'none');
@@ -214,5 +224,14 @@ describe('the outbox routes', () => {
     const handled = await call('POST', `/v1/outbox/${second.id}/handle`, { token: owner, body: { outcome: 'Done.' } });
     assert.equal(handled.status, 200);
     assert.equal(inbox.sent(second.id)?.closed?.kind, 'cleared');
+  });
+});
+
+describe('the line above a search', () => {
+  it('counts the messages it draws with the cards', () => {
+    assert.equal(searchCount(0, 0), 'No card matches');
+    assert.equal(searchCount(2, 0), '2 cards match');
+    assert.equal(searchCount(0, 1), '1 message matches');
+    assert.equal(searchCount(1, 2), '1 card and 2 messages match');
   });
 });

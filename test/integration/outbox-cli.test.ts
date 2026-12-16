@@ -11,9 +11,9 @@ import { describe, it } from 'node:test';
 import { runCli, serveForTest } from './harness.ts';
 
 describe('the outbox from the command line', () => {
-  it('says so in a sentence when the address answers 200 with no list of entries', async () => {
-    // A sign-in portal or a proxy in front of the address, which answers every request with its own page.
-    const portal = http.createServer((_req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<html>Sign in to the network</html>'); });
+  for (const [what, status, type, body] of [['a sign-in page', 200, 'text/html', '<html>Sign in to the network</html>'], ['a JSON null', 200, 'application/json', 'null'], ['a JSON null with a 500', 500, 'application/json', 'null']] as const) it(`says so in a sentence when the address answers ${what}`, async () => {
+    // A sign-in portal or a proxy in front of the address, which answers every request with its own body.
+    const portal = http.createServer((_req, res) => { res.writeHead(status, { 'content-type': type }); res.end(body); });
     await new Promise<void>((resolve) => { portal.listen(0, '127.0.0.1', resolve); });
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-outbox-portal-'));
     try {
@@ -23,7 +23,7 @@ describe('the outbox from the command line', () => {
       delete env['YOUR_ATTENTION_TOKEN'];
       const r = await runCli(env, 'outbox');
       assert.equal(r.code, 1);
-      assert.match(r.stderr, /answered without a list of outbox entries/);
+      assert.match(r.stderr, status === 200 ? /answered without a list of outbox entries/ : /The inbox refused: 500/);
       assert.doesNotMatch(r.stderr, /TypeError/);
     } finally {
       await new Promise<void>((resolve) => { portal.close(() => resolve()); });

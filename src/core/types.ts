@@ -956,6 +956,8 @@ export interface SentSummary {
   series?: string;
   held?: { at: number; why: string };
   closed?: SentClose;
+  /** Each move to the next run of its series, oldest first. */
+  movedFrom?: { from: string; to: string; at: number; why: string }[];
 }
 
 /** Where the target of an outbox entry stands: a stream of it is open, a live run of its series exists, or neither. */
@@ -970,6 +972,8 @@ export interface OutboxEntry {
   series?: string;
   since: number;
   liveness: OutboxLiveness;
+  /** A message's moves to the next run of its series, oldest first. */
+  movedFrom?: { from: string; to: string; at: number; why: string }[];
 }
 
 /** The answer a forwarded copy carries, with the card its fields and questions are read against. */

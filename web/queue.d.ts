@@ -30,7 +30,7 @@ export function broomTip(cards: number, held: number, messages?: number): string
 /** The tip of a closed card's row, `Cleared: <reason>` for a card the owner cleared. */
 export function closedTip(closed: { kind: string; outcome?: string }): string;
 /** A message the person sent, as `state.sent` carries it. */
-export interface SentMessage { id: string; agent: string; title: string; sentAt: number; deliveredAt?: number; series?: string; held?: { at: number; why: string }; closed?: { kind: string; outcome?: string; at: number } }
+export interface SentMessage { id: string; agent: string; title: string; sentAt: number; deliveredAt?: number; series?: string; held?: { at: number; why: string }; closed?: { kind: string; outcome?: string; at: number }; movedFrom?: { from: string; to: string; at: number; why: string }[] }
 /** The icon and tip of a message the person sent, or undefined for one still on its way. */
 export function messageMark(m: SentMessage | undefined): [string, string] | undefined;
 /** The line under an entry in Sent that the owner forwarded or marked handled. */
@@ -130,5 +130,7 @@ export function after(order: Card[], id: string | null): string | null;
 export function beside(order: { id: string }[], id: string | null, step: number): string | null;
 /** How many cards the queue draws, which is what a search above it counts: a card in `in-triage` has no row. */
 export function drawnCards(queue: Queue): number;
+/** The line above a search: how many cards and how many of the person's messages it draws. */
+export function searchCount(cards: number, messages?: number): string;
 /** Whether a card that just arrived raises a notification: not when its group is collapsed, unless it is at the highest level. */
 export function notifies(state: InboxState, card: Card, collapsed?: ReadonlySet<string>, groupBy?: string, pins?: Pin[], clock?: QueueClock): boolean;

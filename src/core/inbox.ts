@@ -4916,7 +4916,7 @@ export class Inbox {
   private messageEntry(sent: SentCard): OutboxEntry | undefined {
     if (sent.archivedAt || !waitingSent(sent)) return undefined;
     const series = this.targetSeries(sent.agent);
-    return { kind: 'message', id: sent.id, agent: sent.agent, title: sent.card.title, ...(series ? { series } : {}), since: sent.sentAt, liveness: this.liveness(sent.agent, series) };
+    return { kind: 'message', id: sent.id, agent: sent.agent, title: sent.card.title, ...(series ? { series } : {}), since: sent.sentAt, liveness: this.liveness(sent.agent, series), ...(sent.movedFrom?.length ? { movedFrom: sent.movedFrom } : {}) };
   }
 
   /** The entry an id names: an answer or a message, never both, since a card and a message keep their ids apart. */
@@ -4994,6 +4994,7 @@ export class Inbox {
           ...(series ? { series } : {}),
           ...(this.messageHeld(m) ? { held: { at: now, why: 'No session will take this message: its session has not been connected for an hour.' } } : {}),
           ...(m.closed ? { closed: m.closed } : {}),
+          ...(m.movedFrom?.length ? { movedFrom: m.movedFrom } : {}),
         };
       });
   }

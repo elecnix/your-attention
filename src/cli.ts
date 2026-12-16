@@ -51,7 +51,9 @@ async function ownerCall<T>(route: string, method: 'GET' | 'POST', body?: unknow
   const headers: Record<string, string> = { authorization: `Bearer ${target.token}`, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) };
   const res = await inboxFetch({ url: target.url, token: target.token }, route, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) }).catch(() => undefined);
   if (!res) fail(`The inbox at ${target.url} did not answer.`);
-  const read = (await res.json().catch(() => ({}))) as T & { error?: string };
+  // A body of `null` or a number parses without an error, so only an object counts as the inbox's answer.
+  const parsed: unknown = await res.json().catch(() => ({}));
+  const read = (parsed && typeof parsed === 'object' ? parsed : {}) as T & { error?: string };
   if (res.status === 403) fail(notOwnerAdvice(target.url));
   if (!res.ok) fail(`The inbox refused: ${read.error ?? res.status}`);
   return read;

@@ -540,3 +540,11 @@ export function beside(order, id, step) {
 /** How many cards a queue draws, which is what a search above it counts. A card in `in-triage` has no row and no
  * heading, so the count leaves it out: a count that promises a card the list refuses to draw is a lie. */
 export const drawnCards = (queue) => Object.keys(queue.groupOf).length;
+
+/** The line above a search: how many cards and how many of the person's messages it draws. */
+export function searchCount(cards, messages = 0) {
+  const n = (k, word) => `${k} ${word}${k === 1 ? '' : 's'}`;
+  if (!messages) return cards ? `${n(cards, 'card')} match${cards === 1 ? 'es' : ''}` : 'No card matches';
+  const parts = [cards && n(cards, 'card'), n(messages, 'message')].filter(Boolean);
+  return `${parts.join(' and ')} match${cards + messages === 1 ? 'es' : ''}`;
+}
