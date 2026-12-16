@@ -335,7 +335,7 @@ The inbox keeps a quote of up to 2,000 characters whole. For a longer selection 
 | Key | Meaning |
 | -- | -- |
 | `field` | Required: `title`, `text`, `recommendation`, `body`, `attachment` with a `file`, or the name of a form or a field as the `name` of an entry in `fields` gives it, such as `q2` or `window`, up to 64 characters. It is never a 4-character field ID, which changes at each revision. The page writes only the four parts |
-| `file` | With `field` `attachment` only: the exact name of one of the card's attachments, such as `plan.md`, for a file the page draws in place. A form field named `attachment` has no `file` |
+| `file` | Comes only with `field` `attachment`, and gives the exact name of the card's attachment that the page draws in place, such as `plan.md`. A form field named `attachment` has no `file` |
 | `under` | The nearest heading above the selection in that part, up to 120 characters |
 | `kind` | `paragraph`, `heading`, `list`, `table` or `code`, for the block where the selection starts |
 | `row`, `column` | In a table only. `row` counts from 1 below the header, for the row where the selection starts, and goes up to 100,000. `column` holds the header text of its column, up to 120 characters. A selection in the header row has no `row` |
