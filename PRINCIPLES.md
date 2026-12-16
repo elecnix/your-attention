@@ -150,7 +150,7 @@ A card that changes without a trace confuses you, and the presentation should be
 
 When you answer a card, it leaves the queue and goes to the outbox. It moves to the sent list, newest first, once the model has read your answer. You can open a card in either list to read or change your answer.
 
-The outbox keeps an answer that no session will read, with the not-connected mark, until a session takes it or you clear it.
+The outbox keeps an answer that no session will read, with the not-connected mark, until a session takes it or you clear it. A message you send to an agent waits there too, until a session acknowledges it. When you forward an entry to a live agent or record its outcome, Sent shows the entry with that outcome. Only your own credential can, so an agent does this only when you run it as the owner.
 
 The top of the queue is for what needs you next, and the outbox shows what has not gone through yet. A card you hand to another agent joins the sent list at once, because that agent receives your answer and the card waits on it rather than on you. The card keeps its own state. You open it there to read the move, and to answer it late or hand it back. Its agent closing it leaves the view where it is.
 

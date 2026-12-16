@@ -1024,6 +1024,7 @@ const LATE_CLOSE: Record<CloseKind, string> = {
   returned: 'had it sent back by triage',
   dismissed: 'saw it dismissed',
   cleared: 'saw it cleared, because no session read the answer',
+  forwarded: 'saw the person forward it to another agent, because no session read the answer',
 };
 
 /** How a line names the state of a card its agent still waits on. An answer the agent has not read comes first in its

@@ -408,7 +408,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     // two previews and the passkey offer to a carrier, which store nothing, and refuses the rest.
     // Acknowledging a card's notice frees its live row, so the route that acknowledges a return is one of these writes: a
     // full inbox that refused it would keep the notice, and hand it to every connection of the agent from then on.
-    const frees = method === 'DELETE' || pinRoute || (method === 'POST' && (a === 'reset' || a === 'archive' || a === 'logout' || a === 'person' || a === 'preview' || a === 'previews' || c === 'close' || c === 'dismiss' || c === 'return' || c === 'answer' || c === 'reply' || c === 'ack' || c === 'file-ticket' || c === 'revoke' || a === 'secrets' || (a === 'agents' && c === 'lost') || (a === 'spawners' && c === 'passkey')));
+    const frees = method === 'DELETE' || pinRoute || (method === 'POST' && (a === 'reset' || a === 'archive' || a === 'logout' || a === 'person' || a === 'preview' || a === 'previews' || c === 'close' || c === 'dismiss' || (a === 'outbox' && c === 'handle') || c === 'return' || c === 'answer' || c === 'reply' || c === 'ack' || c === 'file-ticket' || c === 'revoke' || a === 'secrets' || (a === 'agents' && c === 'lost') || (a === 'spawners' && c === 'passkey')));
     if (method !== 'GET' && !frees && inbox.storageFull()) return json({ error: 'this inbox is full: remove cards, templates or widgets to make room' }, 507);
     // A message that arrives over two links, or again after a retry, is applied once: the inbox
     // keeps the first result for each x-message-id, per client.
@@ -554,6 +554,19 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
         throw new InboxError(400, 'states must be a list of state names');
       }
       return json(inbox.archive(me, body.states as string[] | undefined));
+    }
+    // The owner's outbox: what the person sent that no session acknowledged, which the owner forwards or marks handled.
+    // The route refuses any other token before it reads a body, and each inbox method checks the role again.
+    if (method === 'GET' && a === 'outbox' && !b) { owner(); return json({ entries: inbox.outbox(me) }); }
+    if (method === 'POST' && a === 'outbox' && b && c === 'forward') {
+      owner();
+      const body = (await readJson<{ to?: unknown; note?: unknown } | null>(req, BODY_LIMIT.open)) ?? {};
+      return json(await inbox.outboxForward(me, b, body), 201);
+    }
+    if (method === 'POST' && a === 'outbox' && b && c === 'handle') {
+      owner();
+      const body = (await readJson<{ outcome?: unknown } | null>(req, BODY_LIMIT.open)) ?? {};
+      return json(inbox.outboxHandle(me, b, body));
     }
     if (method === 'POST' && a === 'sign-in-codes' && !b) return json(inbox.createSignInCode(me), 201);
     // The person's alone, so an agent cannot use the inbox to read GitHub or Linear.

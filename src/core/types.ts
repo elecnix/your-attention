@@ -36,7 +36,7 @@ export type Priority = string;
 /** `secret` is a card an older inbox stored. The inbox refuses a new one: a body asks for a secret with the secret widget. */
 export type CardKind = 'ask' | 'blocked' | 'system' | 'secret';
 /** `cleared` is a card whose answer no session read, which the owner closed: the broom, or `your-attention archive --states held`. */
-export type CloseKind = 'retracted' | 'self-answered' | 'answered-in-terminal' | 'resolved' | 'expired' | 'returned' | 'dismissed' | 'cleared';
+export type CloseKind = 'retracted' | 'self-answered' | 'answered-in-terminal' | 'resolved' | 'expired' | 'returned' | 'dismissed' | 'cleared' | 'forwarded';
 export type CardState = 'in-triage' | 'held' | 'open' | 'orphaned' | 'answered' | 'delivered' | 'read' | 'closed';
 export type Delivery = 'default' | 'steer' | 'followUp' | 'force';
 /** `spawner` is a client that starts sessions on the hosts its pairing names, and reads no card: SPEC.md, "Spawners". */
@@ -873,6 +873,9 @@ export interface Presence {
    * hands takes it, so it follows the agent to the credential that serves it rather than staying with the client that
    * posted it. Never sent to a client. */
   token?: string;
+  /** The series the agent's last connection named. A message to the agent follows it to the next run of that series, under
+   * the credential in `token`. */
+  series?: string;
 }
 
 /** One card its agent still waits on: the person has not answered it, or the agent has not read the answer. */
@@ -923,9 +926,54 @@ export interface SentCard {
   /** On a copy the person forwarded: the card it carries, which stays with its own agent. The copy names it in its text
    * too, so a session that reads nothing else still finds the card the person meant. */
   forwardOf?: { id: string; agent: string; title: string };
+  /** How the owner ended a message no session acknowledged: `forwarded` to a live agent, or `cleared` with the outcome they
+   * recorded, the broom's fixed reason included. A closed message never goes to a new connection. */
+  closed?: SentClose;
+  /** When the owner cleared a closed message from Sent with the broom. */
+  archivedAt?: number;
+  /** Each move of the message to the next run of its target's series, oldest first. */
+  movedFrom?: { from: string; to: string; at: number; why: string }[];
   /** On a copy the person forwarded with their answer: the card as it was answered, and that answer, so the session reads
    * both as the agent that wrote the card does. Images the person pasted are on the copy itself. */
   answered?: ForwardedAnswer;
+}
+
+/** How a message the person sent ended without an acknowledgment. */
+export interface SentClose {
+  kind: 'forwarded' | 'cleared';
+  outcome?: string;
+  at: number;
+}
+
+/** A message the person sent, as the page reads it in the state: one no session acknowledged, or one the owner closed
+ * and has not cleared from Sent. `held` marks one whose target has gone, so no session will read it. */
+export interface SentSummary {
+  id: string;
+  agent: string;
+  title: string;
+  sentAt: number;
+  deliveredAt?: number;
+  series?: string;
+  held?: { at: number; why: string };
+  closed?: SentClose;
+  /** Each move to the next run of its series, oldest first. */
+  movedFrom?: { from: string; to: string; at: number; why: string }[];
+}
+
+/** Where the target of an outbox entry stands: a stream of it is open, a live run of its series exists, or neither. */
+export type OutboxLiveness = 'connected' | 'gone' | 'succeeded';
+
+/** One entry of `GET /v1/outbox`: an answer or a message the person sent that no session has acknowledged. */
+export interface OutboxEntry {
+  kind: 'answer' | 'message';
+  id: string;
+  agent: string;
+  title: string;
+  series?: string;
+  since: number;
+  liveness: OutboxLiveness;
+  /** A message's moves to the next run of its series, oldest first. */
+  movedFrom?: { from: string; to: string; at: number; why: string }[];
 }
 
 /** The answer a forwarded copy carries, with the card its fields and questions are read against. */

@@ -36,7 +36,7 @@ import { GUIDANCE_BASELINE_VERSION, GUIDANCE_CHANGES, planRelease, type Guidance
 import { UNKNOWN_BUILD, type Build, type InboxKind } from './version.ts';
 import type {
   Reassignment, AgentEvent, AnchoredComment, Answer, RemarkBlock, RemarkPlace, AnswerEvent, AskQuestion, Broadcast, Card, CardGuidance, CardState, CardVersion, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, ForwardedAnswer, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
-  Attachment, NewAttachment, SentImage, Option, PersonPresence, Pin, PinChange, PresenceOrigin, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, ResumeMode, Role, SentCard, Settings, Subscription, TagCount, Template, Token, CardKind, SpawnerRow, SpawnerSeen, StartRequest, StartView, StartWhy,
+  Attachment, NewAttachment, OutboxEntry, OutboxLiveness, SentClose, SentSummary, SentImage, Option, PersonPresence, Pin, PinChange, PresenceOrigin, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, ResumeMode, Role, SentCard, Settings, Subscription, TagCount, Template, Token, CardKind, SpawnerRow, SpawnerSeen, StartRequest, StartView, StartWhy,
   FeedbackFinding, FeedbackVerdict, LateAnswer, OpenCards, Sealed, TriageFeedback, TriagePushback, SecretInfo, SecretRecord, CardReplace, ReturnNotice,
 } from './types.ts';
 
@@ -545,6 +545,8 @@ const DELIVERIES = new Set<Delivery>(['default', 'steer', 'followUp', 'force']);
 /** True while a sent card still goes to each new connection of its agent: no session acknowledged it. A record from
  * before acknowledgments has no `readAt`, and counts as read once a stream took it, so an old message never goes again. */
 function waitingSent(s: SentCard): boolean {
+  // A message the owner forwarded or cleared goes to no connection again.
+  if (s.closed) return false;
   if (s.readAt === undefined) return s.deliveredAt === undefined;
   return s.readAt === null;
 }
@@ -558,6 +560,8 @@ export const CLEARABLE_STATES: readonly string[] = ['closed', 'answered', 'deliv
 export const HELD_STATE = 'held';
 /** The reason a held answer that the owner clears closes with, under the close kind `cleared`. */
 export const HELD_CLEARED_REASON = 'no session read the answer';
+/** The longest outcome the owner records when they handle an outbox entry. */
+export const MAX_HANDLED_OUTCOME_CHARS = 300;
 /** What a series is: the stable name every run of one recurring job shares. */
 const SERIES_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -4843,11 +4847,22 @@ export class Inbox {
    * one acknowledgment, so a forwarded copy reaches an agent the way a message the person writes does. `title` is the
    * card's own, empty to take the first line of `text`, and `forwardOf` names the card a copy carries. */
   private async writeSentCard(agent: string, title: string, body: string | undefined, forwardOf: { id: string; agent: string; title: string } | undefined, raw: (NewAttachment & { field?: string })[] | undefined, answered?: ForwardedAnswer): Promise<SentCard> {
+    const id = randomId(8);
+    const { images, refund } = await this.storePastedImages(id, 's', 'a card', raw);
+    try {
+      return this.putSentCard(id, agent, title, body, forwardOf, images, answered);
+    } catch (e) {
+      await refund();
+      throw e;
+    }
+  }
+
+  /** The synchronous half of a sent card: the record and its delivery, once its images are stored. A copy from the outbox
+   * carries none, so a forward there reads its entry, writes the copy and closes the entry in one change. */
+  private putSentCard(id: string, agent: string, title: string, body: string | undefined, forwardOf: { id: string; agent: string; title: string } | undefined, images: Attachment[], answered?: ForwardedAnswer): SentCard {
     const now = this.now();
     // The card never sits in the person's queue, so its priority is only what an agent reads. It follows the levels as a post does.
     const levels = this.priorities();
-    const id = randomId(8);
-    const { images, refund } = await this.storePastedImages(id, 's', 'a card', raw);
     const card: Card = {
       id,
       agent,
@@ -4862,14 +4877,126 @@ export class Inbox {
       updatedAt: now,
     };
     const size = new TextEncoder().encode(JSON.stringify(card)).length;
-    if (size > MAX_CARD_BYTES) {
-      await refund();
-      throw new InboxError(413, `the card is ${size} bytes, over the limit of ${MAX_CARD_BYTES}`);
-    }
+    if (size > MAX_CARD_BYTES) throw new InboxError(413, `the card is ${size} bytes, over the limit of ${MAX_CARD_BYTES}`);
     const sent: SentCard = { id: card.id, agent, card, sentAt: now, readAt: null, ...(images.length ? { images } : {}), ...(forwardOf ? { forwardOf } : {}), ...(answered ? { answered } : {}) };
     this.store.put<SentCard>('sent', card.id, sent);
     this.deliverSent(agent, { card: card.id });
     return this.store.get<SentCard>('sent', card.id) ?? sent;
+  }
+
+  // ---- the owner's outbox ----
+
+  /** GET /v1/outbox: every answer and every message the person sent that no session has acknowledged, oldest first, each
+   * with its target and where that target stands. The owner's alone: a session never reads what was sent to another. */
+  outbox(caller: Caller): OutboxEntry[] {
+    if (caller.role !== 'owner') throw new InboxError(403, 'only the owner reads the outbox');
+    const entries: OutboxEntry[] = [];
+    for (const card of this.store.list<Card>('cards')) {
+      const entry = this.answerEntry(card);
+      if (entry) entries.push(entry);
+    }
+    for (const sent of this.store.list<SentCard>('sent')) {
+      const entry = this.messageEntry(sent);
+      if (entry) entries.push(entry);
+    }
+    return entries.sort((a, b) => a.since - b.since || a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id));
+  }
+
+  /** The outbox entry of a card: an answer the person gave that no session acknowledged. */
+  private answerEntry(card: Card): OutboxEntry | undefined {
+    if (card.archivedAt || card.kind === 'system') return undefined;
+    const answer = this.store.get<Answer>('answers', card.id);
+    const state = answer ? cardState(card, answer) : undefined;
+    if (!answer || (state !== 'answered' && state !== 'delivered')) return undefined;
+    const series = this.targetSeries(card.agent, card);
+    return { kind: 'answer', id: card.id, agent: card.agent, title: card.title, ...(series ? { series } : {}), since: answer.savedAt, liveness: this.liveness(card.agent, series) };
+  }
+
+  /** The outbox entry of a message the person sent that no session acknowledged. */
+  private messageEntry(sent: SentCard): OutboxEntry | undefined {
+    if (sent.archivedAt || !waitingSent(sent)) return undefined;
+    const series = this.targetSeries(sent.agent);
+    return { kind: 'message', id: sent.id, agent: sent.agent, title: sent.card.title, ...(series ? { series } : {}), since: sent.sentAt, liveness: this.liveness(sent.agent, series), ...(sent.movedFrom?.length ? { movedFrom: sent.movedFrom } : {}) };
+  }
+
+  /** The entry an id names: an answer or a message, never both, since a card and a message keep their ids apart. */
+  private outboxEntry(id: string): { card: Card; sent?: undefined } | { card?: undefined; sent: SentCard } {
+    const card = this.store.get<Card>('cards', id);
+    const sent = this.store.get<SentCard>('sent', id);
+    const answer = card && this.answerEntry(card) ? card : undefined;
+    const message = sent && this.messageEntry(sent) ? sent : undefined;
+    if (answer && message) throw new InboxError(409, `${id} names both an answer and a message in the outbox, so the inbox cannot tell which one you mean`);
+    if (answer) return { card: answer };
+    if (message) return { sent: message };
+    throw new InboxError(404, `no answer or message in the outbox has the id ${id}`);
+  }
+
+  /** POST /v1/outbox/<id>/forward: the owner sends an outbox entry to a live agent through the forward path, and the
+   * entry closes as forwarded. An answer goes as a forwarded copy of its card with the answer, and a message as a new
+   * message with its text. The images of either stay with the original, so the copy needs no blob write, and the whole
+   * forward is one change: no other call reads the entry between the copy and the close, and a second forward of the same
+   * entry finds it closed. */
+  async outboxForward(caller: Caller, id: string, input: { to?: unknown; note?: unknown } | null | undefined): Promise<SentCard> {
+    if (caller.role !== 'owner') throw new InboxError(403, 'only the owner forwards an outbox entry');
+    const { to, note } = this.handOverInput(input ?? {});
+    if (to === SYSTEM_AGENT) throw new InboxError(400, 'the inbox posts under its own agent, which takes no copy of an entry');
+    const { card, sent } = this.outboxEntry(id);
+    if (to === (card?.agent ?? sent?.agent)) throw new InboxError(409, `the entry is already with ${to}`);
+    let copy: SentCard;
+    if (card) {
+      const saved = this.store.get<Answer>('answers', card.id) as Answer;
+      const { images: _stored, previous: _previous, ...kept } = redacted(card, withoutSealed(card, saved), this.capabilities);
+      copy = this.putSentCard(randomId(8), to, forwardedTitle(card), forwardedText(card, note), { id: card.id, agent: card.agent, title: card.title }, [], { card: publicCard(card), answer: { ...kept, previous: [] } });
+    } else {
+      const text = [note, sent.card.text].filter(Boolean).join('\n\n') || undefined;
+      copy = this.putSentCard(randomId(8), to, sent.card.title, text, undefined, []);
+    }
+    const outcome = `Forwarded to ${to}`;
+    if (card) this.closeAs(card, 'forwarded', outcome);
+    else this.closeMessage(sent, { kind: 'forwarded', outcome });
+    return copy;
+  }
+
+  /** POST /v1/outbox/<id>/handle: the owner records what became of an outbox entry, and it leaves the Outbox for Sent. An
+   * answer's card closes as `cleared` with the outcome as its reason, and a message closes the same way. */
+  outboxHandle(caller: Caller, id: string, input: { outcome?: unknown } | null | undefined): { kind: OutboxEntry['kind']; id: string; closed: SentClose } {
+    if (caller.role !== 'owner') throw new InboxError(403, 'only the owner handles an outbox entry');
+    const outcome = typeof input?.outcome === 'string' ? input.outcome.trim() : '';
+    if (!outcome) throw new InboxError(400, 'outcome must say what became of the entry');
+    if (outcome.length > MAX_HANDLED_OUTCOME_CHARS) throw new InboxError(400, `outcome must be at most ${MAX_HANDLED_OUTCOME_CHARS} characters`);
+    const { card, sent } = this.outboxEntry(id);
+    if (card) {
+      const at = this.closeAs(card, 'cleared', outcome).closed?.at ?? this.now();
+      return { kind: 'answer', id, closed: { kind: 'cleared', outcome, at } };
+    }
+    return { kind: 'message', id, closed: this.closeMessage(sent, { kind: 'cleared', outcome }).closed as SentClose };
+  }
+
+  /** Close a message the person sent, which then goes to no connection again. */
+  private closeMessage(sent: SentCard, close: Omit<SentClose, 'at'>, archivedAt?: number): SentCard {
+    const next: SentCard = { ...sent, closed: { ...close, at: this.now() }, ...(archivedAt !== undefined ? { archivedAt } : {}) };
+    this.store.put<SentCard>('sent', sent.id, next);
+    this.emit({ type: 'change', card: sent.id });
+    return next;
+  }
+
+  /** The messages the page reads: each one no session acknowledged, and each one the owner closed and has not cleared. */
+  private sentSummaries(): SentSummary[] {
+    const now = this.now();
+    return this.store.list<SentCard>('sent')
+      .filter((m) => !m.archivedAt && (waitingSent(m) || m.closed))
+      .sort((a, b) => a.sentAt - b.sentAt)
+      .map((m): SentSummary => {
+        const series = this.targetSeries(m.agent);
+        return {
+          id: m.id, agent: m.agent, title: m.card.title, sentAt: m.sentAt,
+          ...(m.deliveredAt !== undefined ? { deliveredAt: m.deliveredAt } : {}),
+          ...(series ? { series } : {}),
+          ...(this.messageHeld(m) ? { held: { at: now, why: 'No session will take this message: its session has not been connected for an hour.' } } : {}),
+          ...(m.closed ? { closed: m.closed } : {}),
+          ...(m.movedFrom?.length ? { movedFrom: m.movedFrom } : {}),
+        };
+      });
   }
 
   /** A card the person sent, as the inbox keeps it. */
@@ -4966,7 +5093,7 @@ export class Inbox {
     this.usage.saw('agents', agent);
     if (instance) this.usage.saw('instances', instance);
     if (caller.token) this.usage.saw('tokens', caller.token);
-    this.setPresence(agent, true, opts.channelOff, opts.origin, caller.token);
+    this.setPresence(agent, true, opts.channelOff, opts.origin, caller.token, series ?? null);
     // A session that connects ends every start request still open for it: it came back.
     this.spawners.connected(agent);
     // The next run of a series takes the cards of a run that has gone. The notices and the answers below then reach it.
@@ -5028,7 +5155,7 @@ export class Inbox {
    * `origin` the connection reports replaces the stored one, and a connection that reports none keeps it, as it does
    * for the channel. A connection that came with a token records it, so a card that changes hands can follow its agent
    * to the credential that serves it. */
-  private setPresence(agent: string, online: boolean, channelOff?: boolean, reported?: unknown, token?: string): void {
+  private setPresence(agent: string, online: boolean, channelOff?: boolean, reported?: unknown, token?: string, series?: string | null): void {
     const before = this.store.get<Presence>('presence', agent);
     const off = channelOff ?? before?.channelOff;
     const origin = connectionOrigin(reported) ?? before?.origin;
@@ -5039,6 +5166,11 @@ export class Inbox {
     if (origin) next.origin = origin;
     delete next.token;
     if (token) next.token = token;
+    // A connection names its series, or none, and a message to the agent follows the one its last connection named.
+    if (series !== undefined) {
+      delete next.series;
+      if (series) next.series = series;
+    }
     // A live connection has no closing time, and one left from an earlier close would arm the alarm for a past moment.
     // A connection that opened is the channel back, so the row stops saying the channel is lost.
     if (online) { delete next.leftAt; delete next.lost; }
@@ -5452,6 +5584,17 @@ export class Inbox {
       this.store.put('cards', card.id, { ...card, archivedAt: now });
       archived++;
     }
+    // A message no session will read is held as an answer is, and a closed message leaves Sent with the closed cards.
+    for (const sent of this.store.list<SentCard>('sent')) {
+      if (sent.archivedAt) continue;
+      if (states.includes(HELD_STATE) && this.messageHeld(sent)) {
+        this.closeMessage(sent, { kind: 'cleared', outcome: HELD_CLEARED_REASON }, now);
+        archived++;
+      } else if (states.includes('closed') && sent.closed) {
+        this.store.put<SentCard>('sent', sent.id, { ...sent, archivedAt: now });
+        archived++;
+      }
+    }
     if (archived) this.emit({ type: 'change', card: '' });
     return { archived };
   }
@@ -5542,6 +5685,7 @@ export class Inbox {
   summaryState(): {
     cards: CardSummary[]; answers: Record<string, AnswerSummary>; presence: Record<string, Presence>; presenceHidden: number;
     states: Record<string, CardState>; priorities: Record<string, string>; levels: PriorityLevel[]; settings: Settings; guidance: Guidance;
+    sent: SentSummary[];
   } {
     const limit = this.maxTagChars();
     const cards = this.store.list<CardSummary>('summaries').sort((a, b) => a.createdAt - b.createdAt)
@@ -5556,7 +5700,7 @@ export class Inbox {
       states[c.id] = this.shownState(c, presence[c.agent], c.answer);
       priorities[c.id] = this.effectivePriority(c, levels, c.answer);
     }
-    return { cards, answers, presence, presenceHidden: hidden, states, priorities, levels, settings: this.settings(), guidance: this.guidance() };
+    return { cards, answers, presence, presenceHidden: hidden, states, priorities, levels, settings: this.settings(), guidance: this.guidance(), sent: this.sentSummaries() };
   }
 
   /** The presence rows a client reads, and the number of rows it leaves out: a connection that holds one now, a row
@@ -5711,6 +5855,40 @@ export class Inbox {
       this.writeMove(card, { to: agent, why: `the next run of ${series}` });
       this.emit({ type: 'change', card: card.id });
     }
+    // A message carries no credential of its own: any connection of its agent id receives it. Moving it to another agent
+    // id follows the card rule instead, so the run must name the series and use the credential its target's last
+    // connection recorded. Without that match the message stays held for the owner.
+    const at = this.now();
+    for (const sent of this.store.list<SentCard>('sent')) {
+      if (sent.agent === agent || !this.messageHeld(sent)) continue;
+      const row = this.store.get<Presence>('presence', sent.agent);
+      if (row?.series !== series || !row.token || row.token !== caller.token) continue;
+      const why = `the next run of ${series}`;
+      this.store.put<SentCard>('sent', sent.id, { ...sent, agent, movedFrom: [...(sent.movedFrom ?? []), { from: sent.agent, to: agent, at, why }] });
+      this.emit({ type: 'change', card: sent.id });
+    }
+  }
+
+  /** Whether no session will read this message: no session acknowledged it, its agent has no stream, and that agent has
+   * been gone an hour. An agent no connection ever reported counts from the moment the person sent it. */
+  private messageHeld(sent: SentCard): boolean {
+    if (!waitingSent(sent) || !this.streamless(sent.agent)) return false;
+    const p = this.store.get<Presence>('presence', sent.agent);
+    const goneAt = p ? (p.online ? p.leftAt : p.lastSeen) : sent.sentAt;
+    return goneAt !== undefined && this.now() - goneAt > ORPHAN_MS;
+  }
+
+  /** The series a target last connected under, or the one its card names. */
+  private targetSeries(agent: string, card?: Card): string | undefined {
+    return card?.series ?? this.store.get<Presence>('presence', agent)?.series;
+  }
+
+  /** Where an outbox entry's target stands: connected while a stream of it is open, succeeded while a live run of its
+   * series is, and gone otherwise. */
+  private liveness(agent: string, series: string | undefined): OutboxLiveness {
+    if (!this.streamless(agent)) return 'connected';
+    if (series && this.store.list<Presence>('presence').some((p) => p.agent !== agent && p.series === series && !this.streamless(p.agent))) return 'succeeded';
+    return 'gone';
   }
 
   /** The reason the owner holds an answer, worded for the person. Only a flush builds it. */
