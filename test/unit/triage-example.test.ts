@@ -102,6 +102,14 @@ describe('the example triage agent renders a card', () => {
     assert.doesNotMatch(cardText(card), /Follows:/);
   });
 
+  it('names the widgets a card places for the classifier, since a stored body shows only what each one expands to', () => {
+    const stored: Card = { ...card, body: 'root = Card([ask])\nask = Button("Ask for a review")', widgets: [{ name: 'review-request', version: 3 }, { name: 'note', version: 1 }, { name: 'review-request', version: 2 }] };
+    assert.match(cardText(stored), /\n\nWidgets: review-request, note(\n|$)/);
+    assert.match(cardText({ ...card, body: 'root = Card([ask])\nask = widget review-request {"message": "Retries once."}' }), /\n\nWidgets: review-request(\n|$)/, 'a body not yet expanded still names its placement');
+    assert.doesNotMatch(cardText({ ...card, body: 'root = Card([t])\nt = TextContent("Place the widget review-request above the options.")' }), /Widgets:/, 'prose that mentions a widget places none');
+    assert.doesNotMatch(cardText(card), /Widgets:/);
+  });
+
   it('writes the card as text for the classifier, with each option, what it does and the recommended one', () => {
     const text = cardText({ ...card, tags: { pr: 'acme/api#7' } });
     for (const part of [`Title: ${card.title}`, 'Retry once (recommended): This agent adds the retry', 'Keep paging: This agent closes the branch.', `Recommendation: ${card.recommendation}`, 'pr=acme/api#7']) assert.ok(text.includes(part), part);
@@ -398,7 +406,7 @@ describe('the example triage agent re-checks a pull request as it stands now', (
       const ruling = await checkCard(prCard, config(withWidget), logger().log, { run: gh.run });
       assert.equal(ruling.verdict, 'return');
       assert.match(ruling.reason, /PR status, must fix:\n- body: acme\/api#42 needs an approving review it does not have yet, and the card has no `review-request` widget\. Place that widget in the card's body, above the options, so the person can ask for the review from the card\./);
-      assert.deepEqual(gh.calls.find((c) => c[2] === 'view')?.slice(1), ['pr', 'view', 'https://github.com/acme/api/pull/42', '--json', 'reviewDecision']);
+      assert.deepEqual(gh.calls.find((c) => c[2] === 'view')?.slice(1), ['pr', 'view', 'https://github.com/acme/api/pull/42', '--json', 'reviewDecision,mergeStateStatus,isDraft,reviewRequests,latestReviews']);
     });
 
     it('passes the card once the widget is in its body, and a card whose pull request needs no review', async () => {
@@ -406,6 +414,29 @@ describe('the example triage agent re-checks a pull request as it stands now', (
       assert.equal((await checkCard(prCard, config(withWidget), logger().log, { run: fakeGh({ stdout: '' }).run })).verdict, 'pass');
       const approved = fakeGh({ stdout: '' }, { stdout: '[]' }, { stdout: '[]' }, { stdout: '{"reviewDecision":"APPROVED"}' });
       assert.equal((await checkCard(prCard, config(withWidget), logger().log, { run: approved.run })).verdict, 'pass');
+    });
+
+    it('passes a stored card, whose body shows the widget expanded and whose widgets field names it', async () => {
+      const stored: Card = { ...prCard, body: 'root = Card([ask])\nask = Button("Ask for a review")', widgets: [{ name: 'review-request', version: 1 }] };
+      const gh = needsReview();
+      assert.equal((await checkCard(stored, config(withWidget), logger().log, { run: gh.run })).verdict, 'pass');
+      assert.equal(gh.calls.some((c) => c[2] === 'view'), false, 'a card that places the widget pays for no read');
+      const other: Card = { ...stored, widgets: [{ name: 'note', version: 1 }] };
+      assert.equal((await checkCard(other, config(withWidget), logger().log, { run: needsReview().run })).verdict, 'return');
+    });
+
+    it('sends back a card that only mentions the widget, in prose or in a fenced example', async () => {
+      const prose: Card = { ...prCard, body: 'root = Card([t])\nt = TextContent("The widget review-request goes above the options.")' };
+      assert.equal((await checkCard(prose, config(withWidget), logger().log, { run: needsReview().run })).verdict, 'return');
+      const fenced: Card = { ...prCard, body: 'root = Card([t])\nt = TextContent("An example follows.")\n```\nask = widget review-request {}\n```' };
+      assert.equal((await checkCard(fenced, config(withWidget), logger().log, { run: needsReview().run })).verdict, 'return');
+    });
+
+    it('sends back the card when a ruleset holds the merge for a requested review and GitHub names no review decision', async () => {
+      const held = fakeGh({ stdout: '' }, { stdout: '[]' }, { stdout: '[]' }, { stdout: JSON.stringify({ reviewDecision: '', mergeStateStatus: 'BLOCKED', isDraft: false, reviewRequests: [{ __typename: 'Team', name: 'owners' }], latestReviews: [] }) });
+      const ruling = await checkCard(prCard, config(withWidget), logger().log, { run: held.run });
+      assert.equal(ruling.verdict, 'return');
+      assert.match(ruling.reason, /acme\/api#42 needs an approving review it does not have yet, and the card has no `review-request` widget/);
     });
 
     it('asks only a merge card, follows the policy, and reads nothing when the config names no widget', async () => {
