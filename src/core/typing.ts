@@ -107,6 +107,9 @@ export function memoryJournal(now: () => number = Date.now): Journal {
   };
 }
 
+/** What the inbox stores when its own sweep, or a withdrawal, ends a record no carrier took. A line tells it from the
+ * `expired` that a carrier reports itself. */
+export const EXPIRED_AT_INBOX = 'the approval expired before the machine that types it came back: approve it again';
 /** The sentence a request reports when the text may be in the pane. */
 export const UNCERTAIN = 'it may have been typed: check the pane, then approve again';
 

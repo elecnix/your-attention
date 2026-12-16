@@ -225,8 +225,8 @@ export class Spawners {
       // A pairing with none, and a card without an id, go by host.
       const byMachine = machine !== undefined && !!token.machines?.length;
       const serves = byMachine ? !!token.machines?.some((m) => m.id === machine) : host !== '' && !!token.hosts?.includes(host);
-      // Connected means the last hello announced the card's machine id or its host, as for a start request.
-      const announced = byMachine ? !!row.machines?.some((m) => m.id === machine) : row.hosts.includes(host);
+      // Connected means the last hello announced the card's machine id or its host, as candidates() does for a start request.
+      const announced = (byMachine && !!row.machines?.some((m) => m.id === machine)) || row.hosts.includes(host);
       if (serves) out.push({ row, connected: row.connected && this.links.has(row.id) && announced });
     }
     return out;

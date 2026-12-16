@@ -16,6 +16,7 @@
 // Once a passkey is pinned, `run` answers each `type` frame of the inbox (SPEC.md, "Delivering to a carrier"): it keeps
 // typed.jsonl, the journal of what it typed, and nonces.jsonl, the nonces it took, both mode 0600 beside carrier.json.
 // It types into a herdr pane through HERDR_BIN_PATH, and only a sentence that the pinned passkey signed for this carrier.
+// `run` reads the pin when it connects, so restart `run` after `trust`.
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';

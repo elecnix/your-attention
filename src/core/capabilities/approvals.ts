@@ -3,7 +3,7 @@
 import { randomId } from '../crypto.ts';
 import { InboxError } from '../errors.ts';
 import { isSealed } from '../sealed.ts';
-import { claimOf, requestId, UNCERTAIN, type TypeFailure, type TypeOutcome, type TypeResult } from '../typing.ts';
+import { claimOf, EXPIRED_AT_INBOX, requestId, UNCERTAIN, type TypeFailure, type TypeOutcome, type TypeResult } from '../typing.ts';
 import type { Answer, Approval, ApprovalPlace, ApprovalResult, Card, NewCard, Origin, Sealed } from '../types.ts';
 import type { Capability, Machine } from './capability.ts';
 
@@ -32,8 +32,13 @@ const CLAUSES: Record<TypeFailure, string> = {
   expired: 'it was not typed, because it never reached the machine',
 };
 
+const EXPIRED_AT_CARRIER = 'it was not typed, because its time ran out at the machine';
+
 function failure(result: { error: string; reason?: TypeFailure }): string {
-  return result.error === CHANGED ? CHANGED : CLAUSES[result.reason ?? 'error'];
+  if (result.error === CHANGED) return CHANGED;
+  // The inbox's own expiry never reached a machine. An `expired` that a carrier reports means the payload's time ran out there.
+  if (result.reason === 'expired' && result.error !== EXPIRED_AT_INBOX) return EXPIRED_AT_CARRIER;
+  return CLAUSES[result.reason ?? 'error'];
 }
 
 /** The host a card names for its panes, as a sentence says it. */

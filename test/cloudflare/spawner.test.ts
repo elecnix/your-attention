@@ -67,6 +67,9 @@ describe('a spawner on the Durable Object', () => {
     assert.ok(Buffer.byteLength(JSON.stringify(server.attachment)) < 2048, 'the attachment fits the platform limit');
     const rows = (await (await call(obj, 'GET', '/v1/spawners', owner)).json()) as { spawners: { id: string; passkey?: string }[] };
     assert.equal(rows.spawners.find((s) => s.id === 'sp-1')?.passkey, passkey, 'the row keeps it');
+    const woken = rt.make(); // hibernation: the socket attachment is all that remains of the hello
+    const after = (await (await call(woken, 'GET', '/v1/spawners', owner)).json()) as { spawners: { id: string; passkey?: string }[] };
+    assert.equal(after.spawners.find((s) => s.id === 'sp-1')?.passkey, passkey, 'a woken object still lists it');
   });
 
   it('receives a stored start after a reconnect', async () => {

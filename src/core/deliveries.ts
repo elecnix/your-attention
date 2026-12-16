@@ -2,7 +2,7 @@
 // computer, and the person's page sealed each one to its key and signed it with their passkey. The inbox keeps the
 // ciphertext in a record of its own, puts it on the carrier's socket, and writes what the carrier reports. It cannot read
 // a record and it never holds the sentence. docs/spawners.md and SPEC.md, "Delivering to a carrier".
-import { TYPE_FAILURES, claimOf, type TypeFailure, type TypeOutcome, type TypingClient } from './typing.ts';
+import { EXPIRED_AT_INBOX, TYPE_FAILURES, claimOf, type TypeFailure, type TypeOutcome, type TypingClient } from './typing.ts';
 import type { Storage } from './storage.ts';
 import type { SpawnerLink, Spawners } from './spawners.ts';
 import type { DeliveryRecord, Origin } from './types.ts';
@@ -13,7 +13,7 @@ export const DELIVERY_WINDOW_MS = 5 * 60_000;
 
 const DETAIL_CHARS = 300;
 const UNCERTAIN_DETAIL = 'it may have been typed: check the pane, then approve again';
-const EXPIRED_DETAIL = 'the approval expired before the machine that types it came back: approve it again';
+const EXPIRED_DETAIL = EXPIRED_AT_INBOX;
 
 /** What a carrier's report settles. A claim the answer no longer holds as waiting takes nothing from it. */
 export type Settle = (record: DeliveryRecord, outcome: TypeOutcome) => void;

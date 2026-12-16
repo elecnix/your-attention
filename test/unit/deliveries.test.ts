@@ -275,11 +275,11 @@ describe('what the carrier reports', () => {
     assert.equal(line, `Approval 1 for pane ${PANE}: approved, but not sent: the machine that types it refused the approval.`);
   });
 
-  it('reads expired as the machine coming back too late, and offers nothing in the line but that', async () => {
+  it('reads a carrier\'s expired report as its time running out at the machine, and offers nothing else in the line', async () => {
     const t = await waiting();
     await t.c.conn.message(JSON.stringify({ type: 'type-failed', id: t.id, reason: 'expired', detail: 'the approval expired: approve it again' }));
     const line = describeAnswer(t.inbox.getCard('c1'), t.answers()[0]!.answer).split('\n').find((l) => l.includes('Approval 1'))?.replace(/^\[\S+\] /, '');
-    assert.equal(line, `Approval 1 for pane ${PANE}: approved, but not sent: it was not typed, because it never reached the machine.`);
+    assert.equal(line, `Approval 1 for pane ${PANE}: approved, but not sent: it was not typed, because its time ran out at the machine.`);
   });
 
   it('refuses a report from another spawner and one with a reason it has none for', async () => {
@@ -415,6 +415,42 @@ describe('a carrier that is away', () => {
     assert.deepEqual(away.ws.of('type'), [], 'the hello announced only the other host');
     const back = await t.dial(p.me, 'car-1', ['hawthorne', 'other']);
     assert.equal(back.ws.of('type').length, 1);
+  });
+
+  it('sends a record at once to a machine-paired carrier whose hello lists the host and no machine ids', async () => {
+    const M = 'a1'.repeat(16);
+    const t = await rig();
+    const p = await t.pair('with ids', ['hawthorne'], true, [{ host: 'hawthorne', id: M }]);
+    const c = await t.dial(p.me, 'car-1', ['hawthorne']);
+    t.inbox.postCard(agent, { id: 'c1', agent: 'claude:8d93', title: 'Push it?', origin: { harness: 'claude', session: '8d93', host: 'hawthorne', machine: M }, approvals: [{ pane: PANE, text: 'Yes, push.' }] });
+    await t.answer('c1', 'car-1');
+    assert.equal(c.ws.of('type').length, 1, 'the host in the hello is enough, as for a start request');
+  });
+
+  it('refuses the signed approval for a carrier paired for another machine id, though its hello lists the host', async () => {
+    const M1 = 'a1'.repeat(16);
+    const M2 = 'b2'.repeat(16);
+    const t = await rig();
+    const one = await t.pair('machine one', ['hawthorne'], true, [{ host: 'hawthorne', id: M1 }]);
+    const a = await t.dial(one.me, 'car-1', ['hawthorne'], { machines: [{ host: 'hawthorne', id: M1 }] });
+    const two = await t.pair('machine two', ['hawthorne'], true, [{ host: 'hawthorne', id: M2 }]);
+    await t.dial(two.me, 'car-2', ['hawthorne'], { machines: [{ host: 'hawthorne', id: M2 }] });
+    t.inbox.postCard(agent, { id: 'c1', agent: 'claude:8d93', title: 'Push it?', origin: { harness: 'claude', session: '8d93', host: 'hawthorne', machine: M2 }, approvals: [{ pane: PANE, text: 'Yes, push.' }] });
+    await assert.rejects(t.answer('c1', 'car-1'), (e: unknown) => e instanceof InboxError && e.status === 400);
+    assert.deepEqual(a.ws.of('type'), [], 'nothing goes to the carrier of the other machine');
+    assert.equal(t.store.list('deliveries' as never).length, 0);
+  });
+
+  it('gives a carrier\'s own expired report its own line, and the inbox\'s expiry the line it already had', async () => {
+    const t = await rig();
+    const c = await t.carrier();
+    t.post();
+    await t.answer('c1', c.sid);
+    const [frame] = c.ws.of('type');
+    await c.conn.message(JSON.stringify({ type: 'type-failed', id: frame!['id'], reason: 'expired', detail: 'the approval expired before the carrier could type it' }));
+    const line = describeAnswer(t.inbox.getCard('c1'), t.answers()[0]!.answer);
+    assert.match(line, /it was not typed, because its time ran out at the machine/);
+    assert.doesNotMatch(line, /never reached the machine/);
   });
 
   it('withdraws a stored record that a revised answer supersedes, so only the newest sentence is typed', async () => {
