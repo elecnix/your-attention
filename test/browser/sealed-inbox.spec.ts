@@ -300,10 +300,16 @@ test('an address with a key never seals an inbox that holds cards already', asyn
   keyStaysOut(stub, KEY);
 });
 
-test('approving a pairing hands the client the inbox key, sealed to the public key it sent', async ({ page }) => {
+test('approving a pairing on a PIN inbox hands the client the inbox key, sealed to the public key it sent', async ({ page }) => {
+  // The pairing card's public key comes from its single-card read, which the PIN gate guards: the read must carry the
+  // tab's unlock token, as every other page request does.
+  await inbox.server.inbox.pin.set('2468');
   const stub = sealedStub();
   await stub.install(page);
   await page.goto(`${inbox.server.url}/#token=${inbox.server.ownerToken}&k=${KEY}`);
+  await expect(page.getByRole('heading', { name: 'Unlock your inbox' })).toBeVisible();
+  await page.getByLabel('PIN').fill('2468');
+  await page.getByRole('button', { name: 'Unlock' }).click();
   await page.locator('.bar .pill.on').waitFor();
   const { publicKey, privateKey } = await newSealKeys();
   const pair = async (name: string, withKey: boolean) => {
