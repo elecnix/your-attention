@@ -159,6 +159,24 @@ test('an agent unticked and then offline stays listed, unticked and marked offli
   live[0]!.stop();
 });
 
+test('unticking every agent, then taking one offline, keeps its row listed as offline', async ({ page }) => {
+  const live = ['s-v-1', 's-v-2'].map((a) => inbox.listen(a));
+  const presence = async () => ((await inbox.state()) as unknown as { presence: Record<string, { online: boolean }> }).presence;
+  await expect.poll(async () => Object.entries(await presence()).filter(([a, p]) => a.startsWith('s-v-') && p.online).length).toBe(2);
+  const card = await inbox.agent.proposeGuidance('Always attach a screenshot.', { message: 'Adds a rule.', agent: 's-v-1' });
+  await inbox.open(page);
+  await page.locator('.broadcast .agent', { hasText: 's-v-1' }).locator('input[type=checkbox]').uncheck();
+  await page.locator('.broadcast .agent', { hasText: 's-v-2' }).locator('input[type=checkbox]').uncheck();
+  live[1]!.stop();
+  await expect.poll(async () => (await presence())['s-v-2']?.online).toBe(false);
+  const row = page.locator('.broadcast .agent', { hasText: 's-v-2' });
+  await expect(row).toContainText('(offline)');
+  await expect(row.locator('input[type=checkbox]')).not.toBeChecked();
+  await page.getByRole('button', { name: 'Approve and send' }).click();
+  await expect.poll(async () => (await inbox.state()).answers[card.id]?.values['agents']).toEqual([]);
+  live[0]!.stop();
+});
+
 test('one checkbox sets whether the update wakes idle sessions: unchecked by default, and its label says what unchecked means', async ({ page }) => {
   inbox.listen('s-wake');
   const presence = async () => ((await inbox.state()) as unknown as { presence: Record<string, { online: boolean }> }).presence;

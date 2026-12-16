@@ -1839,11 +1839,14 @@ export function BroadcastForm({ card, cards = [], presence = {}, guidance, onDon
   const [flipped, setFlipped] = React.useState(() => new Set());
   const ticked = (a) => allOn !== flipped.has(a);
   // An agent the person unticked stays in the list after it goes offline, unticked and marked offline, so the choice stays
-  // on screen and can be undone. Ticking it again drops the row, since an agent that left and is ticked has nothing to show.
-  const listed = [...online, ...(allOn ? [...flipped].filter((a) => !online.includes(a)).sort() : [])];
+  // on screen and can be undone. `declined` remembers each agent the person has unticked and not ticked again, whatever
+  // mode the boxes are in. Ticking it again drops the row, since an agent that left and is ticked has nothing to show.
+  const declined = React.useRef(new Set());
+  const listed = [...online, ...[...declined.current].filter((a) => !online.includes(a)).sort()];
+  for (const a of listed) (ticked(a) ? declined.current.delete(a) : declined.current.add(a));
   const picked = listed.filter(ticked);
   // Every listed agent ticked is the answer of everyone the inbox knows, offline ones included, so it names none.
-  const allTicked = allOn && flipped.size === 0;
+  const allTicked = picked.length === listed.length;
   // Ticking or unticking the last agent by hand sets the mode as the All agents box would, so a newcomer joins the same way.
   const toggle = (a) => {
     const n = new Set(flipped);
