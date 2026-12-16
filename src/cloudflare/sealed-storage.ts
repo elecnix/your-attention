@@ -449,6 +449,9 @@ export class SealedStorage implements Storage {
   }
 
   put<T>(collection: Collection, id: string, value: T): void {
+    // The summary migration writes its version marker beside the sealed pages. A locked build drops both, so the next
+    // open sees the old version and rewrites every summary from the cards it can then read.
+    if (this.building && collection === 'meta' && id === 'summaries') return;
     if (this.plain(collection, id)) return this.inner.put(collection, id, value);
     if (this.mode !== 'open') {
       if (this.building) return;
