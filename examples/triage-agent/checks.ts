@@ -103,6 +103,8 @@ export interface Policy {
   answersTriageInCard: Level;
   /** A title longer than `titleMaxChars`. */
   titleTooLong: Level;
+  /** A line of a fenced code block longer than `layout.jsonLine` or `layout.codeLine`. */
+  codeLineTooLong: Level;
   /** A verdict the PR-verdict command does not accept blocks the card below this confidence, and is advice from it up. */
   prVerdictBlockBelow: number;
   /** A pull request that conflicts with its base, or fails a check its ruleset requires, blocks the card. */
@@ -125,6 +127,9 @@ export interface ExampleConfig {
   classifierTimeoutMs: number;
   /** The most characters a title may have, as the page draws it. The person reads the title as a headline. */
   titleMaxChars: number;
+  /** The most characters one line of a fenced code block may have: `jsonLine` for a line that is a JSON object or
+   * array, which an author can always indent, and `codeLine` for any line. False turns a limit off. */
+  layout: { jsonLine: number | false; codeLine: number | false };
   /** A second classifier, run beside the first on every card with the same arguments. The log keeps its answer, and
    * it never changes a ruling: it is how you try another classifier on your own cards before you switch to it. */
   classifierShadow?: string[];
@@ -147,8 +152,8 @@ export interface ExampleConfig {
 }
 
 export const DEFAULTS: ExampleConfig = {
-  vale: ['vale'], classifier: ['pr-context-classifier'], valeTimeoutMs: 30_000, classifierTimeoutMs: 150_000, titleMaxChars: 120, reader: DEFAULT_READER,
-  policy: { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'block', linksNotClickable: 'block', topicsApartFromQuestions: 'block', answersTriageInCard: 'block', titleTooLong: 'block', prVerdictBlockBelow: 0.5, prStatusBroken: 'block', prStatusRunning: 'block', prStatusTagWrong: 'block', prReviewWidgetMissing: 'block', prStatusChangesRequested: 'advise' },
+  vale: ['vale'], classifier: ['pr-context-classifier'], valeTimeoutMs: 30_000, classifierTimeoutMs: 150_000, titleMaxChars: 120, layout: { jsonLine: 120, codeLine: 200 }, reader: DEFAULT_READER,
+  policy: { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'block', linksNotClickable: 'block', topicsApartFromQuestions: 'block', answersTriageInCard: 'block', titleTooLong: 'block', codeLineTooLong: 'block', prVerdictBlockBelow: 0.5, prStatusBroken: 'block', prStatusRunning: 'block', prStatusTagWrong: 'block', prReviewWidgetMissing: 'block', prStatusChangesRequested: 'advise' },
   prStatus: { gh: ['gh'], timeoutMs: 30_000 },
   maxReturns: 3,
   stateFile: path.join(os.homedir(), '.local', 'state', 'your-attention', 'triage-example.json'),
@@ -168,7 +173,7 @@ export function defaultConfigPath(): string {
 export function loadConfig(file = defaultConfigPath(), log: (line: string) => void = (line) => console.error(line)): ExampleConfig {
   // An empty path, such as --config "$CFG" with CFG unset, would otherwise run the default policy without a word.
   if (!file) throw new Error('--config needs a file path, and it was empty');
-  if (!fs.existsSync(file)) return { ...DEFAULTS, policy: { ...DEFAULTS.policy } };
+  if (!fs.existsSync(file)) return { ...DEFAULTS, policy: { ...DEFAULTS.policy }, layout: { ...DEFAULTS.layout } };
   const bad = (what: string): never => { throw new Error(`${file}: ${what}`); };
   let raw: Record<string, unknown>;
   try {
@@ -184,15 +189,23 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
   const ms = (name: string, v: unknown, runs = 1): number => typeof v !== 'number' || v <= 0 ? bad(`${name} must be a positive number of milliseconds`)
     : v > 590_000 / runs ? bad(`${name} must be at most ${590_000 / runs} ms, since the inbox waits at most 600000 ms for a verdict${runs > 1 ? ` and the check may run ${runs} times` : ''}`) : v;
   const level = (name: string, v: unknown): Level => v === 'block' || v === 'advise' || v === 'ignore' ? v : bad(`${name} must be block, advise or ignore`);
-  const cfg: ExampleConfig = { ...DEFAULTS, policy: { ...DEFAULTS.policy } };
+  const cfg: ExampleConfig = { ...DEFAULTS, policy: { ...DEFAULTS.policy }, layout: { ...DEFAULTS.layout } };
   if (raw['vale'] !== undefined) cfg.vale = strings('vale', raw['vale']);
   if (raw['classifier'] !== undefined) cfg.classifier = strings('classifier', raw['classifier']);
   if (raw['titleMaxChars'] !== undefined) cfg.titleMaxChars = typeof raw['titleMaxChars'] === 'number' && Number.isInteger(raw['titleMaxChars']) && raw['titleMaxChars'] > 0 ? raw['titleMaxChars'] : bad('titleMaxChars must be a positive whole number');
+  const layout = raw['layout'];
+  if (layout !== undefined) {
+    if (typeof layout !== 'object' || layout === null || Array.isArray(layout)) return bad('layout must be an object such as {"jsonLine": 120, "codeLine": 200}');
+    for (const k of ['jsonLine', 'codeLine'] as const) {
+      const v = (layout as Record<string, unknown>)[k];
+      if (v !== undefined) cfg.layout[k] = v === false || (typeof v === 'number' && Number.isInteger(v) && v > 0) ? v : bad(`layout.${k} must be a positive whole number, or false to turn it off`);
+    }
+  }
   if (raw['classifierShadow'] !== undefined) cfg.classifierShadow = strings('classifierShadow', raw['classifierShadow']);
   if (raw['valeTimeoutMs'] !== undefined) cfg.valeTimeoutMs = ms('valeTimeoutMs', raw['valeTimeoutMs']);
   if (raw['classifierTimeoutMs'] !== undefined) cfg.classifierTimeoutMs = ms('classifierTimeoutMs', raw['classifierTimeoutMs'], 2);
   const policy = (raw['policy'] ?? {}) as Record<string, unknown>;
-  for (const k of ['valeErrors', 'valeWarnings', 'classifierMissingContext', 'linksNotClickable', 'topicsApartFromQuestions', 'answersTriageInCard', 'titleTooLong', 'prStatusBroken', 'prStatusRunning', 'prStatusTagWrong', 'prReviewWidgetMissing', 'prStatusChangesRequested'] as const) if (policy[k] !== undefined) cfg.policy[k] = level(`policy.${k}`, policy[k]);
+  for (const k of ['valeErrors', 'valeWarnings', 'classifierMissingContext', 'linksNotClickable', 'topicsApartFromQuestions', 'answersTriageInCard', 'titleTooLong', 'codeLineTooLong', 'prStatusBroken', 'prStatusRunning', 'prStatusTagWrong', 'prReviewWidgetMissing', 'prStatusChangesRequested'] as const) if (policy[k] !== undefined) cfg.policy[k] = level(`policy.${k}`, policy[k]);
   if (policy['prVerdictBlockBelow'] !== undefined) {
     const t = policy['prVerdictBlockBelow'];
     cfg.policy.prVerdictBlockBelow = typeof t === 'number' && t >= 0 && t <= 1 ? t : bad('policy.prVerdictBlockBelow must be a number from 0 to 1');
@@ -932,9 +945,50 @@ const TRIAGE_ANSWER = new RegExp(
   'i',
 );
 
+/** The lines of each fenced code block in `text`, in order. A fence opens at a line of three or more backticks or
+ * tildes, with or without a language after them, and closes at the next line of the same mark, at least as long. A
+ * fence left open runs to the end, as the page draws it. A code span and the text outside a fence are not code blocks. */
+function fencedBlocks(text: string): string[][] {
+  const blocks: string[][] = [];
+  let open: { mark: string; code: string[] } | undefined;
+  for (const line of text.split(/\r\n|\n|\r/)) {
+    const mark = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+    if (!open) {
+      if (mark) blocks.push((open = { mark, code: [] }).code);
+    } else if (mark?.startsWith(open.mark) && line.trim() === mark) open = undefined;
+    else open.code.push(line);
+  }
+  return blocks;
+}
+
+/** True when a line of code is a whole JSON object or array, which an author can always indent over several lines. */
+function isJsonLine(line: string): boolean {
+  const code = line.trim();
+  if (!/^[{[]/.test(code)) return false;
+  try { return typeof JSON.parse(code) === 'object'; } catch { return false; }
+}
+
+/** The findings on the code blocks of one field, one for each block at most: its first line of JSON over
+ * `layout.jsonLine`, or else its first line over `layout.codeLine`. The page draws a line of code as written, so a
+ * long one is a wall of characters. The notice gives the length and never the code, so it stays short. A field is
+ * one text, except the body: the page draws each text a body places as its own Markdown, so a fence left open in
+ * one ends there, and the blocks count on from one text to the next. */
+function codeLineLines(field: string, texts: string[], { jsonLine, codeLine }: ExampleConfig['layout']): string[] {
+  return texts.flatMap(fencedBlocks).flatMap((code, i) => {
+    const sized = code.map((line) => ({ line, length: [...line.trimEnd()].length }));
+    const at = `${field}: code block ${i + 1} has a line of`;
+    const unread = 'which the person cannot read at a glance.';
+    const json = jsonLine === false ? undefined : sized.find((l) => l.length > jsonLine && isJsonLine(l.line));
+    if (json) return [`${at} ${json.length} characters of JSON, ${unread} Indent the JSON over several lines, with one key on each line.`];
+    const long = codeLine === false ? undefined : sized.find((l) => l.length > codeLine);
+    return long ? [`${at} ${long.length} characters, ${unread} Break it into lines of at most ${codeLine} characters, such as a shell command with a backslash at the end of each line.`] : [];
+  });
+}
+
 /** A card with several questions keeps each topic beside its question, so the person reads it once, top down. The
  * check finds the card that describes every topic first and asks about each one afterwards: a long text above two or
- * more questions, or a body that draws all its prose before all its forms. Pure, like the Links check. */
+ * more questions, or a body that draws all its prose before all its forms. It also finds the card that answers
+ * triage, the title too long for a headline, and the code block with a line too long to read. Pure, like the Links check. */
 export function layoutCheck(card: Card, cfg: ExampleConfig, pushedBack = (card.pushback?.length ?? 0) > 0): CheckReport {
   const lines: string[] = [];
   // The person never sees what triage told the agent, so a card that argues with it reads as half a conversation.
@@ -963,7 +1017,12 @@ export function layoutCheck(card: Card, cfg: ExampleConfig, pushedBack = (card.p
   // The page draws a title as written, so every character of it counts, the marks of Markdown included.
   const title = [...(card.title ?? '').trim()].length;
   const headline = title > cfg.titleMaxChars ? [`title: the title has ${title} characters, and the person reads it as a headline. Keep it to at most ${cfg.titleMaxChars} characters that say the topic, and move the rest into the first sentence of the text.`] : [];
-  return { check: 'Layout', sections: [...section('Layout', cfg.policy.topicsApartFromQuestions, lines), ...section('Layout', cfg.policy.answersTriageInCard, answers), ...section('Layout', cfg.policy.titleTooLong, headline)] };
+  // Only a field the page draws as Markdown has code blocks, and so does each TextContent the body places.
+  const code = [
+    ...proseFields(card).filter((f) => f.markdown).flatMap((f) => codeLineLines(f.name, [f.text], cfg.layout)),
+    ...codeLineLines('body', sequence.map((s) => s.text), cfg.layout),
+  ];
+  return { check: 'Layout', sections: [...section('Layout', cfg.policy.topicsApartFromQuestions, lines), ...section('Layout', cfg.policy.answersTriageInCard, answers), ...section('Layout', cfg.policy.titleTooLong, headline), ...section('Layout', cfg.policy.codeLineTooLong, code)] };
 }
 
 /** Run all six checks at once. A check that cannot run, or that throws, reports why and finds nothing, and the

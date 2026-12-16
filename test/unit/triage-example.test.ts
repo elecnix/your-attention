@@ -658,7 +658,7 @@ describe('the example triage agent reads its local config', () => {
     const file = path.join(dir, 'policy.json');
     fs.writeFileSync(file, JSON.stringify({ policy: { classifierMissingContext: 'advise', linksNotClickable: 'advise', prVerdictBlockBelow: 0.3 }, maxReturns: 5 }));
     const cfg = loadConfig(file);
-    assert.deepEqual(cfg.policy, { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'advise', linksNotClickable: 'advise', topicsApartFromQuestions: 'block', answersTriageInCard: 'block', titleTooLong: 'block', prVerdictBlockBelow: 0.3, prStatusBroken: 'block', prStatusRunning: 'block', prStatusTagWrong: 'block', prReviewWidgetMissing: 'block', prStatusChangesRequested: 'advise' });
+    assert.deepEqual(cfg.policy, { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'advise', linksNotClickable: 'advise', topicsApartFromQuestions: 'block', answersTriageInCard: 'block', titleTooLong: 'block', codeLineTooLong: 'block', prVerdictBlockBelow: 0.3, prStatusBroken: 'block', prStatusRunning: 'block', prStatusTagWrong: 'block', prReviewWidgetMissing: 'block', prStatusChangesRequested: 'advise' });
     assert.equal(cfg.maxReturns, 5);
   });
 
@@ -1222,6 +1222,112 @@ describe('the example triage agent checks that each topic sits with its question
     assert.equal(advised.verdict, 'pass');
     assert.match(advised.advice ?? '', /Layout, advice:/);
     assert.equal((await checkCard(apart, config({ policy: { ...DEFAULTS.policy, topicsApartFromQuestions: 'ignore' } }), logger().log)).advice, undefined);
+  });
+});
+
+describe('the example triage agent checks the length of the lines in a code block', () => {
+  const fence = (code: string, mark = '```', tag = ''): string => `The run printed this.\n\n${mark}${tag}\n${code}\n${mark}\n\nRetry it?`;
+  const found = (over: Partial<Card>, limits: Partial<ExampleConfig['layout']> = {}): string[] =>
+    layoutCheck({ ...card, options: undefined, ...over }, config({ layout: { ...DEFAULTS.layout, ...limits } })).sections.flatMap((s) => s.lines);
+  /** One line of JSON with an invented job in it, `length` characters long. */
+  const json = (length: number): string => {
+    const empty = JSON.stringify({ job: 'nightly-export', attempts: 2, note: '' });
+    return JSON.stringify({ job: 'nightly-export', attempts: 2, note: 'x'.repeat(length - empty.length) });
+  };
+  const command = (length: number): string => 'export-tool --retry 1 '.padEnd(length, 'y');
+  const JSON_LINE = /^text: code block 1 has a line of 290 characters of JSON, which the person cannot read at a glance\. Indent the JSON over several lines, with one key on each line\.$/;
+  const CODE_LINE = /^text: code block 1 has a line of 201 characters, which the person cannot read at a glance\. Break it into lines of at most 200 characters, such as a shell command with a backslash at the end of each line\.$/;
+
+  it('sends back a long line of JSON, once, and passes a shorter one', () => {
+    const lines = found({ text: fence(json(290)) });
+    assert.equal(lines.length, 1, 'a line over both limits is reported once');
+    assert.match(lines[0]!, JSON_LINE);
+    assert.equal(lines[0]!.includes('nightly-export'), false, 'the notice never repeats the code');
+    assert.equal(found({ text: fence(json(121)) }).length, 1);
+    assert.deepEqual(found({ text: fence(json(120)) }), []);
+    assert.match(found({ text: fence(`  ${JSON.stringify([json(130)])}  `) })[0] ?? '', /of JSON/, 'an indented array is JSON too');
+    assert.deepEqual(found({ text: fence(`${json(130)} trailing words`) }), [], 'a line that does not parse is code, under its own limit');
+    assert.deepEqual(found({ text: fence(JSON.stringify('z'.repeat(150))) }), [], 'a string alone is neither an object nor an array');
+  });
+
+  it('sends back any long line of code, and passes a shorter one', () => {
+    const lines = found({ text: fence(command(201)) });
+    assert.equal(lines.length, 1);
+    assert.match(lines[0]!, CODE_LINE);
+    assert.deepEqual(found({ text: fence(command(200)) }), []);
+    assert.deepEqual(found({ text: fence(`${command(200)}   `) }), [], 'spaces at the end of a line do not count');
+  });
+
+  it('reads both fences, and a fence with a language', () => {
+    for (const [mark, tag] of [['```', 'json'], ['~~~', ''], ['~~~', 'json'], ['````', '']] as const) {
+      assert.match(found({ text: fence(json(290), mark, tag) })[0] ?? '', JSON_LINE, `${mark}${tag}`);
+      assert.match(found({ text: fence(command(201), mark, tag) })[0] ?? '', CODE_LINE, `${mark}${tag}`);
+    }
+    assert.match(found({ text: `Before.\n\n\`\`\`\n${command(201)}` })[0] ?? '', CODE_LINE, 'a fence left open runs to the end');
+    assert.deepEqual(found({ text: `~~~\nshort\n\`\`\`\n~~~\n\n${command(201)}` }), [], 'only its own mark closes a fence');
+  });
+
+  it('leaves alone a long line outside a fence, and a code span', () => {
+    assert.deepEqual(found({ text: `${command(300)}\n\n${json(290)}\n\nRun \`${command(250)}\` again.` }), []);
+    assert.deepEqual(found({ text: `${fence('short')}\n\n${json(290)}` }), [], 'the text after a closed fence is prose');
+  });
+
+  it('reports each block once, and names the field', () => {
+    const lines = found({ text: `${fence(`${command(201)}\n${command(240)}\n${json(290)}\n${json(300)}`)}\n\n${fence('short')}\n\n${fence(command(201))}` });
+    assert.equal(lines.length, 2);
+    assert.match(lines[0]!, JSON_LINE, 'the JSON finding stands for the block');
+    assert.match(lines[1]!, /^text: code block 3 has a line of 201 characters,/);
+    const everywhere = found({
+      text: 'Two settings need a decision.',
+      recommendation: fence(command(201)),
+      questions: [{ question: fence(command(201)), text: fence(json(290)), options: [{ label: 'Yes' }, { label: 'No' }] }],
+      body: `root = Card([intro, form])\nintro = TextContent(${JSON.stringify(fence(json(290)))})\nform = Form("f", [])`,
+    });
+    assert.deepEqual(everywhere.map((l) => l.slice(0, l.indexOf(':'))), ['recommendation', 'question 1 text', 'question 1 context', 'body']);
+  });
+
+  it('reads each text of a body on its own, as the page draws it', () => {
+    const body = (...texts: string[]): string => [`root = Card([${texts.map((_, i) => `t${i}`).join(', ')}])`, ...texts.map((t, i) => `t${i} = TextContent(${JSON.stringify(t)})`)].join('\n');
+    const prose = 'The export ran twice last night. '.padEnd(210, 'z');
+    assert.deepEqual(found({ body: body('The run printed this.\n\n```\nshort', prose) }), [], 'a fence left open ends with its own text');
+    const lines = found({ body: body(fence('short'), prose, fence(command(201))) });
+    assert.equal(lines.length, 1);
+    assert.match(lines[0]!, /^body: code block 2 has a line of 201 characters,/, 'the blocks of a body count on from one text to the next');
+  });
+
+  it('takes its limits from the config, and false turns one off', () => {
+    assert.deepEqual(found({ text: fence(json(150)) }, { jsonLine: 160 }), []);
+    assert.match(found({ text: fence(json(290)) }, { jsonLine: false })[0] ?? '', /^text: code block 1 has a line of 290 characters, which/, 'without its own limit, JSON is code');
+    assert.deepEqual(found({ text: fence(json(290)) }, { jsonLine: false, codeLine: false }), []);
+    assert.deepEqual(found({ text: fence(command(201)) }, { codeLine: false }), []);
+    assert.match(found({ text: fence(command(90)) }, { codeLine: 80 })[0] ?? '', /a line of 90 characters, which .* at most 80 characters/);
+    assert.match(found({ text: fence(json(290)) }, { codeLine: false })[0] ?? '', JSON_LINE);
+  });
+
+  it('reads the limits from the config file, and refuses a value that is not one', () => {
+    const file = path.join(dir, 'layout.json');
+    const load = (layout: unknown): ExampleConfig['layout'] => {
+      fs.writeFileSync(file, JSON.stringify({ layout }));
+      return loadConfig(file).layout;
+    };
+    assert.deepEqual(DEFAULTS.layout, { jsonLine: 120, codeLine: 200 });
+    assert.deepEqual(load({ jsonLine: 100 }), { jsonLine: 100, codeLine: 200 });
+    assert.deepEqual(load({ jsonLine: false, codeLine: false }), { jsonLine: false, codeLine: false });
+    for (const value of [0, -5, 80.5, '120', true, null]) {
+      assert.throws(() => load({ jsonLine: value }), /layout\.jsonLine must be a positive whole number, or false to turn it off/, String(value));
+      assert.throws(() => load({ codeLine: value }), /layout\.codeLine must be a positive whole number, or false to turn it off/, String(value));
+    }
+    for (const value of [false, 120, [120], 'off']) assert.throws(() => load(value), /layout must be an object such as \{"jsonLine": 120, "codeLine": 200\}/, String(value));
+  });
+
+  it('follows the local policy, and blocks by default', async () => {
+    const wide: Card = { ...card, text: fence(json(290)) };
+    const ruling = await checkCard(wide, config({}), logger().log);
+    assert.equal(ruling.verdict, 'return');
+    assert.match(ruling.reason, /Layout, must fix:\ntext: code block 1 has a line of 290 characters of JSON/);
+    const advised = await checkCard(wide, config({ policy: { ...DEFAULTS.policy, codeLineTooLong: 'advise' } }), logger().log);
+    assert.equal(advised.verdict, 'pass');
+    assert.match(advised.advice ?? '', /Layout, advice:\ntext: code block 1/);
   });
 });
 

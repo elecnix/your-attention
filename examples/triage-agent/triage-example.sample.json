@@ -19,6 +19,7 @@
     "topicsApartFromQuestions": "block",
     "answersTriageInCard": "block",
     "titleTooLong": "block",
+    "codeLineTooLong": "block",
     "prVerdictBlockBelow": 0.5,
     "prStatusBroken": "block",
     "prStatusRunning": "block",
