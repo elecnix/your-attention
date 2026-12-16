@@ -243,9 +243,12 @@ test('a settings address keeps the key, and opens the pane without the stored ke
   // A new document without the stored key shows the sealed screen at the bare address, then the gear's address opens.
   await page.goto(`${inbox.server.url}/`);
   await expect(page.getByRole('heading', { name: 'This inbox is sealed' })).toBeVisible();
-  await page.goto(settingsAddress);
-  await expect(page.locator('.settings-pane')).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'This inbox is sealed' })).toHaveCount(0);
+  // A new page in the same context has the cleared storage and loads the keyed settings address as a fresh document.
+  const fresh = await page.context().newPage();
+  await fresh.goto(settingsAddress);
+  await expect(fresh.locator('.settings-pane')).toBeVisible();
+  await expect(fresh.getByRole('heading', { name: 'This inbox is sealed' })).toHaveCount(0);
+  await fresh.close();
 });
 
 test('a key open that rejects still reconnects on the next tick', async ({ page }) => {
