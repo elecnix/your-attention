@@ -1286,6 +1286,15 @@ describe('the example triage agent checks the length of the lines in a code bloc
     assert.deepEqual(everywhere.map((l) => l.slice(0, l.indexOf(':'))), ['recommendation', 'question 1 text', 'question 1 context', 'body']);
   });
 
+  it('reads each text of a body on its own, as the page draws it', () => {
+    const body = (...texts: string[]): string => [`root = Card([${texts.map((_, i) => `t${i}`).join(', ')}])`, ...texts.map((t, i) => `t${i} = TextContent(${JSON.stringify(t)})`)].join('\n');
+    const prose = 'The export ran twice last night. '.padEnd(210, 'z');
+    assert.deepEqual(found({ body: body('The run printed this.\n\n```\nshort', prose) }), [], 'a fence left open ends with its own text');
+    const lines = found({ body: body(fence('short'), prose, fence(command(201))) });
+    assert.equal(lines.length, 1);
+    assert.match(lines[0]!, /^body: code block 2 has a line of 201 characters,/, 'the blocks of a body count on from one text to the next');
+  });
+
   it('takes its limits from the config, and false turns one off', () => {
     assert.deepEqual(found({ text: fence(json(150)) }, { jsonLine: 160 }), []);
     assert.match(found({ text: fence(json(290)) }, { jsonLine: false })[0] ?? '', /^text: code block 1 has a line of 290 characters, which/, 'without its own limit, JSON is code');

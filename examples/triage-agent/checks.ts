@@ -970,9 +970,11 @@ function isJsonLine(line: string): boolean {
 
 /** The findings on the code blocks of one field, one for each block at most: its first line of JSON over
  * `layout.jsonLine`, or else its first line over `layout.codeLine`. The page draws a line of code as written, so a
- * long one is a wall of characters. The notice gives the length and never the code, so it stays short. */
-function codeLineLines(field: string, text: string, { jsonLine, codeLine }: ExampleConfig['layout']): string[] {
-  return fencedBlocks(text).flatMap((code, i) => {
+ * long one is a wall of characters. The notice gives the length and never the code, so it stays short. A field is
+ * one text, except the body: the page draws each text a body places as its own Markdown, so a fence left open in
+ * one ends there, and the blocks count on from one text to the next. */
+function codeLineLines(field: string, texts: string[], { jsonLine, codeLine }: ExampleConfig['layout']): string[] {
+  return texts.flatMap(fencedBlocks).flatMap((code, i) => {
     const sized = code.map((line) => ({ line, length: [...line.trimEnd()].length }));
     const at = `${field}: code block ${i + 1} has a line of`;
     const unread = 'which the person cannot read at a glance.';
@@ -1017,8 +1019,8 @@ export function layoutCheck(card: Card, cfg: ExampleConfig, pushedBack = (card.p
   const headline = title > cfg.titleMaxChars ? [`title: the title has ${title} characters, and the person reads it as a headline. Keep it to at most ${cfg.titleMaxChars} characters that say the topic, and move the rest into the first sentence of the text.`] : [];
   // Only a field the page draws as Markdown has code blocks, and so does each TextContent the body places.
   const code = [
-    ...proseFields(card).filter((f) => f.markdown).flatMap((f) => codeLineLines(f.name, f.text, cfg.layout)),
-    ...codeLineLines('body', sequence.map((s) => s.text).join('\n\n'), cfg.layout),
+    ...proseFields(card).filter((f) => f.markdown).flatMap((f) => codeLineLines(f.name, [f.text], cfg.layout)),
+    ...codeLineLines('body', sequence.map((s) => s.text), cfg.layout),
   ];
   return { check: 'Layout', sections: [...section('Layout', cfg.policy.topicsApartFromQuestions, lines), ...section('Layout', cfg.policy.answersTriageInCard, answers), ...section('Layout', cfg.policy.titleTooLong, headline), ...section('Layout', cfg.policy.codeLineTooLong, code)] };
 }
