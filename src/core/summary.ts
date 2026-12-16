@@ -147,11 +147,12 @@ export class SummarizedStorage implements Storage {
     // An inbox from before summaries, before the cleared rows, before the person's last move, or before a summary kept
     // where a session runs writes them once: a row stored with fewer fields would leave its card grouped by nothing until
     // its agent wrote it again, or read a card the person gave away as one still waiting on them. Version 3 added
-    // `lastPersonMove`, so the machine and the workspace take 4, and a store already at 3 is written again.
-    if ((inner.get<{ version?: number }>('meta', 'summaries')?.version ?? 0) < 4) {
+    // `lastPersonMove`, so the machine and the workspace take 4, and a store already at 3 is written again. A recurring
+    // job's `series` takes 5, so the outbox's tip of a held answer names the later run that can still take it.
+    if ((inner.get<{ version?: number }>('meta', 'summaries')?.version ?? 0) < 5) {
       // Oldest cleared first, so the cleared rows come in the order the cards were cleared.
       for (const c of inner.list<Card>('cards').sort((a, b) => (a.archivedAt ?? 0) - (b.archivedAt ?? 0))) this.sync(c.id, c);
-      inner.put('meta', 'summaries', { key: 'summaries', version: 4 });
+      inner.put('meta', 'summaries', { key: 'summaries', version: 5 });
     }
   }
 
