@@ -172,12 +172,22 @@ describe('an answer that turns on a remote approval', () => {
     await assert.rejects(t.answer('c1', 'far-1'), (e: unknown) => e instanceof InboxError && e.status === 400);
   });
 
-  it('takes no signed value from an agent, and an approval that is off needs none', async () => {
+  it('needs no signed value for an approval that is off', async () => {
     const t = await rig();
     await t.carrier();
     t.post();
     const off = await t.inbox.answer('c1', { values: { approval_0: false }, version: 1, by: owner });
     assert.deepEqual(results(off), []);
+  });
+
+  it('does not use a signed value that an agent supplies', async () => {
+    const t = await rig();
+    const c = await t.carrier();
+    t.post();
+    const saved = await t.inbox.answer('c1', { values: { approval_0: true }, version: 1, by: agent, sealed: { 0: { spawner: c.sid, sealed: sealed() } } } as never);
+    assert.deepEqual(results(saved), [], 'an agent\'s answer approves nothing');
+    assert.deepEqual(c.ws.of('type'), [], 'no frame goes for an agent\'s answer');
+    assert.equal(t.store.list('deliveries' as never).length, 0, 'no record keeps an agent\'s sealed value');
   });
 
   it('sends the carrier one type frame of ids and sealed bytes, never the sentence, and holds the agent\'s answer', async () => {
@@ -200,6 +210,9 @@ describe('an answer that turns on a remote approval', () => {
     await t.answer('c1', c.sid);
     await t.answer('c1', c.sid, { sealed: { 0: { spawner: c.sid, sealed: sealed(2) } } });
     assert.equal(c.ws.of('type').length, 1);
+    const records = t.store.list<{ sealed: unknown }>('deliveries' as never);
+    assert.equal(records.length, 1, 'one record in the store');
+    assert.deepEqual(records[0]!.sealed, sealed(), 'it keeps the first sealed value, not the second');
   });
 
   it('keeps the sentence and the sealed bytes out of the answer, the history, the webhook event and every other row', async () => {
