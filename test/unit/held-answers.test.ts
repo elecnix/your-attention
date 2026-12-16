@@ -41,6 +41,8 @@ describe('an answer nobody will read', () => {
     await inbox.answer('c1', { comment: 'The slow CI one.' });
     const state = inbox.summaryState();
     assert.equal(outboxMark(state.cards.find((c) => c.id === 'c1'), state), undefined);
+    // A row the state no longer has reads no mark rather than throwing.
+    assert.equal(outboxMark(undefined, state), undefined);
   });
 });
 

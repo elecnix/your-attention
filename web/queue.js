@@ -35,7 +35,7 @@ export const heldAnswer = (card, state) => {
 /** The icon and tip an outbox row shows in place of its state's for an answer nobody will read, or undefined. A card
  * of a series can still go to a later run of it, so its tip says so, and a card without one leaves that out. */
 export function outboxMark(card, state) {
-  if (!heldAnswer(card, state)) return undefined;
+  if (!card || !heldAnswer(card, state)) return undefined;
   return ['not-connected', card.series
     ? 'No session is waiting for this answer. A later run of its series or a claim can still take it.'
     : 'No session is waiting for this answer.'];

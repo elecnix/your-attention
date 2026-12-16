@@ -5,17 +5,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { callAt, runCli, startServe, stopAndRemove } from './harness.ts';
+import { runCli, serveForTest } from './harness.ts';
 
 describe('clearing held answers from the command line', () => {
   it('closes them as cleared with the owner token, and refuses an agent token', async () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-archive-'));
-    const env = { ...process.env, HOME: home, USERPROFILE: home, YOUR_ATTENTION_HOME: path.join(home, '.your-attention') };
-    const { child: serve, url } = await startServe(env, home);
+    // The served inbox's environment leaves out every variable that would aim a command at another inbox.
+    const { env, url, read, call, close } = await serveForTest('ya-archive-');
     const agentHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-archive-agent-'));
     try {
-      const read = (f: string) => fs.readFileSync(path.join(env.YOUR_ATTENTION_HOME, f), 'utf8').trim();
-      const call = (token: string, method: string, route: string, body?: unknown) => callAt(url, token, method, route, body);
       const agent = read('agent-token');
       const owner = read('owner-token');
       await call(agent, 'POST', '/v1/cards', { id: 'held', agent: 'run-1', title: 'Nobody reads this' });
@@ -26,7 +23,7 @@ describe('clearing held answers from the command line', () => {
       await call(owner, 'POST', '/v1/cards/waits/answer', { values: {} });
 
       // A machine paired only as an agent reaches the inbox with the agent's token.
-      const agentEnv = { ...process.env, HOME: agentHome, USERPROFILE: agentHome, YOUR_ATTENTION_HOME: path.join(agentHome, '.your-attention') };
+      const agentEnv = { ...env, HOME: agentHome, USERPROFILE: agentHome, YOUR_ATTENTION_HOME: path.join(agentHome, '.your-attention') };
       fs.mkdirSync(agentEnv.YOUR_ATTENTION_HOME, { recursive: true });
       fs.writeFileSync(path.join(agentEnv.YOUR_ATTENTION_HOME, 'client.json'), JSON.stringify({ url, token: agent }), { mode: 0o600 });
       const refused = await runCli(agentEnv, 'archive', '--states', 'held');
@@ -47,7 +44,7 @@ describe('clearing held answers from the command line', () => {
       assert.match(bad.stderr, /states lists what to clear/);
     } finally {
       fs.rmSync(agentHome, { recursive: true, force: true });
-      await stopAndRemove(serve, home);
+      await close();
     }
   });
 });
