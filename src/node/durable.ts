@@ -15,8 +15,12 @@ export function rewrite(file: string, text: string): void {
     fs.closeSync(fd);
   }
   fs.renameSync(temp, file);
-  // The new name is durable once the folder holding it is. A platform that cannot flush a folder keeps the file's own
-  // flush alone, as it did before.
+  flushFolder(file);
+}
+
+/** The new name is durable once the folder holding it is. A platform that cannot flush a folder keeps the file's own
+ * flush alone, as it did before. */
+function flushFolder(file: string): void {
   try {
     const dir = fs.openSync(path.dirname(file), 'r');
     try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
@@ -25,6 +29,7 @@ export function rewrite(file: string, text: string): void {
 
 /** Add one line to the end of the file, mode 0600, flushed before this returns. */
 export function append(file: string, line: string): void {
+  const created = !fs.existsSync(file);
   const fd = fs.openSync(file, 'a+', 0o600);
   try {
     // A crash can cut the last line short. Starting on a new line keeps the cut one from swallowing this one.
@@ -36,6 +41,7 @@ export function append(file: string, line: string): void {
   } finally {
     fs.closeSync(fd);
   }
+  if (created) flushFolder(file);
 }
 
 /** The file's text, or nothing when it does not exist. */

@@ -320,7 +320,11 @@ export class Spawners {
       open.link.close(4409, 'another connection of this spawner opened');
     }
     this.links.set(id, { token: caller.token, link });
-    if (opts.resumed && before) return hello;
+    if (opts.resumed && before) {
+      // A socket the platform kept open may hold a record that was stored while this object had no link to it.
+      this.deliveries?.hello(id);
+      return hello;
+    }
     const row: SpawnerRow = {
       id, token: caller.token, name: token.name, connected: true, connectedAt: this.now(),
       hosts: hello.hosts, ...(hello.machines?.length ? { machines: hello.machines } : {}), harnesses: hello.harnesses, capabilities: hello.capabilities, protocol: hello.protocol, self: hello.self,

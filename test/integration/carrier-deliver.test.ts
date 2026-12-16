@@ -165,6 +165,21 @@ describe('the reference carrier, given frames by a hostile inbox', { skip: WINDO
     assert.equal(typed().length, count);
   });
 
+  it('drops a journal line older than the longest claim life when it starts, and keeps a recent one', async () => {
+    await stop();
+    const file = path.join(home, 'typed.jsonl');
+    const old = JSON.stringify({ id: 'old@1#0/x', state: 'sent', at: Date.now() - 60 * 60_000 });
+    const recent = JSON.stringify({ id: 'new@1#0/y', state: 'sent', at: Date.now() - 60_000 });
+    fs.writeFileSync(file, `${old}\n${recent}\n`, { mode: 0o600 });
+    await connect();
+    const f = frameOf({ sealed: await sign({ approval: { ...APPROVAL, text: 'Yes, after the sweep.' } }) });
+    send(f);
+    assert.equal((await outcome(f))['type'], 'type-sent');
+    const kept = fs.readFileSync(file, 'utf8');
+    assert.ok(!kept.includes('old@1#0/x'), 'the old line went');
+    assert.ok(kept.includes('new@1#0/y'), 'the recent one stays');
+  });
+
   it('types nothing for a signature made for pane A and sent for pane B', async () => {
     const before = typed().length;
     const f = frameOf({ sealed: await sign({ approval: { ...APPROVAL, text: 'Yes, in the other pane.' } }), pane: 'w1:pB' });

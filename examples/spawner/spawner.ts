@@ -191,11 +191,17 @@ function offered(frame: unknown): void {
   try { writePrivate(CARRIER, { ...kept, trust: receiveOffer(kept.trust, frame, (line) => console.error(line)) }); } catch (e) { console.error(`could not keep a passkey offer: ${(e as Error).message}`); }
 }
 
+const CLAIM_LIFE_MS = 15 * 60_000;
+
 /** What this carrier does with a `type` frame. The pins are read each time, since `trust` pins in another process, and
  * the private key is imported once. Both journal and nonces are files, so a restart forgets neither. The journal is never
  * pruned here: a line stays as long as the inbox may send the id again, and a reference carrier keeps them all. */
 function typing(): Deliverer {
   let key: CryptoKey | undefined;
+  const journal = fileJournal(path.join(HOME, 'typed.jsonl'));
+  // The inbox sends an id again only within the five minutes after its answer, so a line older than the longest claim
+  // life is never read again. The carrier does not know which claims the inbox still holds, so it keeps none by id.
+  journal.prune(new Set(), CLAIM_LIFE_MS);
   return deliverer({
     pins: async (): Promise<CarrierPins | undefined> => {
       const kept = carrier();
@@ -205,7 +211,7 @@ function typing(): Deliverer {
     },
     nonces: fileNonces(path.join(HOME, 'nonces.jsonl')),
     typer: herdrTyper(),
-    journal: fileJournal(path.join(HOME, 'typed.jsonl')),
+    journal,
     log: (line) => console.error(line),
   });
 }

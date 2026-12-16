@@ -95,6 +95,7 @@ describe('a spawner on the Durable Object', () => {
     const server = rt.sockets.at(-1)!;
     await obj.webSocketMessage(server as never, JSON.stringify({ type: 'spawner-hello', protocol: 1, self: 'far-box', hosts: ['far-box'], harnesses: ['claude'], capabilities: ['resume', 'type'], passkey: r.pins.passkey.credential, instance: 'p1' }));
     assert.equal((await call(obj, 'POST', '/v1/cards', owner, posted)).status, 201);
+    obj = rt.make(); // hibernation before the answer: the socket stays open and the new object rebuilds its link
     const refused = await call(obj, 'POST', '/v1/cards/c1/answer', owner, { values: { approval_0: true }, version: 1 });
     assert.equal(refused.status, 400);
     assert.match(((await refused.json()) as { error: string }).error, /sealed\.0/);
