@@ -118,7 +118,7 @@ test('the card lists only the agents online now, all ticked, out of many that co
   await expect(agents.locator('legend')).toHaveText('Send to 3 online agents');
   await expect(agents.locator('.agent input[type=checkbox]')).toHaveCount(3);
   await expect(agents.locator('.agent input[type=checkbox]:checked')).toHaveCount(3);
-  await expect(agents).toContainText('Agents that are offline are not listed, unless you unticked them. With every listed agent ticked, they get the update with their next message. Otherwise they read it when they call card_guidance.');
+  await expect(agents).toContainText("Offline agents aren't listed, unless you unticked one. With all agents ticked, an offline agent gets the update with its next message.");
   await expect(agents).not.toContainText('s-gone-');
   // The proposing agent's message says why, above the diff.
   await expect(page.locator('.broadcast .broadcast-message')).toHaveText('Adds a rule the last four cards needed.');
@@ -167,7 +167,7 @@ test('one checkbox sets whether the update wakes idle sessions: unchecked by def
   await inbox.open(page);
   const wake = page.getByLabel('Wake idle sessions to send this now');
   await expect(wake).not.toBeChecked();
-  await expect(page.locator('.broadcast')).toContainText('Unchecked, no session wakes: each agent gets the update with the next message it receives');
+  await expect(page.locator('.broadcast')).toContainText("Unticked, each agent gets the update with its next answer or card. Ticked, every agent you picked gets it now.");
   await page.getByRole('button', { name: 'Approve and send' }).click();
   await expect.poll(async () => (await inbox.state()).answers[first.id]?.values['wake']).toBe(false);
   const second = await inbox.agent.proposeGuidance('Always attach two screenshots.', { message: 'Adds a stronger rule.', agent: 's-wake' });
