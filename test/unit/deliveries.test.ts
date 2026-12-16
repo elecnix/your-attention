@@ -251,14 +251,13 @@ describe('what the carrier reports', () => {
     assert.equal(line, `Approval 1 for pane ${PANE}: approved, but not sent: it expired before the machine reconnected.`);
   });
 
-  it('refuses a report from another spawner, one for an id it does not know, and one with a reason it has none for', async () => {
+  it('refuses a report from another spawner and one with a reason it has none for', async () => {
     const t = await waiting();
     const other = await t.carrier('car-2');
     await other.conn.message(JSON.stringify({ type: 'type-sent', id: t.id, at: START }));
     assert.equal(other.ws.of('error').length, 1);
-    await t.c.conn.message(JSON.stringify({ type: 'type-sent', id: 'c9@1#0/zz', at: START }));
     await t.c.conn.message(JSON.stringify({ type: 'type-failed', id: t.id, reason: 'made-up', detail: 'x' }));
-    assert.equal(t.c.ws.of('error').length, 2);
+    assert.equal(t.c.ws.of('error').length, 1);
     assert.deepEqual(t.answers(), [], 'the answer is still held');
     assert.equal(results(stored(t)!).every((r) => r && 'sendingAt' in r), true);
   });
@@ -270,6 +269,22 @@ describe('what the carrier reports', () => {
     await t.c.conn.message(JSON.stringify({ type: 'type-sent', id: t.id, at: START }));
     assert.equal(JSON.stringify(stored(t)), first);
     assert.equal(t.answers().length, 1);
+    assert.deepEqual(t.c.ws.of('ack').map((f) => f['id']), [t.id, t.id], 'the late report is acknowledged, so the journal stops offering it');
+    assert.equal(t.c.ws.of('error').length, 0);
+  });
+
+  it('acknowledges a report that arrives after the window ended, and changes nothing, tells the agent nothing and stores nothing', async () => {
+    const t = await waiting();
+    t.clock.advance(6 * 60_000);
+    t.inbox.sweep();
+    const settled = JSON.stringify(stored(t));
+    const told = t.answers().length;
+    await t.c.conn.message(JSON.stringify({ type: 'type-sent', id: t.id, at: START }));
+    assert.equal(JSON.stringify(stored(t)), settled);
+    assert.equal(t.answers().length, told);
+    assert.equal(t.store.list('deliveries').length, 0);
+    assert.equal(t.c.ws.of('ack').at(-1)?.['id'], t.id);
+    assert.equal(t.c.ws.of('error').length, 0);
   });
 
   it('sends the frame again at each hello of the carrier until it reports, with the same id', async () => {

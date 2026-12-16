@@ -78,7 +78,10 @@ export class Deliveries {
   report(spawner: string, link: SpawnerLink, msg: Record<string, unknown>): void {
     const id = String(msg['id'] ?? '');
     const record = this.store.get<DeliveryRecord>('deliveries', id);
-    if (!record || record.spawner !== spawner || record.state !== 'sent') return link.send({ type: 'error', id, error: 'no delivery of this carrier has this id' });
+    // A claim that settled already, by a report, by the sweep or by a removal, has no record. A late report changes nothing
+    // and is acknowledged, so the carrier's journal stops offering it. The agent hears nothing from it.
+    if (!record) return link.send({ type: 'ack', id });
+    if (record.spawner !== spawner || record.state !== 'sent') return link.send({ type: 'error', id, error: 'no delivery of this carrier has this id' });
     let outcome: TypeOutcome;
     if (msg['type'] === 'type-sent') {
       outcome = { type: 'type-sent', id, at: typeof msg['at'] === 'number' && Number.isSafeInteger(msg['at']) ? msg['at'] : this.now() };

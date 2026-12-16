@@ -44,7 +44,8 @@ Connect == /\ ~socket /\ socket' = TRUE
 Disconnect == /\ socket /\ socket' = FALSE
               /\ UNCHANGED <<rec, outcome, told, heard, journal, typed, late>>
 
-\* The record goes to an open socket, at the answer or at a hello, and again at each hello while it waits.
+\* The record goes to an open socket, at the answer or at a hello, and again at a later hello only while it waits. Once
+\* the window settles it, the inbox sends nothing, and a later report changes nothing and is acknowledged.
 Send == /\ socket /\ rec \in {"stored", "sent"}
         /\ rec' = "sent"
         /\ UNCHANGED <<outcome, told, heard, socket, journal, typed, late>>
