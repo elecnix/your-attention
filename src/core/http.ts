@@ -556,12 +556,15 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       return json(inbox.archive(me, body.states as string[] | undefined));
     }
     // The owner's outbox: what the person sent that no session acknowledged, which the owner forwards or marks handled.
-    if (method === 'GET' && a === 'outbox' && !b) return json({ entries: inbox.outbox(me) });
+    // The route refuses any other token before it reads a body, and each inbox method checks the role again.
+    if (method === 'GET' && a === 'outbox' && !b) { owner(); return json({ entries: inbox.outbox(me) }); }
     if (method === 'POST' && a === 'outbox' && b && c === 'forward') {
+      owner();
       const body = (await readJson<{ to?: unknown; note?: unknown } | null>(req, BODY_LIMIT.open)) ?? {};
       return json(await inbox.outboxForward(me, b, body), 201);
     }
     if (method === 'POST' && a === 'outbox' && b && c === 'handle') {
+      owner();
       const body = (await readJson<{ outcome?: unknown } | null>(req, BODY_LIMIT.open)) ?? {};
       return json(inbox.outboxHandle(me, b, body));
     }

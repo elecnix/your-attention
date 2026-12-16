@@ -3,12 +3,35 @@
 // (issue #625).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { runCli, serveForTest } from './harness.ts';
 
 describe('the outbox from the command line', () => {
+  it('says so in a sentence when the address answers 200 with no list of entries', async () => {
+    // A sign-in portal or a proxy in front of the address, which answers every request with its own page.
+    const portal = http.createServer((_req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<html>Sign in to the network</html>'); });
+    await new Promise<void>((resolve) => { portal.listen(0, '127.0.0.1', resolve); });
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-outbox-portal-'));
+    try {
+      fs.writeFileSync(path.join(home, 'owner.json'), JSON.stringify({ url: `http://127.0.0.1:${(portal.address() as AddressInfo).port}`, token: 'owner-of-the-portal' }));
+      const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, YOUR_ATTENTION_HOME: home };
+      delete env['YOUR_ATTENTION_URL'];
+      delete env['YOUR_ATTENTION_TOKEN'];
+      const r = await runCli(env, 'outbox');
+      assert.equal(r.code, 1);
+      assert.match(r.stderr, /answered without a list of outbox entries/);
+      assert.doesNotMatch(r.stderr, /TypeError/);
+    } finally {
+      await new Promise<void>((resolve) => { portal.close(() => resolve()); });
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+
   it('lists, forwards and handles entries with the owner token, and refuses an agent token', async () => {
     // The served inbox's environment leaves out every variable that would aim a command at another inbox.
     const { env, url, read, call, close } = await serveForTest('ya-outbox-');

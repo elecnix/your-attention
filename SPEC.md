@@ -1828,7 +1828,7 @@ Your own inbox serves its page over plain http, so a phone on the local network 
 
 ## Pages
 
-`GET /v1/state` returns `{cards, answers, presence, presenceHidden, states, priorities, levels, settings, guidance}`. `cards` has one summary for each card except the cleared ones, enough for the queue, the levels, presence and the answer states:
+`GET /v1/state` returns `{cards, answers, presence, presenceHidden, states, priorities, levels, settings, guidance, sent}`. `cards` has one summary for each card except the cleared ones, enough for the queue, the levels, presence and the answer states:
 
 - `id`, `agent`, `kind`, `title`, `priority`, `asked`, `status`, `statusAt`, `rating`, `proposedBy`, `from`, `series`, `follows`, `followedBy`, `deliver`, `version`, `createdAt`, `updatedAt` and `expiresAt`, as on the card. The queue labels a system card that has `proposedBy` with that agent's handle, or the name that already starts with that handle, or its session name when the connection reports none, then the same of its newest card, and only then the agent id, and groups by last modified from `updatedAt`, `statusAt`, the answer's `savedAt` and `closed.at`.
 - `tags`, at most 10, with each key and value cut to `maxTagChars`. `origin` keeps `name`, `handle`, `harness`, `cwd`, `host` and `herdrWorkspace`: the queue groups by the handle or the name, priority rules read the harness, the section that sends an agent a card searches the working directory, and it groups a session by the workspace its newest card names.
