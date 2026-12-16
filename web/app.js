@@ -1193,8 +1193,9 @@ export function App() {
         // A system card an agent asked for names that agent, as the agent's own card does, and the person still answers it.
         tags: { tags: current.tags, isPinned, onToggle: togglePin, maxChars: (state.settings || {}).maxTagChars, agentPinned: isAgentPinned(current.proposedBy || current.agent) } }),
       forwardNotes[current.id] && h('div', { className: 'note ok forward-sent', role: 'status' }, forwardNotes[current.id]),
-      // Under the pill, what happens to the answer of a session with no connection, and the command that starts it.
-      !current.archivedAt && h(StartLine, { key: current.id, card: current, start: detail.start, presence: state.presence[current.agent], answer: a }),
+      // Under the pill, what happens to the answer of a session with no connection, and the command that starts it. Its key
+      // differs from the form's: two siblings with the same key make React mount the first again on each render.
+      !current.archivedAt && h(StartLine, { key: `start:${current.id}`, card: current, start: detail.start, presence: state.presence[current.agent], answer: a }),
       // The inbox refused the answer this card sent, and the card came back with what the person typed.
       answerErrors[current.id] && h('div', { className: 'note warn', role: 'alert' }, `Your answer did not reach the inbox: ${answerErrors[current.id]}. What you typed is still on the card.`),
       current.triage && current.triage.state === 'passed' && /did not answer|failed/.test(current.triage.reason || '') && h('div', { className: 'note' }, `Triage did not check this card: ${current.triage.reason}`),
