@@ -208,7 +208,7 @@ export interface InboxOptions {
   /** The inbox always counts usage and has no off switch, as on the hosted service. */
   usageAlwaysOn?: boolean;
   /** The machine client that types approved sentences into herdr panes. Without it, as on the hosted inbox, the inbox takes
-   * no card with approvals. */
+   * a card with approvals only from a machine that a paired carrier serves, and refuses one when no carrier serves it. */
   typing?: TypingClient | undefined;
   /** The machine client that reads link previews. Without one, no link has a preview. */
   previews?: PreviewClient | undefined;
