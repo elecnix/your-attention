@@ -713,6 +713,21 @@ function drawn(text: string): Drawn {
   return out;
 }
 
+/** A pull request or an issue named by its number alone, as GitHub writes it: a hash and two to five digits. One digit
+ * is a rank, as in "the #1 cause", and six are a colour. */
+const BARE_NUMBER = /#\d{2,5}(?!\w)/g;
+/** Each such number in a run of plain text, once. A hash glued to a word, an address or a repository is part of
+ * that: `plainRefs` reports `owner/repo#42` whole. */
+function plainNumbers(text: string): string[] {
+  const refs: string[] = [];
+  if (!text.includes('#')) return refs;
+  for (const m of text.matchAll(BARE_NUMBER)) {
+    if (/[\w./&-]/.test(text[(m.index ?? 0) - 1] ?? '')) continue;
+    if (!refs.includes(m[0])) refs.push(m[0]);
+  }
+  return refs;
+}
+
 /** Each pull-request reference in a run of plain text, once, with anything glued to it left out. */
 function plainRefs(text: string): string[] {
   const refs: string[] = [];
@@ -763,12 +778,18 @@ function plainCardRefs(text: string): string[] {
 const cardLinkFix = (id: string): string => (id.length === 16 ? `Write it as [[${id}]], which the page draws as a link to that card.` : 'Write the whole id of that card as [[id]], which the page draws as a link to it.');
 
 /** The findings of a field the page draws as Markdown. */
-function markdownLines(field: Field): string[] {
+function markdownLines(field: Field, repo?: string): string[] {
   const d = drawn(field.text);
   const lines: string[] = [];
   const asLink = (ref: string): string => `[${ref}](${prUrl(ref)})`;
   for (const run of d.plain) for (const ref of plainRefs(run)) {
     lines.push(`${field.name}: ${ref} shows as plain text. Write it as ${asLink(ref)}.`);
+  }
+  // The page cannot tell which repository a number alone belongs to, so it draws no link from it.
+  for (const ref of [...new Set(d.plain.flatMap(plainNumbers))]) {
+    // Without the repository, the notice writes no address: an agent would copy a made-up one, and it would pass as a link.
+    const fix = repo ? `Write it as a link, such as [${ref}](https://github.com/${repo}/pull/${ref.slice(1)}).` : 'Write it as a link to that pull request or issue on GitHub.';
+    lines.push(`${field.name}: ${ref} shows as plain text, so the person cannot open it. ${fix}`);
   }
   for (const id of [...new Set(d.plain.flatMap(plainCardRefs))]) {
     lines.push(`${field.name}: card ${id} shows as plain text, so the person cannot open it. ${cardLinkFix(id)}`);
@@ -816,8 +837,8 @@ function literalLines(field: Field): string[] {
 }
 
 /** The findings of one field, as lines of the notice. */
-function linkLines(field: Field): string[] {
-  return field.markdown ? markdownLines(field) : literalLines(field);
+function linkLines(field: Field, repo?: string): string[] {
+  return field.markdown ? markdownLines(field, repo) : literalLines(field);
 }
 
 /** True when a link target opens the pull request at `address`, or a page under it such as its files. The scheme, a
@@ -835,7 +856,9 @@ function opensPullRequest(href: string, address: string): boolean {
  * config beyond the policy, because it reads the card with the same renderer the page draws it with. */
 export function linksCheck(card: Card, cfg: ExampleConfig): CheckReport {
   const fields = linkFields(card);
-  const lines = fields.flatMap(linkLines);
+  // The repo tag names the repository as owner/name, which gives the fix for a bare number its address.
+  const repo = /^[\w.-]+\/[\w.-]+$/.test(card.tags?.['repo'] ?? '') ? card.tags?.['repo'] : undefined;
+  const lines = fields.flatMap((f) => linkLines(f, repo));
   // A card about a pull request gives the person a way to open it. The page draws no link from the pr tag, and a
   // reference that shows as plain text already has its finding above, with the same fix.
   for (const pr of cardPullRequests(card, { tag: true })) {
