@@ -1,9 +1,10 @@
 // The Machine concept's typing act: one request to type one approved sentence into a pane, and the rule every carrier
 // follows so that no sentence is typed twice. SPEC.md, "Approvals".
-import type { ApprovalPlace, Origin } from './types.ts';
+import type { ApprovalPlace, Origin, Sealed } from './types.ts';
 
-/** Why a carrier did not type, or does not know whether it did. */
-export const TYPE_FAILURES = ['no-pane', 'wrong-harness', 'busy', 'error', 'uncertain'] as const;
+/** Why a carrier did not type, or does not know whether it did. `refused` is a check of the sealed approval that failed,
+ * and `expired` is one whose time ran out before the carrier saw it: SPEC.md, "Delivering to a carrier". */
+export const TYPE_FAILURES = ['no-pane', 'wrong-harness', 'busy', 'error', 'uncertain', 'refused', 'expired'] as const;
 export type TypeFailure = (typeof TYPE_FAILURES)[number];
 
 export interface TypeRequest {
@@ -14,6 +15,8 @@ export interface TypeRequest {
   index: number;
   pane: string;
   text: string;
+  /** What the page sealed and signed, for a client on another machine. That client types what it opens, never `text`. */
+  sealed?: Sealed;
 }
 
 export type TypeOutcome =
