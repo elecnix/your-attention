@@ -372,6 +372,29 @@ describe('a carrier that is away', () => {
     assert.equal(t.answers().length, 1);
   });
 
+  it('records the no-pane result, and refuses nothing, when the answer comes after the carrier was removed', async () => {
+    const t = await rig();
+    const c = await t.carrier();
+    t.post();
+    t.inbox.revokeToken(c.me.token);
+    await t.inbox.answer('c1', { values: { approval_0: true }, version: 1, by: owner });
+    const r = results(stored(t)!)[0] as { error: string; reason: string };
+    assert.equal(r.reason, 'no-pane');
+  });
+
+  it('withdraws a stored record that a revised answer supersedes, so only the newest sentence is typed', async () => {
+    const t = await rig();
+    const c = await t.carrier();
+    c.conn.close();
+    t.post();
+    await t.answer('c1', c.sid);
+    t.inbox.postCard(agent, { id: 'c1', agent: 'claude:8d93', title: 'Push it?', origin: { harness: 'claude', session: '8d93', host: 'hawthorne', name: 'fix-login' }, approvals: [{ pane: PANE, text: 'Yes, push the tag.' }] });
+    await t.answer('c1', c.sid, {}, 2);
+    assert.equal(t.store.list('deliveries' as never).length, 1, 'one record for the approval');
+    const back = await t.dial(c.me, c.sid, ['hawthorne']);
+    assert.deepEqual(back.ws.of('type').map((f) => f['version']), [2], 'only the newest version goes');
+  });
+
   it('ends a sent frame as uncertain at once when the owner removes the carrier', async () => {
     const t = await rig();
     const c = await t.carrier();

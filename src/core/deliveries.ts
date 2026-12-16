@@ -47,6 +47,8 @@ export class Deliveries {
         const { id, card, version, index, pane, delivery } = request;
         if (!delivery) return { type: 'type-failed', id, reason: 'error', detail: 'the answer carried no signed approval for this machine' };
         if (!this.store.get<DeliveryRecord>('deliveries', id)) {
+          // An earlier claim of this approval that no socket took is superseded by this one, and is not typed.
+          for (const old of this.store.list<DeliveryRecord>('deliveries')) if (old.card === card && old.index === index && old.state === 'stored') this.store.delete('deliveries', old.id);
           const record: DeliveryRecord = { id, card, version, index, pane, claim: claimOf(id), spawner: delivery.spawner, sealed: delivery.sealed, state: 'stored', createdAt: this.now() };
           this.store.put('deliveries', id, record);
           this.send(record);

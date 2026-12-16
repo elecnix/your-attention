@@ -180,6 +180,25 @@ describe('the reference carrier, given frames by a hostile inbox', { skip: WINDO
     assert.ok(kept.includes('new@1#0/y'), 'the recent one stays');
   });
 
+  it('answers type-failed, and stays up, when it cannot read its journal', async () => {
+    await stop();
+    const file = path.join(home, 'typed.jsonl');
+    fs.rmSync(file, { force: true });
+    fs.mkdirSync(file);
+    try {
+      await connect();
+      const f = frameOf({ sealed: await sign({ approval: { ...APPROVAL, text: 'Yes, with a broken journal.' } }) });
+      send(f);
+      const got = await outcome(f);
+      assert.deepEqual([got['type'], got['reason']], ['type-failed', 'error']);
+      assert.equal(carrier?.exitCode, null, 'the carrier is still running');
+    } finally {
+      await stop();
+      fs.rmSync(file, { recursive: true, force: true });
+      await connect();
+    }
+  });
+
   it('types nothing for a signature made for pane A and sent for pane B', async () => {
     const before = typed().length;
     const f = frameOf({ sealed: await sign({ approval: { ...APPROVAL, text: 'Yes, in the other pane.' } }), pane: 'w1:pB' });

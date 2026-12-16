@@ -71,7 +71,7 @@ Connection starts with `GET /v1/ws?spawner=<id>`, sent with the spawner's token.
 
 The inbox keeps a presence row per spawner, as it does per agent ([DP34](../PRINCIPLES.md#dp34-presence-comes-from-connections-and-it-survives-hibernation)). The row records the spawner's connection state, `leftAt`, and the hosts, machine ids, harnesses, capabilities, `self` and `instance` of the last hello. The Cloudflare build stores the hello in the socket attachment, so a hibernated inbox still knows its spawners. A second connection with the same id and token closes the first.
 
-`capabilities` leaves room for other machine-side work. [#341](https://github.com/elecnix/your-attention/issues/341), an approval sent from the hosted inbox, needs a process on the pane's machine that holds a connection the hosted inbox can use. That issue may add an `approval` capability on this connection, which this document leaves unspecified.
+`capabilities` leaves room for other machine-side work. A carrier lists `type`, which is how an approval sent from the hosted inbox ([#341](https://github.com/elecnix/your-attention/issues/341)) reaches a pane: the connection carries `type` frames and their reports, as [SPEC.md](../SPEC.md#delivering-to-a-carrier) says.
 
 ### Which spawner serves a card
 
@@ -273,5 +273,5 @@ This does not require the Worker. The Node build serves the same `/v1/ws?spawner
 
 - It doesn't start new agents from a card. A start request identifies an existing session.
 - It doesn't move a session to another machine.
-- It does not deliver an approval from the hosted inbox ([#341](https://github.com/elecnix/your-attention/issues/341)), though the connection leaves room for it.
+- It does not type an approval. A spawner that lists `type` in its hello does, as [SPEC.md](../SPEC.md#delivering-to-a-carrier) says ([#341](https://github.com/elecnix/your-attention/issues/341)).
 - It doesn't change how a retirement moves a card to a living ancestor.

@@ -289,7 +289,7 @@ function serve(config: Config): void {
         const request = parseTypeFrame(frame);
         if (!request) { console.error('ignored a type frame that lacks a field'); return; }
         // The id is reported by the outcome, which a carrier that never paired as one still gives.
-        (carrier() ? (deliveries ??= typing()).handle(request) : Promise.resolve({ type: 'type-failed' as const, id: request.id, reason: 'refused' as const, detail: 'this spawner did not pair with --carrier' }))
+        (carrier() ? Promise.resolve().then(() => (deliveries ??= typing()).handle(request)) : Promise.resolve({ type: 'type-failed' as const, id: request.id, reason: 'refused' as const, detail: 'this spawner did not pair with --carrier' }))
           .then(send, (e: unknown) => send({ type: 'type-failed', id: request.id, reason: 'error', detail: (e as Error).message.slice(0, 300) }));
       }
       else if (frame.type === 'start') handleStart(frame as StartFrame, deps, send).catch((e: unknown) => console.error(`start ${String(frame.id)}: ${(e as Error).message}`));
