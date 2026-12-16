@@ -37,7 +37,7 @@ test('an answer nobody will read shows the not-connected icon in the outbox, and
   await inbox.open(page);
 
   const row = page.locator('.q', { hasText: 'Which finding first?' });
-  await expect(row.locator('.ico.s')).toHaveAttribute('data-tip', 'No session is waiting for this answer. A later run of its series or a claim can still take it');
+  await expect(row.locator('.ico.s')).toHaveAttribute('data-tip', 'No session is waiting for this answer. A later run of its series or a claim can still take it.');
   await expect(page.locator('.q', { hasText: 'Rotate the staging key?' }).locator('.ico.s')).toHaveAttribute('data-tip', 'No session is waiting for this answer.');
 
   const broom = page.locator('.queue h3', { has: page.locator('.fold-name', { hasText: /^Sent$/ }) }).locator('.clear-sent');

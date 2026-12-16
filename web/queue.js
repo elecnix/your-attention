@@ -37,7 +37,7 @@ export const heldAnswer = (card, state) => {
 export function outboxMark(card, state) {
   if (!heldAnswer(card, state)) return undefined;
   return ['not-connected', card.series
-    ? 'No session is waiting for this answer. A later run of its series or a claim can still take it'
+    ? 'No session is waiting for this answer. A later run of its series or a claim can still take it.'
     : 'No session is waiting for this answer.'];
 }
 

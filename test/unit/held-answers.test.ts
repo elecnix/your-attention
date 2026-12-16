@@ -24,7 +24,7 @@ describe('an answer nobody will read', () => {
     const state = inbox.summaryState();
     assert.equal(state.states['c1'], 'answered');
     const card = state.cards.find((c) => c.id === 'c1');
-    assert.deepEqual(outboxMark(card, state), ['not-connected', 'No session is waiting for this answer. A later run of its series or a claim can still take it']);
+    assert.deepEqual(outboxMark(card, state), ['not-connected', 'No session is waiting for this answer. A later run of its series or a claim can still take it.']);
   });
 
   it('drops the sentence about a series for a card posted without one', async () => {
