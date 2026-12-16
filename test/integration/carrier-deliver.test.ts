@@ -114,6 +114,23 @@ describe('the reference carrier, given frames by a hostile inbox', { skip: WINDO
     assert.equal(hello['passkey'], r.pins.passkey.credential);
   });
 
+  it('does not say type before it pinned a passkey', async () => {
+    await stop();
+    const file = path.join(home, 'carrier.json');
+    const kept = fs.readFileSync(file, 'utf8');
+    const { key } = JSON.parse(kept) as { key: unknown };
+    fs.writeFileSync(file, JSON.stringify({ key, trust: {} }), { mode: 0o600 });
+    try {
+      const hello = await connect();
+      assert.ok(!(hello['capabilities'] as string[]).includes('type'));
+      assert.equal(hello['passkey'], undefined);
+    } finally {
+      await stop();
+      fs.writeFileSync(file, kept, { mode: 0o600 });
+      await connect();
+    }
+  });
+
   it('types the sentence the person signed, once, and reports it sent', async () => {
     const f = frameOf({ sealed: await sign() });
     send(f);

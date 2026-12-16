@@ -271,9 +271,9 @@ function serve(config: Config): void {
     const send = (s: unknown): void => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(s)); };
     ws.on('open', () => {
       wait = 1000;
-      // A carrier says `type`, and which passkey it pinned, so the page asks only for that one.
+      // A carrier says `type`, and which passkey it pinned, once it has pinned one, so the page asks only for that one.
       const kept = carrier();
-      send({ type: 'spawner-hello', protocol: 1, self: deps.self, hosts: deps.hosts, harnesses: deps.harnesses, capabilities: kept ? ['resume', 'type'] : ['resume'], ...(kept?.trust.pinned ? { passkey: kept.trust.pinned.credential } : {}), instance });
+      send({ type: 'spawner-hello', protocol: 1, self: deps.self, hosts: deps.hosts, harnesses: deps.harnesses, capabilities: kept?.trust.pinned ? ['resume', 'type'] : ['resume'], ...(kept?.trust.pinned ? { passkey: kept.trust.pinned.credential } : {}), instance });
       // The requests this spawner has on record, so the inbox sends again only the ones it no longer knows.
       const records = readJson<Record<string, { id: string; steps: Step[] }>>(path.join(HOME, 'starts.json'), {});
       const requests = Object.values(records).slice(-500).map((r) => ({ id: r.id, state: String(r.steps.at(-1)?.type ?? '').replace(/^start-/, '') }));

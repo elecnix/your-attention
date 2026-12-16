@@ -34,7 +34,7 @@ This document is in this repository because it defines part of the inbox protoco
 | Owner | Owns | Never does |
 | --- | --- | --- |
 | The inbox | the card, the answer, presence, the chain of successors, the start request and its state, the sentence on the card, the decision to ask | start a process, name a harness binary, read a spawner's files, choose a pane |
-| A spawner | choosing the harness command, the working directory, the pane or the process; checking that no copy of the session runs; restoring the parent link; reporting each step | read a card's text or its answer, answer a card, move a card, decide that a session ended |
+| A spawner | choosing the harness command, the working directory, the pane or the process; checking that no copy of the session runs; restoring the parent link; reporting each step | read a card's text or its answer, except that a carrier types the one approval sealed to its key, answer a card, move a card, decide that a session ended |
 | Bellwether, as one spawner | its records, its guards (load band, `RESUME_CAP`, one live copy, dedupe, worktree recovery), the parent and adopter records | anything the inbox owns |
 
 **The test.** A second spawner, written by someone else, can serve the same inbox if it follows the messages in this document. The pairing card shows the inbox only a display name, a list of hosts and their machine ids. No branch in the inbox reads that name. The reference spawner in `examples/spawner/` is that second spawner, and the conformance suite runs against it.
@@ -169,7 +169,7 @@ On top of that, the spawner applies its own rule. It resumes only a session that
 
 **A compromised spawner** can lie about outcomes, so the card says *started* while nothing runs. The next bound catches that, because no connection arrives. It can also refuse every request, or start known sessions on its approved hosts when nobody asked.
 
-It can't read a card or an answer, answer a card, move a card, see other spawners, or reach a host the person did not approve. It runs as the person's user on its machine, so it could already start any process there. The token gives it no further power on the machine.
+It can't read a card or an answer, except that a carrier opens the one approval sealed to its own key, answer a card, move a card, see other spawners, or reach a host the person did not approve. It runs as the person's user on its machine, so it could already start any process there. The token gives it no further power on the machine.
 
 **A compromised inbox** can send forged start requests. An operator of the hosted inbox who changes the Worker is one way this happens. A spawner then starts a session it already knows, on a host or for a machine id the person approved, and the request has no text. The session reads only what the inbox later delivers. That arrives as an answer framed as the person's.
 
