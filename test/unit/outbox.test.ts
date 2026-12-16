@@ -70,6 +70,15 @@ describe('a message no session will read', () => {
     assert.deepEqual(heard.filter((e) => e.type === 'card').map((e) => e.type === 'card' && e.id), [sent.id]);
   });
 
+  it('stays with its target once the owner handled it, when the next run connects', async () => {
+    const { inbox, agent, owner, sent } = await messageToEndedRun();
+    inbox.outboxHandle(owner, sent.id, { outcome: 'Reran it myself.' });
+    const heard: AgentEvent[] = [];
+    inbox.connect(agent, 'run-2', (e) => heard.push(e), 'i2', { series: 'friction-report' });
+    assert.equal(inbox.sent(sent.id)?.agent, 'run-1');
+    assert.deepEqual(heard.filter((e) => e.type === 'card'), []);
+  });
+
   it('names the move in the state and in the outbox list', async () => {
     const { inbox, agent, owner, sent } = await messageToEndedRun();
     inbox.connect(agent, 'run-2', () => {}, 'i2', { series: 'friction-report' })();

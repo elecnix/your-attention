@@ -20,6 +20,8 @@ export function broomTip(cards, held, messages = 0, closedMessages = 0) {
     held > 0 && `${held} answer${held === 1 ? '' : 's'} nobody will read`,
     messages > 0 && `${messages} message${messages === 1 ? '' : 's'} nobody will read`,
   ].filter(Boolean);
+  // The page draws the broom only with something to clear, and a caller with nothing still gets a sentence.
+  if (!parts.length) return 'Nothing to clear';
   return `Clear ${parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0]}`;
 }
 
