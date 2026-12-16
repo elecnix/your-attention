@@ -98,7 +98,7 @@ describe('a card with approvals, on an inbox with no machine of its own', () => 
   it('decides by the card\'s machine id when it has one, whatever its host', async () => {
     const t = await rig();
     await t.carrier();
-    const card = (id: string, machine?: string) => t.inbox.postCard(agent, { id, agent: 'claude:8d93', title: 'Push it?', origin: { harness: 'claude', session: '8d93', host: 'hawthorne', ...(machine ? { machine } : {}) }, approvals: [{ pane: PANE, text: 'Yes, push.' }] });
+    const card = (id: string, machine?: string) => t.inbox.postCard(agent, { id, agent: 'claude:8d93', title: 'Push it?', origin: { harness: 'claude', session: '8d93', host: 'hawthorne', ...(machine !== undefined ? { machine } : {}) }, approvals: [{ pane: PANE, text: 'Yes, push.' }] });
     assert.throws(() => card('c2', 'a'.repeat(32)), (e: unknown) => e instanceof InboxError && e.status === 400, 'a machine id the pairing did not approve');
     assert.equal(card('c3').id, 'c3', 'a card with no machine id goes by its host');
     assert.equal(card('c4', '').id, 'c4', 'an empty machine id says nothing, so the host decides');
@@ -329,6 +329,21 @@ describe('a carrier that is away', () => {
     assert.deepEqual(t.answers(), []);
   });
 
+  it('types nothing when the card was dismissed while the carrier was away, and ends the claim as expired', async () => {
+    const t = await rig();
+    const c = await t.carrier();
+    c.conn.close();
+    t.post();
+    await t.answer('c1', c.sid);
+    t.inbox.dismiss(owner, 'c1');
+    t.clock.advance(60_000);
+    const back = await t.dial(c.me, c.sid, ['hawthorne']);
+    assert.equal(back.ws.of('type').length, 0, 'a sentence nobody wants any more is not sent');
+    assert.equal(t.store.list('deliveries' as never).length, 0);
+    const r = results(stored(t)!)[0];
+    assert.ok(r && 'error' in r && r.reason === 'expired');
+  });
+
   it('ends a record that never reached a socket as expired when the window passes, and gives the agent the answer at once', async () => {
     const t = await rig();
     const c = await t.carrier();
@@ -417,7 +432,9 @@ describe('an inbox that no carrier is paired with', () => {
     const c = await t.dial(p.me, 'sp-1', ['hawthorne'], { capabilities: ['resume'] });
     assert.equal(c.ws.of('type').length, 0);
     assert.equal(c.ws.closed, undefined);
-    assert.equal('passkey' in (t.inbox.spawners.list().find((s) => s.id === 'sp-1') ?? {}), false);
+    const row = t.inbox.spawners.list().find((s) => s.id === 'sp-1');
+    assert.ok(row, 'the row is listed');
+    assert.equal('passkey' in row, false);
     assert.throws(() => t.post(), (e: unknown) => e instanceof InboxError && e.status === 400);
     assert.equal(t.store.list('deliveries' as never).length, 0);
   });

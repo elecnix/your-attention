@@ -817,7 +817,7 @@ export class Inbox {
     // Through the summaries, so a step of a start request gives its card a new rev, and a page fetches the card again.
     this.spawners = new Spawners(this.store, now, (card) => this.emit({ type: 'change', card }));
     // The sealed approvals that wait for a carrier on another machine, and the client that stores them.
-    this.sealedDeliveries = new Deliveries(this.store, now, this.spawners, (record, outcome) => this.settleDelivery(record.card, outcome));
+    this.sealedDeliveries = new Deliveries(this.store, now, this.spawners, (record, outcome) => this.settleDelivery(record.card, outcome), (card) => !!this.store.get<Card>('cards', card)?.closed);
     this.machine = { type: combined(opts.typing, this.sealedDeliveries.client()) };
     // A page that opened before the PIN changed must unlock again.
     this.pin.onChange(() => this.closeLockedPages());

@@ -23,12 +23,14 @@ export class Deliveries {
   private readonly now: () => number;
   private readonly spawners: Spawners;
   private readonly settle: Settle;
+  private readonly closed: (card: string) => boolean;
 
-  constructor(store: Storage, now: () => number, spawners: Spawners, settle: Settle) {
+  constructor(store: Storage, now: () => number, spawners: Spawners, settle: Settle, closed: (card: string) => boolean = () => false) {
     this.store = store;
     this.now = now;
     this.spawners = spawners;
     this.settle = settle;
+    this.closed = closed;
     spawners.deliveries = this;
   }
 
@@ -69,9 +71,15 @@ export class Deliveries {
     if (record.state === 'stored') this.store.put<DeliveryRecord>('deliveries', id, { ...record, state: 'sent' });
   }
 
-  /** A carrier said hello: every record that waits for it goes, and one it already got goes again. */
+  /** A carrier said hello: every record that waits for it goes, and one it already got goes again. A record that never
+   * reached a socket and whose card the person dismissed or the agent closed since is withdrawn, so a sentence nobody
+   * wants any more is not typed when the carrier comes back. */
   hello(spawner: string): void {
-    for (const r of this.store.list<DeliveryRecord>('deliveries')) if (r.spawner === spawner) this.send(r);
+    for (const r of this.store.list<DeliveryRecord>('deliveries')) {
+      if (r.spawner !== spawner) continue;
+      if (r.state === 'stored' && this.closed(r.card)) this.end(r, { type: 'type-failed', id: r.id, reason: 'expired', detail: EXPIRED_DETAIL });
+      else this.send(r);
+    }
   }
 
   /** A carrier reported. Only the carrier that holds a record settles it. */
@@ -115,6 +123,7 @@ export class Deliveries {
     const now = this.now();
     for (const r of this.store.list<DeliveryRecord>('deliveries')) {
       if (cardGone(r.card)) { this.store.delete('deliveries', r.id); continue; }
+      if (r.state === 'stored' && this.closed(r.card)) { this.end(r, { type: 'type-failed', id: r.id, reason: 'expired', detail: EXPIRED_DETAIL }); continue; }
       if (now < r.createdAt + DELIVERY_WINDOW_MS) continue;
       this.end(r, r.state === 'sent' ? { type: 'type-failed', id: r.id, reason: 'uncertain', detail: UNCERTAIN_DETAIL } : { type: 'type-failed', id: r.id, reason: 'expired', detail: EXPIRED_DETAIL });
     }
