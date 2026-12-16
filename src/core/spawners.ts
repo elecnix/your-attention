@@ -216,7 +216,7 @@ export class Spawners {
    * hello, for a host or a machine id the person approved. Connected or not, since a record waits for one that is away. */
   carriers(origin: { host?: unknown; machine?: unknown } | undefined): { row: SpawnerRow; connected: boolean }[] {
     const host = shortHostName(origin?.host);
-    const machine = typeof origin?.machine === 'string' ? origin.machine : undefined;
+    const machine = typeof origin?.machine === 'string' && origin.machine ? origin.machine : undefined;
     const out: { row: SpawnerRow; connected: boolean }[] = [];
     for (const row of this.list()) {
       const token = this.store.get<Token>('tokens', row.token);

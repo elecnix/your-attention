@@ -101,6 +101,7 @@ describe('a card with approvals, on an inbox with no machine of its own', () => 
     const card = (id: string, machine?: string) => t.inbox.postCard(agent, { id, agent: 'claude:8d93', title: 'Push it?', origin: { harness: 'claude', session: '8d93', host: 'hawthorne', ...(machine ? { machine } : {}) }, approvals: [{ pane: PANE, text: 'Yes, push.' }] });
     assert.throws(() => card('c2', 'a'.repeat(32)), (e: unknown) => e instanceof InboxError && e.status === 400, 'a machine id the pairing did not approve');
     assert.equal(card('c3').id, 'c3', 'a card with no machine id goes by its host');
+    assert.equal(card('c4', '').id, 'c4', 'an empty machine id says nothing, so the host decides');
   });
 
   it('answers a stale version with the changed-card result, even when its sealed object names an approval the card no longer has', async () => {
