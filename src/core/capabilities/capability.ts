@@ -1,6 +1,6 @@
 // The capability interface: a widget whose answer acts is one object of this shape. The inbox calls each capability of
 // its list in a loop, and names none of them. See docs/architecture.md, "The capability interface".
-import type { TypingClient } from '../typing.ts';
+import type { TypeOutcome, TypingClient } from '../typing.ts';
 import type { Answer, Card, NewCard } from '../types.ts';
 import type { Caller } from '../inbox.ts';
 
@@ -28,6 +28,9 @@ export interface Decision {
   before: Answer | undefined;
   /** Who sent the answer. */
   by: Caller | undefined;
+  /** What the page signed and sealed for each approval of the card, by index, which only a carrier opens. The answer
+   * never stores it. */
+  sealed?: unknown;
   machine: Machine;
   now: () => number;
   /** One line for the inbox's log. */
@@ -57,6 +60,9 @@ export interface Capability {
   needs(input: NewCard, machine: Machine): Need;
   /** What a post has to look up before the card is made, for a post that can wait. Its result reaches `fields`. */
   prepare?(input: NewCard, machine: Machine): Promise<unknown>;
+  /** Before an answer does anything: refuses with an `InboxError` an answer this inbox could not carry out, so nothing
+   * has run and nothing is stored when it does. */
+  check?(card: Card, values: Record<string, unknown>, context: Pick<Decision, 'answer' | 'before' | 'by' | 'sealed' | 'machine'>): void;
   /** Inside an answer, before it is stored: `values` holds what the answer gives the capability's fields. It runs
    * without a wait, so nothing changes between what it reads and what the inbox stores. */
   decide(card: Card, values: Record<string, unknown>, context: Decision): Decided;
@@ -71,6 +77,9 @@ export interface Capability {
   /** The claims this answer still holds as on their way after a recovery, so the carrier keeps their lines. A claim that
    * `recover` settled is not among them, and its line may go. */
   pending?(answer: Answer): string[];
+  /** Writes what a machine reported for a claim that waited for it, and returns the answer to store, or nothing when no
+   * claim of this answer waits for that report. */
+  settle?(card: Card, answer: Answer, outcome: TypeOutcome): Answer | undefined;
   /** Takes back what `decide` gave, when the card closes. */
   revoke(card: Card, field: string): void;
 }

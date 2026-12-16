@@ -122,6 +122,8 @@ export function readHello(raw: unknown, approved: string[], approvedMachines: Ma
   if (typeof self !== 'string' || !hosts.includes(self)) throw new SpawnerRefusal(4400, 'self must name the spawner\'s own machine, which is one of its hosts');
   const instance = m['instance'];
   if (instance !== undefined && (typeof instance !== 'string' || !/^[\w-]{1,64}$/.test(instance))) throw new SpawnerRefusal(4400, 'instance must be at most 64 letters, digits, dashes or underscores');
+  const passkey = m['passkey'];
+  if (passkey !== undefined && (typeof passkey !== 'string' || !/^[\w-]{1,256}$/.test(passkey))) throw new SpawnerRefusal(4400, 'passkey must be the credential id of the passkey this carrier pinned');
   return {
     type: 'spawner-hello',
     protocol: SPAWNER_PROTOCOL,
@@ -131,6 +133,7 @@ export function readHello(raw: unknown, approved: string[], approvedMachines: Ma
     capabilities: words(m['capabilities'], 'capabilities'),
     self,
     ...(typeof instance === 'string' ? { instance } : {}),
+    ...(typeof passkey === 'string' ? { passkey } : {}),
   };
 }
 
@@ -167,6 +170,8 @@ export class Spawners {
   private readonly changed: (card: string) => void;
   /** The open socket of each spawner id. Memory holds only connections, and the rows hold everything else. */
   private readonly links = new Map<string, { token: string; link: SpawnerLink }>();
+  /** The sealed approvals that wait for a carrier, which this module hands its hellos, its frames and its removals. */
+  deliveries: { hello(id: string): void; report(id: string, link: SpawnerLink, msg: Record<string, unknown>): void; dropped(id: string): void } | undefined;
 
   constructor(store: Storage, now: () => number, changed: (card: string) => void = () => {}) {
     this.store = store;
@@ -197,6 +202,29 @@ export class Spawners {
     if (!open) return 'offline';
     open.link.send(offer);
     return 'sent';
+  }
+
+  /** Put a frame on a spawner's open socket, and say whether one was open. */
+  sendTo(id: string, frame: unknown): boolean {
+    const open = this.links.get(id);
+    if (!open) return false;
+    open.link.send(frame);
+    return true;
+  }
+
+  /** The carriers that may type for a card from `origin`: paired with a carrier key, and saying `type` in their last
+   * hello, for a host or a machine id the person approved. Connected or not, since a record waits for one that is away. */
+  carriers(origin: { host?: unknown; machine?: unknown } | undefined): { row: SpawnerRow; connected: boolean }[] {
+    const host = shortHostName(origin?.host);
+    const machine = typeof origin?.machine === 'string' ? origin.machine : undefined;
+    const out: { row: SpawnerRow; connected: boolean }[] = [];
+    for (const row of this.list()) {
+      const token = this.store.get<Token>('tokens', row.token);
+      if (!token?.carrierKey || !row.capabilities.includes('type')) continue;
+      const serves = (machine !== undefined && !!token.machines?.some((m) => m.id === machine)) || (host !== '' && !!token.hosts?.includes(host));
+      if (serves) out.push({ row, connected: row.connected && this.links.has(row.id) });
+    }
+    return out;
   }
 
   start(id: string): StartRequest | undefined {
@@ -296,6 +324,7 @@ export class Spawners {
       id, token: caller.token, name: token.name, connected: true, connectedAt: this.now(),
       hosts: hello.hosts, ...(hello.machines?.length ? { machines: hello.machines } : {}), harnesses: hello.harnesses, capabilities: hello.capabilities, protocol: hello.protocol, self: hello.self,
       ...(hello.instance ? { instance: hello.instance } : {}),
+      ...(hello.passkey ? { passkey: hello.passkey } : {}),
     };
     this.store.put<SpawnerRow>('spawners', id, row);
     // A request that waits for any candidate to connect goes to the first one that does.
@@ -303,6 +332,9 @@ export class Spawners {
       if (r.spawner === undefined && r.state === 'stored' && this.candidates(r.host, r.harness, r.tried, r.machine).some((c) => c.connected && c.row?.id === id)) this.hold(r, id);
     }
     for (const r of this.starts()) if (r.spawner === id && (r.state === 'stored' || r.state === 'sent')) this.send(r);
+    // A sealed approval that waits for this carrier goes now, and one it was sent before goes again: the carrier's journal
+    // says whether it typed it.
+    this.deliveries?.hello(id);
     return hello;
   }
 
@@ -321,6 +353,8 @@ export class Spawners {
    * passes to the next candidate, or waits for one, and a request it received ends. */
   dropToken(token: string): void {
     for (const row of this.list().filter((r) => r.token === token)) {
+      // A sealed approval this carrier held may have been typed, and its token is gone, so no report can come.
+      this.deliveries?.dropped(row.id);
       this.links.get(row.id)?.link.close(4401, 'the owner removed this spawner');
       this.links.delete(row.id);
       this.store.delete('spawners', row.id);
@@ -362,6 +396,7 @@ export class Spawners {
   /** A frame from a joined spawner, other than its hello and pings. A step is written before its `ack` goes out. */
   frame(id: string, link: SpawnerLink, msg: Record<string, unknown>): void {
     if (msg['type'] === 'start-state') return this.state(id, msg['requests']);
+    if ((msg['type'] === 'type-sent' || msg['type'] === 'type-failed') && this.deliveries) return this.deliveries.report(id, link, msg);
     const type = String(msg['type'] ?? '') as SpawnerStep['type'];
     if (!Object.hasOwn(STEP_STATE, type)) return link.send({ type: 'error', error: `unknown frame type ${type.slice(0, 40)}` });
     const rid = String(msg['id'] ?? '');
