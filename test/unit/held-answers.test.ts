@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { HELD_CLEARED_REASON, InboxError, ORPHAN_MS, PRESENCE_GRACE_MS } from '../../src/core/inbox.ts';
-import { BROOM_STATES, broomTip, outboxMark } from '../../web/queue.js';
+import { BROOM_STATES, broomTip, buildQueue, outboxMark } from '../../web/queue.js';
 import { httpInbox, setup } from './fixture.ts';
 
 /** Card c1 from run-1, answered after its session has been gone an hour, so the inbox holds the answer. */
@@ -51,6 +51,21 @@ describe('the broom', () => {
     assert.equal(broomTip(1, 1), 'Clear 1 read or closed card and 1 answer nobody will read');
     assert.equal(broomTip(3, 0), 'Clear 3 read or closed cards');
     assert.equal(broomTip(0, 2), 'Clear 2 answers nobody will read');
+  });
+
+  it('counts no card that triage holds, which waits for the person and which the archive leaves', async () => {
+    const { inbox, owner, agent } = await heldAnswer();
+    const store = (inbox as unknown as { store: { put: (t: string, k: string, v: unknown) => void } }).store;
+    const triaged = inbox.postCard(agent, { id: 'c4', agent: 'run-4', title: 'Held by triage' });
+    store.put('cards', 'c4', { ...triaged, triage: { state: 'held', by: 'triage', reason: 'Wait for the goal.', at: 1 } });
+    const state = inbox.summaryState();
+    assert.equal(state.states['c4'], 'held');
+    const queue = buildQueue(state, 'none');
+    assert.deepEqual(queue.clearable.map((c: { id: string }) => c.id), []);
+    assert.deepEqual(queue.held.map((c: { id: string }) => c.id), ['c1']);
+    assert.deepEqual(inbox.archive(owner, ['read', 'closed', 'held']), { archived: 1 });
+    assert.equal(inbox.getCard('c4').closed, undefined);
+    assert.equal(inbox.getCard('c4').archivedAt, undefined);
   });
 
   it('closes a held answer as cleared, takes it off the dead-letter list, and the clearing is final', async () => {

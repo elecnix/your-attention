@@ -449,7 +449,9 @@ export function buildQueue(state, groupBy, pins = [], collapsed = new Set(), opt
   // The cards the inbox clears: answered or closed. Search still finds them.
   const dealt = visible.filter((c) => ['closed', 'answered', 'delivered', 'read'].includes(st(c)));
   // The cards the broom clears, which is what Sent holds but a handed-over card, since its new agent still waits on it.
-  const clearable = visible.filter((c) => BROOM_STATES.includes(st(c)));
+  // `held` in the broom's states names an answer nobody will read, counted below, and never a card that triage holds,
+  // whose state shares the word and which waits for the person.
+  const clearable = visible.filter((c) => st(c) === 'read' || st(c) === 'closed');
   // The answers in the outbox the broom clears too: the ones no session will read.
   const held = outbox.filter((c) => heldAnswer(c, state));
   // The last-modified groups keep their order whatever order the cards arrived in, and a group with no card is left out.

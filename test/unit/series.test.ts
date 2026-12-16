@@ -78,6 +78,16 @@ describe('a series of runs', () => {
     assert.equal(inbox.getCard('c1').agent, 'run-1');
   });
 
+  it('moves the card of a run that retired with no living ancestor at once, without waiting the hour', () => {
+    const { inbox, agent, owner } = setup();
+    inbox.postCard(agent, { id: 'c1', agent: 'run-1', title: 'Which finding first?', series: 'friction-report' });
+    inbox.connect(agent, 'run-1', () => {}, 'i1', { series: 'friction-report' })();
+    inbox.reassign(owner, 'c1', { to: null, why: 'run-1 retired' });
+    assert.equal(inbox.state().states['c1'], 'orphaned');
+    inbox.connect(agent, 'run-2', () => {}, 'i2', { series: 'friction-report' });
+    assert.equal(inbox.getCard('c1').agent, 'run-2');
+  });
+
   it('never moves a card whose run lost its stream less than an hour ago', async () => {
     const { inbox, agent, clock } = setup();
     inbox.postCard(agent, { id: 'c1', agent: 'run-1', title: 'Which finding first?', series: 'friction-report' });
