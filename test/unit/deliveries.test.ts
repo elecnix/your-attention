@@ -209,7 +209,7 @@ describe('an answer that turns on a remote approval', () => {
     t.post();
     await t.answer('c1', c.sid);
     await t.answer('c1', c.sid, { sealed: { 0: { spawner: c.sid, sealed: sealed(2) } } });
-    assert.equal(c.ws.of('type').length, 1);
+    assert.equal(c.ws.of('type').length, 1, 'the second answer sent no second frame, so `type` ran once');
     const records = t.store.list<{ sealed: unknown }>('deliveries' as never);
     assert.equal(records.length, 1, 'one record in the store');
     assert.deepEqual(records[0]!.sealed, sealed(), 'it keeps the first sealed value, not the second');
@@ -291,6 +291,20 @@ describe('what the carrier reports', () => {
     assert.equal(t.c.ws.of('error').length, 1);
     assert.deepEqual(t.answers(), [], 'the answer is still held');
     assert.equal(results(stored(t)!).every((r) => r && 'sendingAt' in r), true);
+  });
+
+  it('ends a record that still reads stored when its own carrier reports it, and refuses another spawner\'s report of it', async () => {
+    const t = await waiting();
+    const record = t.store.get<{ state: string }>('deliveries' as never, t.id)!;
+    t.store.put('deliveries' as never, t.id, { ...record, state: 'stored' });
+    const other = await t.carrier('car-2');
+    await other.conn.message(JSON.stringify({ type: 'type-sent', id: t.id, at: START }));
+    assert.equal(other.ws.of('error').length, 1);
+    assert.ok(t.store.get('deliveries' as never, t.id), 'another spawner ends nothing');
+    await t.c.conn.message(JSON.stringify({ type: 'type-sent', id: t.id, at: START + 1000 }));
+    assert.deepEqual(t.c.ws.of('ack').map((a) => a['id']), [t.id]);
+    assert.equal(t.store.get('deliveries' as never, t.id), undefined, 'the record ended');
+    assert.equal(t.answers().length, 1, 'the agent has the answer');
   });
 
   it('keeps a report of a claim that was settled already from reopening the answer', async () => {

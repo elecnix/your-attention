@@ -1966,7 +1966,7 @@ A carrier types `text` only when all of these hold:
 6. The payload is in the form above, and `carrier` is its own key id.
 7. `card`, `version`, `index` and `pane` match the request.
 8. `expiresAt` is in the future and no more than 10 minutes ahead, since the carrier cannot read when the passkey signed.
-9. It never took the nonce before. It keeps each nonce until `expiresAt`.
+9. No other request took the nonce before. It keeps each nonce, with the request id that took it, until `expiresAt`, and the same request id may open the payload again after a failure before it typed.
 
 Signing protects against a changed or leaked database, a forged request and a replay. It doesn't protect against a hosted operator who serves changed page code, because a passkey prompt shows the origin and not the sentence.
 

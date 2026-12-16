@@ -58,7 +58,10 @@ Type == /\ socket /\ rec = "sent"
         /\ UNCHANGED <<rec, outcome, told, heard, socket, late>>
 
 \* Its report reaches the inbox only while the socket stays open and the claim still waits.
-Report == /\ socket /\ rec = "sent" /\ journal = "sent" /\ outcome = "none"
+\* The carrier that holds the record may report it while it still reads "stored", since the frame is the only way
+\* it learns the id. The model never leaves a record "stored" after a frame reached the carrier, so the added case is
+\* the guard of the code and no new state.
+Report == /\ socket /\ rec \in {"stored", "sent"} /\ journal = "sent" /\ outcome = "none"
           /\ rec' = "done"
           /\ outcome' = "sent"
           /\ UNCHANGED <<told, heard, socket, journal, typed, late>>

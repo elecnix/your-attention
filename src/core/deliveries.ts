@@ -93,7 +93,9 @@ export class Deliveries {
     // A claim that settled already, by a report, by the sweep or by a removal, has no record. A late report changes nothing
     // and is acknowledged, so the carrier's journal stops offering it. The agent hears nothing from it.
     if (!record) return link.send({ type: 'ack', id });
-    if (record.spawner !== spawner || record.state !== 'sent') return link.send({ type: 'error', id, error: 'no delivery of this carrier has this id' });
+    // A record the carrier holds may be reported while it still reads `stored`: only that carrier got the frame and
+    // knows its id, so a write that did not follow the send changes nothing for the report.
+    if (record.spawner !== spawner) return link.send({ type: 'error', id, error: 'no delivery of this carrier has this id' });
     let outcome: TypeOutcome;
     if (msg['type'] === 'type-sent') {
       outcome = { type: 'type-sent', id, at: typeof msg['at'] === 'number' && Number.isSafeInteger(msg['at']) ? msg['at'] : this.now() };
