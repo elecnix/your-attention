@@ -350,6 +350,7 @@ describe('a carrier that is away', () => {
     c.conn.close();
     t.post();
     await t.answer('c1', c.sid);
+    assert.deepEqual(t.store.list<{ state: string }>('deliveries' as never).map((r) => r.state), ['stored'], 'a record waits for the carrier');
     assert.deepEqual(c.ws.of('type'), []);
     t.clock.advance(60_000);
     const back = await t.dial(c.me, c.sid, ['hawthorne']);
@@ -363,6 +364,7 @@ describe('a carrier that is away', () => {
     c.conn.close();
     t.post();
     await t.answer('c1', c.sid);
+    assert.deepEqual(t.store.list<{ state: string }>('deliveries' as never).map((r) => r.state), ['stored'], 'a record waits for the carrier');
     t.inbox.dismiss(owner, 'c1');
     t.clock.advance(60_000);
     const back = await t.dial(c.me, c.sid, ['hawthorne']);
@@ -378,6 +380,7 @@ describe('a carrier that is away', () => {
     c.conn.close();
     t.post();
     await t.answer('c1', c.sid);
+    assert.deepEqual(t.store.list<{ state: string }>('deliveries' as never).map((r) => r.state), ['stored'], 'a record waits for the carrier');
     t.store.delete('cards', 'c1');
     const back = await t.dial(c.me, c.sid, ['hawthorne']);
     assert.equal(back.ws.of('type').length, 0);
@@ -428,6 +431,7 @@ describe('a carrier that is away', () => {
     const away = await t.dial(p.me, 'car-1', ['other']);
     t.post();
     await t.answer('c1', 'car-1');
+    assert.deepEqual(t.store.list<{ state: string }>('deliveries' as never).map((r) => r.state), ['stored'], 'a record waits for the carrier');
     assert.deepEqual(away.ws.of('type'), [], 'the hello announced only the other host');
     const back = await t.dial(p.me, 'car-1', ['hawthorne', 'other']);
     assert.equal(back.ws.of('type').length, 1);
@@ -536,16 +540,25 @@ describe('an inbox that no carrier is paired with', () => {
     assert.equal(store.list('deliveries' as never).length, 0);
   });
 
-  it('lists a spawner row as before: no passkey key, and no type frame goes to a spawner that is not a carrier', async () => {
+  it('lists a spawner row as before: no passkey key, and an answer cannot name a spawner that is not a carrier', async () => {
     const t = await rig();
+    const c = await t.carrier();
     const p = await t.pair('plain spawner', ['hawthorne'], false);
-    const c = await t.dial(p.me, 'sp-1', ['hawthorne'], { capabilities: ['resume'] });
-    assert.equal(c.ws.of('type').length, 0);
-    assert.equal(c.ws.closed, undefined);
+    const plain = await t.dial(p.me, 'sp-1', ['hawthorne'], { capabilities: ['resume'] });
+    assert.equal(plain.ws.of('type').length, 0);
+    assert.equal(plain.ws.closed, undefined);
     const row = t.inbox.spawners.list().find((s) => s.id === 'sp-1');
     assert.ok(row, 'the row is listed');
     assert.equal('passkey' in row, false);
-    assert.throws(() => t.post(), (e: unknown) => e instanceof InboxError && e.status === 400);
-    assert.equal(t.store.list('deliveries' as never).length, 0);
+    t.post();
+    await assert.rejects(t.answer('c1', 'sp-1'), (e: unknown) => e instanceof InboxError && e.status === 400 && /sp-1/.test(e.message));
+    assert.equal(t.store.list('deliveries' as never).length, 0, 'the refused answer made no record');
+    assert.deepEqual(plain.ws.of('type'), [], 'the plain spawner got no frame');
+    await t.answer('c1', c.sid);
+    const records = t.store.list<{ spawner: string; state: string }>('deliveries' as never);
+    assert.equal(records.length, 1, 'the accepted answer made one record');
+    assert.equal(records[0]!.spawner, c.sid);
+    assert.equal(c.ws.of('type').length, 1, 'the carrier got its frame');
+    assert.deepEqual(plain.ws.of('type'), [], 'and the plain spawner still got none');
   });
 });
