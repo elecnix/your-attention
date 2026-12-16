@@ -11,7 +11,7 @@ import { describe, it } from 'node:test';
 import { runCli, serveForTest } from './harness.ts';
 
 describe('the outbox from the command line', () => {
-  for (const [what, status, type, body] of [['a sign-in page', 200, 'text/html', '<html>Sign in to the network</html>'], ['a JSON null', 200, 'application/json', 'null'], ['a JSON null with a 500', 500, 'application/json', 'null']] as const) it(`says so in a sentence when the address answers ${what}`, async () => {
+  for (const [what, status, type, body] of [['a sign-in page', 200, 'text/html', '<html>Sign in to the network</html>'], ['a JSON null', 200, 'application/json', 'null'], ['an entry with no id', 200, 'application/json', '{"entries":[{}]}'], ['a JSON null with a 500', 500, 'application/json', 'null']] as const) it(`says so in a sentence when the address answers ${what}`, async () => {
     // A sign-in portal or a proxy in front of the address, which answers every request with its own body.
     const portal = http.createServer((_req, res) => { res.writeHead(status, { 'content-type': type }); res.end(body); });
     await new Promise<void>((resolve) => { portal.listen(0, '127.0.0.1', resolve); });

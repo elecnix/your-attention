@@ -819,7 +819,8 @@ switch (command) {
     if (sub === 'list') {
       const { entries } = await ownerCall<{ entries?: OutboxEntry[] }>('/v1/outbox', 'GET');
       // A proxy or a sign-in portal can answer 200 with a page of its own, which lists no entries.
-      if (!Array.isArray(entries)) fail('The inbox answered without a list of outbox entries. Check that the address in owner.json is your inbox, with `your-attention status`.');
+      const entry = (e: unknown): boolean => !!e && typeof e === 'object' && ['kind', 'id', 'agent', 'title', 'liveness'].every((k) => typeof (e as Record<string, unknown>)[k] === 'string');
+      if (!Array.isArray(entries) || !entries.every(entry)) fail('The inbox answered without a list of outbox entries. Check that the address in owner.json is your inbox, with `your-attention status`.');
       if (values.json) { console.log(JSON.stringify(entries, null, 2)); break; }
       if (!entries.length) { console.log('The outbox is empty: a session acknowledged everything you sent.'); break; }
       // Each column is as wide as its widest value, so the titles line up.

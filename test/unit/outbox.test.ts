@@ -39,6 +39,14 @@ describe('the outbox list', () => {
     assert.deepEqual(list.map((e) => [e.kind, e.id, e.liveness]), [['answer', 'c1', 'connected'], ['message', sent.id, 'connected']]);
   });
 
+  it('reads a target with only a consultation open as gone, and its message as held', async () => {
+    const { inbox, agent, owner, sent } = await messageToEndedRun();
+    // A consultation connects as the same agent id with deliver=off and never takes the agent's work.
+    inbox.connect(agent, 'run-1', () => {}, 'c1', { deliverOff: true });
+    assert.deepEqual(inbox.outbox(owner).map((e) => e.liveness), ['gone']);
+    assert.ok(inbox.summaryState().sent.find((m) => m.id === sent.id)?.held);
+  });
+
   it('marks a target succeeded when a live run of its series exists', async () => {
     const { inbox, sent, owner } = await messageToEndedRun();
     // A run of the same series under another credential takes nothing, so the message stays held for the owner.
@@ -104,7 +112,7 @@ describe('a message no session will read', () => {
   });
 
   it('is in the state the page reads, marked held, and the broom clears it', async () => {
-    const { inbox, owner, sent } = await messageToEndedRun();
+    const { inbox, owner, sent, clock } = await messageToEndedRun();
     const state = inbox.summaryState();
     const shown = state.sent.find((m) => m.id === sent.id);
     assert.ok(shown?.held, 'the page marks it');
@@ -112,8 +120,11 @@ describe('a message no session will read', () => {
     const queue = buildQueue(state, 'none');
     assert.deepEqual(queue.outboxMessages.map((m: { id: string }) => m.id), [sent.id]);
     assert.deepEqual(queue.heldMessages.map((m: { id: string }) => m.id), [sent.id]);
+    // A minute later than the send, so a close that kept the send's time would fail.
+    clock.advance(60_000);
+    const at = clock.now();
     assert.deepEqual(inbox.archive(owner, ['held']), { archived: 1 });
-    assert.deepEqual(inbox.sent(sent.id)?.closed, { kind: 'cleared', outcome: HELD_CLEARED_REASON, at: inbox.sent(sent.id)?.closed?.at });
+    assert.deepEqual(inbox.sent(sent.id)?.closed, { kind: 'cleared', outcome: HELD_CLEARED_REASON, at });
     assert.equal(typeof inbox.sent(sent.id)?.archivedAt, 'number');
     assert.equal(inbox.summaryState().sent.some((m) => m.id === sent.id), false);
   });
@@ -130,14 +141,15 @@ describe('a message no session will read', () => {
 
 describe('forwarding an outbox entry', () => {
   it('sends a held message to a live agent and closes the original as forwarded', async () => {
-    const { inbox, agent, owner, sent } = await messageToEndedRun();
+    const { inbox, agent, owner, sent, clock } = await messageToEndedRun();
+    clock.advance(60_000);
     const heard: AgentEvent[] = [];
     inbox.connect(agent, 'first-mate', (e) => heard.push(e));
     const copy = await inbox.outboxForward(owner, sent.id, { to: 'first-mate' });
     assert.equal(copy.agent, 'first-mate');
     assert.equal(copy.card.title, 'Rerun the report with the new filter');
     assert.ok(heard.some((e) => e.type === 'card' && e.id === copy.id));
-    assert.deepEqual(inbox.sent(sent.id)?.closed, { kind: 'forwarded', outcome: 'Forwarded to first-mate', at: inbox.sent(sent.id)?.closed?.at });
+    assert.deepEqual(inbox.sent(sent.id)?.closed, { kind: 'forwarded', outcome: 'Forwarded to first-mate', at: clock.now() });
     // The original leaves the outbox, and the copy waits there for first-mate to acknowledge it.
     assert.deepEqual(inbox.outbox(owner).map((e) => [e.id, e.liveness]), [[copy.id, 'connected']]);
   });
@@ -177,9 +189,10 @@ describe('forwarding an outbox entry', () => {
 
 describe('handling an outbox entry', () => {
   it('records the outcome on a message, which then leaves the outbox for Sent', async () => {
-    const { inbox, owner, sent } = await messageToEndedRun();
+    const { inbox, owner, sent, clock } = await messageToEndedRun();
+    clock.advance(60_000);
     inbox.outboxHandle(owner, sent.id, { outcome: 'Reran it myself.' });
-    assert.deepEqual(inbox.sent(sent.id)?.closed, { kind: 'cleared', outcome: 'Reran it myself.', at: inbox.sent(sent.id)?.closed?.at });
+    assert.deepEqual(inbox.sent(sent.id)?.closed, { kind: 'cleared', outcome: 'Reran it myself.', at: clock.now() });
     // A handle sets closed while readAt stays null, and the entry still leaves the outbox.
     assert.equal(inbox.sent(sent.id)?.readAt, null);
     assert.deepEqual(inbox.outbox(owner), []);
