@@ -38,6 +38,7 @@ const LIST: [name: string, syntax: string, summary: string][] = [
   ['open', 'open [--link] [--qr] [--with-key] [--style half|blocks|ascii]', 'open the inbox page signed in, or print a one-time sign-in link and its code'],
   ['tui', 'tui [--mono] [--ascii]', 'answer cards full screen in this terminal, with the keyboard and mouse'],
   ['clear', 'clear', 'clear the cards you answered or that closed; search still finds them'],
+  ['archive', 'archive --states read,closed,held', 'clear the cards in these states as the owner; held closes the answers\nno session will read'],
   ['reset', 'reset --yes', 'remove every card, answer and file; tokens and templates stay'],
   ['login-url', 'login-url [--qr] [--with-key] [--style half|blocks|ascii]', 'print a sign-in link that works once, like open --link'],
   ['login', 'login', "keep the key of a sealed inbox beside this machine's pairing: paste its full address, which ends with #k=, at the prompt"],
@@ -97,6 +98,7 @@ const OPTIONS: Record<string, [string, string][]> = {
   ],
   tui: [['--mono', 'draw without colors, like NO_COLOR=1'], ['--ascii', 'draw the borders and marks with ASCII characters only']],
   clear: [],
+  archive: [['--states LIST', 'the states to clear: closed, answered, delivered, read, and held for an answer no session will read']],
   reset: [['--yes', 'confirm the reset, which cannot be undone']],
   'login-url': [
     ['--qr', 'draw the link as a QR code, then print the address it encodes and when the link stops working'],

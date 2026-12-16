@@ -3,7 +3,7 @@
 // object rebuilds each connection from the socket's attachment when it wakes.
 import { COOKIE, createHandler, originParam } from '../core/http.ts';
 import { workerBuild } from './build.ts';
-import { Inbox, connectionOrigin } from '../core/inbox.ts';
+import { Inbox, connectionOrigin, validSeries } from '../core/inbox.ts';
 import { pinKeyError, type PinKey } from '../core/pin.ts';
 import { agentSocket, frameBudget, pageSocket, type AgentSocket } from '../core/socket.ts';
 import { spawnerSocket, type SpawnerSocket } from '../core/spawners.ts';
@@ -38,6 +38,8 @@ interface SocketAttachment {
   deliver?: 'off' | undefined;
   /** Where the session runs, so presence keeps the name and the pane across a wake. */
   origin?: PresenceOrigin;
+  /** The series of the run, which takes the cards of a run of the same series that has gone. */
+  series?: string | undefined;
   /** When the socket opened, the start of its heartbeat clock until its first ping. */
   connectedAt?: number;
   /** The last ping the object answered itself, in epoch milliseconds. The platform's pong timestamp may
@@ -286,7 +288,7 @@ export class InboxObject {
       this.sockets.set(ws, conn);
       return conn;
     }
-    const conn = agentSocket(this.inbox, a.agent, { send: (t) => ws.send(t), close: (c, r) => ws.close(c, r) }, caller, a.instance, { resumed, channelOff: a.channel === 'off', origin: a.origin, deliverOff: a.deliver === 'off' });
+    const conn = agentSocket(this.inbox, a.agent, { send: (t) => ws.send(t), close: (c, r) => ws.close(c, r) }, caller, a.instance, { resumed, channelOff: a.channel === 'off', origin: a.origin, deliverOff: a.deliver === 'off', ...(a.series ? { series: a.series } : {}) });
     this.sockets.set(ws, conn);
     return conn;
   }
@@ -521,11 +523,13 @@ export class InboxObject {
       // Closing an active socket is a denial of service on the agent that holds it, and what it would lose is only
       // a link: the answers it missed are in storage.
       if (this.socketsOf('agent').length >= MAX_AGENT_SOCKETS) return new Response('too many open sockets', { status: 503 });
+      const series = url.searchParams.get('series') ?? undefined;
+      if (series !== undefined && !validSeries(series)) return new Response('series must be 1 to 64 letters, digits, dashes or underscores', { status: 400 });
       const pair = new WebSocketPair();
       const server = pair[1];
       this.ctx.acceptWebSocket(server, ['agent']);
       const origin = connectionOrigin(originParam(url));
-      server.serializeAttachment({ agent, instance: url.searchParams.get('instance') ?? undefined, channel: url.searchParams.get('channel') === 'off' ? 'off' : undefined, deliver: url.searchParams.get('deliver') === 'off' ? 'off' : undefined, ...(origin ? { origin } : {}), token: token?.id, role: token?.role, connectedAt: Date.now() } satisfies SocketAttachment);
+      server.serializeAttachment({ agent, instance: url.searchParams.get('instance') ?? undefined, channel: url.searchParams.get('channel') === 'off' ? 'off' : undefined, deliver: url.searchParams.get('deliver') === 'off' ? 'off' : undefined, ...(origin ? { origin } : {}), ...(series ? { series } : {}), token: token?.id, role: token?.role, connectedAt: Date.now() } satisfies SocketAttachment);
       this.attach(server);
       await this.schedule();
       return new Response(null, { status: 101, webSocket: pair[0] });

@@ -30,7 +30,7 @@ import { spawnerSocket } from '../core/spawners.ts';
 import { builtinTyping } from './typing.ts';
 import { guardUpgrade } from './upgrade-socket.ts';
 import { WebSocketServer } from 'ws';
-import { Inbox } from '../core/inbox.ts';
+import { Inbox, validSeries } from '../core/inbox.ts';
 import { focusHerdrPane, focusSessionLink } from '../integrations/herdr/focus.ts';
 import { notifies } from '../../web/queue.js';
 import { homeDir, writePrivate } from './home.ts';
@@ -287,8 +287,10 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
       if (t.role === 'spawner') { socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return; }
       caller = { token: t.id, role: t.role };
     }
+    const series = u.searchParams.get('series') ?? undefined;
+    if (series !== undefined && !validSeries(series)) { socket.end('HTTP/1.1 400 Bad Request\r\n\r\n'); return; }
     wss.handleUpgrade(req, socket, head, (ws) => {
-      const wire = { resumed: false, channelOff: u.searchParams.get('channel') === 'off', origin: originParam(u), deliverOff: u.searchParams.get('deliver') === 'off' };
+      const wire = { resumed: false, channelOff: u.searchParams.get('channel') === 'off', origin: originParam(u), deliverOff: u.searchParams.get('deliver') === 'off', ...(series ? { series } : {}) };
       const conn = agentSocket(inbox, agent, { send: (t) => ws.send(t), close: (c, r) => ws.close(c, r) }, caller, u.searchParams.get('instance') ?? undefined, wire);
       // A connection that misses a heartbeat is gone, and presence follows within seconds.
       let alive = true;

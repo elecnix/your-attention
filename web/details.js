@@ -54,7 +54,7 @@ export const ownLinkIds = (here, ...texts) => [...new Set(texts.filter(Boolean).
 // answered in the terminal, where the person did answer, only somewhere else. A card still waiting shows nothing: an
 // unmarked link is a live question, and a marker on every open link would hide the ones that ended.
 const TAKEN_BACK = new Set(['retracted', 'self-answered', 'resolved']);
-const ENDED = { dismissed: ['dismissed', 'Dismissed'], expired: ['expired', 'Expired'], returned: ['sent back', 'Sent back to its agent'] };
+const ENDED = { dismissed: ['dismissed', 'Dismissed'], expired: ['expired', 'Expired'], returned: ['sent back', 'Sent back to its agent'], cleared: ['cleared', 'Cleared: no session read the answer'] };
 const when = (at) => (at ? ` on ${new Date(at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}` : '');
 
 /** The `{state, kind, at}` of a card in GET /v1/state, from its summary, its state and its answer, the same outcome

@@ -122,7 +122,7 @@ A fixed number of seconds cannot be guaranteed.
 
 ### DP19: An answer to an offline agent is kept, and agents can find it
 
-If the agent goes offline, the inbox stores your answer. It delivers the answer when the session resumes, or to a successor agent you pick. Where a spawner serves the session's machine, it receives a start request, and the answer goes when the session connects. When the agent retires, its card goes to its nearest living ancestor with the reason. The card shows the agent that had it before. An unclaimed answer goes to a dead-letter queue, which agents can query and claim.
+If the agent goes offline, the inbox stores your answer. It delivers the answer when the session resumes, or to a successor agent you pick. Where a spawner serves the session's machine, it receives a start request, and the answer goes when the session connects. When the agent retires, its card goes to its nearest living ancestor with the reason. A recurring job gives each run the same series, and the next run of that job takes the cards of a run that has gone, when the same credential posted them. The card shows the agent that had it before. An unclaimed answer goes to a dead-letter queue, which agents can query and claim. You can clear an answer that no session will read. A cleared card closes, so no later run takes it, and only your own credential clears one.
 
 Agents crash and sessions end. Your effort should outlast them, and a new session should be able to pick up what an old one missed.
 
@@ -149,6 +149,8 @@ A card that changes without a trace confuses you, and the presentation should be
 ### DP23: Answered cards go to an outbox, then to sent
 
 When you answer a card, it leaves the queue and goes to the outbox. It moves to the sent list, newest first, once the model has read your answer. You can open a card in either list to read or change your answer.
+
+The outbox keeps an answer that no session will read, with the not-connected mark, until a session takes it or you clear it.
 
 The top of the queue is for what needs you next, and the outbox shows what has not gone through yet. A card you hand to another agent joins the sent list at once, because that agent receives your answer and the card waits on it rather than on you. The card keeps its own state. You open it there to read the move, and to answer it late or hand it back. Its agent closing it leaves the view where it is.
 

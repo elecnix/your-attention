@@ -65,7 +65,7 @@ test('the broom is the one clear control: its tip counts what it clears, and the
   expect(await broom.getAttribute('title')).toBeNull();
   const body = page.waitForRequest((r) => r.url().endsWith('/v1/archive') && r.method() === 'POST');
   await broom.click();
-  expect((await body).postDataJSON()).toEqual({ states: ['read', 'closed'] });
+  expect((await body).postDataJSON()).toEqual({ states: ['read', 'closed', 'held'] });
   await expect(queue(page).locator('.q', { hasText: 'Answered and read' })).toHaveCount(0);
   await expect(queue(page).locator('.q', { hasText: 'Retracted' })).toHaveCount(0);
   await expect(queue(page).locator('.q', { hasText: 'Answered, not read yet' })).toBeVisible();

@@ -6,7 +6,7 @@ import { shortHostName } from './spawners.ts';
 import { fileLinkPaths, folderFilePath } from './file-links.ts';
 import { parseSessionLink } from './session-link.ts';
 import type { FailurePolicy, HookName, ScreenMode, Verdict } from './hooks.ts';
-import { attachmentType, Inbox, InboxError, MAX_ATTACHMENT_BYTES, publicCard, publicPresence, type Caller, type PushInput, type SearchFilters } from './inbox.ts';
+import { attachmentType, Inbox, InboxError, MAX_ATTACHMENT_BYTES, publicCard, publicPresence, seriesOf, type Caller, type PushInput, type SearchFilters } from './inbox.ts';
 import { UNLOCK_HEADER, UNLOCK_IDLE_MS, pinKeyError, validKey, type PinKey } from './pin.ts';
 import { PasskeyError, type Registration } from './passkey.ts';
 import { KeyNeeded, parseInboxKey } from './store-seal.ts';
@@ -598,7 +598,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       let wake: () => void = () => {};
       const woken = new Promise<void>((r) => { wake = r; });
       const channelOff = url.searchParams.get('channel') === 'off';
-      const disconnect = inbox.connect(me, agent, (ev) => { if (ev.type !== 'hello') { events.push(ev); wake(); } }, url.searchParams.get('instance') ?? undefined, { channelOff, origin: originParam(url), deliverOff: url.searchParams.get('deliver') === 'off' });
+      const disconnect = inbox.connect(me, agent, (ev) => { if (ev.type !== 'hello') { events.push(ev); wake(); } }, url.searchParams.get('instance') ?? undefined, { channelOff, origin: originParam(url), deliverOff: url.searchParams.get('deliver') === 'off', series: url.searchParams.get('series') ?? undefined });
       let timer: ReturnType<typeof setTimeout> | undefined;
       // A client that drops its connection ends the wait at once, so the inbox lets go of its subscriber and its timer.
       const gone = req.signal.aborted ? Promise.resolve() : new Promise<void>((r) => req.signal.addEventListener('abort', () => r(), { once: true }));
@@ -615,7 +615,9 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     if (method === 'GET' && a === 'stream') {
       const agent = url.searchParams.get('agent');
       if (!agent) return json({ error: 'agent is required' }, 400);
-      return eventStream((send) => inbox.connect(me, agent, (ev) => send(ev.type, ev), url.searchParams.get('instance') ?? undefined, { channelOff: url.searchParams.get('channel') === 'off', origin: originParam(url), deliverOff: url.searchParams.get('deliver') === 'off' }), heartbeatMs);
+      // A series that is not a name is refused before the stream opens, so the client reads a 400 and not a closed stream.
+      const series = seriesOf(url.searchParams.get('series') ?? undefined);
+      return eventStream((send) => inbox.connect(me, agent, (ev) => send(ev.type, ev), url.searchParams.get('instance') ?? undefined, { channelOff: url.searchParams.get('channel') === 'off', origin: originParam(url), deliverOff: url.searchParams.get('deliver') === 'off', series }), heartbeatMs);
     }
     if (method === 'GET' && a === 'search') {
       const q = url.searchParams.get('q') ?? '';

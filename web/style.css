@@ -289,6 +289,10 @@
   button[data-tip], a[data-tip] { position: relative; }
   /* A tap would leave the bubble drawn, so a touch screen shows none, and the aria-label names the control there. */
   @media (hover: none) { .ico:hover::after, .ico:focus-visible::after, button[data-tip]:hover::after, button[data-tip]:focus-visible::after, a[data-tip]:hover::after, a[data-tip]:focus-visible::after, .agent-dot[data-tip]:hover::after { content: none; } }
+  /* A queue row's state icon and the broom sit at the right edge of the queue, so their tips open leftward from that edge,
+     in the dark panel tip the bar's buttons use,
+     and wrap, which keeps a long one, such as the tip of an answer nobody will read, inside the window. */
+  .q .ico.s:hover::after, .q .ico.s:focus-visible::after, .clear-sent[data-tip]:hover::after, .clear-sent[data-tip]:focus-visible::after { left: auto; right: 0; transform: none; white-space: normal; background: var(--panel); color: var(--muted); border: 1px solid var(--line); text-align: left; width: max-content; max-width: min(260px, 70vw); }
   .skip-tip-box { display: contents; }
   .q .ico:hover::after { left: auto; right: 0; transform: none; }
   .collapse { overflow: hidden; transition: max-height .6s ease, opacity .6s ease; }
