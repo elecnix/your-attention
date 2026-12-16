@@ -2,10 +2,11 @@
 // with the liveness of each target, forwards an entry to a live agent, or marks it handled with an outcome. A message to
 // an agent is held as an answer is, and the next run of a series takes it under the same credential (issue #625).
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { describe, it } from 'node:test';
 import { HELD_CLEARED_REASON, InboxError, MAX_HANDLED_OUTCOME_CHARS, ORPHAN_MS, PRESENCE_GRACE_MS } from '../../src/core/inbox.ts';
 import type { AgentEvent } from '../../src/core/types.ts';
-import { buildQueue, messageMark, searchCount } from '../../web/queue.js';
+import { buildQueue, CLOSED_LABEL, closedIcon, messageMark, searchCount } from '../../web/queue.js';
 import { httpInbox, setup } from './fixture.ts';
 
 const other = { token: 'tb', role: 'agent' as const };
@@ -246,6 +247,20 @@ describe('the outbox routes', () => {
     const handled = await call('POST', `/v1/outbox/${second.id}/handle`, { token: owner, body: { outcome: 'Done.' } });
     assert.equal(handled.status, 200);
     assert.equal(inbox.sent(second.id)?.closed?.kind, 'cleared');
+  });
+});
+
+describe('the icon of a closed row', () => {
+  it('names a glyph the page has for every close kind, a forward included', () => {
+    // env.js reads the window, so the test reads the names of its icons from the source.
+    const env = fs.readFileSync(new URL('../../web/env.js', import.meta.url), 'utf8');
+    const block = env.slice(env.indexOf('export const ICONS = {'), env.indexOf('\n};', env.indexOf('export const ICONS = {')));
+    const ICONS = new Set([...block.matchAll(/^  '?([\w-]+)'?:/gm)].map((m) => m[1]));
+    // Every kind the page labels, so the next new kind fails here until it has a glyph.
+    for (const kind of Object.keys(CLOSED_LABEL)) {
+      assert.ok(ICONS.has(closedIcon({ kind })), `${kind} draws ${closedIcon({ kind })}`);
+    }
+    assert.equal(closedIcon({ kind: 'forwarded' }), 'forward');
   });
 });
 

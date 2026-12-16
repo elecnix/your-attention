@@ -51,3 +51,16 @@ test('a message nobody will read shows in the Outbox, and a handled one moves to
   await expect(page.locator(`.q[data-message="${handled.id}"]`)).toHaveCount(0);
   await expect(page.locator('.q.message', { hasText: 'Read the new style guide' })).toBeVisible();
 });
+
+test('a card the owner forwarded from the outbox shows the forward glyph in Sent, as a forwarded message does', async ({ page }) => {
+  const core = inbox.server.inbox;
+  await inbox.agent.post({ id: 'fwd-card', agent: 'claude:fwd-run', title: 'Which filter for the nightly report?' });
+  await core.answer('fwd-card', { comment: 'The CI one.' });
+  await core.outboxForward(owner, 'fwd-card', { to: 'first-mate' });
+  await inbox.open(page);
+  const row = page.locator('.q', { hasText: 'Which filter for the nightly report?' }).filter({ has: page.locator('.handled') });
+  await expect(row.locator('.handled')).toHaveText('Forwarded to first-mate');
+  // The forward glyph, not the circle a kind without an icon falls back to.
+  const drawn = await row.locator('.ico.s svg path').evaluateAll((ps) => ps.map((p) => p.getAttribute('d')));
+  expect(drawn).toEqual(['m15 17 5-5-5-5', 'M4 18v-2a4 4 0 0 1 4-4h12']);
+});

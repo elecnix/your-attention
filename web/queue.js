@@ -32,12 +32,17 @@ export function closedTip(closed) {
   return CLOSED_LABEL[closed.kind];
 }
 
+/** The icon of a closed row, card or message, one per close kind: the kind's own icon, or for a kind that names none,
+ * the glyph a link to such a card draws. */
+const CLOSED_ICON = { forwarded: 'forward', expired: 'link-expired', returned: 'link-taken-back' };
+export const closedIcon = (closed) => CLOSED_ICON[closed.kind] ?? closed.kind;
+
 /** The icon and tip of a message the person sent, from `state.sent`: the not-connected icon for one no session will read,
  * the close's own icon for one the owner forwarded or cleared, and nothing for one still on its way. A message can't be
  * claimed, so only a later run of its target's series takes it. */
 export function messageMark(m) {
   if (!m) return undefined;
-  if (m.closed) return [m.closed.kind === 'forwarded' ? 'forward' : 'cleared', closedTip(m.closed)];
+  if (m.closed) return [closedIcon(m.closed), closedTip(m.closed)];
   if (!m.held) return undefined;
   return ['not-connected', m.series
     ? 'No session is waiting for this message. A later run of its series can still take it.'

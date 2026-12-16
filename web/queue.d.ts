@@ -31,6 +31,8 @@ export function broomTip(cards: number, held: number, messages?: number, closedM
 export function closedTip(closed: { kind: string; outcome?: string }): string;
 /** A message the person sent, as `state.sent` carries it. */
 export interface SentMessage { id: string; agent: string; title: string; sentAt: number; deliveredAt?: number; series?: string; held?: { at: number; why: string }; closed?: { kind: string; outcome?: string; at: number }; movedFrom?: { from: string; to: string; at: number; why: string }[] }
+/** The icon of a closed card or message: the close kind's own, and `forward` for a forward. */
+export function closedIcon(closed: { kind: string }): string;
 /** The icon and tip of a message the person sent, or undefined for one still on its way. */
 export function messageMark(m: SentMessage | undefined): [string, string] | undefined;
 /** The line under an entry in Sent that the owner forwarded or marked handled. */
