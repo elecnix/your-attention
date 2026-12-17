@@ -71,12 +71,14 @@ export function terminalSource(c: Card, cards: CardSummary[], online: string[] =
 }
 
 /**
- * The agents a guidance card lists: those online now, and each agent the person unticked that has since gone offline, so
- * the choice stays on screen and can be undone.
+ * The agents a guidance card lists: those online now, and each agent the person has unticked that has since gone offline,
+ * so the choice stays on screen and can be changed again. `unticked` remembers them, since ticking one back must not drop
+ * it from the list and from the answer.
  */
-export function listedAgents(s: Pick<InboxState, 'presence'>, picked: Record<string, boolean> = {}): string[] {
+export function listedAgents(s: Pick<InboxState, 'presence'>, picked: Record<string, boolean> = {}, unticked: Set<string> = new Set()): string[] {
   const online = onlineAgents(s);
-  return [...online, ...Object.keys(picked).filter((a) => picked[a] === false && !online.includes(a)).sort()];
+  for (const a of Object.keys(picked)) if (picked[a] === false) unticked.add(a);
+  return [...online, ...[...unticked].filter((a) => !online.includes(a)).sort()];
 }
 
 /** The agents online now, as a guidance card lists them. */
@@ -95,6 +97,8 @@ export class CardView {
   earlier: { card: Card; answer?: Answer | undefined } | undefined;
   readonly host: CardViewHost;
   readonly store = new FormStore();
+  /** The agents the person unticked on a guidance card, kept while the card is open. */
+  readonly unticked = new Set<string>();
   readonly ui = new Map<string, unknown>();
   readonly errors = new Map<string, string>();
   /** The public key of each secret field on the card, by field name, as the last draw found them. */
@@ -419,7 +423,7 @@ export class CardView {
       doc.para([{ text: `The agent already holds ${sanitize(r.secret.name)} from "${sanitize(from)}" until ${time(r.secret.expiresAt)}: a value you send here replaces it.`, style: st.warn }]);
     }
 
-    const result = parse(terminalSource(card.bodyFallback ? { ...card, body: card.bodyFallback.body } : card, s.cards, listedAgents(s, (this.store.get('broadcast', 'agents') ?? {}) as Record<string, boolean>), s.presence));
+    const result = parse(terminalSource(card.bodyFallback ? { ...card, body: card.bodyFallback.body } : card, s.cards, listedAgents(s, (this.store.get('broadcast', 'agents') ?? {}) as Record<string, boolean>, this.unticked), s.presence));
     if (!result) { inboxParts(); doc.para([{ text: 'Loading the form…', style: st.dim }]); }
     else {
       this.renderer = new BodyRenderer(doc, ctx);

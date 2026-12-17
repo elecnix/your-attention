@@ -395,6 +395,16 @@ describe('a guidance card', () => {
     assert.doesNotMatch(shown, /ripe-snake-11: the task \(/);
   });
 
+  it('keeps a re-ticked offline agent listed and ticked at the next draw', () => {
+    const presence: InboxState['presence'] = { s1: { agent: 's1', online: true, lastSeen: 0 }, s2: { agent: 's2', online: false, lastSeen: 0 } };
+    const { view, text, s } = draw(proposal, presence);
+    view.store.set('broadcast', 'agents', { s1: true, s2: false });
+    text();
+    view.store.set('broadcast', 'agents', { s1: true, s2: true });
+    assert.match(text(), /s2 \(offline\)/, 's2 is still listed after it is ticked again');
+    assert.deepEqual(listedAgents(s, { s1: true, s2: true }, view.unticked), ['s1', 's2']);
+  });
+
   it('has a comment field, Skip for now, and sends the comment with the answer', () => {
     const { view, text } = draw();
     assert.match(text(), /Comment[\s\S]*\[ Approve and send \][\s\S]*\[ Reject \][\s\S]*\[ Skip for now \]/);

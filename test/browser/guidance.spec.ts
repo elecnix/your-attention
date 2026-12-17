@@ -177,6 +177,27 @@ test('unticking every agent, then taking one offline, keeps its row listed as of
   live[0]!.stop();
 });
 
+test('a re-ticked offline agent is still listed and named in the answer after the next render', async ({ page }) => {
+  const live = ['s-r-a', 's-r-b', 's-r-c'].map((a) => inbox.listen(a));
+  const presence = async () => ((await inbox.state()) as unknown as { presence: Record<string, { online: boolean }> }).presence;
+  await expect.poll(async () => Object.entries(await presence()).filter(([a, p]) => a.startsWith('s-r-') && p.online).length).toBe(3);
+  const card = await inbox.agent.proposeGuidance('Always attach a screenshot.', { message: 'Adds a rule.', agent: 's-r-c' });
+  await inbox.open(page);
+  const row = (a: string) => page.locator('.broadcast .agent', { hasText: a });
+  await row('s-r-a').locator('input[type=checkbox]').uncheck();
+  await row('s-r-b').locator('input[type=checkbox]').uncheck();
+  live[0]!.stop();
+  await expect(row('s-r-a')).toContainText('(offline)');
+  await row('s-r-a').locator('input[type=checkbox]').check();
+  await page.getByLabel('Wake idle sessions to send this now').check();
+  await expect(row('s-r-a')).toContainText('(offline)');
+  await expect(row('s-r-a').locator('input[type=checkbox]')).toBeChecked();
+  await page.getByRole('button', { name: 'Approve and send' }).click();
+  await expect.poll(async () => ((await inbox.state()).answers[card.id]?.values['agents'] as string[] | undefined)?.slice().sort()).toEqual(['s-r-a', 's-r-c']);
+  live[1]!.stop();
+  live[2]!.stop();
+});
+
 test('one checkbox sets whether the update wakes idle sessions: unchecked by default, and its label says what unchecked means', async ({ page }) => {
   inbox.listen('s-wake');
   const presence = async () => ((await inbox.state()) as unknown as { presence: Record<string, { online: boolean }> }).presence;

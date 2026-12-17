@@ -1858,12 +1858,12 @@ export function BroadcastForm({ card, cards = [], presence = {}, guidance, onDon
   const [allOn, setAllOn] = React.useState(true);
   const [flipped, setFlipped] = React.useState(() => new Set());
   const ticked = (a) => allOn !== flipped.has(a);
-  // An agent the person unticked stays in the list after it goes offline, unticked and marked offline, so the choice stays
-  // on screen and can be undone. `declined` remembers each agent the person has unticked and not ticked again, whatever
-  // mode the boxes are in. Ticking it again drops the row, since an agent that left and is ticked has nothing to show.
-  const declined = React.useRef(new Set());
-  const listed = [...online, ...[...declined.current].filter((a) => !online.includes(a)).sort()];
-  for (const a of listed) (ticked(a) ? declined.current.delete(a) : declined.current.add(a));
+  // An agent the person made a choice about stays in the list after it goes offline, marked offline, so the choice stays
+  // on screen and can be changed again. `chosen` keeps every such agent for as long as the card is open: ticking one back
+  // must not drop its row, or the next render would leave it out of the answer while the person saw it ticked.
+  const [chosen, setChosen] = React.useState(() => new Set());
+  const choose = (agents) => setChosen((was) => new Set([...was, ...agents]));
+  const listed = [...online, ...[...chosen].filter((a) => !online.includes(a)).sort()];
   const picked = listed.filter(ticked);
   // Every listed agent ticked is the answer of everyone the inbox knows, offline ones included, so it names none.
   const allTicked = picked.length === listed.length;
@@ -1871,6 +1871,7 @@ export function BroadcastForm({ card, cards = [], presence = {}, guidance, onDon
   const toggle = (a) => {
     const n = new Set(flipped);
     n.has(a) ? n.delete(a) : n.add(a);
+    choose([a]);
     const count = listed.filter((x) => allOn !== n.has(x)).length;
     if (count === 0 || count === listed.length) { setAllOn(count > 0); setFlipped(new Set()); } else setFlipped(n);
   };
@@ -1943,7 +1944,7 @@ export function BroadcastForm({ card, cards = [], presence = {}, guidance, onDon
     h('fieldset', { className: 'agents' },
       h('legend', null, `Send to ${online.length} online agent${online.length === 1 ? '' : 's'}`),
       listed.length > 1 && h('label', { className: 'all' },
-        h('input', { type: 'checkbox', ref: allRef, checked: picked.length === listed.length, onChange: () => { setAllOn(picked.length < listed.length); setFlipped(new Set()); } }), 'All agents'),
+        h('input', { type: 'checkbox', ref: allRef, checked: picked.length === listed.length, onChange: () => { choose(listed); setAllOn(picked.length < listed.length); setFlipped(new Set()); } }), 'All agents'),
       listed.map((a) => {
         const pane = paneOf(a);
         return h('div', { key: a, className: 'agent' },

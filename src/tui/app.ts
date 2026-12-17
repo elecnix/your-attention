@@ -156,7 +156,7 @@ export async function runTui(opts: TuiOptions): Promise<number> {
       const picked = (view.store.get('broadcast', 'agents') ?? {}) as Record<string, boolean>;
       const comment = String(view.store.get('broadcast', 'comment') ?? '').trim();
       const wake = ((view.store.get('broadcast', 'wake') ?? {}) as Record<string, boolean>)['wake'] === true;
-      const listed = m.state ? listedAgents(m.state, picked) : [];
+      const listed = m.state ? listedAgents(m.state, picked, view.unticked) : [];
       const ticked = listed.filter((a) => picked[a] ?? true);
       // Every listed agent ticked is the answer of everyone the inbox knows, offline ones included, so it names none.
       // An agent the person unticked stays listed, even after it goes offline, so it is never ticked here.
