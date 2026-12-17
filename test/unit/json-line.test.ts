@@ -12,6 +12,10 @@ describe('jsonLine', () => {
     assert.equal(JSON.stringify(JSON.parse(line)), JSON.stringify(value));
   });
 
+  it('returns a string for a value JSON has no form for', () => {
+    assert.equal(jsonLine(undefined), 'null');
+  });
+
   it('passes a string through unchanged', () => {
     assert.equal(jsonLine('Posted card c1.\nKeep working.'), 'Posted card c1.\nKeep working.');
   });
