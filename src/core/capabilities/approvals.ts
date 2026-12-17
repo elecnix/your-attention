@@ -2,8 +2,9 @@
 // approval_<i> for each, and approvalResults says what became of each one.
 import { randomId } from '../crypto.ts';
 import { InboxError } from '../errors.ts';
-import { requestId, UNCERTAIN, type TypeFailure, type TypeOutcome } from '../typing.ts';
-import type { Answer, Approval, ApprovalPlace, ApprovalResult, Card, NewCard, Origin } from '../types.ts';
+import { isSealed } from '../sealed.ts';
+import { claimOf, EXPIRED_AT_INBOX, requestId, UNCERTAIN, type TypeFailure, type TypeOutcome, type TypeResult } from '../typing.ts';
+import type { Answer, Approval, ApprovalPlace, ApprovalResult, Card, NewCard, Origin, Sealed } from '../types.ts';
 import type { Capability, Machine } from './capability.ts';
 
 export const PANE_ID = /^w[A-Za-z0-9]+:p[A-Za-z0-9]+$/;
@@ -23,14 +24,21 @@ const CHANGED = 'the card changed after you answered it: answer it again to send
  * result. */
 const CLAUSES: Record<TypeFailure, string> = {
   'no-pane': 'no pane',
-  'wrong-harness': 'the inbox could not read the input box of that pane',
+  'wrong-harness': 'the input box of that pane could not be read',
   busy: 'the input box held text',
-  error: 'the inbox could not type it',
+  error: 'it could not be typed',
   uncertain: 'it may or may not have been typed, so check the pane',
+  refused: 'the machine that types it refused the approval',
+  expired: 'it was not typed, because it never reached the machine',
 };
 
+const EXPIRED_AT_CARRIER = 'it was not typed, because its time ran out at the machine';
+
 function failure(result: { error: string; reason?: TypeFailure }): string {
-  return result.error === CHANGED ? CHANGED : CLAUSES[result.reason ?? 'error'];
+  if (result.error === CHANGED) return CHANGED;
+  // The inbox's own expiry never reached a machine. An `expired` that a carrier reports means the payload's time ran out there.
+  if (result.reason === 'expired' && result.error !== EXPIRED_AT_INBOX) return EXPIRED_AT_CARRIER;
+  return CLAUSES[result.reason ?? 'error'];
 }
 
 /** The host a card names for its panes, as a sentence says it. */
@@ -43,8 +51,16 @@ function unserved(input: NewCard, machine: Machine): string | undefined {
   return pane && `this inbox does not type into pane ${pane} on ${hostOf(origin)}: no client on that machine types approvals. Put the sentence in inline code in the card's text, so the person can copy it and type it into that pane`;
 }
 
+/** The signed approval an answer carries for approval `i`: the spawner that holds its carrier's key, and what the page
+ * sealed. Anything else is none. */
+function deliveryOf(sealed: unknown, i: number): { spawner: string; sealed: Sealed } | undefined {
+  const one = sealed && typeof sealed === 'object' ? (sealed as Record<string, unknown>)[String(i)] : undefined;
+  const { spawner, sealed: value } = (one && typeof one === 'object' ? one : {}) as { spawner?: unknown; sealed?: unknown };
+  return typeof spawner === 'string' && isSealed(value) ? { spawner, sealed: { alg: value.alg, key: value.key, iv: value.iv, data: value.data } } : undefined;
+}
+
 /** What an outcome leaves on the result of its approval. */
-function settled(held: NonNullable<ApprovalResult>, outcome: TypeOutcome, version: number): ApprovalResult {
+function settled(held: NonNullable<ApprovalResult>, outcome: TypeResult, version: number): ApprovalResult {
   const approved = held.approvedAt === undefined ? {} : { approvedAt: held.approvedAt };
   return outcome.type === 'type-sent' ? { ...approved, sentAt: outcome.at, version } : { ...approved, error: outcome.detail, reason: outcome.reason, version };
 }
@@ -126,7 +142,29 @@ export const approvals: Capability = {
     const list = clean(input.approvals, input.kind ?? 'ask');
     const describe = machine.type?.describe?.bind(machine.type);
     if (!list || !describe) return undefined;
-    return Promise.all(list.map((a) => describe(a.pane).catch(() => undefined)));
+    const origin = input.origin && typeof input.origin === 'object' ? input.origin as Origin : undefined;
+    return Promise.all(list.map((a) => describe(a.pane, origin).catch(() => undefined)));
+  },
+
+  // The answer is refused before anything runs when it turns on an approval that a carrier on another machine types and
+  // carries no signed value for it, or a value no carrier of that machine can take. The page asks for the passkey again.
+  check(card, values, context) {
+    const sender = context.machine.type;
+    const list = card.approvals;
+    if (!sender || context.by?.role !== 'owner' || card.kind === 'system' || !list?.length) return;
+    const given = context.sealed;
+    if (given !== undefined && given !== null && (typeof given !== 'object' || Array.isArray(given))) throw new InboxError(400, 'sealed must be an object with one entry for each approval: {"0": {"spawner": "...", "sealed": {...}}}');
+    if (context.answer.late || context.answer.version !== card.version || !sender.needsSealed?.(card.origin) || !sender.serves(card.origin)) return;
+    for (const key of Object.keys(given ?? {})) if (!/^\d+$/.test(key) || Number(key) >= list.length) throw new InboxError(400, `sealed.${key.slice(0, 20)} names no approval of this card`);
+    const kept = carried(card, context.before);
+    list.forEach((_, i) => {
+      const r = kept[i];
+      if (values[`approval_${i}`] !== true || (r && !('error' in r))) return;
+      const delivery = deliveryOf(given, i);
+      if (!delivery) throw new InboxError(400, `sealed.${i} is missing or is not the signed approval for approval ${i + 1}: the machine that types it takes only what the person's passkey signed. Ask for the passkey again`);
+      const why = sender.refuse?.(card.origin, delivery);
+      if (why) throw new InboxError(400, `sealed.${i} ${why}`);
+    });
   },
 
   decide(card, values, context) {
@@ -167,11 +205,14 @@ export const approvals: Capability = {
           const id = requestId(card.id, card.version, i, claim);
           let outcome: TypeOutcome;
           try {
-            outcome = await sender.type({ id, card: card.id, version: card.version, index: i, pane: a.pane, text: a.text });
+            const delivery = deliveryOf(context.sealed, i);
+            outcome = await sender.type({ id, card: card.id, version: card.version, index: i, pane: a.pane, text: a.text, ...(card.origin ? { origin: card.origin } : {}), ...(delivery ? { delivery } : {}) });
           } catch (e) {
             // A carrier reports its failures, so one that throws leaves no way to know what it typed.
             outcome = { type: 'type-failed', id, reason: 'uncertain', detail: e instanceof Error ? e.message : String(e) };
           }
+          // A carrier on another machine holds it: its report settles the claim, and the claim stays until then.
+          if (outcome.type === 'type-queued') continue;
           if (outcome.type === 'type-failed') context.log(`approval ${i + 1} of card ${card.id} not typed into pane ${a.pane}: ${outcome.reason}: ${outcome.detail}`);
           const current = answer.read();
           const held = current?.approvalResults?.[i];
@@ -195,16 +236,31 @@ export const approvals: Capability = {
     if (!carried || !answer.approvalResults?.some((r) => r && 'sendingAt' in r)) return undefined;
     const next = answer.approvalResults.map((r, i) => {
       if (!r || !('sendingAt' in r)) return r;
+      // A claim that waits for a carrier on another machine stays: its record outlives the restart, and its report comes.
+      if (r.claim && carried.waiting?.(r.claim)) return r;
       const id = requestId(card.id, r.version ?? answer.version, i, r.claim ?? '');
       // A claim with no time of approval was stored before carriers kept a journal, so the journal's silence says nothing.
-      const unheard: TypeOutcome = r.approvedAt === undefined
+      const unheard: TypeResult = r.approvedAt === undefined
         ? { type: 'type-failed', id, reason: 'uncertain', detail: UNCERTAIN }
         : { type: 'type-failed', id, reason: 'error', detail: 'the inbox stopped before it typed this: approve it again' };
-      const outcome: TypeOutcome = (r.claim && carried.recall(r.claim)) || unheard;
+      const outcome: TypeResult = (r.claim && carried.recall(r.claim)) || unheard;
       context.log(`approval ${i + 1} of card ${card.id}: settled after a restart as ${outcome.type === 'type-sent' ? 'sent' : outcome.reason}`);
       return settled(r, outcome, r.version ?? answer.version);
     });
     return { ...answer, approvalResults: next };
+  },
+
+  // What a carrier on another machine reported for a claim that waited for it.
+  settle(_card, answer, outcome) {
+    if (outcome.type === 'type-queued') return undefined;
+    const claim = claimOf(outcome.id);
+    let hit = false;
+    const next = (answer.approvalResults ?? []).map((r) => {
+      if (!r || !('sendingAt' in r) || r.claim !== claim) return r;
+      hit = true;
+      return settled(r, outcome, r.version ?? answer.version);
+    });
+    return hit ? { ...answer, approvalResults: next } : undefined;
   },
 
   // The claims this answer still holds as waiting after a recovery, so the carrier keeps their lines. A claim `recover`
@@ -228,9 +284,9 @@ export const approvals: Capability = {
     // Only a recorded send reads as sent: an answer with no result entry says nothing about the pane.
     const done = answer.late ? 'not sent, because the card was closed when the person answered'
       : !answer.values[field] ? 'not approved'
-      : r && 'sentAt' in r ? `approved, and the inbox typed your sentence into the pane at ${new Date(r.sentAt).toISOString().slice(11, 16)} UTC`
+      : r && 'sentAt' in r ? `approved, and your sentence was typed into the pane at ${new Date(r.sentAt).toISOString().slice(11, 16)} UTC`
       : r && 'error' in r ? (r.reason === 'uncertain' ? `approved, and ${CLAUSES.uncertain}` : `approved, but not sent: ${failure(r)}`)
-      : r && 'sendingAt' in r ? 'approved, and the inbox is typing it into the pane now'
+      : r && 'sendingAt' in r ? 'approved, and it is being typed into the pane now'
       : 'approved, but the inbox recorded no send';
     return `Approval ${i + 1} for pane ${a.pane}: ${done}.`;
   },

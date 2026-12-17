@@ -22,7 +22,7 @@ A person runs many coding agents. Each agent that needs the person posts a card 
 | Sidecars | beside the inbox, as the owner: triage, the pull request watcher, the herdr sidecar, the Bellwether watcher | `src/extensions/`, `src/integrations/herdr/`, `src/integrations/bellwether/` |
 | Spawners | on each machine that starts sessions, as a paired client | `src/core/spawners.ts`, and a program outside this repository |
 
-Both builds run the same core. The hosted build lacks every part that needs a machine. That covers secret sources, the privileged broker and approvals typed into a pane. It also lacks files served from disk, and the body and diagram checks.
+Both builds run the same core. The hosted build lacks every part that needs a machine. That covers secret sources, the privileged broker and approvals typed into a pane. A hosted inbox takes an approval only for a machine that a paired carrier serves, and the carrier types it. It also lacks files served from disk, and the body and diagram checks.
 
 ### Code layout
 

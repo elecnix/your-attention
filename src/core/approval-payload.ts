@@ -30,26 +30,38 @@ export interface CarrierPins {
   passkey: { credential: string; alg: number; publicKey: JsonWebKey; origin: string; rpId: string };
 }
 
-/** The nonces a carrier has taken. Each one matters until its payload expires. */
+/** The nonces a carrier has taken, each with the id of the request that took it. Each one matters until its payload
+ * expires. A request that failed before it typed may come again with the same id, so `has` says a nonce is taken only
+ * for another id, or for any id when it is asked without one. */
 export interface Nonces {
-  has(nonce: string): boolean;
-  add(nonce: string, expiresAt: number): void;
+  has(nonce: string, id?: string): boolean;
+  add(nonce: string, expiresAt: number, id?: string): void;
 }
 
 export function memoryNonces(now: () => number = Date.now): Nonces {
-  const seen = new Map<string, number>();
+  const seen = new Map<string, { until: number; id: string | undefined }>();
   return {
-    has: (nonce) => seen.has(nonce),
-    add: (nonce, expiresAt) => {
-      for (const [n, until] of seen) if (until <= now()) seen.delete(n);
-      seen.set(nonce, expiresAt);
+    has: (nonce, id) => {
+      const took = seen.get(nonce);
+      return !!took && took.until > now() && (id === undefined || took.id !== id);
+    },
+    add: (nonce, expiresAt, id) => {
+      for (const [n, took] of seen) if (took.until <= now()) seen.delete(n);
+      seen.set(nonce, { until: expiresAt, id });
     },
   };
 }
 
-/** Why a carrier types nothing. */
-export class PayloadRefusal extends Error {}
-const refuse = (why: string): never => { throw new PayloadRefusal(why); };
+/** Why a carrier types nothing. `expired` is the one refusal that says the person may approve again to the same effect:
+ * the payload was good, and its time ran out. */
+export class PayloadRefusal extends Error {
+  readonly expired: boolean;
+  constructor(message: string, expired = false) {
+    super(message);
+    this.expired = expired;
+  }
+}
+const refuse = (why: string, expired = false): never => { throw new PayloadRefusal(why, expired); };
 
 /** RFC 7638: the id of an RSA public key, the same wherever it is computed. */
 async function keyId(jwk: JsonWebKey): Promise<string> {
@@ -69,11 +81,12 @@ function parse(bytes: string): ApprovalPayload {
 }
 
 /** The sentence the person approved, or a refusal. `expected` is what the request names, so a signature for one pane
- * types into no other. The nonce is taken last, and with no wait after the look, so one payload passes once. */
+ * types into no other. The nonce is taken last, and with no wait after the look, so one payload passes once, and again
+ * only for the request `id` that took it. */
 export async function openApproval(
   sealed: Sealed,
   pins: CarrierPins,
-  opts: { expected: { card: string; version: number; index: number; pane: string }; nonces: Nonces; now?: () => number },
+  opts: { expected: { card: string; version: number; index: number; pane: string }; nonces: Nonces; now?: () => number; id?: string },
 ): Promise<ApprovalPayload> {
   const now = opts.now ?? Date.now;
   let envelope: Record<string, unknown>;
@@ -99,9 +112,9 @@ export async function openApproval(
   const { card, version, index, pane } = opts.expected;
   if (payload.card !== card || payload.version !== version || payload.index !== index || payload.pane !== pane) refuse('the payload names another card, version, approval or pane than the request');
   const at = now();
-  if (payload.expiresAt <= at) refuse('the approval expired: approve it again');
+  if (payload.expiresAt <= at) refuse('the approval expired: approve it again', true);
   if (payload.expiresAt > at + APPROVAL_MAX_MS) refuse('the approval expires more than 10 minutes from now');
-  if (opts.nonces.has(payload.nonce)) refuse('this approval was already used');
-  opts.nonces.add(payload.nonce, payload.expiresAt);
+  if (opts.nonces.has(payload.nonce, opts.id)) refuse('this approval was already used');
+  opts.nonces.add(payload.nonce, payload.expiresAt, opts.id);
   return payload;
 }
