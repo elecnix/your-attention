@@ -288,7 +288,16 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
         }
         if (ev.type !== 'answer') return;
         // An answer to a prompt card is typed into the pane, and the model hears nothing: the prompt already asked it.
-        if (prompts.owns(ev.card.id)) { await prompts.answered(ev.card, ev.answer); return; }
+        // Guidance the inbox bundled with it goes to the model in a message of its own, and the card is acknowledged,
+        // which ends the guidance's place in the queue, only once the model holds that message.
+        if (prompts.owns(ev.card.id)) {
+          await prompts.answered(ev.card, ev.answer, !!ev.guidance);
+          if (!ev.guidance) return;
+          pending.set(ev.id, () => client.ack(ev.card.id));
+          const note = `[your-attention answer ${ev.id}]${describeBundledGuidance(ev.guidance)}`;
+          if (!await deliver(note, ctx.isIdle() ? 'steer' : 'followUp', `the guidance with card ${ev.card.id}`)) pending.delete(ev.id);
+          return;
+        }
         pending.set(ev.id, () => client.ack(ev.card.id).then(() => secrets.consumed(ev.card.id)));
         // The carrier goes in before the answer is written, because the line about each granted value states how that
         // value arrives, and only installSecretBash's own answer says so. A card with no sealed field grants nothing.

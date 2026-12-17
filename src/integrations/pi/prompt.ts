@@ -43,7 +43,9 @@ export interface PromptCards {
   /** Whether this answer belongs to a prompt card, so this extension types it instead of the model reading it. */
   owns(card: string): boolean;
   /** Type the answer into the session's own pane, when the same prompt still waits there. */
-  answered(card: Card, answer: Answer): Promise<void>;
+  /** Type the answer, or record why not. With `unread`, the card stays unacknowledged: the answer's event carried
+   * something the model still has to read, and the caller acknowledges it once the model holds that. */
+  answered(card: Card, answer: Answer, unread?: boolean): Promise<void>;
 }
 
 /** One prompt span, with the card that reports it. */
@@ -196,16 +198,22 @@ export function createPromptCards(session: () => PromptSession | undefined, herd
   const posted = new Set<string>();
   // The cards whose answer reached this extension. A prompt that comes back after one is a new question, so its card follows.
   const answeredIds = new Set<string>();
+  // The cards whose answer the caller acknowledges itself.
+  const unreadIds = new Set<string>();
   // The last inbox seen, which a late answer still needs to record its refusal.
   let inbox: Client | undefined;
 
   const read = async (pane: string): Promise<string> =>
     herdr('pane', 'read', pane, '--lines', '60', '--source', 'detection').catch(() => '');
 
+  const ack = async (to: Client, card: string): Promise<void> => {
+    if (!unreadIds.has(card)) await to.ack(card).catch(() => {});
+  };
+
   /** Refuse an answer with the reason on the card: no key goes out, and the person reads why. */
   const refuse = async (to: Client, card: Card, why: string): Promise<void> => {
     if (span?.card?.id === card.id) span.closed ??= 'refused';
-    await to.ack(card.id).catch(() => {});
+    await ack(to, card.id);
     await to.close(card.id, 'resolved', why).catch(() => {});
     log('no key for', card.id, why);
   };
@@ -213,7 +221,7 @@ export function createPromptCards(session: () => PromptSession | undefined, herd
   /** Record an answer that changes nothing, with the reason on stderr: the card belongs to the answer already on its
    * way into the pane, so a second answer leaves its outcome alone. */
   const note = async (to: Client, card: Card, why: string): Promise<void> => {
-    await to.ack(card.id).catch(() => {});
+    await ack(to, card.id);
     log('no key for', card.id, why);
   };
 
@@ -311,7 +319,8 @@ export function createPromptCards(session: () => PromptSession | undefined, herd
       return span?.card?.id === card || posted.has(card);
     },
 
-    async answered(card, answer) {
+    async answered(card, answer, unread = false) {
+      if (unread) unreadIds.add(card.id);
       answeredIds.add(card.id);
       const to = inbox;
       if (!to) return;
@@ -349,7 +358,7 @@ export function createPromptCards(session: () => PromptSession | undefined, herd
       const mine = span === open;
       open.closed ??= 'typed';
       const waits = mine && promptOnScreen(open, await read(open.pane), { grown: true });
-      await to.ack(card.id).catch(() => {});
+      await ack(to, card.id);
       // The span can also end during that acknowledgement, which is a round trip to the inbox: re-read it here, or a
       // prompt that ended inside that window takes an Enter it no longer needs. A later span that holds this card keeps
       // it, and any other card closes, since the answer did reach the pane of the span it belongs to.
