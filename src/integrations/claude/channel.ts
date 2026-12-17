@@ -20,6 +20,7 @@ import { SecretRequests, type GrantDelivery, secretMaxAge } from '../secrets.ts'
 import { claudeDelivery, readPluginCarrier } from './carrier.ts';
 import { serveSecrets } from './secret-socket.ts';
 import { runTool } from '../run-tool.ts';
+import { jsonLine } from '../json-line.ts';
 import { SessionName, claudeProjectsDir } from './session-name.ts';
 import { agentHandle } from './agent-handle.ts';
 import { CardAsks } from '../card-asks.ts';
@@ -120,7 +121,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
   if (req.params.name === 'card_post') asks.activity();
   else asks.began();
   const args = (req.params.arguments ?? {}) as Record<string, unknown>;
-  const text = (t: unknown) => ({ content: [{ type: 'text' as const, text: typeof t === 'string' ? t : JSON.stringify(t, null, 2) }] });
+  const text = (t: unknown) => ({ content: [{ type: 'text' as const, text: jsonLine(t) }] });
   try {
     const place = async () => ({ ...reported(), ...(await herdrPlace(pane)) });
     // A one-time code becomes a grant inside card_otp, and the Bash hooks read it from the socket the first grant opens.
