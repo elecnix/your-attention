@@ -1081,6 +1081,8 @@ export interface SpawnerHello {
   instance?: string;
   /** The spawner's own machine, one of its hosts. */
   self: string;
+  /** The credential id of the passkey a carrier pinned, which the page lists alone when it signs for that carrier. */
+  passkey?: string;
 }
 
 /** The presence row of one spawner: who paired it, whether a socket of it is open, and what its last hello said. The
@@ -1102,6 +1104,29 @@ export interface SpawnerRow {
   self: string;
   instance?: string;
   protocol: number;
+  /** The credential id of the passkey a carrier reported as pinned. It narrows what the page offers and decides nothing:
+   * a carrier checks its own pin. */
+  passkey?: string;
+}
+
+/** A sealed approval that waits for a carrier to type it. It holds ciphertext and the routing the inbox needs, never
+ * the sentence: the page sealed it to the carrier's key. One record for each claim, deleted once the claim is settled. */
+export interface DeliveryRecord {
+  /** The request id, `<card>@<version>#<index>/<claim>`. */
+  id: string;
+  card: string;
+  version: number;
+  index: number;
+  pane: string;
+  claim: string;
+  /** The spawner id of the carrier the page sealed it to. */
+  spawner: string;
+  sealed: Sealed;
+  /** The card's host and machine id, which say whether the carrier's last hello announced the machine. */
+  origin?: { host?: string; machine?: string };
+  /** `stored` has not been put on a socket, and `sent` has been, so the carrier may have typed it. */
+  state: 'stored' | 'sent';
+  createdAt: number;
 }
 
 /** Why the person's act asks for a start: an answer, a forward to an offline agent, or the card's command. */

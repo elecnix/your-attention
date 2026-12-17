@@ -12,7 +12,8 @@ import { readShortCode, shortCode } from './sign-in.ts';
 import { parse, test as testRule, type Value } from './expr.ts';
 import { HOOK_VERSION, HOOKS, deliverWebhook, isHook, postSigned, waitText, type ExtensionRegistration, type HookEvent, type HookName, type Verdict, type Webhook } from './hooks.ts';
 import { bodyFields, checkPublicKey, isSealed, newSealKeys, oneTimeCodes, openSealed, type OtpField, privilegedActions, type PrivilegedField, sealedFields, sealValue, secretAccesses, secretInputs, withoutSealed } from './sealed.ts';
-import type { TypingClient } from './typing.ts';
+import { combined, type TypeOutcome, type TypingClient } from './typing.ts';
+import { Deliveries } from './deliveries.ts';
 import { Previews, type PreviewClient } from './previews.ts';
 import { AGENT_ID, isOtpApproval, isOtpDecline, isOtpSeal, issueCode, KEK_TEXT, KEY_LABEL, keyChecksum, MINT_MS, openOtpKey, otpLegacyText, readKey, sealOtpKey, STEP_MS, stepOf, TICKET_MS, utc, verifyTotp, type OtpApproval, type OtpKeyInfo, type OtpKeyRecord, type OtpKeyStore, type OtpOpen, type OtpTicket, type StoredOtpKey } from './otp.ts';
 import { commandDifference, machineDifference, maskPassword, MAX_COMMAND_CHARS, MAX_OUTPUT_CHARS, readSeal, type AuditEntry, type BrokerKey, type PrivilegedRun, type PrivilegedRunner } from './privileged.ts';
@@ -207,7 +208,7 @@ export interface InboxOptions {
   /** The inbox always counts usage and has no off switch, as on the hosted service. */
   usageAlwaysOn?: boolean;
   /** The machine client that types approved sentences into herdr panes. Without it, as on the hosted inbox, the inbox takes
-   * no card with approvals. */
+   * a card with approvals only from a machine that a paired carrier serves, and refuses one when no carrier serves it. */
   typing?: TypingClient | undefined;
   /** The machine client that reads link previews. Without one, no link has a preview. */
   previews?: PreviewClient | undefined;
@@ -478,7 +479,7 @@ export const MAX_AGENT_CHARS = 80;
 export const ANSWER_STAYS = 'Send this answer first: it holds a field only the agent that asked can use.';
 
 /** What an answer to a card is made of, as `POST /v1/cards/<id>/answer` takes it. */
-export type AnswerInput = { values?: Record<string, unknown>; comment?: string; comments?: AnchoredComment[]; delivery?: Delivery; version?: number; images?: (NewAttachment & { field?: string })[]; by?: Caller; revokeSecrets?: string[]; pairingKey?: unknown };
+export type AnswerInput = { values?: Record<string, unknown>; comment?: string; comments?: AnchoredComment[]; delivery?: Delivery; version?: number; images?: (NewAttachment & { field?: string })[]; by?: Caller; revokeSecrets?: string[]; pairingKey?: unknown; sealed?: unknown };
 
 /** The longest reason a reassignment keeps, such as `fix-login retired`. */
 export const MAX_REASSIGN_WHY = 200;
@@ -762,6 +763,7 @@ export class Inbox {
   readonly passkeys: PasskeyLock;
   /** The spawners that start sessions on the machines they serve, and the start requests the person's acts made. */
   readonly spawners: Spawners;
+  private readonly sealedDeliveries: Deliveries;
 
   /** `keepPresence` is for a platform whose sockets outlive the object, such as a Durable Object that wakes from hibernation.
    * `uploadLimitBytes` caps the bytes of every file this inbox ever stores. Deleting a file gives none back.
@@ -787,7 +789,6 @@ export class Inbox {
     this.fallbackBody = opts.fallbackBody;
     this.clientChecks = opts.clientChecks === true;
     this.shownCardLimit = opts.shownCardLimit;
-    this.machine = { type: opts.typing };
     this.previews = new Previews(opts.previews, now, opts.notice);
     this.capabilities = opts.capabilities ?? CAPABILITIES;
     this.secretSources = opts.secretSources;
@@ -815,6 +816,9 @@ export class Inbox {
     this.pin.passkeyCount = () => this.passkeys.count();
     // Through the summaries, so a step of a start request gives its card a new rev, and a page fetches the card again.
     this.spawners = new Spawners(this.store, now, (card) => this.emit({ type: 'change', card }));
+    // The sealed approvals that wait for a carrier on another machine, and the client that stores them.
+    this.sealedDeliveries = new Deliveries(this.store, now, this.spawners, (record, outcome) => this.settleDelivery(record.card, outcome), (card) => { const c = this.store.get<Card>('cards', card); return !c || !!c.closed; });
+    this.machine = { type: combined(opts.typing, this.sealedDeliveries.client()) };
     // A page that opened before the PIN changed must unlock again.
     this.pin.onChange(() => this.closeLockedPages());
     markDialogCards(this.store);
@@ -865,6 +869,7 @@ export class Inbox {
     for (const s of this.store.list<SentCard>('sent')) times.push({ kind: 'sent', at: s.sentAt + SENT_KEEP_MS });
     for (const o of this.opens.values()) times.push({ kind: 'open', at: o.deadline });
     for (const at of this.spawners.deadlines()) times.push({ kind: 'start', at });
+    for (const at of this.sealedDeliveries.deadlines()) times.push({ kind: 'start', at });
     for (const r of this.store.list<SecretRecord>('secrets')) {
       if (r.state === 'live') times.push({ kind: 'secret', at: r.expiresAt });
       else if (r.endedAt !== undefined) times.push({ kind: 'secret', at: r.endedAt + TOMBSTONE_MS });
@@ -2103,6 +2108,8 @@ export class Inbox {
         this.store.delete('outbox', item.key);
         continue;
       }
+      // An approval waits for the machine that types it, and the webhook gets one answer, with what became of it.
+      if (this.awaitsMachine(answer)) continue;
       // Hold the call before the await, so a second run does not make it again. A call that a crash cut off goes after the lease.
       this.store.put<OutboxItem>('outbox', item.key, { ...item, nextAt: now + DELIVERY_LEASE_MS, calling: true });
       const id = answerId(card.id, answer.savedAt);
@@ -3565,6 +3572,9 @@ export class Inbox {
       }
     }
     const values = input.values && typeof input.values === 'object' ? { ...input.values } : {};
+    // An answer this inbox could not carry out is refused before anything runs, such as a remote approval with no signed value.
+    const closedByAgent = !handOver && agentClosed(posted) && !!posted.closed;
+    for (const c of this.capabilities) c.check?.(posted, values, { answer: { version, late: closedByAgent }, before: this.store.get<Answer>('answers', id), by: input.by, sealed: input.sealed, machine: this.machine });
     // The remarks on selected text come with the answer that carries them, in the order the person sent them. A remark
     // never reaches storage without the quote it is about, since the quote is what says which words it answers.
     const anchored = anchoredComments(input.comments, (posted.attachments ?? []).map((a) => a.name));
@@ -3698,7 +3708,7 @@ export class Inbox {
     for (const c of this.capabilities) {
       const fields = c.fields(card);
       const given = Object.fromEntries(fields.filter((f) => Object.hasOwn(answer.values, f)).map((f) => [f, answer.values[f]]));
-      const decided = c.decide(card, given, { answer: { version, late: !!late }, before, by: input.by, machine: this.machine, now: this.now, log: this.notice });
+      const decided = c.decide(card, given, { answer: { version, late: !!late }, before, by: input.by, sealed: input.sealed, machine: this.machine, now: this.now, log: this.notice });
       for (const f of fields) {
         if (Object.hasOwn(decided.values, f)) answer.values[f] = decided.values[f];
         else delete answer.values[f];
@@ -4477,6 +4487,26 @@ export class Inbox {
         if (next) this.store.put('answers', answer.card, next);
       }
     }
+  }
+
+  /** A carrier on another machine reported, or its window ended: write what became of the claim, then let the agent read
+   * the answer, which it never read while the claim waited. */
+  private settleDelivery(cardId: string, outcome: TypeOutcome): void {
+    const card = this.store.get<Card>('cards', cardId);
+    const answer = this.store.get<Answer>('answers', cardId);
+    if (!card || !answer) return;
+    let next: Answer | undefined;
+    for (const c of this.capabilities) next = c.settle?.(card, next ?? answer, outcome) ?? next;
+    if (!next) return;
+    this.store.put('answers', cardId, next);
+    this.emit({ type: 'change', card: cardId });
+    this.flush(card.agent);
+    this.track(this.deliverAnswers());
+  }
+
+  /** Whether a claim of the answer still waits for a machine, so the agent has not read what became of it. */
+  private awaitsMachine(answer: Answer): boolean {
+    return this.capabilities.some((c) => (c.pending?.(answer).length ?? 0) > 0);
   }
 
   /** The claims the inbox still holds as on their way after a recovery, which the carrier must keep: a later start reads
@@ -5319,6 +5349,8 @@ export class Inbox {
       const answer = this.store.get<Answer>('answers', row.id);
       const card = this.store.get<Card>('cards', row.id);
       if (!answer || !card || answer.deliveredAt || recipient(card, answer) !== agent) continue;
+      // An approval waits for the machine that types it, and the agent reads one answer, with what became of it.
+      if (this.awaitsMachine(answer)) continue;
       const subs = this.streamsFor(card, agent);
       if (!subs.length) {
         const reason = this.undeliveredBecause(card, agent);
@@ -5424,6 +5456,8 @@ export class Inbox {
     const now = this.now();
     // Each start request whose bound passed says so on its card.
     this.spawners.sweep((agent) => this.isOnline(agent));
+    // Each sealed approval whose window passed ends, and the agent reads the answer with what became of it.
+    this.sealedDeliveries.sweep((card) => !this.store.get('cards', card));
     // A request for the opening secret whose deadline passed ends with nothing: the redemption that waits says so.
     for (const [id, open] of [...this.opens]) {
       if (open.deadline <= now) { this.opens.delete(id); open.settle({ error: '' }); }

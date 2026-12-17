@@ -16,6 +16,11 @@ export async function newSealKeys(): Promise<{ publicKey: JsonWebKey; privateKey
 }
 
 
+/** A private key as `newSealKeys` made it and a carrier stored it, ready to open what was sealed to its public half. */
+export function importSealKey(privateKey: JsonWebKey): Promise<CryptoKey> {
+  return crypto.subtle.importKey('jwk', privateKey, RSA, false, ['unwrapKey']);
+}
+
 /** Seal `text` to an agent's public key, as web/sealed.js does in the page. A secret source seals with it, so the value
  * leaves the source only as ciphertext. */
 export async function sealValue(publicKey: JsonWebKey, text: string): Promise<Sealed> {
