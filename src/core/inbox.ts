@@ -3100,11 +3100,18 @@ export class Inbox {
       for (const agent of targets) this.store.put<GuidanceQueued>('guidanceq', agent, { agent, pending: guidance.version });
       return `Queued guidance version ${guidance.version} for ${targets.length} agent${targets.length === 1 ? '' : 's'}: each gets it with its next message.${byHand}`;
     }
-    for (const agent of targets) this.store.delete('guidanceq', agent);
+    // The proposer hears the outcome as an answer event of its own, right after this step, and that event carries the
+    // guidance through the queue. A broadcast as well would start a second turn that has nothing new to read.
+    const proposer = broadcast.from && targets.includes(broadcast.from) ? broadcast.from : undefined;
+    for (const agent of targets) {
+      if (agent === proposer) this.store.put<GuidanceQueued>('guidanceq', agent, { agent, pending: guidance.version });
+      else this.store.delete('guidanceq', agent);
+    }
     let sent = 0;
     for (const [k, subs] of this.agents) {
       const agent = k.slice(k.indexOf('\n') + 1);
       if (picked && !picked.has(agent)) continue;
+      if (agent === proposer) { sent++; continue; }
       for (const send of subs) send({ type: 'guidance', id: randomId(6), guidance });
       sent++;
     }

@@ -292,6 +292,40 @@ describe('the invariant', () => {
   });
 });
 
+describe('a woken proposer that is also a target', () => {
+  /** Propose as `proposer`, and approve with a wake for the named agents. */
+  async function approveWoken(s: Fixture, agents: string[]): Promise<string> {
+    const base = s.inbox.guidance().text;
+    const card = s.inbox.proposeGuidance([{ old: base.split('\n')[0]!, new: `${base.split('\n')[0]}\nName the repository.` }], 'Adds a rule.', { caller: agent, agent: 'proposer' });
+    await s.inbox.answer(card.id, { values: { choice: 'approve', wake: true, agents }, by: owner });
+    return card.id;
+  }
+
+  it('receives one event that carries the guidance and the card answer', async () => {
+    const s = setup();
+    s.connect('proposer');
+    const id = await approveWoken(s, ['proposer']);
+    const turns = s.events.filter((e) => e.type === 'guidance' || e.type === 'answer');
+    assert.equal(turns.length, 1, 'one event starts one turn');
+    const ev = turns[0]!;
+    assert.ok(ev.type === 'answer' && ev.card.id === id);
+    assert.equal(ev.guidance?.version, s.inbox.guidance().version);
+    assert.match(ev.guidance?.text ?? '', /Name the repository\./);
+  });
+
+  it('keeps one broadcast for the other targets when the proposer is not among them', async () => {
+    const s = setup();
+    const proposer: AgentEvent[] = [];
+    const other: AgentEvent[] = [];
+    s.inbox.connect(agent, 'proposer', (e) => proposer.push(e));
+    s.inbox.connect(agent, 'claude:s1', (e) => other.push(e));
+    await approveWoken(s, ['claude:s1']);
+    assert.deepEqual(other.map((e) => e.type).filter((t) => t !== 'hello'), ['guidance'], 'the other target gets one broadcast');
+    assert.deepEqual(proposer.map((e) => e.type).filter((t) => t !== 'hello'), ['answer'], 'the proposer hears only its answer');
+    assert.equal(ofType(proposer, 'answer')[0]!.guidance, undefined);
+  });
+});
+
 describe('GET /v1/guidance?agent=', () => {
   it('ends the record of an agent that names itself, and of no other', async () => {
     const h = await httpInbox();
