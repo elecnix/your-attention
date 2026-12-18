@@ -902,6 +902,7 @@ export class Inbox {
     const secret = newSecret(id);
     const token: Token = { id, hash: await sha256(secret), name, role, createdAt: this.now(), ...(opts.pinExempt && role === 'owner' ? { pinExempt: true } : {}), ...(role === 'spawner' ? { hosts: opts.hosts ?? [], ...(opts.machines?.length ? { machines: opts.machines } : {}), ...(opts.carrierKey ? { carrierKey: opts.carrierKey } : {}) } : {}) };
     this.store.put('tokens', id, token);
+    if (role === 'spawner') this.spawners.candidacyChanged(token);
     return { token, secret };
   }
 
@@ -923,12 +924,13 @@ export class Inbox {
   }
 
   revokeToken(id: string): void {
-    if (!this.store.get('tokens', id)) throw new InboxError(404, 'unknown token');
+    const gone = this.store.get<Token>('tokens', id);
+    if (!gone) throw new InboxError(404, 'unknown token');
     this.store.delete('tokens', id);
     this.pin.dropUnlocks(id);
     this.removeSubscriptions((s) => s.token === id, 'The token that asked for this webhook was revoked.');
     for (const d of this.store.list<PushDevice>('pushes')) if (d.token === id) this.store.delete('pushes', d.id);
-    this.spawners.dropToken(id);
+    this.spawners.dropToken(id, gone);
   }
 
   /** Let an owner token act without the PIN, such as the owner-token file of your own inbox, which only this machine's user reads. */

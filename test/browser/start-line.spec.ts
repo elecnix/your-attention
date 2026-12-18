@@ -142,8 +142,6 @@ test('a card every spawner refused as no such agent says so and offers no start,
   await expect(line.getByRole('button', { name: 'Start this session' })).toHaveCount(0);
 
   await dialSpawner('sp-gone-2', 'gone-host');
-  // The page reads the start view when it fetches the card, so a reload reads it again with the new spawner.
-  await page.reload();
-  await page.locator('.q', { hasText: 'Merge the branch?' }).click();
+  // The pairing tells the page the card changed, so the open card reads the new spawner with no reload.
   await expect(line.getByRole('button', { name: 'Start this session' })).toHaveCount(1);
 });

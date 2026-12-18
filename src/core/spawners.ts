@@ -336,6 +336,7 @@ export class Spawners {
       ...(hello.passkey ? { passkey: hello.passkey } : {}),
     };
     this.store.put<SpawnerRow>('spawners', id, row);
+    this.candidacyChanged(token, row);
     // A request that waits for any candidate to connect goes to the first one that does.
     for (const r of this.starts()) {
       if (r.spawner === undefined && r.state === 'stored' && this.candidates(r.host, r.harness, r.tried, r.machine).some((c) => c.connected && c.row?.id === id)) this.hold(r, id);
@@ -353,14 +354,18 @@ export class Spawners {
     if (this.links.get(id)?.link !== link) return;
     this.links.delete(id);
     const row = this.store.get<SpawnerRow>('spawners', id);
-    if (row) this.store.put<SpawnerRow>('spawners', id, { ...row, connected: false, leftAt: this.now() });
+    if (row) {
+      this.store.put<SpawnerRow>('spawners', id, { ...row, connected: false, leftAt: this.now() });
+      this.candidacyChanged(this.store.get<Token>('tokens', row.token), row);
+    }
     // Each card whose open request this spawner holds now says that the start waits for it.
     for (const r of this.starts()) if (r.spawner === id && !startEnded(r)) this.put(r);
   }
 
   /** The owner revoked a token: its sockets close, and its rows go. A request one of them held but never received
    * passes to the next candidate, or waits for one, and a request it received ends. */
-  dropToken(token: string): void {
+  dropToken(token: string, gone?: Token): void {
+    this.candidacyChanged(gone);
     for (const row of this.list().filter((r) => r.token === token)) {
       // A sealed approval this carrier held may have been typed, and its token is gone, so no report can come.
       this.deliveries?.dropped(row.id);
@@ -382,6 +387,21 @@ export class Spawners {
         if (next) this.send(this.hold(r, next));
         else this.put({ ...withoutMiss(withoutSpawner(r)), state: 'stored' });
       }
+    }
+  }
+
+  /** A spawner's pairing, hello, leave or removal changes the candidates of a card, and so what its start view reads. Tell
+   * the pages of each card whose latest request every candidate refused as `no such agent` and whose host or machine id
+   * the token approved or the row announced: the cards that read `resumeGone`, a small set, and no other card. The request is written again as it stands, because a
+   * write to a request is what gives the card's summary a new rev, and the page fetches the card again on a new rev. */
+  candidacyChanged(token: Token | undefined, row?: SpawnerRow): void {
+    const hosts = [...(token?.hosts ?? []), ...(row?.hosts ?? [])].map(shortHostName);
+    const ids = [...(token?.machines ?? []), ...(row?.machines ?? [])].map((m) => m.id);
+    const latest = new Map<string, StartRequest>();
+    for (const r of this.starts()) latest.set(r.card, r);
+    for (const r of latest.values()) {
+      if (r.state !== 'refused' || r.last?.reason !== 'no such agent') continue;
+      if (hosts.includes(shortHostName(r.host)) || (r.machine !== undefined && ids.includes(r.machine))) this.put(r);
     }
   }
 
