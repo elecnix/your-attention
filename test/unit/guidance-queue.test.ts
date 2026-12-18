@@ -245,6 +245,39 @@ describe('a high update', () => {
   });
 });
 
+describe('a high update the proposer is among the targets of', () => {
+  /** The turns an agent's stream receives: each event the channel turns into a message to the session. */
+  const turns = (events: AgentEvent[]): AgentEvent[] => events.filter((e) => e.type === 'guidance' || e.type === 'answer' || e.type === 'returned' || e.type === 'advice' || e.type === 'forwarded');
+
+  it('delivers one message to the proposer, and the guidance rides in it', async () => {
+    const s = setup();
+    const mine: AgentEvent[] = [];
+    const other: AgentEvent[] = [];
+    s.inbox.connect(agent, 'proposer', (ev) => mine.push(ev));
+    s.inbox.connect(agent, 'other', (ev) => other.push(ev));
+    await approve(s, { agents: ['proposer', 'other'], wake: true });
+    const version = s.inbox.guidance().version;
+    assert.equal(turns(mine).length, 1, `the proposer got ${turns(mine).map((e) => e.type).join(', ')}`);
+    const only = turns(mine)[0]!;
+    assert.equal(only.type, 'answer', 'the answer to its card is that one message');
+    assert.equal(only.type === 'answer' ? only.guidance?.version : undefined, version, 'and it holds the new version');
+    assert.equal(turns(other).length, 1, 'a target that did not propose still gets one message');
+    assert.equal(turns(other)[0]!.type, 'guidance');
+  });
+
+  it('leaves a proposer that is not a target with the answer alone', async () => {
+    const s = setup();
+    const mine: AgentEvent[] = [];
+    const other: AgentEvent[] = [];
+    s.inbox.connect(agent, 'proposer', (ev) => mine.push(ev));
+    s.inbox.connect(agent, 'other', (ev) => other.push(ev));
+    await approve(s, { agents: ['other'], wake: true });
+    assert.equal(ofType(mine, 'guidance').length, 0);
+    assert.equal(turns(other).length, 1);
+    assert.equal(ofType(other, 'guidance').length, 1);
+  });
+});
+
 describe('reading the guidance', () => {
   it('always answers the newest, and an agent that reads it holds it', async () => {
     const s = setup();
