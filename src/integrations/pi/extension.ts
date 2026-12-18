@@ -4,7 +4,7 @@
 import os from 'node:os';
 import { machineOriginOrNone } from '../../node/machine-key.ts';
 import { Type } from 'typebox';
-import { Client, describeAdvice, describeAnswer, describeHandedOver, describeOpenCards, describeReassigned, describeReturned, describeSentCard, loadConfig, NO_INBOX, waitForConfig } from '../../client.ts';
+import { Client, describeAdvice, describeAnswer, describeBundledGuidance, describeHandedOver, describeOpenCards, describeReassigned, describeReturned, describeSentCard, loadConfig, NO_INBOX, waitForConfig } from '../../client.ts';
 import type { NewCard } from '../../core/types.ts';
 import { sealedFields } from '../../core/sealed.ts';
 import { herdrPlace, workspaceWatch } from '../herdr/place.ts';
@@ -288,7 +288,16 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
         }
         if (ev.type !== 'answer') return;
         // An answer to a prompt card is typed into the pane, and the model hears nothing: the prompt already asked it.
-        if (prompts.owns(ev.card.id)) { await prompts.answered(ev.card, ev.answer); return; }
+        // Guidance the inbox bundled with it goes to the model in a message of its own, and the card is acknowledged,
+        // which ends the guidance's place in the queue, only once the model holds that message.
+        if (prompts.owns(ev.card.id)) {
+          await prompts.answered(ev.card, ev.answer, !!ev.guidance);
+          if (!ev.guidance) return;
+          pending.set(ev.id, () => client.ack(ev.card.id));
+          const note = `[your-attention answer ${ev.id}]${describeBundledGuidance(ev.guidance)}`;
+          if (!await deliver(note, ctx.isIdle() ? 'steer' : 'followUp', `the guidance with card ${ev.card.id}`)) pending.delete(ev.id);
+          return;
+        }
         pending.set(ev.id, () => client.ack(ev.card.id).then(() => secrets.consumed(ev.card.id)));
         // The carrier goes in before the answer is written, because the line about each granted value states how that
         // value arrives, and only installSecretBash's own answer says so. A card with no sealed field grants nothing.
@@ -297,7 +306,7 @@ export default function yourAttention(pi: PiApi, tools: () => Promise<PiTools | 
         const received = await secrets.receiveDetail(ev.card, ev.answer, delivery?.state);
         let sealed = received.text;
         if (received.granted.length && delivery?.text) sealed += `\n${delivery.text}`;
-        const what = `The person answered card "${ev.card.title}" (id ${ev.card.id}):\n${describeAnswer(ev.card, ev.answer, await saveAnswerImages(client, agent, ev.answer))}${sealed ? `\n${sealed}` : ''}${describeOpenCards(ev.openCards)}`;
+        const what = `The person answered card "${ev.card.title}" (id ${ev.card.id}):\n${describeAnswer(ev.card, ev.answer, await saveAnswerImages(client, agent, ev.answer))}${sealed ? `\n${sealed}` : ''}${describeOpenCards(ev.openCards)}${describeBundledGuidance(ev.guidance)}`;
         const text = `[your-attention answer ${ev.id}] ${what}`;
         // Steer by default; a follow-up queues behind the turn when the person asked for one. pi ignores the choice while
         // nothing streams, and a turn that starts in the meantime needs one.

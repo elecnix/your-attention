@@ -150,6 +150,24 @@ describe('a prompt a pi session waits on', () => {
     assert.ok(!sent.some((m) => m.includes(card.id)), 'the model is asked nothing about the answer the prompt already took');
   });
 
+  it('hands the model the guidance bundled with a prompt answer, and marks the card read once the model holds it', { skip: process.platform === 'win32' ? 'the fake herdr is a shell script' : false }, async () => {
+    await connect('pi-prompt-guidance', { pane: 'w7:p1', herdr: herdr.bin });
+    // Another agent proposes it, and the person approves it for this session without waking it.
+    const proposed = (await (await h.owner('POST', '/v1/guidance', { replace_all_with: 'Name the tradeoff.', message: 'One rule.', agent: 'someone-else' })).json()) as { id: string };
+    assert.equal((await h.owner('POST', `/v1/cards/${proposed.id}/answer`, { values: { choice: 'approve', agents: [`pi:${session}`] } })).status, 200);
+    await startPrompt('select', 'Pick a database');
+    const card = await oneCard();
+    await h.owner('POST', `/v1/cards/${card.id}/answer`, { comment: 'SQLite' });
+    const message = await until(() => sent.find((m) => m.includes('approved new card guidance')));
+    assert.match(message, /Name the tradeoff\./);
+    assert.ok(!message.includes('SQLite'), 'the answer the prompt took stays out of the message');
+    const readAt = async (): Promise<number | null | undefined> => ((await (await h.owner('GET', `/v1/cards/${card.id}`)).json()) as { answer?: { readAt?: number | null } }).answer?.readAt;
+    assert.equal((await closed(card.id))?.kind, 'resolved');
+    assert.equal(await readAt() ?? null, null, 'unread until the model holds the message');
+    await handlers.get('context')?.({ messages: [{ role: 'user', content: message }] }, ctx);
+    await until(async () => await readAt() ?? undefined);
+  });
+
   it('refuses an answer to a prompt that changed, and types nothing', async () => {
     await connect('pi-prompt-5', { pane: 'w7:p1', herdr: herdr.bin });
     await startPrompt('select', 'Pick a database');

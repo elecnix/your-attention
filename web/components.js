@@ -1858,20 +1858,31 @@ export function BroadcastForm({ card, cards = [], presence = {}, guidance, onDon
   const [allOn, setAllOn] = React.useState(true);
   const [flipped, setFlipped] = React.useState(() => new Set());
   const ticked = (a) => allOn !== flipped.has(a);
-  const picked = online.filter(ticked);
+  // An agent the person made a choice about stays in the list after it goes offline, marked offline, so the choice stays
+  // on screen and can be changed again. `chosen` keeps every such agent for as long as the card is open: ticking one back
+  // must not drop its row, or the next render would leave it out of the answer while the person saw it ticked.
+  const [chosen, setChosen] = React.useState(() => new Set());
+  const choose = (agents) => setChosen((was) => new Set([...was, ...agents]));
+  const listed = [...online, ...[...chosen].filter((a) => !online.includes(a)).sort()];
+  const picked = listed.filter(ticked);
+  // Every listed agent ticked is the answer of everyone the inbox knows, offline ones included, so it names none.
+  const allTicked = picked.length === listed.length;
   // Ticking or unticking the last agent by hand sets the mode as the All agents box would, so a newcomer joins the same way.
   const toggle = (a) => {
     const n = new Set(flipped);
     n.has(a) ? n.delete(a) : n.add(a);
-    const count = online.filter((x) => allOn !== n.has(x)).length;
-    if (count === 0 || count === online.length) { setAllOn(count > 0); setFlipped(new Set()); } else setFlipped(n);
+    choose([a]);
+    const count = listed.filter((x) => allOn !== n.has(x)).length;
+    if (count === 0 || count === listed.length) { setAllOn(count > 0); setFlipped(new Set()); } else setFlipped(n);
   };
   const allRef = React.useRef(null);
-  React.useEffect(() => { if (allRef.current) allRef.current.indeterminate = picked.length > 0 && picked.length < online.length; });
+  React.useEffect(() => { if (allRef.current) allRef.current.indeterminate = picked.length > 0 && picked.length < listed.length; });
   // The comment draft belongs to the card, as on an HTML card.
   const draftKey = `draft:${card.id}:comment`;
   const [comment, setComment] = React.useState(() => store.get(draftKey) || '');
   const [whole, setWhole] = React.useState(false);
+  // Unticked, the update waits and goes out with each agent's next message. Ticked, it wakes idle sessions now.
+  const [wake, setWake] = React.useState(false);
   const [error, setError] = React.useState(null);
   const current = guidance || b.base || { text: '', version: 0 };
   // A proposal of edits arrives with its text derived from the guidance stored now, so only a whole new text can miss
@@ -1890,7 +1901,7 @@ export function BroadcastForm({ card, cards = [], presence = {}, guidance, onDon
   async function send(choice) {
     setError(null);
     try {
-      const res = await api(`${BASE}v1/cards/${card.id}/answer`, { values: { choice, agents: picked }, comment: comment.trim() });
+      const res = await api(`${BASE}v1/cards/${card.id}/answer`, { values: allTicked ? { choice, wake } : { choice, agents: picked, wake }, comment: comment.trim() });
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.status);
       store.del(draftKey);
       onDone();
@@ -1932,15 +1943,18 @@ export function BroadcastForm({ card, cards = [], presence = {}, guidance, onDon
     !noDiff && same > 0 && h('button', { type: 'button', className: 'link', onClick: () => setWhole((w) => !w) }, whole ? 'Hide the unchanged lines' : `Show the full text (${same} unchanged line${same === 1 ? '' : 's'})`),
     h('fieldset', { className: 'agents' },
       h('legend', null, `Send to ${online.length} online agent${online.length === 1 ? '' : 's'}`),
-      online.length > 1 && h('label', { className: 'all' },
-        h('input', { type: 'checkbox', ref: allRef, checked: picked.length === online.length, onChange: () => { setAllOn(picked.length < online.length); setFlipped(new Set()); } }), 'All agents'),
-      online.map((a) => {
+      listed.length > 1 && h('label', { className: 'all' },
+        h('input', { type: 'checkbox', ref: allRef, checked: picked.length === listed.length, onChange: () => { choose(listed); setAllOn(picked.length < listed.length); setFlipped(new Set()); } }), 'All agents'),
+      listed.map((a) => {
         const pane = paneOf(a);
         return h('div', { key: a, className: 'agent' },
-          h('label', null, h('input', { type: 'checkbox', checked: ticked(a), onChange: () => toggle(a) }), pickerName(a, cards, presence)),
+          h('label', null, h('input', { type: 'checkbox', checked: ticked(a), onChange: () => toggle(a) }), pickerName(a, cards, presence) + (online.includes(a) ? '' : ' (offline)')),
           pane && chip(pane));
       }),
-      h('span', { className: 'hint' }, 'Offline agents get the new guidance when they reconnect, or when they call card_guidance.')),
+      h('span', { className: 'hint' }, "Offline agents aren't listed, unless you unticked one. With all agents ticked, an offline agent gets the update with its next message."),
+      h('label', { className: 'wake' },
+        h('input', { type: 'checkbox', checked: wake, onChange: (e) => setWake(e.target.checked) }), 'Wake idle sessions to send this now'),
+      h('span', { className: 'hint' }, "Unticked, each agent gets the update with its next answer or card. Ticked, every agent you picked gets it now.")),
     h('div', { className: 'html-answer' },
       h('label', null, 'Comment', h('textarea', { rows: 3, value: comment, placeholder: b.from && !b.release ? 'Anything to tell the agent that proposed it?' : 'Anything to add?', onChange: (e) => { setComment(e.target.value); store.set(draftKey, e.target.value); } })),
       h('div', { className: 'html-answer-actions' },

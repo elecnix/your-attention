@@ -14,7 +14,7 @@ import { notOwnerAdvice } from '../client.ts';
 import { homeDir, writePrivate } from '../node/home.ts';
 import { ApiError, InboxApi, ownerConfig } from './api.ts';
 import { loadParser, parserReady, type Action } from './body.ts';
-import { CardView, onlineAgents, type CardViewHost } from './cardview.ts';
+import { CardView, listedAgents, type CardViewHost } from './cardview.ts';
 import type { Hit } from './doc.ts';
 import type { InputEvent, KeyEvent, MouseEvent } from './input.ts';
 import { newPass, passKey, passText, type Pass } from './pass.ts';
@@ -155,7 +155,12 @@ export async function runTui(opts: TuiOptions): Promise<number> {
       }
       const picked = (view.store.get('broadcast', 'agents') ?? {}) as Record<string, boolean>;
       const comment = String(view.store.get('broadcast', 'comment') ?? '').trim();
-      body = { values: { choice: msg === 'approve' ? 'approve' : 'reject', agents: (m.state ? onlineAgents(m.state) : []).filter((a) => picked[a] ?? true) }, comment };
+      const wake = ((view.store.get('broadcast', 'wake') ?? {}) as Record<string, boolean>)['wake'] === true;
+      const listed = m.state ? listedAgents(m.state, picked, view.unticked) : [];
+      const ticked = listed.filter((a) => picked[a] ?? true);
+      // Every listed agent ticked is the answer of everyone the inbox knows, offline ones included, so it names none.
+      // An agent the person unticked stays listed, even after it goes offline, so it is never ticked here.
+      body = { values: { choice: msg === 'approve' ? 'approve' : 'reject', ...(ticked.length === listed.length ? {} : { agents: ticked }), wake }, comment };
     } else {
       try {
         body = { ...(await view.sealedAnswer()), version: c.version };
