@@ -60,7 +60,7 @@ export function startLine({ presence, host, harness, harnessMissing, resumeGone,
   // The session received the answer: nothing waits on a start any more.
   if (delivered) return undefined;
   // Every spawner that serves the host answered `no such agent`: no start can work, so the line says what to do instead.
-  if (resumeGone && !on && request && request.state === 'refused') return { tone: 'fail', text: `${NO_CONNECTION.slice(0, -1)}, and no machine that serves it has a record of it. The inbox has stored your answer. Hand the card over to another agent to act on it.` };
+  if (resumeGone && !on && request && request.state === 'refused') return { tone: 'fail', text: `${NO_CONNECTION.slice(0, -1)}, and no machine that serves it has a record of it.${answered ? ' The inbox has stored your answer.' : ''} Hand the card over to another agent to act on it.` };
   if (request) return requestLine(request, spawner, on, answered, time);
   if (on) return undefined;
   if (resume === 'off') return { tone: 'wait', text: `${NO_CONNECTION.slice(0, -1)}, so your answer waits until it reconnects.` };

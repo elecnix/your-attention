@@ -131,10 +131,13 @@ test('a card every spawner refused as no such agent says so and offers no start,
   await inbox.open(page);
   await page.locator('.q', { hasText: 'Merge the branch?' }).click();
   const line = page.locator('.focus-card .start-line');
-  await line.getByRole('button', { name: 'Start this session' }).click();
+  // The answer asks the spawner to start the session, and the spawner refuses.
+  await page.getByRole('button', { name: 'Send answer' }).click();
   await expect.poll(() => ws.sent.filter((f) => f['type'] === 'start').length).toBe(1);
   const id = String(ws.sent.find((f) => f['type'] === 'start')?.['id']);
   await conn.message(JSON.stringify({ type: 'start-refused', id, reason: 'no such agent', detail: '' }));
+  // A card the person answered sits in the outbox, so the person opens it from there.
+  await page.locator('.q', { hasText: 'Merge the branch?' }).click();
   await expect(line.locator('span').first()).toHaveText('This session has no connection to the inbox, and no machine that serves it has a record of it. The inbox has stored your answer. Hand the card over to another agent to act on it.');
   await expect(line.getByRole('button', { name: 'Start this session' })).toHaveCount(0);
 

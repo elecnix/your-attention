@@ -24,7 +24,7 @@ async function world(ids: string[]) {
   for (const id of ids) spawners.push(await openSpawner(inbox, { id, hosts: ['hawthorne'], harnesses: ['claude'] }));
   return { inbox, spawners };
 }
-const refuse = (s: Awaited<ReturnType<typeof openSpawner>>, id: string) => s.conn.message(JSON.stringify({ type: 'start-refused', id, reason: 'no such agent', detail: '' }));
+const refuse = (s: Awaited<ReturnType<typeof openSpawner>>, id: string, reason = 'no such agent') => s.conn.message(JSON.stringify({ type: 'start-refused', id, reason, detail: '' }));
 const view = (inbox: Inbox) => inbox.cardDetail('c1').start;
 
 describe('the start view of a card no spawner can start', () => {
@@ -43,7 +43,15 @@ describe('the start view of a card no spawner can start', () => {
     assert.equal(view(inbox)?.resumeGone, undefined);
   });
 
-  it('leaves it unset after any other refusal, and when a spawner pairs afterwards', async () => {
+  it('leaves it unset after any other refusal', async () => {
+    const { inbox, spawners } = await world(['sp1']);
+    const r = inbox.requestStart(testOwner, 'c1', { why: 'command' });
+    await refuse(spawners[0]!, r.id, 'not allowed');
+    assert.equal(inbox.spawners.start(r.id)?.state, 'refused');
+    assert.equal(view(inbox)?.resumeGone, undefined);
+  });
+
+  it('clears when a spawner that never refused pairs afterwards', async () => {
     const { inbox, spawners } = await world(['sp1']);
     const r = inbox.requestStart(testOwner, 'c1', { why: 'command' });
     await refuse(spawners[0]!, r.id);
@@ -86,9 +94,11 @@ describe('the surfaces of a card no spawner can start', () => {
     const start = detail.start!;
     const page = startLine({ ...start, presence: undefined, answered: true, delivered: false, time: () => '00:00' });
     assert.equal(page?.text, GONE);
+    assert.equal(startLine({ ...start, presence: undefined, answered: false, delivered: false, time: () => '00:00' })?.text, GONE.replace(' The inbox has stored your answer.', ''), 'a card with no answer claims none');
     assert.equal(canStart({ ...start, presence: undefined, delivered: false }), false);
     const pane = paneSetup(detail.card, { states: { c1: 'answered' }, answers: { c1: detail.answer! } as never, cards: [summarize(detail.card, detail.answer)] }, 200);
     pane.view.start = start;
+    pane.view.saved = detail.answer!;
     assert.ok(pane.text().replace(/\s+/g, ' ').includes(GONE), pane.text());
     const read = await runTool({ inbox: { get: async () => detail } as never, secrets: new SecretRequests(), agent: 'claude:reader', origin: async () => undefined, arrival: 'as a test' as const }, 'card_read', { card_id: 'c1' });
     assert.ok(read.includes(`Session: ${GONE}`), read);
