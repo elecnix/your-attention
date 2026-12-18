@@ -131,7 +131,7 @@ The spawner sends one frame for each step. The inbox writes each frame on the st
 
 A spawner may give these reasons: `no such agent`, `already live`, `consulted now`, `transcript gone`, `worktree unrecoverable`, `machine busy`, `harness missing`, `not allowed`, and `host offline`. The inbox shows a reason outside the list as given, under `detail`.
 
-When every candidate spawner, whether it matches the host or the card's machine id, has answered `no such agent`, no start can work, so the card's start view carries `resumeGone`. The card then reads "This session has no connection to the inbox, and no machine that serves it has a record of it. The inbox has stored your answer. Hand the card over to another agent to act on it." (a card with no answer yet reads the same without the sentence about the stored answer) and hides **Start this session**. The button returns when the session connects, when a spawner that has not refused pairs for the host, or when a new start request replaces the refused one. The page, the terminal client and `card_read` draw the same sentence.
+When every candidate spawner, whether it matches the host or the card's machine id, has answered `no such agent`, no start can work, so the card's start view carries `resumeGone`. The card then reads "This session has no connection to the inbox, and no machine that serves it has a record of it. The inbox has stored your answer. Hand the card over to another agent to act on it." (a card with no answer yet reads the same without the sentence about the stored answer) and hides **Start this session**. The button returns when the session connects, when a spawner that has not refused pairs for the host or the card's machine id, or when a new start request replaces the refused one. The page, the terminal client and `card_read` draw the same sentence.
 
 ## Choosing the machine
 
@@ -217,7 +217,7 @@ The words *ended*, *stopped*, and *gone* never describe a session. A failure des
 
 ## Failure
 
-Each bound is a deadline on the platform alarm ([DP32](../PRINCIPLES.md#dp32-all-state-is-in-storage-and-memory-is-a-cache)), never a timer in a process. A failure leaves the answer stored in `GET /v1/dead-letters`. The card then offers **Start this session** again and **Forward to another agent**, except after a `no such agent` refusal from every candidate, which hides the start button as the refusal rows below say.
+Each bound is a deadline on the platform alarm ([DP32](../PRINCIPLES.md#dp32-all-state-is-in-storage-and-memory-is-a-cache)), never a timer in a process. A failure leaves the answer stored in `GET /v1/dead-letters`. The card then offers **Start this session** again and **Forward to another agent**, except after a `no such agent` refusal from every candidate, which hides the start button ("The line on the card" above gives its sentence).
 
 | Failure | How the inbox learns it | The sentence on the card |
 | --- | --- | --- |
@@ -247,7 +247,7 @@ The answer route keeps the order in [card-ownership-chain.md](card-ownership-cha
 
 A card whose agent retired while an ancestor ran has already moved to that ancestor. Resuming its child through its own spawner is the ancestor's choice. A card labeled **No agent left** has no ancestor, so step 3 asks to resume the retired agent itself. Bellwether's worktree recovery exists for this case.
 
-The setting `resume` takes one of three values. `answer`, the default, asks at step 3. `command` asks only when the person presses **Start this session**. `off` turns the asking off: the page hides the command, and its route answers 409. Under `answer` and `command`, the command appears on every card whose agent is offline and that has a candidate spawner. It takes an answer the person has already saved, or none.
+The setting `resume` takes one of three values. `answer`, the default, asks at step 3. `command` asks only when the person presses **Start this session**. `off` turns the asking off: the page hides the command, and its route answers 409. Under `answer` and `command`, the command appears on every card whose agent is offline and that has a candidate spawner, except a card whose candidates all answered `no such agent`. It takes an answer the person has already saved, or none.
 
 A hand-over to an offline agent starts a request for that agent, under the same setting. A forward sends a copy and starts nothing.
 
