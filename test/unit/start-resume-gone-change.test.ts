@@ -1,4 +1,4 @@
-// A spawner that pairs, joins, leaves or is revoked changes what a card reads as resumeGone, so the inbox says so to the
+// A spawner that pairs, joins or is revoked changes what a card reads as resumeGone, so the inbox says so to the
 // cards it changes and to no other (docs/spawners.md, "Failure").
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
@@ -56,13 +56,6 @@ describe('a change of the spawners that serve a refused card', () => {
     inbox.revokeToken(second.conn.caller!.token);
     assert.ok(seen.includes('gone'));
     assert.equal(view(inbox)?.resumeGone, true);
-  });
-
-  it('reaches the card when the spawner leaves, since the view shows whether it is connected', async () => {
-    const { seen, first } = await world();
-    seen.length = 0;
-    first.conn.close();
-    assert.ok(seen.includes('gone'));
   });
 
   it('reaches no card the spawner does not serve, and no card that was not refused', async () => {

@@ -354,10 +354,7 @@ export class Spawners {
     if (this.links.get(id)?.link !== link) return;
     this.links.delete(id);
     const row = this.store.get<SpawnerRow>('spawners', id);
-    if (row) {
-      this.store.put<SpawnerRow>('spawners', id, { ...row, connected: false, leftAt: this.now() });
-      this.candidacyChanged(this.store.get<Token>('tokens', row.token), row);
-    }
+    if (row) this.store.put<SpawnerRow>('spawners', id, { ...row, connected: false, leftAt: this.now() });
     // Each card whose open request this spawner holds now says that the start waits for it.
     for (const r of this.starts()) if (r.spawner === id && !startEnded(r)) this.put(r);
   }
@@ -390,7 +387,7 @@ export class Spawners {
     }
   }
 
-  /** A spawner's pairing, hello, leave or removal changes the candidates of a card, and so what its start view reads. Tell
+  /** A spawner's pairing, hello or removal changes the candidates of a card, and so what its start view reads. Tell
    * the pages of each card whose latest request every candidate refused as `no such agent` and whose host or machine id
    * the token approved or the row announced: the cards that read `resumeGone`, a small set, and no other card. The request is written again as it stands, because a
    * write to a request is what gives the card's summary a new rev, and the page fetches the card again on a new rev. */
