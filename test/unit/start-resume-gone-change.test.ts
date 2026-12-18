@@ -16,10 +16,12 @@ async function world() {
   inbox.postCard(agent, { id: 'fresh', agent: 'claude:fresh', title: 'And this?', origin: origin('fresh') });
   inbox.postCard(agent, { id: 'far', agent: 'claude:far', title: 'Elsewhere?', origin: origin('far', 'elsewhere') });
   const seen: string[] = [];
-  const first = await openSpawner(inbox, { id: 'sp1', hosts: ['hawthorne'], harnesses: ['claude'] });
-  const r = inbox.requestStart(testOwner, 'gone', { why: 'command' });
-  await first.conn.message(JSON.stringify({ type: 'start-refused', id: r.id, reason: 'no such agent', detail: '' }));
-  // The fresh card has no request, and the far card's host has no spawner.
+  const first = await openSpawner(inbox, { id: 'sp1', hosts: ['hawthorne', 'elsewhere'], harnesses: ['claude'] });
+  const refuse = (card: string) => first.conn.message(JSON.stringify({ type: 'start-refused', id: inbox.requestStart(testOwner, card, { why: 'command' }).id, reason: 'no such agent', detail: '' }));
+  await refuse('gone');
+  // The far card is refused too, but on a host the later spawner does not serve, and the fresh card's request is still open.
+  await refuse('far');
+  inbox.requestStart(testOwner, 'fresh', { why: 'command' });
   // The page's event stream is where a change goes: the open card refetches when it hears one for its id.
   inbox.subscribePage((e) => { if (e.type === 'change') seen.push(e.card); });
   seen.length = 0;
@@ -58,10 +60,10 @@ describe('a change of the spawners that serve a refused card', () => {
     assert.equal(view(inbox)?.resumeGone, true);
   });
 
-  it('reaches no card the spawner does not serve, and no card that was not refused', async () => {
+  it('reaches no card on a host the spawner does not serve, and no card whose request is not refused', async () => {
     const { inbox, seen } = await world();
     await openSpawner(inbox, { id: 'sp2', hosts: ['hawthorne'], harnesses: ['claude'] });
     assert.ok(!seen.includes('far'), 'a card on another host gets nothing');
-    assert.ok(!seen.includes('fresh'), 'a card on the same host that no spawner refused gets nothing');
+    assert.ok(!seen.includes('fresh'), 'a card on the same host whose request no spawner refused gets nothing');
   });
 });
