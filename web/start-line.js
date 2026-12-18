@@ -35,8 +35,8 @@ const ordinal = (n) => {
 /** Whether a request has ended: refused, failed, expired by a bound, never connected, or its session connected. */
 const ended = (r) => ['refused', 'failed', 'expired', 'unconnected', 'connected'].includes(r.state) || r.connectedAt !== undefined;
 
-export function canStart({ presence, candidate, resume, request, delivered }) {
-  if (delivered || (presence && presence.online)) return false;
+export function canStart({ presence, candidate, resume, request, delivered, resumeGone }) {
+  if (delivered || resumeGone || (presence && presence.online)) return false;
   if (!candidate || resume === 'off') return false;
   return !request || ended(request) || !!(request.miss && request.miss.reason === 'unacknowledged');
 }
@@ -50,7 +50,7 @@ function connectedNote(r, time) {
   return `Started again on ${r.host} at ${time(startedAt(r))}${after ? `, after ${after}` : ''}.`;
 }
 
-export function startLine({ presence, host, harness, harnessMissing, candidate, answered, delivered, resume, request, spawner, time }) {
+export function startLine({ presence, host, harness, harnessMissing, resumeGone, candidate, answered, delivered, resume, request, spawner, time }) {
   const on = !!(presence && presence.online);
   // A start whose session connected is history: the note while the session stays, and the card's own line after.
   if (request && request.connectedAt !== undefined) {
@@ -59,6 +59,8 @@ export function startLine({ presence, host, harness, harnessMissing, candidate, 
   }
   // The session received the answer: nothing waits on a start any more.
   if (delivered) return undefined;
+  // Every spawner that serves the host answered `no such agent`: no start can work, so the line says what to do instead.
+  if (resumeGone && !on && request && request.state === 'refused') return { tone: 'fail', text: `${NO_CONNECTION.slice(0, -1)}, and no machine that serves it has a record of it.${answered ? ' The inbox has stored your answer.' : ''} Hand the card over to another agent to act on it.` };
   if (request) return requestLine(request, spawner, on, answered, time);
   if (on) return undefined;
   if (resume === 'off') return { tone: 'wait', text: `${NO_CONNECTION.slice(0, -1)}, so your answer waits until it reconnects.` };
