@@ -288,6 +288,16 @@ describe('a high update the proposer is among the targets of', () => {
     assert.deepEqual(heard(other).map((e) => e.type), ['guidance'], 'the other connection never gets the answer, so it still hears the guidance');
   });
 
+  it('counts one agent connected under two credentials as one agent in the outcome', async () => {
+    const s = setup();
+    s.inbox.connect(agent, 'proposer', () => {});
+    s.inbox.connect({ token: 'tb', role: 'agent' }, 'proposer', () => {});
+    const base = s.inbox.guidance().text;
+    const card = s.inbox.proposeGuidance([{ old: base.split('\n')[0]!, new: `${base.split('\n')[0]}\nOne more.` }], 'Adds a rule.', { caller: agent, agent: 'proposer' });
+    await s.inbox.answer(card.id, { values: { choice: 'approve', wake: true }, by: owner });
+    assert.equal(s.inbox.getCard(card.id).closed?.outcome, `Sent guidance version ${s.inbox.guidance().version} to 1 agent now.`);
+  });
+
   it('tells a proposer that was offline at the approval to wait for its answer, which carries the guidance', async () => {
     const s = setup();
     await approve(s, { agents: ['proposer'], wake: true });

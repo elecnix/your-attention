@@ -3115,14 +3115,15 @@ export class Inbox {
     const queued = rides || !proposerOnline ? proposer : undefined;
     for (const agent of targets) if (agent !== queued) this.store.delete('guidanceq', agent);
     if (queued) this.store.put<GuidanceQueued>('guidanceq', queued, { agent: queued, pending: guidance.version, ...(cardId ? { answerCard: cardId } : {}) });
-    let sent = 0;
+    const heard = new Set<string>();
     for (const [k, subs] of this.agents) {
       const agent = k.slice(k.indexOf('\n') + 1);
       if (picked && !picked.has(agent)) continue;
-      if (agent === queued && answered(k)) { sent++; continue; }
+      if (agent === queued && answered(k)) { heard.add(agent); continue; }
       for (const send of subs) send({ type: 'guidance', id: randomId(6), guidance });
-      sent++;
+      heard.add(agent);
     }
+    const sent = heard.size;
     return `Sent guidance version ${guidance.version} to ${sent} agent${sent === 1 ? '' : 's'} now.${byHand}`;
   }
 
