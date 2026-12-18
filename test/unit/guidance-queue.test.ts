@@ -245,6 +245,77 @@ describe('a high update', () => {
   });
 });
 
+describe('a high update the proposer is among the targets of', () => {
+  /** The turns an agent's stream receives: each event the channel turns into a message to the session. */
+  const turns = (events: AgentEvent[]): AgentEvent[] => events.filter((e) => e.type === 'guidance' || e.type === 'answer' || e.type === 'returned' || e.type === 'advice' || e.type === 'forwarded');
+
+  it('delivers one message to the proposer, and the guidance rides in it', async () => {
+    const s = setup();
+    const mine: AgentEvent[] = [];
+    const other: AgentEvent[] = [];
+    s.inbox.connect(agent, 'proposer', (ev) => mine.push(ev));
+    s.inbox.connect(agent, 'other', (ev) => other.push(ev));
+    await approve(s, { agents: ['proposer', 'other'], wake: true });
+    const version = s.inbox.guidance().version;
+    assert.equal(turns(mine).length, 1, `the proposer got ${turns(mine).map((e) => e.type).join(', ')}`);
+    const only = turns(mine)[0]!;
+    assert.equal(only.type, 'answer', 'the answer to its card is that one message');
+    assert.equal(only.type === 'answer' ? only.guidance?.version : undefined, version, 'and it holds the new version');
+    assert.equal(turns(other).length, 1, 'a target that did not propose still gets one message');
+    assert.equal(turns(other)[0]!.type, 'guidance');
+  });
+
+  it('still sends the guidance event to a connection of another credential, which never gets the answer', async () => {
+    const s = setup();
+    const mine: AgentEvent[] = [];
+    s.inbox.connect({ token: 'tb', role: 'agent' }, 'proposer', (ev) => mine.push(ev));
+    await approve(s, { agents: ['proposer'], wake: true });
+    assert.equal(ofType(mine, 'guidance').length, 1, 'no answer reaches it, so the guidance event is its one message');
+    assert.equal(ofType(mine, 'answer').length, 0);
+  });
+
+  it('splits one agent across two connections: the one of the card\'s credential gets the answer alone, the other gets the guidance event', async () => {
+    const s = setup();
+    const holder: AgentEvent[] = [];
+    const other: AgentEvent[] = [];
+    s.inbox.connect(agent, 'proposer', (ev) => holder.push(ev));
+    s.inbox.connect({ token: 'tb', role: 'agent' }, 'proposer', (ev) => other.push(ev));
+    await approve(s, { agents: ['proposer'], wake: true });
+    const version = s.inbox.guidance().version;
+    const heard = (evs: AgentEvent[]) => evs.filter((e) => e.type === 'guidance' || e.type === 'answer');
+    assert.deepEqual(heard(holder).map((e) => e.type), ['answer'], 'the connection that took the proposal card gets its answer and no second wake');
+    assert.equal(ofType(holder, 'answer')[0]?.guidance?.version, version, 'and the guidance rides in it');
+    assert.deepEqual(heard(other).map((e) => e.type), ['guidance'], 'the other connection never gets the answer, so it still hears the guidance');
+  });
+
+  it('tells a proposer that was offline at the approval to wait for its answer, which carries the guidance', async () => {
+    const s = setup();
+    await approve(s, { agents: ['proposer'], wake: true });
+    const back: AgentEvent[] = [];
+    s.inbox.connect(agent, 'proposer', (ev) => back.push(ev));
+    const hello = ofType(back, 'hello')[0];
+    assert.equal(hello?.guidanceWake, false, 'no fetch at the hello, so no second turn');
+    const got = ofType(back, 'answer')[0];
+    assert.equal(got?.guidance?.version, s.inbox.guidance().version);
+    // A session of another credential has no answer waiting, so its hello still asks it to fetch.
+    const other: AgentEvent[] = [];
+    s.inbox.connect({ token: 'tb', role: 'agent' }, 'proposer', (ev) => other.push(ev));
+    assert.equal(ofType(other, 'hello')[0]?.guidanceWake, true);
+  });
+
+  it('leaves a proposer that is not a target with the answer alone', async () => {
+    const s = setup();
+    const mine: AgentEvent[] = [];
+    const other: AgentEvent[] = [];
+    s.inbox.connect(agent, 'proposer', (ev) => mine.push(ev));
+    s.inbox.connect(agent, 'other', (ev) => other.push(ev));
+    await approve(s, { agents: ['other'], wake: true });
+    assert.equal(ofType(mine, 'guidance').length, 0);
+    assert.equal(turns(other).length, 1);
+    assert.equal(ofType(other, 'guidance').length, 1);
+  });
+});
+
 describe('reading the guidance', () => {
   it('always answers the newest, and an agent that reads it holds it', async () => {
     const s = setup();

@@ -385,7 +385,8 @@ describe('guidance', () => {
     const card = inbox.proposeGuidance('Always include a diff.', 'Adds a rule the last four cards needed.', { caller: agent, agent: 's1' });
     assert.equal(inbox.getCard(card.id).broadcast?.agents, undefined, 'the stored card keeps no list of agents');
     await inbox.answer(card.id, { values: { choice: 'approve', agents: ['s1', 's2', 'gone-0'], wake: true } });
-    assert.deepEqual(Object.entries(heard).map(([a, evs]) => [a, evs.filter((e) => e.type === 'guidance').length]), [['s1', 1], ['s2', 1], ['s3', 0]]);
+    assert.deepEqual(Object.entries(heard).map(([a, evs]) => [a, evs.filter((e) => e.type === 'guidance').length]), [['s1', 0], ['s2', 1], ['s3', 0]], 'the proposer s1 gets the guidance inside the answer to its card, not as a second event');
+    assert.equal(heard['s1']!.filter((e) => e.type === 'answer' && e.guidance).length, 1);
     assert.equal(JSON.stringify(inbox.getCard(card.id)).includes('gone-'), false, 'nothing about the offline agents is stored on the card');
   });
 

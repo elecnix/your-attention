@@ -3058,11 +3058,11 @@ export class Inbox {
   /** Apply or drop the proposed guidance, close the card, and send the answer to the agent that proposed the text. */
   private resolveBroadcast(card: Card, answer: Answer): void {
     if (!card.broadcast) return;
-    this.closeAs(card, 'resolved', this.applyBroadcast(card.broadcast, answer));
+    this.closeAs(card, 'resolved', this.applyBroadcast(card.broadcast, answer, card.token, card.id));
     if (card.broadcast.from) this.flush(card.broadcast.from);
   }
 
-  private applyBroadcast(broadcast: NonNullable<Card['broadcast']>, answer: Answer): string {
+  private applyBroadcast(broadcast: NonNullable<Card['broadcast']>, answer: Answer, cardToken?: string, cardId?: string): string {
     if ([answer.values['choice']].flat()[0] !== 'approve') return 'Rejected: the guidance did not change.';
     const release = broadcast.release && planRelease(this.guidance().text, broadcast.release);
     // What the person rewrote is theirs to edit, so the outcome gives each passage that did not apply.
@@ -3100,11 +3100,26 @@ export class Inbox {
       for (const agent of targets) this.store.put<GuidanceQueued>('guidanceq', agent, { agent, pending: guidance.version });
       return `Queued guidance version ${guidance.version} for ${targets.length} agent${targets.length === 1 ? '' : 's'}: each gets it with its next message.${byHand}`;
     }
-    for (const agent of targets) this.store.delete('guidanceq', agent);
+    // The proposer hears the verdict on its card in the answer event that follows this approval, and that event wakes
+    // it. A connection of the credential that posted the card gets that answer, so the guidance waits in the queue and
+    // rides in it: one message, not a broadcast and an answer. A connection of another credential never gets the answer,
+    // so it still hears the guidance event.
+    const proposer = broadcast.from && targets.includes(broadcast.from) ? broadcast.from : undefined;
+    const answered = (k: string): boolean => cardToken === undefined || this.tokenCarriesAs(cardToken, k.slice(0, k.indexOf('\n')));
+    let rides = false;
+    let proposerOnline = false;
+    for (const [k, subs] of this.agents) {
+      if (proposer && k.slice(k.indexOf('\n') + 1) === proposer && subs.size) { proposerOnline = true; if (answered(k)) rides = true; }
+    }
+    // An offline proposer reads the answer when it connects, and that answer carries the queue too.
+    const queued = rides || !proposerOnline ? proposer : undefined;
+    for (const agent of targets) if (agent !== queued) this.store.delete('guidanceq', agent);
+    if (queued) this.store.put<GuidanceQueued>('guidanceq', queued, { agent: queued, pending: guidance.version, ...(cardId ? { answerCard: cardId } : {}) });
     let sent = 0;
     for (const [k, subs] of this.agents) {
       const agent = k.slice(k.indexOf('\n') + 1);
       if (picked && !picked.has(agent)) continue;
+      if (agent === queued && answered(k)) { sent++; continue; }
       for (const send of subs) send({ type: 'guidance', id: randomId(6), guidance });
       sent++;
     }
@@ -3112,10 +3127,15 @@ export class Inbox {
   }
 
   /** What a stream's hello says of the guidance: the newest version, and whether the person asked to wake sessions for it. */
-  private guidanceHello(): { guidance: number; guidanceWake: boolean } {
+  private guidanceHello(agent?: string, token?: string): { guidance: number; guidanceWake: boolean } {
     const g = this.guidance();
+    // A proposer that was offline at a waking approval reads the version in the answer to its proposal card, which waits
+    // for it. Fetching the text at the hello would start a second turn, so the hello says the update waits for a message.
+    const record = agent ? this.store.get<GuidanceQueued>('guidanceq', agent) : undefined;
+    const card = record?.answerCard && record.pending === g.version ? this.store.get<Card>('cards', record.answerCard) : undefined;
+    const ridesAnswer = !!card && token !== undefined && (card.token === undefined || this.tokenCarriesAs(card.token, token)) && !this.store.get<Answer>('answers', card.id)?.deliveredAt;
     // `guidance` stays the number every released client compares, and `guidanceWake` is the new sibling.
-    return { guidance: g.version, guidanceWake: g.wake === true };
+    return { guidance: g.version, guidanceWake: g.wake === true && !ridesAnswer };
   }
 
   /** Attach the newest guidance to an event that tells an agent something, when a version waits for that agent. The
@@ -5178,7 +5198,7 @@ export class Inbox {
     this.spawners.connected(agent);
     // The next run of a series takes the cards of a run that has gone. The notices and the answers below then reach it.
     if (series) this.takeSeries(caller, agent, series);
-    if (!opts.resumed) send({ type: 'hello', agent, version: STREAM_VERSION, ...this.guidanceHello() });
+    if (!opts.resumed) send({ type: 'hello', agent, version: STREAM_VERSION, ...this.guidanceHello(agent, caller.token) });
     // A revoke the agent missed goes before anything else, so its session ends the grant before its next command.
     this.sendRevokes(agent);
     // The same for a secret that ended while no stream was open.
