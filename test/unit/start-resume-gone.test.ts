@@ -60,16 +60,18 @@ describe('the start view of a card no spawner can start', () => {
     assert.equal(view(inbox)?.resumeGone, undefined, 'a spawner that never refused is a candidate');
   });
 
-  it('clears when the session connects, and when a new start request replaces the refused one', async () => {
+  it('stops saying so while the session is connected, since a connected session needs no start', async () => {
     const { inbox, spawners } = await world(['sp1']);
     const r = inbox.requestStart(testOwner, 'c1', { why: 'command' });
     await refuse(spawners[0]!, r.id);
     assert.equal(view(inbox)?.resumeGone, true);
-    const session = inbox.connect(agent, 'claude:8d93', () => {});
+    inbox.connect(agent, 'claude:8d93', () => {});
     const connected = view(inbox)!;
+    // The flag describes the refused request and stays; the line and the button follow the session's connection.
+    const presence = { agent: 'claude:8d93', online: true, lastSeen: 0 };
     assert.equal(connected.online, true);
-    assert.equal(canStart({ ...connected, presence: { agent: 'claude:8d93', online: true, lastSeen: 0 } }), false);
-    void session;
+    assert.notEqual(startLine({ ...connected, presence, answered: true, delivered: false, time: () => '00:00' })?.text, GONE);
+    assert.equal(canStart({ ...connected, presence, delivered: false }), false);
   });
 
   it('is replaced by the next request, which reads the new request alone', async () => {
