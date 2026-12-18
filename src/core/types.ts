@@ -384,6 +384,8 @@ export interface GuidanceQueued {
   pending: number;
   sent?: number;
   by?: string[];
+  /** The proposal card whose answer carries this version to the agent that proposed it, for an update that wakes. */
+  answerCard?: string;
 }
 
 /** A tag value and how many cards carry it, as GET /v1/guidance counts them. */

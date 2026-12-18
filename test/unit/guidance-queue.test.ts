@@ -274,6 +274,21 @@ describe('a high update the proposer is among the targets of', () => {
     assert.equal(ofType(mine, 'answer').length, 0);
   });
 
+  it('tells a proposer that was offline at the approval to wait for its answer, which carries the guidance', async () => {
+    const s = setup();
+    await approve(s, { agents: ['proposer'], wake: true });
+    const back: AgentEvent[] = [];
+    s.inbox.connect(agent, 'proposer', (ev) => back.push(ev));
+    const hello = ofType(back, 'hello')[0];
+    assert.equal(hello?.guidanceWake, false, 'no fetch at the hello, so no second turn');
+    const got = ofType(back, 'answer')[0];
+    assert.equal(got?.guidance?.version, s.inbox.guidance().version);
+    // A session of another credential has no answer waiting, so its hello still asks it to fetch.
+    const other: AgentEvent[] = [];
+    s.inbox.connect({ token: 'tb', role: 'agent' }, 'proposer', (ev) => other.push(ev));
+    assert.equal(ofType(other, 'hello')[0]?.guidanceWake, true);
+  });
+
   it('leaves a proposer that is not a target with the answer alone', async () => {
     const s = setup();
     const mine: AgentEvent[] = [];
