@@ -72,12 +72,12 @@ class FakeWs {
 }
 
 /** A spawner for hawthorne on the test's inbox, with the frames the inbox sent it. */
-async function dialSpawner(id: string) {
+async function dialSpawner(id: string, host = 'hawthorne') {
   const box = inbox.server.inbox;
-  const { token } = await box.createToken(id, 'spawner', { hosts: ['hawthorne'] });
+  const { token } = await box.createToken(id, 'spawner', { hosts: [host] });
   const ws = new FakeWs();
   const conn = spawnerSocket(box, id, ws, { token: token.id, role: token.role });
-  await conn.message(JSON.stringify({ type: 'spawner-hello', protocol: 1, self: 'hawthorne', hosts: ['hawthorne'], harnesses: ['claude'], capabilities: ['resume'] }));
+  await conn.message(JSON.stringify({ type: 'spawner-hello', protocol: 1, self: host, hosts: [host], harnesses: ['claude'], capabilities: ['resume'] }));
   return { ws, conn };
 }
 
@@ -123,4 +123,24 @@ test('the resume setting off says the answer waits, and takes the command away',
   await expect(page.getByRole('button', { name: 'Start this session' })).toHaveCount(0);
   inbox.server.inbox.setSettings({ resume: 'answer' });
   conn.close();
+});
+
+test('a card every spawner refused as no such agent says so and offers no start, until a spawner pairs for its host', async ({ page }) => {
+  const { ws, conn } = await dialSpawner('sp-gone', 'gone-host');
+  await inbox.agent.post({ id: 'gone-card', agent: 'claude:gone-card', title: 'Merge the branch?', origin: { harness: 'claude', session: 'gone-card', host: 'gone-host', name: 'merge' } });
+  await inbox.open(page);
+  await page.locator('.q', { hasText: 'Merge the branch?' }).click();
+  const line = page.locator('.focus-card .start-line');
+  await line.getByRole('button', { name: 'Start this session' }).click();
+  await expect.poll(() => ws.sent.filter((f) => f['type'] === 'start').length).toBe(1);
+  const id = String(ws.sent.find((f) => f['type'] === 'start')?.['id']);
+  await conn.message(JSON.stringify({ type: 'start-refused', id, reason: 'no such agent', detail: '' }));
+  await expect(line.locator('span').first()).toHaveText('This session has no connection to the inbox, and no machine that serves it has a record of it. The inbox has stored your answer. Hand the card over to another agent to act on it.');
+  await expect(line.getByRole('button', { name: 'Start this session' })).toHaveCount(0);
+
+  await dialSpawner('sp-gone-2', 'gone-host');
+  // The page reads the start view when it fetches the card, so a reload reads it again with the new spawner.
+  await page.reload();
+  await page.locator('.q', { hasText: 'Merge the branch?' }).click();
+  await expect(line.getByRole('button', { name: 'Start this session' })).toHaveCount(1);
 });

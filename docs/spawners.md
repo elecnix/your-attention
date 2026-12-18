@@ -131,6 +131,8 @@ The spawner sends one frame for each step. The inbox writes each frame on the st
 
 A spawner may give these reasons: `no such agent`, `already live`, `consulted now`, `transcript gone`, `worktree unrecoverable`, `machine busy`, `harness missing`, `not allowed`, and `host offline`. The inbox shows a reason outside the list as given, under `detail`.
 
+When every spawner that serves the host has answered `no such agent`, no start can work, so the card's start view carries `resumeGone`. The card then reads "This session has no connection to the inbox, and no machine that serves it has a record of it. The inbox has stored your answer. Hand the card over to another agent to act on it." and hides **Start this session**. The button returns when the session connects, when a spawner that has not refused pairs for the host, or when a new start request replaces the refused one. The page, the terminal client and `card_read` draw the same sentence.
+
 ## Choosing the machine
 
 The session restarts on the machine where it last ran. A harness reopens a session from its transcript, and the transcript is a file on that machine. The inbox doesn't choose a spawner by capacity. A busy spawner answers `start-queued` or `machine busy`, and that answer is the spawner's to give.

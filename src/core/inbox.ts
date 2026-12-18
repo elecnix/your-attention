@@ -5909,6 +5909,7 @@ export class Inbox {
     if (latest) {
       const { spawner, tried: _tried, origin: _origin, reported: _reported, ...request } = latest;
       view.request = request;
+      if (latest.state === 'refused' && latest.last?.reason === 'no such agent' && target.host && target.harness && !this.spawners.candidates(target.host, target.harness, latest.tried, target.machine).length) view.resumeGone = true;
       // A request that waits for a sleeping spawner has none yet, and the first candidate is the one it waits for.
       const holder = spawner === undefined ? candidate : seen(this.store.get<SpawnerRow>('spawners', spawner));
       if (holder) view.spawner = holder;

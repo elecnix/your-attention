@@ -1237,6 +1237,9 @@ export interface StartView {
   harness?: string;
   /** No spawner is a candidate, while a paired spawner lists the host and its last hello left out the harness. */
   harnessMissing?: true;
+  /** The card's latest start request ended in a `no such agent` refusal and every spawner that serves the host has
+   * given it: no spawner can start this session, so the card offers no start. */
+  resumeGone?: true;
   resume: ResumeMode;
   candidate?: SpawnerSeen;
   request?: Omit<StartRequest, 'spawner' | 'tried' | 'origin' | 'reported'>;
