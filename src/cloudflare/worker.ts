@@ -111,7 +111,7 @@ const LANDING = `<!doctype html><html lang="en"><head><meta charset="utf-8"><met
 if(v('pin')!==v('pin2')){out.textContent='The two PINs differ.';return}if(v('pin')&&!/^[0-9]{4}$/.test(v('pin'))){out.textContent='A PIN is 4 digits.';return}
 const pin=v('pin')?{pin:await newPinKey(v('pin'),${PIN_ITERATIONS})}:{neverAsk:document.getElementById('never').checked};
 const r=await fetch('new',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({invite:v('code'),...pin})});const d=await r.json();
-if(d.unlock){try{sessionStorage.setItem('ya-unlock:'+new URL(d.url).pathname,d.unlock)}catch{}}if(d.login){location.href=d.login}else{out.textContent=d.error}}</script></body></html>`;
+if(d.unlock){try{sessionStorage.setItem('ya-unlock:'+new URL(d.url).pathname,d.unlock)}catch{}}if(d.login){const k=btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');location.href=d.login+(d.login.includes('#')?'&':'#')+'k='+k}else{out.textContent=d.error}}</script></body></html>`;
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {

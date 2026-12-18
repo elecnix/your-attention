@@ -3,8 +3,8 @@
 import assert from 'node:assert/strict';
 import { describe, it, type TestContext } from 'node:test';
 import { FakeSocket, call, init, openSocket, runtime, storedPages, type Fault } from './object-harness.ts';
-import { encodeKey, parseInboxKey } from '../../src/core/store-seal.ts';
-import { RowKeys } from '../../src/cloudflare/row-seal.ts';
+import { encodeKey, parseInboxKey, valuePlace } from '../../src/core/store-seal.ts';
+import { RowKeys, base64 } from '../../src/cloudflare/row-seal.ts';
 import { newPinKey, pinKey } from '../../src/core/pin.ts';
 
 const { LOCKED_FRAME } = await import('../../src/cloudflare/inbox-object.ts');
@@ -605,6 +605,49 @@ describe('a sealed hosted inbox', () => {
     const forms = [key, raw.toString('base64'), raw.toString('hex')];
     for (const text of [...lines, ...points, ...bodies]) for (const f of forms) assert.ok(!text.includes(f), `a log line, response or data point holds the key: ${text.slice(0, 80)}`);
     assert.ok(bodies.some((b) => b.startsWith('500')), 'the row that did not open failed its request');
+  });
+
+  it('rewrites a version-4 sealed summary store to version 5 on open, with its series and answer intact', async () => {
+    const { rt, obj: first, owner, key } = await sealed();
+    await call(first, 'POST', '/v1/cards', owner, { id: 'nightly', agent: 'claude:run-7', kind: 'ask', title: 'Which filter?', priority: 'now', series: 'friction-report' });
+    await call(first, 'POST', '/v1/cards/nightly/answer', owner, { comment: 'The last one.' });
+    await call(first, 'GET', '/v1/state', owner);
+
+    const keys = RowKeys.derive(parseInboxKey(key)!);
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+    const pageRows = () => rt.db.prepare("SELECT id, value FROM docs WHERE collection = 'summaries'").all() as { id: string; value: string }[];
+    const opened = (row: { id: string; value: string }) => {
+      const env = JSON.parse(row.value) as { sealed: string; readable: Record<string, unknown> };
+      const [name, text] = JSON.parse(dec.decode(keys.open(valuePlace('object-1', 'summaries', row.id), base64.decode(env.sealed)))) as [string, string];
+      return { env, name, list: JSON.parse(text) as [string, string][] };
+    };
+    const summaries = () => pageRows().flatMap((row) => opened(row).list.map(([, text]) => JSON.parse(text) as { id: string; title: string; agent: string; series?: string; answer?: { version: number } }));
+    assert.equal(summaries().find((s) => s.id === 'nightly')?.series, 'friction-report');
+
+    // The pages a version 4 lane wrote have no `series`, and the meta row names version 4.
+    for (const row of pageRows()) {
+      const page = opened(row);
+      const old = page.list.map(([id, text]) => { const summary = JSON.parse(text) as Record<string, unknown>; delete summary.series; return [id, JSON.stringify(summary)]; });
+      const value = keys.seal(valuePlace('object-1', 'summaries', row.id), enc.encode(JSON.stringify([page.name, JSON.stringify(old)])));
+      rt.db.prepare("UPDATE docs SET value = ? WHERE collection = 'summaries' AND id = ?").run(JSON.stringify({ ...page.env, sealed: base64.encode(value) }), row.id);
+    }
+    const meta = JSON.parse((rt.db.prepare("SELECT value FROM docs WHERE collection = 'meta' AND id = 'summaries'").get() as { value: string }).value) as { version: number };
+    meta.version = 4;
+    rt.db.prepare("UPDATE docs SET value = ? WHERE collection = 'meta' AND id = 'summaries'").run(JSON.stringify(meta));
+    assert.equal(summaries().find((s) => s.id === 'nightly')?.series, undefined);
+
+    const obj = rt.make();
+    assert.equal((await call(obj, 'POST', '/v1/key/open', owner, { key })).status, 204);
+    const next = JSON.parse((rt.db.prepare("SELECT value FROM docs WHERE collection = 'meta' AND id = 'summaries'").get() as { value: string }).value) as { version: number };
+    assert.equal(next.version, 5);
+    const nightly = summaries().find((s) => s.id === 'nightly');
+    assert.equal(nightly?.title, 'Which filter?');
+    assert.equal(nightly?.agent, 'claude:run-7');
+    assert.equal(nightly?.series, 'friction-report');
+    assert.equal(nightly?.answer?.version, 1);
+    const shown = ((await (await call(obj, 'GET', '/v1/state', owner)).json()) as { cards: { id: string; series?: string }[] }).cards.find((c) => c.id === 'nightly');
+    assert.equal(shown?.series, 'friction-report');
   });
 
   it('behaves as before on an inbox that is not sealed', async () => {
