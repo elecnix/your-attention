@@ -265,6 +265,15 @@ describe('a high update the proposer is among the targets of', () => {
     assert.equal(turns(other)[0]!.type, 'guidance');
   });
 
+  it('still sends the guidance event to a connection of another credential, which never gets the answer', async () => {
+    const s = setup();
+    const mine: AgentEvent[] = [];
+    s.inbox.connect({ token: 'tb', role: 'agent' }, 'proposer', (ev) => mine.push(ev));
+    await approve(s, { agents: ['proposer'], wake: true });
+    assert.equal(ofType(mine, 'guidance').length, 1, 'no answer reaches it, so the guidance event is its one message');
+    assert.equal(ofType(mine, 'answer').length, 0);
+  });
+
   it('leaves a proposer that is not a target with the answer alone', async () => {
     const s = setup();
     const mine: AgentEvent[] = [];
