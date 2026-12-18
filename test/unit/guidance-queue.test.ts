@@ -274,6 +274,20 @@ describe('a high update the proposer is among the targets of', () => {
     assert.equal(ofType(mine, 'answer').length, 0);
   });
 
+  it('splits one agent across two connections: the one of the card\'s credential gets the answer alone, the other gets the guidance event', async () => {
+    const s = setup();
+    const holder: AgentEvent[] = [];
+    const other: AgentEvent[] = [];
+    s.inbox.connect(agent, 'proposer', (ev) => holder.push(ev));
+    s.inbox.connect({ token: 'tb', role: 'agent' }, 'proposer', (ev) => other.push(ev));
+    await approve(s, { agents: ['proposer'], wake: true });
+    const version = s.inbox.guidance().version;
+    const heard = (evs: AgentEvent[]) => evs.filter((e) => e.type === 'guidance' || e.type === 'answer');
+    assert.deepEqual(heard(holder).map((e) => e.type), ['answer'], 'the connection that took the proposal card gets its answer and no second wake');
+    assert.equal(ofType(holder, 'answer')[0]?.guidance?.version, version, 'and the guidance rides in it');
+    assert.deepEqual(heard(other).map((e) => e.type), ['guidance'], 'the other connection never gets the answer, so it still hears the guidance');
+  });
+
   it('tells a proposer that was offline at the approval to wait for its answer, which carries the guidance', async () => {
     const s = setup();
     await approve(s, { agents: ['proposer'], wake: true });
