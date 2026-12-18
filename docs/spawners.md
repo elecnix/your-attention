@@ -217,7 +217,7 @@ The words *ended*, *stopped*, and *gone* never describe a session. A failure des
 
 ## Failure
 
-Each bound is a deadline on the platform alarm ([DP32](../PRINCIPLES.md#dp32-all-state-is-in-storage-and-memory-is-a-cache)), never a timer in a process. A failure leaves the answer stored in `GET /v1/dead-letters`. The card then offers **Start this session** again and **Forward to another agent**, except after a `no such agent` refusal from every candidate, which hides the start button ("The line on the card" above gives its sentence).
+Each bound is a deadline on the platform alarm ([DP32](../PRINCIPLES.md#dp32-all-state-is-in-storage-and-memory-is-a-cache)), never a timer in a process. A failure leaves the answer stored in `GET /v1/dead-letters`. The card then offers **Start this session** again and **Forward to another agent**, except after a `no such agent` refusal from every candidate, which hides the start button ("The messages" above gives its sentence).
 
 | Failure | How the inbox learns it | The sentence on the card |
 | --- | --- | --- |
