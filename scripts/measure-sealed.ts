@@ -23,7 +23,7 @@ import { assertGeneratedConfig, CARDS, STAGING_PREFIX, joinCpu, parseTail, produ
 import { createInbox, Inbox, measure, seed, type Deps, type Options } from './measure-sealed-run.ts';
 import { readPublicKey, seal } from './measure-sealed-box.ts';
 import { holder, stream } from './measure-sealed-holder.ts';
-import { clientHandlesFrame, EXPECTED, judgeSocket, notPassing, parseFactsFile, parseRequestsFile, parseTailRequests, runSocketChecks, socketTable, type FactsFile, type SocketResult } from './measure-sealed-socket.ts';
+import { clientHandlesFrame, EXPECTED, judgeSocket, notPassing, parseFactsFile, parseRequestsFile, parseTailRequests, withoutIds, runSocketChecks, socketTable, type FactsFile, type SocketResult } from './measure-sealed-socket.ts';
 import { tailWriter } from './measure-sealed-tail.ts';
 import { loadClient, socketWorld } from './measure-sealed-world.ts';
 
@@ -48,7 +48,8 @@ const account = (): Account => ({ fetch, accountId: env('CLOUDFLARE_ACCOUNT_ID')
 const runName = (): string => `${STAGING_PREFIX}${`${env('GITHUB_RUN_ID')}${process.env['GITHUB_RUN_ATTEMPT'] ?? '1'}`.replace(/[^a-z0-9]/g, '')}`;
 const production = (): string[] => productionNames(readJsonc(fs.readFileSync('wrangler.jsonc', 'utf8')));
 const state = (): { runId: string; name: string; kv: string; invite: string; inboxIdSecret: string; key: string; swept: string[] } => JSON.parse(fs.readFileSync(STATE(), 'utf8'));
-const summary = (md: string): void => { if (process.env['GITHUB_STEP_SUMMARY']) fs.appendFileSync(process.env['GITHUB_STEP_SUMMARY'], `${md}\n`); else console.log(md); };
+// The page of the run is not served by the API, and the CPU table is what the gate decides on, so the log carries it too.
+const summary = (md: string): void => { if (process.env['GITHUB_STEP_SUMMARY']) fs.appendFileSync(process.env['GITHUB_STEP_SUMMARY'], `${md}\n`); console.log(md); };
 
 async function prepare(): Promise<void> {
   // A cancelled or crashed run leaves its Worker and namespace behind, so every run starts by deleting what it finds.
@@ -115,7 +116,9 @@ async function run(): Promise<void> {
   const reduced = TAIL_OUT();
   fs.mkdirSync(reduced, { recursive: true });
   // Only what the judge reads: method, path without its query, the measure id, and whether the request upgrades to a socket.
-  fs.writeFileSync(`${reduced}/requests.json`, JSON.stringify(parseTailRequests(fs.readFileSync(tailLog, 'utf8'))));
+  // Without the requests of this job's own inboxes, which share the Worker and its tail with the socket job's windows.
+  const own = new Set([...sealed.sent, ...plain.sent]);
+  fs.writeFileSync(`${reduced}/requests.json`, JSON.stringify(withoutIds(parseTailRequests(fs.readFileSync(tailLog, 'utf8')), own)));
   const cpu = joinCpu(parseTail(fs.readFileSync(tailLog, 'utf8')));
   const samples: Sample[] = withCpu([...sealed.ids, ...plain.ids], cpu);
   const acct = account();

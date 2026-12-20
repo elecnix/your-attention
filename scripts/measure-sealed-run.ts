@@ -32,6 +32,8 @@ export class Inbox {
   private seq = 0;
   /** Request id to the sample it measured, so the CPU can be joined once the tail is read. */
   readonly ids = new Map<string, Sample>();
+  /** Every id this inbox sent, the opens before each sealed operation and the seeding included. The socket judge leaves exactly these out of its windows. */
+  readonly sent = new Set<string>();
   private readonly d: Deps;
   private readonly url: string;
   private readonly token: string;
@@ -44,6 +46,7 @@ export class Inbox {
   }
   async call(method: string, path: string, body?: unknown, record?: { op: string; sealed: boolean; rep: number; openRequest?: string }, idOverride?: string): Promise<Reply> {
     const id = idOverride ?? `${this.name}-${++this.seq}`;
+    this.sent.add(id);
     const t0 = this.d.now();
     const res = await this.d.fetch(`${this.url}${path}`, {
       method,

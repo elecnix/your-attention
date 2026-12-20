@@ -165,6 +165,22 @@ export function parseTailRequests(text: string): TailRequest[] {
   return out;
 }
 
+/**
+ * The requests that the measure job did not send. It runs on the same staged Worker as the socket job, at the same time, so its
+ * own opens fall into the windows of the socket checks. They go out by the ids the measure job created, never by a prefix: a
+ * request that merely looks like the job's must stay, and the client under test, which sends no id, stays too.
+ */
+export function withoutIds(requests: TailRequest[], ids: ReadonlySet<string>): TailRequest[] {
+  return requests.filter((r) => r.id === undefined || !ids.has(r.id));
+}
+
+/**
+ * A request to the staged Worker shows twice in its tail, with the same id: once for the Worker, on its public route
+ * /i/<inbox>/..., and once for the inbox object behind it, on the bare route. That is one request seen through two routes,
+ * not two requests. The checks count the Worker route, so a count never doubles. Do not count both, and do not count the bare one.
+ */
+const isWorkerRoute = (path: string): boolean => /^\/i\/[^/]+\//.test(path);
+
 export interface SocketResult { name: string; check: string; status: 'pass' | 'fail' | 'not run'; why: string }
 
 /**
@@ -229,7 +245,7 @@ export function judgeSocket(file: FactsFile, requests: TailRequest[]): SocketRes
     const b = requests.findIndex((r) => r.id === f.window.end);
     if (a < 0 || b < 0 || b < a) return { name: e.name, check: e.check, status: 'fail' as const, why: [...f.problems, 'the tail lacks the marker requests of this window, so its requests cannot be counted'].join('; ') };
     const inside = requests.slice(a + 1, b);
-    const keyOpens = inside.filter((r) => r.method === 'POST' && r.path.endsWith('/v1/key/open')).length;
+    const keyOpens = inside.filter((r) => r.method === 'POST' && isWorkerRoute(r.path) && r.path.endsWith('/v1/key/open')).length;
     const upgrades = inside.filter((r) => r.upgrade).length;
     const problems = [...f.problems];
     if (keyOpens !== e.keyOpens) problems.push(`the tail shows ${keyOpens} POST /v1/key/open in the window, expected ${e.keyOpens}`);
