@@ -10,9 +10,12 @@ export const STAGING_PREFIX = 'your-attention-measure-';
 export const BUDGET_EXTRA_MS = 100;
 /** The operations the budget covers. */
 export const BUDGET_OPS = ['state', 'post', 'answer'] as const;
-/** Each inbox holds the most a hosted inbox shows: it refuses the card after this one with a 507, so more would fail the run
- * while it seeds, and a lifted cap would measure an inbox that no hosted user can have. */
-export const CARDS = HOSTED_SHOWN_CARDS;
+/** How many times each operation runs, and so how many cards the 'post' operation adds after the seed. */
+export const REPS = 5;
+/** The seed leaves room for the measured posts: a hosted inbox refuses the card after HOSTED_SHOWN_CARDS with a 507, so the
+ * last measured post fills the inbox to exactly its ceiling, the largest state a hosted user can have. A larger seed would
+ * fail the run while it seeds or at its first post, and a lifted cap would measure an inbox that no hosted user can have. */
+export const CARDS = HOSTED_SHOWN_CARDS - REPS;
 
 /** A name the measurement may create or delete: the prefix and a run id of digits and letters, nothing else. */
 export function assertStagingName(name: string): void {

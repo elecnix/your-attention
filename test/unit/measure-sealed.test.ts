@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { describe, it } from 'node:test';
 import { HOSTED_SHOWN_CARDS } from '../../src/core/summary.ts';
 import {
-  BUDGET_EXTRA_MS, CARDS, OMITTED_BINDINGS, assertGeneratedConfig, cardBody, joinCpu, parseTail, productionNames, redact, stagingConfig, summarize, verdict, withCpu,
+  BUDGET_EXTRA_MS, CARDS, OMITTED_BINDINGS, REPS, assertGeneratedConfig, cardBody, joinCpu, parseTail, productionNames, redact, stagingConfig, summarize, verdict, withCpu,
   tailArgs, type Sample,
 } from '../../scripts/measure-sealed-lib.ts';
 
@@ -22,10 +22,10 @@ describe('the staging configuration', () => {
     assert.equal(config.kv_namespaces[0].id, 'abc123');
     assert.notEqual(config.migrations[0].tag, base.migrations[0].tag);
   });
-  it('seeds the most cards a hosted inbox shows, and keeps the staging cap as production has it', () => {
+  it('seeds the hosted ceiling less its measured posts, and keeps the staging cap as production has it', () => {
     // A hosted inbox refuses the card after HOSTED_SHOWN_CARDS with a 507, so a larger seed fails the run while it seeds,
     // and a lifted cap would measure an inbox that no hosted user can have.
-    assert.equal(CARDS, HOSTED_SHOWN_CARDS);
+    assert.equal(CARDS + REPS, HOSTED_SHOWN_CARDS);
     assert.equal(Number(config.vars.SHOWN_CARDS_LIMIT), HOSTED_SHOWN_CARDS);
     assert.equal(config.vars.SHOWN_CARDS_LIMIT, base.vars.SHOWN_CARDS_LIMIT);
   });

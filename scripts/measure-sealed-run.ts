@@ -1,7 +1,7 @@
-// Drives one staging deployment for #534: creates two inboxes, seeds the hosted card ceiling in each, seals one, and times the first
+// Drives one staging deployment for #534: creates two inboxes, seeds each with the hosted card ceiling less its measured posts, seals one, and times the first
 // request after each fresh lock. It takes its network, its clock and its sleep as arguments, so the unit test runs it
 // against an in-memory inbox. scripts/measure-sealed.ts passes the real ones.
-import { CARDS, cardBody, redact, type Sample } from './measure-sealed-lib.ts';
+import { CARDS, REPS, cardBody, redact, type Sample } from './measure-sealed-lib.ts';
 
 export interface Deps {
   fetch: typeof fetch;
@@ -114,7 +114,7 @@ export async function lock(inbox: Inbox, d: Deps, sealed: boolean, idleMs: numbe
 }
 
 export async function measure(inbox: Inbox, d: Deps, o: Options, sealed: boolean): Promise<void> {
-  const reps = o.reps ?? 5;
+  const reps = o.reps ?? REPS;
   const idleMs = o.idleMs ?? 15000;
   const ops = sealed ? OPS : OPS.filter((op) => op !== 'open');
   let fresh = (o.cards ?? CARDS);
