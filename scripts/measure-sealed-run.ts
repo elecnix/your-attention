@@ -1,4 +1,4 @@
-// Drives one staging deployment for #534: creates two inboxes, seeds 2,000 cards in each, seals one, and times the first
+// Drives one staging deployment for #534: creates two inboxes, seeds the hosted card ceiling in each, seals one, and times the first
 // request after each fresh lock. It takes its network, its clock and its sleep as arguments, so the unit test runs it
 // against an in-memory inbox. scripts/measure-sealed.ts passes the real ones.
 import { CARDS, cardBody, redact, type Sample } from './measure-sealed-lib.ts';
