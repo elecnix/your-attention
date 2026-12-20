@@ -2,13 +2,20 @@
 // reading of a Worker's tail, the verdict and the summary. scripts/measure-sealed.ts calls them, and
 // test/unit/measure-sealed.test.ts decides each one without a deployment.
 
+import { HOSTED_SHOWN_CARDS } from '../src/core/summary.ts';
+
 /** Every Worker and KV namespace this measurement creates starts with this, and every delete refuses any other name. */
 export const STAGING_PREFIX = 'your-attention-measure-';
 /** The extra CPU, in milliseconds, that the first state read, post and answer after a lock may each cost over an inbox that is not sealed, with the open counted in. */
 export const BUDGET_EXTRA_MS = 100;
 /** The operations the budget covers. */
 export const BUDGET_OPS = ['state', 'post', 'answer'] as const;
-export const CARDS = 2000;
+/** How many times each operation runs, and so how many cards the 'post' operation adds after the seed. */
+export const REPS = 5;
+/** The seed leaves room for the measured posts: a hosted inbox refuses the card after HOSTED_SHOWN_CARDS with a 507, so the
+ * last measured post fills the inbox to exactly its ceiling, the largest state a hosted user can have. A larger seed would
+ * fail the run while it seeds or at its first post, and a lifted cap would measure an inbox that no hosted user can have. */
+export const CARDS = HOSTED_SHOWN_CARDS - REPS;
 
 /** A name the measurement may create or delete: the prefix and a run id of digits and letters, nothing else. */
 export function assertStagingName(name: string): void {
@@ -53,7 +60,7 @@ export function stagingConfig(base: Json, o: { runId: string; kvNamespaceId: str
     migrations: [{ tag: 'measure-v1', new_sqlite_classes: base.migrations.flatMap((m: Json) => m.new_sqlite_classes ?? []) }],
     kv_namespaces: [{ binding: 'INVITES', id: o.kvNamespaceId }],
     r2_buckets: (base.r2_buckets ?? []).map((b: Json, i: number) => ({ binding: b.binding, bucket_name: i ? `${name}-${i}` : name })),
-    // Namespaces of their own, and room for 2,000 posts from one address in a few minutes.
+    // Namespaces of their own, and room for the seeded posts from one address in a few minutes.
     ratelimits: (base.ratelimits ?? []).map((r: Json, i: number) => ({ name: r.name, namespace_id: String(9001 + i), simple: { limit: 100000, period: 60 } })),
     vars: { ...base.vars },
   };

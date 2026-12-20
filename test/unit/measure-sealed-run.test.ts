@@ -1,13 +1,15 @@
 // The runner of #534 against an in-memory inbox that locks after ten idle seconds on a fake clock.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { HOSTED_SHOWN_CARDS } from '../../src/core/summary.ts';
+import { CARDS } from '../../scripts/measure-sealed-lib.ts';
 import { createInbox, measure, seed, type Deps, type Options } from '../../scripts/measure-sealed-run.ts';
 
 const KEY = 'K'.repeat(43);
 const INVITE = 'i'.repeat(32);
 
 /** An inbox on a clock the test moves: it forgets the key ten seconds after its last request, as the platform's eviction does. */
-function world(opts: { evicts?: boolean } = {}) {
+function world(opts: { evicts?: boolean; cap?: number } = {}) {
   let clock = 0;
   const log: string[] = [];
   const seen: { method: string; path: string; id: string | null; auth: string | null; body: string; at: number }[] = [];
@@ -33,7 +35,13 @@ function world(opts: { evicts?: boolean } = {}) {
     if (route === 'POST /v1/key') { box.sealed = true; box.open = true; return json(204); }
     if (route === 'POST /v1/key/open') { if (JSON.parse(body).key !== KEY) return json(403); box.open = true; return json(204); }
     if (box.sealed && !box.open) return json(428, { need: 'key' });
-    if (route === 'POST /v1/cards') { box.cards.add(JSON.parse(body).id); return json(201, {}); }
+    if (route === 'POST /v1/cards') {
+      const id = JSON.parse(body).id;
+      // A hosted inbox shows at most `cap` cards and refuses the next one, as src/core/inbox.ts does with a 507.
+      if (opts.cap !== undefined && !box.cards.has(id) && box.cards.size >= opts.cap) return json(507, { error: 'the inbox shows its most cards' });
+      box.cards.add(id);
+      return json(201, {});
+    }
     if (/^POST \/v1\/cards\/[^/]+\/answer$/.test(route)) { box.answered.add(m[2]!); return json(200, {}); }
     if (route === 'GET /v1/state' || route === 'GET /v1/search') return json(200, {});
     return json(404);
@@ -51,6 +59,20 @@ describe('seeding', () => {
     const box = [...w.inboxes.values()][0]!;
     assert.equal(box.cards.size, 40);
     assert.equal(box.answered.size, 20);
+  });
+});
+
+describe('measuring at the hosted card ceiling', () => {
+  it('seeds and posts the measured cards without one answer of 507 from an inbox that shows at most HOSTED_SHOWN_CARDS', async () => {
+    const w = world({ cap: HOSTED_SHOWN_CARDS });
+    const opts: Options = { base: 'https://staging.example', invite: INVITE, key: KEY, idleMs: 12000 };
+    const sealed = await createInbox(w.deps, opts, 'sealed');
+    await seed(sealed, w.deps, CARDS);
+    assert.equal((await sealed.call('POST', '/v1/key', { key: KEY })).status, 204);
+    await measure(sealed, w.deps, opts, true);
+    const refused = [...sealed.ids.values()].filter((x) => x.status >= 300);
+    assert.deepEqual(refused, []);
+    assert.equal([...w.inboxes.values()][0]!.cards.size, HOSTED_SHOWN_CARDS, 'the last measured post fills the inbox to its ceiling');
   });
 });
 

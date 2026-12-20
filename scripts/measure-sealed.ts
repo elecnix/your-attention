@@ -103,7 +103,7 @@ async function run(): Promise<void> {
     await Promise.all([seed(sealed, d, CARDS), seed(plain, d, CARDS)]);
     const sealedRes = await sealed.call('POST', '/v1/key', { key: s.key });
     if (sealedRes.status !== 204) throw new Error(`sealing the inbox answered ${sealedRes.status}`);
-    d.log('sealed one inbox of 2,000 cards');
+    d.log(`sealed one inbox of ${CARDS.toLocaleString('en-US')} cards`);
     await Promise.all([measure(sealed, d, o, true), measure(plain, d, o, false)]);
 
     // The socket job runs while the timing does. The tail stays up until its last marker request shows, or the wait ends.
