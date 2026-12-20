@@ -49,9 +49,10 @@ export function terminalSource(c: Card, cards: CardSummary[], online: string[] =
     // The card view draws the proposal as a diff above this form.
     return [
       'root = Card([f])',
-      `f = Form("broadcast", b, [${agents.length ? 'fa, ' : ''}fh, fc])`,
-      ...(agents.length ? [`fa = FormControl(${J(`Send to ${agents.length} online agent${agents.length === 1 ? '' : 's'}`)}, CheckBoxGroup("agents", [${agents.map((a) => `CheckBoxItem(${J(pickerName(a, cards, presence))}, "", ${J(a)}, true)`).join(', ')}]))`] : []),
-      `fh = TextContent(${J(`${agents.length ? '' : 'Send to 0 online agents. '}Offline agents get the new guidance when they reconnect, or when they call card_guidance.`)})`,
+      `f = Form("broadcast", b, [${agents.length ? 'fa, ' : ''}fh, fw, fc])`,
+      ...(agents.length ? [`fa = FormControl(${J(`Send to ${agents.filter((a) => presence[a]?.online).length} online agent${agents.filter((a) => presence[a]?.online).length === 1 ? '' : 's'}`)}, CheckBoxGroup("agents", [${agents.map((a) => `CheckBoxItem(${J(pickerName(a, cards, presence) + (presence[a]?.online ? '' : ' (offline)'))}, "", ${J(a)}, true)`).join(', ')}]))`] : []),
+      `fh = TextContent(${J(`${agents.length ? '' : 'Send to 0 online agents. '}Offline agents aren't listed, unless you unticked one. With all agents ticked, an offline agent gets the update with its next message.`)})`,
+      `fw = FormControl("Wake idle sessions to send this now", CheckBoxGroup("wake", [CheckBoxItem("Unticked, each agent gets the update with its next answer or card. Ticked, every agent you picked gets it now.", "", "wake", false)]))`,
       `fc = FormControl("Comment", TextArea("comment", ${J(c.broadcast.from && !c.broadcast.release ? 'Anything to tell the agent that proposed it?' : 'Anything to add?')}, 3))`,
       buttons([['Approve and send', 'approve', 'primary'], ['Reject', 'reject', 'secondary'], ['Skip for now', 'skip', 'secondary']]),
     ].join('\n');
@@ -67,6 +68,17 @@ export function terminalSource(c: Card, cards: CardSummary[], online: string[] =
     ].join('\n');
   }
   return cardSource(c);
+}
+
+/**
+ * The agents a guidance card lists: those online now, and each agent the person has unticked that has since gone offline,
+ * so the choice stays on screen and can be changed again. `unticked` remembers them, since ticking one back must not drop
+ * it from the list and from the answer.
+ */
+export function listedAgents(s: Pick<InboxState, 'presence'>, picked: Record<string, boolean> = {}, unticked: Set<string> = new Set()): string[] {
+  const online = onlineAgents(s);
+  for (const a of Object.keys(picked)) if (picked[a] === false) unticked.add(a);
+  return [...online, ...[...unticked].filter((a) => !online.includes(a)).sort()];
 }
 
 /** The agents online now, as a guidance card lists them. */
@@ -85,6 +97,8 @@ export class CardView {
   earlier: { card: Card; answer?: Answer | undefined } | undefined;
   readonly host: CardViewHost;
   readonly store = new FormStore();
+  /** The agents the person unticked on a guidance card, kept while the card is open. */
+  readonly unticked = new Set<string>();
   readonly ui = new Map<string, unknown>();
   readonly errors = new Map<string, string>();
   /** The public key of each secret field on the card, by field name, as the last draw found them. */
@@ -409,7 +423,7 @@ export class CardView {
       doc.para([{ text: `The agent already holds ${sanitize(r.secret.name)} from "${sanitize(from)}" until ${time(r.secret.expiresAt)}: a value you send here replaces it.`, style: st.warn }]);
     }
 
-    const result = parse(terminalSource(card.bodyFallback ? { ...card, body: card.bodyFallback.body } : card, s.cards, onlineAgents(s), s.presence));
+    const result = parse(terminalSource(card.bodyFallback ? { ...card, body: card.bodyFallback.body } : card, s.cards, listedAgents(s, (this.store.get('broadcast', 'agents') ?? {}) as Record<string, boolean>, this.unticked), s.presence));
     if (!result) { inboxParts(); doc.para([{ text: 'Loading the form…', style: st.dim }]); }
     else {
       this.renderer = new BodyRenderer(doc, ctx);

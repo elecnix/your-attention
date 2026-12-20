@@ -390,9 +390,29 @@ describe('the batch of card model tools', () => {
     const first = DEFAULT_GUIDANCE.split('\n')[0]!;
     const proposed = await mcp.callTool({ name: 'card_guidance', arguments: { edits: [{ old: first, new: `${first}\nAttach a screenshot to every UI card.` }], message: 'Adds the screenshot rule.' } });
     const id = /card (\S+)\./.exec(JSON.stringify(proposed.content))?.[1];
-    await h.owner('POST', `/v1/cards/${id}/answer`, { values: { choice: 'approve' } });
+    await h.owner('POST', `/v1/cards/${id}/answer`, { values: { choice: 'approve', wake: true } });
     const note = await until(() => notes.find((n) => n.content.includes('Attach a screenshot')));
     // One past the default text's own version, which is the version this approval replaces.
     assert.match(note.content, new RegExp(`version ${DEFAULT_GUIDANCE_VERSION + 1}`));
+  });
+
+  it('queues guidance the person approved without waking anyone, and carries it with the next answer', async () => {
+    const before = DEFAULT_GUIDANCE_VERSION + 1;
+    // Another agent proposes it, so the answer to the proposal is not the message this session hears.
+    const proposed = await h.owner('POST', '/v1/guidance', { edits: [{ old: 'Attach a screenshot to every UI card.', new: 'Attach a screenshot to every UI card.\nName the tradeoff in every recommendation.' }], message: 'Adds the tradeoff rule.', agent: 'someone-else' });
+    const { id } = (await proposed.json()) as { id: string };
+    const seen = notes.length;
+    // No wake: the person ticked nothing, and a session of this agent is connected and idle.
+    assert.equal((await h.owner('POST', `/v1/cards/${id}/answer`, { values: { choice: 'approve', agents: [`claude:${SESSION}`] } })).status, 200);
+    await new Promise((r) => setTimeout(r, 600));
+    assert.deepEqual(notes.slice(seen).map((n) => n.content.slice(0, 200)), [], 'a low update pushes nothing into an idle session');
+    // The next normal notification carries it, in the same message.
+    await mcp.callTool({ name: 'card_post', arguments: { id: 'cc-bundle', title: 'Bundle it?', options: ['Yes', 'No'], recommendation: 'Yes.' } });
+    await h.owner('POST', '/v1/cards/cc-bundle/answer', { values: { choice: 'o1' } });
+    const note = await until(() => notes.find((n) => n.meta.card_id === 'cc-bundle'));
+    assert.match(note.content, /choice: Yes/);
+    assert.match(note.content, new RegExp(`approved new card guidance, version ${before + 1}`));
+    assert.match(note.content, /Name the tradeoff in every recommendation\./);
+    assert.equal(notes.filter((n) => n.content.includes('Name the tradeoff')).length, 1, 'one message carries both');
   });
 });

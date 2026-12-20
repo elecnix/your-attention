@@ -576,7 +576,10 @@ export class InboxObject {
     // A spawner's hello and its token, from an auth frame, stay with the socket, so a woken object rebuilds its link.
     if (spawner?.caller) {
       const a = ws.deserializeAttachment() as SocketAttachment;
-      if (!a.token || (spawner.hello && !a.hello)) ws.serializeAttachment({ ...a, token: spawner.caller.token, role: spawner.caller.role, ...(spawner.hello ? { hello: spawner.hello } : {}) } satisfies SocketAttachment);
+      // The attachment holds at most 2 KB. A carrier's passkey id stays in its stored row, which a woken object reads, so
+      // the copy here leaves it out and its length cannot push a hello past the limit.
+      const kept = spawner.hello ? { ...spawner.hello, passkey: undefined } : undefined;
+      if (!a.token || (spawner.hello && !a.hello)) ws.serializeAttachment({ ...a, token: spawner.caller.token, role: spawner.caller.role, ...(kept ? { hello: kept } : {}) } satisfies SocketAttachment);
     }
     // A session renamed since it connected reports its new origin, and the object rebuilds the connection with it after
     // a wake, so the presence row keeps the new name instead of the one in the socket's address.

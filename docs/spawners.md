@@ -34,7 +34,7 @@ This document is in this repository because it defines part of the inbox protoco
 | Owner | Owns | Never does |
 | --- | --- | --- |
 | The inbox | the card, the answer, presence, the chain of successors, the start request and its state, the sentence on the card, the decision to ask | start a process, name a harness binary, read a spawner's files, choose a pane |
-| A spawner | choosing the harness command, the working directory, the pane or the process; checking that no copy of the session runs; restoring the parent link; reporting each step | read a card's text or its answer, answer a card, move a card, decide that a session ended |
+| A spawner | choosing the harness command, the working directory, the pane or the process; checking that no copy of the session runs; restoring the parent link; reporting each step | read a card's text or its answer (a carrier opens the one approval sealed to its own key), answer a card, move a card, decide that a session ended |
 | Bellwether, as one spawner | its records, its guards (load band, `RESUME_CAP`, one live copy, dedupe, worktree recovery), the parent and adopter records | anything the inbox owns |
 
 **The test.** A second spawner, written by someone else, can serve the same inbox if it follows the messages in this document. The pairing card shows the inbox only a display name, a list of hosts and their machine ids. No branch in the inbox reads that name. The reference spawner in `examples/spawner/` is that second spawner, and the conformance suite runs against it.
@@ -51,7 +51,7 @@ This design keeps Bellwether's `resume-request` and every guard behind it ([elec
 
 Like any client, a spawner pairs ([DP38](../PRINCIPLES.md#dp38-every-client-proves-who-it-is-even-on-a-lan)), with `POST /v1/pair {name, role: "spawner", hosts, machines}`. Its `hosts` list names the hosts it asks to serve, at most 16, and `machines` lists at most 16 `{host, id}` pairs for the same machines. The person approves or denies the whole request on a pairing card that shows the name, the code, each host and each id. The token's record keeps the approved hosts and ids.
 
-A spawner that will also type approved sentences is a carrier, and pairs with `carrierKey` as well. The reference spawner does so with `pair --carrier`, and keeps the private key and the pinned passkey in `carrier.json`, mode 0600. Its `trust` command pins a passkey the page offered, after the person compares fingerprints ([SPEC.md, "Enrolling a carrier"](../SPEC.md#enrolling-a-carrier)). No inbox delivers an approval to a carrier yet.
+A spawner that will also type approved sentences is a carrier, and pairs with `carrierKey` as well. The reference spawner does so with `pair --carrier`, and keeps the private key and the pinned passkey in `carrier.json`, mode 0600. Its `trust` command pins a passkey the page offered, after the person compares fingerprints ([SPEC.md, "Enrolling a carrier"](../SPEC.md#enrolling-a-carrier)). A carrier says `type` in its hello, with the credential id of the passkey it pinned, and then receives `type` frames for the approvals the person signs for it ([SPEC.md, "Delivering to a carrier"](../SPEC.md#delivering-to-a-carrier)). `run` reads the pin when it connects, so restart `run` after `trust`. It types through herdr, keeps a journal and its nonces in files, and reports `type-sent` or `type-failed` for each frame. The reasons of `type-failed` are the seven that [SPEC.md, "Delivering to a carrier"](../SPEC.md#delivering-to-a-carrier) lists, among them `refused` for a failed check of the sealed approval, `expired` for a payload whose time ran out, and `uncertain` for an id it started and never finished.
 
 A spawner may declare fewer hosts when it connects, as when one of its machines is offline. It may never declare more. To serve another host, it pairs again. A compromised spawner cannot widen the hosts it serves without a card the person approves.
 
@@ -71,7 +71,7 @@ Connection starts with `GET /v1/ws?spawner=<id>`, sent with the spawner's token.
 
 The inbox keeps a presence row per spawner, as it does per agent ([DP34](../PRINCIPLES.md#dp34-presence-comes-from-connections-and-it-survives-hibernation)). The row records the spawner's connection state, `leftAt`, and the hosts, machine ids, harnesses, capabilities, `self` and `instance` of the last hello. The Cloudflare build stores the hello in the socket attachment, so a hibernated inbox still knows its spawners. A second connection with the same id and token closes the first.
 
-`capabilities` leaves room for other machine-side work. [#341](https://github.com/elecnix/your-attention/issues/341), an approval sent from the hosted inbox, needs a process on the pane's machine that holds a connection the hosted inbox can use. That issue may add an `approval` capability on this connection, which this document leaves unspecified.
+`capabilities` leaves room for other machine-side work. A carrier lists `type`, which is how an approval sent from the hosted inbox ([#341](https://github.com/elecnix/your-attention/issues/341)) reaches a pane: the connection carries `type` frames and their reports, as [SPEC.md](../SPEC.md#delivering-to-a-carrier) says.
 
 ### Which spawner serves a card
 
@@ -131,6 +131,8 @@ The spawner sends one frame for each step. The inbox writes each frame on the st
 
 A spawner may give these reasons: `no such agent`, `already live`, `consulted now`, `transcript gone`, `worktree unrecoverable`, `machine busy`, `harness missing`, `not allowed`, and `host offline`. The inbox shows a reason outside the list as given, under `detail`.
 
+When every candidate spawner, whether it matches the host or the card's machine id, has answered `no such agent`, no start can work, so the card's start view carries `resumeGone`. The card then reads "This session has no connection to the inbox, and no machine that serves it has a record of it. The inbox has stored your answer. Hand the card over to another agent to act on it." (a card with no answer yet reads the same without the sentence about the stored answer) and hides **Start this session**. The button returns when the session connects, when a spawner that has not refused pairs for the host or the card's machine id, or when a new start request replaces the refused one. The page, the terminal client and `card_read` draw the same sentence.
+
 ## Choosing the machine
 
 The session restarts on the machine where it last ran. A harness reopens a session from its transcript, and the transcript is a file on that machine. The inbox doesn't choose a spawner by capacity. A busy spawner answers `start-queued` or `machine busy`, and that answer is the spawner's to give.
@@ -169,7 +171,7 @@ On top of that, the spawner applies its own rule. It resumes only a session that
 
 **A compromised spawner** can lie about outcomes, so the card says *started* while nothing runs. The next bound catches that, because no connection arrives. It can also refuse every request, or start known sessions on its approved hosts when nobody asked.
 
-It can't read a card or an answer, answer a card, move a card, see other spawners, or reach a host the person did not approve. It runs as the person's user on its machine, so it could already start any process there. The token gives it no further power on the machine.
+It can't read a card or an answer, answer a card, move a card, see other spawners, or reach a host the person did not approve. A carrier is the one exception to the first limit: it opens the single approval sealed to its own key. It runs as the person's user on its machine, so it could already start any process there. The token gives it no further power on the machine.
 
 **A compromised inbox** can send forged start requests. An operator of the hosted inbox who changes the Worker is one way this happens. A spawner then starts a session it already knows, on a host or for a machine id the person approved, and the request has no text. The session reads only what the inbox later delivers. That arrives as an answer framed as the person's.
 
@@ -215,7 +217,7 @@ The words *ended*, *stopped*, and *gone* never describe a session. A failure des
 
 ## Failure
 
-Each bound is a deadline on the platform alarm ([DP32](../PRINCIPLES.md#dp32-all-state-is-in-storage-and-memory-is-a-cache)), never a timer in a process. A failure leaves the answer stored in `GET /v1/dead-letters`. The card then offers **Start this session** again and **Forward to another agent**.
+Each bound is a deadline on the platform alarm ([DP32](../PRINCIPLES.md#dp32-all-state-is-in-storage-and-memory-is-a-cache)), never a timer in a process. A failure leaves the answer stored in `GET /v1/dead-letters`. The card then offers **Start this session** again and **Forward to another agent**, except after a `no such agent` refusal from every candidate, which hides the start button ("The messages" above gives its sentence).
 
 | Failure | How the inbox learns it | The sentence on the card |
 | --- | --- | --- |
@@ -245,7 +247,7 @@ The answer route keeps the order in [card-ownership-chain.md](card-ownership-cha
 
 A card whose agent retired while an ancestor ran has already moved to that ancestor. Resuming its child through its own spawner is the ancestor's choice. A card labeled **No agent left** has no ancestor, so step 3 asks to resume the retired agent itself. Bellwether's worktree recovery exists for this case.
 
-The setting `resume` takes one of three values. `answer`, the default, asks at step 3. `command` asks only when the person presses **Start this session**. `off` turns the asking off: the page hides the command, and its route answers 409. Under `answer` and `command`, the command appears on every card whose agent is offline and that has a candidate spawner. It takes an answer the person has already saved, or none.
+The setting `resume` takes one of three values. `answer`, the default, asks at step 3. `command` asks only when the person presses **Start this session**. `off` turns the asking off: the page hides the command, and its route answers 409. Under `answer` and `command`, the command appears on every card whose agent is offline and that has a candidate spawner, except a card whose candidates all answered `no such agent`. It takes an answer the person has already saved, or none.
 
 A hand-over to an offline agent starts a request for that agent, under the same setting. A forward sends a copy and starts nothing.
 
@@ -273,5 +275,5 @@ This does not require the Worker. The Node build serves the same `/v1/ws?spawner
 
 - It doesn't start new agents from a card. A start request identifies an existing session.
 - It doesn't move a session to another machine.
-- It does not deliver an approval from the hosted inbox ([#341](https://github.com/elecnix/your-attention/issues/341)), though the connection leaves room for it.
+- It does not type an approval. A spawner that lists `type` in its hello does, as [SPEC.md](../SPEC.md#delivering-to-a-carrier) says ([#341](https://github.com/elecnix/your-attention/issues/341)).
 - It doesn't change how a retirement moves a card to a living ancestor.

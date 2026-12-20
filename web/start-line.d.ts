@@ -15,6 +15,8 @@ export interface StartLineInput {
   harness?: string | undefined;
   /** A paired spawner lists the host, and its last hello left out the harness. */
   harnessMissing?: boolean | undefined;
+  /** Every spawner that serves the host answered `no such agent` to the card's latest request. */
+  resumeGone?: boolean | undefined;
   /** The first spawner that would take a request for this card now, or none. */
   candidate?: StartLineSpawner | undefined;
   /** Whether the person saved an answer the agent has not received. */
@@ -38,6 +40,6 @@ export interface StartLine {
 export function startLine(input: StartLineInput): StartLine | undefined;
 /** Whether the card offers Start this session: its session has no connection, a spawner serves its host, the setting
  * asks at all, and no request of the card is under way. */
-export function canStart(input: Pick<StartLineInput, 'presence' | 'candidate' | 'resume' | 'request' | 'delivered'>): boolean;
+export function canStart(input: Pick<StartLineInput, 'presence' | 'candidate' | 'resume' | 'request' | 'delivered' | 'resumeGone'>): boolean;
 /** The sentence for a reason a spawner gave on `start-refused`, after "did not start this session: ". */
 export function refusalText(reason: string, detail?: string): string;

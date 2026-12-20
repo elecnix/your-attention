@@ -1,9 +1,10 @@
 // The Machine concept's typing act: one request to type one approved sentence into a pane, and the rule every carrier
 // follows so that no sentence is typed twice. SPEC.md, "Approvals".
-import type { ApprovalPlace, Origin } from './types.ts';
+import type { ApprovalPlace, Origin, Sealed } from './types.ts';
 
-/** Why a carrier did not type, or does not know whether it did. */
-export const TYPE_FAILURES = ['no-pane', 'wrong-harness', 'busy', 'error', 'uncertain'] as const;
+/** Why a carrier did not type, or does not know whether it did. `refused` is a check of the sealed approval that failed,
+ * and `expired` is one whose time ran out before the carrier saw it: SPEC.md, "Delivering to a carrier". */
+export const TYPE_FAILURES = ['no-pane', 'wrong-harness', 'busy', 'error', 'uncertain', 'refused', 'expired'] as const;
 export type TypeFailure = (typeof TYPE_FAILURES)[number];
 
 export interface TypeRequest {
@@ -14,11 +15,22 @@ export interface TypeRequest {
   index: number;
   pane: string;
   text: string;
+  /** The card's origin, which decides whether a client on this machine or a carrier on another one types it. */
+  origin?: Origin | undefined;
+  /** What the page sealed and signed for a carrier on another machine, and which spawner holds its key. That carrier
+   * types what it opens, never `text`. */
+  delivery?: { spawner: string; sealed: Sealed };
 }
 
-export type TypeOutcome =
+/** What a machine reports for a request it took. */
+export type TypeResult =
   | { type: 'type-sent'; id: string; at: number }
   | { type: 'type-failed'; id: string; reason: TypeFailure; detail: string };
+
+export type TypeOutcome =
+  | TypeResult
+  /** A carrier on another machine holds the request, and its report settles the claim later. */
+  | { type: 'type-queued'; id: string };
 
 /** What the inbox asks of a machine that types: your own inbox's built-in client is one. */
 export interface TypingClient {
@@ -27,9 +39,16 @@ export interface TypingClient {
   type(request: TypeRequest): Promise<TypeOutcome>;
   /** What became of the request a claim made, from the carrier's journal, or undefined when it never started to type it.
    * It types nothing. */
-  recall(claim: string): TypeOutcome | undefined;
-  /** The pane's agent and tab, when the machine knows them. */
-  describe?(pane: string): Promise<ApprovalPlace>;
+  recall(claim: string): TypeResult | undefined;
+  /** The pane's agent and tab, when the machine knows them. `origin` is the card's, for a client that serves several
+   * machines and knows the panes of only some. */
+  describe?(pane: string, origin?: Origin): Promise<ApprovalPlace>;
+  /** Whether a card from `origin` needs the page's signed approval, because a carrier on another machine types it. */
+  needsSealed?(origin: Origin | undefined): boolean;
+  /** Why this client cannot take that signed approval for a card from `origin`, or undefined when it can. */
+  refuse?(origin: Origin | undefined, delivery: unknown): string | undefined;
+  /** Whether the claim waits for a carrier's report, so a restart settles nothing it still waits on. */
+  waiting?(claim: string): boolean;
   /** Drops the journal lines of the claims the inbox has settled, keeping the recent ones and every claim in `live`,
    * which the inbox still holds as on its way. A start and the server's alarm call it. */
   prune?(live: ReadonlySet<string>, life: number): void;
@@ -88,6 +107,9 @@ export function memoryJournal(now: () => number = Date.now): Journal {
   };
 }
 
+/** What the inbox stores when its own sweep, or a withdrawal, ends a record no carrier took. A line tells it from the
+ * `expired` that a carrier reports itself. */
+export const EXPIRED_AT_INBOX = 'the approval expired before the machine that types it came back: approve it again';
 /** The sentence a request reports when the text may be in the pane. */
 export const UNCERTAIN = 'it may have been typed: check the pane, then approve again';
 
@@ -97,7 +119,7 @@ const message = (e: unknown): string => (e instanceof Error ? e.message : String
  * never finished is never typed again either, because the text may be in the pane. */
 export function carrier(typer: PaneTyper, journal: Journal, now: () => number = Date.now): Omit<TypingClient, 'serves'> {
   const running = new Map<string, Promise<TypeOutcome>>();
-  const past = (e: JournalEntry): TypeOutcome => (e.state === 'sent'
+  const past = (e: JournalEntry): TypeResult => (e.state === 'sent'
     ? { type: 'type-sent', id: e.id, at: e.at }
     : { type: 'type-failed', id: e.id, reason: 'uncertain', detail: UNCERTAIN });
 
@@ -138,5 +160,21 @@ export function carrier(typer: PaneTyper, journal: Journal, now: () => number = 
     },
     ...(typer.describe ? { describe: typer.describe.bind(typer) } : {}),
     prune: journal.prune,
+  };
+}
+
+/** The client the inbox asks: the one on its own machine when it has one, and the carriers of other machines. A card from
+ * a machine the first serves is typed there, and any other card waits for a carrier that holds the page's signed
+ * approval. */
+export function combined(local: TypingClient | undefined, remote: TypingClient): TypingClient {
+  return {
+    serves: (origin) => !!local?.serves(origin) || remote.serves(origin),
+    needsSealed: (origin) => !local?.serves(origin),
+    refuse: (origin, delivery) => remote.refuse?.(origin, delivery),
+    waiting: (claim) => !!remote.waiting?.(claim),
+    type: (request) => (local?.serves(request.origin) ? local : remote).type(request),
+    recall: (claim) => local?.recall(claim) ?? remote.recall(claim),
+    describe: async (pane, origin) => (local?.describe && local.serves(origin) ? local.describe(pane, origin) : {}),
+    ...(local?.prune ? { prune: local.prune.bind(local) } : {}),
   };
 }

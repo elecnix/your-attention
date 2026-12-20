@@ -44,6 +44,30 @@ describe('marking an answer read from the command line', () => {
   });
 });
 
+describe('post --wait', () => {
+  it('prints the guidance that came with the answer it takes', async () => {
+    const server = await serveForTest('ya-post-wait-');
+    let child: ReturnType<typeof spawn> | undefined;
+    try {
+      const owner = server.read('owner-token');
+      child = spawn(process.execPath, [...CLI, 'post', '--agent', 'a', '--title', 'Pick one', '--wait'], { env: server.env, stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = '';
+      child.stdout?.on('data', (d: Buffer) => { out += String(d); });
+      const exited = new Promise((r) => child!.on('close', r));
+      const id = await until(() => out.split('\n')[0] || undefined);
+      const proposed = (await (await server.call(owner, 'POST', '/v1/guidance', { replace_all_with: 'Name the tradeoff.', message: 'One rule.', agent: 'someone-else' })).json()) as { id: string };
+      assert.equal((await server.call(owner, 'POST', `/v1/cards/${proposed.id}/answer`, { values: { choice: 'approve', agents: ['a'] } })).status, 200);
+      await server.call(owner, 'POST', `/v1/cards/${id}/answer`, { comment: 'the first' });
+      await exited;
+      assert.match(out, /the first/);
+      assert.match(out, /approved new card guidance, version \d+[\s\S]*Name the tradeoff\./);
+    } finally {
+      child?.kill();
+      await server.close();
+    }
+  });
+});
+
 describe('a watcher that leaves answers unread', () => {
   // Windows ends a child without running its signal handlers, so the notice cannot be exercised by SIGTERM there.
   it('names the ids to ack, even when --no-card keeps the card out of its output', { skip: process.platform === 'win32' && 'a signal ends the watcher before it can speak on Windows' }, async () => {

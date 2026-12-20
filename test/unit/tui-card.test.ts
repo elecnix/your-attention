@@ -10,7 +10,7 @@ import type { Card } from '../../src/core/types.ts';
 import { newSealKeys, openSealed } from '../../src/core/sealed.ts';
 import { loadParser } from '../../src/tui/body.ts';
 import { plain, setup, theme } from './tui-pane.ts';
-import { CardView, onlineAgents, type CardViewHost } from '../../src/tui/cardview.ts';
+import { CardView, listedAgents, onlineAgents, type CardViewHost } from '../../src/tui/cardview.ts';
 import type { KeyEvent } from '../../src/tui/input.ts';
 
 function card(c: Partial<Card> & { id: string; title: string }): Card {
@@ -366,9 +366,22 @@ describe('a guidance card', () => {
     const { text, s } = draw(proposal, presence);
     const shown = text();
     assert.match(shown, /Send to 2 online agents/);
-    assert.match(shown, /Offline agents get the new guidance when they reconnect, or when they\s+call card_guidance\./);
+    assert.match(shown, /Offline\s+agents\s+aren't\s+listed,\s+unless\s+you\s+unticked\s+one\./);
+    assert.match(shown, /Wake idle sessions to send this now/);
     assert.doesNotMatch(shown, /gone-/);
     assert.deepEqual(onlineAgents(s), ['s1', 's2'], 'the answer goes to these, less any the person unticks');
+  });
+
+  it('keeps an agent the person unticked in the list after it goes offline, marked offline', () => {
+    const presence: InboxState['presence'] = {
+      s1: { agent: 's1', online: true, lastSeen: 0 }, s2: { agent: 's2', online: false, lastSeen: 0 }, s3: { agent: 's3', online: false, lastSeen: 0 },
+    };
+    const { view, text, s } = draw(proposal, presence);
+    assert.doesNotMatch(text(), /s2|s3/, 'an offline agent nobody unticked is not listed');
+    view.store.set('broadcast', 'agents', { s1: true, s2: false });
+    assert.deepEqual(listedAgents(s, { s1: true, s2: false }), ['s1', 's2']);
+    assert.match(text(), /s2 \(offline\)/);
+    assert.doesNotMatch(text(), /s3/);
   });
 
   it('labels each agent with its session name and its handle, as the page does', () => {
@@ -380,6 +393,16 @@ describe('a guidance card', () => {
     assert.match(shown, /First Mate \(cc-rustic-lark-57\)/);
     assert.match(shown, /ripe-snake-11: the task/);
     assert.doesNotMatch(shown, /ripe-snake-11: the task \(/);
+  });
+
+  it('keeps a re-ticked offline agent listed and ticked at the next draw', () => {
+    const presence: InboxState['presence'] = { s1: { agent: 's1', online: true, lastSeen: 0 }, s2: { agent: 's2', online: false, lastSeen: 0 } };
+    const { view, text, s } = draw(proposal, presence);
+    view.store.set('broadcast', 'agents', { s1: true, s2: false });
+    text();
+    view.store.set('broadcast', 'agents', { s1: true, s2: true });
+    assert.match(text(), /s2 \(offline\)/, 's2 is still listed after it is ticked again');
+    assert.deepEqual(listedAgents(s, { s1: true, s2: true }, view.unticked), ['s1', 's2']);
   });
 
   it('has a comment field, Skip for now, and sends the comment with the answer', () => {

@@ -372,6 +372,20 @@ export interface Guidance {
   /** The newest version of the default guidance this text has seen: the person answered its release card, or the text
    * started from that default. Absent on guidance stored before release cards, which counts as version 10. */
   defaultVersion?: number;
+  /** The person asked to wake idle sessions to send this version now. Absent and false mean it waits for each agent's
+   * next message. */
+  wake?: boolean;
+}
+
+/** What waits for one agent: the version the person queued for it, the version its newest message carried, and the
+ * messages that carried it, which clear the record when the agent acknowledges one. */
+export interface GuidanceQueued {
+  agent: string;
+  pending: number;
+  sent?: number;
+  by?: string[];
+  /** The proposal card whose answer carries this version to the agent that proposed it, for an update that wakes. */
+  answerCard?: string;
 }
 
 /** A tag value and how many cards carry it, as GET /v1/guidance counts them. */
@@ -904,6 +918,8 @@ export interface AnswerEvent {
   answer: Answer;
   /** The other cards of the same agent and token that it still waits on, so the agent sees what remains. */
   openCards?: OpenCards;
+  /** The guidance version queued for this agent, which rides with the answer so a session reads one message. */
+  guidance?: Guidance;
 }
 
 /** A card the person sent to an agent, kept until a connection for that agent takes it. */
@@ -983,7 +999,7 @@ export interface ForwardedAnswer {
 }
 
 export type AgentEvent =
-  | { type: 'hello'; agent: string; version: number; guidance: number }
+  | { type: 'hello'; agent: string; version: number; guidance: number; guidanceWake?: boolean }
   | AnswerEvent
   | { type: 'guidance'; id: string; guidance: Guidance }
   /** The settings a session reads changed, with the values in force: the require-a-card rule, and how long a tag may be.
@@ -994,13 +1010,13 @@ export type AgentEvent =
   /** `at` is the moment of the return this notice tells of, which an acknowledgment names. It is the notice's own return,
    * not the card's newest close, since a card handed over and returned again has a later close than the return a session
    * is reading. */
-  | { type: 'returned'; id: string; at: number; card: Card; reason: string; by?: string; extension?: string; pushback?: string }
+  | { type: 'returned'; id: string; at: number; card: Card; reason: string; by?: string; extension?: string; pushback?: string; guidance?: Guidance }
   /** A triage extension passed this agent's card to the person, with advice for the agent. `by` names the extension, and
    * `pushback` is the id of the record the card keeps, which a client uses to deliver one judgement once. */
-  | { type: 'advice'; id: string; card: Card; advice: string; by: string; pushback?: string }
+  | { type: 'advice'; id: string; card: Card; advice: string; by: string; pushback?: string; guidance?: Guidance }
   /** A card the person sent to this agent, as the panel in the page sends it. `forwardOf` is on a copy the person
    * forwarded: the card it carries, which stays with its own agent. */
-  | { type: 'card'; id: string; card: Card; sentAt: number; forwardOf?: { id: string; agent: string; title: string }; answered?: ForwardedAnswer }
+  | { type: 'card'; id: string; card: Card; sentAt: number; forwardOf?: { id: string; agent: string; title: string }; answered?: ForwardedAnswer; guidance?: Guidance }
   /** The person revoked the grant of a secret_access field. `case` is the grant's case id. An inbox keeps a revoke for
    * an agent with no open stream, and sends it first when one opens. */
   | { type: 'revoke'; id: string; card: Card; field: string; case: string }
@@ -1010,12 +1026,12 @@ export type AgentEvent =
   | { type: 'secret'; id: string; secret: SecretInfo; reason: 'revoked' | 'forgotten' | 'expired' }
   /** The inbox gave this agent a card whose agent retired, because this agent is its nearest living ancestor, or the
    * person handed it over. `by` is `person` when the person chose this agent. */
-  | { type: 'reassigned'; id: string; card: Card; from: string; why: string; at: number; by?: 'person' }
+  | { type: 'reassigned'; id: string; card: Card; from: string; why: string; at: number; by?: 'person'; guidance?: Guidance }
   /** The person handed this agent's card over to `to`, so the card and its answer are no longer this session's. */
-  | { type: 'handed-over'; id: string; card: Card; from: string; to: string; at: number }
+  | { type: 'handed-over'; id: string; card: Card; from: string; to: string; at: number; guidance?: Guidance }
   /** The same notice from an inbox of an earlier release, which called the move a forward. A client treats the two as
    * one notice, and acknowledges this one under this name, so a session paired to an older inbox still hears the move. */
-  | { type: 'forwarded'; id: string; card: Card; from: string; to: string; at: number };
+  | { type: 'forwarded'; id: string; card: Card; from: string; to: string; at: number; guidance?: Guidance };
 
 /** What pages receive. They refetch state on "change". A page that holds a device's key also receives that device's
  * code requests. */
@@ -1081,6 +1097,8 @@ export interface SpawnerHello {
   instance?: string;
   /** The spawner's own machine, one of its hosts. */
   self: string;
+  /** The credential id of the passkey a carrier pinned, which the page lists alone when it signs for that carrier. */
+  passkey?: string;
 }
 
 /** The presence row of one spawner: who paired it, whether a socket of it is open, and what its last hello said. The
@@ -1102,6 +1120,29 @@ export interface SpawnerRow {
   self: string;
   instance?: string;
   protocol: number;
+  /** The credential id of the passkey a carrier reported as pinned. It narrows what the page offers and decides nothing:
+   * a carrier checks its own pin. */
+  passkey?: string;
+}
+
+/** A sealed approval that waits for a carrier to type it. It holds ciphertext and the routing the inbox needs, never
+ * the sentence: the page sealed it to the carrier's key. One record for each claim, deleted once the claim is settled. */
+export interface DeliveryRecord {
+  /** The request id, `<card>@<version>#<index>/<claim>`. */
+  id: string;
+  card: string;
+  version: number;
+  index: number;
+  pane: string;
+  claim: string;
+  /** The spawner id of the carrier the page sealed it to. */
+  spawner: string;
+  sealed: Sealed;
+  /** The card's host and machine id, which say whether the carrier's last hello announced the machine. */
+  origin?: { host?: string; machine?: string };
+  /** `stored` has not been put on a socket, and `sent` has been, so the carrier may have typed it. */
+  state: 'stored' | 'sent';
+  createdAt: number;
 }
 
 /** Why the person's act asks for a start: an answer, a forward to an offline agent, or the card's command. */
@@ -1196,6 +1237,9 @@ export interface StartView {
   harness?: string;
   /** No spawner is a candidate, while a paired spawner lists the host and its last hello left out the harness. */
   harnessMissing?: true;
+  /** The card's latest start request ended in a `no such agent` refusal and every spawner that serves the host has
+   * given it: no spawner can start this session, so the card offers no start. */
+  resumeGone?: true;
   resume: ResumeMode;
   candidate?: SpawnerSeen;
   request?: Omit<StartRequest, 'spawner' | 'tried' | 'origin' | 'reported'>;

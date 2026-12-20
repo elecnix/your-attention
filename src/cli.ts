@@ -4,7 +4,7 @@ import { machineOriginOrNone } from './node/machine-key.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Client, describeAnswer, loadConfig, notOwnerAdvice, ownerConfig, ownerPairing, runningHere } from './client.ts';
+import { Client, describeAnswer, describeBundledGuidance, loadConfig, notOwnerAdvice, ownerConfig, ownerPairing, runningHere } from './client.ts';
 import { herdrPlace } from './integrations/herdr/place.ts';
 import { parseTagsFlag } from './integrations/tags.ts';
 import { base32Encode, keyChecksum, readKey, verifyTotp } from './core/otp.ts';
@@ -958,7 +958,7 @@ switch (command) {
     const stop = new AbortController();
     await c.stream(values.agent, async (ev) => {
       if (ev.type !== 'answer' || ev.card.id !== card.id) return;
-      console.log(describeAnswer(ev.card, ev.answer));
+      console.log(`${describeAnswer(ev.card, ev.answer)}${describeBundledGuidance(ev.guidance)}`);
       await c.ack(card.id);
       stop.abort();
     }, stop.signal);
