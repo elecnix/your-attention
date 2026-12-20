@@ -76,6 +76,19 @@ describe('measuring at the hosted card ceiling', () => {
   });
 });
 
+describe('the ids an inbox sent', () => {
+  it('hold every request of the job, the opens before each sealed operation included, so the socket judge can leave them out', async () => {
+    const w = world();
+    const sealed = await createInbox(w.deps, options, 'sealed');
+    await seed(sealed, w.deps, 6);
+    assert.equal((await sealed.call('POST', '/v1/key', { key: KEY })).status, 204);
+    await measure(sealed, w.deps, options, true);
+    const ids = w.seen.filter((r) => r.id !== null).map((r) => r.id!);
+    assert.ok(ids.some((id) => /^sealed-open-state-\d$/.test(id)), 'the run sent an open named for its operation');
+    for (const id of ids) assert.ok(sealed.sent.has(id), `${id} is among the ids the inbox sent`);
+  });
+});
+
 describe('measuring a sealed inbox', () => {
   async function run() {
     const w = world();

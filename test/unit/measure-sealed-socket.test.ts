@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { describe, it } from 'node:test';
-import { clientHandlesFrame, judgeSocket as judge, notPassing, notRun, parseFactsFile, parseRequestsFile, parseTailRequests, runSocketChecks, socketTable, type SocketFacts, type TailRequest, type World } from '../../scripts/measure-sealed-socket.ts';
+import { clientHandlesFrame, judgeSocket as judge, notPassing, notRun, parseFactsFile, parseRequestsFile, parseTailRequests, runSocketChecks, withoutIds, socketTable, type SocketFacts, type TailRequest, type World } from '../../scripts/measure-sealed-socket.ts';
 
 /** The judge takes the file the socket job writes, so a test passes the facts as that file. */
 const judgeSocket = (facts: SocketFacts[], tail: TailRequest[]) => judge({ frames: true, facts }, tail);
@@ -53,6 +53,51 @@ function fake(opts: { clientOpens?: boolean; originLost?: boolean } = {}) {
   };
   return { w, tail, observers };
 }
+
+/**
+ * What the real tail shows. A request to the staged Worker is two invocations with the same id: the Worker's, on its public
+ * route /i/<inbox>/..., and the inbox object's behind it, on the bare route. That is one request seen through two routes. The
+ * measure job runs on the same Worker at the same time, so its own opens fall into the windows of the socket checks.
+ */
+function realTail(tail: TailRequest[], stray: (n: number) => TailRequest): TailRequest[] {
+  const out: TailRequest[] = [];
+  let n = 0;
+  const both = (r: TailRequest): void => { out.push(r); if (r.path.startsWith('/i/x/')) out.push({ ...r, path: r.path.slice('/i/x'.length) }); };
+  for (const r of tail) {
+    both(r);
+    if (r.id?.endsWith('-start')) both(stray(++n));
+  }
+  return out;
+}
+const measureOpen = (n: number): TailRequest => ({ method: 'POST', path: '/i/x/v1/key/open', id: `sealed-${700 + n}`, upgrade: false });
+
+describe('the real tail', () => {
+  it('counts a request once when it shows on the Worker route and on the inbox object behind it', async () => {
+    const f = fake();
+    const facts = await runSocketChecks(f.w);
+    const tail = realTail(f.tail, measureOpen).filter((r) => !r.id?.startsWith('sealed-'));
+    assert.ok(tail.length > f.tail.length, 'the tail now holds the object route as well');
+    assert.deepEqual(judgeSocket(facts, tail).map((r) => r.status), ['pass', 'pass', 'pass']);
+  });
+  it('leaves out the opens of the measure job by the ids it created, and keeps every other request', async () => {
+    const f = fake();
+    const facts = await runSocketChecks(f.w);
+    const tail = realTail(f.tail, measureOpen);
+    const own = new Set([701, 702, 703].map((n) => `sealed-${n}`));
+    assert.ok(judgeSocket(facts, tail).some((r) => r.status === 'fail'), 'with the strays in, a window holds an open too many');
+    assert.deepEqual(judgeSocket(facts, withoutIds(tail, own)).map((r) => r.status), ['pass', 'pass', 'pass']);
+    // An id that merely looks like the job's is no reason to drop a request: only the ids it created count.
+    const kept = withoutIds([{ method: 'POST', path: '/i/x/v1/key/open', id: 'sealed-9', upgrade: false }, { method: 'POST', path: '/i/x/v1/key/open', upgrade: false }], own);
+    assert.equal(kept.length, 2);
+  });
+  it('still fails a window that holds a second open of the client', async () => {
+    const f = fake();
+    const facts = await runSocketChecks(f.w);
+    const twice = f.tail.flatMap((r) => (r.method === 'POST' && r.path.endsWith('/v1/key/open') ? [r, r] : [r]));
+    const results = judgeSocket(facts, realTail(twice, measureOpen).filter((r) => !r.id?.startsWith('sealed-')));
+    assert.ok(results.some((r) => r.status === 'fail' && /POST \/v1\/key\/open in the window/.test(r.why)), JSON.stringify(results));
+  });
+});
 
 describe('the frame checks', () => {
   it('pass when the client opens on a frame, the frame comes once, and cards close at their expiry', async () => {
