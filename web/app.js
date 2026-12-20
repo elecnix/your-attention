@@ -1,6 +1,7 @@
 // The built-in front-end. It is one client of the protocol among others:
 // it reads GET /v1/state, listens on the page WebSocket or GET /v1/events, and posts answers.
-import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api, h, notify, report, store, time, unlockToken, withUnlock } from './env.js';
+import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api, h, inboxKey, notify, report, store, time, unlockToken, withUnlock } from './env.js';
+import { addressWithKey, hashWithoutKey } from './inbox-key.js';
 import { PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { BarTipButton, PasskeysLink, SettingsPane } from './settings.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
@@ -20,8 +21,17 @@ import { Anchors, clearRemarks, readRemarks } from './remarks.js';
 import { settingsWrites } from './settings-writes.js';
 import { answerOpen } from './otp-device.js';
 import { isFilled, offersForward, offersHandOver } from './answers.js';
+import { SaveAddress, SealedInbox, SealedMark, openLocked, pairingKey, reopenIfLocked, settleKey } from './sealed-inbox.js';
 
 const { React, createRoot } = window.__OpenUI;
+
+/** The first key open that rejects gets one line; the page still retries, and a socket that opens writes the next one. */
+let openFailureLogged = false;
+const logOpenFailure = (err) => {
+  if (openFailureLogged) return;
+  openFailureLogged = true;
+  console.warn('your-attention: could not open the sealed inbox; the page retries its connection', err);
+};
 
 export function App() {
   const [state, setState] = React.useState(null);
@@ -70,6 +80,9 @@ export function App() {
   const outsideRef = React.useRef(null);
   const previousRef = React.useRef(null);
   const [auth, setAuth] = React.useState('checking');
+  // A sealed hosted inbox (#510): whether it is, and whether the key this browser keeps failed to open it.
+  const [sealed, setSealed] = React.useState(false);
+  const [sealedWhy, setSealedWhy] = React.useState('none');
   // The search field filters the queue in the browser, so it never asks the inbox for anything. Command+K (Control+K off a Mac) focuses it.
   const [query, setQuery] = React.useState('');
   const searchRef = React.useRef(null);
@@ -177,7 +190,7 @@ export function App() {
   const [pin, setPin] = React.useState(null);
   const [pinForm, setPinForm] = React.useState(null);
   // The settings pane takes the card column while the address is #settings, so Back closes it.
-  const [settingsOpen, setSettingsOpen] = React.useState(() => location.hash === '#settings');
+  const [settingsOpen, setSettingsOpen] = React.useState(() => hashWithoutKey(location.hash) === '#settings');
   const settingsOpenRef = React.useRef(settingsOpen);
   settingsOpenRef.current = settingsOpen;
   // The change form lives in the pane, so every way out of the pane closes it: the x, Escape, Back and a card click.
@@ -221,6 +234,8 @@ export function App() {
     if (r.status === 401) { setAuth('needed'); return null; }
     // A refusal for an unlock token this tab has since replaced is stale.
     if (r.status === 423) { if (!settingPinRef.current && unlockToken.get() === sent) setAuth('locked'); return null; }
+    // The fetch already tried this browser's key: a lock that stays means it holds none that opens the inbox.
+    if (r.status === 428) { setSealed(true); setAuth('sealed'); return null; }
     return r.json();
   }).then((s) => {
     if (!s || !writesRef.current.newest(started)) return;
@@ -436,7 +451,7 @@ export function App() {
   }, [codeReady]);
 
   React.useEffect(() => {
-    const back = () => { setSettingsOpen(location.hash === '#settings'); const id = cardInAddress(); setCleared(!id && !!(history.state && history.state.cleared)); pinnedRef.current = id; setFocus(id); };
+    const back = () => { setSettingsOpen(hashWithoutKey(location.hash) === '#settings'); const id = cardInAddress(); setCleared(!id && !!(history.state && history.state.cleared)); pinnedRef.current = id; setFocus(id); };
     // Escape in a field belongs to the field, so a half-typed answer stays on screen. Escape in a dialog closes the dialog.
     // A switch, a radio or a select holds no typing, so Escape there still closes an open settings pane, wherever the
     // control sits.
@@ -448,8 +463,8 @@ export function App() {
       // In focus mode, Escape ends focus and leaves the card on screen. A second Escape clears the pane.
       if (focusModeRef.current) { leaveFocusRef.current(); return; }
       // The sign-in token or code stays in the address until the sign-in request has used it.
-      const token = /(?:token|signin)=[^&]*/.exec(location.hash);
-      if (!(history.state && history.state.cleared)) history.pushState({ cleared: true }, '', location.pathname + (token ? `#${token[0]}` : ''));
+      const kept = location.hash.replace(/^#/, '').split('&').filter((p) => /^(token|signin|k)=/.test(p));
+      if (!(history.state && history.state.cleared)) history.pushState({ cleared: true }, '', location.pathname + (kept.length ? `#${kept.join('&')}` : ''));
       pinnedRef.current = null;
       setFocus(null);
       setCleared(true);
@@ -469,7 +484,7 @@ export function App() {
       if (!m) return Promise.resolve();
       const body = m[1] === 'token' ? { token: decodeURIComponent(m[2]) } : { code: decodeURIComponent(m[2]) };
       return fetch(BASE + 'v1/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: J(body) })
-        .then(() => history.replaceState(history.state, '', location.pathname + location.hash.replace(/(^#|&)(token|signin)=[^&]*/, '$1').replace(/^#&?$/, '')));
+        .then(() => history.replaceState(history.state, '', location.pathname + location.hash.replace(/(^#|&)(token|signin)=[^&]*/, '$1').replace(/^#&?$/, '').replace(/^#&/, '#')));
     };
     let ws;
     let ping;
@@ -479,11 +494,18 @@ export function App() {
       if (type === 'beat' || type === 'pong') { last = Date.now(); setUp(true); }
       if (type === 'change' || type === 'presence') refreshSoonRef.current();
       if (type === 'code') setCodeReady(true);
+      // A sealed inbox that woke without its key keeps the socket and says so with one frame. The page opens it at once,
+      // with nothing on screen, and reads the state, which then answers; without a key that opens it, the state read
+      // shows the sealed screen.
+      if (type === 'locked') openLocked().then(() => refreshRef.current(), (err) => { logOpenFailure(err); refreshRef.current(); });
       // The inbox asks this browser for the opening secret that seals its keys, for one mint. It computes the code
       // itself and drops the secret before it answers, so the answer holds no word the person reads.
       if (type === 'otp.open' && event) answerOpen(event, BASE);
     };
+    // Each stop starts a new generation, so a close handler that awaited across a stop schedules nothing after it.
+    let generation = 0;
     const stop = () => {
+      generation++;
       if (es) es.close();
       if (ws) { ws.onclose = null; ws.close(); }
       clearInterval(ping);
@@ -511,6 +533,7 @@ export function App() {
       try {
         const r = await fetch(new URL(`${BASE}v1/ws`, location.href).href, { method: 'GET', headers: { 'x-your-attention-probe': '1' } });
         if (r.status === 423) return 'locked';
+        if (r.status === 428) return 'sealed';
         if (r.status === 410 || r.status === 404 || r.status === 426) return 'none';
         return 'socket';
       } catch {
@@ -526,6 +549,7 @@ export function App() {
       ws.onopen = () => {
         opened = true;
         refusals = 0;
+        openFailureLogged = false;
         refreshRef.current();
         const beat = () => { if (ws.readyState === 1) ws.send('{"type":"ping"}'); };
         beat();
@@ -535,19 +559,31 @@ export function App() {
       ws.onclose = async () => {
         clearInterval(ping);
         if (closed) return;
+        const mine = generation;
+        const stale = () => closed || generation !== mine;
+        // A sealed inbox that fell asleep closes its sockets: the page reads whether it is locked, and opens it first.
+        // A failed open still lets the reconnect below run, or one refusal would leave the page without a socket.
+        try { await reopenIfLocked(); } catch (err) { logOpenFailure(err); }
+        if (stale()) return;
         refreshRef.current();
         if (opened) { retry = setTimeout(overSocket, 1000); return; }
         refusals++;
         const where = await classification();
-        if (closed) return;
+        if (stale()) return;
         if (where === 'locked') { setUp(false); window.dispatchEvent(new Event('your-attention-locked')); return; }
+        // The probe already tried this browser's key, so the state read shows the sealed screen.
+        if (where === 'sealed') { setUp(false); refreshRef.current(); return; }
         if (where === 'none') { retry = setTimeout(overStream, Math.min(500 * 2 ** refusals, 15000)); return; }
         retry = setTimeout(overSocket, Math.min(500 * 2 ** refusals, 15000));
       };
     };
     const connect = async () => {
-      return signIn().then(() => {
+      // The key opens a sealed inbox before anything reads its content, and a browser with none shows the sealed screen.
+      return signIn().then(settleKey).then(({ sealed: isSealed, result }) => {
         stop();
+        setSealed(isSealed);
+        setSealedWhy(result);
+        if (isSealed && ['none', 'wrong', 'cut-short'].includes(result)) { setAuth('sealed'); return; }
         refreshRef.current();
         overSocket();
       });
@@ -566,7 +602,7 @@ export function App() {
 
   // A locked tab stops its connections until the PIN unlocks it. A signed-in tab reads the PIN state once, and offers to set one.
   React.useEffect(() => {
-    if (auth === 'locked' && connRef.current) connRef.current.stop();
+    if ((auth === 'locked' || auth === 'sealed') && connRef.current) connRef.current.stop();
     if (auth !== 'ok' || pin) return;
     fetch(`${BASE}v1/pin`).then((r) => (r.ok ? r.json() : null)).then((s) => {
       if (!s) return;
@@ -684,6 +720,7 @@ export function App() {
       phone);
   }
   if (auth === 'locked') return h(PinUnlock, { onUnlocked: unlocked });
+  if (auth === 'sealed') return h(SealedInbox, { why: sealedWhy, onOpened: unlocked });
   if (!state) return h('div', { className: 'done' }, 'Loading…');
 
   // The person's own hand-overs whose move the inbox's state has not carried back yet, so a read from before the move cannot
@@ -947,7 +984,10 @@ export function App() {
     const comments = readRemarks(c.id);
     // The secrets the person unchecked on this card go with the answer, which is the only thing that revokes them.
     const revokeSecrets = secretMarks[c.id] || [];
-    const res = await postAnswer(c.id, { values, comment, ...(comments.length ? { comments } : {}), version: c.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
+    // Approving a pairing on a sealed inbox hands the client the inbox key, sealed to the public key it sent.
+    let pairing;
+    try { pairing = await pairingKey(c, values); } catch (e) { return restore(c, entry, `The inbox key could not be sealed to this client: ${e.message || e}`); }
+    const res = await postAnswer(c.id, { values, ...pairing, comment, ...(comments.length ? { comments } : {}), version: c.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
     // A refusal brings the card back, with its text and the reason, and the answers the person sends next still go.
     if (!res.ok) {
       const why = await refusal(res);
@@ -1114,10 +1154,10 @@ export function App() {
 
   // The gear opens the pane as a step in the history, and closing it steps back, so Back and the gear agree. A pane the
   // address opened has no step of its own to go back to, so closing it leaves the address without #settings.
-  const openSettings = () => { history.pushState({ settings: true }, '', `${location.pathname}#settings`); setSettingsOpen(true); };
+  const openSettings = () => { history.pushState({ settings: true }, '', addressWithKey(`${location.pathname}#settings`, inboxKey.get())); setSettingsOpen(true); };
   const closeSettings = () => {
     if (history.state && history.state.settings) { history.back(); return; }
-    history.replaceState(null, '', current ? cardAddress(current.id) : location.pathname);
+    history.replaceState(null, '', current ? cardAddress(current.id) : addressWithKey(location.pathname, inboxKey.get()));
     setSettingsOpen(false);
   };
   closeSettingsRef.current = closeSettings;
@@ -1320,10 +1360,12 @@ export function App() {
       pin && pin.set && h(PasskeysLink),
       pin && pin.set && h(BarTipButton, { className: 'lock-tab', label: 'Lock this tab', icon: 'lock', onClick: () => lockTab().then(() => setAuth('locked')) }),
       h(PhoneLink),
+      sealed && h(SealedMark),
       h(BarTipButton, { className: 'settings-open', label: 'Settings', icon: 'settings', pressed: settingsOpen, onClick: () => (settingsOpen ? closeSettings() : openSettings()) }),
       // The release the inbox runs, on hover, so a deployment can be told apart without opening anything.
       h('a', { className: 'repo', href: 'https://github.com/elecnix/your-attention', target: '_blank', rel: 'noopener noreferrer', 'aria-label': 'Your Attention on GitHub', title: release ? `Your Attention ${release} on GitHub` : 'Your Attention on GitHub' },
         h('svg', { viewBox: '0 0 16 16', width: 22, height: 22, 'aria-hidden': 'true', fill: 'currentColor' }, h('path', { d: OCTOCAT }))))),
+    sealed && h(SaveAddress),
     h(UsageNotice, { telemetry, onChange: changeTelemetry }),
     pinForm === 'offer' && pinFormOf(true),
     h('div', { className: 'layout', style: { '--queue-w': `${queueWidth}px` } },
@@ -1407,7 +1449,8 @@ const cardInAddress = () => {
   const m = /(?:^#|&)card=([^&]+)/.exec(location.hash);
   try { return m ? decodeURIComponent(m[1]) : null; } catch { return null; }
 };
-const cardAddress = (id) => `${location.pathname}#card=${encodeURIComponent(id)}`;
+// A sealed inbox's key stays after the #, beside the card, so the address bar always holds it.
+const cardAddress = (id) => addressWithKey(`${location.pathname}#card=${encodeURIComponent(id)}`, inboxKey.get());
 
 const QUEUE_WIDTH = 290;
 const clampWidth = (w) => Math.round(Math.min(Math.max(w, 200), Math.max(200, window.innerWidth - 360)));
