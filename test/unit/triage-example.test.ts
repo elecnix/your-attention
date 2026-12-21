@@ -1208,6 +1208,11 @@ describe('the example triage agent checks that an identifier opens, and that the
       cases.forEach(([first, what, named]) => assert.deepEqual(only({ text: `${first}\n\nThe export retries once.` }, /first paragraph/), [opening(what, named)], first));
       assert.deepEqual(only({ text: 'Merge [#12](https://github.com/owner/repo/pull/12) to fix it.' }, /first paragraph/), [opening('a pull request number', '#12')]);
     });
+    it('reads the first paragraph of prose, past a fenced block that opens the text', () => {
+      const opened = '```sh\ngh pr view 12\n```\n\nENG-12 stops the export, in src/core/types.ts.\n\nThe export retries once.';
+      assert.deepEqual(only({ text: opened }, /first paragraph/), ['text: the first paragraph names a ticket id (ENG-12) and a file path (src/core/types.ts), so it is not in plain words. Move each ticket number, pull request number and file path below the first paragraph, and open with plain words that say what the card is about.']);
+      assert.deepEqual(only({ text: '```\ngh pr view #1234\n```\n\nThe export retries once.' }, /first paragraph/), [], 'a fenced block alone holds no prose paragraph');
+    });
     it('lists each kind of identifier once', () => {
       assert.deepEqual(only({ text: 'ENG-12 fails in src/core/types.ts after #1234.' }, /first paragraph/), ['text: the first paragraph names a ticket id (ENG-12), a pull request number (#1234) and a file path (src/core/types.ts), so it is not in plain words. Move each ticket number, pull request number and file path below the first paragraph, and open with plain words that say what the card is about.']);
     });

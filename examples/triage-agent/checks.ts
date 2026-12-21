@@ -889,11 +889,12 @@ const CARD_ADDRESS = /#card=[0-9a-f]{8,}/;
  * command rather than a path. */
 const FILE_PATH = /(?<![\w@/.:-])(?:~\/|\.\/)[^\s"'`<>()*]+|(?<![\w@/.:-])(?:\/[^\s"'`<>()*]+\/|\.\/[^\s"'`<>()*]+|\/[^\s"'`<>()*]+\.[A-Za-z]\w{0,9})[^\s"'`<>()*]*|(?<![\w@/.:-])[\w@~-]+(?:\/[\w.@~-]+)+\.[A-Za-z]\w{0,9}(?![\w/])/g;
 
-/** The identifiers in the first paragraph of the card's text, each kind once with the first it names. The paragraph
- * is read as the page draws it, each link by its label alone, since a target the person never sees is no word on the
- * card; a number in a link's label still counts, as the rule allows no number in the opening either way. */
+/** The identifiers in the first paragraph of prose in the card's text, each kind once with the first it names. A
+ * fenced block that opens the text is code, not prose, so the first paragraph after it counts. The paragraph is read
+ * as the page draws it, each link by its label alone, since a target the person never sees is no word on the card; a
+ * number in a link's label still counts, as the rule allows no number in the opening either way. */
 function openingIdentifiers(card: Card): { what: string; named: string }[] {
-  const first = blankFenced((card.text ?? '').trim()).split(/\n[ \t]*\n/)[0] ?? '';
+  const first = blankFenced((card.text ?? '').trim()).split(/\n[ \t]*\n/).map((p) => p.trim()).find((p) => p !== '') ?? '';
   const scan = first.replace(LITERAL_LINK, '$1');
   const found: { what: string; named: string }[] = [];
   const ticket = [...scan.matchAll(TICKET_ID)].map((m) => m[0]).find((t) => !NOT_A_TICKET.test(t.split('-')[0]!));

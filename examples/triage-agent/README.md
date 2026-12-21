@@ -42,7 +42,9 @@ The check passes a hash inside a link, a card link, an address or code. A run of
 
 Sixteen characters are a card id, and eight are the length of a session id such as `session c4d5e6f7`: on the newest 300 cards six of the seven eight-character hex words in commit context were session ids. So the check reads seven characters, or nine to forty.
 
-**The first paragraph** of the card's `text` opens the card for a person who has not read the agent's session, so the check sends back a first paragraph that is not in plain words. Such a paragraph includes a ticket id such as `ENG-12`, a pull request number such as `#12` or `owner/repo#12`, a GitHub pull request or issue address, a file path such as `src/core/types.ts` or `~/notes.md`, or an inbox card address with `#card=`.
+**The first paragraph of prose** in the card's `text` opens the card for a person who has not read the agent's session, so the check sends back a first paragraph that is not in plain words.
+
+A fenced code block that opens the text is code, not prose, so the check reads the first paragraph after it. Such a paragraph includes a ticket id such as `ENG-12`, a pull request number such as `#12` or `owner/repo#12`, a GitHub pull request or issue address, a file path such as `src/core/types.ts` or `~/notes.md`, or an inbox card address with `#card=`.
 
 `policy.identifiersInOpening` sets its level, which blocks the card by default. The check reads the paragraph as the page draws it, a link by its label alone, so a link whose label is plain words passes. A pull request number in the label of a link counts, since the rule sends back any number in the opening. A rank such as `#1`, a slash command such as `/model`, and a standard name such as `UTF-8` or `SHA-256` pass.
 
