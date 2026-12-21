@@ -1188,6 +1188,8 @@ describe('the example triage agent checks that an identifier opens, and that the
     assert.deepEqual(lines({ title: `Follow-up to ${id}` }), [`title: card ${id} shows as plain text, in a field that draws no Markdown. Write [[${id}]] in the card's text.`]);
     assert.deepEqual(lines({ text: `Follows: ${id}` }), [idLine('text')], 'a Follows line names a card, never a commit hash');
     assert.deepEqual(only({ text: `Commit ${id} is on main.` }, / card /), [], 'an id in commit context is a hash or nothing, not a bare card');
+    assert.deepEqual(lines({ text: 'It follows up on 0123456789012345, as agreed.' }), [idLine('text', '0123456789012345')], 'a sixteen-character id counts whatever its hex characters are');
+    assert.deepEqual(only({ text: 'The card 12345678 was answered.' }, / card /), [], 'an all-digit eight-character word after card is a number, not a card id');
     const linked = [`See [[${id}]].`, `See [the design card](http://127.0.0.1:4815/#card=${id}).`, `The design is at http://127.0.0.1:4815/#card=${id}.`];
     linked.forEach((text) => assert.deepEqual(lines({ text: `The export retries once.\n\n${text}` }), [], text));
   });

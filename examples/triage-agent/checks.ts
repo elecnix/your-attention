@@ -804,18 +804,17 @@ const CARD_ID = /^\[\[[\w.:-]+\]\]$/;
 /** A card's id as the inbox mints it: sixteen hexadecimal characters. Agents also name a card by the first eight. */
 const CARD_REF = /(?<![\w.-])[0-9a-f]{8}(?:[0-9a-f]{8})?(?![\w-]|\.[\w])/g;
 /** Each other card that a run of plain text names by its id, once. An id of sixteen characters is a card wherever it
- * stands, except in a paragraph about a commit, where a hash could have that length. One of eight could be a commit,
- * so it counts only right after the word "card", and only with a letter and a digit in it, as a number or a word of
- * letters alone is neither. An id already inside `[[ ]]` is a link. */
+ * stands, whatever its hex characters are, except in a paragraph about a commit, where a hash can have that length
+ * and the commit hash rule reads it. One of eight could be a commit, a number or a word of letters alone, so it
+ * counts only right after the word "card", and only with a letter and a digit in it. An id inside `[[ ]]` is a link. */
 function plainCardRefs(text: string, commitContext: boolean): string[] {
   const refs: string[] = [];
   for (const m of text.matchAll(CARD_REF)) {
     const [id, at] = [m[0], m.index ?? 0];
-    if (!/\d/.test(id) || !/[a-f]/.test(id)) continue;
     const before = text.slice(Math.max(0, at - 12), at);
     if (before.endsWith('[[')) continue;
     if (id.length === 8) {
-      if (!/\bcards?[\s:#("'*_]{1,3}$/i.test(before)) continue;
+      if (!/\d/.test(id) || !/[a-f]/.test(id) || !/\bcards?[\s:#("'*_]{1,3}$/i.test(before)) continue;
     } else if (commitContext) continue;
     if (!refs.includes(id)) refs.push(id);
   }
