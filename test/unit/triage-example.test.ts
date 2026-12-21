@@ -1204,6 +1204,7 @@ describe('the example triage agent checks that an identifier opens, and that the
         ['The config at ./deploy/prod.yaml is stale.', 'a file path', './deploy/prod.yaml'],
         ['Edit /etc/app/config.yaml on the host.', 'a file path', '/etc/app/config.yaml'],
         ['The design is at #card=' + id + '.', 'a card address', '#card=' + id],
+        ['The file /a/b.c is stale.', 'a file path', '/a/b.c'],
       ];
       cases.forEach(([first, what, named]) => assert.deepEqual(only({ text: `${first}\n\nThe export retries once.` }, /first paragraph/), [opening(what, named)], first));
       assert.deepEqual(only({ text: 'Merge [#12](https://github.com/owner/repo/pull/12) to fix it.' }, /first paragraph/), [opening('a pull request number', '#12')]);
@@ -1226,7 +1227,7 @@ describe('the example triage agent checks that an identifier opens, and that the
       plain.forEach((over) => assert.deepEqual(only(over, /first paragraph/), [], JSON.stringify(over)));
     });
     it('leaves a rank, a colour, a link with a label in plain words, and a technical name alone', () => {
-      const plain = ['The #1 cause is a timeout.', 'The colour #204080 marks it.', 'Read [the design](https://example.test/design/12) first.', 'The retry is in [the pull request](https://github.com/owner/repo/pull/12).', 'The file is read as UTF-8 and hashed with SHA-256.', 'The `/model` picker and the `/usage` screen change.', 'The lesson runs in v2.3 on 2026/12/21.'];
+      const plain = ['The #1 cause is a timeout.', 'The colour #204080 marks it.', 'Read [the design](https://example.test/design/12) first.', 'The retry is in [the pull request](https://github.com/owner/repo/pull/12).', 'The file is read as UTF-8 and hashed with SHA-256.', 'The `/model` picker and the `/usage` screen change.', 'The lesson runs in v2.3 on 2026/12/21.', 'Read //example.com and //example.com/guide first.'];
       plain.forEach((first) => assert.deepEqual(only({ text: `${first}\n\nThe export retries once.` }, /first paragraph/), [], first));
     });
   });

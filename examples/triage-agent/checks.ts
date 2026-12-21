@@ -904,7 +904,7 @@ function openingIdentifiers(card: Card): { what: string; named: string }[] {
   const address = GITHUB_PR_ADDRESS.exec(scan)?.[0];
   if (address) found.push({ what: 'a pull request address', named: address });
   const path = [...scan.matchAll(FILE_PATH)].map((m) => m[0].replace(/[.,;:!?]+$/, ''))
-    .find((t) => !/^\/\/[\w.-]+\.[a-z]{2,}\//i.test(t));
+    .find((t) => !/^\/\/[\w.-]+\.[a-z]{2,}(?::\d+)?(?:[/?#]|$)/i.test(t));
   if (path) found.push({ what: 'a file path', named: path });
   const cardAddress = CARD_ADDRESS.exec(scan)?.[0];
   if (cardAddress) found.push({ what: 'a card address', named: cardAddress });
