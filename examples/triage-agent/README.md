@@ -36,7 +36,9 @@ Each finding either blocks the card or is advice, by the policy in your local co
 
 **A commit hash** in plain text is not a link either. In a paragraph that has a `github.com` link, or the word "commit", "head" or "sha", a hexadecimal word of seven to forty characters that holds a digit and a letter from a to f is a hash, and the check sends the card back for a link to its commit.
 
-The notice echoes at most the first seven characters of the hash, and it gives `[7f3a9c1](https://github.com/owner/repo/commit/7f3a9c1)` when the `repo` tag names the repository. The check passes a hash inside a link, a card link, an address or code. A run of digits alone is a number, while a run of letters alone is a word. `policy.commitHashAsText` sets its level, which blocks the card by default.
+The notice echoes at most the first seven characters of the hash and gives `[7f3a9c1](https://github.com/owner/repo/commit/7f3a9c1)` when the `repo` tag names the repository. A field that draws no Markdown gets a notice that puts the link in the card's text.
+
+The check passes a hash inside a link, a card link, an address or code. A run of digits alone is a number, while a run of letters alone is a word. `policy.commitHashAsText` sets its level, which blocks the card by default.
 
 Sixteen characters are a card id, and eight are the length of a session id such as `session c4d5e6f7`: on the newest 300 cards six of the seven eight-character hex words in commit context were session ids. So the check reads seven characters, or nine to forty.
 

@@ -1149,7 +1149,8 @@ describe('the example triage agent checks that an identifier opens, and that the
     assert.deepEqual(lines({ text: `Its head is ${hash}, which adds the retry.\n\nThe change is [owner/repo#12](https://github.com/owner/repo/pull/12).` }), [hashLine('text')]);
     assert.deepEqual(lines({ text: `Commit ${hash} landed.`, tags: { repo: 'owner/repo' } }), [`text: commit ${hash} shows as plain text, so the person cannot open it. Write it as a link, such as [${hash}](https://github.com/owner/repo/commit/${hash}).`]);
     assert.deepEqual(lines({ recommendation: `Commit ${hash} fixed it.` }), [hashLine('recommendation')]);
-    assert.deepEqual(lines({ title: `Commit ${hash} fixed it.` }), [hashLine('title')]);
+    assert.deepEqual(lines({ title: `Commit ${hash} fixed it.` }), [`title: commit ${hash} shows as plain text, in a field that draws no Markdown. Write the link in the card's text.`]);
+    assert.deepEqual(lines({ title: `Commit ${hash} fixed it.`, tags: { repo: 'owner/repo' } }), [`title: commit ${hash} shows as plain text, in a field that draws no Markdown. Write the link in the card's text as [${hash}](https://github.com/owner/repo/commit/${hash}).`]);
   });
 
   it('reads the commit context on the same paragraph: a github.com link, or the word commit, head or sha', () => {

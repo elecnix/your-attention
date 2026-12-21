@@ -866,8 +866,11 @@ function bareLines(field: Field, repo?: string): { ids: string[]; hashes: string
     }
     if (commit) for (const hash of commitHashes(plain)) {
       const short = hash.slice(0, 7);
-      const fix = repo ? `Write it as a link, such as [${short}](https://github.com/${repo}/commit/${short}).` : 'Write it as a link to its commit on GitHub.';
-      hashes.push(`${field.name}: commit ${short} shows as plain text, so the person cannot open it. ${fix}`);
+      const link = repo ? `[${short}](https://github.com/${repo}/commit/${short})` : undefined;
+      // A field that draws no Markdown would show a link as written, so the fix puts it in the card's text.
+      hashes.push(field.markdown
+        ? `${field.name}: commit ${short} shows as plain text, so the person cannot open it. ${link ? `Write it as a link, such as ${link}.` : 'Write it as a link to its commit on GitHub.'}`
+        : `${field.name}: commit ${short} shows as plain text, in a field that draws no Markdown. ${link ? `Write the link in the card's text as ${link}.` : "Write the link in the card's text."}`);
     }
   }
   return { ids: [...new Set(ids)], hashes: [...new Set(hashes)] };
