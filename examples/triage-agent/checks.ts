@@ -826,15 +826,16 @@ function plainCardRefs(text: string, commitContext: boolean): string[] {
 const COMMIT_HASH = /(?<![\w.-])[0-9a-f]{7,40}(?![\w-]|\.[\w])/g;
 /** What makes a paragraph one about a commit: a github.com link, or the word commit, head or sha. */
 const COMMIT_CONTEXT = /github\.com|\bcommit|\bheads?\b|\bsha\b/i;
-/** The commit hashes in a run of plain text, once each. A card id has the form of a hash, so sixteen characters
- * are never read as one. Eight are left out too: that is the length of an agent's session id, as in `session
- * 25adf2d3`, and on the newest 300 cards six of the seven eight-character hex words in commit context were session
- * ids. Git writes a short hash of seven characters, or a longer one, so the rule reads seven, or nine to forty. */
+/** The commit hashes in a run of plain text, once each. A sixteen-character hex word in a paragraph about a
+ * commit is read as a hash; outside one, the card id rule owns it. Eight are left out: that is the length of an
+ * agent's session id, as in `session 25adf2d3`, and on the newest 300 cards six of the seven eight-character hex
+ * words in commit context were session ids. Git writes a short hash of seven characters, or a longer one, so the
+ * rule reads seven, or nine to forty. */
 function commitHashes(text: string): string[] {
   const hashes: string[] = [];
   for (const m of text.matchAll(COMMIT_HASH)) {
     const hash = m[0];
-    if (hash.length === 16 || hash.length === 8) continue;
+    if (hash.length === 8) continue;
     if (/\d/.test(hash) && /[a-f]/.test(hash) && !hashes.includes(hash)) hashes.push(hash);
   }
   return hashes;
@@ -904,7 +905,8 @@ function openingIdentifiers(card: Card): { what: string; named: string }[] {
   const address = GITHUB_PR_ADDRESS.exec(scan)?.[0];
   if (address) found.push({ what: 'a pull request address', named: address });
   const path = [...scan.matchAll(FILE_PATH)].map((m) => m[0].replace(/[.,;:!?]+$/, ''))
-    .find((t) => !/^\/\/[\w.-]+\.[a-z]{2,}(?::\d+)?(?:[/?#]|$)/i.test(t));
+    // A token that opens with `//` and a host is a protocol-relative address, not a path.
+    .find((t) => !/^\/\/[A-Za-z0-9.-]+(?::\d+)?(?:[/?#]|$)/.test(t));
   if (path) found.push({ what: 'a file path', named: path });
   const cardAddress = CARD_ADDRESS.exec(scan)?.[0];
   if (cardAddress) found.push({ what: 'a card address', named: cardAddress });

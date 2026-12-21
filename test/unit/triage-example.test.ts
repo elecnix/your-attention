@@ -1151,6 +1151,7 @@ describe('the example triage agent checks that an identifier opens, and that the
     assert.deepEqual(lines({ recommendation: `Commit ${hash} fixed it.` }), [hashLine('recommendation')]);
     assert.deepEqual(lines({ title: `Commit ${hash} fixed it.` }), [`title: commit ${hash} shows as plain text, in a field that draws no Markdown. Write the link in the card's text.`]);
     assert.deepEqual(lines({ title: `Commit ${hash} fixed it.`, tags: { repo: 'owner/repo' } }), [`title: commit ${hash} shows as plain text, in a field that draws no Markdown. Write the link in the card's text as [${hash}](https://github.com/owner/repo/commit/${hash}).`]);
+    assert.deepEqual(only({ text: `Commit ${id} landed.` }, / commit /), [hashLine('text', id.slice(0, 7))], 'in commit context a sixteen-character hex word is a hash');
   });
 
   it('reads the commit context on the same paragraph: a github.com link, or the word commit, head or sha', () => {
@@ -1173,7 +1174,6 @@ describe('the example triage agent checks that an identifier opens, and that the
 
   it('never flags a card id, a rule id, a number or a hash with no commit context', () => {
     const texts = [
-      `The commit ${id} landed.`,
       `The rule Cards.${hash} fired, and commit a1b2c3g landed.`,
       'The session c4d5e6f7 ran on https://github.com/owner/repo, as its commit log shows.',
       'Commit 1234567 landed.',
@@ -1205,6 +1205,7 @@ describe('the example triage agent checks that an identifier opens, and that the
         ['Edit /etc/app/config.yaml on the host.', 'a file path', '/etc/app/config.yaml'],
         ['The design is at #card=' + id + '.', 'a card address', '#card=' + id],
         ['The file /a/b.c is stale.', 'a file path', '/a/b.c'],
+        ['Read ~/x/y first.', 'a file path', '~/x/y'],
       ];
       cases.forEach(([first, what, named]) => assert.deepEqual(only({ text: `${first}\n\nThe export retries once.` }, /first paragraph/), [opening(what, named)], first));
       assert.deepEqual(only({ text: 'Merge [#12](https://github.com/owner/repo/pull/12) to fix it.' }, /first paragraph/), [opening('a pull request number', '#12')]);
@@ -1227,7 +1228,7 @@ describe('the example triage agent checks that an identifier opens, and that the
       plain.forEach((over) => assert.deepEqual(only(over, /first paragraph/), [], JSON.stringify(over)));
     });
     it('leaves a rank, a colour, a link with a label in plain words, and a technical name alone', () => {
-      const plain = ['The #1 cause is a timeout.', 'The colour #204080 marks it.', 'Read [the design](https://example.test/design/12) first.', 'The retry is in [the pull request](https://github.com/owner/repo/pull/12).', 'The file is read as UTF-8 and hashed with SHA-256.', 'The `/model` picker and the `/usage` screen change.', 'The lesson runs in v2.3 on 2026/12/21.', 'Read //example.com and //example.com/guide first.'];
+      const plain = ['The #1 cause is a timeout.', 'The colour #204080 marks it.', 'Read [the design](https://example.test/design/12) first.', 'The retry is in [the pull request](https://github.com/owner/repo/pull/12).', 'The file is read as UTF-8 and hashed with SHA-256.', 'The `/model` picker and the `/usage` screen change.', 'The lesson runs in v2.3 on 2026/12/21.', 'Read //example.com and //example.com/guide first.', 'Open //127.0.0.1:8080/api and //localhost/api first.'];
       plain.forEach((first) => assert.deepEqual(only({ text: `${first}\n\nThe export retries once.` }, /first paragraph/), [], first));
     });
   });
