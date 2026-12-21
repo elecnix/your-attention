@@ -68,6 +68,8 @@ function config(over: Partial<ExampleConfig>): ExampleConfig {
   // unless the test asks for it, so no test runs the gh on the machine.
   return { ...DEFAULTS, vale: valeClean().argv, classifier: complete().argv, logFile: path.join(dir, `rulings-${n++}.jsonl`), prStatus: false, ...over };
 }
+/** The lines of every section of a check's report. */
+const reportLines = (report: { sections: { lines: string[] }[] }): string[] => report.sections.flatMap((s) => s.lines);
 function logger(): { log: (...a: unknown[]) => void; lines: string[] } {
   const lines: string[] = [];
   return { log: (...a) => lines.push(a.map(String).join(' ')), lines };
@@ -1129,71 +1131,64 @@ describe('the example triage agent checks that every reference renders as a link
 
 describe('the example triage agent checks that an identifier opens, and that the opening is in plain words', () => {
   type Key = 'commitHashAsText' | 'cardIdAsText' | 'identifiersInOpening';
-  /** The Links findings of a card under a policy, with the PR reference of `card` left out. */
-  const lines = (over: Partial<Card>, policy: Partial<ExampleConfig['policy']> = {}): string[] =>
-    linksCheck({ ...card, text: 'The nightly export pages the on-call person on its first failure.', ...over }, config({ policy: { ...DEFAULTS.policy, ...policy } })).sections.flatMap((s) => s.lines);
   const hash = '9f2c7ab';
   const whole = '9f2c7ab31d4e60b8aa02c3d4e5f60718aabbccdd';
   const id = '7b3e9c4a1d5f8206';
+  /** The Links findings of `over`, with the PR reference of `card` left out, under a policy. */
+  const lines = (over: Partial<Card>, policy: Partial<ExampleConfig['policy']> = {}): string[] =>
+    reportLines(linksCheck({ ...card, text: 'The nightly export pages the on-call person on its first failure.', ...over }, config({ policy: { ...DEFAULTS.policy, ...policy } })));
   const hashLine = (field: string, short = hash): string => `${field}: commit ${short} shows as plain text, so the person cannot open it. Write it as a link to its commit on GitHub.`;
   const idLine = (field: string, card = id): string => `${field}: card ${card} shows as plain text, so the person cannot open it. Write it as [[${card}]], which the page draws as a link to that card.`;
   const opening = (what: string, named: string): string => `text: the first paragraph names ${what} (${named}), so it is not in plain words. Move each ticket number, pull request number and file path below the first paragraph, and open with plain words that say what the card is about.`;
+  /** The findings of `over` that are about one kind alone: only those whose line matches `keep`. */
+  const only = (over: Partial<Card>, keep: RegExp): string[] => lines(over).filter((l) => keep.test(l));
 
-  describe('a commit hash as plain text', () => {
-    it('asks for a link to the commit, and echoes seven characters of the hash at most', () => {
-      assert.deepEqual(lines({ text: `The fix is in commit ${hash} on owner/repo.` }), [hashLine('text')]);
-      assert.deepEqual(lines({ text: `Commit ${whole} landed on main.\n\nThe export now retries once.` }), [hashLine('text', whole.slice(0, 7))]);
-      assert.deepEqual(lines({ text: `Its head is ${hash}, which adds the retry.\n\nThe change is [owner/repo#12](https://github.com/owner/repo/pull/12).` }), [hashLine('text')]);
-    });
-    it('reads the commit context on the same paragraph: a github.com link, or the word commit, head or sha', () => {
-      for (const text of [`See [the pull request](https://github.com/owner/repo/pull/12#discussion_7): ${hash} is the fix.`, `The head commit is ${hash}.`, `Its sha is ${hash}.`, `The sha\nof the change is ${hash}.`]) {
-        assert.deepEqual(lines({ text }), [hashLine('text')], text);
-      }
-      assert.deepEqual(lines({ text: `Commit ${hash} landed.\n\nThe export retries.` }).filter((l) => l.includes('commit ')), [hashLine('text')]);
-    });
-    it('gives the address of the commit when the repo tag names the repository', () => {
-      assert.deepEqual(lines({ text: `Commit ${hash} landed.`, tags: { repo: 'owner/repo' } }), [`text: commit ${hash} shows as plain text, so the person cannot open it. Write it as a link, such as [${hash}](https://github.com/owner/repo/commit/${hash}).`]);
-    });
-    it('reads the other fields the page draws', () => {
-      assert.deepEqual(lines({ recommendation: `Commit ${hash} fixed it.` }), [hashLine('recommendation')]);
-      assert.deepEqual(lines({ title: `Commit ${hash} fixed it.` }), [hashLine('title')]);
-    });
-    it('leaves a hash that is already a link, a card link, an address, code or a tag value alone', () => {
-      for (const over of [
-        { text: `Fixed in [${hash}](https://github.com/owner/repo/commit/${hash}).` },
-        { text: `Fixed in [the commit](https://github.com/owner/repo/commit/${whole}).` },
-        { text: `Fixed in [[${hash}]].` },
-        { text: `Fixed in https://github.com/owner/repo/commit/${hash} first.` },
-        { text: 'Run this first:\n\n```\ngit checkout ' + hash + '\n```\n\nThen decide.' },
-        { text: 'Commit x landed.', tags: { pr_status: hash } },
-      ] as Partial<Card>[]) assert.deepEqual(lines(over).filter((l) => l.includes('commit ')), [], JSON.stringify(over));
-    });
-    it('never flags a card id, a rule id, a number or a hash with no commit context', () => {
-      for (const text of [
-        `The commit ${id} landed.`,
-        `The rule Cards.${hash} fired, and commit a1b2c3g landed.`,
-        'The session c4d5e6f7 ran on https://github.com/owner/repo, as its commit log shows.',
-        'Commit 1234567 landed.',
-        `The build ${hash} failed.`,
-        `Committing ${hash}-e4f5 and 0x${hash} and ${hash}.txt is not the hash.`,
-      ]) assert.deepEqual(lines({ text }), [], text);
-    });
+  it('asks for a link to the commit, echoes seven characters at most, and gives the address from the repo tag', () => {
+    assert.deepEqual(lines({ text: `The fix is in commit ${hash} on owner/repo.` }), [hashLine('text')]);
+    assert.deepEqual(lines({ text: `Commit ${whole} landed on main.\n\nThe export now retries once.` }), [hashLine('text', whole.slice(0, 7))]);
+    assert.deepEqual(lines({ text: `Its head is ${hash}, which adds the retry.\n\nThe change is [owner/repo#12](https://github.com/owner/repo/pull/12).` }), [hashLine('text')]);
+    assert.deepEqual(lines({ text: `Commit ${hash} landed.`, tags: { repo: 'owner/repo' } }), [`text: commit ${hash} shows as plain text, so the person cannot open it. Write it as a link, such as [${hash}](https://github.com/owner/repo/commit/${hash}).`]);
+    assert.deepEqual(lines({ recommendation: `Commit ${hash} fixed it.` }), [hashLine('recommendation')]);
+    assert.deepEqual(lines({ title: `Commit ${hash} fixed it.` }), [hashLine('title')]);
   });
 
-  describe('a card named by its bare id', () => {
-    it('asks for the card as a card link', () => {
-      assert.deepEqual(lines({ text: `It follows up on ${id}, as agreed.` }), [idLine('text')]);
-      assert.deepEqual(lines({ title: `Follow-up to ${id}` }), [`title: card ${id} shows as plain text, in a field that draws no Markdown. Write [[${id}]] in the card's text.`]);
-    });
-    it('leaves the id alone when the paragraph is in commit context', () => {
-      assert.deepEqual(lines({ text: `Commit ${id} is on main.` }), []);
-    });
-    it('flags a Follows line as a card id, and never as a commit hash', () => {
-      assert.deepEqual(lines({ text: `Follows: ${id}` }), [idLine('text')]);
-    });
-    it('leaves an id inside a link, a card link or an inbox address alone', () => {
-      for (const text of [`See [[${id}]].`, `See [the design card](http://127.0.0.1:4815/#card=${id}).`, `The design is at http://127.0.0.1:4815/#card=${id}.`]) assert.deepEqual(lines({ text: `The export retries once.\n\n${text}` }), [], text);
-    });
+  it('reads the commit context on the same paragraph: a github.com link, or the word commit, head or sha', () => {
+    const texts = [`See [the pull request](https://github.com/owner/repo/pull/12#discussion_7): ${hash} is the fix.`, `The head commit is ${hash}.`, `Its sha is ${hash}.`, `The sha\nof the change is ${hash}.`];
+    texts.forEach((text) => assert.deepEqual(only({ text }, / commit /), [hashLine('text')], text));
+    assert.deepEqual(only({ text: `Commit ${hash} landed.\n\nThe export retries.` }, / commit /), [hashLine('text')]);
+  });
+
+  it('leaves a hash that is already a link, a card link, an address, code or a tag value alone', () => {
+    const cases: Partial<Card>[] = [
+      { text: `Fixed in [${hash}](https://github.com/owner/repo/commit/${hash}).` },
+      { text: `Fixed in [the commit](https://github.com/owner/repo/commit/${whole}).` },
+      { text: `Fixed in [[${hash}]].` },
+      { text: `Fixed in https://github.com/owner/repo/commit/${hash} first.` },
+      { text: 'Run this first:\n\n```\ngit checkout ' + hash + '\n```\n\nThen decide.' },
+      { text: 'Commit x landed.', tags: { pr_status: hash } },
+    ];
+    cases.forEach((over) => assert.deepEqual(only(over, / commit /), [], JSON.stringify(over)));
+  });
+
+  it('never flags a card id, a rule id, a number or a hash with no commit context', () => {
+    const texts = [
+      `The commit ${id} landed.`,
+      `The rule Cards.${hash} fired, and commit a1b2c3g landed.`,
+      'The session c4d5e6f7 ran on https://github.com/owner/repo, as its commit log shows.',
+      'Commit 1234567 landed.',
+      `The build ${hash} failed.`,
+      `Committing ${hash}-e4f5 and 0x${hash} and ${hash}.txt is not the hash.`,
+    ];
+    texts.forEach((text) => assert.deepEqual(lines({ text }), [], text));
+  });
+
+  it('asks for a card link when a card names another by its id, and passes an id in a link, a card link or an address', () => {
+    assert.deepEqual(lines({ text: `It follows up on ${id}, as agreed.` }), [idLine('text')]);
+    assert.deepEqual(lines({ title: `Follow-up to ${id}` }), [`title: card ${id} shows as plain text, in a field that draws no Markdown. Write [[${id}]] in the card's text.`]);
+    assert.deepEqual(lines({ text: `Follows: ${id}` }), [idLine('text')], 'a Follows line names a card, never a commit hash');
+    assert.deepEqual(only({ text: `Commit ${id} is on main.` }, / card /), [], 'an id in commit context is a hash or nothing, not a bare card');
+    const linked = [`See [[${id}]].`, `See [the design card](http://127.0.0.1:4815/#card=${id}).`, `The design is at http://127.0.0.1:4815/#card=${id}.`];
+    linked.forEach((text) => assert.deepEqual(lines({ text: `The export retries once.\n\n${text}` }), [], text));
   });
 
   describe('identifiers in the first paragraph', () => {
@@ -1209,26 +1204,24 @@ describe('the example triage agent checks that an identifier opens, and that the
         ['Edit /etc/app/config.yaml on the host.', 'a file path', '/etc/app/config.yaml'],
         ['The design is at #card=' + id + '.', 'a card address', '#card=' + id],
       ];
-      for (const [first, what, named] of cases) {
-        assert.deepEqual(lines({ text: `${first}\n\nThe export retries once.` }).filter((l) => l.includes('first paragraph')), [opening(what, named)], first);
-      }
-      assert.deepEqual(lines({ text: 'Merge [#12](https://github.com/owner/repo/pull/12) to fix it.' }).filter((l) => l.includes('first paragraph')), [opening('a pull request number', '#12')]);
+      cases.forEach(([first, what, named]) => assert.deepEqual(only({ text: `${first}\n\nThe export retries once.` }, /first paragraph/), [opening(what, named)], first));
+      assert.deepEqual(only({ text: 'Merge [#12](https://github.com/owner/repo/pull/12) to fix it.' }, /first paragraph/), [opening('a pull request number', '#12')]);
     });
     it('lists each kind of identifier once', () => {
-      assert.deepEqual(lines({ text: 'ENG-12 fails in src/core/types.ts after #1234.' }).filter((l) => l.includes('first paragraph')), ['text: the first paragraph names a ticket id (ENG-12), a pull request number (#1234) and a file path (src/core/types.ts), so it is not in plain words. Move each ticket number, pull request number and file path below the first paragraph, and open with plain words that say what the card is about.']);
+      assert.deepEqual(only({ text: 'ENG-12 fails in src/core/types.ts after #1234.' }, /first paragraph/), ['text: the first paragraph names a ticket id (ENG-12), a pull request number (#1234) and a file path (src/core/types.ts), so it is not in plain words. Move each ticket number, pull request number and file path below the first paragraph, and open with plain words that say what the card is about.']);
     });
     it('checks the text field alone, and only its first paragraph', () => {
-      for (const over of [
+      const plain: Partial<Card>[] = [
         { text: `The export pages the on-call person on its first failure.\n\nENG-12 stops it, in src/core/types.ts, for #1234.` },
         { title: 'ENG-12: retry the export once', recommendation: 'Merge owner/repo#12, as ENG-12 asks.' },
         { text: undefined },
-      ] as Partial<Card>[]) assert.deepEqual(lines(over).filter((l) => l.includes('first paragraph')), [], JSON.stringify(over));
-      assert.deepEqual(lines({ text: 'The nightly export fails once a week, and this change retries it after five minutes.' }), []);
+        { text: 'The nightly export fails once a week, and this change retries it after five minutes.' },
+      ];
+      plain.forEach((over) => assert.deepEqual(only(over, /first paragraph/), [], JSON.stringify(over)));
     });
     it('leaves a rank, a colour, a link with a label in plain words, and a technical name alone', () => {
-      for (const first of ['The #1 cause is a timeout.', 'The colour #204080 marks it.', 'Read [the design](https://example.test/design/12) first.', 'The retry is in [the pull request](https://github.com/owner/repo/pull/12).', 'The file is read as UTF-8 and hashed with SHA-256.', 'The `/model` picker and the `/usage` screen change.', 'The lesson runs in v2.3 on 2026/12/21.']) {
-        assert.deepEqual(lines({ text: `${first}\n\nThe export retries once.` }).filter((l) => l.includes('first paragraph')), [], first);
-      }
+      const plain = ['The #1 cause is a timeout.', 'The colour #204080 marks it.', 'Read [the design](https://example.test/design/12) first.', 'The retry is in [the pull request](https://github.com/owner/repo/pull/12).', 'The file is read as UTF-8 and hashed with SHA-256.', 'The `/model` picker and the `/usage` screen change.', 'The lesson runs in v2.3 on 2026/12/21.'];
+      plain.forEach((first) => assert.deepEqual(only({ text: `${first}\n\nThe export retries once.` }, /first paragraph/), [], first));
     });
   });
 
