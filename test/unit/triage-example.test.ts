@@ -24,7 +24,7 @@ const card: Card = {
 };
 
 /** What a card about acme/api#42 carries: the pull request, as a tag or as the stored field, and a link that opens it. */
-const linked = { text: `${card.text} The change is [acme/api#42](https://github.com/acme/api/pull/42).` };
+const linked = { text: `${card.text}\n\nThe change is [acme/api#42](https://github.com/acme/api/pull/42).` };
 const aboutPr = { tag: { ...linked, tags: { pr: 'acme/api#42' } }, field: { ...linked, pullRequests: { owner: 'acme', repo: 'api', number: 42 } } };
 
 /** A card that asks the person to merge a pull request: the two pull-request checks block only such a card. */
@@ -658,7 +658,7 @@ describe('the example triage agent reads its local config', () => {
     const file = path.join(dir, 'policy.json');
     fs.writeFileSync(file, JSON.stringify({ policy: { classifierMissingContext: 'advise', linksNotClickable: 'advise', prVerdictBlockBelow: 0.3 }, maxReturns: 5 }));
     const cfg = loadConfig(file);
-    assert.deepEqual(cfg.policy, { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'advise', linksNotClickable: 'advise', topicsApartFromQuestions: 'block', answersTriageInCard: 'block', titleTooLong: 'block', codeLineTooLong: 'block', prVerdictBlockBelow: 0.3, prStatusBroken: 'block', prStatusRunning: 'block', prStatusTagWrong: 'block', prReviewWidgetMissing: 'block', prStatusChangesRequested: 'advise' });
+    assert.deepEqual(cfg.policy, { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'advise', linksNotClickable: 'advise', commitHashAsText: 'block', cardIdAsText: 'block', identifiersInOpening: 'block', topicsApartFromQuestions: 'block', answersTriageInCard: 'block', titleTooLong: 'block', codeLineTooLong: 'block', prVerdictBlockBelow: 0.3, prStatusBroken: 'block', prStatusRunning: 'block', prStatusTagWrong: 'block', prReviewWidgetMissing: 'block', prStatusChangesRequested: 'advise' });
     assert.equal(cfg.maxReturns, 5);
   });
 
@@ -957,6 +957,8 @@ describe('the example triage agent follows the local policy', () => {
 
 describe('the example triage agent checks that every reference renders as a link', () => {
   const links = (over: Partial<Card>): string[] => linksCheck({ ...card, ...over }, config({})).sections.flatMap((s) => s.lines);
+  /** A text whose identifiers sit below a plain opening paragraph, so the first-paragraph rule stays out of the way. */
+  const below = (text: string): string => `The nightly export fails once a week.\n\n${text}`;
 
   describe('a card named by its id', () => {
     const id = '594875268ecb9373';
@@ -978,7 +980,7 @@ describe('the example triage agent checks that every reference renders as a link
         `See [[${id}]] for the design.`,
         `See [the design card](http://127.0.0.1:4815/#card=${id}).`,
         `Run \`card_read ${id}\` to see it.`,
-        'Commit 594875268ecb fixed it, and the card 12345678 units were sold.',
+        'The card 12345678 units were sold.',
         'The session 594875268ecb9373-aa and the digest 594875268ecb9373594875268ecb9373 are not cards.',
         'A card deadbeef is a word of letters alone.',
       ]) assert.deepEqual(links({ text }), [], text);
@@ -986,36 +988,36 @@ describe('the example triage agent checks that every reference renders as a link
   });
   describe('a pull request or an issue named by its number alone', () => {
     it('asks for a link when the text names one as a hash and a number', () => {
-      assert.deepEqual(links({ text: 'On #4159 a cancelled run kept the pull request red.' }), ['text: #4159 shows as plain text, so the person cannot open it. Write it as a link to that pull request or issue on GitHub.']);
+      assert.deepEqual(links({ text: below('On #4159 a cancelled run kept the pull request red.') }), ['text: #4159 shows as plain text, so the person cannot open it. Write it as a link to that pull request or issue on GitHub.']);
     });
     it('writes the link with the repository of the repo tag', () => {
-      assert.deepEqual(links({ text: 'See #4159.', tags: { repo: 'AcmeCo/RouteDesk' } }), ['text: #4159 shows as plain text, so the person cannot open it. Write it as a link, such as [#4159](https://github.com/AcmeCo/RouteDesk/pull/4159).']);
-      assert.doesNotMatch(links({ text: 'See #4159.', tags: { repo: 'RouteDesk' } })[0] ?? '', /github\.com/, 'a tag with no owner gives no address, so the notice writes none an agent could copy');
+      assert.deepEqual(links({ text: below('See #4159.'), tags: { repo: 'AcmeCo/RouteDesk' } }), ['text: #4159 shows as plain text, so the person cannot open it. Write it as a link, such as [#4159](https://github.com/AcmeCo/RouteDesk/pull/4159).']);
+      assert.doesNotMatch(links({ text: below('See #4159.'), tags: { repo: 'RouteDesk' } })[0] ?? '', /github\.com/, 'a tag with no owner gives no address, so the notice writes none an agent could copy');
     });
     it('reports one number once per field, in every field the page draws as Markdown', () => {
-      assert.deepEqual(links({ text: '#4159 is red. #4159 stays red. #4160 is green.', recommendation: 'Merge #4160.' }).map((l) => l.split(' shows')[0]), ['text: #4159', 'text: #4160', 'recommendation: #4160']);
+      assert.deepEqual(links({ text: below('#4159 is red. #4159 stays red. #4160 is green.'), recommendation: 'Merge #4160.' }).map((l) => l.split(' shows')[0]), ['text: #4159', 'text: #4160', 'recommendation: #4160']);
     });
     it('leaves a link, a full reference, code, a title and other uses of a hash alone', () => {
       for (const text of [
-        'See [#4159](https://github.com/AcmeCo/RouteDesk/pull/4159).',
-        'Open https://github.com/AcmeCo/RouteDesk/pull/4159#discussion_r12345 to read it.',
-        'Run `gh pr view #4159` to see it.',
-        'This is the #1 cause, and item#42 is a part number.',
-        'The colour #204080 and the run 49459290554 are not pull requests.',
+        below('See [#4159](https://github.com/AcmeCo/RouteDesk/pull/4159).'),
+        below('Open https://github.com/AcmeCo/RouteDesk/pull/4159#discussion_r12345 to read it.'),
+        below('Run `gh pr view #4159` to see it.'),
+        below('This is the #1 cause, and item#42 is a part number.'),
+        below('The colour #204080 and the run 49459290554 are not pull requests.'),
       ]) assert.deepEqual(links({ text }), [], text);
       assert.deepEqual(links({ title: 'Merge #4159: one retry before paging' }), [], 'a title draws no link, and the text is where the link goes');
-      assert.equal(links({ text: 'Merge AcmeCo/RouteDesk#4159 once CI passes.' }).length, 1, 'a full reference has its own finding');
+      assert.equal(links({ text: below('Merge AcmeCo/RouteDesk#4159 once CI passes.') }).length, 1, 'a full reference has its own finding');
     });
   });
   const pr = 'AcmeCo/RouteDesk#1234';
 
   it('names each finding by its field, the exact text and the fix, and reads a plain field as written', () => {
     const cases: [string, Partial<Card>, RegExp][] = [
-      ['a reference in the text', { text: `Merge ${pr} once CI passes.` },
+      ['a reference in the text', { text: below(`Merge ${pr} once CI passes.`) },
         /^text: AcmeCo\/RouteDesk#1234 shows as plain text\. Write it as \[AcmeCo\/RouteDesk#1234\]\(https:\/\/github\.com\/AcmeCo\/RouteDesk\/pull\/1234\)\.$/],
       ['a reference in the title', { title: `Merge ${pr}` },
         /^title: AcmeCo\/RouteDesk#1234 shows as plain text, in a field that draws no Markdown\. Write the link in the card's text as \[/],
-      ['a reference inside inline code', { text: 'Merge `acme/api#42` once CI passes.' },
+      ['a reference inside inline code', { text: below('Merge `acme/api#42` once CI passes.') },
         /^text: acme\/api#42 sits inside `backticks`, so it shows as code, not a link\. Move it out of the code span and write it as \[acme\/api#42\]\(https:\/\/github\.com\/acme\/api\/pull\/42\)\.$/],
       ['a Markdown link in the title', { title: 'See [the run](https://ci.test/run)' },
         /^title: \[the run\]\(https:\/\/ci\.test\/run\) shows as written, because this field draws no Markdown\. Write the link in the card's text instead\.$/],
@@ -1075,7 +1077,7 @@ describe('the example triage agent checks that every reference renders as a link
 
   it('leaves a reference that is already a link, or inside a link, alone', () => {
     const text = `See [${pr}](https://github.com/AcmeCo/RouteDesk/pull/1234), [the run](https://ci.test/each#12) and [[c9]].`;
-    assert.deepEqual(links({ text }), []);
+    assert.deepEqual(links({ text: below(text) }), []);
     assert.deepEqual(links({ text: 'A bare https://ci.test/run and [it](mailto:me@example.test).' }), []);
   });
 
@@ -1084,16 +1086,16 @@ describe('the example triage agent checks that every reference renders as a link
     const about = { tags: { pr: 'acme/api#42' } };
     assert.deepEqual(links({ ...about, text: 'The export fix is ready.' }), ['text: the card is about acme/api#42, and nothing on it opens that pull request. Add [acme/api#42](https://github.com/acme/api/pull/42).']);
     assert.deepEqual(links({ pullRequests: { owner: 'acme', repo: 'api', number: 42 }, text: 'The export fix is ready.' }).length, 1);
-    for (const text of ['Merge [acme/api#42](https://github.com/acme/api/pull/42).', 'See [the fix](https://github.com/acme/api/pull/42/files).', 'Read https://github.com/acme/api/pull/42 first.', 'See [it](http://www.github.com/Acme/API/pull/42).']) assert.deepEqual(links({ ...about, text }), [], text);
+    for (const text of ['Merge [acme/api#42](https://github.com/acme/api/pull/42).', 'See [the fix](https://github.com/acme/api/pull/42/files).', 'Read https://github.com/acme/api/pull/42 first.', 'See [it](http://www.github.com/Acme/API/pull/42).']) assert.deepEqual(links({ ...about, text: below(text) }), [], text);
     assert.equal(links({ ...about, text: 'Open it:\n\n```\nhttps://github.com/acme/api/pull/42\n```' }).length, 1, 'an address in a fenced block is code, not a link');
     // A bare reference already has its own finding, with the same fix: one line, not two.
-    assert.equal(links({ ...about, text: 'Merge acme/api#42 once CI passes.' }).length, 1);
+    assert.equal(links({ ...about, text: below('Merge acme/api#42 once CI passes.') }).length, 1);
     assert.deepEqual(links({ ...about, text: 'About [another](https://github.com/acme/api/pull/421).' }).length, 1, 'pull 421 is not pull 42');
-    assert.equal(links({ ...about, text: 'Merge acme/api#421 once CI passes.' }).length, 2, 'the finding for pull 421 does not stand in for pull 42');
+    assert.equal(links({ ...about, text: below('Merge acme/api#421 once CI passes.') }).length, 2, 'the finding for pull 421 does not stand in for pull 42');
   });
 
   it('follows the policy: a card goes back for Links, then passes with the finding as advice, or ignores it', async () => {
-    const broken = { ...card, text: `Merge ${pr} once CI passes.` };
+    const broken = { ...card, text: below(`Merge ${pr} once CI passes.`) };
     assert.equal((await checkCard(broken, config({}), logger().log)).verdict, 'return');
     const advised = await checkCard(broken, config({ policy: { ...DEFAULTS.policy, linksNotClickable: 'advise' } }), logger().log);
     assert.equal(advised.verdict, 'pass');
@@ -1119,9 +1121,147 @@ describe('the example triage agent checks that every reference renders as a link
   });
 
   it('runs inside runChecks with the other checks, and passes a card whose references all render', async () => {
-    const reports = await runChecks({ ...card, text: `See [${pr}](https://github.com/AcmeCo/RouteDesk/pull/1234) and https://ci.test/run.` }, config({}), undefined);
+    const reports = await runChecks({ ...card, text: below(`See [${pr}](https://github.com/AcmeCo/RouteDesk/pull/1234) and https://ci.test/run.`) }, config({}), undefined);
     assert.ok(reports.some((r) => r.check === 'Links'));
     assert.deepEqual(reports.find((r) => r.check === 'Links')?.sections, []);
+  });
+});
+
+describe('the example triage agent checks that an identifier opens, and that the opening is in plain words', () => {
+  type Key = 'commitHashAsText' | 'cardIdAsText' | 'identifiersInOpening';
+  /** The Links findings of a card under a policy, with the PR reference of `card` left out. */
+  const lines = (over: Partial<Card>, policy: Partial<ExampleConfig['policy']> = {}): string[] =>
+    linksCheck({ ...card, text: 'The nightly export pages the on-call person on its first failure.', ...over }, config({ policy: { ...DEFAULTS.policy, ...policy } })).sections.flatMap((s) => s.lines);
+  const hash = '9f2c7ab';
+  const whole = '9f2c7ab31d4e60b8aa02c3d4e5f60718aabbccdd';
+  const id = '7b3e9c4a1d5f8206';
+  const hashLine = (field: string, short = hash): string => `${field}: commit ${short} shows as plain text, so the person cannot open it. Write it as a link to its commit on GitHub.`;
+  const idLine = (field: string, card = id): string => `${field}: card ${card} shows as plain text, so the person cannot open it. Write it as [[${card}]], which the page draws as a link to that card.`;
+  const opening = (what: string, named: string): string => `text: the first paragraph names ${what} (${named}), so it is not in plain words. Move each ticket number, pull request number and file path below the first paragraph, and open with plain words that say what the card is about.`;
+
+  describe('a commit hash as plain text', () => {
+    it('asks for a link to the commit, and echoes seven characters of the hash at most', () => {
+      assert.deepEqual(lines({ text: `The fix is in commit ${hash} on owner/repo.` }), [hashLine('text')]);
+      assert.deepEqual(lines({ text: `Commit ${whole} landed on main.\n\nThe export now retries once.` }), [hashLine('text', whole.slice(0, 7))]);
+      assert.deepEqual(lines({ text: `Its head is ${hash}, which adds the retry.\n\nThe change is [owner/repo#12](https://github.com/owner/repo/pull/12).` }), [hashLine('text')]);
+    });
+    it('reads the commit context on the same paragraph: a github.com link, or the word commit, head or sha', () => {
+      for (const text of [`See [the pull request](https://github.com/owner/repo/pull/12#discussion_7): ${hash} is the fix.`, `The head commit is ${hash}.`, `Its sha is ${hash}.`, `The sha\nof the change is ${hash}.`]) {
+        assert.deepEqual(lines({ text }), [hashLine('text')], text);
+      }
+      assert.deepEqual(lines({ text: `Commit ${hash} landed.\n\nThe export retries.` }).filter((l) => l.includes('commit ')), [hashLine('text')]);
+    });
+    it('gives the address of the commit when the repo tag names the repository', () => {
+      assert.deepEqual(lines({ text: `Commit ${hash} landed.`, tags: { repo: 'owner/repo' } }), [`text: commit ${hash} shows as plain text, so the person cannot open it. Write it as a link, such as [${hash}](https://github.com/owner/repo/commit/${hash}).`]);
+    });
+    it('reads the other fields the page draws', () => {
+      assert.deepEqual(lines({ recommendation: `Commit ${hash} fixed it.` }), [hashLine('recommendation')]);
+      assert.deepEqual(lines({ title: `Commit ${hash} fixed it.` }), [hashLine('title')]);
+    });
+    it('leaves a hash that is already a link, a card link, an address, code or a tag value alone', () => {
+      for (const over of [
+        { text: `Fixed in [${hash}](https://github.com/owner/repo/commit/${hash}).` },
+        { text: `Fixed in [the commit](https://github.com/owner/repo/commit/${whole}).` },
+        { text: `Fixed in [[${hash}]].` },
+        { text: `Fixed in https://github.com/owner/repo/commit/${hash} first.` },
+        { text: 'Run this first:\n\n```\ngit checkout ' + hash + '\n```\n\nThen decide.' },
+        { text: 'Commit x landed.', tags: { pr_status: hash } },
+      ] as Partial<Card>[]) assert.deepEqual(lines(over).filter((l) => l.includes('commit ')), [], JSON.stringify(over));
+    });
+    it('never flags a card id, a rule id, a number or a hash with no commit context', () => {
+      for (const text of [
+        `The commit ${id} landed.`,
+        `The rule Cards.${hash} fired, and commit a1b2c3g landed.`,
+        'The session c4d5e6f7 ran on https://github.com/owner/repo, as its commit log shows.',
+        'Commit 1234567 landed.',
+        `The build ${hash} failed.`,
+        `Committing ${hash}-e4f5 and 0x${hash} and ${hash}.txt is not the hash.`,
+      ]) assert.deepEqual(lines({ text }), [], text);
+    });
+  });
+
+  describe('a card named by its bare id', () => {
+    it('asks for the card as a card link', () => {
+      assert.deepEqual(lines({ text: `It follows up on ${id}, as agreed.` }), [idLine('text')]);
+      assert.deepEqual(lines({ title: `Follow-up to ${id}` }), [`title: card ${id} shows as plain text, in a field that draws no Markdown. Write [[${id}]] in the card's text.`]);
+    });
+    it('leaves the id alone when the paragraph is in commit context', () => {
+      assert.deepEqual(lines({ text: `Commit ${id} is on main.` }), []);
+    });
+    it('flags a Follows line as a card id, and never as a commit hash', () => {
+      assert.deepEqual(lines({ text: `Follows: ${id}` }), [idLine('text')]);
+    });
+    it('leaves an id inside a link, a card link or an inbox address alone', () => {
+      for (const text of [`See [[${id}]].`, `See [the design card](http://127.0.0.1:4815/#card=${id}).`, `The design is at http://127.0.0.1:4815/#card=${id}.`]) assert.deepEqual(lines({ text: `The export retries once.\n\n${text}` }), [], text);
+    });
+  });
+
+  describe('identifiers in the first paragraph', () => {
+    it('asks the author to move a ticket number, a pull request number, an address, a file path or a card address below the opening', () => {
+      const cases: [string, string, string][] = [
+        ['ENG-12 stops the export.', 'a ticket id', 'ENG-12'],
+        ['Pull request #1234 fails on main.', 'a pull request number', '#1234'],
+        ['Merge owner/repo#12 to fix it.', 'a pull request number', 'owner/repo#12'],
+        ['https://github.com/owner/repo/pull/12 is ready.', 'a pull request address', 'https://github.com/owner/repo/pull/12'],
+        ['The change is in src/core/types.ts.', 'a file path', 'src/core/types.ts'],
+        ['Read ~/notes/run.md first.', 'a file path', '~/notes/run.md'],
+        ['The config at ./deploy/prod.yaml is stale.', 'a file path', './deploy/prod.yaml'],
+        ['Edit /etc/app/config.yaml on the host.', 'a file path', '/etc/app/config.yaml'],
+        ['The design is at #card=' + id + '.', 'a card address', '#card=' + id],
+      ];
+      for (const [first, what, named] of cases) {
+        assert.deepEqual(lines({ text: `${first}\n\nThe export retries once.` }).filter((l) => l.includes('first paragraph')), [opening(what, named)], first);
+      }
+      assert.deepEqual(lines({ text: 'Merge [#12](https://github.com/owner/repo/pull/12) to fix it.' }).filter((l) => l.includes('first paragraph')), [opening('a pull request number', '#12')]);
+    });
+    it('lists each kind of identifier once', () => {
+      assert.deepEqual(lines({ text: 'ENG-12 fails in src/core/types.ts after #1234.' }).filter((l) => l.includes('first paragraph')), ['text: the first paragraph names a ticket id (ENG-12), a pull request number (#1234) and a file path (src/core/types.ts), so it is not in plain words. Move each ticket number, pull request number and file path below the first paragraph, and open with plain words that say what the card is about.']);
+    });
+    it('checks the text field alone, and only its first paragraph', () => {
+      for (const over of [
+        { text: `The export pages the on-call person on its first failure.\n\nENG-12 stops it, in src/core/types.ts, for #1234.` },
+        { title: 'ENG-12: retry the export once', recommendation: 'Merge owner/repo#12, as ENG-12 asks.' },
+        { text: undefined },
+      ] as Partial<Card>[]) assert.deepEqual(lines(over).filter((l) => l.includes('first paragraph')), [], JSON.stringify(over));
+      assert.deepEqual(lines({ text: 'The nightly export fails once a week, and this change retries it after five minutes.' }), []);
+    });
+    it('leaves a rank, a colour, a link with a label in plain words, and a technical name alone', () => {
+      for (const first of ['The #1 cause is a timeout.', 'The colour #204080 marks it.', 'Read [the design](https://example.test/design/12) first.', 'The retry is in [the pull request](https://github.com/owner/repo/pull/12).', 'The file is read as UTF-8 and hashed with SHA-256.', 'The `/model` picker and the `/usage` screen change.', 'The lesson runs in v2.3 on 2026/12/21.']) {
+        assert.deepEqual(lines({ text: `${first}\n\nThe export retries once.` }).filter((l) => l.includes('first paragraph')), [], first);
+      }
+    });
+  });
+
+  describe('the policy of each finding', () => {
+    const broken: Record<Key, Partial<Card>> = {
+      commitHashAsText: { text: `Commit ${hash} landed.` },
+      cardIdAsText: { text: `It follows up on ${id}.` },
+      identifiersInOpening: { text: 'ENG-12 stops the export.\n\nThe export retries once.' },
+    };
+    const finding: Record<Key, RegExp> = {
+      commitHashAsText: /Links, (?:must fix|advice):[\s\S]*commit 9f2c7ab/,
+      cardIdAsText: /Links, (?:must fix|advice):[\s\S]*card 7b3e9c4a1d5f8206/,
+      identifiersInOpening: /Links, (?:must fix|advice):[\s\S]*first paragraph names a ticket id/,
+    };
+    for (const key of ['commitHashAsText', 'cardIdAsText', 'identifiersInOpening'] as const) {
+      for (const [level, verdict, advised] of [['block', 'return', false], ['advise', 'pass', true], ['ignore', 'pass', false]] as const) {
+        it(`${level}s a card that trips ${key}`, async () => {
+          const ruling = await checkCard({ ...card, ...broken[key] }, config({ policy: { ...DEFAULTS.policy, [key]: level } }), logger().log);
+          assert.equal(ruling.verdict, verdict);
+          if (advised) assert.match(ruling.advice ?? '', finding[key]);
+          else assert.doesNotMatch(ruling.advice ?? '', finding[key]);
+          if (level === 'block') assert.match(ruling.reason, finding[key]);
+        });
+      }
+      it(`reads ${key} from the local config, and refuses a level that is not block, advise or ignore`, () => {
+        const file = path.join(dir, `${key}.json`);
+        fs.writeFileSync(file, JSON.stringify({ policy: { [key]: 'advise' } }));
+        assert.equal(loadConfig(file).policy[key], 'advise');
+        assert.equal(DEFAULTS.policy[key], 'block');
+        fs.writeFileSync(file, JSON.stringify({ policy: { [key]: 'off' } }));
+        assert.throws(() => loadConfig(file), new RegExp(`policy\\.${key} must be block, advise or ignore`));
+      });
+    }
   });
 });
 
