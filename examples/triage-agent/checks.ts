@@ -823,8 +823,9 @@ function plainCardRefs(text: string, commitContext: boolean): string[] {
 /** A commit hash as git prints it: seven to forty lowercase hexadecimal characters that stand as their own word and
  * hold both a digit and a letter from a to f. A run of digits alone is a number, and one of letters alone is a word. */
 const COMMIT_HASH = /(?<![\w.-])[0-9a-f]{7,40}(?![\w-]|\.[\w])/g;
-/** What makes a paragraph one about a commit: a github.com link, or the word commit, head or sha. */
-const COMMIT_CONTEXT = /github\.com|\bcommit|\bheads?\b|\bsha\b/i;
+/** What makes a paragraph one about a commit: a github.com link, or the word commit and its inflections, head
+ * or sha. A word such as "committee" or "commitment" names none of them. */
+const COMMIT_CONTEXT = /github\.com|\bcommit(?:s|ted|ting)?\b|\bheads?\b|\bsha\b/i;
 /** The commit hashes in a run of plain text, once each. A sixteen-character hex word in a paragraph about a
  * commit is read as a hash; outside one, the card id rule owns it. Eight are left out: that is the length of an
  * agent's session id, as in `session 25adf2d3`, and on the newest 300 cards six of the seven eight-character hex

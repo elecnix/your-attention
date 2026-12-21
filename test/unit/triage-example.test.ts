@@ -1158,6 +1158,7 @@ describe('the example triage agent checks that an identifier opens, and that the
     const texts = [`See [the pull request](https://github.com/owner/repo/pull/12#discussion_7): ${hash} is the fix.`, `The head commit is ${hash}.`, `Its sha is ${hash}.`, `The sha\nof the change is ${hash}.`];
     texts.forEach((text) => assert.deepEqual(only({ text }, / commit /), [hashLine('text')], text));
     assert.deepEqual(only({ text: `Commit ${hash} landed.\n\nThe export retries.` }, / commit /), [hashLine('text')]);
+    assert.deepEqual(only({ text: 'See https://github.com/owner/repo and revert commit 3f9a2b1.' }, / commit /), ['text: commit 3f9a2b1 shows as plain text, so the person cannot open it. Write it as a link to its commit on GitHub.'], 'a github.com link makes the paragraph commit context too');
   });
 
   it('leaves a hash that is already a link, a card link, an address, code or a tag value alone', () => {
@@ -1178,6 +1179,7 @@ describe('the example triage agent checks that an identifier opens, and that the
       'The session c4d5e6f7 ran on https://github.com/owner/repo, as its commit log shows.',
       'Commit 1234567 landed.',
       `The build ${hash} failed.`,
+      'The committee approved 3f9a2b1, and the commitment stands.',
       `Committing ${hash}-e4f5 and 0x${hash} and ${hash}.txt is not the hash.`,
     ];
     texts.forEach((text) => assert.deepEqual(lines({ text }), [], text));
