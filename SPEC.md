@@ -1370,7 +1370,7 @@ The card stays a system card, `agent: system`, that the owner answers, and it re
 
 ### The guidance fields of a hello
 
-An inbox restart, a network drop or a laptop that wakes reconnects many agents at once, so a `hello` that starts a turn starts one in each of them. Only an approval with the wake box ticked starts a turn for guidance, and only in the agents it names. A `guidance` event starts that turn in Claude Code and OpenCode. An idle pi session reads it at its next turn. The `hello` has three fields for guidance:
+An inbox restart, a network drop or a laptop that wakes reconnects many agents at once, so a `hello` that starts a turn starts one in each of them. Only an approval with the wake box ticked starts a turn for guidance, and only in the agents it names. A `guidance` event starts that turn in Claude Code and OpenCode. An idle pi session reads it at its next turn. A reconnect doesn't start a turn except for an agent a waking approval named. An agent the person ticked while it was offline is one they asked to wake, so its reconnect may start that turn. The `hello` has three fields for guidance:
 
 | Field | What it holds | Which client reads it |
 | -- | -- | -- |
