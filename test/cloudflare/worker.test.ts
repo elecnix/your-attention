@@ -9,6 +9,7 @@ import { after, before, describe, it } from 'node:test';
 import WebSocket from 'ws';
 import { Client } from '../../src/client.ts';
 import { newPinKey, pinKey } from '../../src/core/pin.ts';
+import { encodeKey } from '../../src/core/store-seal.ts';
 import type { AgentEvent } from '../../src/core/types.ts';
 import { ROOT, WRANGLER, bearer, env, freePort } from './wrangler-dev.ts';
 
@@ -18,6 +19,9 @@ let base = '';
 
 
 let devOut = '';
+
+/** The key a client makes for the inbox it creates. */
+const newKey = (): string => encodeKey(crypto.getRandomValues(new Uint8Array(32)));
 
 before(async () => {
   // An invite code with two uses, as the operator would add with `wrangler kv key put`.
@@ -62,22 +66,22 @@ async function until<T>(check: () => Promise<T | undefined>, ms = 10_000): Promi
 describe('the hosted Cloudflare build', () => {
   it('creates an inbox with an invite code, and refuses one that is used up', async () => {
     assert.match(await (await fetch(`${base}/`)).text(), /Create my inbox/);
-    assert.equal((await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'wrong' }) })).status, 403);
-    const res = await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'test-code-0123456789ab' }) });
+    assert.equal((await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'wrong', key: newKey() }) })).status, 403);
+    const res = await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'test-code-0123456789ab', key: newKey() }) });
     assert.equal(res.status, 201);
     const { url, login } = (await res.json()) as { url: string; login: string };
     assert.match(url, /\/i\/[0-9a-f]{32}\/$/);
     inbox = url.replace(/\/$/, '');
     owner = decodeURIComponent(login.split('#token=')[1] ?? '');
-    assert.equal((await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'test-code-0123456789ab' }) })).status, 201);
-    assert.equal((await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'test-code-0123456789ab' }) })).status, 403, 'the code had two uses');
+    assert.equal((await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'test-code-0123456789ab', key: newKey() }) })).status, 201);
+    assert.equal((await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'test-code-0123456789ab', key: newKey() }) })).status, 403, 'the code had two uses');
   });
 
   it('redeems a one-use code once when requests race for it', async () => {
     const seed = spawnSync(WRANGLER, ['kv', 'key', 'put', 'invite:race-code-0123456789ab', '1 2099-01-01T00:00:00Z', '--binding', 'INVITES', '--local', '--persist-to', persist], { cwd: ROOT, env, encoding: 'utf8', shell: process.platform === 'win32' });
     assert.equal(seed.status, 0, seed.stderr);
     // The running dev server reads KV from the same folder, so it sees the new code.
-    const all = await Promise.all(Array.from({ length: 6 }, () => fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'race-code-0123456789ab' }) })));
+    const all = await Promise.all(Array.from({ length: 6 }, () => fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'race-code-0123456789ab', key: newKey() }) })));
     assert.equal(all.filter((r) => r.status === 201).length, 1);
   });
 
@@ -88,7 +92,7 @@ describe('the hosted Cloudflare build', () => {
     assert.doesNotMatch(landing, /id="usage"|Send usage counts/, 'the landing page has no usage switch');
     const seed = spawnSync(WRANGLER, ['kv', 'key', 'put', 'invite:usage-code-0123456789ab', '1 2099-01-01T00:00:00Z', '--binding', 'INVITES', '--local', '--persist-to', persist], { cwd: ROOT, env, encoding: 'utf8', shell: process.platform === 'win32' });
     assert.equal(seed.status, 0, seed.stderr);
-    const made = (await (await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'usage-code-0123456789ab', usage: false }) })).json()) as { url: string; login: string };
+    const made = (await (await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'usage-code-0123456789ab', key: newKey(), usage: false }) })).json()) as { url: string; login: string };
     const token = decodeURIComponent(made.login.split('#token=')[1] ?? '');
     const telemetry = (method: string, body?: unknown) => fetch(`${made.url}v1/telemetry`, { method, headers: { authorization: `Bearer ${token}`, 'x-your-attention': '1' }, body: body === undefined ? undefined : JSON.stringify(body) });
     const t = (await (await telemetry('GET')).json()) as { enabled: boolean; alwaysOn: boolean; notice: boolean; invite: string; source: string; blocked: string | null };
@@ -248,8 +252,8 @@ describe('the hosted Cloudflare build', () => {
     assert.match(await (await fetch(`${base}/`)).text(), /Never ask me for a PIN/);
     // The landing page derives the key with the page's own module, so the PIN never reaches the Worker.
     assert.match(await (await fetch(`${base}/pin-key.js`)).text(), /export async function newPinKey/);
-    assert.equal((await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'pin-code-0123456789ab', pin: '2468' }) })).status, 400);
-    const res = await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'pin-code-0123456789ab', pin: await newPinKey('2468') }) });
+    assert.equal((await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'pin-code-0123456789ab', key: newKey(), pin: '2468' }) })).status, 400);
+    const res = await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'pin-code-0123456789ab', key: newKey(), pin: await newPinKey('2468') }) });
     assert.equal(res.status, 201);
     const made = (await res.json()) as { url: string; login: string; unlock: string };
     assert.ok(made.unlock, 'the tab that created the inbox opens it unlocked');
@@ -271,7 +275,7 @@ describe('the hosted Cloudflare build', () => {
     assert.equal(wrong.status, 401);
     const right = await fetch(`${made.url}v1/unlock`, { method: 'POST', ...as(), body: JSON.stringify({ key: await pinKey('2468', params.salt, params.iterations) }) });
     assert.equal(right.status, 200);
-    const skipped = (await (await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'pin-code-0123456789ab', neverAsk: true }) })).json()) as { url: string; login: string; unlock?: string };
+    const skipped = (await (await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'pin-code-0123456789ab', key: newKey(), neverAsk: true }) })).json()) as { url: string; login: string; unlock?: string };
     assert.equal(skipped.unlock, undefined);
     const skippedToken = decodeURIComponent(skipped.login.split('#token=')[1] ?? '');
     const pin = (await (await fetch(`${skipped.url}v1/pin`, { headers: { authorization: `Bearer ${skippedToken}` } })).json()) as { set: boolean; neverAsk: boolean };
@@ -316,7 +320,7 @@ describe('the hosted Cloudflare build', () => {
   it('limits signed-in calls per inbox, and strangers cannot use up the owner\'s budget', async () => {
     const seed = spawnSync(WRANGLER, ['kv', 'key', 'put', 'invite:second-code-0123456789', '1 2099-01-01T00:00:00Z', '--binding', 'INVITES', '--local', '--persist-to', persist], { cwd: ROOT, env, encoding: 'utf8', shell: process.platform === 'win32' });
     assert.equal(seed.status, 0, seed.stderr);
-    const made = (await (await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'second-code-0123456789' }) })).json()) as { url: string; login: string };
+    const made = (await (await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'second-code-0123456789', key: newKey() }) })).json()) as { url: string; login: string };
     const other = made.url.replace(/\/$/, '');
     const otherOwner = decodeURIComponent(made.login.split('#token=')[1] ?? '');
     // workerd drops connections past a few hundred at once, so each burst goes in batches.

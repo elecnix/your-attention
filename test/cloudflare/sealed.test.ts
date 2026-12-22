@@ -95,6 +95,36 @@ async function duePurge(t: TestContext) {
   return rt;
 }
 
+describe('an inbox created with its key', () => {
+  it('stores no plain content from its first write, takes the PIN with the key, and opens after a wake', async () => {
+    const rt = runtime();
+    let obj = rt.make();
+    const key = newKey();
+    const pin = await newPinKey('2468');
+    const res = await call(obj, 'POST', '/_init', undefined, { usage: { invite: '0123456789abcdef' }, pin, key });
+    assert.equal(res.status, 200);
+    const { owner, unlock } = (await res.json()) as { owner: string; unlock: string };
+    assert.deepEqual([(await info(obj)).sealed, (await info(obj)).locked], [true, false]);
+    assert.ok(!dump(rt).includes(key), 'storage does not hold the key');
+    assert.ok(!dump(rt).includes(pin.salt), 'the PIN record is sealed too');
+    obj = rt.make();
+    assert.deepEqual([(await info(obj)).sealed, (await info(obj)).locked], [true, true]);
+    assert.equal((await call(obj, 'POST', '/v1/key/open', owner, { key })).status, 204);
+    const state = await obj.fetch(new Request('https://inbox/v1/state', { headers: { authorization: `Bearer ${owner}`, 'x-your-attention-unlock': unlock } }));
+    assert.equal(state.status, 200, 'the unlock token of the creation still opens the PIN gate');
+  });
+
+  it('is never created twice, nor with a key of the wrong form', async () => {
+    const obj = runtime().make();
+    const refused = await call(obj, 'POST', '/_init', undefined, { key: 'short' });
+    assert.equal(refused.status, 400);
+    assert.deepEqual(await refused.json(), { error: 'key must be 43 characters of base64url' });
+    assert.equal((await info(obj)).sealed, false);
+    assert.equal((await call(obj, 'POST', '/_init', undefined, { key: newKey() })).status, 200);
+    assert.equal((await call(obj, 'POST', '/_init', undefined, { key: newKey() })).status, 409);
+  });
+});
+
 describe('a sealed hosted inbox', () => {
   it('reports sealed and locked in GET /v1/info, and an inbox starts unsealed', async () => {
     const rt = runtime();

@@ -48,7 +48,8 @@ The saved address is the recovery. A new browser or machine needs the full addre
 | Item | Shape |
 | --- | --- |
 | Key | 32 random bytes, written as 43 characters of base64url |
-| Seal an inbox | `POST /v1/key` with `{"key"}`, from an owner, on an inbox that isn't sealed. The inbox seals every stored value in that request |
+| Create a sealed inbox | `POST /new` with `{"invite", "key"}`. The inbox is sealed before the answer, and a request without a whole key gets 400 |
+| Seal an existing inbox | `POST /v1/key` with `{"key"}`, from an owner, on an inbox that isn't sealed. The inbox seals every stored value in that request |
 | Open | `POST /v1/key/open` with `{"key"}`, from any role. A key that isn't this inbox's gets 403 |
 | Locked | A route that needs content answers 428 with `{"need":"key"}`. The client opens the inbox and repeats the request once |
 | Info | `GET /v1/info` reports `sealed` and `locked` |

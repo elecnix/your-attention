@@ -7,6 +7,7 @@ import { Inbox, connectionOrigin, validSeries } from '../core/inbox.ts';
 import { pinKeyError, type PinKey } from '../core/pin.ts';
 import { agentSocket, frameBudget, pageSocket, type AgentSocket } from '../core/socket.ts';
 import { spawnerSocket, type SpawnerSocket } from '../core/spawners.ts';
+import { INBOX_KEY_ERROR, parseInboxKey } from '../core/store-seal.ts';
 import { dataPoint } from '../core/telemetry.ts';
 import type { PresenceOrigin, Role, SpawnerHello } from '../core/types.ts';
 import { notifies } from '../../web/queue.js';
@@ -449,7 +450,14 @@ export class InboxObject {
     const url = new URL(req.url);
     if (url.pathname === '/_init') {
       // The Worker calls this once per inbox. The object is never reachable from outside without the Worker.
-      const { ownerToken, usage, pin, neverAsk } = (await req.json()) as { ownerToken?: string; usage?: { invite?: string }; pin?: PinKey; neverAsk?: boolean };
+      const { ownerToken, usage, key, pin, neverAsk } = (await req.json()) as { ownerToken?: string; usage?: { invite?: string }; key?: unknown; pin?: PinKey; neverAsk?: boolean };
+      // A hosted inbox is created with its key, and seals before it writes anything else, so each row
+      // it writes from here on is sealed. Single mode sends no key.
+      if (key !== undefined) {
+        const parsed = parseInboxKey(key);
+        if (!parsed) return Response.json({ error: INBOX_KEY_ERROR }, { status: 400 });
+        if (!(await this.sealWith(parsed))) return Response.json({ error: 'this inbox is sealed already' }, { status: 409 });
+      }
       // A hosted inbox learns its invite id here.
       if (usage) this.inbox.usage.update({ invite: String(usage.invite ?? '') });
       if (ownerToken) {

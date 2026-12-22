@@ -9,7 +9,7 @@ import type { FailurePolicy, HookName, ScreenMode, Verdict } from './hooks.ts';
 import { attachmentType, Inbox, InboxError, MAX_ATTACHMENT_BYTES, publicCard, publicPresence, seriesOf, type Caller, type PushInput, type SearchFilters } from './inbox.ts';
 import { UNLOCK_HEADER, UNLOCK_IDLE_MS, pinKeyError, validKey, type PinKey } from './pin.ts';
 import { PasskeyError, type Registration } from './passkey.ts';
-import { KeyNeeded, parseInboxKey } from './store-seal.ts';
+import { INBOX_KEY_ERROR, KeyNeeded, parseInboxKey } from './store-seal.ts';
 import type { Source } from './telemetry.ts';
 import type { AgentEvent, AnchoredComment, Card, CloseKind, Delivery, GuidanceEdit, NewCard, PriorityLevel, PullRequest, Role, Settings, Token } from './types.ts';
 import { PROTOCOL_VERSION } from './types.ts';
@@ -390,7 +390,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     if (method === 'POST' && a === 'key' && b === 'open' && !c) {
       if (!options.seal?.status().sealed) return json({ error: 'this inbox is not sealed' }, 409);
       const key = parseInboxKey((await readJson<{ key?: unknown } | null>(req, BODY_LIMIT.open))?.key);
-      if (!key) return json({ error: 'key must be 43 characters of base64url' }, 400);
+      if (!key) return json({ error: INBOX_KEY_ERROR }, 400);
       if (!(await options.seal.open(key))) return json({ error: 'this is not the key of this inbox' }, 403);
       return new Response(null, { status: 204 });
     }
@@ -443,7 +443,7 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
       if (me.role !== 'owner') return json({ error: 'only the owner seals the inbox' }, 403);
       if (!options.seal) return json({ error: 'only a hosted inbox is sealed: your own inbox keeps its cards on your computer' }, 501);
       const key = parseInboxKey((await readJson<{ key?: unknown } | null>(req, BODY_LIMIT.open))?.key);
-      if (!key) return json({ error: 'key must be 43 characters of base64url' }, 400);
+      if (!key) return json({ error: INBOX_KEY_ERROR }, 400);
       if (options.seal.status().sealed) return json({ error: 'this inbox is sealed already' }, 409);
       if (!(await options.seal.seal(key))) return json({ error: 'this inbox is sealed already' }, 409);
       return new Response(null, { status: 204 });

@@ -138,11 +138,12 @@ flowchart TB
   SC -- "short code typed or link pasted on the sign-in page, then POST /v1/login: 10 wrong per 15 min" --> CK
   PERSON -- "invite code" --> WORKER
   WORKER -- "POST /new: #token=owner token, once, then POST /v1/login" --> CK
+  BROWSER -- "POST /new, from the landing page: K, which seals the new inbox before the answer" --> KM
   CLIENT -- "POST /v1/pair: name, role, a public key whose private half stays in the pairing process" --> PC["pairing id + 6-digit code: 10 min"]
   PC -- "system card shows the code" --> PERSON
   PERSON -- "approves on a signed-in page" --> INBOX
   INBOX -- "GET /v1/pair/id: token, once, and K sealed to the public key the request sent when the approval carried it" --> CLIENT
-  BROWSER -- "POST /v1/key, owner, once: K, which seals every stored value" --> KM
+  BROWSER -- "POST /v1/key, owner, once, for an inbox created without K: K, which seals every stored value" --> KM
   CLIENT -- "POST /v1/key/open: K, from an owner, agent or extension token" --> KM
   BROWSER -- "inside the pairing approval: K sealed to the session's public key" --> INBOX
   BROWSER -- "PIN key, derived in the tab: POST /v1/unlock" --> INBOX

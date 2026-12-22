@@ -106,12 +106,11 @@ describe('a sealed hosted inbox, and the clients that carry its key', () => {
     port = await freePort();
     base = `http://127.0.0.1:${port}`;
     await up();
-    const made = (await (await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'sealed-clients-0123456789ab' }) })).json()) as { url: string; login: string };
+    KEY = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
+    const made = (await (await fetch(`${base}/new`, { method: 'POST', body: JSON.stringify({ invite: 'sealed-clients-0123456789ab', key: KEY }) })).json()) as { url: string; login: string };
     url = made.url.replace(/\/$/, '');
     owner = decodeURIComponent(made.login.split('#token=')[1] ?? '');
-    KEY = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
-    const sealed = await fetch(`${url}/v1/key`, { method: 'POST', headers: { authorization: `Bearer ${owner}`, 'content-type': 'application/json' }, body: JSON.stringify({ key: KEY }) });
-    assert.equal(sealed.status, 204, await sealed.text());
+    assert.equal((await info()).sealed, true);
   });
 
   after(async () => {
