@@ -21,7 +21,7 @@ export function socketWorld(d: Deps, inbox: Inbox, o: Options, Client: ClientCla
   return {
     now: () => Date.now(),
     sleep: d.sleep,
-    lock: () => lock(inbox, d, true, idleMs),
+    lock: () => lock(inbox, d, idleMs),
     mark: async (id) => { await inbox.call('GET', '/v1/info', undefined, undefined, id); },
     originSeen: async (name) => { const j = (await inbox.call('GET', `/v1/agents?q=${encodeURIComponent(name)}`)).json; const rows: unknown[] = Array.isArray(j) ? j : Array.isArray(j?.agents) ? j.agents : []; return rows.some((r) => JSON.stringify(r).includes(name)); },
     open: async () => { await inbox.call('POST', '/v1/key/open', { key: o.key }); },

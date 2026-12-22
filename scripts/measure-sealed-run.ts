@@ -1,5 +1,5 @@
-// Drives one staging deployment for #534: creates two inboxes, seeds each with the hosted card ceiling less its measured posts, seals one, and times the first
-// request after each fresh lock. It takes its network, its clock and its sleep as arguments, so the unit test runs it
+// Drives one staging deployment for #534: creates a hosted inbox, which its key seals from the start, seeds it with the hosted card ceiling less its measured
+// posts, and times the first request after each fresh lock. It takes its network, its clock and its sleep as arguments, so the unit test runs it
 // against an in-memory inbox. scripts/measure-sealed.ts passes the real ones.
 import { CARDS, REPS, cardBody, redact, type Sample } from './measure-sealed-lib.ts';
 
@@ -32,7 +32,7 @@ export class Inbox {
   private seq = 0;
   /** Request id to the sample it measured, so the CPU can be joined once the tail is read. */
   readonly ids = new Map<string, Sample>();
-  /** Every id this inbox sent, the opens before each sealed operation and the seeding included. The socket judge leaves exactly these out of its windows. */
+  /** Every id this inbox sent, the opens before each operation and the seeding included. The socket judge leaves exactly these out of its windows. */
   readonly sent = new Set<string>();
   private readonly d: Deps;
   private readonly url: string;
@@ -44,7 +44,7 @@ export class Inbox {
     this.name = name;
     this.secrets = [...secrets, token];
   }
-  async call(method: string, path: string, body?: unknown, record?: { op: string; sealed: boolean; rep: number; openRequest?: string }, idOverride?: string): Promise<Reply> {
+  async call(method: string, path: string, body?: unknown, record?: { op: string; rep: number; openRequest?: string }, idOverride?: string): Promise<Reply> {
     const id = idOverride ?? `${this.name}-${++this.seq}`;
     this.sent.add(id);
     const t0 = this.d.now();
@@ -58,7 +58,7 @@ export class Inbox {
     let json: any;
     try { json = JSON.parse(text); } catch { json = undefined; }
     if (record) {
-      const sample: Sample = { op: record.op, sealed: record.sealed, rep: record.rep, status: res.status, wallMs, cpuMs: undefined, killed: false, ...(record.openRequest ? { openRequest: record.openRequest } : {}) };
+      const sample: Sample = { op: record.op, rep: record.rep, status: res.status, wallMs, cpuMs: undefined, killed: false, ...(record.openRequest ? { openRequest: record.openRequest } : {}) };
       this.ids.set(id, sample);
       this.say(`${this.name} ${record.op} run ${record.rep}: ${res.status} in ${wallMs} ms`);
     }
@@ -68,13 +68,20 @@ export class Inbox {
   say(line: string): void { this.d.log(redact(line, this.secrets)); }
 }
 
+/** Creates a hosted inbox sealed under the run's key. A ref whose POST /new takes the key seals it there. An older one
+ * ignores the key, so the inbox is sealed through POST /v1/key before anything is seeded. */
 export async function createInbox(d: Deps, o: Options, name: string): Promise<Inbox> {
-  const res = await d.fetch(`${o.base}/new`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ invite: o.invite }) });
+  const res = await d.fetch(`${o.base}/new`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ invite: o.invite, key: o.key }) });
   if (res.status !== 201) throw new Error(`creating the ${name} inbox answered ${res.status}`);
   const { url, login } = (await res.json()) as { url: string; login: string };
   const token = /#token=([^&]+)/.exec(login)?.[1];
   if (!token) throw new Error('the new inbox gave no owner token');
-  return new Inbox(d, url.replace(/\/$/, ''), token, name, [o.key, o.invite]);
+  const inbox = new Inbox(d, url.replace(/\/$/, ''), token, name, [o.key, o.invite]);
+  if ((await inbox.call('GET', '/v1/info')).json?.sealed !== true) {
+    const sealed = await inbox.call('POST', '/v1/key', { key: o.key });
+    if (sealed.status !== 204) throw new Error(`sealing the ${name} inbox answered ${sealed.status}`);
+  }
+  return inbox;
 }
 
 /** Posts `n` cards and answers every other one, a few at a time. A 429 waits a second and tries again. */
@@ -99,11 +106,10 @@ export async function seed(inbox: Inbox, d: Deps, n: number): Promise<void> {
   }));
 }
 
-/** Waits past the platform's idle eviction, and for a sealed inbox proves the object is locked. A run that never sees
+/** Waits past the platform's idle eviction, and proves the object is locked. A run that never sees
  * `"locked": true` throws, since every number after it would belong to an object that was still awake. */
-export async function lock(inbox: Inbox, d: Deps, sealed: boolean, idleMs: number): Promise<void> {
+export async function lock(inbox: Inbox, d: Deps, idleMs: number): Promise<void> {
   await d.sleep(idleMs);
-  if (!sealed) return;
   for (let attempt = 0; attempt < 3; attempt++) {
     const r = await inbox.call('GET', '/v1/info');
     if (r.json?.locked === true) {
@@ -116,28 +122,25 @@ export async function lock(inbox: Inbox, d: Deps, sealed: boolean, idleMs: numbe
   throw new Error(`${inbox.name}: GET /v1/info never said "locked": true, so the object was not evicted and the run measured nothing`);
 }
 
-export async function measure(inbox: Inbox, d: Deps, o: Options, sealed: boolean): Promise<void> {
+export async function measure(inbox: Inbox, d: Deps, o: Options): Promise<void> {
   const reps = o.reps ?? REPS;
   const idleMs = o.idleMs ?? 15000;
-  const ops = sealed ? OPS : OPS.filter((op) => op !== 'open');
   let fresh = (o.cards ?? CARDS);
-  for (const op of ops) {
+  for (const op of OPS) {
     for (let rep = 0; rep < reps; rep++) {
-      await lock(inbox, d, sealed, idleMs);
-      const rec: { op: string; sealed: boolean; rep: number; openRequest?: string } = { op, sealed, rep };
+      await lock(inbox, d, idleMs);
+      const rec: { op: string; rep: number; openRequest?: string } = { op, rep };
       if (op === 'open') {
         await inbox.call('POST', '/v1/key/open', { key: o.key }, rec);
         continue;
       }
       // The flow of a client: the first request meets a locked inbox, the client opens it, and the request is repeated.
       // The repeated request is the measured one. The open before it is the 'open' row.
-      if (sealed) {
-        // Its CPU counts with the operation's, since a client pays for both.
-        const openRequest = `${inbox.name}-open-${op}-${rep}`;
-        const r = await inbox.call('POST', '/v1/key/open', { key: o.key }, undefined, openRequest);
-        if (r.status !== 204) throw new Error(`${inbox.name}: opening the inbox answered ${r.status}`);
-        rec.openRequest = openRequest;
-      }
+      // Its CPU counts with the operation's, since a client pays for both.
+      const openRequest = `${inbox.name}-open-${op}-${rep}`;
+      const r = await inbox.call('POST', '/v1/key/open', { key: o.key }, undefined, openRequest);
+      if (r.status !== 204) throw new Error(`${inbox.name}: opening the inbox answered ${r.status}`);
+      rec.openRequest = openRequest;
       if (op === 'state') await inbox.call('GET', '/v1/state', undefined, rec);
       else if (op === 'post') await inbox.call('POST', '/v1/cards', cardBody(fresh++), rec);
       else if (op === 'answer') await inbox.call('POST', `/v1/cards/${cardBody(1 + 2 * rep).id}/answer`, { comment: 'measured answer' }, rec);
