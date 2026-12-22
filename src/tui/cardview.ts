@@ -51,8 +51,8 @@ export function terminalSource(c: Card, cards: CardSummary[], online: string[] =
       'root = Card([f])',
       `f = Form("broadcast", b, [${agents.length ? 'fa, ' : ''}fh, fw, fc])`,
       ...(agents.length ? [`fa = FormControl(${J(`Send to ${agents.filter((a) => presence[a]?.online).length} online agent${agents.filter((a) => presence[a]?.online).length === 1 ? '' : 's'}`)}, CheckBoxGroup("agents", [${agents.map((a) => `CheckBoxItem(${J(pickerName(a, cards, presence) + (presence[a]?.online ? '' : ' (offline)'))}, "", ${J(a)}, true)`).join(', ')}]))`] : []),
-      `fh = TextContent(${J(`${agents.length ? '' : 'Send to 0 online agents. '}Offline agents aren't listed, unless you unticked one. With all agents ticked, an offline agent gets the update with its next message.`)})`,
-      `fw = FormControl("Wake idle sessions to send this now", CheckBoxGroup("wake", [CheckBoxItem("Unticked, each agent gets the update with its next answer or card. Ticked, every agent you picked gets it now.", "", "wake", false)]))`,
+      `fh = TextContent(${J(`${agents.length ? '' : 'Send to 0 online agents. '}Offline agents aren't listed, unless you unticked one. An offline agent gets the update with its next message.`)})`,
+      `fw = FormControl("Wake idle sessions to send this now", CheckBoxGroup("wake", [CheckBoxItem("Unticked, every agent gets the update with its next answer or card. Ticked, the agents you picked get it now, and the others with their next one.", "", "wake", false)]))`,
       `fc = FormControl("Comment", TextArea("comment", ${J(c.broadcast.from && !c.broadcast.release ? 'Anything to tell the agent that proposed it?' : 'Anything to add?')}, 3))`,
       buttons([['Approve and send', 'approve', 'primary'], ['Reject', 'reject', 'secondary'], ['Skip for now', 'skip', 'secondary']]),
     ].join('\n');

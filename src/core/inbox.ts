@@ -36,7 +36,7 @@ import { DEFAULT_MAX_TAG_CHARS, MAX_PULL_REQUESTS, MAX_TAG_CHARS_LIMIT, MAX_TAGS
 import { GUIDANCE_BASELINE_VERSION, GUIDANCE_CHANGES, planRelease, type GuidanceChange } from './guidance-changes.ts';
 import { UNKNOWN_BUILD, type Build, type InboxKind } from './version.ts';
 import type {
-  Reassignment, AgentEvent, GuidanceQueued, AnchoredComment, Answer, RemarkBlock, RemarkPlace, AnswerEvent, AskQuestion, Broadcast, Card, CardGuidance, CardState, CardVersion, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, ForwardedAnswer, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
+  Reassignment, AgentEvent, GuidanceQueued, GuidanceWoken, AnchoredComment, Answer, RemarkBlock, RemarkPlace, AnswerEvent, AskQuestion, Broadcast, Card, CardGuidance, CardState, CardVersion, CloseKind, DefaultTag, DefaultTags, DefaultTagsWrite, Delivery, Draft, ForwardedAnswer, Guidance, GuidanceEdit, NewCard, Origin, PageEvent, Pairing, Presence,
   Attachment, NewAttachment, OutboxEntry, OutboxLiveness, SentClose, SentSummary, SentImage, Option, PersonPresence, Pin, PinChange, PresenceOrigin, PriorityLevel, PublicSubscription, PullRequest, RequireCardInput, RequireCardSettings, ResumeMode, Role, SentCard, Settings, Subscription, TagCount, Template, Token, CardKind, SpawnerRow, SpawnerSeen, StartRequest, StartView, StartWhy,
   FeedbackFinding, FeedbackVerdict, LateAnswer, OpenCards, Sealed, TriageFeedback, TriagePushback, SecretInfo, SecretRecord, CardReplace, ReturnNotice,
 } from './types.ts';
@@ -506,6 +506,8 @@ export const MAX_TAG_VALUES = 15;
 export const PAIRING_KEEP_MS = 24 * 60 * 60 * 1000;
 /** How long a cleared card, or a card nobody answered, stays after its last change before the purge deletes it. */
 export const PURGE_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
+/** The meta row that keeps the newest approval that asked to wake sessions, a GuidanceWoken. */
+const GUIDANCE_WOKEN = 'guidance-woken';
 /** When the purge next has work, kept in `meta` so a hibernated object reads it back. A pass that fills its batch keeps
  * it at once, so a drain keeps going. A pass that starts on a full inbox sets it ROOM_RETRY_MS ahead first, so a pass
  * that throws, or one that leaves the storage full, asks for room again on a slow clock rather than at every call. */
@@ -3004,7 +3006,7 @@ export class Inbox {
       ? `${who} proposes ${edits.length} edit${edits.length === 1 ? '' : 's'} to the guidance for writing cards. They go out only if you approve them.\n\n${edits.map((e, i) => `Edit ${i + 1} replaces:\n\n${quote(e.old)}\n\nwith:\n\n${quote(e.new)}`).join('\n\n')}`
       : `${who} proposes this guidance for writing cards. It replaces every rule, and goes out only if you approve it.\n\n${clean}`;
     // The card keeps no list of agents: the page lists the online ones from live presence when it draws the card, and
-    // an offline agent reads the new version when it reconnects or calls card_guidance.
+    // an offline agent reads the new version with its next message or when it calls card_guidance.
     const broadcast: Broadcast = { ...(edits ? { edits } : { text: clean }), message: why, ...(from ? { from } : {}), base: { version: base.version, text: base.text } };
     // The stored card has the proposal in its text and in broadcast, and the guidance it starts from, so it is measured
     // whole before anything is stored. The margin covers the card's other fields, which stay under a kilobyte.
@@ -3069,7 +3071,7 @@ export class Inbox {
     const missed = (release?.changes ?? []).flatMap((c) => c.edits.filter((e) => e.state === 'missing').map((e) => e.new));
     const byHand = missed.length ? `\n\nThe old passage is no longer in your guidance, so add by hand:\n\n${missed.map(quote).join('\n\n')}` : '';
     if (release && release.text === this.guidance().text) return byHand ? `Not applied: the guidance did not change.${byHand}` : 'Your guidance already holds these changes.';
-    // The ticked agents, or every connected one when the answer names none. Only connected agents get the event.
+    // The ticked agents, or undefined when the answer names none, which means every agent.
     const picked = Array.isArray(answer.values['agents']) ? new Set((answer.values['agents'] as unknown[]).map(String)) : undefined;
     // Edits apply to the guidance as it is now, in this same step, so an approval never overwrites a rule that another
     // approval added since the proposal. An edit whose passage is gone applies nothing, and the agent hears which one.
@@ -3088,23 +3090,26 @@ export class Inbox {
     const guidance: Guidance = { text, version: this.guidance().version + 1, at: this.now(), defaultVersion: this.seenDefault(), ...(wake ? { wake: true } : {}) };
     this.store.put('meta', 'guidance', guidance);
     this.reshowEditProposals();
-    // The agents the answer reaches: the ticked ones, or when it names none, every agent the inbox knows, which is each
-    // presence row, online or not. A session that starts later reads the newest guidance when it calls card_guidance.
-    const connected = new Set<string>();
-    for (const k of this.agents.keys()) connected.add(k.slice(k.indexOf('\n') + 1));
-    const known = new Set<string>(connected);
+    // Every agent the inbox knows gets the update: each presence row, online or not, and each agent the answer names.
+    // The ticks choose whom a waking approval wakes, and an agent left unticked reads it with its next message.
+    const known = new Set<string>(picked);
+    for (const k of this.agents.keys()) known.add(k.slice(k.indexOf('\n') + 1));
     for (const row of this.store.list<Presence>('presence')) if (row.agent !== 'system') known.add(row.agent);
-    const targets = picked ? [...picked] : [...known];
+    // A proposal card whose answer still waits for its agent keeps carrying the update, whatever was approved since.
+    const queue = (agent: string, answerCard = this.store.get<GuidanceQueued>('guidanceq', agent)?.answerCard): void => {
+      this.store.put<GuidanceQueued>('guidanceq', agent, { agent, pending: guidance.version, ...(answerCard ? { answerCard } : {}) });
+    };
     if (!wake) {
-      // A low update wakes nothing. Each picked agent, online or not, gets it with its next message.
-      for (const agent of targets) this.store.put<GuidanceQueued>('guidanceq', agent, { agent, pending: guidance.version });
-      return `Queued guidance version ${guidance.version} for ${targets.length} agent${targets.length === 1 ? '' : 's'}: each gets it with its next message.${byHand}`;
+      for (const agent of known) queue(agent);
+      return `Queued guidance version ${guidance.version} for ${known.size} agent${known.size === 1 ? '' : 's'}: each gets it with its next message.${byHand}`;
     }
+    this.store.put<GuidanceWoken>('meta', GUIDANCE_WOKEN, { version: guidance.version, ...(picked ? { agents: [...picked] } : {}) });
     // The proposer hears the verdict on its card in the answer event that follows this approval, and that event wakes
     // it. A connection of the credential that posted the card gets that answer, so the guidance waits in the queue and
     // rides in it: one message, not a broadcast and an answer. A connection of another credential never gets the answer,
     // so it still hears the guidance event.
-    const proposer = broadcast.from && targets.includes(broadcast.from) ? broadcast.from : undefined;
+    const named = (agent: string): boolean => !picked || picked.has(agent);
+    const proposer = broadcast.from && known.has(broadcast.from) && named(broadcast.from) ? broadcast.from : undefined;
     const answered = (k: string): boolean => cardToken === undefined || this.tokenCarriesAs(cardToken, k.slice(0, k.indexOf('\n')));
     let rides = false;
     let proposerOnline = false;
@@ -3113,30 +3118,41 @@ export class Inbox {
     }
     // An offline proposer reads the answer when it connects, and that answer carries the queue too.
     const queued = rides || !proposerOnline ? proposer : undefined;
-    for (const agent of targets) if (agent !== queued) this.store.delete('guidanceq', agent);
-    if (queued) this.store.put<GuidanceQueued>('guidanceq', queued, { agent: queued, pending: guidance.version, ...(cardId ? { answerCard: cardId } : {}) });
     const heard = new Set<string>();
     for (const [k, subs] of this.agents) {
       const agent = k.slice(k.indexOf('\n') + 1);
-      if (picked && !picked.has(agent)) continue;
-      if (agent === queued && answered(k)) { heard.add(agent); continue; }
-      for (const send of subs) send({ type: 'guidance', id: randomId(6), guidance });
+      if (!named(agent)) continue;
       heard.add(agent);
+      if (agent === queued && answered(k)) continue;
+      for (const send of subs) send({ type: 'guidance', id: randomId(6), guidance });
+    }
+    for (const agent of known) {
+      if (agent === queued) queue(agent, cardId);
+      else if (heard.has(agent)) this.store.delete('guidanceq', agent);
+      else queue(agent);
     }
     const sent = heard.size;
-    return `Sent guidance version ${guidance.version} to ${sent} agent${sent === 1 ? '' : 's'} now.${byHand}`;
+    // A picked agent that was away fetches the update when its client reconnects, or reads it in its next message when
+    // its session has restarted. One the person left out only ever reads it in a message.
+    const unheard = [...known].filter((agent) => !heard.has(agent));
+    const rest = `${unheard.some(named) ? ' The agents that were offline get it when they reconnect, or with their next message.' : ''}${unheard.every(named) ? '' : ' The agents you left out get it with their next message.'}`;
+    return `Sent guidance version ${guidance.version} to ${sent} agent${sent === 1 ? '' : 's'} now.${rest}${byHand}`;
   }
 
-  /** What a stream's hello says of the guidance: the newest version, and whether the person asked to wake sessions for it. */
-  private guidanceHello(agent?: string, token?: string): { guidance: number; guidanceWake: boolean } {
-    const g = this.guidance();
+  /** What a stream's hello says of the guidance. A fleet reconnects at once when its inbox restarts, and every released
+   * client fetches, and so starts a turn, when `guidance` rises. So that field holds only a version whose approval asked
+   * to wake this agent, and `guidanceNewest` holds the newest one. */
+  private guidanceHello(agent?: string, token?: string): { guidance: number; guidanceWake: boolean; guidanceNewest: number } {
+    const newest = { guidanceNewest: this.guidance().version };
+    const woken = this.store.get<GuidanceWoken>('meta', GUIDANCE_WOKEN);
+    // A consultation passes no agent, and no approval wakes it.
+    if (!agent || !woken || (woken.agents && !woken.agents.includes(agent))) return { guidance: 0, guidanceWake: false, ...newest };
     // A proposer that was offline at a waking approval reads the version in the answer to its proposal card, which waits
     // for it. Fetching the text at the hello would start a second turn, so the hello says the update waits for a message.
-    const record = agent ? this.store.get<GuidanceQueued>('guidanceq', agent) : undefined;
-    const card = record?.answerCard && record.pending === g.version ? this.store.get<Card>('cards', record.answerCard) : undefined;
+    const answerCard = this.store.get<GuidanceQueued>('guidanceq', agent)?.answerCard;
+    const card = answerCard ? this.store.get<Card>('cards', answerCard) : undefined;
     const ridesAnswer = !!card && token !== undefined && (card.token === undefined || this.tokenCarriesAs(card.token, token)) && !this.store.get<Answer>('answers', card.id)?.deliveredAt;
-    // `guidance` stays the number every released client compares, and `guidanceWake` is the new sibling.
-    return { guidance: g.version, guidanceWake: g.wake === true && !ridesAnswer };
+    return { guidance: woken.version, guidanceWake: !ridesAnswer, ...newest };
   }
 
   /** Attach the newest guidance to an event that tells an agent something, when a version waits for that agent. The
@@ -3147,7 +3163,7 @@ export class Inbox {
     if (!queued) return ev;
     const guidance = this.guidance();
     const by = key && !queued.by?.includes(key) ? [...(queued.by ?? []), key] : queued.by;
-    this.store.put<GuidanceQueued>('guidanceq', agent, { agent, pending: queued.pending, sent: guidance.version, ...(by ? { by } : {}) });
+    this.store.put<GuidanceQueued>('guidanceq', agent, { ...queued, sent: guidance.version, ...(by ? { by } : {}) });
     return { ...ev, guidance };
   }
 

@@ -657,18 +657,18 @@ export class Client {
       }
       await onEvent(ev);
       // The inbox sends guidance events only to agents online at the approval, and only for an update the person asked
-      // to wake sessions for. A hello on a reconnect carries the newest version and whether it wakes: a newer one that
-      // wakes is fetched here, and one that doesn't waits for the next message the agent gets. An inbox of an earlier
-      // release sends the version alone, which always fetches.
+      // to wake sessions for. A hello on a reconnect carries, in `guidance`, the version of the newest approval that asked
+      // to wake this agent, so a session that was away for it fetches it here. Any other update waits for the next message.
       if (ev.type !== 'hello') return;
       const version = ev.guidance;
-      // An inbox of an earlier release names no `guidanceWake`, and its update always wakes.
+      // An inbox of 0.2.13 or 0.2.14 puts the newest version in `guidance` and says here whether it wakes. An earlier one
+      // names no `guidanceWake`, and its update always wakes.
       const wake = ev.guidanceWake ?? true;
       const known = this.helloSeen.get(agent);
       // The first hello of this process sets the version it starts from.
-      if (known === undefined) { this.helloSeen.set(agent, version); return; }
+      if (known === undefined) { this.helloSeen.set(agent, Math.max(version, ev.guidanceNewest ?? 0)); return; }
       if (version <= known) return;
-      // A queued update waits for the next message, which carries it. A later hello still names the newest version.
+      // The next message carries it.
       if (!wake) { this.helloSeen.set(agent, version); return; }
       await this.fetchGuidance(agent, onEvent, known);
     };
