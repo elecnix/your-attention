@@ -2,7 +2,7 @@
 // "Hibernation" builds a new object on the same storage, which is how the object forgets the key.
 import assert from 'node:assert/strict';
 import { describe, it, type TestContext } from 'node:test';
-import { FakeSocket, call, init, openSocket, runtime, storedPages, type Fault } from './object-harness.ts';
+import { FakeSocket, call, init, openSocket, runtime, storedPages, type Fault, olderHosted } from './object-harness.ts';
 import { encodeKey, parseInboxKey, valuePlace } from '../../src/core/store-seal.ts';
 import { RowKeys, base64 } from '../../src/cloudflare/row-seal.ts';
 import { newPinKey, pinKey } from '../../src/core/pin.ts';
@@ -112,6 +112,20 @@ describe('an inbox created with its key', () => {
     assert.equal((await call(obj, 'POST', '/v1/key/open', owner, { key })).status, 204);
     const state = await obj.fetch(new Request('https://inbox/v1/state', { headers: { authorization: `Bearer ${owner}`, 'x-your-attention-unlock': unlock } }));
     assert.equal(state.status, 200, 'the unlock token of the creation still opens the PIN gate');
+  });
+
+  it('is refused without a key on the hosted service, and stores nothing', async () => {
+    const rt = runtime({ MODE: 'hosted' });
+    const obj = rt.make();
+    const before = dump(rt);
+    const refused = await call(obj, 'POST', '/_init', undefined, { usage: { invite: '0123456789abcdef' } });
+    assert.equal(refused.status, 400);
+    assert.deepEqual(await refused.json(), { error: 'key must be 43 characters of base64url' });
+    assert.equal(dump(rt), before, 'no owner token, usage row or PIN key was written');
+    assert.equal(((await (await call(obj, 'GET', '/v1/info')).json()) as { sealed: boolean }).sealed, false);
+    assert.equal((await call(obj, 'POST', '/_init', undefined, { key: newKey() })).status, 200, 'the same object takes a creation with a key');
+    // In single mode, an inbox of one person's own deployment is created without a key.
+    assert.equal((await call(runtime({ MODE: 'single' }).make(), 'POST', '/_init', undefined, {})).status, 200);
   });
 
   it('is never created twice, nor with a key of the wrong form', async () => {
@@ -447,9 +461,9 @@ describe('a sealed hosted inbox', () => {
   });
 
   it('stores no plaintext a person or an agent wrote, in SQLite or in R2', async () => {
-    const rt = runtime({ MODE: 'hosted' });
-    let obj = rt.make();
-    const owner = await init(obj);
+    const older = await olderHosted();
+    const { rt, owner } = older;
+    let { obj } = older;
     const word = (field: string) => `zq${field}zq`;
     const fields = ['title', 'text', 'body', 'tagvalue', 'folder', 'filename', 'filebytes', 'choice', 'comment', 'remark', 'template', 'widget', 'guidance', 'session', 'harness', 'pane', 'hookurl', 'hookheader'];
     const src = `data:text/markdown;base64,${Buffer.from(`# ${word('filebytes')}`).toString('base64')}`;
@@ -612,9 +626,9 @@ describe('a sealed hosted inbox', () => {
     const lines: string[] = [];
     for (const m of ['log', 'error', 'warn', 'info', 'debug'] as const) t.mock.method(console, m, (...args: unknown[]) => { lines.push(args.map(String).join(' ')); });
     const points: string[] = [];
-    const rt = runtime({ MODE: 'hosted', TELEMETRY: { writeDataPoint: (p: unknown) => { points.push(JSON.stringify(p)); } } });
-    let obj = rt.make();
-    const owner = await init(obj);
+    const older = await olderHosted({ TELEMETRY: { writeDataPoint: (p: unknown) => { points.push(JSON.stringify(p)); } } });
+    const { rt, owner } = older;
+    let { obj } = older;
     const key = newKey();
     const bodies: string[] = [];
     const send = async (o: Obj, method: string, path: string, body?: unknown) => { const r = await call(o, method, path, owner, body); bodies.push(`${r.status} ${await r.text()}`); return r; };

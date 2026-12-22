@@ -452,8 +452,9 @@ export class InboxObject {
       // The Worker calls this once per inbox. The object is never reachable from outside without the Worker.
       const { ownerToken, usage, key, pin, neverAsk } = (await req.json()) as { ownerToken?: string; usage?: { invite?: string }; key?: unknown; pin?: PinKey; neverAsk?: boolean };
       // A hosted inbox is created with its key, and seals before it writes anything else, so each row
-      // it writes from here on is sealed. Single mode sends no key.
-      if (key !== undefined) {
+      // it writes from here on is sealed. The object requires the key itself, whatever its caller
+      // checked. Single mode sends no key.
+      if (key !== undefined || this.env.MODE === 'hosted') {
         const parsed = parseInboxKey(key);
         if (!parsed) return Response.json({ error: INBOX_KEY_ERROR }, { status: 400 });
         if (!(await this.sealWith(parsed))) return Response.json({ error: 'this inbox is sealed already' }, { status: 409 });
