@@ -129,9 +129,10 @@ const keyNeeded = (): Response => new Response(JSON.stringify({ need: 'key', err
 export interface HandlerOptions {
   /** The seal of a hosted inbox, which adds POST /v1/key and POST /v1/key/open, and answers 428 while it is locked. */
   seal?: SealControl;
-  /** Opens the session a card came from, such as a herdr pane. */
+  /** Opens the session a card came from, such as a herdr pane. Without it, the inbox asks the spawner of the card's machine. */
   openOrigin?: (card: Card) => Promise<void>;
-  /** Focuses the session a session link in a card points at, such as another agent's herdr tab. */
+  /** Focuses the session a session link in a card points at, such as another agent's herdr tab. Without it, the inbox
+   * asks the spawner of the card's machine. */
   focusSession?: (href: string) => Promise<void>;
   /** Milliseconds between keep-alive lines on a stream. */
   heartbeatMs?: number;
@@ -578,9 +579,9 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
     if (method === 'GET' && a === 'addresses' && !b) { owner(); return json({ addresses: options.networkAddresses?.() ?? [] }); }
     if (method === 'POST' && a === 'focus' && !b) {
       owner();
-      const { href } = (await readJson<{ href?: string } | null>(req, BODY_LIMIT.open)) ?? {};
+      const { href, card } = (await readJson<{ href?: string; card?: unknown } | null>(req, BODY_LIMIT.open)) ?? {};
       if (typeof href !== 'string' || !parseSessionLink(href)) return json({ error: 'not a session link' }, 400);
-      if (!options.focusSession) return json({ error: 'this inbox cannot open sessions' }, 501);
+      if (!options.focusSession) { await inbox.focusThroughSpawner(typeof card === 'string' ? card : undefined, href); return json({ ok: true }); }
       try { await options.focusSession(href); } catch { return json({ error: 'herdr could not open that session' }, 502); }
       return json({ ok: true });
     }
@@ -1042,8 +1043,8 @@ export function createHandler(inbox: Inbox, options: HandlerOptions = {}): (req:
           owner(); return json(publicCard(inbox.reopen(me, b)));
         case 'open': {
           owner();
-          if (!options.openOrigin) return json({ error: 'this inbox cannot open sessions' }, 501);
-          await options.openOrigin(inbox.getCard(b));
+          if (options.openOrigin) await options.openOrigin(inbox.getCard(b));
+          else await inbox.focusThroughSpawner(b);
           return json({ ok: true });
         }
       }

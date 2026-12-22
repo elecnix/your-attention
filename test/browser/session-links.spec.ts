@@ -56,3 +56,34 @@ test('a session link in an HTML card focuses that workspace', async ({ page }) =
   await expect.poll(focused).toEqual(['workspace focus w9']);
   expect(page.context().pages().length).toBe(pages);
 });
+
+// This inbox runs herdr itself, so the replies of a hosted inbox are stand-ins here. test/unit/focus-spawner.test.ts
+// holds the inbox's own side.
+test('a session that did not open says why on its card, with the machine and what to run there', async ({ page }) => {
+  const error = 'No spawner that can open herdr sessions is connected on hawthorne. On hawthorne, in a checkout of your-attention, run node examples/spawner/spawner.ts run, and keep it running.';
+  const asked: unknown[] = [];
+  let status = 409;
+  const reply = async (route: import('@playwright/test').Route) => {
+    asked.push(route.request().postDataJSON());
+    await route.fulfill({ status, json: status === 200 ? { ok: true } : { error } });
+  };
+  await page.route('**/v1/focus', reply);
+  await page.route('**/v1/cards/*/open', reply);
+  await inbox.agent.post({ id: 'link-far', agent: 's-far', title: 'A tab on another machine', priority: 'now', origin: { host: 'hawthorne', herdrPane: 'w1:p3' },
+    text: 'Look at [the far tab](https://herdr.invalid/v1/tab/w7:t3).' });
+  await inbox.open(page);
+  await page.locator('.q', { hasText: 'A tab on another machine' }).click();
+  const link = page.locator('.focus-card a.session-link', { hasText: 'the far tab' });
+  const note = page.locator('.focus-card').getByRole('alert').filter({ hasText: 'The session did not open' });
+  await link.click();
+  await expect(note).toHaveText(`The session did not open: ${error}`);
+  await expect(link).toHaveAttribute('data-failed', 'Could not open');
+  expect(asked).toEqual([{ href: 'https://herdr.invalid/v1/tab/w7:t3', card: 'link-far' }]);
+  if (process.env['FOCUS_SHOT']) await page.screenshot({ path: process.env['FOCUS_SHOT'] });
+  status = 200;
+  await link.click();
+  await expect(note).toHaveCount(0);
+  status = 409;
+  await page.getByRole('button', { name: 'Open session' }).click();
+  await expect(note).toHaveText(`The session did not open: ${error}`);
+});

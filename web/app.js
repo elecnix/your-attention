@@ -5,7 +5,7 @@ import { addressWithKey, hashWithoutKey } from './inbox-key.js';
 import { PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
 import { BarTipButton, PasskeysLink, SettingsPane } from './settings.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
-import { ImageZoomHost, StartLine, OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardHeader, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardView, ClosedCard, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, AllAgents, ForwardDialog, MAX_FORWARD_NOTE, answerValues, approvalValues, forgetComment, forgetDrafts, holdsSealedField, unsentComment, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, hasCommentField, formValues, presenceOf, recommendedOptions, waitingAnswer } from './components.js';
+import { ImageZoomHost, StartLine, OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardHeader, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardView, ClosedCard, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSession, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, AllAgents, ForwardDialog, MAX_FORWARD_NOTE, answerValues, approvalValues, forgetComment, forgetDrafts, holdsSealedField, unsentComment, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, hasCommentField, formValues, presenceOf, recommendedOptions, waitingAnswer } from './components.js';
 import { CardMarks, PresencePill } from './card-marks.js';
 import { after, agentName, beside, broomTip, buildQueue, closedIcon, closedTip, drawnCards, searchCount, groupByFits, handedOver, handledOutcome, messageMark, movePin, notifies, outboxMark, reassignments, samePin, BROOM_STATES, SECTION_ID, withMoves } from './queue.js';
 import { knownIds, sweepKey } from './notices.js';
@@ -116,6 +116,9 @@ export function App() {
   // The forward or hand-over whose dialog is open, with the answer it takes along, and what each forwarded card says.
   const [outgoing, setOutgoing] = React.useState(null);
   const [forwardNotes, setForwardNotes] = React.useState({});
+  // Why herdr did not open the session a card points at, by card id.
+  const [openErrors, setOpenErrors] = React.useState({});
+  const openFailed = (id) => (error) => setOpenErrors((m) => ({ ...m, [id]: error }));
   const pinnedRef = React.useRef(null);
   const focusRef = React.useRef(null);
   // Skip for now for the key, while a card is on screen: the button's own handler, or nothing without a card.
@@ -362,7 +365,8 @@ export function App() {
       const a = e.target.closest && e.target.closest('a[href^="https://herdr.invalid/v1/"]');
       if (!a || e.button !== 0) return;
       e.preventDefault();
-      openSessionLink(a.href, a);
+      const id = a.closest('.focus-card')?.dataset.card;
+      openSessionLink(a.href, a, id, id && openFailed(id));
     };
     document.addEventListener('click', click, true);
     return () => document.removeEventListener('click', click, true);
@@ -971,7 +975,7 @@ export function App() {
     if (ev.humanFriendlyMessage === 'dismiss') return dismiss(c, answerValues(c, picked), comment);
     if (ev.humanFriendlyMessage === 'forward') return passOn(c, 'forward', answerValues(c, picked), comment);
     if (ev.humanFriendlyMessage === 'hand over') return passOn(c, 'hand-over', answerValues(c, picked), comment);
-    if (c.kind === 'blocked' && ev.humanFriendlyMessage !== 'send answer') return api(`${BASE}v1/cards/${c.id}/open`, {});
+    if (c.kind === 'blocked' && ev.humanFriendlyMessage !== 'send answer') return openSession(`v1/cards/${c.id}/open`, {}).then(openFailed(c.id));
     // The next card opens now, and the answer goes behind it. Nothing the page draws reads the reply.
     const entry = sendCard(c);
     let sealed;
@@ -1247,10 +1251,11 @@ export function App() {
         STATE_LABEL[s] && ['in-triage', 'held'].includes(s) && h('span', { className: 'status warn' }, STATE_LABEL[s]),
         pres && !current.archivedAt && h(PresencePill, { pres })),
         focusToggle: h(FocusToggle, { on: !!focusMode, arrived: arrived.length, onToggle: () => toggleFocusRef.current() }),
-        onOpenSession: o.herdrPane && current.kind !== 'blocked' ? () => api(`${BASE}v1/cards/${current.id}/open`, {}) : undefined,
+        onOpenSession: o.herdrPane && current.kind !== 'blocked' ? () => openSession(`v1/cards/${current.id}/open`, {}).then(openFailed(current.id)) : undefined,
         // A system card an agent asked for names that agent, as the agent's own card does, and the person still answers it.
         tags: { tags: current.tags, isPinned, onToggle: togglePin, maxChars: (state.settings || {}).maxTagChars, agentPinned: isAgentPinned(current.proposedBy || current.agent) } }),
       forwardNotes[current.id] && h('div', { className: 'note ok forward-sent', role: 'status' }, forwardNotes[current.id]),
+      openErrors[current.id] && h('div', { className: 'note warn', role: 'alert' }, `The session did not open: ${openErrors[current.id]}`),
       // Under the pill, what happens to the answer of a session with no connection, and the command that starts it. Its key
       // differs from the form's: two siblings with the same key make React mount the first again on each render.
       !current.archivedAt && h(StartLine, { key: `start:${current.id}`, card: current, start: detail.start, presence: state.presence[current.agent], answer: a }),
@@ -1297,7 +1302,7 @@ export function App() {
         : current.broadcast && !current.closed
         ? h(BroadcastForm, { key: current.id, card: current, cards: state.cards, presence: state.presence, guidance: state.guidance, onDone: skip, onSkip: skip, onDismiss: (comment) => dismiss(current, {}, comment) })
         : current.html !== undefined
-        ? h(HtmlCard, { key: current.id, card: current, beforeComment: approvals, onSkip: skip, answerStays: () => answerStays(current),
+        ? h(HtmlCard, { key: current.id, card: current, onOpenError: openFailed(current.id), beforeComment: approvals, onSkip: skip, answerStays: () => answerStays(current),
           onForward: offersForward(current) ? (values, comment) => passOn(current, 'forward', values, comment) : undefined,
           onHandOver: offersHandOver(current) ? (values, comment) => passOn(current, 'hand-over', values, comment) : undefined, allowed: !!(state.settings && state.settings.allowHtml), onAnswer: async (values, comment) => {
           const images = pastedImages.payload(current.id);

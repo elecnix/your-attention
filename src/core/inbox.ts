@@ -8,6 +8,7 @@ import { InboxError } from './errors.ts';
 import { DEFAULT_CARD_DELAYS, delaysFromReminders, delaysProblem, describeDelays, MAX_REMINDERS } from './require-card.ts';
 import { ATTACHMENT_PROBE_MS, ATTACHMENT_TYPES, statedAttachmentType, typeFromAddress } from './attachment-type.ts';
 import { newSecret, pairingCode, randomId, sha256 } from './crypto.ts';
+import { parseSessionLink } from './session-link.ts';
 import { readShortCode, shortCode } from './sign-in.ts';
 import { parse, test as testRule, type Value } from './expr.ts';
 import { HOOK_VERSION, HOOKS, deliverWebhook, isHook, postSigned, waitText, type ExtensionRegistration, type HookEvent, type HookName, type Verdict, type Webhook } from './hooks.ts';
@@ -25,7 +26,7 @@ import { WAITING_STATES, cardState, isWaiting, recipient } from './card-state.ts
 import { clockOf, earlier, LiveIndexStorage, revokedUnannounced, type LiveCard, type LiveClock } from './live.ts';
 import { PinLock } from './pin.ts';
 import { PasskeyLock } from './passkey.ts';
-import { pairingHosts, pairingMachines, shortHostName, Spawners } from './spawners.ts';
+import { HOST, pairingHosts, pairingMachines, shortHostName, Spawners } from './spawners.ts';
 import { agentPrefixOf, originNamesAgent } from './agent-harness.ts';
 import type { MachineId } from './machine-key.ts';
 import { MemoryBlobs, type BlobStore, type Storage } from './storage.ts';
@@ -1139,6 +1140,25 @@ export class Inbox {
     const cwd = posted?.cwd;
     const origin = { ...(name ? { name } : {}), ...(handle ? { handle } : {}), ...(herdrPane ? { herdrPane } : {}), ...(cwd ? { cwd } : {}) };
     return { ...(harness ? { harness } : {}), ...(session ? { session } : {}), ...(host ? { host } : {}), ...(machine ? { machine } : {}), origin };
+  }
+
+  /** Focus a herdr link, or without one the card's own pane, through the spawner that serves the card's machine. An
+   * inbox that runs no herdr of its own uses it. It reads the card and writes nothing. */
+  async focusThroughSpawner(cardId: string | undefined, href?: string): Promise<void> {
+    const target = cardId === undefined ? undefined : this.startTarget(this.getCard(cardId));
+    const host = shortHostName(target?.host);
+    // No spawner pairs for a machine without a host name, and an agent wrote this one, which the sentences below repeat.
+    if (!target || !HOST.test(host)) throw new InboxError(501, 'this inbox cannot open sessions');
+    const link = href ?? `https://herdr.invalid/v1/pane/${target.origin.herdrPane ?? ''}`;
+    if (!parseSessionLink(link)) throw new InboxError(409, 'this card names no herdr pane to open');
+    const result = await this.spawners.focus(host, target.machine, link);
+    if (result.state === 'failed') throw new InboxError(502, `The spawner on ${host} could not open that session: ${result.reason}`);
+    if (result.state === 'silent') throw new InboxError(504, `The spawner on ${host} did not answer within 5 seconds, so the session may not have opened.`);
+    if (result.state === 'none') {
+      const run = 'node examples/spawner/spawner.ts';
+      const pair = this.spawners.listsHost(host, target.machine) ? '' : `${run} pair <inbox address> --hosts ${host}, approve the pairing card, then run `;
+      throw new InboxError(409, `No spawner that can open herdr sessions is connected on ${host}. On ${host}, in a checkout of your-attention, run ${pair}${run} run, and keep it running.`);
+    }
   }
 
   /** Step 3 of the answer route (docs/spawners.md): when no stream of the card's agent took the answer, and the setting

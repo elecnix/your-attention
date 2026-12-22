@@ -17,6 +17,8 @@
 // typed.jsonl, the journal of what it typed, and nonces.jsonl, the nonces it took, both mode 0600 beside carrier.json.
 // It types into a herdr pane through HERDR_BIN_PATH, and only a sentence that the pinned passkey signed for this carrier.
 // `run` reads the pin when it connects, so restart `run` after `trust`.
+//
+// On a machine that runs herdr, `run` also focuses the herdr session a person opens from a card (SPEC.md, "Focusing a session").
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -32,6 +34,7 @@ import { importSealKey, newSealKeys } from '../../src/core/sealed.ts';
 import type { StartFrame } from '../../src/core/types.ts';
 import { claudeConfigDir } from '../../src/integrations/claude/config-dir.ts';
 import { herdrTyper } from '../../src/integrations/herdr/approve.ts';
+import { focusOwnSessionLink } from '../../src/integrations/herdr/focus.ts';
 import { fileNonces } from '../../src/node/nonces.ts';
 import { fileJournal } from '../../src/node/typing.ts';
 
@@ -259,6 +262,13 @@ function machine(config: Config): StartDeps {
   };
 }
 
+/** Whether this machine has herdr, and is the only one this spawner serves. A focus frame names no host, so a spawner
+ * for several machines could focus the wrong one's herdr. */
+function focuses(d: StartDeps): boolean {
+  const bin = process.env['HERDR_BIN_PATH'];
+  return d.hosts.every((host) => host === d.self) && (bin ? fs.existsSync(bin) : which('herdr') !== undefined);
+}
+
 /** Keep a socket open to the inbox, and serve each start request on it. Reconnects with a growing wait. */
 function serve(config: Config): void {
   const deps = machine(config);
@@ -274,7 +284,7 @@ function serve(config: Config): void {
       wait = 1000;
       // A carrier says `type`, and which passkey it pinned, once it has pinned one, so the page asks only for that one.
       const kept = carrier();
-      send({ type: 'spawner-hello', protocol: 1, self: deps.self, hosts: deps.hosts, harnesses: deps.harnesses, capabilities: kept?.trust.pinned ? ['resume', 'type'] : ['resume'], ...(kept?.trust.pinned ? { passkey: kept.trust.pinned.credential } : {}), instance });
+      send({ type: 'spawner-hello', protocol: 1, self: deps.self, hosts: deps.hosts, harnesses: deps.harnesses, capabilities: ['resume', ...(kept?.trust.pinned ? ['type'] : []), ...(focuses(deps) ? ['focus'] : [])], ...(kept?.trust.pinned ? { passkey: kept.trust.pinned.credential } : {}), instance });
       // The requests this spawner has on record, so the inbox sends again only the ones it no longer knows.
       const records = readJson<Record<string, { id: string; steps: Step[] }>>(path.join(HOME, 'starts.json'), {});
       const requests = Object.values(records).slice(-500).map((r) => ({ id: r.id, state: String(r.steps.at(-1)?.type ?? '').replace(/^start-/, '') }));
@@ -292,6 +302,10 @@ function serve(config: Config): void {
         // The id is reported by the outcome, which a carrier that never paired as one still gives.
         (carrier() ? Promise.resolve().then(() => (deliveries ??= typing()).handle(request)) : Promise.resolve({ type: 'type-failed' as const, id: request.id, reason: 'refused' as const, detail: 'this spawner did not pair with --carrier' }))
           .then(send, (e: unknown) => send({ type: 'type-failed', id: request.id, reason: 'error', detail: (e as Error).message.slice(0, 300) }));
+      }
+      else if (frame.type === 'focus') {
+        const { id, href } = frame as { id?: string; href?: unknown };
+        focusOwnSessionLink(String(href)).then(() => send({ type: 'focus-done', id }), (e: unknown) => send({ type: 'focus-failed', id, reason: (e as Error).message.slice(0, 200) }));
       }
       else if (frame.type === 'start') handleStart(frame as StartFrame, deps, send).catch((e: unknown) => console.error(`start ${String(frame.id)}: ${(e as Error).message}`));
       else if (frame.type === 'error') console.error(`inbox: ${String((frame as { error?: unknown }).error)}`);

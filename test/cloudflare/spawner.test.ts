@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { signApproval } from '../../web/approval-seal.js';
 import { APPROVAL, setup, signWith } from '../unit/approval-fixture.ts';
-import { FakeSocket, call, init, openSocket, runtime } from './object-harness.ts';
+import { FakeSocket, call, init, openSocket, runtime, until } from './object-harness.ts';
 
 type Rt = ReturnType<typeof runtime>;
 type Obj = ReturnType<Rt['make']>;
@@ -70,6 +70,23 @@ describe('a spawner on the Durable Object', () => {
     const woken = rt.make(); // hibernation: the socket attachment is all that remains of the hello
     const after = (await (await call(woken, 'GET', '/v1/spawners', owner)).json()) as { spawners: { id: string; passkey?: string }[] };
     assert.equal(after.spawners.find((s) => s.id === 'sp-1')?.passkey, passkey, 'a woken object still lists it');
+  });
+
+  it('holds the page\'s focus open while the spawner\'s socket answers it, after a hibernation too', async () => {
+    const rt = runtime();
+    let obj = rt.make();
+    const owner = await init(obj);
+    const token = await pair(obj, owner, ['hawthorne']);
+    await openSocket(obj, 'spawner=sp-1', token);
+    const server = rt.sockets.at(-1)!;
+    await obj.webSocketMessage(server as never, JSON.stringify({ ...JSON.parse(hello(['hawthorne'])) as object, capabilities: ['resume', 'focus'] }));
+    await call(obj, 'POST', '/v1/cards', owner, { id: 'c1', agent: 'claude:8d93', title: 'Look', origin: { harness: 'claude', session: '8d93', host: 'hawthorne', herdrPane: 'w1:p3' } });
+    obj = rt.make();
+    const open = call(obj, 'POST', '/v1/cards/c1/open', owner, {});
+    const frame = await until(() => frames(server).find((f) => f['type'] === 'focus'));
+    assert.equal(frame['href'], 'https://herdr.invalid/v1/pane/w1:p3');
+    await obj.webSocketMessage(server as never, JSON.stringify({ type: 'focus-done', id: frame['id'] }));
+    assert.equal((await open).status, 200);
   });
 
   it('receives a stored start after a reconnect', async () => {
