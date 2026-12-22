@@ -126,6 +126,7 @@ describe('a refused creation writes nothing', () => {
   const badPin = { key: 'x', salt: 'y', iterations: 1 };
   const badOwner = 'a'.repeat(64);
   // Every refusal of `_init`, one row each. A new refusal is a new row.
+  // A wrong owner token keeps the 500 it always had, so nothing that reads the status sees a change.
   const refusals: { why: string; body: () => Record<string, unknown>; status: number; error: RegExp; mode?: string; created?: true }[] = [
     { why: 'no key on the hosted service', body: () => ({ usage }), status: 400, error: /^key must be 43 characters of base64url$/ },
     { why: 'a key of the wrong form', body: () => ({ usage, key: 'short' }), status: 400, error: /^key must be 43 characters of base64url$/ },

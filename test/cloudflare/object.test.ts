@@ -359,6 +359,15 @@ describe('the owner token from the deployment', () => {
     assert.equal(res.status, 500);
     assert.match(((await res.json()) as { error: string }).error, /OWNER_TOKEN.*12 hex digits/);
   });
+
+  it('throws a storage failure as itself, and never as a wrong OWNER_TOKEN secret', async () => {
+    const ownerToken = `${'b'.repeat(12)}.${'c'.repeat(64)}`;
+    const obj = runtime({}, { faults: [{ sql: /^INSERT/, bound: ['tokens', 'b'.repeat(12)], times: 1 }] }).make();
+    await assert.rejects(call(obj, 'POST', '/_init', undefined, { ownerToken }), { message: 'a storage call failed, for a test' });
+    // The secret was right all along: the same one is adopted once storage answers.
+    assert.equal((await call(obj, 'POST', '/_init', undefined, { ownerToken })).status, 200);
+    assert.equal((await call(obj, 'GET', '/v1/state', ownerToken)).status, 200);
+  });
 });
 
 describe('sockets that cost the inbox', () => {
