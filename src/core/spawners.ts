@@ -451,7 +451,7 @@ export class Spawners {
     if (msg['type'] === 'focus-done' || msg['type'] === 'focus-failed') {
       // A result that comes after its request ended, or from a spawner the inbox did not ask, changes nothing.
       const waiting = this.focuses.get(String(msg['id'] ?? ''));
-      if (waiting?.spawner === id) waiting.settle(msg['type'] === 'focus-done' ? { state: 'done' } : { state: 'failed', reason: text(msg['reason']) ?? 'it gave no reason' });
+      if (waiting?.spawner === id) waiting.settle(msg['type'] === 'focus-done' ? { state: 'done' } : { state: 'failed', reason: text(msg['reason'])?.trim() || 'it gave no reason' });
       return;
     }
     const type = String(msg['type'] ?? '') as SpawnerStep['type'];

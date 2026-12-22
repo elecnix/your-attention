@@ -51,6 +51,10 @@ describe('a focus through the spawner of the card\'s machine', () => {
     const answer = await failed;
     assert.equal(answer.status, 502);
     assert.match(answer.body.error ?? '', /hawthorne.*that tab is closed/);
+
+    const silent = post('/v1/focus', { href: HREF, card: 'c1' });
+    await conn.message(JSON.stringify({ type: 'focus-failed', id: (await asked(ws, 3))['id'], reason: '' }));
+    assert.match((await silent).body.error ?? '', /: it gave no reason$/);
   });
 
   it('opens the card\'s own pane the same way', async () => {
