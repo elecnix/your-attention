@@ -228,6 +228,18 @@ describe('what a reader of the answer is told', () => {
     assert.ok(!summary(now, await r.answer(EDITED)).includes(EDITED));
   });
 
+  it('says an edit was typed when a later revision took the approvals off the card', async () => {
+    const r = rig();
+    r.post();
+    await r.answer(EDITED);
+    r.inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', text: 'No approval any more.' });
+    const detail = r.inbox.cardDetail('c1');
+    const said = describeAnswer(detail.card, detail.answer!);
+    assert.match(said, /Approval 1: approved with your sentence edited, and the edited sentence was typed into the pane at \d\d:\d\d UTC\./);
+    assert.doesNotMatch(said, /not sent/);
+    assert.ok(!said.includes(EDITED) && !said.includes(ASKED), said);
+  });
+
   it('fills a widget response with a yes, never with the edit', async () => {
     const r = rig();
     r.inbox.saveWidget('repeat', 'root = TextContent("Push?")', undefined, { response: 'The person said {{approval_0}}.' });

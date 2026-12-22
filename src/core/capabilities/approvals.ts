@@ -312,11 +312,12 @@ export const approvals: Capability = {
 
   describe(card, field, answer) {
     const edited = typeof answer.values[field] === 'string';
-    // A revision took the approvals off the card, so no pane is left to name. An edit is not read as a plain value either.
-    if (!card.approvals?.length) return edited ? `Approval ${indexOf(field) + 1}: approved with your sentence edited, but not sent: ${CHANGED}.` : undefined;
+    // A revision may take the approvals off the card. An edit still gets its line then, since its plain value is the sentence.
+    const removed = !card.approvals?.length;
+    if (removed && !edited) return undefined;
     const i = indexOf(field);
-    const a = card.approvals[i];
-    if (!a) return '';
+    const a = card.approvals?.[i];
+    if (!a && !removed) return '';
     const r = answer.approvalResults?.[i];
     // The line holds neither the sentence nor the label, both the agent's words: the channel may type it into the pane,
     // and a model could read them there as the person speaking. No string comparison would keep a label safe.
@@ -329,8 +330,9 @@ export const approvals: Capability = {
       : r && 'sentAt' in r ? `${yes}, and ${edited ? 'the edited' : 'your'} sentence was typed into the pane at ${new Date(r.sentAt).toISOString().slice(11, 16)} UTC`
       : r && 'error' in r ? (r.reason === 'uncertain' ? `${yes}, and ${CLAUSES.uncertain}` : `${yes}, but not sent: ${failure(r)}`)
       : r && 'sendingAt' in r ? `${yes}, and it is being typed into the pane now`
+      : removed ? `${yes}, but not sent: ${CHANGED}`
       : `${yes}, but the inbox recorded no send`;
-    return `Approval ${i + 1} for pane ${a.pane}: ${done}.`;
+    return `Approval ${i + 1}${a ? ` for pane ${a.pane}` : ''}: ${done}.`;
   },
 
   // The agent writes the template of a widget response, so an edit fills it as a plain yes.
