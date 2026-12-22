@@ -73,6 +73,17 @@ The inbox keeps a presence row per spawner, as it does per agent ([DP34](../PRIN
 
 `capabilities` leaves room for other machine-side work. A carrier lists `type`, which is how an approval sent from the hosted inbox ([#341](https://github.com/elecnix/your-attention/issues/341)) reaches a pane: the connection carries `type` frames and their reports, as [SPEC.md](../SPEC.md#delivering-to-a-carrier) says.
 
+A spawner whose machine runs herdr lists `focus`. When the person opens a herdr link on a card in the hosted inbox, that spawner gets `{"type": "focus", "id", "href"}`. It answers `focus-done`, or `focus-failed` with a reason. The inbox picks the spawner by the rule in [Which spawner serves a card](#which-spawner-serves-a-card), without the harness. Each focus goes out once and never reaches storage. If no spawner of that machine is online, the card shows at once what to run there. A spawner that serves several machines leaves `focus` out, because the frame doesn't say which one the link is for. [SPEC.md](../SPEC.md#focusing-a-session) gives the answers and the checks.
+
+The reference spawner lists `focus` when it finds `herdr`. To run it, use a checkout of this repository on the machine that has the tabs:
+
+```sh
+node examples/spawner/spawner.ts pair <inbox address> --hosts <host>
+node examples/spawner/spawner.ts run
+```
+
+Approve the pairing card that the first command posts. The second keeps the connection open, so leave it running. A machine whose spawner serves other machines too needs a second one for `focus`: set `YOUR_ATTENTION_SPAWNER_HOME` to another folder for both commands, or the new pairing replaces the first.
+
 ### Which spawner serves a card
 
 The card's host comes from `origin.host`, or else from the agent's presence row, and its machine id from `origin.machine`, or else from that row. Every paired spawner whose approved hosts include that host, or whose approved machine ids include that id, is a candidate, connected or not, unless its last hello listed harnesses without the card's harness.

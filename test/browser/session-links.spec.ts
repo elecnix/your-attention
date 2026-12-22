@@ -56,3 +56,52 @@ test('a session link in an HTML card focuses that workspace', async ({ page }) =
   await expect.poll(focused).toEqual(['workspace focus w9']);
   expect(page.context().pages().length).toBe(pages);
 });
+
+// This inbox runs herdr itself, so the replies of a hosted inbox are stand-ins here. test/unit/focus-spawner.test.ts
+// holds the inbox's own side.
+test('a session that did not open says why on its card, with the machine and what to run there', async ({ page }) => {
+  const error = 'No spawner is paired for hawthorne, so nothing there can open this session. On hawthorne, in a checkout of the your-attention repository, run node examples/spawner/spawner.ts pair <inbox address> --hosts hawthorne. Approve the pairing card, then run node examples/spawner/spawner.ts run, and keep it running.';
+  const asked: unknown[] = [];
+  let status = 409;
+  const reply = async (route: import('@playwright/test').Route) => {
+    asked.push(route.request().postDataJSON());
+    await route.fulfill({ status, json: status === 200 ? { ok: true } : { error } });
+  };
+  await page.route('**/v1/focus', reply);
+  await page.route('**/v1/cards/*/open', reply);
+  await inbox.agent.post({ id: 'link-far', agent: 's-far', title: 'A tab on another machine', priority: 'now', origin: { host: 'hawthorne', herdrPane: 'w1:p3' },
+    text: 'Look at [the far tab](https://herdr.invalid/v1/tab/w7:t3).' });
+  await inbox.open(page);
+  await page.locator('.q', { hasText: 'A tab on another machine' }).click();
+  const link = page.locator('.focus-card a.session-link', { hasText: 'the far tab' });
+  const note = page.locator('.focus-card').getByRole('alert').filter({ hasText: 'The session did not open' });
+  await link.click();
+  await expect(note).toHaveText(`The session did not open: ${error}`);
+  await expect(link).toHaveAttribute('data-failed', 'Could not open');
+  expect(asked).toEqual([{ href: 'https://herdr.invalid/v1/tab/w7:t3', card: 'link-far' }]);
+  if (process.env['FOCUS_SHOT']) await page.screenshot({ path: process.env['FOCUS_SHOT'] });
+  status = 200;
+  await link.click();
+  await expect(note).toHaveCount(0);
+  status = 409;
+  await page.getByRole('button', { name: 'Open session' }).click();
+  await expect(note).toHaveText(`The session did not open: ${error}`);
+});
+
+test('a session link of the earlier card asks for that card\'s machine, not the one on screen', async ({ page }) => {
+  const asked: unknown[] = [];
+  await page.route('**/v1/focus', async (route) => {
+    asked.push(route.request().postDataJSON());
+    await route.fulfill({ status: 409, json: { error: 'No spawner is paired for vandenberg.' } });
+  });
+  await inbox.agent.post({ id: 'earlier-far', agent: 's-chain', title: 'Look there first', priority: 'now', origin: { host: 'vandenberg' }, text: 'See [the first tab](https://herdr.invalid/v1/tab/w1:t1).' });
+  await inbox.agent.post({ id: 'later-near', agent: 's-chain', title: 'Then look here', priority: 'now', origin: { host: 'hawthorne' }, follows: 'earlier-far', text: 'Done there.' });
+  await inbox.open(page);
+  await page.locator('.q', { hasText: 'Then look here' }).click();
+  const earlier = page.locator('.focus-card details.earlier');
+  await earlier.locator('summary').click();
+  await earlier.locator('a.session-link', { hasText: 'the first tab' }).click();
+  // The card on screen shows why, since the earlier one has no place of its own for it.
+  await expect(page.locator('.focus-card').getByRole('alert').filter({ hasText: 'The session did not open' })).toContainText('vandenberg');
+  expect(asked).toEqual([{ href: 'https://herdr.invalid/v1/tab/w1:t1', card: 'earlier-far' }]);
+});

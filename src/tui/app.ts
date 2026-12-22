@@ -131,7 +131,7 @@ export async function runTui(opts: TuiOptions): Promise<number> {
       if (kind === 'card') { go(target); return; }
       if (kind === 'url') { open(target); return; }
       if (kind === 'session') {
-        try { await api.post('/v1/focus', { href: target }); status('Opened in herdr.', 'ok'); } catch (e) { status(`Could not open: ${(e as Error).message}`, 'warn'); }
+        try { await api.post('/v1/focus', { href: target, card: c.id }); status('Opened in herdr.', 'ok'); } catch (e) { status(`Could not open: ${(e as Error).message}`, 'warn'); }
       }
       return;
     }

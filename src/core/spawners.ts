@@ -27,7 +27,7 @@ export function shortHostName(name: unknown): string {
 }
 
 /** A host as a card's `origin.host` gives it: the short name, up to the first dot. */
-const HOST = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+export const HOST = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
 /** A spawner id, which the spawner makes once and keeps. */
 const SPAWNER_ID = /^[\w-]{1,64}$/;
 const WORD = /^[\w.-]{1,32}$/;
@@ -163,6 +163,13 @@ export const START_ACCEPT_MS = 5 * 60_000;
 export const START_CONNECT_MS = 3 * 60_000;
 export const START_WAIT_MS = 24 * 60 * 60_000;
 
+/** How long the inbox keeps a page's focus request open for the spawner's result. */
+export const FOCUS_WAIT_MS = 5_000;
+
+/** What came of a focus: the spawner's own result, `silent` after FOCUS_WAIT_MS, or why no spawner got it. No spawner is
+ * paired for the machine (`unpaired`), none of those is connected (`offline`), or none connected lists `focus` (`unable`). */
+export type FocusResult = { state: 'done' | 'silent' | 'unpaired' | 'offline' | 'unable' } | { state: 'failed'; reason: string };
+
 export class Spawners {
   private readonly store: Storage;
   private readonly now: () => number;
@@ -170,6 +177,8 @@ export class Spawners {
   private readonly changed: (card: string) => void;
   /** The open socket of each spawner id. Memory holds only connections, and the rows hold everything else. */
   private readonly links = new Map<string, { token: string; link: SpawnerLink }>();
+  /** Each focus a page's request waits on, by its id. Memory only: a focus goes out once, and none outlives its request. */
+  private readonly focuses = new Map<string, { spawner: string; settle(result: FocusResult): void }>();
   /** The sealed approvals that wait for a carrier, which this module hands its hellos, its frames and its removals. */
   deliveries: { hello(id: string): void; report(id: string, link: SpawnerLink, msg: Record<string, unknown>): void; dropped(id: string): void } | undefined;
 
@@ -232,6 +241,22 @@ export class Spawners {
     return out;
   }
 
+  /** Ask the spawner that a start request for this machine would go to, among those that list `focus`, to focus a herdr
+   * link. The harness plays no part, since herdr focuses a tab whatever runs in it. Nothing is stored or sent again. */
+  focus(host: string, machine: string | undefined, href: string): Promise<FocusResult> {
+    const all = this.candidates(host, undefined, [], machine);
+    const live = all.filter((c) => c.connected);
+    const spawner = live.find((c) => c.row?.capabilities.includes('focus'))?.row?.id;
+    if (spawner === undefined) return Promise.resolve({ state: live.length ? 'unable' : all.length ? 'offline' : 'unpaired' });
+    const id = `f_${randomId(8)}`;
+    return new Promise((resolve) => {
+      const settle = (result: FocusResult): void => { clearTimeout(timer); this.focuses.delete(id); resolve(result); };
+      const timer = setTimeout(() => settle({ state: 'silent' }), FOCUS_WAIT_MS);
+      this.focuses.set(id, { spawner, settle });
+      this.sendTo(spawner, { type: 'focus', id, href });
+    });
+  }
+
   start(id: string): StartRequest | undefined {
     return this.store.get<StartRequest>('starts', id);
   }
@@ -248,13 +273,13 @@ export class Spawners {
   }
 
   /** The spawners that may serve a card on `host` in `harness`, connected or not: every paired spawner whose approved
-   * hosts include the host, unless its last hello left out the harness. A pairing that never connected counts as one
+   * hosts include the host, unless its last hello left out the harness. Without a harness, every one of them counts. A pairing that never connected counts as one
    * offline candidate without an id. A connected spawner whose last hello left out both the host and the card's
    * machine id ranks with the offline ones, so a request waits for it rather than
    * being refused. Connected spawners that serve the host come first. Within each group, a spawner whose
    * `self` is the host comes first, then the earliest pairing, and the id breaks a tie. `skip` names the spawner ids
    * that already answered `no such agent`. */
-  candidates(host: string, harness: string, skip: string[] = [], machine?: string): Candidate[] {
+  candidates(host: string, harness: string | undefined, skip: string[] = [], machine?: string): Candidate[] {
     // A client may record the full name, such as a `.local` Bonjour name, and
     // the pairing holds the short one: both sides are compared short.
     host = shortHostName(host);
@@ -272,7 +297,7 @@ export class Spawners {
       const mine = rows.filter((r) => r.token === token.id);
       if (!mine.length) out.push({ token, connected: false });
       for (const row of mine) {
-        if (skip.includes(row.id) || !row.harnesses.includes(harness)) continue;
+        if (skip.includes(row.id) || (harness !== undefined && !row.harnesses.includes(harness))) continue;
         out.push({ token, row, connected: row.connected && this.links.has(row.id) && (rowServesId(row) || row.hosts.includes(host)) });
       }
     }
@@ -423,6 +448,12 @@ export class Spawners {
   frame(id: string, link: SpawnerLink, msg: Record<string, unknown>): void {
     if (msg['type'] === 'start-state') return this.state(id, msg['requests']);
     if ((msg['type'] === 'type-sent' || msg['type'] === 'type-failed') && this.deliveries) return this.deliveries.report(id, link, msg);
+    if (msg['type'] === 'focus-done' || msg['type'] === 'focus-failed') {
+      // A result that comes after its request ended, or from a spawner the inbox did not ask, changes nothing.
+      const waiting = this.focuses.get(String(msg['id'] ?? ''));
+      if (waiting?.spawner === id) waiting.settle(msg['type'] === 'focus-done' ? { state: 'done' } : { state: 'failed', reason: text(msg['reason'])?.trim() || 'it gave no reason' });
+      return;
+    }
     const type = String(msg['type'] ?? '') as SpawnerStep['type'];
     if (!Object.hasOwn(STEP_STATE, type)) return link.send({ type: 'error', error: `unknown frame type ${type.slice(0, 40)}` });
     const rid = String(msg['id'] ?? '');

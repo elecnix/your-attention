@@ -1495,14 +1495,21 @@ export function CardAge({ card }) {
   return h('span', { className: 'age', title: tip }, cardAge(Date.now() - card.createdAt));
 }
 
-// A session link opens another agent's session in herdr through the inbox, which runs herdr on this computer.
-// The link says whether it worked, since the session opens in the terminal and the page does not change.
-export async function openSessionLink(href, el) {
-  const res = await api(`${BASE}v1/focus`, { href }).catch(() => null);
-  const error = !res ? 'The inbox did not answer.' : res.ok ? '' : ((await res.json().catch(() => ({}))).error || `Error ${res.status}`);
+/** Ask the inbox to open a session in herdr, and answer the sentence that says why it did not, or ''. */
+export async function openSession(path, body) {
+  const res = await api(`${BASE}${path}`, body).catch(() => null);
+  return !res ? 'The inbox did not answer.' : res.ok ? '' : ((await res.json().catch(() => ({}))).error || `Error ${res.status}`);
+}
+
+// A session link opens another agent's session in herdr through the inbox, which runs herdr on this computer, or asks
+// the spawner of the card's machine. The link says whether it worked, since the session opens in the terminal and the
+// page does not change. `onError` takes the sentence instead, for the card to show as text the person can copy.
+export async function openSessionLink(href, el, card, onError) {
+  const error = await openSession('v1/focus', { href, card });
+  onError?.(error);
   if (!el) return;
   el.dataset.opened = error ? '' : 'Opened in herdr';
-  el.dataset.failed = error ? `Could not open: ${error}` : '';
+  el.dataset.failed = !error ? '' : onError ? 'Could not open' : `Could not open: ${error}`;
   el.title = error ? `Could not open: ${error}` : 'Opened in herdr';
 }
 
@@ -1734,7 +1741,7 @@ export function Approvals({ card, answer, picks, onToggle }) {
 }
 
 // A card with the agent's own HTML. It shows only when the owner allows HTML cards, or asks to see this one.
-export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward, onHandOver, answerStays, beforeComment = null }) {
+export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward, onHandOver, onOpenError, answerStays, beforeComment = null }) {
   const ref = React.useRef(null);
   // The comment draft belongs to the card, not its version, so a revision keeps what the person typed.
   const draftKey = `draft:${card.id}:comment`;
@@ -1751,7 +1758,7 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
       if (!ref.current || e.source !== ref.current.contentWindow || !e.data) return;
       if (e.data.yourAttention === 'height') { const px = Number(e.data.height); if (px > 0) setHeight(Math.min(px, MAX_FRAME_HEIGHT)); return; }
       const values = typeof e.data.values === 'object' && e.data.values ? e.data.values : {};
-      if (e.data.yourAttention === 'session') { if (typeof e.data.href === 'string' && SESSION_LINK.test(e.data.href)) openSessionLink(e.data.href, ref.current); return; }
+      if (e.data.yourAttention === 'session') { if (typeof e.data.href === 'string' && SESSION_LINK.test(e.data.href)) openSessionLink(e.data.href, ref.current, card.id, onOpenError); return; }
       if (e.data.yourAttention === 'collected') { pending.current.get(e.data.id)?.(values); return; }
       if (e.data.yourAttention !== 'answer') return;
       // An answer from the card's own button carries the comment from the page's box too. The comment stays this device's

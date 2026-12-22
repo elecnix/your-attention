@@ -54,6 +54,8 @@ case "$1" in
 esac
 `, { mode: 0o755 });
   fs.writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  // herdr records each command, and refuses the tab w9:t9 as one that closed.
+  fs.writeFileSync(path.join(bin, 'herdr'), `#!/bin/sh\necho "$*" >> "${dir}/herdr.log"\n[ "$3" != "w9:t9" ]\n`, { mode: 0o755 });
 }
 
 /** What tmux was asked to do, one call a line, without the quotes cmd.exe passes on. */
@@ -109,6 +111,17 @@ describe('the reference spawner against your own inbox', () => {
     const row = await until(async () => (await spawners()).find((s) => s.id === 'ref-1' && s.connected), 10_000, () => `the spawner to connect; its log: ${log}`);
     assert.equal(row.self, 'hawthorne');
     assert.ok(row.harnesses.includes('claude'));
+  });
+
+  it('focuses a herdr tab on its machine, and reports one it could not', { skip: WINDOWS }, async () => {
+    const row = await until(async () => (await spawners()).find((s) => s.id === 'ref-1' && s.connected), 10_000, () => `the spawner to connect; its log: ${log}`);
+    assert.ok((row as { capabilities?: string[] }).capabilities?.includes('focus'), JSON.stringify(row));
+    assert.equal((await card('f1', 'focus-me')).status, 201);
+    const focus = (link: string) => h.server.inbox.focusThroughSpawner('f1', `https://herdr.invalid/v1/${link}`);
+    await focus('tab/w7:t3');
+    assert.equal(fs.readFileSync(path.join(dir, 'herdr.log'), 'utf8'), 'tab focus w7:t3\n');
+    await assert.rejects(focus('tab/w9:t9'), /The spawner on hawthorne could not open that session/);
+    await assert.rejects(focus(`${'a'.repeat(64)}/tab/w7:t3`), /another herdr session/);
   });
 
   it('resumes a session it has the transcript of, and reports each step', async () => {

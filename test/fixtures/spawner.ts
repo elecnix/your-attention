@@ -18,13 +18,13 @@ export class FakeWs {
  * Pair a spawner with `inbox`, approve it as the person, open its socket with that token, and say hello for `hosts`
  * with the harnesses it starts. The socket stays open on the returned `ws`, so the test reads the frames it gets.
  */
-export async function openSpawner(inbox: Inbox, opts: { hosts?: string[]; harnesses?: string[]; id?: string } = {}): Promise<{ ws: FakeWs; conn: ReturnType<typeof spawnerSocket> }> {
+export async function openSpawner(inbox: Inbox, opts: { hosts?: string[]; harnesses?: string[]; capabilities?: string[]; id?: string } = {}): Promise<{ ws: FakeWs; conn: ReturnType<typeof spawnerSocket> }> {
   const hosts = opts.hosts ?? ['hawthorne'];
   const ws = new FakeWs();
   const p = inbox.requestPairing('bellwether', 'spawner', hosts);
   await inbox.answer(`pair-${p.id}`, { values: { choice: 'approve' }, by: testOwner });
   const token = await inbox.authenticate(inbox.collectPairing(p.id).token ?? '');
   const conn = spawnerSocket(inbox, opts.id ?? 'sp1', ws, { token: token!.id, role: token!.role });
-  await conn.message(JSON.stringify({ type: 'spawner-hello', protocol: 1, self: hosts[0], hosts, harnesses: opts.harnesses ?? ['claude', 'pi'], capabilities: ['resume'] }));
+  await conn.message(JSON.stringify({ type: 'spawner-hello', protocol: 1, self: hosts[0], hosts, harnesses: opts.harnesses ?? ['claude', 'pi'], capabilities: opts.capabilities ?? ['resume'] }));
   return { ws, conn };
 }
