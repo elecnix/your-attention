@@ -243,11 +243,21 @@ export interface ApprovalPlace {
   workspace?: string;
 }
 
+/** Both sentences of an approval the person edited, as data: no line an agent reads says either. */
+export interface ApprovalEdit {
+  edited?: true | undefined;
+  /** The sentence as the person typed it. */
+  text?: string | undefined;
+  /** The agent's sentence on the version the person read. */
+  asked?: string | undefined;
+}
+
 /** What became of one approval: sent, refused with the reason, or on its way. null for an approval the person left off.
  * `version` is the card version whose sentence the result describes, since the answer that holds it may state an older
  * one. A result stored before the inbox recorded it has none, and counts under the version of the answer that holds it.
- * `claim` identifies the send a `sendingAt` waits for, since only that send may write its outcome there. */
-export type ApprovalResult = (({ sentAt: number } | { error: string; reason?: TypeFailure } | { sendingAt: number; claim?: string }) & { version?: number; approvedAt?: number }) | null;
+ * `claim` identifies the send a `sendingAt` waits for, since only that send may write its outcome there. `edited`
+ * says the person changed the sentence, with what they typed in `text` and what the agent asked for in `asked`. */
+export type ApprovalResult = (({ sentAt: number } | { error: string; reason?: TypeFailure } | { sendingAt: number; claim?: string }) & { version?: number; approvedAt?: number } & ApprovalEdit) | null;
 
 /** An earlier version of a card, kept when the agent revises it. */
 export interface CardVersion {

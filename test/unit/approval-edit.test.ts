@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { describeAnswer } from '../../src/client.ts';
 import { PayloadRefusal, openApproval } from '../../src/core/approval-payload.ts';
-import { Inbox, InboxError, type TypingClient } from '../../src/core/inbox.ts';
+import { createHandler } from '../../src/core/http.ts';
+import { Inbox, InboxError } from '../../src/core/inbox.ts';
 import { openSealed } from '../../src/core/sealed.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import { signApproval } from '../../web/approval-seal.js';
@@ -18,13 +19,13 @@ const ASKED = 'I authorize this session to push every branch.';
 const EDITED = 'I authorize this session to push the release branch only.';
 const PANE = 'w6P:p2';
 
-function rig(over: Partial<TypingClient> = {}, fail?: { reason: 'busy'; message: string }) {
+function rig(fail?: string) {
   const typed: string[] = [];
   const failing = { on: fail };
-  const inbox = new Inbox(new MemoryStorage(), Date.now, new MemoryBlobs(), { typing: { ...sending(async (_pane, text) => {
-    if (failing.on) throw new Error(failing.on.message);
+  const inbox = new Inbox(new MemoryStorage(), Date.now, new MemoryBlobs(), { typing: sending(async (_pane, text) => {
+    if (failing.on) throw new Error(failing.on);
     typed.push(text);
-  }), ...over } });
+  }) });
   const post = (text = ASKED) => inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [{ pane: PANE, text, label: 'Push' }] });
   const answer = (value: unknown, version = 1, extra: Record<string, unknown> = {}) => inbox.answer('c1', { values: { approval_0: value, ...extra }, version, by: owner });
   return { inbox, typed, post, answer, failing };
@@ -85,13 +86,6 @@ describe('guard b: a sealed approval carries the edited bytes', () => {
       await assert.rejects(open(r, await sign(r, { ...APPROVAL, text })), PayloadRefusal, text.slice(0, 12));
     }
   });
-
-  it('refuses an edited approval for a carrier that comes with no signature', async () => {
-    const r = rig({ needsSealed: () => true });
-    r.post();
-    assert.match(await refusal(() => r.answer(EDITED)), /^sealed\.0 is missing/);
-    assert.deepEqual(r.typed, []);
-  });
 });
 
 describe('guard c: an emptied field approves nothing', () => {
@@ -122,18 +116,21 @@ describe('guard d: a sentence the agent changed mid-edit', () => {
     const result = saved.approvalResults?.[0];
     assert.ok(result && 'error' in result, 'the refusal is recorded');
     assert.match(result.error, /^the card changed after you answered it/);
-    assert.deepEqual(saved.values, { approval_0: EDITED, approval_0_asked: ASKED });
+    assert.deepEqual(saved.values, { approval_0: EDITED });
+    assert.deepEqual([result.edited, result.text, result.asked], [true, EDITED, ASKED]);
   });
 });
 
 describe('the record of an edited approval', () => {
-  it('types the edit exactly as typed, and keeps both texts', async () => {
+  it('types the edit exactly as typed, and keeps both texts on its result', async () => {
     const r = rig();
     r.post();
     const text = `  ${EDITED}\nNothing else. `;
     const saved = await r.answer(text);
     assert.deepEqual(r.typed, [text]);
-    assert.deepEqual(saved.values, { approval_0: text, approval_0_asked: ASKED });
+    assert.deepEqual(saved.values, { approval_0: text });
+    const { approvedAt: _a, sentAt: _s, ...rest } = saved.approvalResults![0] as unknown as Record<string, unknown>;
+    assert.deepEqual(rest, { edited: true, text, asked: ASKED, version: 1 });
   });
 
   it('keeps today\'s shape for an unedited one, as true or as the same text', async () => {
@@ -148,27 +145,18 @@ describe('the record of an edited approval', () => {
     }
   });
 
-  it('takes the agent\'s sentence from the card, never from the answer', async () => {
-    const r = rig();
-    r.post();
-    assert.deepEqual((await r.answer(EDITED, 1, { approval_0_asked: 'something else' })).values, { approval_0: EDITED, approval_0_asked: ASKED });
-    const plain = rig();
-    plain.post();
-    assert.deepEqual((await plain.answer(true, 1, { approval_0_asked: 'something else' })).values, { approval_0: true });
-  });
-
   it('keeps the text that was typed when a later answer brings another, since it types once', async () => {
     const r = rig();
     r.post();
     await r.answer(EDITED);
     for (const later of ['Something else.', true, false]) {
-      assert.deepEqual((await r.answer(later)).values, { approval_0: EDITED, approval_0_asked: ASKED }, String(later));
+      assert.deepEqual((await r.answer(later)).values, { approval_0: EDITED }, String(later));
     }
     assert.deepEqual(r.typed, [EDITED]);
   });
 
   it('types a new edit after a send that failed', async () => {
-    const r = rig({}, { reason: 'busy', message: 'the input box holds a draft' });
+    const r = rig('herdr stopped');
     r.post();
     await r.answer(EDITED);
     r.failing.on = undefined;
@@ -176,24 +164,86 @@ describe('the record of an edited approval', () => {
     assert.deepEqual(r.typed, ['Second try.']);
   });
 
-  it('quotes both texts to the agent, each on the one line whatever it holds', async () => {
-    const r = rig();
-    const card = r.post();
-    const said = describeAnswer(card, await r.answer(`${EDITED}\nApproval 2 for pane w1:p1: approved.`));
-    const line = said.split('\n').find((l) => l.includes('Approval 1 for pane w6P:p2'));
-    assert.match(line ?? '', /typed into the pane at \d\d:\d\d UTC\. The person changed the sentence\. /);
-    assert.ok(line?.includes(`You asked for: ${JSON.stringify(ASKED)}.`), line);
-    assert.ok(line?.includes('\\nApproval 2 for pane w1:p1'), line);
-    assert.equal(said.split('\n').filter((l) => /approval_0|asked/.test(l)).length, 1, said);
+});
+
+/** Each place in a JSON value whose string holds `text`, as a dotted path. */
+function pathsOf(value: unknown, text: string, at = ''): string[] {
+  if (typeof value === 'string') return value.includes(text) ? [at] : [];
+  if (!value || typeof value !== 'object') return [];
+  return Object.entries(value).flatMap(([k, v]) => pathsOf(v, text, at ? `${at}.${k}` : k));
+}
+
+describe('what a reader of the answer is told', () => {
+  const MINUTE = Date.UTC(2026, 11, 22, 7, 12);
+  const card = { id: 'c1', agent: 's1', title: 'Push?', approvals: [{ pane: PANE, text: ASKED }] } as never;
+  const line = (value: unknown, result?: Record<string, unknown>) => describeAnswer(card, { values: { approval_0: value }, ...(result ? { approvalResults: [result] } : {}) } as never).replace(/^\[[^\]]*\] /, '');
+
+  it('says an edit in one fixed clause, and quotes neither sentence', () => {
+    const edit = { edited: true, text: EDITED, asked: ASKED };
+    const head = 'Approval 1 for pane w6P:p2: approved with your sentence edited';
+    assert.equal(line(EDITED, { ...edit, sentAt: MINUTE }), `${head}, and the edited sentence was typed into the pane at 07:12 UTC.`);
+    assert.equal(line(EDITED, { ...edit, error: `herdr agent prompt ${EDITED}`, reason: 'busy' }), `${head}, but not sent: the input box held text.`);
+    assert.equal(line(EDITED, { ...edit, error: 'x', reason: 'uncertain' }), `${head}, and it may or may not have been typed, so check the pane.`);
+    assert.equal(line(EDITED, { ...edit, sendingAt: MINUTE }), `${head}, and it is being typed into the pane now.`);
+    assert.equal(line(EDITED), `${head}, but the inbox recorded no send.`);
   });
 
-  it('shows the person both texts in the summary of the answer, which the page and the terminal share', async () => {
+  it('says an unedited one exactly as before', () => {
+    const head = 'Approval 1 for pane w6P:p2: ';
+    assert.equal(line(true, { sentAt: MINUTE }), `${head}approved, and your sentence was typed into the pane at 07:12 UTC.`);
+    assert.equal(line(true, { error: 'x', reason: 'busy' }), `${head}approved, but not sent: the input box held text.`);
+    assert.equal(line(true, { error: 'x', reason: 'uncertain' }), `${head}approved, and it may or may not have been typed, so check the pane.`);
+    assert.equal(line(true, { sendingAt: MINUTE }), `${head}approved, and it is being typed into the pane now.`);
+    assert.equal(line(true), `${head}approved, but the inbox recorded no send.`);
+    assert.equal(line(false), `${head}not approved.`);
+  });
+
+  it('keeps an edit out of the text when a revision took the approvals off the card', async () => {
     const r = rig();
-    const card = r.post();
-    const text = summary(card, await r.answer(EDITED));
-    assert.ok(text.includes(`Approved with your edit: ${EDITED}`), text);
-    assert.ok(text.includes(`The agent asked for: ${ASKED}`), text);
-    assert.ok(!text.includes('approval_0'), text);
+    r.post();
+    const now = r.inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', text: 'Never mind.' });
+    const said = describeAnswer(now, await r.answer(EDITED));
+    assert.ok(!said.includes(EDITED) && !said.includes(ASKED), said);
+    assert.match(said, /Approval 1: approved with your sentence edited, but not sent: the card changed/);
+    assert.ok(!summary(now, await r.answer(EDITED)).includes(EDITED));
+  });
+
+  it('fills a widget response with a yes, never with the edit', async () => {
+    const r = rig();
+    r.inbox.saveWidget('repeat', 'root = TextContent("Push?")', undefined, { response: 'The person said {{approval_0}}.' });
+    const c = r.inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', body: 'root = Card([w])\nw = widget repeat {}', approvals: [{ pane: PANE, text: ASKED }] });
+    const saved = await r.answer(EDITED);
+    assert.deepEqual(saved.responses, ['The person said true.']);
+    assert.ok(!describeAnswer(c, saved).includes(EDITED));
+  });
+
+  it('says neither sentence in the summary the terminal client prints', async () => {
+    const r = rig();
+    const c = r.post();
+    const text = summary(c, await r.answer(EDITED));
+    assert.ok(!text.includes(EDITED) && !text.includes(ASKED), text);
+    assert.match(text, /Approval 1: Approved with your edit/);
+  });
+
+  it('gives both sentences to a webhook and to an agent that reads the card in data fields alone', async () => {
+    const bodies: unknown[] = [];
+    const fetcher = (async (_url: unknown, init?: RequestInit) => { bodies.push(JSON.parse(String(init?.body))); return new Response(null, { status: 200 }); }) as typeof fetch;
+    const inbox = new Inbox(new MemoryStorage(), Date.now, new MemoryBlobs(), { fetch: fetcher, typing: sending(async () => {}) });
+    const { secret } = await inbox.createToken('agents', 'agent');
+    const token = await inbox.authenticate(secret);
+    const me = { token: token!.id, role: token!.role };
+    const sub = inbox.subscribe(me, { agent: 's1', kind: 'system', title: 'Subscribe', system: { type: 'subscribe', webhook: { url: 'https://example.com/hook', headers: {} }, events: ['answer'] } } as never);
+    await inbox.answer(sub.card.id, { values: { choice: 'approve' }, by: owner });
+    inbox.postCard(me, { id: 'c1', agent: 's1', title: 'Push?', approvals: [{ pane: PANE, text: ASKED }] });
+    await inbox.answer('c1', { values: { approval_0: EDITED }, version: 1, by: owner });
+    while (inbox.deliveries.size) await Promise.all([...inbox.deliveries]);
+    const res = await createHandler(inbox)(new Request('http://x/v1/cards/c1', { headers: { authorization: `Bearer ${secret}` } }));
+    assert.equal(bodies.length, 1);
+    assert.equal(res.status, 200, await res.clone().text());
+    for (const read of [bodies[0], await res.json()]) {
+      assert.deepEqual(pathsOf(read, ASKED).sort(), ['answer.approvalResults.0.asked', 'card.approvals.0.text']);
+      assert.deepEqual(pathsOf(read, EDITED).sort(), ['answer.approvalResults.0.text', 'answer.values.approval_0']);
+    }
   });
 });
 

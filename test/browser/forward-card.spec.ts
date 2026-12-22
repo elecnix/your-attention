@@ -213,7 +213,7 @@ test('carries a comment typed in the answer box with the hand-over, and clears i
     expect((await eventOn(lead, 'reassigned')).card.reassignedFrom?.at(-1)?.note).toBe('Keep the lockfile from the nightly branch.');
     // The box is empty afterwards, so nothing looks unsent.
     await page.locator('.q.dim', { hasText: 'Which lockfile wins?' }).click();
-    await expect(page.locator('.focus-card textarea').first()).toHaveValue('');
+    await expect(page.locator('.focus-card textarea').last()).toHaveValue('');
   } finally {
     kid.stop();
     lead.stop();
@@ -227,10 +227,10 @@ test('carries the draft on screen when a revision left an older draft behind', a
     await inbox.open(page);
     await page.locator('.q', { hasText: 'Which lockfile wins?' }).click();
     // A comment typed on version 1, and then a revision the person reads with its own comment typed on version 2.
-    await page.locator('.focus-card textarea').first().fill('An older note about the first version.');
+    await page.locator('.focus-card textarea').last().fill('An older note about the first version.');
     await inbox.agent.post({ id: 'old-card', agent: 'claude:kid', title: 'Which lockfile wins?', text: 'Now with the two candidates spelled out.', approvals: APPROVALS });
     await expect(page.locator('.focus-card')).toContainText('Now with the two candidates spelled out.');
-    await page.locator('.focus-card textarea').first().fill('Keep the lockfile from the nightly branch.');
+    await page.locator('.focus-card textarea').last().fill('Keep the lockfile from the nightly branch.');
     await holdBack(page);
     // Both drafts are on this device, so the hand-over has a choice to make, and the one on screen is the newer.
     const drafts = await page.evaluate(() => Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('draft:old-card:'))));
@@ -270,7 +270,7 @@ test('speaks for the note on screen: the cut line goes when the note is emptied 
     expect((await eventOn(lead, 'reassigned')).card.reassignedFrom?.at(-1)?.note).toHaveLength(500);
     // The comment never travelled whole, so every word of it stays in the box.
     await page.locator('.q.dim', { hasText: 'Which lockfile wins?' }).click();
-    expect(await page.locator('.focus-card textarea').first().inputValue()).toBe(long);
+    expect(await page.locator('.focus-card textarea').last().inputValue()).toBe(long);
   } finally {
     kid.stop();
     lead.stop();
@@ -291,7 +291,7 @@ test('carries no note at all when the note is emptied, and keeps the comment', a
     await expect.poll(() => holder('empty-card')).toBe('claude:lead');
     expect((await inbox.detail('empty-card')).card.reassignedFrom?.at(-1)?.note).toBeUndefined();
     await page.locator('.q.dim', { hasText: 'Which lockfile wins?' }).click();
-    expect(await page.locator('.focus-card textarea').first().inputValue()).toBe(long);
+    expect(await page.locator('.focus-card textarea').last().inputValue()).toBe(long);
   } finally {
     kid.stop();
     lead.stop();
@@ -307,7 +307,7 @@ test('carries the comment in the box on screen when a revision turned the card i
     await inbox.open(page);
     await page.locator('.q', { hasText: 'Which lockfile wins?' }).click();
     // The person types on the drawn body, and a revision then brings the card's own HTML, whose page draws its own box.
-    await page.locator('.focus-card textarea').first().fill('An older note about the drawn body.');
+    await page.locator('.focus-card textarea').last().fill('An older note about the drawn body.');
     await inbox.agent.post({ id: 'flip-card', agent: 'claude:kid', title: 'Which lockfile wins?', html: '<p>Pick a lockfile.</p>', approvals: APPROVALS });
     await page.getByRole('button', { name: 'Show this card' }).click();
     const box = page.locator('.focus-card textarea').last();
@@ -338,7 +338,7 @@ test('forgets only the box the note came from, and keeps words typed in the othe
     // A card that was an HTML card keeps its comment in `draft:<id>:comment`, and the drawn form keeps the note's words in
     // the version draft: the hand-over sends the version draft's words and must leave the other box alone.
     await page.evaluate(() => localStorage.setItem('draft:two-box:comment', 'Words typed in the HTML box, never sent.'));
-    await page.locator('.focus-card textarea').first().fill('Keep the lockfile from the nightly branch.');
+    await page.locator('.focus-card textarea').last().fill('Keep the lockfile from the nightly branch.');
     await holdBack(page);
     await sendHandOver(page, 'Keep the lockfile from the nightly branch.');
     await expect.poll(async () => (await inbox.detail('two-box')).card.reassignedFrom?.at(-1)?.note).toBe('Keep the lockfile from the nightly branch.');
@@ -362,7 +362,7 @@ test('forgets only the comment once it travelled, and keeps the option the perso
     await page.locator('.q', { hasText: 'Which lockfile wins?' }).click();
     // The person picks an option, then types the comment the hand-over carries.
     await page.getByText('The nightly one', { exact: true }).click();
-    await page.locator('.focus-card textarea').first().fill('Keep the lockfile from the nightly branch.');
+    await page.locator('.focus-card textarea').last().fill('Keep the lockfile from the nightly branch.');
     await holdBack(page);
     const before = await page.evaluate(() => localStorage.getItem('draft:pick-card:1'));
     expect(before).toContain('The nightly one');
@@ -375,7 +375,7 @@ test('forgets only the comment once it travelled, and keeps the option the perso
     expect(kept).not.toContain('Keep the lockfile from the nightly branch.');
     // The card that reopens shows the pick and an empty box, so an answer now carries the pick as it always did.
     await page.locator('.q.dim', { hasText: 'Which lockfile wins?' }).click();
-    await expect(page.locator('.focus-card textarea').first()).toHaveValue('');
+    await expect(page.locator('.focus-card textarea').last()).toHaveValue('');
     // The pick the draft kept is the one the card draws as chosen.
     await expect(page.locator('.focus-card')).toContainText('Your answer');
     await expect(page.getByText('The nightly one', { exact: true })).toHaveCount(1);
@@ -394,7 +394,7 @@ test('leaves the typed comment where it is when the person empties the note', as
     await expect.poll(async () => (await inbox.detail('keep-card')).card.reassignedFrom?.at(-1)?.note).toBeUndefined();
     // The comment never travelled, so it stays in the box: the person chose to say nothing with the move.
     await page.locator('.q.dim', { hasText: 'Which lockfile wins?' }).click();
-    await expect(page.locator('.focus-card textarea').first()).toHaveValue('Keep the lockfile from the nightly branch.');
+    await expect(page.locator('.focus-card textarea').last()).toHaveValue('Keep the lockfile from the nightly branch.');
   } finally {
     kid.stop();
     lead.stop();

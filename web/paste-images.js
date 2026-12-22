@@ -194,6 +194,8 @@ function draftOf(el, currentCard) {
 function fieldOf(e, currentCard) {
   const el = e.target instanceof Element ? e.target.closest('textarea, input') : null;
   if (!el || (el.type && !['text', 'search', 'url', 'email', 'textarea'].includes(el.type))) return null;
+  // An approval's sentence goes into a pane as text, so it takes no image.
+  if (el.closest('.approval')) return null;
   const card = el.closest('.focus-card');
   const composer = el.closest('dialog.send-dialog');
   if (!card && !composer) return null;

@@ -21,7 +21,7 @@ test('the person approves one sentence beside an option, and the inbox sends tha
   await inbox.open(page);
   const first = page.locator('.approval').nth(0);
   const second = page.locator('.approval').nth(1);
-  await expect(first.locator('pre code')).toHaveText('Yes, push the tag v1.2.0.');
+  await expect(first.getByRole('textbox')).toHaveValue('Yes, push the tag v1.2.0.');
   await expect(first).toContainText('Push the tag');
   await expect(first.getByRole('link', { name: 'Open pane' })).toHaveAttribute('href', 'https://herdr.invalid/v1/pane/w6P:p2');
   await expect(first.locator('.approval-place')).toHaveText('Pane w6P:p2 · claude, release · tab login fix in workspace DevEx');
@@ -72,7 +72,7 @@ test('the person edits the sentence, sees what the agent asked for, and the pane
   await expect(field).toHaveValue(EDITED);
   await row.getByRole('button', { name: 'Approve' }).click();
   await page.getByRole('button', { name: 'Send answer' }).click();
-  await expect.poll(async () => (await inbox.state()).answers['edit']?.values).toEqual({ approval_0: EDITED, approval_0_asked: ASKED });
+  await expect.poll(async () => (await inbox.state()).answers['edit']?.values).toEqual({ approval_0: EDITED });
   expect(sent).toEqual([['w6P:p2', EDITED]]);
 
   // The sent approval shows what was typed, over what was asked, and takes no more edits.

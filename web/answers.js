@@ -377,9 +377,21 @@ export function answerValues(card, values) {
 /** The most characters an approval takes. The inbox enforces it, and the page counts to it. */
 export const APPROVAL_CHARS = 1000;
 
-/** One approval_<i> value per approval on the card: true for each the person turned on, false for the rest. */
-export function approvalValues(card, picks) {
-  return Object.fromEntries((card.approvals || []).map((_, i) => [`approval_${i}`, !!(picks && picks[i])]));
+/** The text in the field of approval `i`: the person's edit, or the agent's sentence. An edit counts only for the pane it
+ * was written for, so a revision that sends the approval elsewhere starts from the agent's words. */
+export function approvalEdit(card, i, edits) {
+  const a = card.approvals[i];
+  const edit = edits && edits[i];
+  return edit && edit.pane === a.pane && typeof edit.text === 'string' ? edit.text : a.text;
+}
+
+/** One approval_<i> value per approval on the card: true for each the person turned on as the agent wrote it, their own
+ * text for one they edited, and false for the rest. An emptied one approves nothing. */
+export function approvalValues(card, picks, edits) {
+  return Object.fromEntries((card.approvals || []).map((a, i) => {
+    const text = approvalEdit(card, i, edits);
+    return [`approval_${i}`, !!(picks && picks[i]) && !!text.trim() && (text === a.text || text)];
+  }));
 }
 
 /** The line under an approval that names its pane, and the agent and tab when herdr knew them. */
@@ -504,6 +516,9 @@ export function describe(card, a) {
     const list = [].concat(v);
     if (k === 'choice' && card.options) return list.map((x) => (card.options.find((o) => optionId(o) === x) || {}).label || x).join(', ');
     const ai = /^approval_(\d+)$/.exec(k);
+    // The approval itself shows both sentences of an edited one on the page, so the summary, which the terminal prints too,
+    // says neither.
+    if (ai && typeof v === 'string' && v && (card.approvals || a.approvalResults || (card.history || []).some((x) => x.approvals))) return `Approval ${Number(ai[1]) + 1}: Approved with your edit`;
     if (ai && card.approvals) { const ap = card.approvals[Number(ai[1])]; return v === true && ap ? `Approved: ${ap.label || ap.text}` : ''; }
     if (asked.length && QUESTION_FIELD.test(k)) return '';
     const f = (fields ??= fieldLabels(card.body))[k];
