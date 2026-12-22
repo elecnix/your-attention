@@ -122,3 +122,40 @@ test('a block whose text changes to a long line in place gets the button', async
   await blocks(page).locator('code').evaluate((el, text) => { el.firstChild!.nodeValue = text; }, LONG);
   await expect(wrapButton(blocks(page))).toBeVisible();
 });
+
+test('no line of a wrapped block runs under its two buttons, where nobody could scroll it out', async ({ page }) => {
+  const solid = 'x'.repeat(600);
+  await inbox.agent.post({ id: 'under', agent: 's-under', title: 'Under the buttons', priority: 'now', text: fence(solid),
+    body: `root = Card([c])\nc = CodeBlock("sh", ${JSON.stringify(solid)})` });
+  await inbox.open(page);
+  await inbox.openCard(page, 'Under the buttons');
+  await expect(blocks(page)).toHaveCount(2);
+  await wrapButton(blocks(page).first()).click();
+  for (const n of [0, 1]) {
+    const block = blocks(page).nth(n);
+    await expect(wrapButton(block)).toHaveAttribute('aria-pressed', 'true');
+    const covered = await block.evaluate((el) => {
+      const text = document.createRange();
+      text.selectNodeContents(el.querySelector('code')!);
+      const lines = [...text.getClientRects()];
+      return [...el.querySelectorAll('button')].filter((b) => {
+        const r = b.getBoundingClientRect();
+        return lines.some((l) => l.left < r.right && l.right > r.left && l.top < r.bottom && l.bottom > r.top);
+      }).length;
+    });
+    expect(covered).toBe(0);
+  }
+});
+
+test('a short block does not inherit the button of the card that was open before it', async ({ page }) => {
+  await inbox.agent.post({ id: 'was-long', agent: 's-was-long', title: 'Long before', priority: 'now', text: fence(LONG) });
+  await inbox.agent.post({ id: 'is-short', agent: 's-is-short', title: 'Short after', priority: 'now', text: fence('npm test') });
+  await inbox.open(page);
+  await inbox.openCard(page, 'Long before');
+  await expect(wrapButton(blocks(page))).toBeVisible();
+  await inbox.openCard(page, 'Short after');
+  await expect(blocks(page)).toContainText('npm test');
+  await expect(wrapButton(blocks(page))).toHaveCount(0);
+  await inbox.openCard(page, 'Long before');
+  await expect(wrapButton(blocks(page))).toHaveCount(1);
+});

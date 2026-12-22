@@ -42,7 +42,7 @@ function mark(block) {
   const copy = block.querySelector(BUTTON);
   if (!copy) return;
   block.dataset.overflowed = '';
-  copy.before(wrapButton());
+  if (!block.querySelector('.wrap-button')) copy.before(wrapButton());
 }
 
 let installed = false;
@@ -51,30 +51,38 @@ export function installWrap() {
   if (installed) return;
   installed = true;
   show();
-  // Another tab of this browser changed the choice.
-  window.addEventListener('storage', (e) => { if (e.key === WRAP_KEY) { wrapping = store.get(WRAP_KEY) === true; show(); } });
   // The observer reports a block once it has a layout, then each time its width changes, before the browser paints.
   // Every width is read before any button goes in, so many blocks cost one layout.
   const sizes = new ResizeObserver((entries) => {
-    const blocks = [];
+    const over = [];
+    const fits = [];
     for (const { target } of entries) {
       const block = target.closest(BLOCK);
       if (!target.isConnected || !block || 'overflowed' in block.dataset) sizes.unobserve(target);
-      else if (target.scrollWidth > target.clientWidth) blocks.push(block);
+      else (target.scrollWidth > target.clientWidth ? over : fits).push(block);
     }
-    blocks.forEach(mark);
+    over.forEach(mark);
+    for (const block of fits) block.querySelector('.wrap-button')?.remove();
   });
+  // New text makes a new block, even in the same element: React draws the next card's code in the element of the last
+  // one. The mark goes, and the button waits for the measure, so it keeps the focus when the new text overflows too.
+  const measure = (el) => {
+    const block = el.closest(BLOCK);
+    if (block) delete block.dataset.overflowed;
+    sizes.unobserve(el);
+    sizes.observe(el);
+  };
   const watch = (root) => {
-    if (root.matches(SCROLLER)) sizes.observe(root);
-    for (const el of root.querySelectorAll(SCROLLER)) sizes.observe(el);
+    if (root.matches(SCROLLER)) measure(root);
+    for (const el of root.querySelectorAll(SCROLLER)) measure(el);
   };
   watch(document.body);
   new MutationObserver((records) => {
     for (const r of records) {
       for (const n of r.addedNodes) if (n.nodeType === 1) watch(n);
-      // New text in a block can run past the edge while the block keeps its size, so the block is measured afresh.
+      // New text can run past the edge while the block keeps its size, so no resize would report it.
       const el = (r.target.nodeType === 1 ? r.target : r.target.parentElement)?.closest(SCROLLER);
-      if (el) { sizes.unobserve(el); sizes.observe(el); }
+      if (el) measure(el);
     }
   }).observe(document.body, { childList: true, characterData: true, subtree: true });
 }
