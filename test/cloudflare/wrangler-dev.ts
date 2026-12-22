@@ -25,6 +25,18 @@ export const freePort = (): Promise<number> => new Promise((r) => {
 export const bearer = (base: string, token: string) => (method: string, route: string, body?: unknown): Promise<Response> =>
   fetch(`${base}${route}`, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-your-attention': '1' }, body: body === undefined ? undefined : JSON.stringify(body) });
 
+/** Whether a process has ended, by itself or by a signal, which leaves its exitCode null. */
+const ended = (p: ChildProcess): boolean => p.exitCode !== null || p.signalCode !== null;
+
+/** Wait until wrangler says it is ready, and fail at once when its process has ended. */
+export async function untilReady(dev: ChildProcess, output: () => string): Promise<void> {
+  const end = Date.now() + 90_000;
+  while (!/Ready on/.test(output())) {
+    if (Date.now() > end || ended(dev)) throw new Error(`wrangler dev did not start:\n${output()}`);
+    await new Promise((r) => setTimeout(r, 300));
+  }
+}
+
 /** The hosted build on wrangler dev, on the storage folder it is given, once it answers. `stop` waits for it to exit, so
  * another one can start on the same storage. */
 export async function startHosted(persist: string): Promise<{ base: string; stop: () => Promise<void> }> {
@@ -34,18 +46,16 @@ export async function startHosted(persist: string): Promise<{ base: string; stop
   dev.stdout?.on('data', (d) => { out += String(d); });
   dev.stderr?.on('data', (d) => { out += String(d); });
   const stop = async (): Promise<void> => {
-    if (dev.exitCode !== null || dev.signalCode !== null) return;
+    if (ended(dev)) return;
     const gone = new Promise((r) => dev.once('exit', r));
     dev.kill();
     await gone;
   };
-  const end = Date.now() + 90_000;
-  while (!/Ready on/.test(out)) {
-    if (Date.now() > end || dev.exitCode !== null) {
-      await stop();
-      throw new Error(`wrangler dev did not start:\n${out}`);
-    }
-    await new Promise((r) => setTimeout(r, 300));
+  try {
+    await untilReady(dev, () => out);
+  } catch (e) {
+    await stop();
+    throw e;
   }
   return { base: `http://127.0.0.1:${port}`, stop };
 }
