@@ -686,6 +686,10 @@ export const readsSomething = (c: NewCard): boolean =>
   || (Array.isArray(c.options) ? c.options : []).some((o: { label?: unknown } | null) => typeof o?.label === 'string' && o.label.trim() !== '')
   || (c.attachments?.length ?? 0) > 0 || (c.approvals?.length ?? 0) > 0;
 
+/** Why the inbox refuses a token the deployment chose, or undefined when it takes it. */
+export const tokenError = (secret: unknown): string | undefined =>
+  typeof secret === 'string' && /^[0-9a-f]{12}\.[0-9a-f]{64}$/.test(secret) ? undefined : 'a token is 12 hex digits, a dot, and 64 hex digits';
+
 export class Inbox {
   private readonly store: Storage;
   /** The same storage, as the live index that also records its earliest clock. */
@@ -839,8 +843,9 @@ export class Inbox {
 
   /** Store a token whose secret the deployment chose, such as an owner token set as a Worker secret. */
   async adoptToken(secret: string, name: string, role: Role): Promise<Token> {
-    const id = secret.split('.')[0] ?? '';
-    if (!/^[0-9a-f]{12}$/.test(id) || !/^[0-9a-f]{12}\.[0-9a-f]{64}$/.test(secret)) throw new InboxError(400, 'a token is 12 hex digits, a dot, and 64 hex digits');
+    const error = tokenError(secret);
+    if (error) throw new InboxError(400, error);
+    const id = secret.slice(0, 12);
     const token: Token = { id, hash: await sha256(secret), name, role, createdAt: this.now() };
     this.store.put('tokens', id, token);
     return token;

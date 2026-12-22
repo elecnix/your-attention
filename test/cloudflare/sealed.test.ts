@@ -114,29 +114,47 @@ describe('an inbox created with its key', () => {
     assert.equal(state.status, 200, 'the unlock token of the creation still opens the PIN gate');
   });
 
-  it('is refused without a key on the hosted service, and stores nothing', async () => {
-    const rt = runtime({ MODE: 'hosted' });
-    const obj = rt.make();
-    const before = dump(rt);
-    const refused = await call(obj, 'POST', '/_init', undefined, { usage: { invite: '0123456789abcdef' } });
-    assert.equal(refused.status, 400);
-    assert.deepEqual(await refused.json(), { error: 'key must be 43 characters of base64url' });
-    assert.equal(dump(rt), before, 'no owner token, usage row or PIN key was written');
-    assert.equal(((await (await call(obj, 'GET', '/v1/info')).json()) as { sealed: boolean }).sealed, false);
-    assert.equal((await call(obj, 'POST', '/_init', undefined, { key: newKey() })).status, 200, 'the same object takes a creation with a key');
-    // In single mode, an inbox of one person's own deployment is created without a key.
-    assert.equal((await call(runtime({ MODE: 'single' }).make(), 'POST', '/_init', undefined, {})).status, 200);
-  });
-
-  it('is never created twice, nor with a key of the wrong form', async () => {
-    const obj = runtime().make();
-    const refused = await call(obj, 'POST', '/_init', undefined, { key: 'short' });
-    assert.equal(refused.status, 400);
-    assert.deepEqual(await refused.json(), { error: 'key must be 43 characters of base64url' });
+  it('takes no key in single mode, where one person runs their own deployment', async () => {
+    const obj = runtime({ MODE: 'single' }).make();
+    assert.equal((await call(obj, 'POST', '/_init', undefined, {})).status, 200);
     assert.equal((await info(obj)).sealed, false);
-    assert.equal((await call(obj, 'POST', '/_init', undefined, { key: newKey() })).status, 200);
-    assert.equal((await call(obj, 'POST', '/_init', undefined, { key: newKey() })).status, 409);
   });
+});
+
+describe('a refused creation writes nothing', () => {
+  const usage = { invite: '0123456789abcdef' };
+  const badPin = { key: 'x', salt: 'y', iterations: 1 };
+  const badOwner = 'a'.repeat(64);
+  // Every refusal of `_init`, one row each. A new refusal is a new row.
+  const refusals: { why: string; body: () => Record<string, unknown>; status: number; error: RegExp; mode?: string; created?: true }[] = [
+    { why: 'no key on the hosted service', body: () => ({ usage }), status: 400, error: /^key must be 43 characters of base64url$/ },
+    { why: 'a key of the wrong form', body: () => ({ usage, key: 'short' }), status: 400, error: /^key must be 43 characters of base64url$/ },
+    { why: 'a key of the wrong form in single mode', body: () => ({ usage, key: 'short' }), status: 400, error: /^key must be 43 characters of base64url$/, mode: 'single' },
+    { why: 'a PIN key it cannot check', body: () => ({ usage, key: newKey(), pin: badPin }), status: 400, error: /^pin: key must be/ },
+    { why: 'a PIN key it cannot check in single mode', body: () => ({ usage, pin: badPin }), status: 400, error: /^pin: key must be/, mode: 'single' },
+    { why: 'an owner token of the wrong form', body: () => ({ usage, key: newKey(), ownerToken: badOwner }), status: 500, error: /OWNER_TOKEN.*12 hex digits/ },
+    { why: 'an owner token of the wrong form in single mode', body: () => ({ usage, ownerToken: badOwner }), status: 500, error: /OWNER_TOKEN.*12 hex digits/, mode: 'single' },
+    { why: 'an inbox created already', body: () => ({ usage: { invite: 'fedcba9876543210' }, key: newKey() }), status: 409, error: /sealed already/, created: true },
+  ];
+  for (const { why, body, status, error, mode = 'hosted', created } of refusals) {
+    it(`refuses ${why}`, async () => {
+      const rt = runtime({ MODE: mode });
+      const obj = rt.make();
+      const good = async () => call(obj, 'POST', '/_init', undefined, { usage, key: newKey(), pin: await newPinKey('2468') });
+      if (created) assert.equal((await good()).status, 200);
+      const before = dump(rt);
+      const refused = await call(obj, 'POST', '/_init', undefined, body());
+      assert.equal(refused.status, status);
+      assert.match(((await refused.json()) as { error: string }).error, error);
+      assert.equal(dump(rt), before, 'the refusal wrote to storage');
+      assert.equal((await info(obj)).sealed, created === true);
+      // The object still answers a correct creation as it would have without the refused one.
+      const next = await good();
+      assert.equal(next.status, created ? 409 : 200);
+      if (!created) assert.match(((await next.json()) as { owner: string }).owner, /^[0-9a-f]{12}\./);
+      assert.equal((await info(obj)).sealed, true);
+    });
+  }
 });
 
 describe('a sealed hosted inbox', () => {

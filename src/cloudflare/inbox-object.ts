@@ -3,7 +3,7 @@
 // object rebuilds each connection from the socket's attachment when it wakes.
 import { COOKIE, createHandler, originParam } from '../core/http.ts';
 import { workerBuild } from './build.ts';
-import { Inbox, connectionOrigin, validSeries } from '../core/inbox.ts';
+import { Inbox, connectionOrigin, tokenError, validSeries } from '../core/inbox.ts';
 import { pinKeyError, type PinKey } from '../core/pin.ts';
 import { agentSocket, frameBudget, pageSocket, type AgentSocket } from '../core/socket.ts';
 import { spawnerSocket, type SpawnerSocket } from '../core/spawners.ts';
@@ -451,27 +451,23 @@ export class InboxObject {
     if (url.pathname === '/_init') {
       // The Worker calls this once per inbox. The object is never reachable from outside without the Worker.
       const { ownerToken, usage, key, pin, neverAsk } = (await req.json()) as { ownerToken?: string; usage?: { invite?: string }; key?: unknown; pin?: PinKey; neverAsk?: boolean };
-      // A hosted inbox is created with its key, and seals before it writes anything else, so each row
-      // it writes from here on is sealed. The object requires the key itself, whatever its caller
-      // checked. Single mode sends no key.
-      if (key !== undefined || this.env.MODE === 'hosted') {
-        const parsed = parseInboxKey(key);
-        if (!parsed) return Response.json({ error: INBOX_KEY_ERROR }, { status: 400 });
-        if (!(await this.sealWith(parsed))) return Response.json({ error: 'this inbox is sealed already' }, { status: 409 });
-      }
+      // Every refusal comes before the first write, the seal included, so a refused creation leaves
+      // nothing behind and the next correct one succeeds. The object checks each value itself, whatever
+      // its caller checked. A hosted inbox needs its key. Single mode sends none.
+      const pinError = pin === undefined ? undefined : pinKeyError(pin, this.inbox.pin.iterations);
+      if (pinError) return Response.json({ error: `pin: ${pinError}` }, { status: 400 });
+      const ownerError = ownerToken ? tokenError(ownerToken) : undefined;
+      if (ownerError) return Response.json({ error: `the OWNER_TOKEN secret is wrong: ${ownerError}` }, { status: 500 });
+      const sealKey = parseInboxKey(key);
+      if (!sealKey && (key !== undefined || this.env.MODE === 'hosted')) return Response.json({ error: INBOX_KEY_ERROR }, { status: 400 });
+      // The seal is the first write, so each row written from here on is sealed.
+      if (sealKey && !(await this.sealWith(sealKey))) return Response.json({ error: 'this inbox is sealed already' }, { status: 409 });
       // A hosted inbox learns its invite id here.
       if (usage) this.inbox.usage.update({ invite: String(usage.invite ?? '') });
       if (ownerToken) {
-        try {
-          if (!(await this.inbox.authenticate(ownerToken))) await this.inbox.adoptToken(ownerToken, 'owner from the deployment', 'owner');
-        } catch (e) {
-          return Response.json({ error: `the OWNER_TOKEN secret is wrong: ${(e as Error).message}` }, { status: 500 });
-        }
+        if (!(await this.inbox.authenticate(ownerToken))) await this.inbox.adoptToken(ownerToken, 'owner from the deployment', 'owner');
         return Response.json({ ok: true });
       }
-      // The Worker checked the key's form already. A key the object refuses creates no inbox.
-      const pinError = pin === undefined ? undefined : pinKeyError(pin, this.inbox.pin.iterations);
-      if (pinError) return Response.json({ error: `pin: ${pinError}` }, { status: 400 });
       const { token, secret } = await this.inbox.createToken('owner of this hosted inbox', 'owner');
       // The landing page set the PIN as it created the inbox, and the tab it opens in starts unlocked.
       if (neverAsk === true) this.inbox.pin.setNeverAsk(true);
