@@ -921,10 +921,11 @@
   .copy-button[data-copied="Copied"], .openui-code-block-copy-button[data-copied="Copied"] { color: var(--ok); }
   .copy-button[data-copied="Copy failed"], .openui-code-block-copy-button[data-copied="Copy failed"] { color: var(--bad); }
   @media (prefers-reduced-motion: reduce) { .copy-button, .wrap-button, .openui-code-block-copy-button { transition: none; } }
-  /* Wrap lines sits at the left of Copy, as wide as Copy at rest: OpenUI's own is 32px. While Copy shows a word, web/copy.js
-     gives its width. web/wrap.js puts the button on a block that overflows and marks the block. */
-  .wrap-button { justify-content: center; width: 26px; right: calc(10px + var(--copy-width, 26px)); }
-  .openui-code-block-wrapper > .wrap-button { width: 32px; right: calc(10px + var(--copy-width, 32px)); }
+  /* Wrap lines sits at the left of Copy, as wide as Copy: OpenUI's own is 32px. Copy's word floats over it here, from
+     web/copy.js, so neither button moves over the code. web/wrap.js puts the button on a block that overflows and marks the block. */
+  .wrap-button { justify-content: center; width: 26px; right: 36px; }
+  .openui-code-block-wrapper > .wrap-button { width: 32px; right: 42px; }
+  .wrap-button + [data-copied]::before { content: none; }
   .wrap-button[aria-pressed="true"] { color: var(--accent); }
   /* The code block sets white-space inline, so wrapping it needs !important. */
   [data-wrap-lines] [data-overflowed] :is(pre, .openui-code-block-syntax-highlighter, code) { white-space: pre-wrap !important; overflow-wrap: anywhere; }

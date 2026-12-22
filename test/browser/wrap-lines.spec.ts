@@ -101,16 +101,22 @@ test('a block that starts to overflow when its column narrows gets the button, a
   await expect(wrapButton(blocks(page))).toBeVisible();
 });
 
-test('a longer Copy button, while it says Copied, never covers Wrap lines', async ({ page, context }) => {
+test('Copied shows over the Copy button, above the block, and neither button moves', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: inbox.server.url });
   await openMixed(page, 'copied');
   for (const n of [0, 2]) {
     const block = blocks(page).nth(n);
+    const places = async (copy: Locator) => [await wrapButton(block).boundingBox(), await copy.boundingBox()];
+    const before = await places(copyButton(block));
     await copyButton(block).click();
     const copied = block.getByRole('button', { name: 'Copied', exact: true });
     await expect(copied).toBeVisible();
-    const [w, c] = [(await wrapButton(block).boundingBox())!, (await copied.boundingBox())!];
-    expect(w.x + w.width).toBeLessThanOrEqual(c.x);
+    expect(await places(copied)).toEqual(before);
+    const note = page.locator('.copy-toast[data-show]');
+    await expect(note).toHaveText('Copied');
+    const [t, b] = [(await note.boundingBox())!, (await block.boundingBox())!];
+    expect(t.y + t.height).toBeLessThanOrEqual(b.y + 0.5);
+    await expect(note).toHaveCount(0);
   }
 });
 
@@ -123,10 +129,26 @@ test('a block whose text changes to a long line in place gets the button', async
   await expect(wrapButton(blocks(page))).toBeVisible();
 });
 
-test('no line of a wrapped block runs under its two buttons, where nobody could scroll it out', async ({ page }) => {
+/** How many of the block's buttons cover a line of its code. */
+const covering = (block: Locator) => block.evaluate((el) => {
+  const text = document.createRange();
+  text.selectNodeContents(el.querySelector('code')!);
+  const lines = [...text.getClientRects()];
+  return [...el.querySelectorAll('button')].filter((b) => {
+    const r = b.getBoundingClientRect();
+    return lines.some((l) => l.left < r.right && l.right > r.left && l.top < r.bottom && l.bottom > r.top);
+  }).length;
+});
+
+test('no line of a wrapped block runs under its two buttons, at rest or while Copy says how the copy went', async ({ page }) => {
   const solid = 'x'.repeat(600);
   await inbox.agent.post({ id: 'under', agent: 's-under', title: 'Under the buttons', priority: 'now', text: fence(solid),
     body: `root = Card([c])\nc = CodeBlock("sh", ${JSON.stringify(solid)})` });
+  // The page copies through the clipboard, then through a command, so a copy fails once both refuse.
+  await page.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, 'clipboard', { get: () => undefined, configurable: true });
+    document.execCommand = () => !(window as { copyFails?: boolean }).copyFails;
+  });
   await inbox.open(page);
   await inbox.openCard(page, 'Under the buttons');
   await expect(blocks(page)).toHaveCount(2);
@@ -134,16 +156,16 @@ test('no line of a wrapped block runs under its two buttons, where nobody could 
   for (const n of [0, 1]) {
     const block = blocks(page).nth(n);
     await expect(wrapButton(block)).toHaveAttribute('aria-pressed', 'true');
-    const covered = await block.evaluate((el) => {
-      const text = document.createRange();
-      text.selectNodeContents(el.querySelector('code')!);
-      const lines = [...text.getClientRects()];
-      return [...el.querySelectorAll('button')].filter((b) => {
-        const r = b.getBoundingClientRect();
-        return lines.some((l) => l.left < r.right && l.right > r.left && l.top < r.bottom && l.bottom > r.top);
-      }).length;
-    });
-    expect(covered).toBe(0);
+    expect(await covering(block)).toBe(0);
+    const height = (await block.boundingBox())!.height;
+    for (const [copyFails, word] of [[false, 'Copied'], [true, 'Copy failed']] as const) {
+      await page.evaluate((v) => { (window as { copyFails?: boolean }).copyFails = v; }, copyFails);
+      await copyButton(block).click();
+      await expect(block.getByRole('button', { name: word, exact: true })).toBeVisible();
+      expect(await covering(block), `while Copy reads ${word}`).toBe(0);
+      expect((await block.boundingBox())!.height).toBe(height);
+      await expect(copyButton(block)).toBeVisible();
+    }
   }
 });
 
@@ -158,4 +180,25 @@ test('a short block does not inherit the button of the card that was open before
   await expect(wrapButton(blocks(page))).toHaveCount(0);
   await inbox.openCard(page, 'Long before');
   await expect(wrapButton(blocks(page))).toHaveCount(1);
+});
+
+test('in a block without Wrap lines, Copied still shows inside the Copy button, with no note', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: inbox.server.url });
+  await openMixed(page, 'inside');
+  const word = (copy: Locator) => copy.evaluate((el) => getComputedStyle(el, '::before').content);
+  const short = blocks(page).nth(1);
+  const width = (await copyButton(short).boundingBox())!.width;
+  await copyButton(short).click();
+  const copied = short.getByRole('button', { name: 'Copied', exact: true });
+  await expect(copied).toBeVisible();
+  expect(await word(copied)).toBe('"Copied"');
+  expect((await copied.boundingBox())!.width).toBeGreaterThan(width);
+  await expect(page.locator('.copy-toast[data-show]')).toHaveCount(0);
+  // Beside Wrap lines the note says it, so the button holds no word.
+  for (const n of [0, 2]) {
+    await copyButton(blocks(page).nth(n)).click();
+    const beside = blocks(page).nth(n).getByRole('button', { name: 'Copied', exact: true });
+    await expect(beside).toBeVisible();
+    expect(await word(beside)).toBe('none');
+  }
 });

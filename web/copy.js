@@ -32,7 +32,8 @@ export async function copyText(text) {
 
 const timers = new WeakMap();
 let toast = null;
-/** The word over inline code, at the code. It floats on the page, since the code may clip what overflows it. */
+/** The word over inline code, or over a Copy button with Wrap lines beside it. It floats on the page, since the code may
+ * clip what overflows it. */
 function showToast(el, word) {
   const r = el.getBoundingClientRect();
   toast.textContent = word;
@@ -43,24 +44,20 @@ function showToast(el, word) {
   toast.owner = el;
 }
 
-/** Keep Wrap lines, from web/wrap.js, clear of a Copy button that its word just made wider or narrower. */
-function besideCopy(copy) {
-  const wrap = copy.parentElement?.querySelector(':scope > .wrap-button');
-  if (wrap) wrap.style.setProperty('--copy-width', `${copy.offsetWidth}px`);
-}
-
-/** Show "Copied", or "Copy failed", on the element for a moment. A button says it in its accessible name too. */
+/** Show "Copied", or "Copy failed", on the element for a moment. A button says it in its accessible name too. A Copy
+ * button beside Wrap lines keeps its width, since a wider one would push Wrap lines over the code. */
 function feedback(el, ok) {
   const word = ok ? 'Copied' : 'Copy failed';
   const button = el.matches(BUTTON);
+  const floats = !button || !!el.parentElement?.querySelector(':scope > .wrap-button');
   clearTimeout(timers.get(el));
   el.dataset.copied = word;
-  if (button) { el.setAttribute('aria-label', word); besideCopy(el); }
-  else showToast(el, word);
+  if (button) el.setAttribute('aria-label', word);
+  if (floats) showToast(el, word);
   timers.set(el, setTimeout(() => {
     delete el.dataset.copied;
-    if (button) { el.setAttribute('aria-label', 'Copy'); besideCopy(el); }
-    else if (toast && toast.owner === el) { delete toast.dataset.show; toast.textContent = ''; }
+    if (button) el.setAttribute('aria-label', 'Copy');
+    if (toast && toast.owner === el) { delete toast.dataset.show; toast.textContent = ''; }
   }, FEEDBACK_MS));
 }
 
