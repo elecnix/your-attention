@@ -9,7 +9,7 @@ const KEY = 'K'.repeat(43);
 const INVITE = 'i'.repeat(32);
 
 /** An inbox on a clock the test moves: it forgets the key ten seconds after its last request, as the platform's eviction does. */
-function world(opts: { evicts?: boolean; cap?: number } = {}) {
+function world(opts: { evicts?: boolean; cap?: number; ignoresKey?: boolean } = {}) {
   let clock = 0;
   const log: string[] = [];
   const seen: { method: string; path: string; id: string | null; auth: string | null; body: string; at: number }[] = [];
@@ -23,7 +23,9 @@ function world(opts: { evicts?: boolean; cap?: number } = {}) {
     seen.push({ method, path: url.pathname, id: headers.get('x-measure-id'), auth: headers.get('authorization'), body, at: clock });
     if (url.pathname === '/new') {
       const id = `${inboxes.size}`.padStart(32, '0');
-      inboxes.set(id, { sealed: false, open: true, last: clock, cards: new Set(), answered: new Set() });
+      const { key } = JSON.parse(body) as { key?: string };
+      if (key !== KEY && !opts.ignoresKey) return json(400, { error: 'key must be 43 characters of base64url' });
+      inboxes.set(id, { sealed: !opts.ignoresKey, open: true, last: clock, cards: new Set(), answered: new Set() });
       return json(201, { url: `https://staging.example/i/${id}/`, login: `https://staging.example/i/${id}/#token=owner-${id}` });
     }
     const m = /^\/i\/(\d{32})\/(v1\/.*)$/.exec(url.pathname)!;
@@ -32,7 +34,7 @@ function world(opts: { evicts?: boolean; cap?: number } = {}) {
     box.last = clock;
     const route = `${method} /${m[2]!.split('?')[0]}`;
     if (route === 'GET /v1/info') return json(200, { sealed: box.sealed, locked: box.sealed && !box.open });
-    if (route === 'POST /v1/key') { box.sealed = true; box.open = true; return json(204); }
+    if (route === 'POST /v1/key') { box.sealed = true; return json(204); }
     if (route === 'POST /v1/key/open') { if (JSON.parse(body).key !== KEY) return json(403); box.open = true; return json(204); }
     if (box.sealed && !box.open) return json(428, { need: 'key' });
     if (route === 'POST /v1/cards') {
@@ -51,10 +53,27 @@ function world(opts: { evicts?: boolean; cap?: number } = {}) {
 }
 const options: Options = { base: 'https://staging.example', invite: INVITE, key: KEY, cards: 40, reps: 2, idleMs: 12000 };
 
+describe('creating an inbox', () => {
+  it('sends the key with the invite, and never prints it', async () => {
+    const w = world();
+    await createInbox(w.deps, options, 'sealed');
+    assert.deepEqual(JSON.parse(w.seen[0]!.body), { invite: INVITE, key: KEY });
+    assert.ok([...w.inboxes.values()][0]!.sealed);
+  });
+  it('seals through POST /v1/key only on a ref whose POST /new ignores the key', async () => {
+    for (const ignoresKey of [true, false]) {
+      const w = world({ ignoresKey });
+      await createInbox(w.deps, options, 'sealed');
+      assert.ok([...w.inboxes.values()][0]!.sealed);
+      assert.equal(w.seen.filter((r) => r.path.endsWith('/v1/key')).length, ignoresKey ? 1 : 0);
+    }
+  });
+});
+
 describe('seeding', () => {
   it('posts every card and answers every other one', async () => {
     const w = world();
-    const inbox = await createInbox(w.deps, options, 'plain');
+    const inbox = await createInbox(w.deps, options, 'seeded');
     await seed(inbox, w.deps, 40);
     const box = [...w.inboxes.values()][0]!;
     assert.equal(box.cards.size, 40);
@@ -68,8 +87,7 @@ describe('measuring at the hosted card ceiling', () => {
     const opts: Options = { base: 'https://staging.example', invite: INVITE, key: KEY, idleMs: 12000 };
     const sealed = await createInbox(w.deps, opts, 'sealed');
     await seed(sealed, w.deps, CARDS);
-    assert.equal((await sealed.call('POST', '/v1/key', { key: KEY })).status, 204);
-    await measure(sealed, w.deps, opts, true);
+    await measure(sealed, w.deps, opts);
     const refused = [...sealed.ids.values()].filter((x) => x.status >= 300);
     assert.deepEqual(refused, []);
     assert.equal([...w.inboxes.values()][0]!.cards.size, HOSTED_SHOWN_CARDS, 'the last measured post fills the inbox to its ceiling');
@@ -81,8 +99,7 @@ describe('the ids an inbox sent', () => {
     const w = world();
     const sealed = await createInbox(w.deps, options, 'sealed');
     await seed(sealed, w.deps, 6);
-    assert.equal((await sealed.call('POST', '/v1/key', { key: KEY })).status, 204);
-    await measure(sealed, w.deps, options, true);
+    await measure(sealed, w.deps, options);
     const ids = w.seen.filter((r) => r.id !== null).map((r) => r.id!);
     assert.ok(ids.some((id) => /^sealed-open-state-\d$/.test(id)), 'the run sent an open named for its operation');
     for (const id of ids) assert.ok(sealed.sent.has(id), `${id} is among the ids the inbox sent`);
@@ -94,8 +111,7 @@ describe('measuring a sealed inbox', () => {
     const w = world();
     const sealed = await createInbox(w.deps, options, 'sealed');
     await seed(sealed, w.deps, 40);
-    assert.equal((await sealed.call('POST', '/v1/key', { key: KEY })).status, 204);
-    await measure(sealed, w.deps, options, true);
+    await measure(sealed, w.deps, options);
     return { w, sealed };
   }
   it('times each operation the stated number of times, and each request after a lock sees the platform answer, never a 428', async () => {
@@ -158,26 +174,11 @@ describe('measuring a sealed inbox', () => {
   it('fails closed when the inbox never says it is locked', async () => {
     const w = world({ evicts: false });
     const sealed = await createInbox(w.deps, options, 'sealed');
-    await sealed.call('POST', '/v1/key', { key: KEY });
-    await assert.rejects(measure(sealed, w.deps, options, true), /never said "locked": true/);
+    await assert.rejects(measure(sealed, w.deps, options), /never said "locked": true/);
   });
   it('writes the key and the tokens into no log line', async () => {
     const { w } = await run();
     const text = w.log.join('\n');
     assert.ok(!text.includes(KEY) && !text.includes(INVITE) && !/owner-0/.test(text));
-  });
-});
-
-describe('measuring an inbox that is not sealed', () => {
-  it('times the four operations that need no key, and never sends a key', async () => {
-    const w = world();
-    const plain = await createInbox(w.deps, options, 'plain');
-    await seed(plain, w.deps, 40);
-    await measure(plain, w.deps, options, false);
-    const samples = [...plain.ids.values()];
-    assert.deepEqual([...new Set(samples.map((s) => s.op))], ['state', 'post', 'answer', 'search']);
-    for (const op of ['state', 'post', 'answer', 'search']) assert.equal(samples.filter((s) => s.op === op).length, 2, op);
-    assert.ok(samples.every((s) => s.status < 300), JSON.stringify(samples.filter((s) => s.status >= 300)));
-    assert.ok(!w.seen.some((r) => r.path.includes('/v1/key')));
   });
 });
