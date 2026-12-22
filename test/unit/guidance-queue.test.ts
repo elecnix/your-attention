@@ -255,14 +255,22 @@ describe('a high update', () => {
     assert.equal(got.guidance, undefined, 'the agent already heard the newest version');
   });
 
-  it('says in its outcome when the other agents get it', async () => {
-    const s = setup();
-    s.connect('claude:s1');
-    s.connect('claude:s2');
-    const base = s.inbox.guidance().text;
-    const card = s.inbox.proposeGuidance([{ old: base.split('\n')[0]!, new: `${base.split('\n')[0]}\nOne more.` }], 'Adds a rule.', { caller: agent, agent: 'proposer' });
-    await s.inbox.answer(card.id, { values: { choice: 'approve', agents: ['claude:s1'], wake: true }, by: owner });
-    assert.equal(s.inbox.getCard(card.id).closed?.outcome, `Sent guidance version ${s.inbox.guidance().version} to 1 agent now. The others get it with their next message.`);
+  it('says in its outcome when each agent it did not reach gets it', async () => {
+    const outcome = async (agents: string[]): Promise<string | undefined> => {
+      const s = setup();
+      s.connect('claude:s1');
+      s.connect('claude:s2');
+      const base = s.inbox.guidance().text;
+      const card = s.inbox.proposeGuidance([{ old: base.split('\n')[0]!, new: `${base.split('\n')[0]}\nOne more.` }], 'Adds a rule.', { caller: agent, agent: 'proposer' });
+      await s.inbox.answer(card.id, { values: { choice: 'approve', agents, wake: true }, by: owner });
+      return s.inbox.getCard(card.id).closed?.outcome?.replace(/^Sent guidance version \d+ to /, '');
+    };
+    const offline = 'The agents that were offline get it when they reconnect, or with their next message.';
+    const left = 'The agents you left out get it with their next message.';
+    assert.equal(await outcome(['claude:s1', 'claude:s2']), '2 agents now.');
+    assert.equal(await outcome(['claude:s1']), `1 agent now. ${left}`);
+    assert.equal(await outcome(['claude:s1', 'claude:s2', 'claude:away']), `2 agents now. ${offline}`);
+    assert.equal(await outcome(['claude:s1', 'claude:away']), `1 agent now. ${offline} ${left}`);
   });
 });
 

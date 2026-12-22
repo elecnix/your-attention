@@ -3132,7 +3132,10 @@ export class Inbox {
       else queue(agent);
     }
     const sent = heard.size;
-    const rest = known.size > sent ? ' The others get it with their next message.' : '';
+    // A picked agent that was away fetches the update when its client reconnects, or reads it in its next message when
+    // its session has restarted. One the person left out only ever reads it in a message.
+    const unheard = [...known].filter((agent) => !heard.has(agent));
+    const rest = `${unheard.some(named) ? ' The agents that were offline get it when they reconnect, or with their next message.' : ''}${unheard.every(named) ? '' : ' The agents you left out get it with their next message.'}`;
     return `Sent guidance version ${guidance.version} to ${sent} agent${sent === 1 ? '' : 's'} now.${rest}${byHand}`;
   }
 
