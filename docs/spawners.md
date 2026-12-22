@@ -82,7 +82,7 @@ node examples/spawner/spawner.ts pair <inbox address> --hosts <host>
 node examples/spawner/spawner.ts run
 ```
 
-Approve the pairing card that the first command posts. The second keeps the connection open, so leave it running.
+Approve the pairing card that the first command posts. The second keeps the connection open, so leave it running. A machine whose spawner serves other machines too needs a second one for `focus`: set `YOUR_ATTENTION_SPAWNER_HOME` to another folder for both commands, or the new pairing replaces the first.
 
 ### Which spawner serves a card
 

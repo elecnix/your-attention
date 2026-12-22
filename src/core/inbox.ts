@@ -1154,11 +1154,13 @@ export class Inbox {
     const result = await this.spawners.focus(host, target.machine, link);
     if (result.state === 'failed') throw new InboxError(502, `The spawner on ${host} could not open that session: ${result.reason}`);
     if (result.state === 'silent') throw new InboxError(504, `The spawner on ${host} did not answer within 5 seconds, so the session may not have opened.`);
-    if (result.state === 'none') {
-      const run = 'node examples/spawner/spawner.ts';
-      const pair = this.spawners.listsHost(host, target.machine) ? '' : `${run} pair <inbox address> --hosts ${host}, approve the pairing card, then run `;
-      throw new InboxError(409, `No spawner that can open herdr sessions is connected on ${host}. On ${host}, in a checkout of your-attention, run ${pair}${run} run, and keep it running.`);
-    }
+    if (result.state === 'done') return;
+    // The reference spawner is not in the npm package, so each sentence says where its command runs.
+    const run = 'node examples/spawner/spawner.ts run, and keep it running.';
+    const pair = `On ${host}, in a checkout of the your-attention repository, run node examples/spawner/spawner.ts pair <inbox address> --hosts ${host}. Approve the pairing card, then run ${run}`;
+    if (result.state === 'offline') throw new InboxError(409, `The spawner for ${host} is not connected. Start it again on the machine it runs on. For the reference spawner, in its checkout of the your-attention repository, run ${run}`);
+    if (result.state === 'unable') throw new InboxError(409, `The spawner for ${host} is connected, but it can't open herdr sessions. A spawner can when its machine has herdr and it serves that machine alone. ${pair}`);
+    throw new InboxError(409, `No spawner is paired for ${host}, so nothing there can open this session. ${pair}`);
   }
 
   /** Step 3 of the answer route (docs/spawners.md): when no stream of the card's agent took the answer, and the setting

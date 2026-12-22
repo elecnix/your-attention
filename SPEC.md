@@ -1747,7 +1747,7 @@ The inbox keeps the page's request open until the spawner answers, for at most 5
 | Answer | When |
 | --- | --- |
 | 200 `{ok: true}` | the spawner answered `focus-done` |
-| 409 | no connected spawner of that machine lists `focus`. The error gives the host and the command to run there. A card with no herdr pane gets 409 from `/open` too |
+| 409 | no connected spawner of that machine lists `focus`. The error gives the host and what to run there, and tells a host without a spawner from one whose spawner is offline or can't focus. A card with no herdr pane gets 409 from `/open` too |
 | 501 | no spawner could ever serve the request: `card` is missing, or that card's origin lacks a host that a spawner can pair for |
 | 502 | the spawner answered `focus-failed`, and the error gives its reason |
 | 504 | the spawner didn't answer within 5 seconds |

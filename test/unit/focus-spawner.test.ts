@@ -23,11 +23,13 @@ async function setup() {
   return { store, inbox, post, card, agent };
 }
 
-/** The one focus frame a spawner got, once the request reached it. */
-async function asked(ws: FakeWs): Promise<Record<string, unknown>> {
-  for (let i = 0; i < 50 && !ws.of('focus').length; i++) await new Promise((r) => setImmediate(r));
-  assert.equal(ws.of('focus').length, 1, `one focus frame, and the socket holds ${JSON.stringify(ws.sent)}`);
-  return ws.of('focus')[0]!;
+/** The nth focus frame a spawner got, once the request reached it. It waits by the clock and not by event-loop turns,
+ * since the inbox hashes the caller's token on another thread, and `setImmediate` runs while a test mocks setTimeout. */
+async function asked(ws: FakeWs, nth = 1): Promise<Record<string, unknown>> {
+  const end = performance.now() + 5_000;
+  while (ws.of('focus').length < nth && performance.now() < end) await new Promise((r) => setImmediate(r));
+  assert.equal(ws.of('focus').length, nth, `focus frame ${nth}, and the socket holds ${JSON.stringify(ws.sent)}`);
+  return ws.of('focus')[nth - 1]!;
 }
 
 afterEach(() => { mock.timers.reset(); });
@@ -45,8 +47,7 @@ describe('a focus through the spawner of the card\'s machine', () => {
     assert.deepEqual(await done, { status: 200, body: { ok: true } });
 
     const failed = post('/v1/focus', { href: HREF, card: 'c1' });
-    for (let i = 0; i < 50 && ws.of('focus').length < 2; i++) await new Promise((r) => setImmediate(r));
-    await conn.message(JSON.stringify({ type: 'focus-failed', id: ws.of('focus')[1]!['id'], reason: 'that tab is closed' }));
+    await conn.message(JSON.stringify({ type: 'focus-failed', id: (await asked(ws, 2))['id'], reason: 'that tab is closed' }));
     const answer = await failed;
     assert.equal(answer.status, 502);
     assert.match(answer.body.error ?? '', /hawthorne.*that tab is closed/);
@@ -73,7 +74,8 @@ describe('a focus through the spawner of the card\'s machine', () => {
     for (const [path, body] of [['/v1/focus', { href: HREF, card: 'c1' }], ['/v1/cards/c1/open', {}]] as const) {
       const res = await post(path, body);
       assert.equal(res.status, 409, path);
-      assert.match(res.body.error ?? '', /hawthorne/);
+      assert.match(res.body.error ?? '', /^No spawner is paired for hawthorne\b/);
+      assert.match(res.body.error ?? '', /checkout of the your-attention repository/);
       assert.match(res.body.error ?? '', /node examples\/spawner\/spawner\.ts pair .*--hosts hawthorne/);
       assert.match(res.body.error ?? '', /node examples\/spawner\/spawner\.ts run/);
     }
@@ -88,8 +90,15 @@ describe('a focus through the spawner of the card\'s machine', () => {
     const before = structuredClone(store.get('cards', 'c1'));
     const res = await post('/v1/focus', { href: HREF, card: 'c1' });
     assert.equal(res.status, 409);
-    assert.match(res.body.error ?? '', /hawthorne/);
+    // A spawner is there, so the sentence never says that none is: it says what this one cannot do.
+    assert.match(res.body.error ?? '', /^The spawner for hawthorne is connected, but it can't open herdr sessions\./);
+    assert.match(res.body.error ?? '', /serves that machine alone/);
     assert.deepEqual(plain.ws.of('focus'), []);
+    plain.conn.close();
+    const away = await post('/v1/focus', { href: HREF, card: 'c1' });
+    assert.equal(away.status, 409);
+    assert.match(away.body.error ?? '', /^The spawner for hawthorne is not connected\./);
+    assert.doesNotMatch(away.body.error ?? '', /spawner\.ts pair/, 'it is paired already');
     const gone = await openSpawner(inbox, { id: 'gone', capabilities: ['focus'] });
     gone.conn.close();
     assert.equal((await post('/v1/focus', { href: HREF, card: 'c1' })).status, 409);

@@ -166,9 +166,9 @@ export const START_WAIT_MS = 24 * 60 * 60_000;
 /** How long the inbox keeps a page's focus request open for the spawner's result. */
 export const FOCUS_WAIT_MS = 5_000;
 
-/** What came of a focus: the spawner's own result, `silent` after FOCUS_WAIT_MS, or `none` when no connected spawner
- * that serves the machine lists `focus`. */
-export type FocusResult = { state: 'done' | 'silent' | 'none' } | { state: 'failed'; reason: string };
+/** What came of a focus: the spawner's own result, `silent` after FOCUS_WAIT_MS, or why no spawner got it. No spawner is
+ * paired for the machine (`unpaired`), none of those is connected (`offline`), or none connected lists `focus` (`unable`). */
+export type FocusResult = { state: 'done' | 'silent' | 'unpaired' | 'offline' | 'unable' } | { state: 'failed'; reason: string };
 
 export class Spawners {
   private readonly store: Storage;
@@ -244,8 +244,10 @@ export class Spawners {
   /** Ask the spawner that a start request for this machine would go to, among those that list `focus`, to focus a herdr
    * link. The harness plays no part, since herdr focuses a tab whatever runs in it. Nothing is stored or sent again. */
   focus(host: string, machine: string | undefined, href: string): Promise<FocusResult> {
-    const spawner = this.candidates(host, undefined, [], machine).find((c) => c.connected && c.row?.capabilities.includes('focus'))?.row?.id;
-    if (spawner === undefined) return Promise.resolve({ state: 'none' });
+    const all = this.candidates(host, undefined, [], machine);
+    const live = all.filter((c) => c.connected);
+    const spawner = live.find((c) => c.row?.capabilities.includes('focus'))?.row?.id;
+    if (spawner === undefined) return Promise.resolve({ state: live.length ? 'unable' : all.length ? 'offline' : 'unpaired' });
     const id = `f_${randomId(8)}`;
     return new Promise((resolve) => {
       const settle = (result: FocusResult): void => { clearTimeout(timer); this.focuses.delete(id); resolve(result); };

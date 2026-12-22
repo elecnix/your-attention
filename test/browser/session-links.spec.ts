@@ -60,7 +60,7 @@ test('a session link in an HTML card focuses that workspace', async ({ page }) =
 // This inbox runs herdr itself, so the replies of a hosted inbox are stand-ins here. test/unit/focus-spawner.test.ts
 // holds the inbox's own side.
 test('a session that did not open says why on its card, with the machine and what to run there', async ({ page }) => {
-  const error = 'No spawner that can open herdr sessions is connected on hawthorne. On hawthorne, in a checkout of your-attention, run node examples/spawner/spawner.ts run, and keep it running.';
+  const error = 'No spawner is paired for hawthorne, so nothing there can open this session. On hawthorne, in a checkout of the your-attention repository, run node examples/spawner/spawner.ts pair <inbox address> --hosts hawthorne. Approve the pairing card, then run node examples/spawner/spawner.ts run, and keep it running.';
   const asked: unknown[] = [];
   let status = 409;
   const reply = async (route: import('@playwright/test').Route) => {
