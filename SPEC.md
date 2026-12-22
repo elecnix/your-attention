@@ -1370,11 +1370,11 @@ The card stays a system card, `agent: system`, that the owner answers, and it re
 
 ### The guidance fields of a hello
 
-An inbox restart, a network drop or a laptop that wakes reconnects many agents at once, so a `hello` that starts a turn starts one in each of them. Only an approval with the wake box ticked starts a turn for guidance, and only in the agents it names. The `hello` has three fields for it:
+An inbox restart, a network drop or a laptop that wakes reconnects many agents at once, so a `hello` that starts a turn starts one in each of them. Only an approval with the wake box ticked starts a turn for guidance, and only in the agents it names. A `guidance` event starts that turn in Claude Code and OpenCode. An idle pi session reads it at its next turn. The `hello` has three fields for guidance:
 
 | Field | What it holds | Which client reads it |
 | -- | -- | -- |
-| `guidance` | The version of the newest approval that asked to wake sessions, when that approval named this agent, and `0` otherwise | Every client. It fetches the newest text when the number is above the one it knows, and the fetch starts a turn |
+| `guidance` | The version of the newest approval that asked to wake sessions, when that approval named this agent, and `0` otherwise | Every client. It fetches the newest text when the number is above the one it knows, and hands it to the session as a `guidance` event |
 | `guidanceWake` | `false` when `guidance` is `0`, or when the answer to this agent's own proposal waits with the update. `true` otherwise | 0.2.13 and later. On `false` it doesn't fetch |
 | `guidanceNewest` | The newest version, whether it woke anyone or not | Releases after 0.2.14. It sets the version a new process starts from, and it never causes a fetch |
 
