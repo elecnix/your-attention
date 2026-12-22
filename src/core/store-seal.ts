@@ -22,6 +22,9 @@ export class KeyNeeded extends Error {
 /** The label whose HMAC under K is the stored key check. */
 export const CHECK_LABEL = 'your-attention inbox key check';
 
+/** What a route answers, with 400, to a key that `parseInboxKey` does not read. */
+export const INBOX_KEY_ERROR = 'key must be 43 characters of base64url';
+
 /** Read the 43-character base64url form of a key. Anything else is undefined. */
 export function parseInboxKey(text: unknown): Uint8Array<ArrayBuffer> | undefined {
   if (typeof text !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(text)) return undefined;

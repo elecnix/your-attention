@@ -359,15 +359,19 @@ function landingPage(): string {
   return new Function('PIN_ITERATIONS', `return \`${body}\`;`)(PIN_ITERATIONS) as string;
 }
 
-test('the landing page makes a new key and carries it after the # only', async ({ page }) => {
+test('the landing page creates the inbox with the key it carries after the #, and puts it in no address', async ({ page }) => {
   const origin = 'https://hosted.test';
   const seen: string[] = [];
+  const created: Record<string, unknown>[] = [];
   page.on('request', (r) => seen.push(r.url()));
   await page.route(`${origin}/**`, async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: landingPage() });
     if (url.pathname === '/pin-key.js') return route.fulfill({ contentType: 'text/javascript', path: path.join(import.meta.dirname, '..', '..', 'web', 'pin-key.js') });
-    if (url.pathname === '/new') return route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ url: `${origin}/i/abc/`, login: `${origin}/i/abc/#token=owner1` }) });
+    if (url.pathname === '/new') {
+      created.push(route.request().postDataJSON() as Record<string, unknown>);
+      return route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ url: `${origin}/i/abc/`, login: `${origin}/i/abc/#token=owner1` }) });
+    }
     return route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>inbox</title>' });
   });
   await page.goto(`${origin}/`);
@@ -378,5 +382,6 @@ test('the landing page makes a new key and carries it after the # only', async (
   const key = /(?:^#|&)k=([^&]+)/.exec(url.hash)?.[1] ?? '';
   expect(key).toMatch(/^[A-Za-z0-9_-]{43}$/);
   expect(url.hash).toBe(`#token=owner1&k=${key}`);
+  expect(created).toEqual([{ invite: 'test-code-0123456789ab', neverAsk: false, key }]);
   for (const r of seen) expect(new URL(r).pathname + new URL(r).search).not.toContain(key);
 });

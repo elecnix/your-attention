@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
-import { FakeSocket, NodeResponse, call, init, openSocket, runtime, sqlOn } from './object-harness.ts';
+import { FakeSocket, NodeResponse, call, init, openSocket, runtime, sqlOn, olderHosted } from './object-harness.ts';
 
 const { InboxObject, RegistryObject, uploadLimit } = await import('../../src/cloudflare/inbox-object.ts');
 const { PURGE_AFTER_MS } = await import('../../src/core/inbox.ts');
@@ -359,6 +359,15 @@ describe('the owner token from the deployment', () => {
     assert.equal(res.status, 500);
     assert.match(((await res.json()) as { error: string }).error, /OWNER_TOKEN.*12 hex digits/);
   });
+
+  it('throws a storage failure as itself, and never as a wrong OWNER_TOKEN secret', async () => {
+    const ownerToken = `${'b'.repeat(12)}.${'c'.repeat(64)}`;
+    const obj = runtime({}, { faults: [{ sql: /^INSERT/, bound: ['tokens', 'b'.repeat(12)], times: 1 }] }).make();
+    await assert.rejects(call(obj, 'POST', '/_init', undefined, { ownerToken }), { message: 'a storage call failed, for a test' });
+    // The secret was right all along: the same one is adopted once storage answers.
+    assert.equal((await call(obj, 'POST', '/_init', undefined, { ownerToken })).status, 200);
+    assert.equal((await call(obj, 'GET', '/v1/state', ownerToken)).status, 200);
+  });
 });
 
 describe('sockets that cost the inbox', () => {
@@ -501,18 +510,17 @@ describe('usage counts of a hosted inbox', () => {
   let offset = 0;
   const DAY = 24 * 60 * 60 * 1000;
 
-  function hosted(opts: { telemetry?: boolean } = {}) {
+  function telemetry() {
     const points: { indexes: string[]; blobs: string[]; doubles: number[] }[] = [];
-    const rt = runtime({ MODE: 'hosted', ...(opts.telemetry === false ? {} : { TELEMETRY: { writeDataPoint: (p: never) => { points.push(p); } } }) });
-    return { rt, points };
+    return { points, env: { TELEMETRY: { writeDataPoint: (p: never) => { points.push(p); } } } };
   }
 
   it('writes each finished day to Analytics Engine with the invite id, and has no off switch', async () => {
     Date.now = () => realNow() + offset;
     try {
-      const { rt, points } = hosted();
-      const obj = rt.make();
-      const { owner } = (await (await call(obj, 'POST', '/_init', undefined, { usage: { invite: '0123456789abcdef' } })).json()) as { owner: string };
+      const { env, points } = telemetry();
+      const obj = runtime({ ...env, MODE: 'hosted' }).make();
+      const { owner } = (await (await call(obj, 'POST', '/_init', undefined, { usage: { invite: '0123456789abcdef' }, key: Buffer.alloc(32, 7).toString('base64url') })).json()) as { owner: string };
       await call(obj, 'POST', '/v1/cards', owner, { id: 'c1', agent: 'private-agent', title: 'A private question' });
       const status = (await (await call(obj, 'GET', '/v1/telemetry', owner)).json()) as { source: string; enabled: boolean; alwaysOn: boolean; notice: boolean; invite: string };
       assert.deepEqual([status.source, status.enabled, status.alwaysOn, status.notice, status.invite], ['hosted', true, true, true, '0123456789abcdef'], 'the page tells the person once');
@@ -537,9 +545,8 @@ describe('usage counts of a hosted inbox', () => {
   it('keeps counting in an inbox created before the counts had no off switch', async () => {
     Date.now = () => realNow() + offset;
     try {
-      const { rt, points } = hosted();
-      const obj = rt.make();
-      const { owner } = (await (await call(obj, 'POST', '/_init', undefined, { usage: { invite: '0123456789abcdef', enabled: false } })).json()) as { owner: string };
+      const { env, points } = telemetry();
+      const { obj, owner } = await olderHosted(env, { usage: { invite: '0123456789abcdef', enabled: false } });
       await call(obj, 'POST', '/v1/cards', owner, { id: 'c1', agent: 'a', title: 'q' });
       offset += DAY;
       await obj.alarm();

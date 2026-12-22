@@ -1,6 +1,6 @@
 // The key of a sealed hosted inbox (#510). One key per inbox, 32 random bytes as 43 characters of base64url, which every
 // client of the inbox holds and the inbox never stores. The address carries it after the #, as `#k=<key>`, so a browser
-// never sends it to a server: it leaves this page only in the body of POST /v1/key and POST /v1/key/open, and sealed to a
+// never sends it to a server: it leaves the browser only in the body of POST /new, POST /v1/key and POST /v1/key/open, and sealed to a
 // session's public key when the page approves a pairing. Nothing here logs it or puts it in a path or a query.
 // Every function takes its inputs as arguments, so a unit test runs them without a browser.
 

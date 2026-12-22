@@ -145,3 +145,13 @@ export async function until<T>(find: () => T | undefined | Promise<T | undefined
   }
   throw new Error('the inbox never sent what the test waited for');
 }
+
+/** A hosted inbox from before `POST /new` took the key: created unsealed, then woken by today's code. A hosted object
+ * refuses such a creation now, so the first object runs in single mode, on the storage the second one opens. */
+export async function olderHosted(extra: Record<string, unknown> = {}, body: unknown = {}) {
+  const env: Record<string, unknown> = { ...extra, MODE: 'single' };
+  const rt = runtime(env);
+  const { owner } = (await (await call(rt.make(), 'POST', '/_init', undefined, body)).json()) as { owner: string };
+  env.MODE = 'hosted';
+  return { rt, obj: rt.make(), owner };
+}

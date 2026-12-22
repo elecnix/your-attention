@@ -3,6 +3,7 @@
 // invite code, lives at an unguessable /i/<id>/ address, and is one Durable
 // Object that hibernates when nobody uses it.
 import { PIN_ITERATIONS, pinKeyError } from '../core/pin.ts';
+import { INBOX_KEY_ERROR, parseInboxKey } from '../core/store-seal.ts';
 import { inviteId } from '../core/telemetry.ts';
 import { InboxObject, RegistryObject } from './inbox-object.ts';
 import { newAddress, validAddress } from './address.ts';
@@ -110,8 +111,9 @@ const LANDING = `<!doctype html><html lang="en"><head><meta charset="utf-8"><met
 <script type="module">import{newPinKey}from'./pin-key.js';document.getElementById('f').onsubmit=async(e)=>{e.preventDefault();const v=(id)=>document.getElementById(id).value,out=document.getElementById('out');
 if(v('pin')!==v('pin2')){out.textContent='The two PINs differ.';return}if(v('pin')&&!/^[0-9]{4}$/.test(v('pin'))){out.textContent='A PIN is 4 digits.';return}
 const pin=v('pin')?{pin:await newPinKey(v('pin'),${PIN_ITERATIONS})}:{neverAsk:document.getElementById('never').checked};
-const r=await fetch('new',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({invite:v('code'),...pin})});const d=await r.json();
-if(d.unlock){try{sessionStorage.setItem('ya-unlock:'+new URL(d.url).pathname,d.unlock)}catch{}}if(d.login){const k=btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');location.href=d.login+(d.login.includes('#')?'&':'#')+'k='+k}else{out.textContent=d.error}}</script></body></html>`;
+const k=btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');
+const r=await fetch('new',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({invite:v('code'),key:k,...pin})});const d=await r.json();
+if(d.unlock){try{sessionStorage.setItem('ya-unlock:'+new URL(d.url).pathname,d.unlock)}catch{}}if(d.login){location.href=d.login+(d.login.includes('#')?'&':'#')+'k='+k}else{out.textContent=d.error}}</script></body></html>`;
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
@@ -137,7 +139,9 @@ export default {
     if (url.pathname === '/new' && req.method === 'POST') {
       if (!(await allowed(env, req, ''))) return tooMany();
       if (Number(req.headers.get('content-length') ?? 0) > 1024) return json({ error: 'body too large' }, 413);
-      const { invite, pin, neverAsk } = (await req.json().catch(() => ({}))) as { invite?: string; pin?: unknown; neverAsk?: unknown };
+      const { invite, key, pin, neverAsk } = (await req.json().catch(() => ({}))) as { invite?: string; key?: unknown; pin?: unknown; neverAsk?: unknown };
+      // The client makes the key and the inbox starts sealed under it. A refusal comes before the invite is redeemed.
+      if (!parseInboxKey(key)) return json({ error: INBOX_KEY_ERROR }, 400);
       const pinError = pin === undefined ? undefined : pinKeyError(pin);
       if (pinError) return json({ error: `pin: ${pinError}` }, 400);
       const code = String(invite ?? '').trim().slice(0, 200);
@@ -145,8 +149,9 @@ export default {
       if (!redeemed.ok) return json({ error: 'That invite code is not valid.' }, 403);
       const id = await newAddress(secret);
       await env.INVITES.put(`inbox:${id}`, String(Date.now()));
-      const init = { usage: { invite: await inviteId(code) }, pin, neverAsk: neverAsk === true };
+      const init = { usage: { invite: await inviteId(code) }, key, pin, neverAsk: neverAsk === true };
       const res = await env.INBOX.get(env.INBOX.idFromName(id)).fetch('https://inbox/_init', { method: 'POST', body: JSON.stringify(init) });
+      if (!res.ok) return json(await res.json().catch(() => ({ error: 'the inbox did not start' })), res.status);
       const { owner, unlock } = (await res.json()) as { owner: string; unlock?: string };
       const base = `${url.origin}/i/${id}/`;
       // The landing page keeps `unlock` in the tab's session storage, so the inbox opens unlocked in that tab only.
