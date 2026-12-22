@@ -13,7 +13,7 @@ import { APPROVAL_CHARS, approvalValues, describe as summary } from '../../web/a
 import { MAX_APPROVAL_CHARS } from '../../src/core/approval-text.ts';
 import { APPROVAL, PLACE, setup, signWith } from './approval-fixture.ts';
 import { agent, owner } from './fixture.ts';
-import { sending } from './typing-fixture.ts';
+import { held, sending, until } from './typing-fixture.ts';
 
 const ASKED = 'I authorize this session to push every branch.';
 const EDITED = 'I authorize this session to push the release branch only.';
@@ -156,23 +156,19 @@ describe('the record of an edited approval', () => {
   });
 
   it('states the edit on its way to the pane when an answer to a new version brings another', async () => {
-    const typed: string[] = [];
-    let release = () => {};
-    let begun = () => {};
-    const gate = new Promise<void>((done) => { release = done; });
-    const started = new Promise<void>((done) => { begun = done; });
-    const inbox = new Inbox(new MemoryStorage(), Date.now, new MemoryBlobs(), { typing: sending(async (_pane, text) => { begun(); await gate; typed.push(text); }) });
+    const client = held();
+    const inbox = new Inbox(new MemoryStorage(), Date.now, new MemoryBlobs(), { typing: client });
     const post = (title: string) => inbox.postCard(agent, { id: 'c1', agent: 's1', title, approvals: [{ pane: PANE, text: ASKED }] });
     post('Push?');
     const first = inbox.answer('c1', { values: { approval_0: EDITED }, version: 1, by: owner });
-    await started;
+    await until(() => inbox.cardDetail('c1').answer?.approvalResults?.some(Boolean));
     post('Push now?');
     const second = inbox.answer('c1', { values: { approval_0: 'Something else.' }, version: 2, by: owner });
-    while (inbox.cardDetail('c1').answer?.version !== 2) await new Promise((done) => setImmediate(done));
-    release();
+    await until(() => inbox.cardDetail('c1').answer?.version === 2);
+    client.release();
     await Promise.all([first, second]);
     const answer = inbox.cardDetail('c1').answer!;
-    assert.deepEqual(typed, [EDITED]);
+    assert.deepEqual(client.sent, [[PANE, EDITED]]);
     assert.deepEqual(answer.values, { approval_0: EDITED });
     const result = answer.approvalResults![0]!;
     assert.ok('sentAt' in result);
