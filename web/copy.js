@@ -2,8 +2,8 @@
 // except inside a link, where the click follows the link. One listener on the document handles both, so code that
 // OpenUI draws copies the same as code the page draws. web/markdown.js draws the page's Copy buttons.
 const FEEDBACK_MS = 1500;
-const BLOCK = '.code-block, .openui-code-block-wrapper';
-const BUTTON = '.copy-button, .openui-code-block-copy-button';
+export const BLOCK = '.code-block, .openui-code-block-wrapper';
+export const BUTTON = '.copy-button, .openui-code-block-copy-button';
 
 /** Copy through a hidden text area. A page that is not secure, such as one on a LAN address, has no navigator.clipboard. */
 function copyByCommand(text) {
@@ -43,17 +43,23 @@ function showToast(el, word) {
   toast.owner = el;
 }
 
+/** Keep Wrap lines, from web/wrap.js, clear of a Copy button that its word just made wider or narrower. */
+function besideCopy(copy) {
+  const wrap = copy.parentElement?.querySelector(':scope > .wrap-button');
+  if (wrap) wrap.style.setProperty('--copy-width', `${copy.offsetWidth}px`);
+}
+
 /** Show "Copied", or "Copy failed", on the element for a moment. A button says it in its accessible name too. */
 function feedback(el, ok) {
   const word = ok ? 'Copied' : 'Copy failed';
   const button = el.matches(BUTTON);
   clearTimeout(timers.get(el));
   el.dataset.copied = word;
-  if (button) el.setAttribute('aria-label', word);
+  if (button) { el.setAttribute('aria-label', word); besideCopy(el); }
   else showToast(el, word);
   timers.set(el, setTimeout(() => {
     delete el.dataset.copied;
-    if (button) el.setAttribute('aria-label', 'Copy');
+    if (button) { el.setAttribute('aria-label', 'Copy'); besideCopy(el); }
     else if (toast && toast.owner === el) { delete toast.dataset.show; toast.textContent = ''; }
   }, FEEDBACK_MS));
 }
