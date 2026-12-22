@@ -5,7 +5,8 @@
 //   3. an optional PR-verdict command, named only in your local config, on a card tagged pr: owner/repo#number;
 //   4. PR status, a one-off `gh monitor --once` check on the pull requests the card names, so a verdict at posting
 //      time rests on the pull request as it stands now;
-//   5. links, on every field the person reads, so each pull-request reference and each address renders as a link.
+//   5. links, on every field the person reads, so each pull-request reference and each address renders as a link,
+//      each commit hash links to its commit, each card named by its id opens, and the opening is in plain words.
 //   6. layout, so a card with several questions keeps each topic beside its question.
 // The local policy says which findings block the card (it goes back to its agent) and which are advice (the card goes
 // to the person, and the agent gets the advice). After `maxReturns` returns of one card, the next attempt passes,
@@ -97,6 +98,12 @@ export interface Policy {
   classifierMissingContext: Level;
   /** A pull-request reference or an address the page draws as dead text blocks the card, by default. */
   linksNotClickable: Level;
+  /** A commit hash in plain text, which the person cannot open, blocks the card by default. */
+  commitHashAsText: Level;
+  /** A card named by its bare id blocks the card by default, since the person cannot open it. */
+  cardIdAsText: Level;
+  /** A first paragraph that names a ticket, a pull request, a file path or an inbox card address blocks. */
+  identifiersInOpening: Level;
   /** A card that describes every topic first and asks about each one afterwards. */
   topicsApartFromQuestions: Level;
   /** A card that answers a triage finding in its own text, after triage pushed back on it. */
@@ -153,7 +160,7 @@ export interface ExampleConfig {
 
 export const DEFAULTS: ExampleConfig = {
   vale: ['vale'], classifier: ['pr-context-classifier'], valeTimeoutMs: 30_000, classifierTimeoutMs: 150_000, titleMaxChars: 120, layout: { jsonLine: 120, codeLine: 200 }, reader: DEFAULT_READER,
-  policy: { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'block', linksNotClickable: 'block', topicsApartFromQuestions: 'block', answersTriageInCard: 'block', titleTooLong: 'block', codeLineTooLong: 'block', prVerdictBlockBelow: 0.5, prStatusBroken: 'block', prStatusRunning: 'block', prStatusTagWrong: 'block', prReviewWidgetMissing: 'block', prStatusChangesRequested: 'advise' },
+  policy: { valeErrors: 'block', valeWarnings: 'advise', classifierMissingContext: 'block', linksNotClickable: 'block', commitHashAsText: 'block', cardIdAsText: 'block', identifiersInOpening: 'block', topicsApartFromQuestions: 'block', answersTriageInCard: 'block', titleTooLong: 'block', codeLineTooLong: 'block', prVerdictBlockBelow: 0.5, prStatusBroken: 'block', prStatusRunning: 'block', prStatusTagWrong: 'block', prReviewWidgetMissing: 'block', prStatusChangesRequested: 'advise' },
   prStatus: { gh: ['gh'], timeoutMs: 30_000 },
   maxReturns: 3,
   stateFile: path.join(os.homedir(), '.local', 'state', 'your-attention', 'triage-example.json'),
@@ -205,7 +212,7 @@ export function loadConfig(file = defaultConfigPath(), log: (line: string) => vo
   if (raw['valeTimeoutMs'] !== undefined) cfg.valeTimeoutMs = ms('valeTimeoutMs', raw['valeTimeoutMs']);
   if (raw['classifierTimeoutMs'] !== undefined) cfg.classifierTimeoutMs = ms('classifierTimeoutMs', raw['classifierTimeoutMs'], 2);
   const policy = (raw['policy'] ?? {}) as Record<string, unknown>;
-  for (const k of ['valeErrors', 'valeWarnings', 'classifierMissingContext', 'linksNotClickable', 'topicsApartFromQuestions', 'answersTriageInCard', 'titleTooLong', 'codeLineTooLong', 'prStatusBroken', 'prStatusRunning', 'prStatusTagWrong', 'prReviewWidgetMissing', 'prStatusChangesRequested'] as const) if (policy[k] !== undefined) cfg.policy[k] = level(`policy.${k}`, policy[k]);
+  for (const k of ['valeErrors', 'valeWarnings', 'classifierMissingContext', 'linksNotClickable', 'commitHashAsText', 'cardIdAsText', 'identifiersInOpening', 'topicsApartFromQuestions', 'answersTriageInCard', 'titleTooLong', 'codeLineTooLong', 'prStatusBroken', 'prStatusRunning', 'prStatusTagWrong', 'prReviewWidgetMissing', 'prStatusChangesRequested'] as const) if (policy[k] !== undefined) cfg.policy[k] = level(`policy.${k}`, policy[k]);
   if (policy['prVerdictBlockBelow'] !== undefined) {
     const t = policy['prVerdictBlockBelow'];
     cfg.policy.prVerdictBlockBelow = typeof t === 'number' && t >= 0 && t <= 1 ? t : bad('policy.prVerdictBlockBelow must be a number from 0 to 1');
@@ -356,6 +363,8 @@ export function cardText(card: Card): string {
     if (q.options?.length) lines.push(...q.options.map(option));
     else lines.push('(free-text answer)');
   });
+  // The page draws a comment field beside each question itself, which a classifier reading the card cannot see.
+  if ((card.questions?.length ?? 0) >= 2) lines.push('', 'Comment fields: the page adds a short comment field beside each question above.');
   if (card.approvals?.length) lines.push('', 'Approvals:', ...card.approvals.map((a) => `- ${a.label ?? 'Approve'}: "${a.text}"`));
   if (card.secrets?.length) lines.push('', `Secret fields: ${card.secrets.join(', ')}`);
   if (card.body) lines.push('', 'Body (OpenUI):', card.body.slice(0, 4000));
@@ -793,23 +802,125 @@ function addressIn(text: string): string {
 const CARD_ID = /^\[\[[\w.:-]+\]\]$/;
 
 /** A card's id as the inbox mints it: sixteen hexadecimal characters. Agents also name a card by the first eight. */
-const CARD_REF = /(?<![\w-])[0-9a-f]{8}(?:[0-9a-f]{8})?(?![\w-])/g;
+const CARD_REF = /(?<![\w.-])[0-9a-f]{8}(?:[0-9a-f]{8})?(?![\w-]|\.[\w])/g;
 /** Each other card that a run of plain text names by its id, once. An id of sixteen characters is a card wherever it
- * stands. One of eight could be a commit, so it counts only right after the word "card", and only with a letter and
- * a digit in it, as a number or a word of letters alone is neither. An id already inside `[[ ]]` is a link. */
-function plainCardRefs(text: string): string[] {
+ * stands, whatever its hex characters are, except in a paragraph about a commit, where a hash can have that length
+ * and the commit hash rule reads it. One of eight could be a commit, a number or a word of letters alone, so it
+ * counts only right after the word "card", and only with a letter and a digit in it. An id inside `[[ ]]` is a link. */
+function plainCardRefs(text: string, commitContext: boolean): string[] {
   const refs: string[] = [];
   for (const m of text.matchAll(CARD_REF)) {
     const [id, at] = [m[0], m.index ?? 0];
-    if (!/\d/.test(id) || !/[a-f]/.test(id)) continue;
     const before = text.slice(Math.max(0, at - 12), at);
     if (before.endsWith('[[')) continue;
-    if (id.length === 8 && !/\bcards?[\s:#("'*_]{1,3}$/i.test(before)) continue;
+    if (id.length === 8) {
+      if (!/\d/.test(id) || !/[a-f]/.test(id) || !/\bcards?[\s:#("'*_]{1,3}$/i.test(before)) continue;
+    } else if (commitContext) continue;
     if (!refs.includes(id)) refs.push(id);
   }
   return refs;
 }
+/** A commit hash as git prints it: seven to forty lowercase hexadecimal characters that stand as their own word and
+ * hold both a digit and a letter from a to f. A run of digits alone is a number, and one of letters alone is a word. */
+const COMMIT_HASH = /(?<![\w.-])[0-9a-f]{7,40}(?![\w-]|\.[\w])/g;
+/** What makes a paragraph one about a commit: a github.com link, or the word commit and its inflections, head
+ * or sha. A word such as "committee" or "commitment" names none of them. */
+const COMMIT_CONTEXT = /github\.com|\bcommit(?:s|ted|ting)?\b|\bheads?\b|\bsha\b/i;
+/** The commit hashes in a run of plain text, once each. A sixteen-character hex word in a paragraph about a
+ * commit is read as a hash; outside one, the card id rule owns it. Eight are left out: that is the length of an
+ * agent's session id, as in `session 25adf2d3`, and on the newest 300 cards six of the seven eight-character hex
+ * words in commit context were session ids. Git writes a short hash of seven characters, or a longer one, so the
+ * rule reads seven, or nine to forty. */
+function commitHashes(text: string): string[] {
+  const hashes: string[] = [];
+  for (const m of text.matchAll(COMMIT_HASH)) {
+    const hash = m[0];
+    if (hash.length === 8) continue;
+    if (/\d/.test(hash) && /[a-f]/.test(hash) && !hashes.includes(hash)) hashes.push(hash);
+  }
+  return hashes;
+}
 const cardLinkFix = (id: string): string => (id.length === 16 ? `Write it as [[${id}]], which the page draws as a link to that card.` : 'Write the whole id of that card as [[id]], which the page draws as a link to it.');
+
+/** A paragraph of a field: its source, for the commit context, and the text the page draws from it as plain text.
+ * Fenced code is left out, so a hash in a command is code on purpose, and a field that draws no Markdown loses its
+ * addresses before the scan. */
+function paragraphs(field: Field): { source: string; plain: string }[] {
+  return blankFenced(field.text).split(/\n[ \t]*\n/).map((source) => {
+    if (field.markdown) return { source, plain: drawn(source).plain.join('\n') };
+    const written = source.replace(LITERAL_LINK, '$1');
+    return { source: written, plain: written.replace(ANY_URL, ' ') };
+  });
+}
+
+/** The findings of a bare card id and of a bare commit hash in a field, as lines of the notice. An id in a paragraph
+ * about a commit is left to the commit hash rule, and a hash anywhere else is a word the paragraph does not name. */
+function bareLines(field: Field, repo?: string): { ids: string[]; hashes: string[] } {
+  const ids: string[] = [];
+  const hashes: string[] = [];
+  for (const { source, plain } of paragraphs(field)) {
+    const commit = COMMIT_CONTEXT.test(source);
+    for (const id of plainCardRefs(plain, commit)) {
+      ids.push(field.markdown
+        ? `${field.name}: card ${id} shows as plain text, so the person cannot open it. ${cardLinkFix(id)}`
+        : `${field.name}: card ${id} shows as plain text, in a field that draws no Markdown. Write ${id.length === 16 ? `[[${id}]]` : 'the whole id of that card as [[id]]'} in the card's text.`);
+    }
+    if (commit) for (const hash of commitHashes(plain)) {
+      const short = hash.slice(0, 7);
+      const link = repo ? `[${short}](https://github.com/${repo}/commit/${short})` : undefined;
+      // A field that draws no Markdown would show a link as written, so the fix puts it in the card's text.
+      hashes.push(field.markdown
+        ? `${field.name}: commit ${short} shows as plain text, so the person cannot open it. ${link ? `Write it as a link, such as ${link}.` : 'Write it as a link to its commit on GitHub.'}`
+        : `${field.name}: commit ${short} shows as plain text, in a field that draws no Markdown. ${link ? `Write the link in the card's text as ${link}.` : "Write the link in the card's text."}`);
+    }
+  }
+  return { ids: [...new Set(ids)], hashes: [...new Set(hashes)] };
+}
+
+/** A ticket id, as a tracker writes it: two or more capital letters, a hyphen and digits. `UTF-8`, `SHA-256` and the
+ * like name a standard, a hash or a cipher, not a ticket. */
+const TICKET_ID = /(?<![\w-])[A-Z]{2,}-\d+(?![\w-])/g;
+const NOT_A_TICKET = /^(?:UTF|ISO|SHA|MD|AES)$/;
+/** A GitHub pull request or issue address. */
+const GITHUB_PR_ADDRESS = /https?:\/\/(?:www\.)?github\.com\/[\w.-]{1,100}\/[\w.-]{1,100}\/(?:pull|issues)\/\d+/;
+/** An inbox card address, which names a card by its id. */
+const CARD_ADDRESS = /#card=[0-9a-f]{8,}/;
+/** A file path: a token that opens with `~/` or `./`, a token that opens with `/` and has a second segment or an
+ * extension, or two or more segments that end in an extension. A slash word of one segment, such as `/model`, is a
+ * command rather than a path. */
+const FILE_PATH = /(?<![\w@/.:-])(?:~\/|\.\/)[^\s"'`<>()*]+|(?<![\w@/.:-])(?:\/[^\s"'`<>()*]+\/|\.\/[^\s"'`<>()*]+|\/[^\s"'`<>()*]+\.[A-Za-z]\w{0,9})[^\s"'`<>()*]*|(?<![\w@/.:-])[\w@~-]+(?:\/[\w.@~-]+)+\.[A-Za-z]\w{0,9}(?![\w/])/g;
+
+/** The identifiers in the first paragraph of prose in the card's text, each kind once with the first it names. A
+ * fenced block that opens the text is code, not prose, so the first paragraph after it counts. The paragraph is read
+ * as the page draws it, each link by its label alone, since a target the person never sees is no word on the card; a
+ * number in a link's label still counts, as the rule allows no number in the opening either way. */
+function openingIdentifiers(card: Card): { what: string; named: string }[] {
+  const first = blankFenced((card.text ?? '').trim()).split(/\n[ \t]*\n/).map((p) => p.trim()).find((p) => p !== '') ?? '';
+  const scan = first.replace(LITERAL_LINK, '$1');
+  const found: { what: string; named: string }[] = [];
+  const ticket = [...scan.matchAll(TICKET_ID)].map((m) => m[0]).find((t) => !NOT_A_TICKET.test(t.split('-')[0]!));
+  if (ticket) found.push({ what: 'a ticket id', named: ticket });
+  const number = plainRefs(scan)[0] ?? plainNumbers(scan)[0];
+  if (number) found.push({ what: 'a pull request number', named: number });
+  const address = GITHUB_PR_ADDRESS.exec(scan)?.[0];
+  if (address) found.push({ what: 'a pull request address', named: address });
+  const path = [...scan.matchAll(FILE_PATH)].map((m) => m[0].replace(/[.,;:!?]+$/, ''))
+    // A token that opens with `//` and a host is a protocol-relative address, not a path.
+    .find((t) => !/^\/\/[A-Za-z0-9.-]+(?::\d+)?(?:[/?#]|$)/.test(t));
+  if (path) found.push({ what: 'a file path', named: path });
+  const cardAddress = CARD_ADDRESS.exec(scan)?.[0];
+  if (cardAddress) found.push({ what: 'a card address', named: cardAddress });
+  return found;
+}
+
+/** The finding for a first paragraph that names an identifier. */
+function openingLines(card: Card): string[] {
+  const found = openingIdentifiers(card);
+  if (!found.length) return [];
+  const list = found.map((f) => `${f.what} (${f.named})`);
+  const named = list.length === 1 ? list[0] : `${list.slice(0, -1).join(', ')} and ${list.at(-1)}`;
+  return [`text: the first paragraph names ${named}, so it is not in plain words. Move each ticket number, pull request number and file path below the first paragraph, and open with plain words that say what the card is about.`];
+}
 
 /** The findings of a field the page draws as Markdown. */
 function markdownLines(field: Field, repo?: string): string[] {
@@ -824,9 +935,6 @@ function markdownLines(field: Field, repo?: string): string[] {
     // Without the repository, the notice writes no address: an agent would copy a made-up one, and it would pass as a link.
     const fix = repo ? `Write it as a link, such as [${ref}](https://github.com/${repo}/pull/${ref.slice(1)}).` : 'Write it as a link to that pull request or issue on GitHub.';
     lines.push(`${field.name}: ${ref} shows as plain text, so the person cannot open it. ${fix}`);
-  }
-  for (const id of [...new Set(d.plain.flatMap(plainCardRefs))]) {
-    lines.push(`${field.name}: card ${id} shows as plain text, so the person cannot open it. ${cardLinkFix(id)}`);
   }
   // A reference or an address inside backticks draws as code, which is not a link either.
   for (const code of d.code) {
@@ -863,10 +971,6 @@ function literalLines(field: Field): string[] {
     const url = addressIn(m[0]);
     lines.push(`${field.name}: ${url} shows as plain text, in a field that draws no Markdown. Write the link in the card's text as [a label](${url}).`);
   }
-  // An address was reported above, and an id inside one is part of it.
-  for (const id of plainCardRefs(written.replace(ANY_URL, ' '))) {
-    lines.push(`${field.name}: card ${id} shows as plain text, in a field that draws no Markdown. Write ${id.length === 16 ? `[[${id}]]` : 'the whole id of that card as [[id]]'} in the card's text.`);
-  }
   return lines;
 }
 
@@ -893,6 +997,13 @@ export function linksCheck(card: Card, cfg: ExampleConfig): CheckReport {
   // The repo tag names the repository as owner/name, which gives the fix for a bare number its address.
   const repo = /^[\w.-]+\/[\w.-]+$/.test(card.tags?.['repo'] ?? '') ? card.tags?.['repo'] : undefined;
   const lines = fields.flatMap((f) => linkLines(f, repo));
+  const ids: string[] = [];
+  const hashes: string[] = [];
+  for (const f of fields) {
+    const bare = bareLines(f, repo);
+    ids.push(...bare.ids);
+    hashes.push(...bare.hashes);
+  }
   // A card about a pull request gives the person a way to open it. The page draws no link from the pr tag, and a
   // reference that shows as plain text already has its finding above, with the same fix.
   for (const pr of cardPullRequests(card, { tag: true })) {
@@ -901,7 +1012,15 @@ export function linksCheck(card: Card, cfg: ExampleConfig): CheckReport {
     const opens = fields.some((f) => f.markdown && drawn(f.text).links.some((href) => opensPullRequest(href, address)));
     if (!opens && !lines.some((l) => l.split(ref).slice(1).some((rest) => !/^\d/.test(rest)))) lines.push(`text: the card is about ${ref}, and nothing on it opens that pull request. Add [${ref}](${address}).`);
   }
-  return { check: 'Links', sections: section('Links', cfg.policy.linksNotClickable, lines) };
+  return {
+    check: 'Links',
+    sections: mergeSections([
+      ...section('Links', cfg.policy.linksNotClickable, lines),
+      ...section('Links', cfg.policy.cardIdAsText, [...new Set(ids)]),
+      ...section('Links', cfg.policy.commitHashAsText, [...new Set(hashes)]),
+      ...section('Links', cfg.policy.identifiersInOpening, openingLines(card)),
+    ]),
+  };
 }
 
 /** The most text, in characters as the page draws them, that a card may put above two or more questions. It is room
@@ -948,17 +1067,38 @@ const TRIAGE_ANSWER = new RegExp(
 /** The lines of each fenced code block in `text`, in order. A fence opens at a line of three or more backticks or
  * tildes, with or without a language after them, and closes at the next line of the same mark, at least as long. A
  * fence left open runs to the end, as the page draws it. A code span and the text outside a fence are not code blocks. */
-function fencedBlocks(text: string): string[][] {
-  const blocks: string[][] = [];
-  let open: { mark: string; code: string[] } | undefined;
+type FenceLine = { line: string; kind: 'text' | 'open' | 'code' | 'close' };
+/** Each line of `text` and what it is to a fenced block: text outside one, the fence that opens it, code inside it,
+ * or the fence that closes it. */
+function fenceScan(text: string): FenceLine[] {
+  const out: FenceLine[] = [];
+  let open: string | undefined;
   for (const line of text.split(/\r\n|\n|\r/)) {
     const mark = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
     if (!open) {
-      if (mark) blocks.push((open = { mark, code: [] }).code);
-    } else if (mark?.startsWith(open.mark) && line.trim() === mark) open = undefined;
-    else open.code.push(line);
+      if (mark) { open = mark; out.push({ line, kind: 'open' }); }
+      else out.push({ line, kind: 'text' });
+    } else if (mark?.startsWith(open) && line.trim() === mark) { open = undefined; out.push({ line, kind: 'close' }); }
+    else out.push({ line, kind: 'code' });
+  }
+  return out;
+}
+
+function fencedBlocks(text: string): string[][] {
+  const blocks: string[][] = [];
+  let code: string[] | undefined;
+  for (const { line, kind } of fenceScan(text)) {
+    if (kind === 'open') blocks.push((code = []));
+    else if (kind === 'close') code = undefined;
+    else if (kind === 'code') code?.push(line);
   }
   return blocks;
+}
+
+/** The text with every line of a fenced block, fence marks included, made empty: a paragraph split then neither
+ * cuts into code nor joins the text around a fence, and code is left out of the plain text the checks read. */
+function blankFenced(text: string): string {
+  return fenceScan(text).map(({ line, kind }) => (kind === 'text' ? line : '')).join('\n');
 }
 
 /** True when a line of code is a whole JSON object or array, which an author can always indent over several lines. */

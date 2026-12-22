@@ -2,7 +2,7 @@
 //   prepare    makes the KV namespace and the invite, writes wrangler.measure.jsonc and a state file
 //   check      refuses a wrangler.measure.jsonc that names production, and runs before each wrangler call
 //   secret     prints the staging Worker's INBOX_ID_SECRET, for `wrangler secret put`
-//   run        times the inboxes, reads the CPU from the Worker's tail, writes the summary and sets the exit code
+//   run        times the inbox, reads the CPU from the Worker's tail, writes the summary and sets the exit code
 //   tail-start starts the tail of the staging Worker in the background, before anything calls it
 //   tail-relay is that background process: it writes each event of `wrangler tail` to disk as it arrives
 //   tail-stop  gives the last events time to arrive and ends the tail, after a failed step too
@@ -97,15 +97,11 @@ async function run(): Promise<void> {
   // A failed measurement still ends the tail, so no process keeps streaming into the rest of the job. It waits first, since
   // the event of a request that just failed may still be on its way.
   let sealed!: Inbox;
-  let plain!: Inbox;
   try {
     sealed = await createInbox(d, o, 'sealed');
-    plain = await createInbox(d, o, 'plain');
-    await Promise.all([seed(sealed, d, CARDS), seed(plain, d, CARDS)]);
-    const sealedRes = await sealed.call('POST', '/v1/key', { key: s.key });
-    if (sealedRes.status !== 204) throw new Error(`sealing the inbox answered ${sealedRes.status}`);
-    d.log(`sealed one inbox of ${CARDS.toLocaleString('en-US')} cards`);
-    await Promise.all([measure(sealed, d, o, true), measure(plain, d, o, false)]);
+    await seed(sealed, d, CARDS);
+    d.log(`seeded one sealed inbox with ${CARDS.toLocaleString('en-US')} cards`);
+    await measure(sealed, d, o);
 
     // The socket job runs while the timing does. The tail stays up until its last marker request shows, or the wait ends.
     const sawSocket = await waitForMarker(tailLog, 'socket-done', SOCKET_WAIT_MS);
@@ -116,11 +112,11 @@ async function run(): Promise<void> {
   const reduced = TAIL_OUT();
   fs.mkdirSync(reduced, { recursive: true });
   // Only what the judge reads: method, path without its query, the measure id, and whether the request upgrades to a socket.
-  // Without the requests of this job's own inboxes, which share the Worker and its tail with the socket job's windows.
-  const own = new Set([...sealed.sent, ...plain.sent]);
+  // Without the requests of this job's own inbox, which shares the Worker and its tail with the socket job's windows.
+  const own = sealed.sent;
   fs.writeFileSync(`${reduced}/requests.json`, JSON.stringify(withoutIds(parseTailRequests(fs.readFileSync(tailLog, 'utf8')), own)));
   const cpu = joinCpu(parseTail(fs.readFileSync(tailLog, 'utf8')));
-  const samples: Sample[] = withCpu([...sealed.ids, ...plain.ids], cpu);
+  const samples: Sample[] = withCpu(sealed.ids, cpu);
   const acct = account();
   const result = verdict(samples);
   summary(summarize({
@@ -190,8 +186,6 @@ async function socketBox(): Promise<void> {
   // A missing or odd public key stops the job here, with a sentence, before any inbox exists.
   const publicKey = readPublicKey(readOrUndefined(`${env('RUNNER_TEMP')}/peer/public.pem`));
   const inbox = await createInbox(d, o, 'socket');
-  const sealedRes = await inbox.call('POST', '/v1/key', { key: s.key });
-  if (sealedRes.status !== 204) throw new Error(`sealing the socket inbox answered ${sealedRes.status}`);
   const { url, token } = inbox.endpoint();
   fs.mkdirSync(`${env('RUNNER_TEMP')}/box`, { recursive: true });
   fs.writeFileSync(`${env('RUNNER_TEMP')}/box/box.json`, JSON.stringify(seal(publicKey, { url, token, key: s.key })));

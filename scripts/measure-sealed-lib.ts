@@ -6,8 +6,9 @@ import { HOSTED_SHOWN_CARDS } from '../src/core/summary.ts';
 
 /** Every Worker and KV namespace this measurement creates starts with this, and every delete refuses any other name. */
 export const STAGING_PREFIX = 'your-attention-measure-';
-/** The extra CPU, in milliseconds, that the first state read, post and answer after a lock may each cost over an inbox that is not sealed, with the open counted in. */
-export const BUDGET_EXTRA_MS = 100;
+/** The CPU, in milliseconds, that the first state read, post and answer after a lock may each cost, with the open counted in.
+ * It is absolute, as #534 rules: once every hosted inbox starts sealed, there is no unsealed one to compare with. */
+export const BUDGET_MS = 100;
 /** The operations the budget covers. */
 export const BUDGET_OPS = ['state', 'post', 'answer'] as const;
 /** How many times each operation runs, and so how many cards the 'post' operation adds after the seed. */
@@ -115,14 +116,15 @@ export function joinCpu(events: TailEvent[]): Map<string, { cpuMs: number; kille
   return out;
 }
 
-/** `openRequest` is the id of the POST /v1/key/open that came before a sealed operation, whose CPU counts with it. */
-export interface Sample { op: string; sealed: boolean; rep: number; status: number; wallMs: number; cpuMs: number | undefined; killed: boolean; openRequest?: string }
+/** `openRequest` is the id of the POST /v1/key/open that came before an operation, whose CPU counts with it. */
+export interface Sample { op: string; rep: number; status: number; wallMs: number; cpuMs: number | undefined; killed: boolean; openRequest?: string }
 
 const median = (xs: number[]): number => { const s = [...xs].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m]! : (s[m - 1]! + s[m]!) / 2; };
-const ofOp = (samples: Sample[], op: string, sealed: boolean): Sample[] => samples.filter((s) => s.op === op && s.sealed === sealed);
+const ofOp = (samples: Sample[], op: string): Sample[] => samples.filter((s) => s.op === op);
+const cpuOf = (samples: Sample[]): number[] => samples.map((s) => s.cpuMs).filter((x): x is number => x !== undefined);
 
 /**
- * The samples with the CPU the tail recorded. A sealed operation's figure is its own CPU plus that of the POST /v1/key/open
+ * The samples with the CPU the tail recorded. An operation's figure is its own CPU plus that of the POST /v1/key/open
  * that came before it, since a person's first request after a lock pays for both. A missing figure for either leaves the
  * sample without one, and the verdict fails it.
  */
@@ -137,10 +139,10 @@ export function withCpu(entries: Iterable<[string, Sample]>, cpu: Map<string, { 
   return out;
 }
 
-export function verdict(samples: Sample[]): { pass: boolean; reasons: string[]; extraMs?: number } {
+export function verdict(samples: Sample[]): { pass: boolean; reasons: string[] } {
   const reasons: string[] = [];
   for (const s of samples) {
-    const who = `${s.op} (${s.sealed ? 'sealed' : 'not sealed'}, run ${s.rep})`;
+    const who = `${s.op} (run ${s.rep})`;
     if (s.killed) reasons.push(`the platform ended ${who}`);
     // Every operation answers 2xx. A rejection such as 401 costs little CPU, so it would pass the budget unless it fails here.
     if (s.status >= 300 && s.status !== 428) reasons.push(`${who} answered ${s.status}`);
@@ -148,37 +150,29 @@ export function verdict(samples: Sample[]): { pass: boolean; reasons: string[]; 
     if (s.status === 428) reasons.push(`${who} answered 428 after the inbox was opened`);
     if (s.cpuMs === undefined) reasons.push(`${who} has no CPU figure, so the run measured nothing for it`);
   }
-  let extraMs: number | undefined;
   for (const op of BUDGET_OPS) {
-    const sealed = ofOp(samples, op, true).map((x) => x.cpuMs).filter((x): x is number => x !== undefined);
-    const plain = ofOp(samples, op, false).map((x) => x.cpuMs).filter((x): x is number => x !== undefined);
-    if (!sealed.length || !plain.length) { reasons.push(`the first ${op} after a lock was not measured on both inboxes`); continue; }
-    const extra = median(sealed) - median(plain);
-    if (op === 'state') extraMs = extra;
-    if (extra > BUDGET_EXTRA_MS) reasons.push(`the first ${op} after a lock, with the open counted in, cost ${extra.toFixed(1)} ms of CPU more than the baseline, over the ${BUDGET_EXTRA_MS} ms budget`);
+    const cpu = cpuOf(ofOp(samples, op));
+    if (!cpu.length) { reasons.push(`the first ${op} after a lock was not measured`); continue; }
+    if (median(cpu) > BUDGET_MS) reasons.push(`the first ${op} after a lock, with the open counted in, cost ${median(cpu).toFixed(1)} ms of CPU, over the ${BUDGET_MS} ms budget`);
   }
-  return { pass: reasons.length === 0, reasons, ...(extraMs === undefined ? {} : { extraMs }) };
+  return { pass: reasons.length === 0, reasons };
 }
 
 export function summarize(o: { samples: Sample[]; source: string; plan: string; cpuLimitMs: number | undefined; cards: number; swept: string[]; commit?: string; toolCommit?: string; ref?: string; verdict: ReturnType<typeof verdict> }): string {
   const lines = ['## Sealed inbox measurement', ''];
   if (o.ref || o.commit) lines.push(`Measured ref: ${o.ref ?? ''} at commit ${o.commit ?? 'unknown'}. Measuring scripts from commit ${o.toolCommit ?? 'unknown'}.`, '');
   lines.push(`Plan: ${o.plan}. limits.cpu_ms: ${o.cpuLimitMs === undefined ? 'not readable with this token, the first dispatch shows which the platform applies' : o.cpuLimitMs}.`, '');
-  lines.push(`Each inbox held ${o.cards.toLocaleString('en-US')} cards of 500 characters of generated text with tags, half answered. No file was attached, so file sealing was not measured.`, '');
+  lines.push(`The inbox held ${o.cards.toLocaleString('en-US')} cards of 500 characters of generated text with tags, half answered. No file was attached, so file sealing was not measured.`, '');
   lines.push(`CPU time source: ${o.source}, one event per request, joined by a request id the client sent. Each row is the median of its runs, each the first request after a fresh lock.`, '');
-  lines.push('| operation | inbox | runs | status | wall ms | CPU ms | ended by the platform |', '| -- | -- | -- | -- | -- | -- | -- |');
+  lines.push('| operation | runs | status | wall ms | CPU ms | ended by the platform |', '| -- | -- | -- | -- | -- | -- |');
   const ops = [...new Set(o.samples.map((s) => s.op))];
   for (const op of ops) {
-    for (const sealed of [true, false]) {
-      const rows = ofOp(o.samples, op, sealed);
-      if (!rows.length) continue;
-      const cpu = rows.map((r) => r.cpuMs).filter((x): x is number => x !== undefined);
-      lines.push(`| ${op} | ${sealed ? 'sealed' : 'not sealed'} | ${rows.length} | ${[...new Set(rows.map((r) => r.status))].join(', ')} | ${median(rows.map((r) => r.wallMs)).toFixed(0)} | ${cpu.length ? median(cpu).toFixed(1) : 'none'} | ${rows.some((r) => r.killed) ? 'yes' : 'no'} |`);
-    }
+    const rows = ofOp(o.samples, op);
+    const cpu = cpuOf(rows);
+    lines.push(`| ${op} | ${rows.length} | ${[...new Set(rows.map((r) => r.status))].join(', ')} | ${median(rows.map((r) => r.wallMs)).toFixed(0)} | ${cpu.length ? median(cpu).toFixed(1) : 'none'} | ${rows.some((r) => r.killed) ? 'yes' : 'no'} |`);
   }
   lines.push('');
-  lines.push(`Budget: no request ended by the platform or answered 5xx, and the first GET /v1/state, the first card post and the first answer after a lock each at most ${BUDGET_EXTRA_MS} ms of CPU over the unsealed baseline, with the POST /v1/key/open before it counted in. A sealed row below includes that open.`);
-  if (o.verdict.extraMs !== undefined) lines.push(`Extra CPU for the first GET /v1/state: ${o.verdict.extraMs.toFixed(1)} ms.`);
+  lines.push(`Budget: no request ended by the platform or answered 5xx, and the first GET /v1/state, the first card post and the first answer after a lock each at most ${BUDGET_MS} ms of CPU, with the POST /v1/key/open before it counted in. The search row also includes its open, and has no budget.`);
   lines.push('', `Result: **${o.verdict.pass ? 'pass' : 'fail'}**${o.verdict.reasons.map((r) => `\n- ${r}`).join('')}`, '');
   if (o.swept.length) lines.push(`Leftovers of earlier runs, deleted at the start: ${o.swept.join(', ')}.`);
   return lines.join('\n');

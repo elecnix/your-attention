@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { describe, it } from 'node:test';
 import { HOSTED_SHOWN_CARDS } from '../../src/core/summary.ts';
 import {
-  BUDGET_EXTRA_MS, CARDS, OMITTED_BINDINGS, REPS, assertGeneratedConfig, cardBody, joinCpu, parseTail, productionNames, redact, stagingConfig, summarize, verdict, withCpu,
+  BUDGET_MS, CARDS, OMITTED_BINDINGS, REPS, assertGeneratedConfig, cardBody, joinCpu, parseTail, productionNames, redact, stagingConfig, summarize, verdict, withCpu,
   tailArgs, type Sample,
 } from '../../scripts/measure-sealed-lib.ts';
 
@@ -107,9 +107,15 @@ describe('the run', () => {
     const src = fs.readFileSync(new URL('../../scripts/measure-sealed.ts', import.meta.url), 'utf8');
     const from = src.indexOf('async function run()');
     const run = src.slice(from, src.indexOf('\n}\n', from));
-    assert.match(run, /try \{[\s\S]*await Promise\.all\(\[measure\([\s\S]*\} finally \{\s*await tailStop\(\);\s*\}/);
+    assert.match(run, /try \{[\s\S]*await measure\([\s\S]*\} finally \{\s*await tailStop\(\);\s*\}/);
     // A kill without the wait would lose the event of the request that just failed.
     assert.doesNotMatch(run, /stopTail\(\)/);
+  });
+  it('makes one inbox, with its key, and seals none of its own', () => {
+    const src = fs.readFileSync(new URL('../../scripts/measure-sealed.ts', import.meta.url), 'utf8');
+    const from = src.indexOf('async function run()');
+    assert.equal(src.slice(from, src.indexOf('\n}\n', from)).match(/createInbox\(/g)?.length, 1);
+    assert.doesNotMatch(src, /'\/v1\/key'/);
   });
 });
 
@@ -131,88 +137,90 @@ describe('the tail', () => {
   });
 });
 
-const sample = (op: string, sealed: boolean, rep: number, over: Partial<Sample> = {}): Sample => ({ op, sealed, rep, status: 200, wallMs: 40, cpuMs: 5, killed: false, ...over });
+const sample = (op: string, rep: number, over: Partial<Sample> = {}): Sample => ({ op, rep, status: 200, wallMs: 40, cpuMs: 5, killed: false, ...over });
 
-/** A sealed and an unsealed sample of each operation the budget covers, with the sealed CPU and the baseline given. */
-const pairs = (sealed: Record<string, number>, plain = 10): Sample[] => ['state', 'post', 'answer'].flatMap((op) => [sample(op, true, 0, { cpuMs: sealed[op] ?? 30 }), sample(op, false, 0, { cpuMs: plain })]);
+/** One sample of each operation the budget covers, with the CPU given and 30 ms for the others. */
+const covered = (cpuMs: Record<string, number>): Sample[] => ['state', 'post', 'answer'].map((op) => sample(op, 0, { cpuMs: cpuMs[op] ?? 30 }));
 
-describe('the CPU of a sealed operation', () => {
+describe('the CPU of an operation', () => {
   const cpu = (o: Record<string, number>) => new Map(Object.entries(o).map(([k, v]) => [k, { cpuMs: v, killed: false }]));
-  const entries = (sealedOp: number): [string, Sample][] => [['s-open', sample('open', true, 0)], ['s-state', sample('state', true, 0, { openRequest: 's-open' })], ['p-state', sample('state', false, 0)]];
+  const entries: [string, Sample][] = [['open', sample('open', 0)], ['state', sample('state', 0, { openRequest: 'open' })]];
+  const stateOf = (samples: Sample[]): Sample => samples.find((x) => x.op === 'state')!;
+  const others = covered({}).filter((x) => x.op !== 'state');
   it('adds the CPU of the open before it, so the open counts toward the budget', () => {
-    const out = withCpu(entries(0), cpu({ 's-open': 90, 's-state': 30, 'p-state': 10 }));
-    assert.equal(out.find((x) => x.sealed && x.op === 'state')!.cpuMs, 120);
-    assert.equal(out.find((x) => !x.sealed)!.cpuMs, 10);
-    assert.equal(verdict([...out.filter((x) => x.op === 'state'), ...pairs({}).filter((x) => x.op !== 'state')]).pass, false, '110 over the baseline of 10');
-    const small = withCpu(entries(0), cpu({ 's-open': 20, 's-state': 30, 'p-state': 10 }));
-    assert.equal(verdict([...small.filter((x) => x.op === 'state'), ...pairs({}).filter((x) => x.op !== 'state')]).pass, true, '50 over');
+    const over = stateOf(withCpu(entries, cpu({ open: 71, state: 30 })));
+    assert.equal(over.cpuMs, 101);
+    assert.equal(verdict([over, ...others]).pass, false, 'neither the open nor the read is over the budget alone');
+    assert.equal(verdict([stateOf(withCpu(entries, cpu({ open: 70, state: 30 }))), ...others]).pass, true);
   });
   it('leaves a sample without a figure when the open has none, so the verdict fails it', () => {
-    const out = withCpu(entries(0), cpu({ 's-state': 30, 'p-state': 10 }));
-    assert.equal(out.find((x) => x.sealed && x.op === 'state')!.cpuMs, undefined);
-    assert.equal(withCpu(entries(0), cpu({ 's-open': 5, 'p-state': 10 })).find((x) => x.sealed && x.op === 'state')!.cpuMs, undefined);
+    assert.equal(stateOf(withCpu(entries, cpu({ state: 30 }))).cpuMs, undefined);
+    assert.equal(stateOf(withCpu(entries, cpu({ open: 5 }))).cpuMs, undefined);
   });
   it('marks a sample killed when its open was killed', () => {
-    const m = cpu({ 's-open': 5, 's-state': 30, 'p-state': 10 });
-    m.set('s-open', { cpuMs: 5, killed: true });
-    assert.equal(withCpu(entries(0), m).find((x) => x.sealed && x.op === 'state')!.killed, true);
+    const m = cpu({ open: 5, state: 30 });
+    m.set('open', { cpuMs: 5, killed: true });
+    assert.equal(stateOf(withCpu(entries, m)).killed, true);
   });
 });
 
 describe('the verdict', () => {
-  const ok = pairs({});
-  it('passes when the first state read, post and answer each cost at most 100 ms more than the baseline, the open counted in', () => {
+  const ok = covered({});
+  it('passes when the first state read, post and answer each cost at most 100 ms, the open counted in', () => {
     assert.equal(verdict(ok).pass, true);
-    assert.equal(verdict(pairs({ state: 10 + BUDGET_EXTRA_MS, post: 10 + BUDGET_EXTRA_MS, answer: 10 + BUDGET_EXTRA_MS })).pass, true);
-    assert.equal(BUDGET_EXTRA_MS, 100);
+    assert.equal(verdict(covered({ state: BUDGET_MS, post: BUDGET_MS, answer: BUDGET_MS })).pass, true);
+    assert.equal(BUDGET_MS, 100);
   });
-  it('fails when any one of the three goes over, and names it with the excess', () => {
+  it('fails when any one of the three goes over, and names it with its cost', () => {
     for (const op of ['state', 'post', 'answer']) {
-      const v = verdict(pairs({ [op]: 111 }));
+      const v = verdict(covered({ [op]: 101 }));
       assert.equal(v.pass, false, op);
       assert.match(v.reasons.join(' '), new RegExp(`first ${op} after a lock.*101\\.0 ms`));
     }
   });
-  it('compares the medians of the repetitions, so one slow run does not decide and a mean would fail', () => {
-    const others = pairs({}).filter((x) => x.op !== 'state');
-    const run = (sealed: number[]): boolean => verdict([...sealed.map((c, r) => sample('state', true, r, { cpuMs: c })), ...[0, 1, 2, 3, 4].map((r) => sample('state', false, r, { cpuMs: 10 })), ...others]).pass;
-    // The mean of these is 196, 186 over the baseline, and the median is 20.
+  it('judges the median of the repetitions, so one slow run does not decide and a mean would fail', () => {
+    const others = ok.filter((x) => x.op !== 'state');
+    const run = (cpuMs: number[]): boolean => verdict([...cpuMs.map((c, r) => sample('state', r, { cpuMs: c })), ...others]).pass;
+    // The mean of these is 196, and the median is 20.
     assert.equal(run([900, 20, 20, 20, 20]), true);
     // The median is 150, and the mean is 90, which a regression to the mean would pass.
     assert.equal(run([150, 150, 150, 0, 0]), false);
   });
-  it('fails on a kill, on a 5xx, and on a request that has no CPU figure', () => {
-    assert.equal(verdict([...ok, sample('search', true, 0, { killed: true })]).pass, false);
-    assert.equal(verdict([...ok, sample('post', true, 0, { status: 503 })]).pass, false);
-    assert.match(verdict([...ok, sample('post', true, 0, { cpuMs: undefined })]).reasons.join(' '), /no CPU figure/);
+  it('gives search no budget, and still fails one that did not finish', () => {
+    assert.equal(verdict([...ok, sample('search', 0, { cpuMs: 295 })]).pass, true);
+    assert.equal(verdict([...ok, sample('search', 0, { killed: true })]).pass, false);
   });
-  it('fails when an operation of the budget was never measured on both inboxes', () => {
-    assert.equal(verdict([sample('open', true, 0)]).pass, false);
+  it('fails on a 5xx, and on a request that has no CPU figure', () => {
+    assert.equal(verdict([...ok, sample('post', 0, { status: 503 })]).pass, false);
+    assert.match(verdict([...ok, sample('post', 0, { cpuMs: undefined })]).reasons.join(' '), /no CPU figure/);
+  });
+  it('fails when an operation of the budget was never measured', () => {
+    assert.equal(verdict([sample('open', 0)]).pass, false);
     assert.match(verdict(ok.filter((x) => x.op !== 'answer')).reasons.join(' '), /first answer after a lock was not measured/);
   });
   it('lets a 428 count as a wrong lock and fails it', () => {
-    for (const status of [301, 401, 403, 404]) assert.equal(verdict([...ok, sample('post', true, 0, { status })]).pass, false, String(status));
-    const wrong = verdict([...ok, sample('post', true, 0, { status: 428 })]);
+    for (const status of [301, 401, 403, 404]) assert.equal(verdict([...ok, sample('post', 0, { status })]).pass, false, String(status));
+    const wrong = verdict([...ok, sample('post', 0, { status: 428 })]);
     assert.equal(wrong.pass, false);
     assert.match(wrong.reasons.join(' '), /428/);
   });
 });
 
 describe('the summary', () => {
-  const samples = [sample('open', true, 0, { cpuMs: 8 }), ...pairs({})];
+  const samples = [sample('open', 0, { cpuMs: 8 }), ...covered({})];
   const md = summarize({ samples, source: 'wrangler tail', plan: 'unread', cpuLimitMs: undefined, cards: 2000, swept: ['the Worker', 'the KV namespace'], verdict: verdict(samples) });
-  it('has a table row for each operation and each kind of inbox, and says where the CPU came from', () => {
-    assert.match(md, /\| state \| sealed \|/);
-    assert.match(md, /\| state \| not sealed \|/);
+  it('has one table row for each operation, with no baseline, and says where the CPU came from', () => {
+    for (const op of ['open', 'state', 'post', 'answer']) assert.equal(md.match(new RegExp(`^\\| ${op} \\|`, 'gm'))?.length, 1, op);
+    assert.match(md, /^\| state \| 1 \| 200 \| 40 \| 30\.0 \| no \|$/m);
+    assert.doesNotMatch(md, /not sealed|baseline/);
     assert.match(md, /source: wrangler tail/);
     assert.match(md, /2,000 cards/);
     assert.match(md, /Leftovers of earlier runs, deleted at the start: the Worker, the KV namespace/);
-    assert.match(md, /\*\*(pass|fail)\*\*/i);
+    assert.match(md, /\*\*pass\*\*/);
   });
-  it('states the budget of the three operations and that a sealed row includes its open', () => {
+  it('states the budget of the three operations and that each row includes its open', () => {
     assert.match(md, /first GET \/v1\/state, the first card post and the first answer/);
-    assert.match(md, /100 ms of CPU over the unsealed baseline/);
-    assert.match(md, /A sealed row below includes that open/);
+    assert.match(md, /at most 100 ms of CPU, with the POST \/v1\/key\/open before it counted in/);
   });
   it('says the platform plan and the CPU limit were not readable when they were not', () => {
     assert.match(md, /limits\.cpu_ms: not readable/);

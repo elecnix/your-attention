@@ -80,13 +80,21 @@ describe('a remark anchored to selected text', () => {
     assert.equal(saved?.quote, long);
   });
 
-  it('refuses a remark with no quote, one with no remark, and more than 20 of them', async () => {
+  it('refuses a remark with no quote and one with no remark', async () => {
     const { inbox, owner } = setup();
     await assert.rejects(inbox.answer('c1', { comments: [{ quote: '   ', text: 'No anchor.' }], by: owner }), rejects(400, /comment 1: quote/));
     await assert.rejects(inbox.answer('c1', { comments: [{ quote: 'Take a backup', text: '  ' }], by: owner }), rejects(400, /comment 1: text/));
     await assert.rejects(inbox.answer('c1', { comments: 'Take a backup', by: owner } as never), rejects(400, /comments must be a list/));
-    await assert.rejects(inbox.answer('c1', { comments: Array.from({ length: 21 }, () => TWO[0]!), by: owner }), rejects(400, /at most 20/));
     assert.equal(inbox.state().states['c1'], 'open');
+  });
+
+  it('takes as many remarks as the person writes, and gives the agent every one', async () => {
+    const { inbox, owner } = setup();
+    const many = Array.from({ length: 200 }, (_, i) => ({ quote: 'Take a backup first', text: `Remark number ${i + 1}.` }));
+    const saved = await inbox.answer('c1', { comments: many, by: owner });
+    assert.equal(saved.comments?.length, 200);
+    const text = describeAnswer(inbox.getCard('c1'), saved);
+    for (let i = 1; i <= 200; i++) assert.match(text, new RegExp(`Remark number ${i}\\.`));
   });
 
   it('replaces the remarks when the person answers again, as it replaces the comment', async () => {
