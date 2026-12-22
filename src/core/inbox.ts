@@ -384,8 +384,6 @@ const ATTACHMENT_FIELD = 'attachment';
 export const MAX_ANCHORED_CONTEXT_CHARS = 32;
 /** The longest remark the person writes about a quote. */
 export const MAX_ANCHORED_TEXT_CHARS = 1000;
-/** How many remarks one answer carries. */
-export const MAX_ANCHORED_COMMENTS = 20;
 const FEEDBACK_VERDICTS = new Set<string>(['agree', 'disagree', 'partly']);
 /** How long an agent stays online after its last connection closes, so a reconnect or the next long-poll keeps it online. */
 export const PRESENCE_GRACE_MS = 2000;
@@ -6231,7 +6229,7 @@ function requireScalar(value: unknown, what: string): void {
 function anchoredComments(v: unknown, files: readonly string[] = []): AnchoredComment[] | undefined {
   if (v === undefined || v === null) return undefined;
   if (!Array.isArray(v)) throw new InboxError(400, 'comments must be a list of {quote, text}');
-  if (v.length > MAX_ANCHORED_COMMENTS) throw new InboxError(400, `an answer takes at most ${MAX_ANCHORED_COMMENTS} comments on the text`);
+  // An answer takes every remark the person writes. Only the size of the request bounds them, as it bounds the rest.
   const out = v.map((c, i): AnchoredComment => {
     const o = (c && typeof c === 'object' && !Array.isArray(c) ? c : {}) as Record<string, unknown>;
     const at = `comment ${i + 1}`;
