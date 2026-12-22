@@ -118,7 +118,7 @@ test('the card lists only the agents online now, all ticked, out of many that co
   await expect(agents.locator('legend')).toHaveText('Send to 3 online agents');
   await expect(agents.locator('.agent input[type=checkbox]')).toHaveCount(3);
   await expect(agents.locator('.agent input[type=checkbox]:checked')).toHaveCount(3);
-  await expect(agents).toContainText("Offline agents aren't listed, unless you unticked one. With all agents ticked, an offline agent gets the update with its next message.");
+  await expect(agents).toContainText("Offline agents aren't listed, unless you unticked one. An offline agent gets the update with its next message.");
   await expect(agents).not.toContainText('s-gone-');
   // The proposing agent's message says why, above the diff.
   await expect(page.locator('.broadcast .broadcast-message')).toHaveText('Adds a rule the last four cards needed.');
@@ -130,7 +130,7 @@ test('the card lists only the agents online now, all ticked, out of many that co
   expect((await inbox.state()).answers[card.id]?.values['agents']).toBeUndefined();
 });
 
-test('unticking one agent sends the ticked ones, so an offline agent is not queued for', async ({ page }) => {
+test('unticking one agent names the ticked ones in the answer', async ({ page }) => {
   const live = ['s-t-1', 's-t-2'].map((a) => inbox.listen(a));
   const presence = async () => ((await inbox.state()) as unknown as { presence: Record<string, { online: boolean }> }).presence;
   await expect.poll(async () => Object.entries(await presence()).filter(([a, p]) => a.startsWith('s-t-') && p.online).length).toBe(2);
@@ -206,7 +206,7 @@ test('one checkbox sets whether the update wakes idle sessions: unchecked by def
   await inbox.open(page);
   const wake = page.getByLabel('Wake idle sessions to send this now');
   await expect(wake).not.toBeChecked();
-  await expect(page.locator('.broadcast')).toContainText("Unticked, each agent gets the update with its next answer or card. Ticked, every agent you picked gets it now.");
+  await expect(page.locator('.broadcast')).toContainText("Unticked, every agent gets the update with its next answer or card. Ticked, the agents you picked get it now, and the others with their next one.");
   await page.getByRole('button', { name: 'Approve and send' }).click();
   await expect.poll(async () => (await inbox.state()).answers[first.id]?.values['wake']).toBe(false);
   const second = await inbox.agent.proposeGuidance('Always attach two screenshots.', { message: 'Adds a stronger rule.', agent: 's-wake' });

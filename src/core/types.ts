@@ -377,6 +377,12 @@ export interface Guidance {
   wake?: boolean;
 }
 
+/** The newest approval that asked to wake sessions: its version, and the agents it named, absent when it named them all. */
+export interface GuidanceWoken {
+  version: number;
+  agents?: string[];
+}
+
 /** What waits for one agent: the version the person queued for it, the version its newest message carried, and the
  * messages that carried it, which clear the record when the agent acknowledges one. */
 export interface GuidanceQueued {
@@ -384,7 +390,7 @@ export interface GuidanceQueued {
   pending: number;
   sent?: number;
   by?: string[];
-  /** The proposal card whose answer carries this version to the agent that proposed it, for an update that wakes. */
+  /** The proposal card whose answer carries the update to the agent that proposed it, for an update that wakes. */
   answerCard?: string;
 }
 
@@ -999,7 +1005,10 @@ export interface ForwardedAnswer {
 }
 
 export type AgentEvent =
-  | { type: 'hello'; agent: string; version: number; guidance: number; guidanceWake?: boolean }
+  /** `guidance` is the version of the newest approval that asked to wake sessions, when it named this agent, and 0
+   * otherwise. Every released client fetches when that number rises, and a fetch starts a turn, so it must never hold a
+   * version that does not wake. `guidanceNewest` is the newest version, woken or not. SPEC.md says which client reads what. */
+  | { type: 'hello'; agent: string; version: number; guidance: number; guidanceWake?: boolean; guidanceNewest?: number }
   | AnswerEvent
   | { type: 'guidance'; id: string; guidance: Guidance }
   /** The settings a session reads changed, with the values in force: the require-a-card rule, and how long a tag may be.

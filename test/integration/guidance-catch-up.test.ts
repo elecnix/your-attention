@@ -1,6 +1,6 @@
-// An agent that was offline when the person approved new card guidance gets that guidance when it reconnects: the
-// inbox's hello carries the current version, and the client fetches the text when the version is newer than the one
-// it knew. card_guidance reads the current version at any time.
+// An agent that was away when the person asked to wake it for new card guidance gets that guidance when it reconnects:
+// the inbox's hello carries the version of that approval, and the client fetches the text when it is newer than the one it
+// knew. No other approval makes a reconnect fetch. card_guidance reads the current version at any time.
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { Client } from '../../src/client.ts';
@@ -18,7 +18,7 @@ describe('guidance for an agent that was offline', () => {
     first.stop();
     await first.ended;
     const card = await client.proposeGuidance('Always attach a screenshot.', { message: 'Adds a rule the last four cards needed.', agent: 's-other' });
-    await h.owner('POST', `/v1/cards/${card.id}/answer`, { values: { choice: 'approve', agents: [], wake: true } });
+    await h.owner('POST', `/v1/cards/${card.id}/answer`, { values: { choice: 'approve', agents: ['s-away'], wake: true } });
     const second = h.listen(client, 's-away');
     const ev = await until(() => second.events.find((e) => e.type === 'guidance'));
     assert.ok(ev.type === 'guidance');

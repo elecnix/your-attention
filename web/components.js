@@ -1952,10 +1952,10 @@ export function BroadcastForm({ card, cards = [], presence = {}, guidance, onDon
           h('label', null, h('input', { type: 'checkbox', checked: ticked(a), onChange: () => toggle(a) }), pickerName(a, cards, presence) + (online.includes(a) ? '' : ' (offline)')),
           pane && chip(pane));
       }),
-      h('span', { className: 'hint' }, "Offline agents aren't listed, unless you unticked one. With all agents ticked, an offline agent gets the update with its next message."),
+      h('span', { className: 'hint' }, "Offline agents aren't listed, unless you unticked one. An offline agent gets the update with its next message."),
       h('label', { className: 'wake' },
         h('input', { type: 'checkbox', checked: wake, onChange: (e) => setWake(e.target.checked) }), 'Wake idle sessions to send this now'),
-      h('span', { className: 'hint' }, "Unticked, each agent gets the update with its next answer or card. Ticked, every agent you picked gets it now.")),
+      h('span', { className: 'hint' }, "Unticked, every agent gets the update with its next answer or card. Ticked, the agents you picked get it now, and the others with their next one.")),
     h('div', { className: 'html-answer' },
       h('label', null, 'Comment', h('textarea', { rows: 3, value: comment, placeholder: b.from && !b.release ? 'Anything to tell the agent that proposed it?' : 'Anything to add?', onChange: (e) => { setComment(e.target.value); store.set(draftKey, e.target.value); } })),
       h('div', { className: 'html-answer-actions' },

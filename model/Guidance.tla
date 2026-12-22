@@ -1,11 +1,11 @@
 ---- MODULE Guidance ----
-\* your-attention queues an approved guidance update for each picked agent and carries it in the same event as the
+\* your-attention queues an approved guidance update for each agent it did not wake and carries it in the same event as the
 \* next message that agent gets: an answer, a card the person sent, a return, advice or a notice of a change of hands.
 \* The update wakes no session. `Inbox.applyBroadcast` writes the record, `Inbox.bundle` attaches the newest guidance and
 \* notes which message carried it, and each acknowledgment (`ack`, `ackSent`, `ackReturn`, `ackNotice`, `ackDeparture`)
 \* calls `guidanceCarried`, which ends the queue only when the message it names is one that carried the version.
 \*
-\* One picked agent, two versions the person may approve, two messages the agent may get. `queued` is the version
+\* One such agent, two versions the person may approve, two messages the agent may get. `queued` is the version
 \* the record waits to deliver (0: none), `by` the messages that carried it since the last approval, `carried[m]` the
 \* version message m held when it went out, and `held` the newest version the agent's session has read, which only an
 \* acknowledged carrier proves.
@@ -28,7 +28,7 @@ Init == /\ current = 0
         /\ carried = [m \in Msgs |-> 0]
         /\ held = 0
 
-\* The person approves the next version without the wake box. Each approval starts the record over: no earlier
+\* The person approves the next version without the wake box, or with it and this agent left unticked. Each approval starts the record over: no earlier
 \* message counts as a carrier of it.
 Approve(v) == /\ v = current + 1
               /\ current' = v
