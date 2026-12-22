@@ -155,6 +155,30 @@ describe('the record of an edited approval', () => {
     assert.deepEqual(r.typed, [EDITED]);
   });
 
+  it('states the edit on its way to the pane when an answer to a new version brings another', async () => {
+    const typed: string[] = [];
+    let release = () => {};
+    let begun = () => {};
+    const gate = new Promise<void>((done) => { release = done; });
+    const started = new Promise<void>((done) => { begun = done; });
+    const inbox = new Inbox(new MemoryStorage(), Date.now, new MemoryBlobs(), { typing: sending(async (_pane, text) => { begun(); await gate; typed.push(text); }) });
+    const post = (title: string) => inbox.postCard(agent, { id: 'c1', agent: 's1', title, approvals: [{ pane: PANE, text: ASKED }] });
+    post('Push?');
+    const first = inbox.answer('c1', { values: { approval_0: EDITED }, version: 1, by: owner });
+    await started;
+    post('Push now?');
+    const second = inbox.answer('c1', { values: { approval_0: 'Something else.' }, version: 2, by: owner });
+    while (inbox.cardDetail('c1').answer?.version !== 2) await new Promise((done) => setImmediate(done));
+    release();
+    await Promise.all([first, second]);
+    const answer = inbox.cardDetail('c1').answer!;
+    assert.deepEqual(typed, [EDITED]);
+    assert.deepEqual(answer.values, { approval_0: EDITED });
+    const result = answer.approvalResults![0]!;
+    assert.ok('sentAt' in result);
+    assert.equal(result.text, EDITED);
+  });
+
   it('types a new edit after a send that failed', async () => {
     const r = rig('herdr stopped');
     r.post();

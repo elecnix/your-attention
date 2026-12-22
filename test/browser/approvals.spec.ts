@@ -63,6 +63,7 @@ test('the person edits the sentence, sees what the agent asked for, and the pane
   const field = row.getByRole('textbox', { name: 'Sentence to type into pane w6P:p2' });
   await expect(field).toHaveValue(ASKED);
   await expect(row).not.toContainText('The agent asked for:');
+  await expect(field).toHaveCSS('font-family', await page.evaluate(() => { const pre = document.body.appendChild(document.createElement('pre')); const font = getComputedStyle(pre).fontFamily; pre.remove(); return font; }));
   await field.fill(EDITED);
   await expect(row.locator('.approval-asked')).toContainText('The agent asked for:');
   await expect(row.locator('.approval-asked pre code')).toHaveText(ASKED);
@@ -73,7 +74,8 @@ test('the person edits the sentence, sees what the agent asked for, and the pane
   await row.getByRole('button', { name: 'Approve' }).click();
   await page.getByRole('button', { name: 'Send answer' }).click();
   await expect.poll(async () => (await inbox.state()).answers['edit']?.values).toEqual({ approval_0: EDITED });
-  expect(sent).toEqual([['w6P:p2', EDITED]]);
+  // The inbox stores the answer before it types, so the pane may get the sentence after the answer shows.
+  await expect.poll(() => sent).toEqual([['w6P:p2', EDITED]]);
 
   // The sent approval shows what was typed, over what was asked, and takes no more edits.
   await page.locator('.q', { hasText: 'Push the branches?' }).click();
@@ -101,6 +103,8 @@ test('an emptied sentence turns its approval off, disables it, and types nothing
   await field.fill('');
   await page.getByRole('button', { name: 'Send answer' }).click();
   await expect.poll(async () => (await inbox.state()).answers['empty']?.values).toEqual({ approval_0: false });
+  // The inbox records each send with the answer, before it starts, so no result means no send is on its way.
+  expect((await inbox.state()).answers['empty']).not.toHaveProperty('approvalResults');
   expect(sent).toEqual([]);
 });
 

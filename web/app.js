@@ -974,6 +974,7 @@ export function App() {
   const passedOn = ({ card: c, mode, answer }, name, noted, moved, carried) => {
     setOutgoing(null);
     if (answer) {
+      forgetEdits(c.id);
       clearPasted(c.id);
       forgetDrafts(c.id);
       clearRemarks(c.id);
