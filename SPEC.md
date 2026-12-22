@@ -1734,7 +1734,7 @@ The owner reads the requests at `GET /v1/starts`, or one card's with `?card=<id>
 
 A hosted inbox can't run herdr, so it hands `POST /v1/focus {href, card}` and `POST /v1/cards/<id>/open` to the spawner of the card's machine. Only the owner may call either route. The first focuses the link in `href`, and the second focuses the card's own herdr pane. Your own inbox runs herdr itself, without a spawner.
 
-The inbox takes the first connected candidate, in the order a [start request](#start-requests) uses, whose last hello lists `focus`. The card's harness doesn't matter here. A spawner lists `focus` when its machine runs herdr and it serves that machine alone, because the frame doesn't say which host the link is for:
+The inbox takes the first connected candidate, in the order a [start request](#start-requests) uses, whose last hello lists `focus`. It reads the card's machine as a start request does too, so a card that changed hands goes to its new agent's machine. The card's harness doesn't matter here. A spawner lists `focus` when its machine runs herdr and it serves that machine alone, because the frame doesn't say which host the link is for:
 
 ```json
 {"type": "focus", "id": "f_7Kq2a1b0", "href": "https://herdr.invalid/v1/tab/w7:t3"}
@@ -1748,7 +1748,7 @@ The inbox keeps the page's request open until the spawner answers, for at most 5
 | --- | --- |
 | 200 `{ok: true}` | the spawner answered `focus-done` |
 | 409 | no connected spawner of that machine lists `focus`. The error gives the host and what to run there, and tells a host without a spawner from one whose spawner is offline or can't focus. A card with no herdr pane gets 409 from `/open` too |
-| 501 | no spawner could ever serve the request: `card` is missing, or that card's origin lacks a host that a spawner can pair for |
+| 501 | no spawner could ever serve the request: `card` is missing, or the inbox can't find a host for that card that a spawner can pair for |
 | 502 | the spawner answered `focus-failed`, and the error gives its reason |
 | 504 | the spawner didn't answer within 5 seconds |
 

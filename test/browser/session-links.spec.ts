@@ -87,3 +87,21 @@ test('a session that did not open says why on its card, with the machine and wha
   await page.getByRole('button', { name: 'Open session' }).click();
   await expect(note).toHaveText(`The session did not open: ${error}`);
 });
+
+test('a session link of the earlier card asks for that card\'s machine, not the one on screen', async ({ page }) => {
+  const asked: unknown[] = [];
+  await page.route('**/v1/focus', async (route) => {
+    asked.push(route.request().postDataJSON());
+    await route.fulfill({ status: 409, json: { error: 'No spawner is paired for vandenberg.' } });
+  });
+  await inbox.agent.post({ id: 'earlier-far', agent: 's-chain', title: 'Look there first', priority: 'now', origin: { host: 'vandenberg' }, text: 'See [the first tab](https://herdr.invalid/v1/tab/w1:t1).' });
+  await inbox.agent.post({ id: 'later-near', agent: 's-chain', title: 'Then look here', priority: 'now', origin: { host: 'hawthorne' }, follows: 'earlier-far', text: 'Done there.' });
+  await inbox.open(page);
+  await page.locator('.q', { hasText: 'Then look here' }).click();
+  const earlier = page.locator('.focus-card details.earlier');
+  await earlier.locator('summary').click();
+  await earlier.locator('a.session-link', { hasText: 'the first tab' }).click();
+  // The card on screen shows why, since the earlier one has no place of its own for it.
+  await expect(page.locator('.focus-card').getByRole('alert').filter({ hasText: 'The session did not open' })).toContainText('vandenberg');
+  expect(asked).toEqual([{ href: 'https://herdr.invalid/v1/tab/w1:t1', card: 'earlier-far' }]);
+});

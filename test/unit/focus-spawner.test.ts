@@ -67,6 +67,21 @@ describe('a focus through the spawner of the card\'s machine', () => {
     assert.equal(ws.of('focus').length, 1);
   });
 
+  it('asks the machine of the agent that holds a card handed over, as a start request does', async () => {
+    const { inbox, post, card } = await setup();
+    card('c1');
+    inbox.connect({ token: 'ta', role: 'agent' }, 'claude:77aa', () => {}, undefined, { origin: { harness: 'claude', session: '77aa', host: 'vandenberg', herdrPane: 'w5:p6' } });
+    inbox.handOver({ token: 'to', role: 'owner' }, 'c1', { to: 'claude:77aa' });
+    const poster = await openSpawner(inbox, { id: 'poster', capabilities: ['focus'] });
+    const holder = await openSpawner(inbox, { id: 'holder', hosts: ['vandenberg'], capabilities: ['focus'] });
+    const done = post('/v1/cards/c1/open', {});
+    const frame = await asked(holder.ws);
+    assert.equal(frame['href'], 'https://herdr.invalid/v1/pane/w5:p6');
+    await holder.conn.message(JSON.stringify({ type: 'focus-done', id: frame['id'] }));
+    assert.equal((await done).status, 200);
+    assert.deepEqual(poster.ws.of('focus'), []);
+  });
+
   it('answers 409 with the host and what to run there when no spawner serves it, and leaves the card as it was', async () => {
     const { store, post, card } = await setup();
     card('c1');

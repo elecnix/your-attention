@@ -365,8 +365,9 @@ export function App() {
       const a = e.target.closest && e.target.closest('a[href^="https://herdr.invalid/v1/"]');
       if (!a || e.button !== 0) return;
       e.preventDefault();
-      const id = a.closest('.focus-card')?.dataset.card;
-      openSessionLink(a.href, a, id, id && openFailed(id));
+      // The card that holds the link says which machine it is on, and the card on screen shows why it did not open.
+      const shown = a.closest('.focus-card')?.dataset.card;
+      openSessionLink(a.href, a, a.closest('[data-card]')?.dataset.card, shown && openFailed(shown));
     };
     document.addEventListener('click', click, true);
     return () => document.removeEventListener('click', click, true);
@@ -1328,7 +1329,7 @@ export function App() {
         h(Icon, { name: 'read', cls: 's read', dim: !a.readAt, tip: a.readAt ? `Read by the agent at ${time(a.readAt)}` : 'Not read by the agent yet' }),
         !a.readAt && h('button', { className: 'btn', onClick: () => api(`${BASE}v1/cards/${current.id}/force`, {}) }, a.forcedAt ? `Force-sent at ${time(a.forcedAt)}. Send again` : 'Force-send')),
       backlinks.length > 0 && h('div', { className: 'chain' }, 'Linked from ', backlinks.map((c, i) => h(React.Fragment, { key: c.id }, i ? ', ' : '', h('a', { onClick: () => open(c.id) }, c.title)))),
-      prev && h('details', { className: 'earlier' },
+      prev && h('details', { className: 'earlier', 'data-card': prev.id },
         h('summary', null, 'The card before this one, and your answer'),
         h('div', { className: 'turn' },
           h('h4', null, h('a', { onClick: () => open(prev.id) }, prev.title)),
