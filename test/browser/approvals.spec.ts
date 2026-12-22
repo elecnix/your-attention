@@ -50,3 +50,87 @@ test('the person approves one sentence beside an option, and the inbox sends tha
   await expect(page.locator('.approval').nth(0).locator('.approval-result')).toContainText('Sent to w6P:p2 at');
   await expect(page.locator('.approval').nth(1).locator('.approval-result')).toHaveCount(0);
 });
+
+const ASKED = 'I authorize this session to push every branch.';
+const EDITED = 'I authorize this session to push the release branch only.';
+const postEditable = (id: string, title: string, text = ASKED) => inbox.agent.post({ id, agent: `s-${id}`, title, priority: 'now', approvals: [{ pane: 'w6P:p2', text, label: 'Push' }] });
+
+test('the person edits the sentence, sees what the agent asked for, and the pane gets the edit', async ({ page }) => {
+  sent.length = 0;
+  await postEditable('edit', 'Push the branches?');
+  await inbox.openCard(page, 'Push the branches?');
+  const row = page.locator('.approval');
+  const field = row.getByRole('textbox', { name: 'Sentence to type into pane w6P:p2' });
+  await expect(field).toHaveValue(ASKED);
+  await expect(row).not.toContainText('The agent asked for:');
+  await field.fill(EDITED);
+  await expect(row.locator('.approval-asked')).toContainText('The agent asked for:');
+  await expect(row.locator('.approval-asked pre code')).toHaveText(ASKED);
+
+  // The page reloads itself for new code while idle, so an edit must survive a reload.
+  await page.reload();
+  await expect(field).toHaveValue(EDITED);
+  await row.getByRole('button', { name: 'Approve' }).click();
+  await page.getByRole('button', { name: 'Send answer' }).click();
+  await expect.poll(async () => (await inbox.state()).answers['edit']?.values).toEqual({ approval_0: EDITED, approval_0_asked: ASKED });
+  expect(sent).toEqual([['w6P:p2', EDITED]]);
+
+  // The sent approval shows what was typed, over what was asked, and takes no more edits.
+  await page.locator('.q', { hasText: 'Push the branches?' }).click();
+  await expect(row.locator('.approval-row pre code')).toHaveText(EDITED);
+  await expect(row.locator('.approval-asked pre code')).toHaveText(ASKED);
+  await expect(field).toHaveCount(0);
+});
+
+test('an emptied sentence turns its approval off, disables it, and types nothing', async ({ page }) => {
+  sent.length = 0;
+  await postEditable('empty', 'Push with no words?');
+  await inbox.openCard(page, 'Push with no words?');
+  const row = page.locator('.approval');
+  const field = row.getByRole('textbox');
+  await row.getByRole('button', { name: 'Approve' }).click();
+  await field.fill('  ');
+  const toggle = row.getByRole('button', { name: 'Approve' });
+  await expect(toggle).toBeDisabled();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(row).toContainText('An empty approval types nothing.');
+  // Words typed again leave the toggle off: the person approves them with a click of their own.
+  await field.fill(EDITED);
+  await expect(toggle).toBeEnabled();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await field.fill('');
+  await page.getByRole('button', { name: 'Send answer' }).click();
+  await expect.poll(async () => (await inbox.state()).answers['empty']?.values).toEqual({ approval_0: false });
+  expect(sent).toEqual([]);
+});
+
+test('an edit survives a change of the agent\'s sentence, which turns the approval off', async ({ page }) => {
+  sent.length = 0;
+  await postEditable('midedit', 'Push while it changes?');
+  await inbox.openCard(page, 'Push while it changes?');
+  const row = page.locator('.approval');
+  await row.getByRole('textbox').fill(EDITED);
+  await row.getByRole('button', { name: 'Approve' }).click();
+  await postEditable('midedit', 'Push while it changes?', 'I authorize this session to delete every branch.');
+  await expect(row.locator('.approval-asked pre code')).toHaveText('I authorize this session to delete every branch.');
+  await expect(row.getByRole('textbox')).toHaveValue(EDITED);
+  await expect(row.getByRole('button', { name: 'Approve' })).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('a counter shows near the limit, and an edit past it is refused with the text left whole', async ({ page }) => {
+  sent.length = 0;
+  await postEditable('long', 'Push a long one?');
+  await inbox.openCard(page, 'Push a long one?');
+  const row = page.locator('.approval');
+  const field = row.getByRole('textbox');
+  await expect(row.locator('.approval-count')).toHaveCount(0);
+  await field.fill('x'.repeat(950));
+  await expect(row.locator('.approval-count')).toHaveText('950 of 1,000 characters');
+  await field.fill('x'.repeat(1001));
+  await expect(row.locator('.approval-count')).toHaveText('1,001 of 1,000 characters');
+  await row.getByRole('button', { name: 'Approve' }).click();
+  await page.getByRole('button', { name: 'Send answer' }).click();
+  await expect(page.getByRole('alert')).toContainText('approval 1: text must be at most 1,000 characters');
+  await expect(field).toHaveValue('x'.repeat(1001));
+  expect(sent).toEqual([]);
+});

@@ -1,5 +1,6 @@
 // Approvals: sentences on a card that the inbox types into herdr panes when the person turns them on. The answer holds
 // approval_<i> for each, and approvalResults says what became of each one.
+import { approvalText } from '../approval-text.ts';
 import { randomId } from '../crypto.ts';
 import { InboxError } from '../errors.ts';
 import { isSealed } from '../sealed.ts';
@@ -9,7 +10,6 @@ import type { Capability, Machine } from './capability.ts';
 
 export const PANE_ID = /^w[A-Za-z0-9]+:p[A-Za-z0-9]+$/;
 export const MAX_APPROVALS = 5;
-export const MAX_APPROVAL_CHARS = 1000;
 const MAX_APPROVAL_LABEL_CHARS = 120;
 
 const NO_SENDER = 'this inbox does not send approvals: only an inbox on the computer that runs herdr types into a pane';
@@ -88,13 +88,10 @@ function clean(input: unknown, kind: string, places?: (ApprovalPlace | undefined
     if (!a || typeof a !== 'object') throw new InboxError(400, `${at}: must be an object with pane and text`);
     const { pane, text, label } = a as Record<string, unknown>;
     if (typeof pane !== 'string' || !PANE_ID.test(pane)) throw new InboxError(400, `${at}: pane must be a herdr pane id, such as w6P:p2`);
-    if (typeof text !== 'string' || !text.trim()) throw new InboxError(400, `${at}: text must be the message to send`);
-    if (text.length > MAX_APPROVAL_CHARS) throw new InboxError(400, `${at}: text must be at most 1,000 characters`);
-    // herdr reads an argument that starts with a dash as an option, and takes no -- before the text.
-    if (text.startsWith('-')) throw new InboxError(400, `${at}: text must not start with a dash`);
+    const sentence = approvalText(text, at);
     if (label !== undefined && (typeof label !== 'string' || label.length > MAX_APPROVAL_LABEL_CHARS)) throw new InboxError(400, `${at}: label must be at most ${MAX_APPROVAL_LABEL_CHARS} characters`);
     const kept = cleanPlace(places?.[i]);
-    return { pane, text, ...(label ? { label } : {}), ...(kept ? { place: kept } : {}) };
+    return { pane, text: sentence, ...(label ? { label } : {}), ...(kept ? { place: kept } : {}) };
   });
 }
 

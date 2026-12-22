@@ -374,6 +374,9 @@ export function answerValues(card, values) {
   return out;
 }
 
+/** The most characters an approval takes. The inbox enforces it, and the page counts to it. */
+export const APPROVAL_CHARS = 1000;
+
 /** One approval_<i> value per approval on the card: true for each the person turned on, false for the rest. */
 export function approvalValues(card, picks) {
   return Object.fromEntries((card.approvals || []).map((_, i) => [`approval_${i}`, !!(picks && picks[i])]));
