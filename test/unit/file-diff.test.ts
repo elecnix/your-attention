@@ -71,7 +71,7 @@ describe('a diff of two texts', () => {
     try {
       fs.writeFileSync(path.join(dir, 'a.txt'), `${before.join('\n')}\n`);
       const patch = textDiff('a.txt', `${before.join('\n')}\n`, `${after.join('\n')}\n`).copy;
-      execFileSync('git', ['apply', '-'], { cwd: dir, input: patch });
+      execFileSync('git', ['-c', 'core.autocrlf=false', 'apply', '-'], { cwd: dir, input: patch });
       assert.equal(fs.readFileSync(path.join(dir, 'a.txt'), 'utf8'), `${after.join('\n')}\n`);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
