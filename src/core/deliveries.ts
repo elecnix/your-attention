@@ -2,7 +2,8 @@
 // computer, and the person's page sealed each one to its key and signed it with their passkey. The inbox keeps the
 // ciphertext in a record of its own, puts it on the carrier's socket, and writes what the carrier reports. It cannot read
 // a record and it never holds the sentence. docs/spawners.md and SPEC.md, "Delivering to a carrier".
-import { EXPIRED_AT_INBOX, TYPE_FAILURES, claimOf, type TypeFailure, type TypeOutcome, type TypingClient } from './typing.ts';
+import { approvalDigest, isDigest, keyId } from './approval-payload.ts';
+import { EXPIRED_AT_INBOX, TYPE_FAILURES, claimOf, type ApprovalSaid, type SignedDelivery, type TypeFailure, type TypeOutcome, type TypingClient } from './typing.ts';
 import type { Storage } from './storage.ts';
 import type { SpawnerLink, Spawners } from './spawners.ts';
 import type { DeliveryRecord, Origin } from './types.ts';
@@ -40,7 +41,7 @@ export class Deliveries {
     return {
       serves: (origin) => this.spawners.carriers(origin).length > 0,
       needsSealed: () => true,
-      refuse: (origin, delivery) => this.refuse(origin, delivery),
+      refuse: (origin, delivery, said) => this.refuse(origin, delivery, said),
       waiting: (claim) => this.store.list<DeliveryRecord>('deliveries').some((r) => r.claim === claim),
       recall: () => undefined,
       type: async (request) => {
@@ -49,7 +50,7 @@ export class Deliveries {
         if (!this.store.get<DeliveryRecord>('deliveries', id)) {
           // An earlier claim of this approval that no socket took is superseded by this one, and is not typed.
           for (const old of this.store.list<DeliveryRecord>('deliveries')) if (old.card === card && old.index === index && old.state === 'stored') this.store.delete('deliveries', old.id);
-          const record: DeliveryRecord = { id, card, version, index, pane, claim: claimOf(id), spawner: delivery.spawner, sealed: delivery.sealed, ...(request.origin ? { origin: { ...(typeof request.origin.host === 'string' ? { host: request.origin.host } : {}), ...(typeof request.origin.machine === 'string' ? { machine: request.origin.machine } : {}) } } : {}), state: 'stored', createdAt: this.now() };
+          const record: DeliveryRecord = { id, card, version, index, pane, claim: claimOf(id), spawner: delivery.spawner, sealed: delivery.sealed, digest: delivery.digest, ...(request.origin ? { origin: { ...(typeof request.origin.host === 'string' ? { host: request.origin.host } : {}), ...(typeof request.origin.machine === 'string' ? { machine: request.origin.machine } : {}) } } : {}), state: 'stored', createdAt: this.now() };
           this.store.put('deliveries', id, record);
           this.send(record);
         }
@@ -58,20 +59,23 @@ export class Deliveries {
     };
   }
 
-  /** Why the signed approval of an answer cannot go to a carrier for a card from `origin`, or undefined. */
-  private refuse(origin: Origin | undefined, delivery: unknown): string | undefined {
-    const spawner = (delivery as { spawner?: unknown } | null)?.spawner;
-    if (typeof spawner !== 'string') return 'names no carrier: give the spawner id of the carrier it was sealed to';
+  /** Why the signed approval of an answer cannot go to a carrier for a card from `origin`, or undefined. The inbox cannot
+   * open the sealed value, so it computes the digest from what the answer records. A page that signed other text, or
+   * another version, states a digest that differs, or one the carrier refuses for the bytes it opens. */
+  private async refuse(origin: Origin | undefined, delivery: SignedDelivery, said: ApprovalSaid): Promise<string | undefined> {
+    const { spawner, digest, nonce, expiresAt } = delivery;
     if (!this.spawners.carriers(origin).some((c) => c.row.id === spawner)) return `names ${spawner.slice(0, 64)}, which is no carrier paired for this card's machine that says it types`;
+    const key = this.spawners.carrierKey(spawner);
+    if (!key || digest !== await approvalDigest({ ...said, carrier: await keyId(key), nonce, expiresAt })) return 'signs something else than this answer records: the sentence, the card version, the pane and the carrier must be the signed ones. Ask for the passkey again';
     return undefined;
   }
 
   /** Put a record on its carrier's socket when one is open. */
   private send(record: DeliveryRecord): void {
-    const { id, card, version, index, pane, sealed } = record;
+    const { id, card, version, index, pane, sealed, digest } = record;
     // A carrier whose last hello left out the card's machine waits, as a start request does.
     if (!this.spawners.carriers(record.origin).some((c) => c.row.id === record.spawner && c.connected)) return;
-    if (!this.spawners.sendTo(record.spawner, { type: 'type', id, card, version, index, pane, sealed })) return;
+    if (!this.spawners.sendTo(record.spawner, { type: 'type', id, card, version, index, pane, sealed, digest })) return;
     if (record.state === 'stored') this.store.put<DeliveryRecord>('deliveries', id, { ...record, state: 'sent' });
   }
 
@@ -98,7 +102,10 @@ export class Deliveries {
     if (record.spawner !== spawner) return link.send({ type: 'error', id, error: 'no delivery of this carrier has this id' });
     let outcome: TypeOutcome;
     if (msg['type'] === 'type-sent') {
-      outcome = { type: 'type-sent', id, at: typeof msg['at'] === 'number' && Number.isSafeInteger(msg['at']) ? msg['at'] : this.now() };
+      // A carrier from before the digest reports none, and the owner then reads that the text is not confirmed.
+      const digest = msg['digest'];
+      if (digest !== undefined && !isDigest(digest)) return link.send({ type: 'error', id, error: 'digest must be the SHA-256 of the signed bytes, in base64url' });
+      outcome = { type: 'type-sent', id, at: typeof msg['at'] === 'number' && Number.isSafeInteger(msg['at']) ? msg['at'] : this.now(), ...(digest === undefined ? {} : { digest }) };
     } else {
       const reason = msg['reason'];
       if (typeof reason !== 'string' || !(TYPE_FAILURES as readonly string[]).includes(reason)) return link.send({ type: 'error', id, error: `reason must be one of ${TYPE_FAILURES.join(', ')}` });

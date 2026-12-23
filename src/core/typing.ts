@@ -7,6 +7,13 @@ import type { ApprovalPlace, Origin, Sealed } from './types.ts';
 export const TYPE_FAILURES = ['no-pane', 'wrong-harness', 'busy', 'error', 'uncertain', 'refused', 'expired'] as const;
 export type TypeFailure = (typeof TYPE_FAILURES)[number];
 
+/** What the page signed for one approval: the sealed value for the carrier `spawner` names, the SHA-256 of the signed
+ * bytes, and the two fields of those bytes the inbox lacks when it computes that digest from the answer. */
+export interface SignedDelivery { spawner: string; sealed: Sealed; digest: string; nonce: string; expiresAt: number }
+
+/** What the answer records for an approval, which the signed bytes must say. */
+export interface ApprovalSaid { card: string; version: number; index: number; pane: string; text: string }
+
 export interface TypeRequest {
   /** `<card>@<version>#<index>/<claim>`: a re-approval is a new claim and so a new id. */
   id: string;
@@ -19,12 +26,14 @@ export interface TypeRequest {
   origin?: Origin | undefined;
   /** What the page sealed and signed for a carrier on another machine, and which spawner holds its key. That carrier
    * types what it opens, never `text`. */
-  delivery?: { spawner: string; sealed: Sealed };
+  delivery?: SignedDelivery;
+  /** The SHA-256 of the signed bytes `text` came from, which a carrier reports once it typed. The built-in client has none. */
+  digest?: string;
 }
 
 /** What a machine reports for a request it took. */
 export type TypeResult =
-  | { type: 'type-sent'; id: string; at: number }
+  | { type: 'type-sent'; id: string; at: number; digest?: string }
   | { type: 'type-failed'; id: string; reason: TypeFailure; detail: string };
 
 export type TypeOutcome =
@@ -45,8 +54,9 @@ export interface TypingClient {
   describe?(pane: string, origin?: Origin): Promise<ApprovalPlace>;
   /** Whether a card from `origin` needs the page's signed approval, because a carrier on another machine types it. */
   needsSealed?(origin: Origin | undefined): boolean;
-  /** Why this client cannot take that signed approval for a card from `origin`, or undefined when it can. */
-  refuse?(origin: Origin | undefined, delivery: unknown): string | undefined;
+  /** Why this client cannot take that signed approval for a card from `origin`, or undefined when it can. The signed
+   * bytes must say what the answer records, `said`. */
+  refuse?(origin: Origin | undefined, delivery: SignedDelivery, said: ApprovalSaid): Promise<string | undefined>;
   /** Whether the claim waits for a carrier's report, so a restart settles nothing it still waits on. */
   waiting?(claim: string): boolean;
   /** Drops the journal lines of the claims the inbox has settled, keeping the recent ones and every claim in `live`,
@@ -81,6 +91,8 @@ export interface JournalEntry {
   /** `started` is written before typing, and `sent` after. */
   state: 'started' | 'sent';
   at: number;
+  /** The digest of the signed bytes, so a report the inbox never got says it again. */
+  digest?: string | undefined;
 }
 
 /** A carrier's record of what it typed, which lasts across restarts. */
@@ -88,7 +100,7 @@ export interface Journal {
   read(id: string): JournalEntry | undefined;
   /** The entry of the request a claim made. */
   find(claim: string): JournalEntry | undefined;
-  write(id: string, state: JournalEntry['state'], at: number): void;
+  write(id: string, state: JournalEntry['state'], at: number, digest?: string): void;
   /** Drops the lines of the claims the inbox has settled, once a line is older than `life`, and keeps the last line of
    * each id. A line whose claim is in `live`, one the inbox still holds as on its way, stays however old it is, because
    * the next start reads the journal for it. */
@@ -100,7 +112,7 @@ export function memoryJournal(now: () => number = Date.now): Journal {
   return {
     read: (id) => entries.get(id),
     find: (claim) => [...entries.values()].find((e) => claimOf(e.id) === claim),
-    write: (id, state, at) => { entries.set(id, { id, state, at }); },
+    write: (id, state, at, digest) => { entries.set(id, { id, state, at, digest }); },
     prune(live, life) {
       for (const [id, e] of entries) if (!live.has(claimOf(id)) && now() - e.at > life) entries.delete(id);
     },
@@ -120,17 +132,17 @@ const message = (e: unknown): string => (e instanceof Error ? e.message : String
 export function carrier(typer: PaneTyper, journal: Journal, now: () => number = Date.now): Omit<TypingClient, 'serves'> {
   const running = new Map<string, Promise<TypeOutcome>>();
   const past = (e: JournalEntry): TypeResult => (e.state === 'sent'
-    ? { type: 'type-sent', id: e.id, at: e.at }
+    ? { type: 'type-sent', id: e.id, at: e.at, ...(e.digest ? { digest: e.digest } : {}) }
     : { type: 'type-failed', id: e.id, reason: 'uncertain', detail: UNCERTAIN });
 
-  const once = async ({ id, pane, text }: TypeRequest): Promise<TypeOutcome> => {
+  const once = async ({ id, pane, text, digest }: TypeRequest): Promise<TypeOutcome> => {
     const failed = (reason: TypeFailure, detail: string): TypeOutcome => ({ type: 'type-failed', id, reason, detail });
     const before = journal.read(id);
     if (before) return past(before);
     let submit: () => Promise<void>;
     try {
       submit = await typer.open(pane, text);
-      journal.write(id, 'started', now());
+      journal.write(id, 'started', now(), digest);
     } catch (e) {
       return failed(e instanceof TypeRefusal ? e.reason : 'error', message(e));
     }
@@ -142,8 +154,8 @@ export function carrier(typer: PaneTyper, journal: Journal, now: () => number = 
     const at = now();
     // The text is in the pane, so a journal that cannot take this line does not change the report. It keeps `started`,
     // which types nothing again.
-    try { journal.write(id, 'sent', at); } catch { /* the entry stays started */ }
-    return { type: 'type-sent', id, at };
+    try { journal.write(id, 'sent', at, digest); } catch { /* the entry stays started */ }
+    return { type: 'type-sent', id, at, ...(digest ? { digest } : {}) };
   };
 
   return {
@@ -170,7 +182,7 @@ export function combined(local: TypingClient | undefined, remote: TypingClient):
   return {
     serves: (origin) => !!local?.serves(origin) || remote.serves(origin),
     needsSealed: (origin) => !local?.serves(origin),
-    refuse: (origin, delivery) => remote.refuse?.(origin, delivery),
+    refuse: async (origin, delivery, said) => remote.refuse?.(origin, delivery, said),
     waiting: (claim) => !!remote.waiting?.(claim),
     type: (request) => (local?.serves(request.origin) ? local : remote).type(request),
     recall: (claim) => local?.recall(claim) ?? remote.recall(claim),

@@ -3657,7 +3657,10 @@ export class Inbox {
     const values = input.values && typeof input.values === 'object' ? { ...input.values } : {};
     // An answer this inbox could not carry out is refused before anything runs, such as a remote approval with no signed value.
     const closedByAgent = !handOver && agentClosed(posted) && !!posted.closed;
-    for (const c of this.capabilities) c.check?.(posted, values, { answer: { version, late: closedByAgent }, before: this.store.get<Answer>('answers', id), by: input.by, sealed: input.sealed, machine: this.machine });
+    for (const c of this.capabilities) {
+      const wait = c.check?.(posted, values, { answer: { version, late: closedByAgent }, before: this.store.get<Answer>('answers', id), by: input.by, sealed: input.sealed, machine: this.machine });
+      if (wait) await wait;
+    }
     // The remarks on selected text come with the answer that carries them, in card order. A remark
     // never reaches storage without the quote it is about, since the quote is what says which words it answers.
     const anchored = anchoredComments(input.comments, (posted.attachments ?? []).map((a) => a.name));
@@ -4594,6 +4597,20 @@ export class Inbox {
     this.emit({ type: 'change', card: cardId });
     this.flush(card.agent);
     this.track(this.deliverAnswers());
+  }
+
+  /** The carrier that types the approvals of a card, as the page needs it before it asks the passkey: null when the inbox
+   * types them itself, or when no carrier serves the card's machine. A connected one comes first. */
+  carrierOf(id: string): { spawner: string; name: string; connected: boolean; carrierKey: JsonWebKey; passkey: { credential: string; origin?: string; rpId?: string; transports?: string[] } | null } | null {
+    const card = this.getCard(id);
+    if (!card.approvals?.length || !this.machine.type?.needsSealed?.(card.origin)) return null;
+    const all = this.spawners.carriers(card.origin);
+    const one = all.find((c) => c.connected) ?? all[0];
+    const carrierKey = one && this.spawners.carrierKey(one.row.id);
+    if (!one || !carrierKey) return null;
+    const pinned = one.row.passkey;
+    // The person may have removed the pinned passkey here since. The page then still asks for it by its id.
+    return { spawner: one.row.id, name: one.row.name, connected: one.connected, carrierKey, passkey: pinned ? this.passkeys.find(pinned) ?? { credential: pinned } : null };
   }
 
   /** Whether a claim of the answer still waits for a machine, so the agent has not read what became of it. */

@@ -10,6 +10,7 @@ import { SEAL_ALG } from '../../src/core/sealed.ts';
 import { spawnerSocket } from '../../src/core/spawners.ts';
 import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import type { AgentEvent, Answer, Sealed } from '../../src/core/types.ts';
+import { approvalDigest, keyId } from '../../src/core/approval-payload.ts';
 import { newSealKeys } from '../../src/core/sealed.ts';
 import { agent, owner } from './fixture.ts';
 
@@ -62,8 +63,15 @@ async function rig() {
 
   const post = (id = 'c1', host = 'hawthorne') => inbox.postCard(agent, { id, agent: 'claude:8d93', title: 'Push it?', origin: { harness: 'claude', session: '8d93', host, name: 'fix-login' }, approvals: [{ pane: PANE, text: TEXT }] });
   const answer = (id: string, spawnerId: string, over: Record<string, unknown> = {}, version = 1) =>
-    inbox.answer(id, { values: { approval_0: true }, version, by: owner, sealed: { 0: { spawner: spawnerId, sealed: sealed() } }, ...over } as never);
-  return { inbox, store, clock, events, answers, pair, dial, carrier, post, answer };
+    signedEntry(id, spawnerId, version, over['values'] as { approval_0?: unknown } | undefined).then((entry) => inbox.answer(id, { values: { approval_0: true }, version, by: owner, sealed: { 0: entry }, ...over } as never));
+  /** An entry of `sealed` as the page sends it, with the digest of what the answer records. The ciphertext is a stand-in. */
+  const signedEntry = async (id: string, spawner: string, version = 1, values: { approval_0?: unknown } = {}, n = 1) => {
+    const expiresAt = clock.now() + WINDOW;
+    const text = typeof values.approval_0 === 'string' ? values.approval_0 : inbox.getCard(id).approvals![0]!.text;
+    const key = inbox.spawners.carrierKey(spawner);
+    return { spawner, sealed: sealed(n), nonce: `nonce${n}`, expiresAt, digest: key ? await approvalDigest({ card: id, carrier: await keyId(key), expiresAt, index: 0, nonce: `nonce${n}`, pane: PANE, text, version }) : 'A'.repeat(43) };
+  };
+  return { inbox, store, clock, events, answers, pair, dial, carrier, post, answer, signedEntry };
 }
 
 const stored = (t: { store: MemoryStorage }, id = 'c1') => t.store.get<Answer>('answers', id);
@@ -165,11 +173,11 @@ describe('an answer that turns on a remote approval', () => {
     const c = await t.carrier();
     t.post();
     const bad: Record<string, unknown>[] = [
-      { 0: { spawner: c.sid, sealed: 'x' } },
-      { 0: { spawner: c.sid, sealed: { alg: 'nope', key: 'k', iv: 'i', data: 'd' } } },
-      { 0: { spawner: 'notpaired', sealed: sealed() } },
-      { 0: { sealed: sealed() } },
-      { 0: { spawner: c.sid, sealed: sealed() }, 7: { spawner: c.sid, sealed: sealed() } },
+      { 0: { ...(await t.signedEntry('c1', c.sid)), sealed: 'x' } },
+      { 0: { ...(await t.signedEntry('c1', c.sid)), sealed: { alg: 'nope', key: 'k', iv: 'i', data: 'd' } } },
+      { 0: { ...(await t.signedEntry('c1', c.sid)), spawner: 'notpaired' } },
+      { 0: { ...(await t.signedEntry('c1', c.sid)), spawner: undefined } },
+      { 0: await t.signedEntry('c1', c.sid), 7: await t.signedEntry('c1', c.sid) },
     ];
     for (const sealedInput of bad) {
       await assert.rejects(t.inbox.answer('c1', { values: { approval_0: true }, version: 1, by: owner, sealed: sealedInput } as never), (e: unknown) => e instanceof InboxError && e.status === 400, JSON.stringify(sealedInput).slice(0, 60));
@@ -198,7 +206,7 @@ describe('an answer that turns on a remote approval', () => {
     const t = await rig();
     const c = await t.carrier();
     t.post();
-    const saved = await t.inbox.answer('c1', { values: { approval_0: true }, version: 1, by: agent, sealed: { 0: { spawner: c.sid, sealed: sealed() } } } as never);
+    const saved = await t.inbox.answer('c1', { values: { approval_0: true }, version: 1, by: agent, sealed: { 0: await t.signedEntry('c1', c.sid) } } as never);
     assert.deepEqual(results(saved), [], 'an agent\'s answer approves nothing');
     assert.deepEqual(c.ws.of('type'), [], 'no frame goes for an agent\'s answer');
     assert.equal(t.store.list('deliveries' as never).length, 0, 'no record keeps an agent\'s sealed value');
@@ -211,7 +219,7 @@ describe('an answer that turns on a remote approval', () => {
     const saved = await t.answer('c1', c.sid);
     const [frame] = c.ws.of('type');
     const claim = results(saved)[0] && 'claim' in results(saved)[0]! ? (results(saved)[0] as { claim: string }).claim : '';
-    assert.deepEqual(frame, { type: 'type', id: `c1@1#0/${claim}`, card: 'c1', version: 1, index: 0, pane: PANE, sealed: sealed() });
+    assert.deepEqual(frame, { type: 'type', id: `c1@1#0/${claim}`, card: 'c1', version: 1, index: 0, pane: PANE, sealed: sealed(), digest: (await t.signedEntry('c1', c.sid)).digest });
     assert.ok(!JSON.stringify(c.ws.sent).includes('Yes, push'), 'the sentence never goes to the carrier');
     assert.deepEqual(t.answers(), [], 'the agent has no answer yet');
     assert.ok('sendingAt' in results(saved)[0]!);
@@ -222,7 +230,7 @@ describe('an answer that turns on a remote approval', () => {
     const c = await t.carrier();
     t.post();
     await t.answer('c1', c.sid);
-    await t.answer('c1', c.sid, { sealed: { 0: { spawner: c.sid, sealed: sealed(2) } } });
+    await t.answer('c1', c.sid, { sealed: { 0: await t.signedEntry('c1', c.sid, 1, {}, 2) } });
     assert.equal(c.ws.of('type').length, 1, 'the second answer sent no second frame, so `type` ran once');
     const records = t.store.list<{ sealed: unknown }>('deliveries' as never);
     assert.equal(records.length, 1, 'one record in the store');

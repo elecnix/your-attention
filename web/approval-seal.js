@@ -15,19 +15,25 @@ export const carrierKeyId = async (jwk) => b64url(await sha256(JSON.stringify({ 
 /** What starts an approval's challenge, so no other use of the passkey signs one: SPEC.md, "Passkey signing uses". */
 export const APPROVAL_PREFIX = 'your-attention approval v1\0';
 
+/** The digest of a signed approval: the SHA-256 of the exact bytes, which the inbox records and the carrier reports. */
+export const approvalDigest = async (bytes) => b64url(await sha256(bytes));
+
 /** The challenge the passkey signs for these payload bytes: the prefix, then their SHA-256. */
 export const approvalChallenge = async (bytes) => new Uint8Array([...new TextEncoder().encode(APPROVAL_PREFIX), ...await sha256(bytes)]);
 
 /** Seal `approval`, `{card, version, index, pane, text}` as the page shows it, to the carrier. `sign(bytes, passkey)`
- * asks the passkey for an assertion over those bytes' challenge: in the page it is pin.js's. */
+ * asks the passkey for an assertion over those bytes' challenge: in the page it is pin.js's. With the sealed value come the
+ * digest of the signed bytes, and the nonce and expiry the inbox needs to compute that digest from what it records. */
 export async function signApproval(approval, { carrierKey, passkey }, { sign, now = Date.now }) {
   const { card, version, index, pane, text } = approval;
   const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
   // The keys in order: these bytes are what is signed, and a carrier takes no other form of them.
-  const payload = JSON.stringify({ card, carrier: await carrierKeyId(carrierKey), expiresAt: now() + APPROVAL_TTL_MS, index, nonce, pane, text, version });
+  const expiresAt = now() + APPROVAL_TTL_MS;
+  const payload = JSON.stringify({ card, carrier: await carrierKeyId(carrierKey), expiresAt, index, nonce, pane, text, version });
   const a = await sign(payload, passkey);
   const r = a.response;
-  return seal(carrierKey, JSON.stringify({ payload, id: a.id, clientDataJSON: b64url(r.clientDataJSON), authenticatorData: b64url(r.authenticatorData), signature: b64url(r.signature) }));
+  const sealed = await seal(carrierKey, JSON.stringify({ payload, id: a.id, clientDataJSON: b64url(r.clientDataJSON), authenticatorData: b64url(r.authenticatorData), signature: b64url(r.signature) }));
+  return { sealed, digest: await approvalDigest(payload), nonce, expiresAt };
 }
 
 // Enrolling a carrier: SPEC.md, "Enrolling a carrier". The inbox names the passkey's public key, so the page shows its

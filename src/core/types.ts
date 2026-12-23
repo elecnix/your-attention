@@ -252,12 +252,20 @@ export interface ApprovalEdit {
   asked?: string | undefined;
 }
 
+/** The SHA-256 of the bytes a passkey signed, for an approval that a carrier types. */
+export interface ApprovalDigests {
+  /** What the page signed, which the inbox checked against the sentence this answer records. */
+  digest?: string | undefined;
+  /** What the carrier says it verified and typed. It differs from `digest` only when the pane got something else. */
+  typedDigest?: string | undefined;
+}
+
 /** What became of one approval: sent, refused with the reason, or on its way. null for an approval the person left off.
  * `version` is the card version whose sentence the result describes, since the answer that holds it may state an older
  * one. A result stored before the inbox recorded it has none, and counts under the version of the answer that holds it.
  * `claim` identifies the send a `sendingAt` waits for, since only that send may write its outcome there. `edited`
  * says the person changed the sentence, with what they typed in `text` and what the agent asked for in `asked`. */
-export type ApprovalResult = (({ sentAt: number } | { error: string; reason?: TypeFailure } | { sendingAt: number; claim?: string }) & { version?: number; approvedAt?: number } & ApprovalEdit) | null;
+export type ApprovalResult = (({ sentAt: number } | { error: string; reason?: TypeFailure } | { sendingAt: number; claim?: string }) & { version?: number; approvedAt?: number } & ApprovalEdit & ApprovalDigests) | null;
 
 /** An earlier version of a card, kept when the agent revises it. */
 export interface CardVersion {
@@ -1158,6 +1166,8 @@ export interface DeliveryRecord {
   /** The spawner id of the carrier the page sealed it to. */
   spawner: string;
   sealed: Sealed;
+  /** The SHA-256 of the signed bytes, which goes to the carrier with them. */
+  digest: string;
   /** The card's host and machine id, which say whether the carrier's last hello announced the machine. */
   origin?: { host?: string; machine?: string };
   /** `stored` has not been put on a socket, and `sent` has been, so the carrier may have typed it. */

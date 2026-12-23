@@ -405,7 +405,13 @@ export function approvalPlace(a) {
 /** What the inbox did with one approval, or '' for one it did not touch. */
 export function approvalResult(a, r) {
   if (!r) return '';
-  if (r.sentAt) return `Sent to ${a.pane} at ${new Date(r.sentAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+  if (r.sentAt) {
+    const sent = `Sent to ${a.pane} at ${new Date(r.sentAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+    // An approval a carrier typed has the digest of what the passkey signed, and the carrier reports the digest of what it
+    // typed. The two differ only when the pane got something else.
+    if (!r.digest || r.digest === r.typedDigest) return sent;
+    return r.typedDigest ? `${sent}, but the carrier reports other text than you signed. Check the pane` : `${sent}. The carrier did not confirm the text`;
+  }
   if (r.sendingAt) return `Sending to ${a.pane}`;
   if (r.reason === 'uncertain') return `Maybe sent to ${a.pane}: ${r.error}`;
   return `Not sent to ${a.pane}: ${r.error}`;

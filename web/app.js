@@ -2,7 +2,7 @@
 // it reads GET /v1/state, listens on the page WebSocket or GET /v1/events, and posts answers.
 import { BASE, CLOSED_LABEL, ICONS, Icon, J, PUSH_KEY, STATE_LABEL, VIEWER, api, h, inboxKey, notify, report, store, time, unlockToken, withUnlock } from './env.js';
 import { addressWithKey, hashWithoutKey } from './inbox-key.js';
-import { PinForm, PinUnlock, lockTab, neverAsk } from './pin.js';
+import { PinForm, PinUnlock, lockTab, neverAsk, readCarrier, signApprovals } from './pin.js';
 import { BarTipButton, PasskeysLink, SettingsPane } from './settings.js';
 import { clearPasted, installPaste, pastedImages } from './paste-images.js';
 import { ImageZoomHost, StartLine, OneTimeCodesLink, Approvals, AgentMessageDialog, AgentPin, AgentSendIcon, CardHeader, CardProse, GrantRevoke, CodeSignIn, Attachments, BroadcastForm, CardView, ClosedCard, DevicesLink, DrawFaults, drawFaultsOf, HtmlCard, LinkedText, NotifyToggle, openSession, openSessionLink, PhoneLink, PinMove, SecretHoldings, TagPin, UsageNotice, AllAgents, ForwardDialog, MAX_FORWARD_NOTE, answerValues, approvalValues, forgetComment, forgetDrafts, holdsSealedField, unsentComment, forgetSecrets, refusePrivileged, sealSecrets, secretFieldsOf, useTelemetry, describe, hasCommentField, formValues, presenceOf, recommendedOptions, waitingAnswer } from './components.js';
@@ -80,6 +80,8 @@ export function App() {
   // The approval sentences the person edited, by card and index. A revision turns the approval off and leaves the edit in
   // its field, beside what the agent asks for now.
   const [approvalEdits, setApprovalEdits] = React.useState(() => store.get('approvalEdits') || {});
+  // Whether a passkey prompt for an approval is open.
+  const signingRef = React.useRef(false);
   // GET /v1/state sends card summaries. The whole card on screen, and the one after it, come from GET /v1/cards/<id>.
   const [, setLoaded] = React.useState(0);
   const detailsRef = React.useRef(null);
@@ -940,11 +942,12 @@ export function App() {
     answered(c.id);
   };
   const picksOf = (c) => approvalPicks[`${c.id}:${c.version}`] || {};
-  const toggleApproval = (c, i, on) => { begin(c); setApprovalPicks((all) => {
+  const toggleApproval = (c, i, on) => { begin(c); if (on) readCarrier(c); setPick(c, i, on); };
+  const setPick = (c, i, on) => setApprovalPicks((all) => {
     const next = { ...all, [`${c.id}:${c.version}`]: { ...(all[`${c.id}:${c.version}`] || {}), [i]: on } };
     store.set('approvalPicks', JSON.stringify(next));
     return next;
-  }); };
+  });
   const changeEdits = (change) => setApprovalEdits((all) => {
     const next = change(all);
     store.set('approvalEdits', next);
@@ -1004,6 +1007,26 @@ export function App() {
     refreshSoonRef.current();
   };
 
+  // An approval that a carrier types goes out signed. The passkey signs before the card leaves the screen, over the values
+  // this answer sends, so an edit made after the click is in neither. A prompt the person cancelled sends nothing: it
+  // answers null, and the card stays with the reason. A second click while the prompt is open does nothing.
+  const signed = async (c, approved) => {
+    if (!Object.values(approved).some(Boolean)) return {};
+    if (signingRef.current) return null;
+    signingRef.current = true;
+    try {
+      // A result says which version it describes. A patch of the pull requests alone carries it to the new version, so a
+      // sentence typed before one needs no passkey again, while a revision that asks again does.
+      const last = detail && detail.card && detail.card.id === c.id && detail.answer;
+      return await signApprovals(c, approved, last ? (last.approvalResults || []).map((r) => (r && (r.version ?? last.version) === c.version ? r : null)) : undefined);
+    } catch (e) {
+      setAnswerErrors((all) => ({ ...all, [c.id]: String(e.message || e) }));
+      return null;
+    } finally {
+      signingRef.current = false;
+    }
+  };
+
   async function onAction(c, ev) {
     if (ev.humanFriendlyMessage === 'skip' || ev.humanFriendlyMessage === 'Skip for now') return skip();
     const { values: picked, comment } = formValues(ev.formState);
@@ -1011,13 +1034,16 @@ export function App() {
     if (ev.humanFriendlyMessage === 'forward') return passOn(c, 'forward', answerValues(c, picked), comment);
     if (ev.humanFriendlyMessage === 'hand over') return passOn(c, 'hand-over', answerValues(c, picked), comment);
     if (c.kind === 'blocked' && ev.humanFriendlyMessage !== 'send answer') return openSession(`v1/cards/${c.id}/open`, {}).then(openFailed(c.id));
+    // Approvals on a closed card are never sent, so an answer to one carries none.
+    const approved = c.closed ? {} : approvalValues(c, picksOf(c), approvalEdits[c.id]);
+    const approvals = await signed(c, approved);
+    if (!approvals) return;
     // The next card opens now, and the answer goes behind it. Nothing the page draws reads the reply.
     const entry = sendCard(c);
     let sealed;
     // A secret that cannot be sealed stops the answer, and its field says why: the person typed it to send it.
     try { sealed = await sealSecrets(c.id, secretFieldsOf(c), c.version); } catch { return restore(c, entry, ''); }
-    // Approvals on a closed card are never sent, so an answer to one carries none.
-    const values = { ...answerValues(c, picked), ...sealed, ...(c.closed ? {} : approvalValues(c, picksOf(c), approvalEdits[c.id])) };
+    const values = { ...answerValues(c, picked), ...sealed, ...approved };
     const images = pastedImages.payload(c.id);
     // The remarks the person anchored to text on the card travel with the answer that carries them, each with its quote.
     const comments = readRemarks(c.id);
@@ -1026,7 +1052,7 @@ export function App() {
     // Approving a pairing on a sealed inbox hands the client the inbox key, sealed to the public key it sent.
     let pairing;
     try { pairing = await pairingKey(c, values); } catch (e) { return restore(c, entry, `The inbox key could not be sealed to this client: ${e.message || e}`); }
-    const res = await postAnswer(c.id, { values, ...pairing, comment, ...(comments.length ? { comments } : {}), version: c.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
+    const res = await postAnswer(c.id, { values, ...approvals, ...pairing, comment, ...(comments.length ? { comments } : {}), version: c.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
     // A refusal brings the card back, with its text and the reason, and the answers the person sends next still go.
     if (!res.ok) {
       const why = await refusal(res);
@@ -1351,13 +1377,15 @@ export function App() {
         ? h(HtmlCard, { key: current.id, card: current, remarks, onOpenError: openFailed(current.id), beforeComment: beforeSend, onBegin: () => begin(current), onSkip: skip, answerStays: () => answerStays(current),
           onForward: offersForward(current) ? (values, comment) => passOn(current, 'forward', values, comment) : undefined,
           onHandOver: offersHandOver(current) ? (values, comment) => passOn(current, 'hand-over', values, comment) : undefined, allowed: !!(state.settings && state.settings.allowHtml), onAnswer: async (values, comment, { fromFrame = false } = {}) => {
+          // The page sends an approval with its own Send answer, so a frame's answer has none and asks for no passkey.
+          const approved = approvalValues(current, fromFrame ? {} : picksOf(current), approvalEdits[current.id]);
+          const approvals = await signed(current, approved);
+          if (!approvals) return false;
           const images = pastedImages.payload(current.id);
           const comments = readRemarks(current.id);
-          // The page sends an approval with its own Send answer.
-          const approved = fromFrame ? {} : picksOf(current);
           // The card opens the next one now, as any other card does, and comes back if the inbox refuses.
           const entry = sendCard(current);
-          const res = await postAnswer(current.id, { values: { ...values, ...approvalValues(current, approved, approvalEdits[current.id]) }, comment, ...(comments.length ? { comments } : {}), version: current.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
+          const res = await postAnswer(current.id, { values: { ...values, ...approved }, ...approvals, comment, ...(comments.length ? { comments } : {}), version: current.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
           if (!res.ok) { restore(current, entry, await refusal(res)); return false; }
           const saved = await res.json().catch(() => null);
           applyAnswer(current.id, saved);
