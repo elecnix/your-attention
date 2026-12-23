@@ -68,6 +68,8 @@ export function triageState(card: {
   triage?: { state: string; by?: string; reason?: string; bypass?: boolean; tookMs?: number; timedOut?: boolean; again?: boolean };
   pushback?: { kind: string; by: string; reason: string; version: number }[];
 }): ['none' | 'checking' | 'done' | 'bypass', string];
+/** The note above a card that went through without every check, or nothing when they all ran. */
+export function triageNote(card: { triage?: { state: string; reason?: string } }): string | undefined;
 export interface Queue {
   byId: Record<string, Card>;
   st(c: Card): ShownState;

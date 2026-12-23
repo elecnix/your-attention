@@ -2,9 +2,10 @@
 // passes the card or returns it to its agent with the reason. Run it with
 //   node examples/triage-agent/triage-agent.ts [--config FILE] [--name NAME]
 import { parseArgs } from 'node:util';
-import { loadExtensionConfig } from '../../src/client.ts';
+import { Client, loadConfig as loadAgentConfig, loadExtensionConfig } from '../../src/client.ts';
 import { runCardHook } from '../../src/extensions/card-hook.ts';
 import { checkCard, defaultConfigPath, hookTimeoutMs, loadConfig } from './checks.ts';
+import { outageCard, type Outage } from './outage.ts';
 import { TriageState } from './state.ts';
 
 const { values } = parseArgs({
@@ -31,4 +32,13 @@ const state = new TriageState(cfg.stateFile);
 if (state.warning) log(state.warning);
 const stop = new AbortController();
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => stop.abort());
-await runCardHook({ ...inbox, name, timeoutMs: hookTimeoutMs(cfg), screen, log }, (ev, _call, signal) => checkCard(ev.card, cfg, (...a) => log(...a), { signal, state }), stop.signal);
+// The inbox takes no card from an extension token, so the card about a broken check goes out with this machine's agent
+// token. It reads the file that gave the extension its inbox, so a pairing in client.json can't send the card elsewhere.
+// Without an agent token there, the log alone says it.
+const reportOutage = async (outage: Outage): Promise<void> => {
+  const agent = loadAgentConfig(undefined, { only: inbox.source ?? 'server.json' });
+  if (!agent || agent.token === inbox.token) { log(`no agent token for ${inbox.url}, so no card says that ${outage.check} fails: ${outage.reason}`); return; }
+  const posted = await new Client(agent).post(outageCard(outage, name, state, configFile));
+  log(`posted card ${posted.id}: ${outage.check} fails on card after card`);
+};
+await runCardHook({ ...inbox, name, timeoutMs: hookTimeoutMs(cfg), screen, log }, (ev, _call, signal) => checkCard(ev.card, cfg, (...a) => log(...a), { signal, state, deadline: ev.deadline, reportOutage }), stop.signal);
