@@ -1,5 +1,5 @@
 // An HTML card's frame acts for the person only after a click, a tap or a key press inside the card.
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { sending } from '../unit/typing-fixture.ts';
 import { startInbox, type TestInbox, htmlCardFrame } from './inbox.ts';
 
@@ -12,6 +12,8 @@ test.beforeEach(async () => {
 });
 test.afterEach(async () => { await inbox.close(); });
 
+const PDF = { src: `data:application/pdf;base64,${Buffer.from('%PDF-1.4\n%%EOF\n').toString('base64')}`, name: 'doc.pdf' };
+const REFUSED = "This card's button was not used. Use Send answer below.";
 const WAITING = 'Waiting for your click to finish, so an agent cannot answer as you.';
 
 /** The page's console lines, as they arrive. */
@@ -41,6 +43,7 @@ test('ignores an answer message sent without a user activation', async ({ page }
   expect((await inbox.state()).answers['no-gesture']).toBeUndefined();
   // The line names the card and the reason, never what the frame sent.
   expect(lines.filter((l) => /cerulean|vermilion|teal note/.test(l))).toEqual([]);
+  await expect(page.locator('.html-refused')).toHaveText(REFUSED);
 });
 
 test('ignores an answer message sent while only the page itself holds a user activation', async ({ page }) => {
@@ -55,6 +58,7 @@ test('ignores an answer message sent while only the page itself holds a user act
   await expect.poll(() => ignored(lines, 'page-gesture', 'page-activation').length, { timeout: 15_000 }).toBe(1);
   expect(ignored(lines, 'page-gesture', 'no-focus')).toHaveLength(1);
   expect((await inbox.state()).answers['page-gesture']).toBeUndefined();
+  await expect(page.locator('.html-refused')).toHaveText(REFUSED);
 });
 
 test('ignores an answer message from a frame that is not the card', async ({ page }) => {
@@ -75,28 +79,83 @@ test('ignores an answer message from a frame that is not the card', async ({ pag
   expect((await inbox.state()).answers['other-frame']).toBeUndefined();
 });
 
-test('ignores an answer message after a click in another frame on the page', async ({ page }) => {
+
+/** Where to click inside an element, measured before a test stops touching the page. Playwright's own checks give the
+ * page a user activation that no event shows, so between the clicks a test reads only the console, requests and inbox. */
+async function centre(locator: Locator): Promise<{ x: number; y: number }> {
+  await locator.scrollIntoViewIfNeeded();
+  const box = await locator.boundingBox();
+  if (!box) throw new Error('nothing to click');
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+}
+
+/** Click twice at a point, as a person does: the second click moves no focus, so the page sees no event for it. */
+async function clickTwice(page: Page, at: { x: number; y: number }) {
+  for (let i = 0; i < 2; i++) { await page.mouse.click(at.x, at.y); await page.waitForTimeout(300); }
+}
+
+test('ignores an answer and a session link from the card after clicks in a PDF attachment and in another frame', async ({ page }) => {
+  // Tall enough that the card and its PDF both show, so no click scrolls the page under the next one.
+  await page.setViewportSize({ width: 1280, height: 2000 });
   const lines = consoleLines(page);
-  // The card takes the focus and answers again and again once the page's load is long past, with no click of its own.
-  const html = "<input id=i><script>setInterval(function(){if(performance.now()<6500)return;"
-    + "document.getElementById('i').focus();yourAttention.answer({size:'large'},'')},300)</script>";
-  await inbox.agent.post({ id: 'stranger-click', agent: 's-gesture', title: 'Pick a size', html, priority: 'now' });
+  const focus: string[] = [];
+  page.on('request', (r) => { if (r.url().includes('/v1/focus')) focus.push(r.url()); });
+  // Once the load is long past, the card takes the focus and sends again and again, with no click of its own.
+  const html = "<input id=i><script>setInterval(function(){if(performance.now()<6500)return;document.getElementById('i').focus();"
+    + "yourAttention.answer({size:'large'},'');parent.postMessage({yourAttention:'session',href:'https://herdr.invalid/v1/pane/w1:p1'},'*')},300)</script>";
+  await inbox.agent.post({ id: 'pdf-click', agent: 's-gesture', title: 'Pick a size', html, attachments: [PDF], priority: 'now' });
   await inbox.open(page);
   await htmlCardFrame(page);
-  await afterLoad(page);
   await page.evaluate(() => {
     const f = document.createElement('iframe');
-    f.id = 'stranger';
-    f.srcdoc = '<button id=b>Somewhere else</button>';
+    f.id = 'second';
+    f.setAttribute('sandbox', 'allow-scripts');
+    f.style.cssText = 'position:fixed;right:0;bottom:0;width:300px;height:120px';
+    f.srcdoc = '<button style="width:100%;height:100px">Another frame</button>';
     document.body.append(f);
   });
-  const stranger = page.frameLocator('#stranger');
-  await stranger.locator('body').evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-  await page.waitForTimeout(5_500);
-  await stranger.locator('#b').click();
-  await expect.poll(() => ignored(lines, 'stranger-click', 'other-frame').length, { timeout: 5_000 }).toBeGreaterThan(0);
-  await page.waitForTimeout(1_000);
-  expect((await inbox.state()).answers['stranger-click']).toBeUndefined();
+  const pdf = await centre(page.locator('iframe.pdf'));
+  const second = await centre(page.locator('#second'));
+  await page.waitForTimeout(6_500);
+  await clickTwice(page, pdf);
+  await expect.poll(() => ignored(lines, 'pdf-click', 'other-frame').length, { timeout: 8_000 }).toBeGreaterThan(1);
+  const before = ignored(lines, 'pdf-click', 'other-frame').length;
+  await clickTwice(page, second);
+  await expect.poll(() => ignored(lines, 'pdf-click', 'other-frame').length, { timeout: 8_000 }).toBeGreaterThan(before + 1);
+  expect((await inbox.state()).answers['pdf-click']).toBeUndefined();
+  expect(focus).toEqual([]);
+  await expect(page.locator('.html-refused')).toHaveText(REFUSED);
+});
+
+test('sends an answer message at once after a click inside the card, beside a PDF attachment', async ({ page }) => {
+  const html = "<button id=b onclick=\"yourAttention.answer({colour:'blue'},'')\">Blue</button>";
+  await inbox.agent.post({ id: 'pdf-good', agent: 's-gesture', title: 'Pick a colour', html, attachments: [PDF], priority: 'now' });
+  await inbox.open(page);
+  await expect(page.locator('iframe.pdf')).toHaveCount(1);
+  const frame = await htmlCardFrame(page);
+  await afterLoad(page);
+  await frame.locator('#b').click();
+  await expect.poll(async () => (await inbox.state()).answers['pdf-good']?.values, { timeout: 1_500 }).toEqual({ colour: 'blue' });
+});
+
+test('a card button clicked right after the PDF attachment says to use Send answer, which still sends', async ({ page }) => {
+  // Tall enough that the card and its PDF both show, so no click scrolls the page under the next one.
+  await page.setViewportSize({ width: 1280, height: 2000 });
+  const lines = consoleLines(page);
+  const html = "<button id=b onclick=\"yourAttention.answer({colour:'blue'},'')\">Blue</button><input name=colour value=red>";
+  await inbox.agent.post({ id: 'pdf-then-card', agent: 's-gesture', title: 'Pick a colour', html, attachments: [PDF], priority: 'now' });
+  await inbox.open(page);
+  const button = await centre((await htmlCardFrame(page)).locator('#b'));
+  const pdf = await centre(page.locator('iframe.pdf'));
+  await afterLoad(page);
+  await clickTwice(page, pdf);
+  await page.mouse.click(button.x, button.y);
+  await expect.poll(() => ignored(lines, 'pdf-then-card', 'other-frame').length, { timeout: 8_000 }).toBe(1);
+  expect((await inbox.state()).answers['pdf-then-card']).toBeUndefined();
+  await expect(page.locator('.html-refused')).toHaveText(REFUSED);
+  await expect(page.locator('.html-checking')).toHaveCount(0);
+  await page.locator('.html-answer').getByRole('button', { name: 'Send answer' }).click();
+  await expect.poll(async () => (await inbox.state()).answers['pdf-then-card']?.values).toEqual({ colour: 'red' });
 });
 
 test('ignores a session link message sent without a user activation', async ({ page }) => {
@@ -174,6 +233,7 @@ test('a revision of the card clears the waiting line of a message it held', asyn
   await expect(page.locator('.html-checking')).toHaveCount(0, { timeout: 2_000 });
   await page.waitForTimeout(5_000);
   await expect(page.locator('.html-checking')).toHaveCount(0);
+  await expect(page.locator('.html-refused')).toHaveCount(0);
   expect((await inbox.state()).answers['revised']).toBeUndefined();
 });
 

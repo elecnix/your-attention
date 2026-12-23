@@ -1740,27 +1740,35 @@ if (typeof window !== 'undefined') {
     window.addEventListener(type, () => gesture(), { capture: true, passive: true });
   }
   for (const type of ['load', 'pageshow']) window.addEventListener(type, () => gesture(LOAD_MS), { capture: true, passive: true });
-  // The focus moving into a frame that is not an HTML card, as a click there moves it, counts as a gesture of the page.
-  window.addEventListener('blur', () => setTimeout(() => {
-    const el = document.activeElement;
-    if (el && el !== document.body && !el.classList.contains('html-card')) gesture();
-  }), { capture: true, passive: true });
+  window.addEventListener('blur', () => setTimeout(sampleFocus), { capture: true, passive: true });
 }
-/** Whether the card's frame is the only frame on the page, so that only a gesture inside it can explain the activation. */
-const onlyFrame = (frame) => window.frames.length === 1 && window.frames[0] === frame?.contentWindow;
+/**
+ * A gesture inside another frame, such as a PDF attachment, activates the page as well, and the page sees no event for a
+ * click in a frame that already has the focus, nor for the focus moving from that frame to the card's. So while the focus
+ * is in a frame that is not the card's, each sample of it counts as a gesture there, and the first sample after it left
+ * counts too. A gesture in that frame comes before the focus leaves it, so it is never later than that sample.
+ */
+let otherFrameAt = -Infinity;
+let focusWasElsewhere = false;
+function sampleFocus(card) {
+  const el = document.activeElement;
+  const elsewhere = !!el && /^(IFRAME|FRAME|EMBED|OBJECT)$/.test(el.tagName) && el !== card && !el.classList.contains('html-card');
+  if (elsewhere || focusWasElsewhere) otherFrameAt = performance.now();
+  focusWasElsewhere = elsewhere;
+}
 /** Why the page drops a message of this frame, or null when the message follows a gesture inside it: `not-active` when the
- * page holds no user activation, `no-focus` when the card's frame does not hold the focus, `other-frame` when the page has
- * another frame, whose gestures activate the page too, and `page-activation` when the activation ran out with the page's
- * own. It answers at once, or when the page's own activation ends, and calls `onWait`
+ * page holds no user activation, `no-focus` when the card's frame does not hold the focus, `other-frame` when the activation ran
+ * out with one a gesture in another frame may have given, and `page-activation` when it ran out with the page's own. It answers at once, or when the page's own activation ends, and calls `onWait`
  * when it has to wait. The wait is what remains of that activation, so a second message waits no longer than the first. */
 export function frameGesture(frame, onWait) {
   if (!navigator.userActivation?.isActive) return Promise.resolve('not-active');
   if (document.activeElement !== frame) return Promise.resolve('no-focus');
   const active = () => {
-    if (!onlyFrame(frame)) return 'other-frame';
-    const wait = pageGestureAt + ACTIVATION_MS - performance.now();
+    sampleFocus(frame);
+    const wait = Math.max(pageGestureAt, otherFrameAt) + ACTIVATION_MS - performance.now();
     if (wait > 0) { onWait?.(); return new Promise((resolve) => setTimeout(() => resolve(active()), wait)); }
-    return navigator.userActivation?.isActive ? null : 'page-activation';
+    if (navigator.userActivation?.isActive) return null;
+    return otherFrameAt > pageGestureAt ? 'other-frame' : 'page-activation';
   };
   return Promise.resolve(active());
 }
@@ -1810,9 +1818,13 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
   const [always, setAlways] = React.useState(allowed);
   const [height, setHeight] = React.useState(null);
   const [checking, setChecking] = React.useState(0);
+  const [refused, setRefused] = React.useState(false);
   React.useEffect(() => setAlways(allowed), [allowed]);
   React.useEffect(() => {
     let live = true;
+    // Where the focus is, sampled while the card shows, so a gesture in another frame never passes for one in this card.
+    sampleFocus(ref.current);
+    const sampling = setInterval(() => sampleFocus(ref.current), 100);
     // An answer or a session link acts for the person, so it needs a gesture inside the card. Each message the page drops
     // gets one line in the console.
     const gestured = (kind) => {
@@ -1820,6 +1832,8 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
       return frameGesture(ref.current, () => { if (!waited && live) { waited = true; setChecking((n) => n + 1); } }).then((why) => {
         if (waited && live) setChecking((n) => n - 1);
         if (why && live) console.warn(`your-attention: ignored ${kind} from the frame of card ${card.id} (${why}): no user activation inside the card`);
+        // The person may have clicked the card's own button, so the page says how to answer instead.
+        if (live) setRefused(!!why);
         return !why && live;
       });
     };
@@ -1846,7 +1860,7 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
     };
     window.addEventListener('message', listen);
     // A held message of this version is dropped, so its waiting line goes with it.
-    return () => { live = false; setChecking(0); window.removeEventListener('message', listen); };
+    return () => { live = false; clearInterval(sampling); setChecking(0); setRefused(false); window.removeEventListener('message', listen); };
   }, [card.id, card.version]);
   const allow = (on) => { setAlways(on); setAllowHtml(on); };
   // Send answer takes what the frame's form holds, or nothing when the frame is hidden or does not reply.
@@ -1862,9 +1876,10 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
   const footer = h('div', { className: 'html-answer' },
     beforeComment,
     checking > 0 && h('p', { className: 'muted html-checking', role: 'status' }, 'Waiting for your click to finish, so an agent cannot answer as you.'),
+    refused && !checking && h('p', { className: 'muted html-refused', role: 'status' }, 'This card\'s button was not used. Use Send answer below.'),
     h('label', null, 'Comment', h('textarea', { rows: 3, value: comment, placeholder: 'Anything to add?', onChange: (e) => { setComment(e.target.value); store.set(draftKey, e.target.value); draftsChanged(); } })),
     h('div', { className: 'html-answer-actions' },
-      h('button', { type: 'button', className: 'btn primary', onClick: async () => { if (await onAnswer(await collect(), comment.trim())) store.del(draftKey); } }, 'Send answer'),
+      h('button', { type: 'button', className: 'btn primary', onClick: async () => { setRefused(false); if (await onAnswer(await collect(), comment.trim())) store.del(draftKey); } }, 'Send answer'),
       h(SkipButton, { onClick: onSkip }),
       onForward && h('span', { className: 'outward-box' }, h(OutwardButton, { label: 'Forward', stays: answerStays, onClick: async () => onForward(await collect(), comment.trim()) })),
       onHandOver && h('span', { className: 'outward-box' }, h(OutwardButton, { label: 'Hand over', stays: answerStays, onClick: async () => onHandOver(await collect(), comment.trim()) })),
