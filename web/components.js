@@ -1677,7 +1677,7 @@ function ImageFigure({ file }) {
 }
 
 // A card that brings its own HTML runs in a frame with scripts but no access to the inbox.
-// The frame answers by posting a message: yourAttention.answer(values, comment).
+// The frame answers by posting a message: yourAttention.answer(values, comment), from a click or key press in the card.
 // The frame may not load or send anything over the network: the card shows only what it brings.
 export const FRAME_POLICY = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:">`;
 // Links open in a new tab: a page loaded inside the frame would run sandboxed, and most sites refuse to be framed.
@@ -1719,6 +1719,41 @@ function frameTheme() {
     + `h1,h2,h3,h4,h5,h6,b,strong,th{font-weight:300 !important;color:${token('--ink')} !important}`
     + `code,code *,pre,pre *,kbd,samp{font-family:${token('--font-code')} !important;letter-spacing:normal !important}`
     + `a[href^="https://herdr.invalid/v1/"]{color:${token('--accent')} !important;cursor:pointer}</style>`;
+}
+/**
+ * A frame acts for the person only after a click, a tap or a key press inside the card. A gesture inside a frame
+ * activates the page as well, so the page reads `navigator.userActivation`, and the card's frame must hold the focus.
+ * The page's own gestures activate it too, for five seconds in Chromium, Firefox and WebKit, and a frame may take the
+ * focus without a gesture. So a message that comes within that time of the page's own last gesture, or of its load,
+ * waits until that activation has run out, and acts only when the page is still active then, which only a later gesture
+ * inside a frame explains.
+ */
+const ACTIVATION_MS = 5000 + 20;
+// A navigation may activate the page just after its load event, as Playwright's does by some 50 ms, so a load counts as a
+// gesture a quarter of a second after it.
+const LOAD_MS = 250;
+let pageGestureAt = -Infinity;
+if (typeof window !== 'undefined') {
+  const gesture = (later = 0) => { pageGestureAt = Math.max(pageGestureAt, performance.now() + later); };
+  gesture(LOAD_MS);
+  for (const type of ['keydown', 'mousedown', 'pointerdown', 'pointerup', 'touchend']) {
+    window.addEventListener(type, () => gesture(), { capture: true, passive: true });
+  }
+  for (const type of ['load', 'pageshow']) window.addEventListener(type, () => gesture(LOAD_MS), { capture: true, passive: true });
+}
+/** Why the page drops a message of this frame, or null when the message follows a gesture inside it: `not-active` when the
+ * page holds no user activation, `no-focus` when the card's frame does not hold the focus, and `page-activation` when the
+ * activation ran out with the page's own. It answers at once, or when the page's own activation ends, and calls `onWait`
+ * when it has to wait. The wait is what remains of that activation, so a second message waits no longer than the first. */
+export function frameGesture(frame, onWait) {
+  if (!navigator.userActivation?.isActive) return Promise.resolve('not-active');
+  if (document.activeElement !== frame) return Promise.resolve('no-focus');
+  const active = () => {
+    const wait = pageGestureAt + ACTIVATION_MS - performance.now();
+    if (wait > 0) { onWait?.(); return new Promise((resolve) => setTimeout(() => resolve(active()), wait)); }
+    return navigator.userActivation?.isActive ? null : 'page-activation';
+  };
+  return Promise.resolve(active());
 }
 /** The tallest frame the page makes, so a card cannot grow the page without bound. The frame's height also takes its 2px of border. */
 const MAX_FRAME_HEIGHT = 20000;
@@ -1765,22 +1800,43 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
   const [once, setOnce] = React.useState(null);
   const [always, setAlways] = React.useState(allowed);
   const [height, setHeight] = React.useState(null);
+  const [checking, setChecking] = React.useState(0);
   React.useEffect(() => setAlways(allowed), [allowed]);
   React.useEffect(() => {
+    let live = true;
+    // An answer or a session link acts for the person, so it needs a gesture inside the card. Each message the page drops
+    // gets one line in the console.
+    const gestured = (kind) => {
+      let waited = false;
+      return frameGesture(ref.current, () => { if (!waited && live) { waited = true; setChecking((n) => n + 1); } }).then((why) => {
+        if (waited && live) setChecking((n) => n - 1);
+        if (why && live) console.warn(`your-attention: ignored ${kind} from the frame of card ${card.id} (${why}): no user activation inside the card`);
+        return !why && live;
+      });
+    };
     const listen = (e) => {
       if (!ref.current || e.source !== ref.current.contentWindow || !e.data) return;
       if (e.data.yourAttention === 'height') { const px = Number(e.data.height); if (px > 0) setHeight(Math.min(px, MAX_FRAME_HEIGHT)); return; }
       const values = typeof e.data.values === 'object' && e.data.values ? e.data.values : {};
-      if (e.data.yourAttention === 'session') { if (typeof e.data.href === 'string' && SESSION_LINK.test(e.data.href)) openSessionLink(e.data.href, ref.current, card.id, onOpenError); return; }
+      if (e.data.yourAttention === 'session') {
+        const href = e.data.href;
+        if (typeof href === 'string' && SESSION_LINK.test(href)) gestured('a session link').then((ok) => { if (ok) openSessionLink(href, ref.current, card.id, onOpenError); });
+        return;
+      }
+      // A reply to the page's own collect, which a click on Send answer, Forward, Hand over or Dismiss started.
       if (e.data.yourAttention === 'collected') { pending.current.get(e.data.id)?.(values); return; }
       if (e.data.yourAttention !== 'answer') return;
-      // An answer from the card's own button carries the comment from the page's box too. The comment stays this device's
-      // draft until the inbox takes the answer.
-      onAnswer(values, [String(e.data.comment || '').trim(), commentRef.current.trim()].filter(Boolean).join('\n'))
-        .then((ok) => { if (ok) store.del(draftKey); }, () => {});
+      const comment = String(e.data.comment || '').trim();
+      gestured('an answer').then((ok) => {
+        if (!ok) return;
+        // An answer from the card's own button carries the comment from the page's box too. The comment stays this device's
+        // draft until the inbox takes the answer.
+        onAnswer(values, [comment, commentRef.current.trim()].filter(Boolean).join('\n'))
+          .then((done) => { if (done) store.del(draftKey); }, () => {});
+      });
     };
     window.addEventListener('message', listen);
-    return () => window.removeEventListener('message', listen);
+    return () => { live = false; window.removeEventListener('message', listen); };
   }, [card.id, card.version]);
   const allow = (on) => { setAlways(on); setAllowHtml(on); };
   // Send answer takes what the frame's form holds, or nothing when the frame is hidden or does not reply.
@@ -1795,6 +1851,7 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
   });
   const footer = h('div', { className: 'html-answer' },
     beforeComment,
+    checking > 0 && h('p', { className: 'muted html-checking', role: 'status' }, 'Waiting for your click to finish, so an agent cannot answer as you.'),
     h('label', null, 'Comment', h('textarea', { rows: 3, value: comment, placeholder: 'Anything to add?', onChange: (e) => { setComment(e.target.value); store.set(draftKey, e.target.value); draftsChanged(); } })),
     h('div', { className: 'html-answer-actions' },
       h('button', { type: 'button', className: 'btn primary', onClick: async () => { if (await onAnswer(await collect(), comment.trim())) store.del(draftKey); } }, 'Send answer'),
