@@ -1,4 +1,4 @@
-import type { AnchoredComment, Answer, Card, RemarkPlace } from '../src/core/types.ts';
+import type { AnchoredComment, Answer, ApprovalResult, Card, RemarkPlace } from '../src/core/types.ts';
 /** The tooltip and accessible label of the icon button that dismisses a card, which sits at the end of its buttons row. */
 export const DISMISS: string;
 /** What a secret field says in place of its input on a card its agent closed, since a value sealed on it would open in no
@@ -48,6 +48,8 @@ export const APPROVAL_CHARS: number;
 export type ApprovalEdits = Record<number, { pane: string; text: string }>;
 export function approvalEdit(card: Pick<Card, 'approvals'>, i: number, edits?: ApprovalEdits): string;
 export function approvalValues(card: Pick<Card, 'approvals'>, picks?: Record<number, boolean>, edits?: ApprovalEdits): Record<string, boolean | string>;
+/** What the inbox did with one approval, or '' for one it did not touch. */
+export function approvalResult(a: { pane: string }, r: ApprovalResult | undefined): string;
 export function formValues(formState: unknown): { values: Record<string, unknown>; comment: string };
 /** An answer as a person reads it. */
 export function describe(card: Card, answer: Answer | undefined): string;

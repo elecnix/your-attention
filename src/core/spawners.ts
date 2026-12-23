@@ -241,6 +241,12 @@ export class Spawners {
     return out;
   }
 
+  /** The key a carrier paired with, which each approval signed for it names. */
+  carrierKey(id: string): JsonWebKey | undefined {
+    const row = this.store.get<SpawnerRow>('spawners', id);
+    return row && this.store.get<Token>('tokens', row.token)?.carrierKey;
+  }
+
   /** Ask the spawner that a start request for this machine would go to, among those that list `focus`, to focus a herdr
    * link. The harness plays no part, since herdr focuses a tab whatever runs in it. Nothing is stored or sent again. */
   focus(host: string, machine: string | undefined, href: string): Promise<FocusResult> {

@@ -1,7 +1,7 @@
 // A carrier's side of a delivery: the inbox sends a `type` frame, and the carrier answers with one outcome. The journal
 // answers first, so a frame the inbox sends again reports what happened and types nothing. Only a payload that passes
 // every check of the sealed approval reaches the pane. SPEC.md, "Delivering to a carrier".
-import { openApproval, PayloadRefusal, type CarrierPins, type Nonces } from './approval-payload.ts';
+import { isDigest, openApproval, PayloadRefusal, type CarrierPins, type Nonces } from './approval-payload.ts';
 import { isSealed } from './sealed.ts';
 import { carrier, type Journal, type PaneTyper, type TypeFailure, type TypeOutcome } from './typing.ts';
 import type { Sealed } from './types.ts';
@@ -15,6 +15,8 @@ export interface TypeFrame {
   index: number;
   pane: string;
   sealed: Sealed;
+  /** The SHA-256 of the signed bytes, which the inbox checked against the answer. An inbox from before it sends none. */
+  digest?: string | undefined;
 }
 
 const text = (v: unknown): v is string => typeof v === 'string' && v !== '' && v.length <= 500;
@@ -24,9 +26,9 @@ const count = (v: unknown): v is number => Number.isSafeInteger(v) && (v as numb
 export function parseTypeFrame(raw: unknown): TypeFrame | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const f = raw as Record<string, unknown>;
-  if (f['type'] !== 'type' || !text(f['id']) || !text(f['card']) || !text(f['pane']) || !count(f['version']) || !count(f['index']) || !isSealed(f['sealed'])) return undefined;
+  if (f['type'] !== 'type' || !text(f['id']) || !text(f['card']) || !text(f['pane']) || !count(f['version']) || !count(f['index']) || !isSealed(f['sealed']) || (f['digest'] !== undefined && !isDigest(f['digest']))) return undefined;
   const { alg, key, iv, data } = f['sealed'];
-  return { type: 'type', id: f['id'], card: f['card'], version: f['version'], index: f['index'], pane: f['pane'], sealed: { alg, key, iv, data } };
+  return { type: 'type', id: f['id'], card: f['card'], version: f['version'], index: f['index'], pane: f['pane'], sealed: { alg, key, iv, data }, ...(isDigest(f['digest']) ? { digest: f['digest'] } : {}) };
 }
 
 export interface Deliverer {
@@ -61,7 +63,7 @@ export function deliverer(opts: DelivererOptions): Deliverer {
       if (!pins) return failed('refused', 'this carrier has no passkey pinned: pin one with trust here first');
       let payload;
       try {
-        payload = await openApproval(frame.sealed, pins, { expected: { card, version, index, pane }, nonces: opts.nonces, now, id });
+        payload = await openApproval(frame.sealed, pins, { expected: { card, version, index, pane, digest: frame.digest }, nonces: opts.nonces, now, id });
       } catch (e) {
         if (e instanceof PayloadRefusal) {
           log(`refused ${id}: ${e.message}`);
@@ -69,7 +71,7 @@ export function deliverer(opts: DelivererOptions): Deliverer {
         }
         return failed('error', message(e));
       }
-      return typing.type({ id, card, version, index, pane, text: payload.text });
+      return typing.type({ id, card, version, index, pane, text: payload.text, digest: payload.digest });
     },
   };
 }

@@ -67,7 +67,7 @@ describe('guard a: an edit obeys the rules of the agent\'s sentence', () => {
 
 describe('guard b: a sealed approval carries the edited bytes', () => {
   const edited = { ...APPROVAL, text: EDITED };
-  const sign = (r: Awaited<ReturnType<typeof setup>>, approval = edited) => signApproval(approval, { carrierKey: r.keys.publicKey, passkey: r.passkey }, { sign: signWith(r.auth), now: r.now });
+  const sign = async (r: Awaited<ReturnType<typeof setup>>, approval = edited) => (await signApproval(approval, { carrierKey: r.keys.publicKey, passkey: r.passkey }, { sign: signWith(r.auth), now: r.now })).sealed;
   const open = (r: Awaited<ReturnType<typeof setup>>, sealed: Awaited<ReturnType<typeof sign>>) => openApproval(sealed, r.pins, { expected: PLACE, nonces: r.nonces, now: r.now });
 
   it('opens to the edited sentence, and refuses it when the signed bytes differ', async () => {

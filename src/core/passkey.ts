@@ -286,6 +286,12 @@ export class PasskeyLock {
 
   count(): number { return this.all().length; }
 
+  /** What a page asks a passkey by, for the credential a carrier pinned. */
+  find(credential: string): Pick<Passkey, 'credential' | 'origin' | 'rpId' | 'transports'> | undefined {
+    const p = this.all().find((x) => x.credential === credential);
+    return p && { credential, origin: p.origin, rpId: p.rpId, transports: p.transports };
+  }
+
   /** The enrolled passkeys, oldest first, without their keys. */
   list(): PasskeyView[] {
     return this.all().sort((a, b) => a.createdAt - b.createdAt)

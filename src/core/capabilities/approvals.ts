@@ -1,12 +1,13 @@
 // Approvals: sentences on a card that the inbox types into herdr panes when the person turns them on. The answer holds
 // approval_<i> for each: true, false, or the sentence as the person edited it. approvalResults says what became of each
 // one, and keeps the agent's sentence beside an edited one. Both are data: no line an agent reads says either.
+import { isDigest } from '../approval-payload.ts';
 import { approvalText } from '../approval-text.ts';
 import { randomId } from '../crypto.ts';
 import { InboxError } from '../errors.ts';
 import { isSealed } from '../sealed.ts';
-import { claimOf, EXPIRED_AT_INBOX, requestId, UNCERTAIN, type TypeFailure, type TypeOutcome, type TypeResult } from '../typing.ts';
-import type { Answer, Approval, ApprovalEdit, ApprovalPlace, ApprovalResult, Card, NewCard, Origin, Sealed } from '../types.ts';
+import { claimOf, EXPIRED_AT_INBOX, requestId, UNCERTAIN, type SignedDelivery, type TypeFailure, type TypeOutcome, type TypeResult } from '../typing.ts';
+import type { Answer, Approval, ApprovalEdit, ApprovalPlace, ApprovalResult, Card, NewCard, Origin } from '../types.ts';
 import type { Capability, Machine } from './capability.ts';
 
 export const PANE_ID = /^w[A-Za-z0-9]+:p[A-Za-z0-9]+$/;
@@ -52,12 +53,13 @@ function unserved(input: NewCard, machine: Machine): string | undefined {
   return pane && `this inbox does not type into pane ${pane} on ${hostOf(origin)}: no client on that machine types approvals. Put the sentence in inline code in the card's text, so the person can copy it and type it into that pane`;
 }
 
-/** The signed approval an answer carries for approval `i`: the spawner that holds its carrier's key, and what the page
- * sealed. Anything else is none. */
-function deliveryOf(sealed: unknown, i: number): { spawner: string; sealed: Sealed } | undefined {
+/** The signed approval an answer carries for approval `i`: the spawner that holds its carrier's key, what the page
+ * sealed, and the digest of the signed bytes with what the inbox checks it by. Anything else is none. */
+function deliveryOf(sealed: unknown, i: number): SignedDelivery | undefined {
   const one = sealed && typeof sealed === 'object' ? (sealed as Record<string, unknown>)[String(i)] : undefined;
-  const { spawner, sealed: value } = (one && typeof one === 'object' ? one : {}) as { spawner?: unknown; sealed?: unknown };
-  return typeof spawner === 'string' && isSealed(value) ? { spawner, sealed: { alg: value.alg, key: value.key, iv: value.iv, data: value.data } } : undefined;
+  const { spawner, sealed: value, digest, nonce, expiresAt } = (one && typeof one === 'object' ? one : {}) as Partial<Record<keyof SignedDelivery, unknown>>;
+  if (typeof spawner !== 'string' || !isSealed(value) || !isDigest(digest) || typeof nonce !== 'string' || !/^[\w-]{1,64}$/.test(nonce) || !Number.isSafeInteger(expiresAt)) return undefined;
+  return { spawner, sealed: { alg: value.alg, key: value.key, iv: value.iv, data: value.data }, digest, nonce, expiresAt: expiresAt as number };
 }
 
 /** The approvals the person read at `version`: the card's own, or those its history keeps for an earlier one. */
@@ -84,9 +86,12 @@ const editOf = (value: unknown, asked: Approval | undefined): ApprovalEdit =>
 
 /** What an outcome leaves on the result of its approval. */
 function settled(held: NonNullable<ApprovalResult>, outcome: TypeResult, version: number): ApprovalResult {
-  const approved = { ...(held.approvedAt === undefined ? {} : { approvedAt: held.approvedAt }), ...(held.edited ? { edited: held.edited, text: held.text, asked: held.asked } : {}) };
-  return outcome.type === 'type-sent' ? { ...approved, sentAt: outcome.at, version } : { ...approved, error: outcome.detail, reason: outcome.reason, version };
+  const approved = { ...(held.approvedAt === undefined ? {} : { approvedAt: held.approvedAt }), ...(held.edited ? { edited: held.edited, text: held.text, asked: held.asked } : {}), ...(held.digest ? { digest: held.digest } : {}) };
+  return outcome.type === 'type-sent' ? { ...approved, sentAt: outcome.at, version, ...(outcome.digest ? { typedDigest: outcome.digest } : {}) } : { ...approved, error: outcome.detail, reason: outcome.reason, version };
 }
+
+/** Whether the carrier reports other signed bytes than the ones this answer records, so the pane got something else. */
+const typedOther = (r: NonNullable<ApprovalResult>): boolean => !!r.digest && !!r.typedDigest && r.digest !== r.typedDigest;
 
 /** What herdr said about a pane, as short strings, or undefined when it said nothing. */
 function cleanPlace(place: unknown): ApprovalPlace | undefined {
@@ -184,14 +189,24 @@ export const approvals: Capability = {
     if (context.answer.late || context.answer.version !== card.version || !sender.needsSealed?.(card.origin) || !sender.serves(card.origin)) return;
     for (const key of Object.keys(given ?? {})) if (!/^\d+$/.test(key) || Number(key) >= list.length) throw new InboxError(400, `sealed.${key.slice(0, 20)} names no approval of this card`);
     const kept = carried(card, context.before);
-    list.forEach((_, i) => {
+    const deliveries: [number, SignedDelivery, string][] = [];
+    list.forEach((a, i) => {
       const r = kept[i];
-      if (!turnsOn(values[`approval_${i}`]) || (r && !('error' in r))) return;
+      const value = values[`approval_${i}`];
+      if (!turnsOn(value)) return;
       const delivery = deliveryOf(given, i);
+      // A send on its way needs no new signature. One that came is checked all the same, since that send may fail meanwhile.
+      if (!delivery && r && !('error' in r)) return;
       if (!delivery) throw new InboxError(400, `sealed.${i} is missing or is not the signed approval for approval ${i + 1}: the machine that types it takes only what the person's passkey signed. Ask for the passkey again`);
-      const why = sender.refuse?.(card.origin, delivery);
-      if (why) throw new InboxError(400, `sealed.${i} ${why}`);
+      deliveries.push([i, delivery, value === true ? a.text : value]);
     });
+    if (!deliveries.length) return;
+    return (async () => {
+      for (const [i, delivery, text] of deliveries) {
+        const why = await sender.refuse?.(card.origin, delivery, { card: card.id, version: card.version, index: i, pane: list[i]!.pane, text });
+        if (why) throw new InboxError(400, `sealed.${i} ${why}`);
+      }
+    })();
   },
 
   decide(card, given, context) {
@@ -225,7 +240,8 @@ export const approvals: Capability = {
       // A card stored before its machine lost its client, or before this rule, is never typed on another machine.
       if (!sender.serves(card.origin)) { results[i] = { approvedAt: at, ...edit, error: `no client on ${hostOf(card.origin)} types approvals`, reason: 'no-pane', version }; return; }
       const claim = randomId();
-      results[i] = { approvedAt: at, ...edit, sendingAt: at, claim, version: card.version };
+      const digest = sender.needsSealed?.(card.origin) ? deliveryOf(context.sealed, i)?.digest : undefined;
+      results[i] = { approvedAt: at, ...edit, sendingAt: at, claim, version: card.version, ...(digest ? { digest } : {}) };
       claimed.push({ index: i, claim, text: edit.text ?? list[i]!.text });
     });
     if (!results.some(Boolean)) return { values, record };
@@ -327,6 +343,7 @@ export const approvals: Capability = {
     const yes = edited ? 'approved with your sentence edited' : 'approved';
     const done = answer.late ? 'not sent, because the card was closed when the person answered'
       : !answer.values[field] ? 'not approved'
+      : r && 'sentAt' in r && typedOther(r) ? `${yes}, but the machine that types it reported other text than the person signed, so check the pane`
       : r && 'sentAt' in r ? `${yes}, and ${edited ? 'the edited' : 'your'} sentence was typed into the pane at ${new Date(r.sentAt).toISOString().slice(11, 16)} UTC`
       : r && 'error' in r ? (r.reason === 'uncertain' ? `${yes}, and ${CLAUSES.uncertain}` : `${yes}, but not sent: ${failure(r)}`)
       : r && 'sendingAt' in r ? `${yes}, and it is being typed into the pane now`

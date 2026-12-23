@@ -61,8 +61,8 @@ export interface Capability {
   /** What a post has to look up before the card is made, for a post that can wait. Its result reaches `fields`. */
   prepare?(input: NewCard, machine: Machine): Promise<unknown>;
   /** Before an answer does anything: refuses with an `InboxError` an answer this inbox could not carry out, so nothing
-   * has run and nothing is stored when it does. */
-  check?(card: Card, values: Record<string, unknown>, context: Pick<Decision, 'answer' | 'before' | 'by' | 'sealed' | 'machine'>): void;
+   * has run and nothing is stored when it does. It returns a promise only when a check has to wait. */
+  check?(card: Card, values: Record<string, unknown>, context: Pick<Decision, 'answer' | 'before' | 'by' | 'sealed' | 'machine'>): void | Promise<void>;
   /** Inside an answer, before it is stored: `values` holds what the answer gives the capability's fields. It runs
    * without a wait, so nothing changes between what it reads and what the inbox stores. */
   decide(card: Card, values: Record<string, unknown>, context: Decision): Decided;
