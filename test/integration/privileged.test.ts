@@ -68,7 +68,7 @@ describe('a privileged action on the laptop server', () => {
     assert.match(await runTool(ctx, 'card_post', { id: 'pa-card', title: 'Create the marker file?', body: placement('create_marker', command) }), /Posted card pa-card/);
 
     // The agent cannot approve its own card.
-    const forged = await fetch(`${h.server.url}/v1/cards/pa-card/answer`, { method: 'POST', headers: { authorization: `Bearer ${h.agentToken}`, 'content-type': 'application/json' }, body: JSON.stringify({ values: { create_marker: await sealAsPage(command) } }) });
+    const forged = await fetch(`${h.server.url}/v1/cards/pa-card/answer`, { method: 'POST', headers: { authorization: `Bearer ${h.agentToken}`, 'content-type': 'application/json' }, body: JSON.stringify({ version: 1, values: { create_marker: await sealAsPage(command) } }) });
     assert.equal(forged.status, 403);
     assert.ok(!fs.existsSync(marker));
 
@@ -116,7 +116,7 @@ describe('a privileged action on the laptop server', () => {
     const client = new Client({ url: h.server.url, token: h.agentToken });
     const ctx = { inbox: client, secrets: new SecretRequests(), agent: 'pa-audit', origin: async () => undefined, arrival: 'later' };
     await runTool(ctx, 'card_post', { id: 'pa-audit', title: 'Create the marker?', body: placement('create_marker', command) });
-    const res = await h.owner('POST', '/v1/cards/pa-audit/answer', { values: { create_marker: await sealAsPage(command) } });
+    const res = await h.owner('POST', '/v1/cards/pa-audit/answer', { version: 1, values: { create_marker: await sealAsPage(command) } });
     assert.equal(res.status, 200, await res.clone().text());
     const run = (await res.json() as { values: Record<string, PrivilegedRun> }).values['create_marker']!;
     assert.equal(run.exitCode, 0);
@@ -138,7 +138,7 @@ describe('a privileged action on the laptop server', () => {
       const client = new Client({ url: h.server.url, token: h.agentToken });
       const ctx = { inbox: client, secrets: new SecretRequests(), agent: 'pa-no-audit', origin: async () => undefined, arrival: 'later' };
       await runTool(ctx, 'card_post', { id: 'pa-no-audit', title: 'Create the marker?', body: placement('create_marker', command) });
-      const res = await h.owner('POST', '/v1/cards/pa-no-audit/answer', { values: { create_marker: await sealAsPage(command) } });
+      const res = await h.owner('POST', '/v1/cards/pa-no-audit/answer', { version: 1, values: { create_marker: await sealAsPage(command) } });
       assert.equal(res.status, 200, await res.clone().text());
       const run = (await res.json() as { values: Record<string, PrivilegedRun> }).values['create_marker']!;
       assert.equal(run.exitCode, null);
@@ -157,7 +157,7 @@ describe('a privileged action on the laptop server', () => {
     const ctx = { inbox: client, secrets: new SecretRequests(), agent: 'pa-2', origin: async () => undefined, arrival: 'later' };
     await runTool(ctx, 'card_post', { id: 'pa-other', title: 'Create the other marker?', body: placement('create_marker', command) });
     const changed = command.replace('not-made', 'not-mAde');
-    const res = await h.owner('POST', '/v1/cards/pa-other/answer', { values: { create_marker: await sealAsPage(changed) } });
+    const res = await h.owner('POST', '/v1/cards/pa-other/answer', { version: 1, values: { create_marker: await sealAsPage(changed) } });
     assert.equal(res.status, 409);
     const { error } = await res.json() as { error: string };
     assert.match(error, /nothing ran, because the approved command differs from the card's at character \d+: the card has "a" and the approval has "A"/);
@@ -170,7 +170,7 @@ describe('a privileged action on the laptop server', () => {
     const ctx = { inbox: client, secrets: new SecretRequests(), agent: 'pa-3', origin: async () => undefined, arrival: 'later' };
     const command = `${JSON.stringify(process.execPath)} ${JSON.stringify(PSEUDO)} --expect-sha256 ${'0'.repeat(64)} -- true`;
     await runTool(ctx, 'card_post', { id: 'pa-wrong', title: 'Try the wrong password?', body: placement('try_it', command) });
-    const res = await h.owner('POST', '/v1/cards/pa-wrong/answer', { values: { try_it: await sealAsPage(command) } });
+    const res = await h.owner('POST', '/v1/cards/pa-wrong/answer', { version: 1, values: { try_it: await sealAsPage(command) } });
     assert.equal(res.status, 200);
     const run = (await res.json() as { values: Record<string, PrivilegedRun> }).values['try_it']!;
     assert.equal(run.exitCode, 1);

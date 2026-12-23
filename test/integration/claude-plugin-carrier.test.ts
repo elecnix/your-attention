@@ -125,7 +125,7 @@ describe('the plugin that carries a granted secret', () => {
 
       const card = ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.id === 'pl-key')!;
       const publicKey = JSON.parse(JSON.parse(/SecretInput\("SLACK_RELEASE_BOT_TOKEN", ("(?:[^"\\]|\\.)*")\)/.exec(card.body!)![1]!)) as JsonWebKey;
-      assert.equal((await h.owner('POST', '/v1/cards/pl-key/answer', { values: { SLACK_RELEASE_BOT_TOKEN: await seal(publicKey, VALUE) } })).status, 200);
+      assert.equal((await h.owner('POST', '/v1/cards/pl-key/answer', { version: 1, values: { SLACK_RELEASE_BOT_TOKEN: await seal(publicKey, VALUE) } })).status, 200);
       const note = await until(() => notes.find((n) => n.meta.card_id === 'pl-key'));
       assert.match(note.content, /Every command you run from now gets it as \$SLACK_RELEASE_BOT_TOKEN in its environment/);
       assert.doesNotMatch(note.content, /readable only in this conversation/);
@@ -166,7 +166,7 @@ describe('the plugin that carries a granted secret', () => {
 
       const card = ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.id === 'pl-none')!;
       const publicKey = JSON.parse(JSON.parse(/SecretInput\("SLACK_RELEASE_BOT_TOKEN", ("(?:[^"\\]|\\.)*")\)/.exec(card.body!)![1]!)) as JsonWebKey;
-      assert.equal((await h.owner('POST', '/v1/cards/pl-none/answer', { values: { SLACK_RELEASE_BOT_TOKEN: await seal(publicKey, VALUE) } })).status, 200);
+      assert.equal((await h.owner('POST', '/v1/cards/pl-none/answer', { version: 1, values: { SLACK_RELEASE_BOT_TOKEN: await seal(publicKey, VALUE) } })).status, 200);
       const note = await until(() => notes.find((n) => n.meta.card_id === 'pl-none'));
       assert.doesNotMatch(note.content, /Every command you run from now/, 'nothing promises a command a value it never gets');
       assert.doesNotMatch(note.content, new RegExp(VALUE), 'the value is never in the note');
@@ -194,7 +194,7 @@ describe('the plugin that carries a granted secret', () => {
       // Claude Code never ran the PostToolUse hook of that card, so nothing proves the hooks of this session run.
       const card = ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.id === 'pl-quiet')!;
       const publicKey = JSON.parse(JSON.parse(/SecretInput\("SLACK_RELEASE_BOT_TOKEN", ("(?:[^"\\]|\\.)*")\)/.exec(card.body!)![1]!)) as JsonWebKey;
-      assert.equal((await h.owner('POST', '/v1/cards/pl-quiet/answer', { values: { SLACK_RELEASE_BOT_TOKEN: await seal(publicKey, VALUE) } })).status, 200);
+      assert.equal((await h.owner('POST', '/v1/cards/pl-quiet/answer', { version: 1, values: { SLACK_RELEASE_BOT_TOKEN: await seal(publicKey, VALUE) } })).status, 200);
       const note = await until(() => notes.find((n) => n.meta.card_id === 'pl-quiet'));
       assert.doesNotMatch(note.content, /Every command you run from now/, 'a hooks file alone is no promise');
       assert.match(note.content, /A command may run without it: this session has the carrier for a granted value, but nothing confirmed that a command reads the grant store/);

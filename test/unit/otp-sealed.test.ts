@@ -50,7 +50,7 @@ async function approved(inbox: Inbox): Promise<{ ticket: string; session: Awaite
     id: 'c1', agent: SESSION, title: 'Publish 1.4.0 to npm?',
     body: `root = Card([npm])\nnpm = widget otp ${JSON.stringify({ name: 'NPM_OTP', key: 'npm', purpose: 'npm stage publish your-attention@1.4.0', publicKey: JSON.stringify(session.publicKey) })}`,
   });
-  const answer = await inbox.answer('c1', { values: { NPM_OTP: 'approve' }, by: owner });
+  const answer = await inbox.answer('c1', { version: 1, values: { NPM_OTP: 'approve' }, by: owner });
   return { ticket: (answer.values['NPM_OTP'] as OtpApproval).ticket, session };
 }
 

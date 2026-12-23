@@ -61,7 +61,7 @@ const agentCtx = (agent: string) => ({ inbox: new Client({ url: h.server.url, to
 /** Post a card for one command on one machine, answer it as the owner, and give the run the answer stored. */
 async function approve(id: string, command: string, on: string, plain: Record<string, unknown> = { command, machine: on, password: PASSWORD }): Promise<PrivilegedRun> {
   assert.match(await runTool(agentCtx(`agent-${id}`), 'card_post', { id, title: `Run on ${on}?`, body: placement('run_it', command, on) }), new RegExp(`Posted card ${id}`));
-  const res = await h.owner('POST', `/v1/cards/${id}/answer`, { values: { run_it: await sealAsPage(plain) } });
+  const res = await h.owner('POST', `/v1/cards/${id}/answer`, { version: 1, values: { run_it: await sealAsPage(plain) } });
   assert.equal(res.status, 200, await res.clone().text());
   return (await res.json() as { values: Record<string, PrivilegedRun> }).values['run_it']!;
 }
@@ -138,7 +138,7 @@ describe('a privileged action on another machine', { skip: process.platform === 
 
     // A password sealed for that machine is refused rather than sent anywhere.
     await runTool(agentCtx('agent-r2b'), 'card_post', { id: 'r2b', title: 'Run on far-ok?', body: placement('run_it', touch('ok'), 'far-ok') });
-    const res = await h.owner('POST', '/v1/cards/r2b/answer', { values: { run_it: await sealAsPage({ command: touch('ok'), machine: 'far-ok', password: PASSWORD }) } });
+    const res = await h.owner('POST', '/v1/cards/r2b/answer', { version: 1, values: { run_it: await sealAsPage({ command: touch('ok'), machine: 'far-ok', password: PASSWORD }) } });
     assert.equal(res.status, 400);
     assert.match((await res.json() as { error: string }).error, /far-ok takes an approval, not a password/);
   });
