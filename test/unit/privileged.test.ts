@@ -78,7 +78,7 @@ describe('a privileged action runs inside the owner answer', () => {
   it('runs the command once with the password, and keeps only the output with the password masked', async () => {
     const { inbox, owner, runner } = await setup();
     inbox.postCard(agent, { id: 'p1', agent: 's1', title: 'Create the marker?', body: body() });
-    const answer = await inbox.answer('p1', { values: { run_it: await sealFor(inbox, owner) }, by: owner });
+    const answer = await inbox.answer('p1', { version: 1, values: { run_it: await sealFor(inbox, owner) }, by: owner });
     const rec = runner as ReturnType<typeof recording>;
     assert.deepEqual(rec.calls, [{ command: COMMAND, password: PASSWORD }]);
     const run = answer.values['run_it'] as PrivilegedRun;
@@ -99,7 +99,7 @@ describe('a privileged action runs inside the owner answer', () => {
       inbox.connectExtension({ token: 'te', role: 'extension' }, { name: 'watch', hooks: ['answer.saved'] }, (ev) => hooks.push(ev));
       // The agent asks the inbox to send each answer to its cards to a webhook, and the person approves it.
       const sub = inbox.subscribe(agent, { agent: 's1', kind: 'system', title: 'Subscribe', system: { type: 'subscribe', webhook: { url: 'https://example.com/hooks/abc', headers: {} }, events: ['answer'] } } as NewCard);
-      await inbox.answer(sub.card.id, { values: { choice: 'approve' }, by: owner });
+      await inbox.answer(sub.card.id, { version: 1, values: { choice: 'approve' }, by: owner });
       const heard: AgentEvent[] = [];
       inbox.connect(agent, 's1', (ev) => heard.push(ev));
       const pageEvents: unknown[] = [];
@@ -108,7 +108,7 @@ describe('a privileged action runs inside the owner answer', () => {
       inbox.postCard(agent, { id: 'p1', agent: 's1', title: 'Create the marker?', text: 'The marker makes the build pass.', body: body() });
       inbox.postCard(agent, { id: 'p1', agent: 's1', title: 'Create the marker?', text: 'The build failed, and the marker fixes it.', body: body() });
       assert.equal(inbox.getCard('p1').history?.length, 1);
-      const answer = await inbox.answer('p1', { values: { run_it: await sealFor(inbox, owner) }, by: owner });
+      const answer = await inbox.answer('p1', { version: 2, values: { run_it: await sealFor(inbox, owner) }, by: owner });
       while (inbox.deliveries.size) await Promise.all([...inbox.deliveries]);
       const ev = heard.find((e): e is Extract<AgentEvent, { type: 'answer' }> => e.type === 'answer' && e.card.id === 'p1');
       assert.ok(ev, 'the agent stream got the answer');
@@ -166,7 +166,7 @@ describe('a privileged action runs inside the owner answer', () => {
   it('gives the session no grant, so no command the agent runs gets the password in its environment', async () => {
     const { inbox, owner } = await setup();
     const card = inbox.postCard(agent, { id: 'p1', agent: 's1', title: 'Create the marker?', body: body() });
-    const answer = await inbox.answer('p1', { values: { run_it: await sealFor(inbox, owner) }, by: owner });
+    const answer = await inbox.answer('p1', { version: 1, values: { run_it: await sealFor(inbox, owner) }, by: owner });
     const session = new SecretRequests(() => NOW);
     const received = await session.receiveDetail(card, answer);
     assert.deepEqual(received.granted, []);
@@ -178,7 +178,7 @@ describe('a privileged action runs inside the owner answer', () => {
     inbox.postCard(agent, { id: 'p1', agent: 's1', title: 'Create the marker?', body: body() });
     const other = `${COMMAND.slice(0, -1)}X`;
     await assert.rejects(
-      inbox.answer('p1', { values: { run_it: await sealFor(inbox, owner, other) }, by: owner }),
+      inbox.answer('p1', { version: 1, values: { run_it: await sealFor(inbox, owner, other) }, by: owner }),
       rejects(409, new RegExp(`nothing ran, because the approved command differs from the card's at character ${COMMAND.length}: the card has "r" and the approval has "X"`)),
     );
     assert.deepEqual((runner as ReturnType<typeof recording>).calls, []);
@@ -189,7 +189,7 @@ describe('a privileged action runs inside the owner answer', () => {
     const { inbox, owner, runner } = await setup();
     inbox.postCard(agent, { id: 'p1', agent: 's1', title: 'Run?', body: body() });
     await assert.rejects(
-      inbox.answer('p1', { values: { run_it: await sealFor(inbox, owner, COMMAND, PASSWORD, 'web1') }, by: owner }),
+      inbox.answer('p1', { version: 1, values: { run_it: await sealFor(inbox, owner, COMMAND, PASSWORD, 'web1') }, by: owner }),
       rejects(409, /nothing ran, because the card now names the machine "test-machine", and the person approved the command on "web1"/),
     );
     assert.deepEqual((runner as ReturnType<typeof recording>).calls, []);
@@ -200,15 +200,18 @@ describe('a privileged action runs inside the owner answer', () => {
     inbox.postCard(agent, { id: 'p1', agent: 's1', title: 'Create the marker?', body: body() });
     const sealed = await sealFor(inbox, owner);
     inbox.postCard(agent, { id: 'p1', agent: 's1', title: 'Create the marker?', body: body(`${COMMAND}; rm -rf ~`) });
-    await assert.rejects(inbox.answer('p1', { values: { run_it: sealed }, by: owner }), rejects(409, /the card has "; rm -rf ~"|the card has ";"/));
+    // The page read version 1, so the version alone refuses it.
+    await assert.rejects(inbox.answer('p1', { version: 1, values: { run_it: sealed }, by: owner }), rejects(409, /run_it: nothing ran, because the card changed to version 2 after you read version 1/));
+    // A client that states the new version with the old command is refused by the command itself.
+    await assert.rejects(inbox.answer('p1', { version: 2, values: { run_it: sealed }, by: owner }), rejects(409, /the card has "; rm -rf ~"|the card has ";"/));
     assert.deepEqual((runner as ReturnType<typeof recording>).calls, []);
   });
 
   it('takes no plain password, and runs nothing for an empty one', async () => {
     const { inbox, owner, runner } = await setup();
     inbox.postCard(agent, { id: 'p1', agent: 's1', title: 'Create the marker?', body: body() });
-    await assert.rejects(inbox.answer('p1', { values: { run_it: PASSWORD }, by: owner }), rejects(400, /only a password sealed to the broker's key/));
-    const answer = await inbox.answer('p1', { values: { run_it: await sealFor(inbox, owner, COMMAND, '') }, comment: 'not now', by: owner });
+    await assert.rejects(inbox.answer('p1', { version: 1, values: { run_it: PASSWORD }, by: owner }), rejects(400, /only a password sealed to the broker's key/));
+    const answer = await inbox.answer('p1', { version: 1, values: { run_it: await sealFor(inbox, owner, COMMAND, '') }, comment: 'not now', by: owner });
     assert.equal(answer.values['run_it'], undefined);
     assert.deepEqual((runner as ReturnType<typeof recording>).calls, []);
   });
@@ -216,9 +219,9 @@ describe('a privileged action runs inside the owner answer', () => {
   it('runs a command once, and a later answer keeps the record of the run', async () => {
     const { inbox, owner, runner } = await setup();
     inbox.postCard(agent, { id: 'p1', agent: 's1', title: 'Create the marker?', body: body() });
-    await inbox.answer('p1', { values: { run_it: await sealFor(inbox, owner) }, by: owner });
-    await assert.rejects(inbox.answer('p1', { values: { run_it: await sealFor(inbox, owner) }, by: owner }), rejects(409, /already ran once/));
-    const later = await inbox.answer('p1', { values: {}, comment: 'thanks', by: owner });
+    await inbox.answer('p1', { version: 1, values: { run_it: await sealFor(inbox, owner) }, by: owner });
+    await assert.rejects(inbox.answer('p1', { version: 1, values: { run_it: await sealFor(inbox, owner) }, by: owner }), rejects(409, /already ran once/));
+    const later = await inbox.answer('p1', { version: 1, values: {}, comment: 'thanks', by: owner });
     assert.equal((later.values['run_it'] as PrivilegedRun).command, COMMAND);
     assert.equal((runner as ReturnType<typeof recording>).calls.length, 1);
   });
@@ -232,7 +235,7 @@ describe('a privileged action runs inside the owner answer', () => {
     inbox.postCard(agent, { id: 'p1', agent: 's1', title: 'Create the marker?', body: body() });
     const [a, b] = [await sealFor(inbox, owner), await sealFor(inbox, owner)];
     // Either answer may claim the run first: the other gets 409, before its run starts.
-    const both = Promise.allSettled([inbox.answer('p1', { values: { run_it: a }, by: owner }), inbox.answer('p1', { values: { run_it: b }, by: owner })]);
+    const both = Promise.allSettled([inbox.answer('p1', { version: 1, values: { run_it: a }, by: owner }), inbox.answer('p1', { version: 1, values: { run_it: b }, by: owner })]);
     await new Promise((r) => setTimeout(r, 50));
     release();
     const settled = await both;
@@ -247,7 +250,7 @@ describe('a privileged action runs inside the owner answer', () => {
     const { inbox, owner, runner } = await setup();
     inbox.postCard(agent, { id: 'p1', agent: 's1', title: 'Create the marker?', body: body() });
     inbox.close(agent, 'p1', 'retracted', 'Not needed.');
-    await assert.rejects(inbox.answer('p1', { values: { run_it: await sealFor(inbox, owner) }, by: owner }), rejects(409, /agent closed this card/));
+    await assert.rejects(inbox.answer('p1', { version: 1, values: { run_it: await sealFor(inbox, owner) }, by: owner }), rejects(409, /agent closed this card/));
     assert.deepEqual((runner as ReturnType<typeof recording>).calls, []);
   });
 
@@ -257,7 +260,7 @@ describe('a privileged action runs inside the owner answer', () => {
     // A new inbox on the same storage is a restart: it makes a new broker key.
     const restarted = new Inbox(new MemoryStorage(), () => NOW, undefined, { privileged: recording() });
     restarted.postCard(agent, { id: 'p1', agent: 's1', title: 'Create the marker?', body: body() });
-    await assert.rejects(restarted.answer('p1', { values: { run_it: sealed }, by: owner }), rejects(409, /restarted after the page sealed it/));
+    await assert.rejects(restarted.answer('p1', { version: 1, values: { run_it: sealed }, by: owner }), rejects(409, /restarted after the page sealed it/));
   });
 });
 
@@ -265,7 +268,7 @@ describe('the audit of privileged actions', () => {
   it('names who approved which command on which machine, and only the owner reads it', async () => {
     const { inbox, owner } = await setup();
     inbox.postCard(agent, { id: 'p1', agent: 's1', title: 'Create the marker?', body: body() });
-    const answer = await inbox.answer('p1', { values: { run_it: await sealFor(inbox, owner) }, by: owner });
+    const answer = await inbox.answer('p1', { version: 1, values: { run_it: await sealFor(inbox, owner) }, by: owner });
     const [entry, ...rest] = inbox.privilegedAudit(owner);
     assert.equal(rest.length, 0);
     assert.deepEqual({ ...entry }, { id: (answer.values['run_it'] as PrivilegedRun).audit, card: 'p1', field: 'run_it', agent: 's1', command: COMMAND, machine: MACHINE, approvedBy: 'page on the test machine', at: NOW, exitCode: 0 });
@@ -288,8 +291,8 @@ describe('the answer text of a privileged action', () => {
   it('says where the command ran, how it ended and what it printed, or that it did not run', async () => {
     const { inbox, owner } = await setup();
     const card = inbox.postCard(agent, { id: 'p1', agent: 's1', title: 'Create the marker?', body: body() });
-    assert.match(describeAnswer(card, await inbox.answer('p1', { values: {}, by: owner })), /run_it: not run, because the person sent no password or approval/);
-    const text = describeAnswer(card, await inbox.answer('p1', { values: { run_it: await sealFor(inbox, owner) }, by: owner }));
+    assert.match(describeAnswer(card, await inbox.answer('p1', { version: 1, values: {}, by: owner })), /run_it: not run, because the person sent no password or approval/);
+    const text = describeAnswer(card, await inbox.answer('p1', { version: 1, values: { run_it: await sealFor(inbox, owner) }, by: owner }));
     assert.match(text, /run_it: ran on test-machine, exit code 0 \(audit \w+\)\. The command printed:\n```\nchecked \[password\]\nran touch/);
     assert.ok(!text.includes(PASSWORD));
   });

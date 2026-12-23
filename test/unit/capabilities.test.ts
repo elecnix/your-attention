@@ -96,11 +96,14 @@ describe('the approval capability', () => {
     return { s, inbox: new Inbox(new MemoryStorage(), Date.now, new MemoryBlobs(), { typing: s }) };
   };
 
-  it('needs the version the person read, and stores and sends nothing without it', async () => {
+  it('needs the version the person read to approve, and stores and sends nothing without it', async () => {
     const { inbox, s } = setup();
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Push?', approvals: [approval] });
-    await assert.rejects(inbox.answer('c1', { values: { approval_0: false }, by: owner }), (e: Error & { status?: number }) => e.status === 400 && /version/.test(e.message));
+    await assert.rejects(inbox.answer('c1', { values: { approval_0: true }, by: owner }), (e: Error & { status?: number }) => e.status === 400 && /version/.test(e.message));
     assert.equal(inbox.cardDetail('c1').answer, undefined);
+    assert.deepEqual(s.sent, []);
+    // An approval left off types nothing, so it needs no version.
+    assert.equal((await inbox.answer('c1', { values: { approval_0: false }, by: owner })).values['approval_0'], false);
     assert.deepEqual(s.sent, []);
   });
 

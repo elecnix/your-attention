@@ -42,10 +42,10 @@ describe('secret_access on the laptop server', () => {
     // The agent cannot grant its own card.
     const until1h = Date.now() + 3_600_000;
     const choice = { grant: 'demo', source: 'stand-in', instance: 'test-machine', until: until1h };
-    const forged = await fetch(`${h.server.url}/v1/cards/sa-card/answer`, { method: 'POST', headers: { authorization: `Bearer ${h.agentToken}`, 'content-type': 'application/json' }, body: JSON.stringify({ values: { DEMO_API_KEY: choice } }) });
+    const forged = await fetch(`${h.server.url}/v1/cards/sa-card/answer`, { method: 'POST', headers: { authorization: `Bearer ${h.agentToken}`, 'content-type': 'application/json' }, body: JSON.stringify({ version: 1, values: { DEMO_API_KEY: choice } }) });
     assert.equal(forged.status, 403);
 
-    const res = await h.owner('POST', '/v1/cards/sa-card/answer', { values: { DEMO_API_KEY: choice } });
+    const res = await h.owner('POST', '/v1/cards/sa-card/answer', { version: 1, values: { DEMO_API_KEY: choice } });
     assert.equal(res.status, 200);
     const ev = await until(() => listener.events.find((e) => e.type === 'answer' && e.card.id === 'sa-card'));
     assert.ok(ev.type === 'answer');

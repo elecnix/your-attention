@@ -40,7 +40,7 @@ function keyOf(body: string): JsonWebKey {
 async function posted({ inbox, secrets, ctx }: ReturnType<typeof setup>, id: string, purpose: string, value: string) {
   await runTool(ctx, 'card_post', { id, title: `Passphrase for ${purpose}?`, body: `root = Card([field])\nfield = widget secret ${JSON.stringify({ name: NAME, purpose })}` });
   const card = inbox.getCard(id);
-  const answer = await inbox.answer(id, { values: { [NAME]: await sealValue(keyOf(card.body!), value) } });
+  const answer = await inbox.answer(id, { version: 1, values: { [NAME]: await sealValue(keyOf(card.body!), value) } });
   return { card, answer, said: await secrets.receiveDetail(card, answer) };
 }
 
@@ -59,7 +59,7 @@ describe('a second card that asks for a name the session already holds', () => {
 
     // The person answers the second card: now its value is what a command reads, and the line names what it replaced.
     const card = s.inbox.getCard('b1');
-    const answer = await s.inbox.answer('b1', { values: { [NAME]: await sealValue(keyOf(card.body!), 'passphrase-two') } });
+    const answer = await s.inbox.answer('b1', { version: 1, values: { [NAME]: await sealValue(keyOf(card.body!), 'passphrase-two') } });
     const said = (await s.secrets.receiveDetail(card, answer)).text;
     assert.deepEqual(s.secrets.env(AGENT), { [NAME]: 'passphrase-two' });
     assert.match(said, /It replaces the value card a1 gave/, 'the swap is not silent');
@@ -146,7 +146,7 @@ describe('a card that asks for a name its agent already holds', () => {
     const inbox = new Inbox(new MemoryStorage(), () => now);
     const first = await newSealKeys();
     inbox.postCard(agent, posted('a1', first.publicKey));
-    await inbox.answer('a1', { values: { [NAME]: await sealValue(first.publicKey, 'passphrase-one') } });
+    await inbox.answer('a1', { version: 1, values: { [NAME]: await sealValue(first.publicKey, 'passphrase-one') } });
 
     const detail: { replaces?: { field: string; secret: SecretInfo }[] } = inbox.cardDetail('a1', true);
     assert.equal(detail.replaces, undefined, 'the card whose record it is draws no warning');
@@ -161,7 +161,7 @@ describe('a card that asks for a name its agent already holds', () => {
     assert.equal((inbox.cardDetail('c1', true) as { replaces?: unknown }).replaces, undefined);
 
     // Once the person answers, the record is this card's own, so the card warns about nothing.
-    await inbox.answer('b1', { values: { [NAME]: await sealValue(second.publicKey, 'passphrase-two') } });
+    await inbox.answer('b1', { version: 1, values: { [NAME]: await sealValue(second.publicKey, 'passphrase-two') } });
     assert.equal((inbox.cardDetail('b1', true) as { replaces?: unknown }).replaces, undefined);
     assert.equal(inbox.listSecrets(owner).length, 1, 'one live record per agent and name');
   });

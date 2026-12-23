@@ -106,7 +106,7 @@ export async function prove(input: ProofInput): Promise<ProofResult> {
   try {
     // 4. The owner grants the candidate for an hour.
     const until = Date.now() + 60 * 60_000;
-    const answered = await call(input.ownerToken, 'POST', `/v1/cards/${encodeURIComponent(card.id)}/answer`, { values: { [input.name]: { grant: candidate.id, source: candidate.source, instance: candidate.instance, until } } });
+    const answered = await call(input.ownerToken, 'POST', `/v1/cards/${encodeURIComponent(card.id)}/answer`, { version: card.version, values: { [input.name]: { grant: candidate.id, source: candidate.source, instance: candidate.instance, until } } });
     if (answered.status !== 200) return fail(`the owner's answer got ${answered.status}: ${JSON.stringify(answered.json)}`);
     say(`the owner granted ${candidate.label} until ${new Date(until).toISOString()}`);
 
