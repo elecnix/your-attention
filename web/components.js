@@ -579,9 +579,11 @@ function useDrafts() {
 }
 /** The newest form draft of the card that `draftKey` names, from a version before that key's. */
 function earlierDraft(draftKey) {
-  const at = draftKey.lastIndexOf(':');
-  const id = draftKey.slice('draft:'.length, at);
-  const version = Number(draftKey.slice(at + 1));
+  // A view that keeps no draft, or keeps it under another name, has no earlier version to read.
+  const m = /^draft:(.+):(\d+)$/.exec(draftKey || '');
+  if (!m) return null;
+  const id = m[1];
+  const version = Number(m[2]);
   const versions = draftKeys(id).map((k) => Number(k.slice(`draft:${id}:`.length))).filter((v) => Number.isInteger(v) && v < version);
   return versions.length ? store.get(`draft:${id}:${Math.max(...versions)}`) : null;
 }

@@ -63,6 +63,31 @@ test('a pick and a comment the page stored before a revision come back after a r
   expect([answer?.values['choice'], answer?.comment, answer?.version]).toEqual(['o2', 'Cut it today.', 2]);
 });
 
+const blocked = (screen: string, title = 'build is waiting for you') => ({ kind: 'blocked' as const, title, text: 'Do you want to proceed?', deliver: 'none' as const,
+  options: [{ id: 'o1', label: 'Yes' }, { id: 'o2', label: 'No' }], screen });
+
+test('a revision after you picked on a card without a comment field shows the notice too', async ({ page }) => {
+  await openCard(page, 'rv-blocked', 'build is waiting for you', blocked('Run npm run build?\n❯ 1. Yes\n  2. No'));
+  await page.locator('.focus-card').getByText('No', { exact: true }).click();
+  await inbox.agent.post({ id: 'rv-blocked', agent: 's-rv-blocked', priority: 'now', ...blocked('Run npm run build -- --watch?\n❯ 1. Yes\n  2. No') });
+  await expect(page.locator('.focus-card')).toContainText('--watch');
+  await expect(notice(page)).toHaveText(PLAIN);
+});
+
+test('a pick a revision removed does not come back after a reload, and the comment does', async ({ page }) => {
+  const options = [{ id: 'o1', label: 'From main' }, { id: 'o2', label: 'From release' }];
+  await openCard(page, 'rv-gone', 'Cut from where?', { text: 'Pick one.', options });
+  await page.locator('.focus-card').getByText('From release', { exact: true }).click();
+  await page.locator('.focus-card textarea').fill('Today.');
+  await inbox.agent.post({ id: 'rv-gone', agent: 's-rv-gone', title: 'Cut from where?', text: 'Main only now.', options: [options[0]!], priority: 'now' });
+  await expect(page.locator('.focus-card')).toContainText('Main only now.');
+  await page.reload();
+  await page.locator('.q', { hasText: 'Cut from where?' }).click();
+  await expect(page.locator('.focus-card textarea')).toHaveValue('Today.');
+  const answer = await sent('rv-gone', () => page.locator('.focus-card button', { hasText: 'Send answer' }).click());
+  expect([answer?.values['choice'], answer?.comment, answer?.version]).toEqual([undefined, 'Today.', 2]);
+});
+
 test('Dismiss hides the notice and keeps the comment, and the next revision shows it again', async ({ page }) => {
   await openCard(page, 'rv-dismiss', 'Deploy now?', { approvals: [approval] });
   await page.locator('.focus-card textarea:not(.approval-text)').fill('Yes, but watch the queue.');
@@ -89,5 +114,13 @@ test.describe('on a phone', () => {
     await expect(notice(page)).toHaveText(NOTICE);
     const answer = await sent('rv-touch', () => page.locator('.focus-card button', { hasText: 'Send answer' }).tap());
     expect([answer?.comment, answer?.version]).toEqual(['After the checks.', 3]);
+  });
+
+  test('a tap on an option of a card without a comment field, then a revision, shows the notice', async ({ page }) => {
+    await openCard(page, 'rv-blocked-touch', 'deploy is waiting for you', blocked('Deploy?\n❯ 1. Yes\n  2. No', 'deploy is waiting for you'));
+    await page.locator('.focus-card').getByText('Yes', { exact: true }).tap();
+    await inbox.agent.post({ id: 'rv-blocked-touch', agent: 's-rv-blocked-touch', priority: 'now', ...blocked('Deploy to staging?\n❯ 1. Yes\n  2. No', 'deploy is waiting for you') });
+    await expect(page.locator('.focus-card')).toContainText('staging');
+    await expect(notice(page)).toHaveText(PLAIN);
   });
 });

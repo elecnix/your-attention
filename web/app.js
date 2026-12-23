@@ -51,7 +51,7 @@ export function App() {
   // They live in the device store, so an idle reload of the page for new code keeps them, as it keeps a comment draft.
   // How many times the person discarded the draft of a closed card, by card, so its form draws empty again.
   const [discarded, setDiscarded] = React.useState({});
-  // The version of each card at which the person began to answer it, by typing in it or picking an approval. A revision
+  // The version of each card at which the person began to answer it, by typing in it, picking an option or picking an approval. A revision
   // after that tells them above Send, until they send or dismiss the notice, which moves the mark to the version on show.
   // A ref, because a render in the middle of a keystroke would disturb the field: the revision that shows the notice
   // renders the page anyway.
@@ -1270,7 +1270,7 @@ export function App() {
     const beforeSend = revised || approvals ? h(React.Fragment, null, revised, approvals) : null;
     // A form with no comment field, and a card that takes no answer, show them where the form is or would be.
     const inForm = !current.archivedAt && !(current.broadcast && !current.closed) && (current.html !== undefined || hasCommentField(current));
-    const card = h('div', { className: 'focus-card', 'data-card': current.id, onInputCapture: () => begin(current), ref: (el) => {
+    const card = h('div', { className: 'focus-card', 'data-card': current.id, onInputCapture: () => begin(current), onClickCapture: (e) => { if (e.target instanceof Element && e.target.closest('[role="radio"], [role="checkbox"]')) begin(current); }, ref: (el) => {
       cardBoxRef.current = el;
       if (!el || scrollToRef.current !== current.id) return;
       scrollToRef.current = null;
@@ -1335,7 +1335,7 @@ export function App() {
       // The remarks on the card's text, each under the words it quotes, so the person sees what the answer will carry before
       // the form that sends it. The icon they add one with is drawn over the selection itself.
       h(Anchors, { key: `anchors:${current.id}`, card: current, boxRef: cardBoxRef, sent: a ? a.comments : undefined, resetAt: a ? a.savedAt : 0, enabled: !current.archivedAt && !current.broadcast && current.closed?.kind !== 'dismissed' }),
-      !inForm && approvals,
+      !inForm && beforeSend,
       current.archivedAt ? null
         : current.broadcast && !current.closed
         ? h(BroadcastForm, { key: current.id, card: current, cards: state.cards, presence: state.presence, guidance: state.guidance, onDone: skip, onSkip: skip, onDismiss: (comment) => dismiss(current, {}, comment) })
