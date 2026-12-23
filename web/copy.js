@@ -2,8 +2,8 @@
 // except inside a link, where the click follows the link. One listener on the document handles both, so code that
 // OpenUI draws copies the same as code the page draws. web/markdown.js draws the page's Copy buttons.
 const FEEDBACK_MS = 1500;
-const BLOCK = '.code-block, .openui-code-block-wrapper';
-const BUTTON = '.copy-button, .openui-code-block-copy-button';
+export const BLOCK = '.code-block, .openui-code-block-wrapper';
+export const BUTTON = '.copy-button, .openui-code-block-copy-button';
 
 /** Copy through a hidden text area. A page that is not secure, such as one on a LAN address, has no navigator.clipboard. */
 function copyByCommand(text) {
@@ -32,7 +32,8 @@ export async function copyText(text) {
 
 const timers = new WeakMap();
 let toast = null;
-/** The word over inline code, at the code. It floats on the page, since the code may clip what overflows it. */
+/** The word over inline code, or over a Copy button with Wrap lines beside it. It floats on the page, since the code may
+ * clip what overflows it. */
 function showToast(el, word) {
   const r = el.getBoundingClientRect();
   toast.textContent = word;
@@ -43,18 +44,20 @@ function showToast(el, word) {
   toast.owner = el;
 }
 
-/** Show "Copied", or "Copy failed", on the element for a moment. A button says it in its accessible name too. */
+/** Show "Copied", or "Copy failed", on the element for a moment. A button says it in its accessible name too. A Copy
+ * button beside Wrap lines keeps its width, since a wider one would push Wrap lines over the code. */
 function feedback(el, ok) {
   const word = ok ? 'Copied' : 'Copy failed';
   const button = el.matches(BUTTON);
+  const floats = !button || !!el.parentElement?.querySelector(':scope > .wrap-button');
   clearTimeout(timers.get(el));
   el.dataset.copied = word;
   if (button) el.setAttribute('aria-label', word);
-  else showToast(el, word);
+  if (floats) showToast(el, word);
   timers.set(el, setTimeout(() => {
     delete el.dataset.copied;
     if (button) el.setAttribute('aria-label', 'Copy');
-    else if (toast && toast.owner === el) { delete toast.dataset.show; toast.textContent = ''; }
+    if (toast && toast.owner === el) { delete toast.dataset.show; toast.textContent = ''; }
   }, FEEDBACK_MS));
 }
 

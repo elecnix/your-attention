@@ -9,6 +9,7 @@ import { bodyFaults, fallbackSources } from './body-faults.js';
 import { SESSION_LINK, codeBlock, renderInline, renderMarkdown } from './markdown.js';
 import { highlightCode } from './highlight.js';
 import { copyText, installCopy } from './copy.js';
+import { installWrap } from './wrap.js';
 import { groupCode, readSignIn } from './sign-in.js';
 import { imageSize, naturalSize, zoomSize, zoomedSvg } from './zoom.js';
 import { ANSWER_STAYS, outwardWords, CEILINGS, DEFAULT_CEILING, FEEDBACK_WORD, clock, DISMISS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, sealedNowhere, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
@@ -27,6 +28,8 @@ const { React, Renderer, openuiChatLibrary } = window.__OpenUI;
 export const MAX_FORWARD_NOTE = 2000;
 // Code on every card copies with a click, on the page and in each story.
 installCopy();
+// A code block that overflows gets its Wrap lines button in the same places.
+installWrap();
 
 // Skip for now for the cards the page draws itself, in an HTML card's footer and a guidance proposal. The key it answers
 // shows as the page's own tooltip while the pointer rests on the button or the keyboard focuses it. The tooltip stays out

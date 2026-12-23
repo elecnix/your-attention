@@ -6,7 +6,8 @@
 // finds the same addresses, since the inbox serves a file only when its card names it.
 // A herdr link, https://herdr.invalid/v1/..., is a session link: the page opens it in herdr.
 // With a diagram option, a ```mermaid block becomes what it returns. src/core/diagrams.ts finds the same blocks to check them.
-// A fenced block gets a Copy button, which web/copy.js handles, and colors by its fence's language (web/highlight.js).
+// A fenced block gets a Copy button, which web/copy.js handles, a Wrap lines button from
+// web/wrap.js when a line runs past its edge, and colors by its fence's language (web/highlight.js).
 import { fenceLanguage, highlightCode } from './highlight.js';
 
 export const MERMAID_FENCE = /^```\s*mermaid(\s|$)/i;
