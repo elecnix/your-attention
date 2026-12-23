@@ -53,7 +53,8 @@ test('a session link in an HTML card focuses that workspace', async ({ page }) =
   await page.getByRole('button', { name: 'Show this card' }).click();
   const pages = page.context().pages().length;
   await (await htmlCardFrame(page)).locator('#go').click();
-  await expect.poll(focused).toEqual(['workspace focus w9']);
+  // The click on Show this card activated the page, so the link waits for that activation to end.
+  await expect.poll(focused, { timeout: 10_000 }).toEqual(['workspace focus w9']);
   expect(page.context().pages().length).toBe(pages);
 });
 
