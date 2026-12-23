@@ -36,6 +36,13 @@ describe('a selection from the frame', () => {
     assert.equal(plainQuote('pay\u202e \u200bAna\u{e0041}\u0007\u{e0100}'), 'pay Ana');
     assert.equal(plainQuote('👩\u200d🚀 <b>x</b>'), '👩\u200d🚀 <b>x</b>');
     assert.equal(plainQuote('\u200d\u200b'), '');
+    // Fillers that are letters, marks or symbols to Unicode and still draw nothing, alone and between words.
+    for (const blank of ['\u3164', '\u115f', '\u1160', '\uffa0', '\u2800', '\u034f', '\ufe00', '\ufe0f', '\u17b4']) {
+      assert.equal(plainQuote(blank), '', blank.codePointAt(0)!.toString(16));
+      assert.equal(plainQuote(`Pay${blank === '\ufe0f' ? '' : blank} Ana`), 'Pay Ana');
+    }
+    // The selector that gives an emoji its color stays with it.
+    assert.equal(plainQuote('\u2764\ufe0f yes'), '\u2764\ufe0f yes');
   });
 
   it('is reported after the wait the page asks for, by a script that leaves the document first', () => {

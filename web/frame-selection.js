@@ -21,13 +21,18 @@ export const selectionScript = (nonce, settle) => `<script>(function(){"use stri
   + 'parent.postMessage({yourAttention:"selection",nonce:n,text:x},"*")}'
   + `document.addEventListener("selectionchange",function(){clearTimeout(t);t=setTimeout(read,${settle})})})();<\/script>`;
 
+/** The characters that draw nothing: controls and formats, what Unicode tells a font to ignore, and the blank braille cell. */
+const BLANK = /[\p{C}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+/** The ones of those that a quote keeps: spaces and line breaks, the joiners, and the emoji selectors. */
+const KEPT = /[\s\u200c\u200d\ufe0e\ufe0f]/;
+
 /** Text as a quote keeps it: a run of spaces reads as one, and a run of line breaks as one. A character that draws nothing,
  * such as a bidirectional override or a tag character, goes, so the person reads every character the quote holds. The two
- * joiners stay, since emoji and several scripts need them, but a text of joiners alone is empty. */
+ * joiners and the two emoji selectors stay, since emoji and several scripts need them, but a text of those alone is empty. */
 export function plainQuote(text) {
-  const plain = text.replace(/\r\n?/g, '\n').replace(/[^\P{C}\s\u200c\u200d]|[\u{e0100}-\u{e01ef}]/gu, '')
+  const plain = text.replace(/\r\n?/g, '\n').replace(BLANK, (c) => (KEPT.test(c) ? c : ''))
     .replace(/[^\S\n]+/g, ' ').replace(/ ?\n[\n ]*/g, '\n').trim();
-  return /[^\s\u200c\u200d]/.test(plain) ? plain : '';
+  return /[^\s\u200c\u200d\ufe0e\ufe0f]/.test(plain) ? plain : '';
 }
 
 /** The quote a message carries: `''` when the frame has nothing selected or too much, and undefined for a message that is
