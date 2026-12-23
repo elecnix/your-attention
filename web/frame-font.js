@@ -37,7 +37,10 @@ export const frameFont = () => loaded;
 /** Whether the card's HTML holds a character of that range: as itself, as an entity, or escaped in its script or CSS. */
 function uses(html, range) {
   const decoded = new DOMParser().parseFromString(html, 'text/html').documentElement.outerHTML
-    .replace(/\\(?:u\{?)?([0-9a-f]{4,5})\}?/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)));
+    .replace(/\\(?:u\{([0-9a-f]{1,6})\}|u([0-9a-f]{4})|([0-9a-f]{1,6}))/gi, (raw, long, short, css) => {
+      const code = parseInt(long ?? short ?? css, 16);
+      return code <= 0x10ffff ? String.fromCodePoint(code) : raw;
+    });
   const spans = [...range.matchAll(/U\+([0-9a-f]+)(?:-([0-9a-f]+))?/gi)].map((m) => [parseInt(m[1], 16), parseInt(m[2] ?? m[1], 16)]);
   return [...decoded].some((c) => { const code = c.codePointAt(0); return code > 0x7e && spans.some(([from, to]) => code >= from && code <= to); });
 }

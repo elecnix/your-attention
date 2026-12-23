@@ -26,7 +26,9 @@ files=(
 )
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-tmp=$(mktemp -d)
+# The download goes in npm's own ignored folder, where the next run writes over it.
+tmp=$here/node_modules/.cache/plex
+mkdir -p "$tmp"
 
 (cd "$tmp" && npm pack "@ibm/plex-sans@$version" --silent >/dev/null)
 tar -xzf "$tmp/ibm-plex-sans-$version.tgz" -C "$tmp"
