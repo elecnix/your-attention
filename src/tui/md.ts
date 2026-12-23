@@ -162,7 +162,7 @@ export function fileDiff(doc: Doc, input: Parameters<typeof filesOf>[0], pad: Sp
     if (i) doc.gap();
     const status = { changed: '', added: ' (new file)', removed: ' (deleted)', renamed: ` (renamed from ${f.oldPath})` }[f.status];
     doc.para([{ text: sanitize((f.path || 'Diff') + status), style: s.bold }, { text: `  +${f.added} -${f.removed}`, style: s.dim }], { first: pad });
-    if (f.note) doc.para([{ text: f.note, style: s.dim }], { first: pad });
+    if (f.note) doc.para([{ text: sanitize(f.note), style: s.dim }], { first: pad });
     const draw = (rows: DiffRow[], width: number): void => {
       for (const r of rows) {
         if (r.kind === 'gap') {

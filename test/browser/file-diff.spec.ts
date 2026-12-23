@@ -145,6 +145,14 @@ test('code that overflows gets Wrap lines, a document wraps by itself, and new t
   await inbox.agent.post({ id: 'wrap', agent: 's-wrap', title: 'Diff wrap', priority: 'now', body: place({ file: 'a.ts', before: `${LONG}1;\n`, after: `${LONG}2;\n` }) });
   await expect(wrap()).toBeVisible();
   expect(await overflow()).toBeGreaterThan(0);
+  // The line numbers stay in view while the code scrolls: the left edge still hits the row's gutter, not its text.
+  expect(await files(page).first().locator('pre').evaluate((pre) => {
+    pre.scrollLeft = 200;
+    const box = pre.querySelector('.diff-row')!.getBoundingClientRect();
+    const hit = document.elementFromPoint(pre.getBoundingClientRect().left + 12, box.top + box.height / 2)!.className;
+    pre.scrollLeft = 0;
+    return hit;
+  })).toContain('diff-row');
   await wrap().click();
   expect(await overflow()).toBe(0);
   await inbox.agent.post({ id: 'wrap', agent: 's-wrap', title: 'Diff wrap', priority: 'now', body: place({ file: 'a.md', before: `${LONG}1;\n`, after: `${LONG}2;\n` }) });

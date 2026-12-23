@@ -18,29 +18,66 @@ const MAX_LINE_CELLS = 4_000_000;
 const MAX_WORD_CELLS = 1_000_000;
 const MAX_PAIR_CELLS = 900;
 
-/** What two lists share, in order: runs of [kind, from x, to x, from y, to y], from the longest common run. Undefined when
- * the table would be too large. */
+/** How `x` becomes `y`, one 'same', 'del' or 'add' for each item in order. Undefined when the lists are too long to
+ * compare and share no item that could split them. */
 function runs(x, y, cells) {
   let head = 0;
   while (head < x.length && head < y.length && x[head] === y[head]) head++;
   let tail = 0;
   while (tail < x.length - head && tail < y.length - head && x[x.length - 1 - tail] === y[y.length - 1 - tail]) tail++;
-  const n = x.length - head - tail;
-  const m = y.length - head - tail;
-  if ((n + 1) * (m + 1) > cells) return undefined;
+  const [a, b] = [x.slice(head, x.length - tail), y.slice(head, y.length - tail)];
+  const middle = (a.length + 1) * (b.length + 1) > cells ? splitRuns(a, b, cells) : tableRuns(a, b);
+  const same = (n) => new Array(n).fill('same');
+  return middle && [...same(head), ...middle, ...same(tail)];
+}
+
+/** `runs` from a table of the longest common run, which needs a cell for each pair of items. */
+function tableRuns(x, y) {
+  const n = x.length;
+  const m = y.length;
   const w = m + 1;
   const t = new Uint32Array((n + 1) * w);
-  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) t[i * w + j] = x[head + i] === y[head + j] ? t[(i + 1) * w + j + 1] + 1 : Math.max(t[(i + 1) * w + j], t[i * w + j + 1]);
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) t[i * w + j] = x[i] === y[j] ? t[(i + 1) * w + j + 1] + 1 : Math.max(t[(i + 1) * w + j], t[i * w + j + 1]);
   const ops = [];
-  for (let k = 0; k < head; k++) ops.push('same');
-  let i = 0;
-  let j = 0;
-  while (i < n || j < m) {
-    if (i < n && j < m && x[head + i] === y[head + j]) { ops.push('same'); i++; j++; }
+  for (let i = 0, j = 0; i < n || j < m;) {
+    if (i < n && j < m && x[i] === y[j]) { ops.push('same'); i++; j++; }
     else if (j >= m || (i < n && t[(i + 1) * w + j] >= t[i * w + j + 1])) { ops.push('del'); i++; }
     else { ops.push('add'); j++; }
   }
-  for (let k = 0; k < tail; k++) ops.push('same');
+  return ops;
+}
+
+/** `runs` for lists too long for one table: the items that occur once in each split them into short parts. */
+function splitRuns(x, y, cells) {
+  const once = (list) => {
+    const at = new Map();
+    list.forEach((v, i) => at.set(v, at.has(v) ? -1 : i));
+    return at;
+  };
+  const inY = once(y);
+  const pairs = [...once(x)].filter(([v, i]) => i >= 0 && (inY.get(v) ?? -1) >= 0).map(([v, i]) => [i, inY.get(v)]);
+  // The longest run of those pairs that keeps both orders: tails[k] ends the best run of k + 1 pairs found so far.
+  const tails = [];
+  const prev = pairs.map(([, j], k) => {
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (pairs[tails[mid]][1] < j) lo = mid + 1; else hi = mid; }
+    tails[lo] = k;
+    return lo ? tails[lo - 1] : -1;
+  });
+  if (!tails.length) return undefined;
+  const anchors = [];
+  for (let k = tails[tails.length - 1]; k >= 0; k = prev[k]) anchors.push(pairs[k]);
+  const ops = [];
+  let i = 0;
+  let j = 0;
+  for (const [a, b] of [...anchors.reverse(), [x.length, y.length]]) {
+    const part = runs(x.slice(i, a), y.slice(j, b), cells) ?? [...new Array(a - i).fill('del'), ...new Array(b - j).fill('add')];
+    for (const op of part) ops.push(op);
+    if (a < x.length) ops.push('same');
+    i = a + 1;
+    j = b + 1;
+  }
   return ops;
 }
 

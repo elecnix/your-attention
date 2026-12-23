@@ -56,6 +56,14 @@ describe('a diff of two texts', () => {
     assert.ok(gap.kind === 'gap' && gap.count === 6 && gap.rows?.length === 6);
   });
 
+  it('finds two edits far apart in a file too long to compare line by line', () => {
+    const before = many(6000);
+    const after = ['first line now', ...before.slice(1, 3000), 'added', 'added', ...before.slice(3000, -1), 'line 6000 now'];
+    const f = textDiff('a', before.join('\n'), after.join('\n'));
+    assert.deepEqual([f.added, f.removed], [4, 2]);
+    assert.equal(kinds(f.rows), 'edit same same same gap same same same add add same same same gap same same same edit');
+  });
+
   it('says so when there is nothing to draw', () => {
     assert.match(textDiff('a', 'x', 'x').note!, /No changes/);
     assert.match(textDiff('a', 'x\0', 'y').note!, /Binary file/);
