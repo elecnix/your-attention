@@ -31,6 +31,19 @@ describe('triage', () => {
     assert.ok(triagePrompt(card, '', []).includes('"tags": {}'));
   });
 
+  it('sends the judge what each option does and which one the agent recommends', () => {
+    const options = [
+      { id: 'keep', label: 'Keep SQLite', description: 'One file, and no server to run.', recommended: true },
+      { id: 'move', label: 'Move to Postgres', description: 'Two writers at once, for a server to look after.' },
+      { id: 'wait', label: 'Decide later' },
+    ];
+    const p = triagePrompt({ ...card, options }, '', []);
+    const sent = JSON.parse(p.slice(p.indexOf('{'), p.indexOf('\n}\n') + 2)) as { options: unknown };
+    assert.deepEqual(sent.options, options.map(({ id: _, ...shown }) => shown));
+    // The mark is a recommendation, so a card that carries it alone doesn't lack one.
+    assert.match(p, /An option with "recommended": true is the recommendation/);
+  });
+
   it('runs a harness in print mode as the judge', async () => {
     const judge = commandJudge(process.platform === 'win32' ? 'more' : 'cat');
     assert.match(await judge('{"verdict":"pass"}'), /"verdict":"pass"/);
