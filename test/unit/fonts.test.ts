@@ -42,7 +42,9 @@ describe('the text font', () => {
   });
 
   it('is in the npm package, license included', () => {
-    const packed = spawnSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: ROOT, encoding: 'utf8' });
+    // On Windows npm is a .cmd file, which only a shell starts.
+    const packed = spawnSync('npm pack --dry-run --json --ignore-scripts', { cwd: ROOT, encoding: 'utf8', shell: true });
+    assert.equal(packed.status, 0, packed.stderr);
     for (const f of [...files, 'LICENSE.txt']) assert.ok(packed.stdout.includes(`web/fonts/${f}`), `${f} is not packed`);
   });
 });
