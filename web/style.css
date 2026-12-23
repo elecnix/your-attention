@@ -17,7 +17,7 @@
     --bg: #f6f6f4; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e3e3de;
     --ok: #1f7a4d; --ok-bg: #e4f4ea; --warn: #8a5a00; --warn-bg: #fdf1d8; --bad: #a3261b; --bad-bg: #fbe4e1;
     --info: #2a4fb0; --info-bg: #e3eafb; --accent: #3b4cca;
-    --font-text: "IBM Plex Sans", -apple-system, "system-ui", "SF Pro Text", "Segoe UI", sans-serif;
+    --font-text: "IBM Plex Sans", -apple-system, system-ui, "SF Pro Text", "Segoe UI", sans-serif;
     --font-code: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     --text-scale: 1.2;
     /* The fill of a search match, in the queue's <mark> and in the open card alike. */

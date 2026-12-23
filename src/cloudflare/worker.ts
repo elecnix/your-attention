@@ -107,7 +107,7 @@ async function asset(env: Env, req: Request, path: string): Promise<Response> {
 
 const LANDING = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Your Attention</title><link rel="preload" href="fonts/IBMPlexSans-ExtraLight-Latin1.woff2" as="font" type="font/woff2" crossorigin><style>@font-face{font-family:"IBM Plex Sans";font-weight:100 900;font-display:block;src:url(fonts/IBMPlexSans-ExtraLight-Latin1.woff2) format("woff2")}
-h1{font-weight:200}body{font:200 16px/1.5 "IBM Plex Sans",-apple-system,"system-ui","Segoe UI",sans-serif;max-width:560px;margin:64px auto;padding:0 16px;background:#f6f6f4;color:#1d1d1b}
+h1{font-weight:200}body{font:200 16px/1.5 "IBM Plex Sans",-apple-system,system-ui,"Segoe UI",sans-serif;max-width:560px;margin:64px auto;padding:0 16px;background:#f6f6f4;color:#1d1d1b}
 @media (prefers-color-scheme: dark){body{background:#141413;color:#ececea}}input,button{font:inherit;padding:8px 12px}</style></head>
 <body><h1>Your Attention</h1><p>One inbox for the questions your coding agents ask you. Create an inbox with an invite code. This browser stays signed in to it. Bookmark the address it opens: in another browser, the address shows how to sign in, and it does not sign anyone in by itself.</p>
 <form id="f"><input id="code" placeholder="Invite code" autocomplete="off" required> <button>Create my inbox</button>

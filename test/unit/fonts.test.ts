@@ -37,7 +37,9 @@ describe('the text font', () => {
   });
 
   it('sets no text heavier than the body: only code keeps a weight of its own', () => {
-    const heavy = css.split('\n').filter((line) => /font-weight: [3-9]00 !important/.test(line) && !line.includes('--font-code'));
+    // `body *` sets 200 with !important, so a weight without !important never shows, whatever its value.
+    assert.match(css, /body, body \* \{[^}]*font-weight: 200 !important/);
+    const heavy = css.split('\n').filter((line) => /font-weight:\s*(?!200\b|inherit\b)[\w-]+\s*!important/.test(line) && !line.includes('--font-code'));
     assert.deepEqual(heavy, []);
   });
 
