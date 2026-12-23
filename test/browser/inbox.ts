@@ -27,6 +27,13 @@ export const plexLoaded = (page: Page) => page.evaluate(async () => {
   return [...document.fonts].filter((f) => f.family.includes('IBM Plex Sans') && f.status === 'loaded').length;
 });
 
+/** The WCAG contrast of two colors, each as red, green and blue from 0 to 255. */
+export function contrast(a: number[], b: number[]): number {
+  const light = (c: number[]) => { const [r, g, b] = c.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)); return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!; };
+  const [low, high] = [light(a), light(b)].sort((x, y) => x - y);
+  return (high! + 0.05) / (low! + 0.05);
+}
+
 /** Open the dialog that the button of that name in the bar opens, and return it once its content shows. */
 export async function openDialog(page: Page, name: string) {
   await page.getByRole('button', { name }).click();

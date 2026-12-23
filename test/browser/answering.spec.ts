@@ -378,10 +378,11 @@ test('an HTML card takes the app font, text size and weights, whatever its own s
   // The frame reaches no network, so it holds the font: the faces it uses have loaded, arrows included.
   await expect.poll(() => frame.locator('body').evaluate(() => document.fonts.check('200 16px "IBM Plex Sans"', 'é→') && [...document.fonts].some((f) => f.status === 'loaded'))).toBe(true);
   expect((await style('#b')).color).toBe(app.ink);
-  expect((await style('#code')).family).toMatch(/monospace/);
+  expect((await style('#code')).family).toMatch(/^"JetBrains Mono"/);
+  await expect.poll(() => frame.locator('body').evaluate(() => [...document.fonts].some((f) => f.family.includes('JetBrains Mono') && f.status === 'loaded'))).toBe(true);
 });
 
-test('an HTML card holds the symbols file only when it uses a symbol, however the card writes it', async ({ page }) => {
+test('an HTML card holds the code font only when it has code, and a symbols file only when it uses a symbol', async ({ page }) => {
   await inbox.server.inbox.setSettings({ allowHtml: true });
   const cards = {
     'No symbol, déjà vu': ['<p>déjà vu</p>', 1],
@@ -389,13 +390,17 @@ test('an HTML card holds the symbols file only when it uses a symbol, however th
     'A symbol as a CSS escape': ['<style>p::after{content:"\\002192"}</style><p>Next</p>', 2],
     'A symbol as a script escape': ['<p></p><script>document.querySelector("p").textContent="\\u2192a"</script>', 2],
     'A symbol as a long script escape': ['<p></p><script>document.querySelector("p").textContent="\\u{2264}"</script>', 2],
+    'Code with no symbol': ['<p>Run <code>npm test</code></p>', 2],
+    'Code with a symbol': ['<pre>a → b</pre>', 4],
+    'Code a script makes': ['<p></p><script>document.querySelector("p").append(document.createElement("code"))</script>', 2],
+    'The word code alone': ['<p>The code &lt;code&gt; is a tag</p>', 1],
   } as const;
   for (const [title, [html]] of Object.entries(cards)) await inbox.agent.post({ agent: 's-symbols', title, html, priority: 'now' });
   await inbox.open(page);
   for (const [title, [, faces]] of Object.entries(cards)) {
     await page.locator('.q', { hasText: title }).filter({ hasText: new RegExp(`${title}(?! )`) }).first().click();
     await expect(page.locator('.focus-card .card-title')).toHaveText(title);
-    await expect.poll(() => page.frameLocator('iframe.html-card').locator('body').evaluate(() => document.fonts.size), title).toBe(faces);
+    await expect.poll(() => page.frameLocator('iframe.html-card').locator('body').evaluate(() => [...document.fonts].filter((f) => !f.family.includes('Fallback')).length), title).toBe(faces);
   }
 });
 

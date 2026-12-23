@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, test, type Locator } from '@playwright/test';
-import { startInbox, type TestInbox } from './inbox.ts';
+import { contrast, startInbox, type TestInbox } from './inbox.ts';
 
 let inbox: TestInbox;
 test.beforeAll(async () => { inbox = await startInbox(); });
@@ -82,4 +82,62 @@ test('a TextContent in a body and a Markdown attachment color their fences too',
   const file = page.locator('.file .markdown .code-block code');
   await expect(file.locator('.tok-keyword').first()).toHaveText('def');
   await expect(file).toHaveText('def main():\n    return 0');
+});
+
+const PATCH = 'diff --git a/run.ts b/run.ts\n--- a/run.ts\n+++ b/run.ts\n@@ -1,3 +1,3 @@\n const a = 1;\n-if (a != 2) run("old") // the old way\n+if (a != 3) run("new") // the new way\n const b = 2;\n';
+
+for (const scheme of ['dark', 'light'] as const) {
+  test(`in the ${scheme} theme, every color of code reads at the thin weight, on the ground it stands on`, async ({ page }) => {
+    const id = `contrast-${scheme}`;
+    await inbox.agent.post({ id, agent: 's-contrast', title: `Contrast, ${scheme}`, priority: 'now',
+      body: `root = Card([t, d])\nt = TextContent(${JSON.stringify(`Run \`npm test\`.\n\n\`\`\`ts\n${TS_SRC}\n@dec class A<T> { x = /re/; y = true }\n\`\`\`\n\n\`\`\`diff\n-old\n+new\n\`\`\`\n\n\`\`\`json\n${JSON_SRC}\n\`\`\``)})\nd = widget file-diff ${JSON.stringify({ patch: PATCH })}` });
+    await page.emulateMedia({ colorScheme: scheme });
+    await inbox.openCard(page, `Contrast, ${scheme}`);
+    await page.locator('.focus-card .diff-text ins').first().waitFor();
+    const seen = await page.locator('.focus-card').evaluate((card) => {
+      const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+      // Paint every ground from the page down to the element, then the text over it.
+      const drawn = (el: Element, color: string) => {
+        const grounds: string[] = [];
+        for (let e: Element | null = el; e; e = e.parentElement) grounds.unshift(getComputedStyle(e).backgroundColor);
+        const paint = (colors: string[]) => { ctx.clearRect(0, 0, 1, 1); for (const c of colors) { ctx.fillStyle = c; ctx.fillRect(0, 0, 1, 1); } return [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3); };
+        return [paint(grounds), paint([...grounds, color])] as [number[], number[]];
+      };
+      const out: [string, [number[], number[]]][] = [];
+      for (const el of card.querySelectorAll('code, code *')) {
+        if ([...el.childNodes].some((n) => n.nodeType === 3 && n.textContent!.trim())) out.push([`${el.tagName}.${el.className}: ${el.textContent!.slice(0, 20)}`, drawn(el, getComputedStyle(el).color)]);
+      }
+      for (const el of card.querySelectorAll('.diff-row')) out.push([`gutter of ${el.className}`, drawn(el, getComputedStyle(el, '::before').color)]);
+      return out;
+    });
+    expect(seen.length).toBeGreaterThan(20);
+    expect(seen.map(([what, colors]) => [what, contrast(...colors)] as const).filter(([, r]) => r < 4.5)).toEqual([]);
+  });
+}
+
+test('code draws in JetBrains Mono at its thinnest, each character as wide as the next, and nothing joined', async ({ page }) => {
+  const fonts: string[] = [];
+  page.on('request', (r) => { if (r.resourceType() === 'font') fonts.push(r.url()); });
+  await inbox.agent.post({ id: 'mono', agent: 's-mono', title: 'Columns of code', priority: 'now', text: '```\niiiiiiiiii\nWWWWWWWWWW\n->!==>=<=:\n┌──┬──┐│█░\n→≤≠∞✓←↑↓•…\nПриветЖщые\néàçœŒ«»ğŸß\n```' });
+  await inbox.openCard(page, 'Columns of code');
+  await page.evaluate(() => document.fonts.ready);
+  const code = page.locator('.card-text .code-block code');
+  const drawn = await code.evaluate((el) => {
+    const s = getComputedStyle(el);
+    const text = el.textContent!;
+    const widths = text.split('\n').filter(Boolean).map((line) => {
+      const at = text.indexOf(line); const range = document.createRange(); const node = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode()!;
+      range.setStart(node, at); range.setEnd(node, at + line.length);
+      return Math.round(range.getBoundingClientRect().width * 10) / 10;
+    });
+    return { family: s.fontFamily, weight: s.fontWeight, ligatures: s.fontVariantLigatures, spacing: s.letterSpacing, widths, want: Math.round(parseFloat(s.fontSize) * 6 * 10) / 10 };
+  });
+  expect(drawn.family).toMatch(/^"JetBrains Mono"/);
+  expect([drawn.weight, drawn.ligatures, drawn.spacing]).toEqual(['200', 'none', 'normal']);
+  // Every line holds ten characters. Chromium on Linux rounds each one to a whole pixel, so a line may miss the exact
+  // width by up to half a pixel a character, and all of them must miss it alike.
+  expect(drawn.widths).toHaveLength(7);
+  expect(Math.max(...drawn.widths) - Math.min(...drawn.widths)).toBeLessThanOrEqual(0.5);
+  expect(Math.abs(drawn.widths[0]! - drawn.want)).toBeLessThanOrEqual(5);
+  expect(fonts.filter((f) => f.includes('JetBrains')).map((f) => /ExtraLight-(\w+)/.exec(f)![1]).sort()).toEqual(['CyrillicGreek', 'Latin', 'LatinExt', 'Symbols']);
 });

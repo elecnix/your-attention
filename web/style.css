@@ -13,12 +13,28 @@
     unicode-range: U+0400-045F, U+0462-0463, U+046A-046B, U+0472-0475, U+0490-04C2, U+04CF-04D9, U+04DC-04E9, U+04EE-04F9, U+0524-0525; }
   @font-face { font-family: "IBM Plex Sans"; font-style: normal; font-weight: 100 900; font-display: block; src: url("fonts/IBMPlexSans-ExtraLight-Greek.woff2") format("woff2");
     unicode-range: U+037E, U+0386-038A, U+038C, U+038E-03A1, U+03A3-03CE; }
+  /* The code font, JetBrains Mono ExtraLight, cut into files by scripts/vendor-jetbrains-mono.sh. A page loads one only when
+     it draws code with a character of its range. JetBrains Mono draws each character 0.6em wide. The Code Fallback faces
+     draw a character it lacks in a font of the person's own machine, scaled to that width, so columns stay aligned. */
+  @font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 100 900; font-display: block; src: url("fonts/JetBrainsMono-ExtraLight-Latin.woff2") format("woff2");
+    unicode-range: U+0020-007E, U+00A0-00FF, U+0131, U+0152-0153, U+2013-2014, U+2018-201A, U+201C-201E, U+2020-2022, U+2026, U+2039-203A, U+20AC, U+2122, U+2212; }
+  @font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 100 900; font-display: block; src: url("fonts/JetBrainsMono-ExtraLight-Symbols.woff2") format("woff2");
+    unicode-range: U+2010-2012, U+2015-2017, U+2030-2038, U+203C-205E, U+2190-2211, U+2213-23FF, U+2500-27BF, U+FFFD; }
+  @font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 100 900; font-display: block; src: url("fonts/JetBrainsMono-ExtraLight-Rare.woff2") format("woff2");
+    unicode-range: U+2001, U+200B, U+201B, U+201F, U+2024, U+2070-209F, U+2100-2121, U+2123-218F, U+2400-24FF, U+27C0-2BFF, U+E0A0-E0D7, U+FE62, U+FEFF, U+FF5B, U+FF5D, U+1D538-1D56B; }
+  @font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 100 900; font-display: block; src: url("fonts/JetBrainsMono-ExtraLight-LatinExt.woff2") format("woff2");
+    unicode-range: U+0100-0130, U+0132-0151, U+0154-036F, U+1E00-1EFF, U+20A0-20AB, U+20AD-20CF, U+FB01-FB02; }
+  @font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 100 900; font-display: block; src: url("fonts/JetBrainsMono-ExtraLight-CyrillicGreek.woff2") format("woff2");
+    unicode-range: U+0370-052F, U+1F00-1FFF; }
+  @font-face { font-family: "Code Fallback Wide"; font-weight: 100 900; size-adjust: 99.66%; src: local("Menlo-Regular"), local("Menlo Regular"), local("DejaVu Sans Mono"); }
+  @font-face { font-family: "Code Fallback Narrow"; font-weight: 100 900; size-adjust: 109.13%; src: local("Consolas"); }
+  @font-face { font-family: "Code Fallback"; font-weight: 100 900; src: local("Courier New"), local("CourierNewPSMT"), local("Liberation Mono"); }
   :root {
     --bg: #f6f6f4; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e3e3de;
     --ok: #1f7a4d; --ok-bg: #e4f4ea; --warn: #8a5a00; --warn-bg: #fdf1d8; --bad: #a3261b; --bad-bg: #fbe4e1;
     --info: #2a4fb0; --info-bg: #e3eafb; --accent: #3b4cca;
     --font-text: "IBM Plex Sans", -apple-system, system-ui, "SF Pro Text", "Segoe UI", sans-serif;
-    --font-code: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --font-code: "JetBrains Mono", "Code Fallback Wide", "Code Fallback Narrow", "Code Fallback", ui-monospace, monospace;
     --text-scale: 1.2;
     /* The fill of a search match, in the queue's <mark> and in the open card alike. */
     --mark-bg: color-mix(in srgb, var(--accent) 28%, transparent);
@@ -94,11 +110,11 @@
   .repo { display: inline-flex; color: var(--muted); }
   .usage-notice { margin: 16px 16px 0; padding: 12px 16px; border: 1px solid var(--line); border-left: 3px solid var(--info); border-radius: 8px; background: var(--panel); font-size: calc(14px * var(--text-scale)); }
   .usage-notice p { margin: 0 0 8px; }
-  .save-address .qr-address { font-family: var(--font-code); word-break: break-all; margin: 0 0 8px; }
+  .save-address .qr-address { word-break: break-all; margin: 0 0 8px; }
   .sealed-mark { color: var(--muted); }
   .bar .sealed-mark:hover::after, .bar .sealed-mark:focus-visible::after { top: calc(100% + 6px); bottom: auto; left: auto; right: 0; transform: none; white-space: normal; width: 260px; }
   .sealed-screen h2 .ico { vertical-align: -3px; }
-  .usage-notice pre { font: calc(12px * var(--text-scale))/1.4 var(--font-code); background: var(--bg); padding: 8px; border-radius: 6px; overflow: auto; }
+  .usage-notice pre { font-size: calc(12px * var(--text-scale)); line-height: 1.4; background: var(--bg); padding: 8px; border-radius: 6px; overflow: auto; }
   .usage-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
   .start-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; padding: 8px 10px; border-radius: 8px; font-size: calc(13px * var(--text-scale)); color: var(--muted); background: var(--bg); }
   .start-line.fail { color: var(--warn); background: var(--warn-bg); }
@@ -331,13 +347,13 @@
   .code-signin { margin: 12px 0 20px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
   .signin .code-signin label { display: block; margin-bottom: 6px; }
   .code-signin-row { display: flex; gap: 8px; flex-wrap: wrap; }
-  .signin .code-signin input { flex: 1 1 12em; min-width: 0; font: 16px/1.2 var(--font-code); letter-spacing: .08em !important; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); }
+  .signin .code-signin input { flex: 1 1 12em; min-width: 0; font-size: 16px; line-height: 1.2; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); }
   .code-signin input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .code-signin .muted { font-size: calc(13px * var(--text-scale)); margin: 8px 0 0; }
   .code-signin .note { margin: 8px 0 0; }
   .pin-row { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 8px 0; }
   .pin-row label { display: inline-flex; align-items: center; gap: 8px; }
-  .pin-input { font: calc(16px * var(--text-scale))/1.2 var(--font-code); letter-spacing: .3em; padding: 6px 10px; width: 7.5em; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); }
+  .pin-input { font-size: calc(16px * var(--text-scale)); line-height: 1.2; padding: 6px 10px; width: 7.5em; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); }
   .pin-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .pin-error { color: var(--bad); margin: 8px 0; }
   .pin-help { color: var(--muted); }
@@ -379,7 +395,7 @@
   .privileged { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 0; }
   .privileged legend { padding: 0 4px; }
   .privileged .privileged-approve { display: flex; gap: 6px; align-items: center; margin: 8px 0 4px; }
-  .privileged .privileged-command { margin: 0; padding: 8px 10px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); white-space: pre-wrap; word-break: break-all; font-family: var(--mono, ui-monospace, monospace); }
+  .privileged .privileged-command { margin: 0; padding: 8px 10px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); white-space: pre-wrap; word-break: break-all; }
   .secret-access { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 0; }
   .secret-access legend { padding: 0 4px; }
   .secret-access .access-group { display: grid; gap: 4px; }
@@ -394,7 +410,6 @@
   .otp .otp-facts { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0 0 8px; }
   .otp .otp-facts dt { color: var(--muted); }
   .otp .otp-facts dd { margin: 0; overflow-wrap: anywhere; }
-  .otp .otp-purpose { font-family: var(--font-code) !important; }
   .secret-access .access-grant { display: grid; gap: 4px; }
   .secret-access select { font: inherit; margin-left: 4px; }
   .grants { display: grid; gap: 6px; margin: 6px 0; }
@@ -408,7 +423,7 @@
   .secret-holdings .holding-row input { margin: 4px 2px 0 0; }
   .secret-holdings .holding-row:focus-within { outline: 2px solid var(--accent); border-radius: 4px; }
   .secret-holdings .holding-text { display: grid; gap: 1px; flex: 1 1 240px; }
-  .secret-holdings .holding-name { font-family: var(--font-code) !important; font-weight: 600 !important; overflow-wrap: anywhere; }
+  .secret-holdings .holding-name { color: var(--ink); overflow-wrap: anywhere; }
   .secret-holdings .holding-facts { color: var(--muted); font-size: calc(13px * var(--text-scale)); }
   .secret-holdings .holding-why { margin: 2px 0 0; color: var(--muted); font-size: calc(13px * var(--text-scale)); }
   .secret .hint { font-size: calc(13px * var(--text-scale)); color: var(--muted); }
@@ -654,15 +669,18 @@
 
   /* IBM Plex Sans at its lightest, a little larger, for easier reading. Headings and bold words keep that weight and
      stand out by color and size, because a heavy word glares on the dark page. OpenUI sets the font on
-     each of its elements, so this rule overrides it with !important. Code stays monospace.
+     each of its elements, so this rule overrides it with !important. Code draws in its own font at that weight.
      Sizes scale by --text-scale rather than CSS zoom, which misplaces clicks inside an HTML card's frame. */
   body, body * { font-family: var(--font-text) !important; font-weight: 200 !important; letter-spacing: 0 !important; }
-  code, code *, pre, pre *, kbd, samp, .qr-address, .signin-code, .code-signin input, .approval-text,
+  /* Every element that draws code. No characters join, so -> and != stay as typed, whichever font draws them. */
+  code, code *, pre, pre *, kbd, samp, .qr-address, .signin-code, .code-signin input, .pin-input, .approval-text,
+  .otp-purpose, .holding-name, .saved-name, .diff-row::before,
   .openui-tool-call__request, .openui-tool-call__response, .openui-tool-code-block__code, .openui-tool-result__output {
     font-family: var(--font-code) !important; letter-spacing: normal !important;
+    font-variant-ligatures: none !important; font-feature-settings: "liga" 0, "calt" 0 !important;
   }
-  /* The PIN field is monospace with wide tracking, so each typed digit shows as its own dot. */
-  .pin-input { font-family: var(--font-code) !important; letter-spacing: .3em !important; }
+  /* The PIN field has wide tracking, so each typed digit shows as its own dot. */
+  .pin-input { letter-spacing: .3em !important; }
   /* OpenUI's type tokens, scaled by --text-scale. They sit on body, not :root, because OpenUI declares the same
      tokens on :root and again on :root:not([data-openui-theme=light]) inside a dark media query and on
      :root[data-openui-theme=dark]. Those selectors out-rank :root, so in dark mode OpenUI's own sizes won.
@@ -679,9 +697,9 @@
     --openui-text-body-xs: 400 calc(15px * 12 / 16 * var(--text-scale))/1.5 var(--font-text);
     --openui-text-body-xs-heavy: 560 calc(15px * 12 / 16 * var(--text-scale))/1.5 var(--font-text);
     --openui-text-code-default: 400 calc(14px * var(--text-scale))/1.5 var(--font-code);
-    --openui-text-code-default-heavy: 700 calc(14px * var(--text-scale))/1.5 var(--font-code);
+    --openui-text-code-default-heavy: 400 calc(14px * var(--text-scale))/1.5 var(--font-code);
     --openui-text-code-sm: 400 calc(12px * var(--text-scale))/1.5 var(--font-code);
-    --openui-text-code-sm-heavy: 700 calc(12px * var(--text-scale))/1.5 var(--font-code);
+    --openui-text-code-sm-heavy: 400 calc(12px * var(--text-scale))/1.5 var(--font-code);
     --openui-text-heading-lg: 600 calc(28px * var(--text-scale))/1.1 var(--font-text);
     --openui-text-heading-md: 600 calc(24px * var(--text-scale))/1.1 var(--font-text);
     --openui-text-heading-sm: 600 calc(18px * var(--text-scale))/1.25 var(--font-text);
@@ -745,9 +763,9 @@
   .dialog-frame p { margin: 0 0 8px; }
   .qr { display: flex; justify-content: center; margin: 12px 0; min-height: 120px; align-items: center; }
   .qr svg { width: min(260px, 100%); height: auto; aspect-ratio: 1; border-radius: 8px; }
-  .qr-address { font-family: var(--font-code); font-size: 13px; overflow-wrap: anywhere; user-select: all; }
+  .qr-address { font-size: 13px; overflow-wrap: anywhere; user-select: all; }
   .signin-code-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: center; gap: 4px 12px; margin: 0 0 10px; text-align: center; }
-  .dialog-frame .signin-code { font: 600 calc(24px * var(--text-scale))/1.2 var(--font-code); letter-spacing: .12em !important; font-weight: 600 !important; user-select: all; }
+  .dialog-frame .signin-code { font-size: calc(24px * var(--text-scale)); line-height: 1.2; color: var(--ink); user-select: all; }
   /* The dialog scrolls on a short screen, and its buttons stay at its bottom edge, in reach. */
   .qr-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin: 12px -20px -20px; padding: 12px 20px 20px; position: sticky; bottom: -20px; background: var(--panel); border-top: 1px solid var(--line); }
   .to-queue { display: none; }
@@ -770,7 +788,7 @@
   .saved-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
   .saved-row { display: flex; align-items: baseline; gap: 6px 10px; flex-wrap: wrap; width: 100%; text-align: left; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; cursor: pointer; }
   .saved-row:hover, .saved-row:focus-visible { border-color: var(--accent); }
-  .saved-name { font-family: var(--font-code) !important; font-size: calc(14px * var(--text-scale)); overflow-wrap: anywhere; }
+  .saved-name { font-size: calc(14px * var(--text-scale)); overflow-wrap: anywhere; }
   /* The facts of a row give way last, so a long name never hides the version or the agent that saved it. */
   .saved-facts { font-size: calc(12px * var(--text-scale)); color: var(--muted); }
   .saved-kind { margin-left: auto; font-size: calc(11px * var(--text-scale)); color: var(--muted); text-transform: uppercase; letter-spacing: .06em !important; }
@@ -782,7 +800,7 @@
   .saved-pane { min-width: 0; }
   .saved-pane .body-preview, .saved-pane .body-preview-fault { border: 1px solid var(--line); border-radius: 8px; padding: 10px; background: var(--bg); }
   .saved-source { margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); overflow: auto; max-height: 60vh; }
-  .saved-source code { font-family: var(--font-code); font-size: calc(12px * var(--text-scale)); white-space: pre; }
+  .saved-source code { font-size: calc(12px * var(--text-scale)); white-space: pre; }
   .saved-dialog .qr-actions { gap: 8px; }
   .saved-dialog .saved-back { margin-right: auto; }
   /* Agents: one folded line of the queue, which opens into the list of agents online now that the person sends a card
@@ -807,7 +825,7 @@
   .all-agents .agent-dot.online { border-color: var(--ok); background: var(--ok); }
   /* The state gives way to an id that tells two sessions apart and to the link that opens a pane, and a state too long
      for the column ends in an ellipsis that its tooltip completes. */
-  .all-agents .agent-id { flex: none; font-family: var(--font-code); font-size: calc(11px * var(--text-scale)); color: var(--muted); }
+  .all-agents .agent-id { flex: none; font-size: calc(11px * var(--text-scale)); color: var(--muted); }
   /* A dot marks a connected agent, so the list reads at a glance whether a card reaches it now. */
   .all-agents .agent-actions { display: flex; align-items: center; gap: 2px; margin-left: auto; flex: none; }
   .all-agents .agent-actions .icon-btn, .all-agents .workspace-send { position: relative; margin: 0; width: 24px; height: 24px; flex: none; }
@@ -1074,7 +1092,7 @@
   .layout .diff-file[data-wraps] pre .diff-code, [data-wrap-lines] .diff-file[data-overflowed] pre .diff-code { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   [data-wrap-lines] .diff-file[data-overflowed] pre::before { content: none; }
   .diff-row { display: grid; grid-template-columns: max-content minmax(0, 1fr); }
-  .diff-row::before { content: attr(data-gutter); position: sticky; left: 0; padding: 0 10px 0 8px; background: var(--panel); color: var(--muted); font-family: var(--font-code) !important; font-size: calc(12px * var(--text-scale)); line-height: calc(13px * 1.55 * var(--text-scale)); letter-spacing: normal; white-space: pre; user-select: none; }
+  .diff-row::before { content: attr(data-gutter); position: sticky; left: 0; padding: 0 10px 0 8px; background: var(--panel); color: var(--muted); font-weight: 200; font-size: calc(12px * var(--text-scale)); line-height: calc(13px * 1.55 * var(--text-scale)); white-space: pre; user-select: none; }
   .diff-file[data-prose] .diff-row::before { line-height: calc(15px * 1.55 * var(--text-scale)); }
   .diff-text { padding-right: 10px; }
   .diff-row.del, .diff-row.del::before { background-color: var(--diff-del); }
@@ -1086,8 +1104,9 @@
   .diff-row.add::before { color: var(--ok); }
   .diff-row.edit::before { color: var(--ink); }
   .diff-text :is(del, ins) { border-radius: 3px; padding: 1px 0; -webkit-box-decoration-break: clone; box-decoration-break: clone; text-decoration-thickness: 1px; }
-  .diff-text del { color: var(--bad); background: color-mix(in srgb, var(--bad) 18%, transparent); text-decoration-line: line-through; }
-  .diff-text ins { color: var(--ok); background: color-mix(in srgb, var(--ok) 20%, transparent); text-decoration-line: underline; text-underline-offset: 3px; }
+  /* The words stand on a deeper tint than their row, so they lean toward the ink to stay readable at the thin weight. */
+  .diff-text del { color: color-mix(in srgb, var(--bad) 80%, var(--ink)); background: color-mix(in srgb, var(--bad) 18%, transparent); text-decoration-line: line-through; }
+  .diff-text ins { color: color-mix(in srgb, var(--ok) 70%, var(--ink)); background: color-mix(in srgb, var(--ok) 20%, transparent); text-decoration-line: underline; text-underline-offset: 3px; }
   .diff-text del + ins { margin-left: 2px; }
   .diff-file[data-sides] pre .diff-code { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .diff-file[data-sides] :is(.diff-row, .diff-void)[style*="column: 2"] { border-left: 1px solid var(--line); }
