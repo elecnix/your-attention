@@ -3829,7 +3829,9 @@ export class Inbox {
       if (decided.act) acts.push(decided.act);
     }
     // A widget response tells the agent what to do with a live answer, such as merge now, so a late answer fills none.
-    const responses = late ? [] : (card.responses ?? []).map((r) => respond(r.template, answer.values, r.values)).filter(Boolean);
+    const sayable = { ...answer.values };
+    for (const c of this.capabilities) for (const f of c.inTemplate ? c.fields(card) : []) if (Object.hasOwn(sayable, f)) sayable[f] = c.inTemplate!(f, sayable[f]);
+    const responses = late ? [] : (card.responses ?? []).map((r) => respond(r.template, sayable, r.values)).filter(Boolean);
     if (responses.length) answer.responses = responses;
     for (const p of answer.previous) delete (p as Partial<Answer>).previous;
     // The card moves before the answer is stored, in the same turn, so the answer is only ever the new holder's.

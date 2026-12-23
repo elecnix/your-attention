@@ -42,6 +42,12 @@ export function questionLines(card: Pick<Card, 'questions'>, values: Record<stri
 /** The options each question recommends, by field name, such as {q0: ['SQLite']}. */
 export function questionRecommendations(card: Pick<Card, 'questions'>): Record<string, string[]>;
 /** Form values by field name, and the comments joined, from the renderer's state: {form: {field: {value}}}. */
+/** The most characters an approval takes, as src/core/approval-text.ts enforces it. */
+export const APPROVAL_CHARS: number;
+/** The edits of a card's approvals, by index, each with the pane it was written for. */
+export type ApprovalEdits = Record<number, { pane: string; text: string }>;
+export function approvalEdit(card: Pick<Card, 'approvals'>, i: number, edits?: ApprovalEdits): string;
+export function approvalValues(card: Pick<Card, 'approvals'>, picks?: Record<number, boolean>, edits?: ApprovalEdits): Record<string, boolean | string>;
 export function formValues(formState: unknown): { values: Record<string, unknown>; comment: string };
 /** An answer as a person reads it. */
 export function describe(card: Card, answer: Answer | undefined): string;

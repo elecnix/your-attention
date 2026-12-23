@@ -1,6 +1,7 @@
 // The sealed approval as a carrier reads it: it opens what the page sealed to it, checks that the person's passkey
 // signed exactly these bytes, and only then gives back the sentence to type. web/approval-seal.js writes what this
 // reads. SPEC.md, "The sealed approval" and "Passkey signing uses".
+import { approvalText } from './approval-text.ts';
 import { PasskeyError, checkAssertionData, checkAssertionSignature, clientData, fromB64url, toB64url } from './passkey.ts';
 import { openSealed } from './sealed.ts';
 import type { Sealed } from './types.ts';
@@ -111,6 +112,8 @@ export async function openApproval(
   if (payload.carrier !== await keyId(pins.publicKey)) refuse('this payload was signed for another carrier');
   const { card, version, index, pane } = opts.expected;
   if (payload.card !== card || payload.version !== version || payload.index !== index || payload.pane !== pane) refuse('the payload names another card, version, approval or pane than the request');
+  // The person may have edited the sentence, and the inbox reads none of a sealed one, so its rules are checked here.
+  try { approvalText(payload.text, `approval ${index + 1}`); } catch (e) { refuse((e as Error).message); }
   const at = now();
   if (payload.expiresAt <= at) refuse('the approval expired: approve it again', true);
   if (payload.expiresAt > at + APPROVAL_MAX_MS) refuse('the approval expires more than 10 minutes from now');

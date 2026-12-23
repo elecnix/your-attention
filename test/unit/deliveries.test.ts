@@ -146,6 +146,20 @@ describe('an answer that turns on a remote approval', () => {
     assert.equal(stored(t), undefined);
   });
 
+  it('takes a sentence the person edited only with a signed value, and keeps the edit out of the record that waits', async () => {
+    const t = await rig();
+    const c = await t.carrier();
+    t.post();
+    const edited = 'Yes, push the tag v1.2.0 after lunch.';
+    await assert.rejects(t.inbox.answer('c1', { values: { approval_0: edited }, version: 1, by: owner }), (e: unknown) => e instanceof InboxError && e.status === 400 && /sealed\.0 is missing/.test(e.message));
+    assert.equal(stored(t), undefined);
+    const saved = await t.answer('c1', c.sid, { values: { approval_0: edited } });
+    assert.deepEqual(saved.values, { approval_0: edited });
+    assert.equal(saved.approvalResults?.[0]?.asked, TEXT);
+    assert.equal(c.ws.of('type').length, 1);
+    assert.ok(!JSON.stringify(c.ws.sent).includes('after lunch') && !dump(t.store, ['cards', 'answers', 'live', 'summaries', 'audit']).includes('after lunch'));
+  });
+
   it('is refused for a signed value that is not sealed, one for another approval than the card has, or one for a carrier that is not paired', async () => {
     const t = await rig();
     const c = await t.carrier();

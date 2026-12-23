@@ -63,6 +63,9 @@ export function App() {
   });
   const clearSecretMarks = (card) => setSecretMarks((all) => ({ ...all, [card]: [] }));
   const [approvalPicks, setApprovalPicks] = React.useState(() => { try { return JSON.parse(store.get('approvalPicks') || '{}'); } catch { return {}; } });
+  // The approval sentences the person edited, by card and index. A revision turns the approval off and leaves the edit in
+  // its field, beside what the agent asks for now.
+  const [approvalEdits, setApprovalEdits] = React.useState(() => store.get('approvalEdits') || {});
   // GET /v1/state sends card summaries. The whole card on screen, and the one after it, come from GET /v1/cards/<id>.
   const [, setLoaded] = React.useState(0);
   const detailsRef = React.useRef(null);
@@ -915,6 +918,7 @@ export function App() {
     if (!res.ok) return;
     store.del(`draft:${c.id}:${c.version}`);
     store.del(`draft:${c.id}:comment`);
+    forgetEdits(c.id);
     // The remarks were the person's own words, and a dismissal tells the agent nothing.
     clearRemarks(c.id);
     forgetSecrets(c.id);
@@ -926,6 +930,21 @@ export function App() {
     const next = { ...all, [`${c.id}:${c.version}`]: { ...(all[`${c.id}:${c.version}`] || {}), [i]: on } };
     store.set('approvalPicks', JSON.stringify(next));
     return next;
+  });
+  const changeEdits = (change) => setApprovalEdits((all) => {
+    const next = change(all);
+    store.set('approvalEdits', next);
+    return next;
+  });
+  // An emptied sentence turns its approval off, so words typed after it wait for a click of their own.
+  const editApproval = (c, i, pane, text) => {
+    changeEdits((all) => ({ ...all, [c.id]: { ...all[c.id], [i]: { pane, text } } }));
+    if (!text.trim()) toggleApproval(c, i, false);
+  };
+  // Once the inbox has the answer, or the person let the card go, the edits leave this device. One that was not typed stays.
+  const forgetEdits = (id, answer) => changeEdits(({ [id]: edits, ...rest }) => {
+    const kept = Object.entries(edits || {}).filter(([i]) => answer?.approvalResults?.[i]?.error);
+    return kept.length ? { ...rest, [id]: Object.fromEntries(kept) } : rest;
   });
 
   // A secret the agent holds ends on a click, from a card already answered. The inbox records the end, and the agent's
@@ -946,7 +965,7 @@ export function App() {
     const stays = answerStays(c);
     const images = pastedImages.payload(c.id);
     const comments = readRemarks(c.id);
-    const all = { ...values, ...(c.closed ? {} : approvalValues(c, picksOf(c))) };
+    const all = { ...values, ...(c.closed ? {} : approvalValues(c, picksOf(c), approvalEdits[c.id])) };
     const filled = !!(comment || images.length || comments.length) || isFilled(all);
     const answer = !stays && filled ? { values: all, comment, ...(comments.length ? { comments } : {}), version: c.version, ...(images.length ? { images } : {}) } : null;
     // A comment that does not travel in an answer can travel as the note of a hand-over, which starts from it.
@@ -955,6 +974,7 @@ export function App() {
   const passedOn = ({ card: c, mode, answer }, name, noted, moved, carried) => {
     setOutgoing(null);
     if (answer) {
+      forgetEdits(c.id);
       clearPasted(c.id);
       forgetDrafts(c.id);
       clearRemarks(c.id);
@@ -983,7 +1003,7 @@ export function App() {
     // A secret that cannot be sealed stops the answer, and its field says why: the person typed it to send it.
     try { sealed = await sealSecrets(c.id, secretFieldsOf(c), c.version); } catch { return restore(c, entry, ''); }
     // Approvals on a closed card are never sent, so an answer to one carries none.
-    const values = { ...answerValues(c, picked), ...sealed, ...(c.closed ? {} : approvalValues(c, picksOf(c))) };
+    const values = { ...answerValues(c, picked), ...sealed, ...(c.closed ? {} : approvalValues(c, picksOf(c), approvalEdits[c.id])) };
     const images = pastedImages.payload(c.id);
     // The remarks the person anchored to text on the card travel with the answer that carries them, each with its quote.
     const comments = readRemarks(c.id);
@@ -1001,7 +1021,9 @@ export function App() {
       return restore(c, entry, why);
     }
     // The reply carries the answer, so the outbox shows it now instead of waiting for the next read of the whole state.
-    applyAnswer(c.id, await res.json().catch(() => null));
+    const saved = await res.json().catch(() => null);
+    applyAnswer(c.id, saved);
+    forgetEdits(c.id, saved);
     // The inbox has it, so its notice goes and the draft the person sent leaves this device.
     sweepRef.current(stateRef.current, true, c.id);
     clearPasted(c.id);
@@ -1229,7 +1251,7 @@ export function App() {
     // Approvals are the person's input, so they sit in the answer area, before the comment field, and never between the
     // parts the agent wrote. Approvals on a closed card are never sent, so a card closed before a live answer offers none.
     const approvals = current.approvals && current.approvals.length > 0 && !(current.closed && (!a || a.late))
-      ? h(Approvals, { card: current, answer: a, picks: picksOf(current), onToggle: (i, on) => toggleApproval(current, i, on) })
+      ? h(Approvals, { card: current, answer: a, picks: picksOf(current), edits: approvalEdits[current.id], onToggle: (i, on) => toggleApproval(current, i, on), onEdit: (i, pane, text) => editApproval(current, i, pane, text) })
       : null;
     // A form with no comment field, and a card that takes no answer, show them where the form is or would be.
     const inForm = !current.archivedAt && !(current.broadcast && !current.closed) && (current.html !== undefined || hasCommentField(current));
@@ -1310,9 +1332,11 @@ export function App() {
           const comments = readRemarks(current.id);
           // The card opens the next one now, as any other card does, and comes back if the inbox refuses.
           const entry = sendCard(current);
-          const res = await postAnswer(current.id, { values: { ...values, ...approvalValues(current, picksOf(current)) }, comment, ...(comments.length ? { comments } : {}), version: current.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
+          const res = await postAnswer(current.id, { values: { ...values, ...approvalValues(current, picksOf(current), approvalEdits[current.id]) }, comment, ...(comments.length ? { comments } : {}), version: current.version, ...(images.length ? { images } : {}), ...(revokeSecrets.length ? { revokeSecrets } : {}) });
           if (!res.ok) { restore(current, entry, await refusal(res)); return false; }
-          applyAnswer(current.id, await res.json().catch(() => null));
+          const saved = await res.json().catch(() => null);
+          applyAnswer(current.id, saved);
+          forgetEdits(current.id, saved);
           sweepRef.current(stateRef.current, true, current.id);
           clearPasted(current.id);
           clearRemarks(current.id);

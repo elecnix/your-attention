@@ -68,6 +68,9 @@ export interface Capability {
   decide(card: Card, values: Record<string, unknown>, context: Decision): Decided;
   /** What an observer, such as a hook or a webhook, may see of a field's value. */
   redact(field: string, value: unknown): unknown;
+  /** What a widget response, a template the agent wrote, may say of a field's value. A capability that leaves it out lets
+   * the value through. */
+  inTemplate?(field: string, value: unknown): unknown;
   /** The line the agent reads for a field. Empty says the field has nothing to say, and undefined leaves it to be read
    * as any other value. */
   describe(card: Card, field: string, answer: Answer): string | undefined;

@@ -8,7 +8,7 @@ import { MemoryBlobs, MemoryStorage } from '../../src/core/storage.ts';
 import type { AgentEvent, Answer } from '../../src/core/types.ts';
 import { boxState, herdrTyper } from '../../src/integrations/herdr/approve.ts';
 import { agent, owner, postAs } from './fixture.ts';
-import { sending, typing } from './typing-fixture.ts';
+import { held, sending, typing, until } from './typing-fixture.ts';
 
 /** A client that records each send, or fails a check with `fail` when it is set. */
 function stub(fail?: string, reason: TypeFailure = 'busy'): TypingClient & { sent: [string, string][] } {
@@ -20,26 +20,8 @@ function stub(fail?: string, reason: TypeFailure = 'busy'): TypingClient & { sen
   };
 }
 
-/** A client whose sends wait for the test, to answer the card again while one is in flight. */
-function held(): TypingClient & { sent: [string, string][]; release: () => void } {
-  const list: [string, string][] = [];
-  let open!: () => void;
-  const gate = new Promise<void>((resolve) => { open = resolve; });
-  return { sent: list, ...sending(async (pane, text) => { await gate; list.push([pane, text]); }), release: () => open() };
-}
-
 /** A result without the time the person approved, which a test with a real clock cannot name. */
 const timeless = (r: unknown) => { const { approvedAt, ...rest } = r as Record<string, unknown>; assert.equal(typeof approvedAt, 'number'); return rest; };
-
-/** Wait until the inbox reached the state a test acts on, rather than guessing a moment it cannot see. */
-async function until<T>(read: () => T | undefined): Promise<T> {
-  for (let n = 0; n < 10_000; n++) {
-    const seen = read();
-    if (seen) return seen;
-    await new Promise((r) => setImmediate(r));
-  }
-  throw new Error('the inbox never reached the state the test waits for');
-}
 
 const approval = { pane: 'w6P:p2', text: 'Yes, push the tag v1.2.0.' };
 

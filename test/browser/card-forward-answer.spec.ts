@@ -276,3 +276,20 @@ test('an HTML card offers both in its own row, and its values go with the card',
     s.stop();
   }
 });
+
+test('a forward that sends the answer drops an edited sentence the person left off, as Send answer does', async ({ page }) => {
+  await post({ approvals: [{ pane: 'w6P:p2', text: 'Yes, drop the table.' }] });
+  const s = sessions();
+  try {
+    await openCard(page);
+    const sentence = focus(page).getByRole('textbox', { name: 'Sentence to type into pane w6P:p2' });
+    await sentence.fill('Yes, drop the empty table.');
+    await focus(page).locator('textarea').last().fill('Keep the old rows.');
+    await send(page, 'Forward', ['Your answers go with the card.'], 'dialog-forward-edited');
+    await expect.poll(() => answers(s.kid.events).length).toBe(1);
+    await page.locator('button.q', { hasText: TITLE }).click();
+    await expect(sentence).toHaveValue('Yes, drop the table.');
+  } finally {
+    s.stop();
+  }
+});

@@ -11,6 +11,7 @@ import { Client as McpClient } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { LATEST_PROTOCOL_VERSION } from '@modelcontextprotocol/sdk/types.js';
 import type { Card } from '../../src/core/types.ts';
+import { sending } from '../unit/typing-fixture.ts';
 import { ROOT, callAt, start, until, type Harness } from './harness.ts';
 
 const CLI = path.join(ROOT, 'src/cli.ts');
@@ -24,7 +25,9 @@ const RETRY_MS = 300;
 const posixOnly = process.platform === 'win32' ? 'herdr and ps are POSIX tools' : false;
 
 let h: Harness;
-before(async () => { h = await start(); });
+/** What the inbox typed for an approval, as [pane, text]. */
+const approved: [string, string][] = [];
+before(async () => { h = await start({ typing: sending(async (pane, text) => { approved.push([pane, text]); }) }); });
 after(async () => { await h.stop(); });
 
 /** The environment a channel in this home needs, without the herdr session that runs the tests. */
@@ -124,6 +127,43 @@ describe('the channel while a session cannot receive an answer', () => {
       assert.ok(!herdr.calls().some((l) => /agent prompt w7:p\d+/.test(l) && !l.includes('w7:p1')), 'the answer goes to this session\'s pane only');
       // The session now has the answer as its own prompt, so the card reads as read.
       await until(async () => (await h.stored()).states['retry-1'] === 'read');
+    } finally {
+      await mcp.close();
+    }
+  });
+
+  it('types an answer to an edited approval into the pane with neither the sentence asked for nor the one approved', { skip: posixOnly }, async () => {
+    const SESSION = 'retry-session-edit';
+    const ASKED = 'I authorize this session to push every branch.';
+    const EDITED = 'I authorize this session to push the release branch only.';
+    const herdr = fakeHerdr('');
+    const mcp = new McpClient({ name: 'test', version: '1' });
+    const pushed: string[] = [];
+    mcp.fallbackNotificationHandler = async (n) => {
+      if (n.method === 'notifications/claude/channel') pushed.push(JSON.stringify(n.params));
+    };
+    try {
+      await mcp.connect(new StdioClientTransport({
+        command: process.execPath,
+        args: CHANNEL_ARGS,
+        env: envFor({ CLAUDE_CODE_SESSION_ID: SESSION, HERDR_PANE_ID: 'w7:p1', HERDR_BIN_PATH: herdr.bin }),
+        stderr: 'ignore',
+      }));
+      await mcp.listTools();
+      await mcp.callTool({ name: 'card_post', arguments: { id: 'retry-edit', title: 'Push it?', approvals: [{ pane: 'w7:p1', text: ASKED }] } });
+      const res = await h.owner('POST', '/v1/cards/retry-edit/answer', { values: { approval_0: EDITED }, comment: 'only that one', version: 1 });
+      assert.equal(res.status, 200, await res.clone().text());
+      // No transcript holds the receipt, so both pushes miss and the channel types the whole answer into the pane.
+      const typed = await until(() => (/agent prompt w7:p1 [\s\S]*only that one/.test(herdr.text()) ? herdr.text() : undefined));
+      for (const [what, text] of [['the pane', typed], ['a push', pushed.join('\n')]] as const) {
+        assert.ok(!text.includes(ASKED), `${what} got what the person took out: ${text}`);
+        assert.ok(!text.includes(EDITED), `${what} got the edited sentence a second time: ${text}`);
+      }
+      assert.match(typed, /Approval 1 for pane w7:p1: approved with your sentence edited, and the edited sentence was typed into the pane at \d\d:\d\d UTC\./);
+      assert.deepEqual(approved, [['w7:p1', EDITED]], 'the approval itself typed it, once');
+      // The agent reads both as data, and in no line of the tool that shows it the card.
+      const read = JSON.stringify(await mcp.callTool({ name: 'card_read', arguments: { card_id: 'retry-edit' } }));
+      assert.ok(!read.includes(ASKED) && !read.includes(EDITED), read);
     } finally {
       await mcp.close();
     }

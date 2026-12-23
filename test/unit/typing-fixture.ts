@@ -18,3 +18,21 @@ export function sending(send: (pane: string, text: string) => Promise<void>, ref
     }, memoryJournal()),
   };
 }
+
+/** A client whose sends wait for the test, to answer the card again while one is in flight. */
+export function held(): TypingClient & { sent: [string, string][]; release: () => void } {
+  const list: [string, string][] = [];
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => { open = resolve; });
+  return { sent: list, ...sending(async (pane, text) => { await gate; list.push([pane, text]); }), release: () => open() };
+}
+
+/** Wait until the inbox reached the state a test acts on, rather than guessing a moment it cannot see. */
+export async function until<T>(read: () => T | undefined): Promise<T> {
+  for (let n = 0; n < 10_000; n++) {
+    const seen = read();
+    if (seen) return seen;
+    await new Promise((r) => setImmediate(r));
+  }
+  throw new Error('the inbox never reached the state the test waits for');
+}

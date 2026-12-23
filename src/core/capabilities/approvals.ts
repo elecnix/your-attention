@@ -1,15 +1,16 @@
 // Approvals: sentences on a card that the inbox types into herdr panes when the person turns them on. The answer holds
-// approval_<i> for each, and approvalResults says what became of each one.
+// approval_<i> for each: true, false, or the sentence as the person edited it. approvalResults says what became of each
+// one, and keeps the agent's sentence beside an edited one. Both are data: no line an agent reads says either.
+import { approvalText } from '../approval-text.ts';
 import { randomId } from '../crypto.ts';
 import { InboxError } from '../errors.ts';
 import { isSealed } from '../sealed.ts';
 import { claimOf, EXPIRED_AT_INBOX, requestId, UNCERTAIN, type TypeFailure, type TypeOutcome, type TypeResult } from '../typing.ts';
-import type { Answer, Approval, ApprovalPlace, ApprovalResult, Card, NewCard, Origin, Sealed } from '../types.ts';
+import type { Answer, Approval, ApprovalEdit, ApprovalPlace, ApprovalResult, Card, NewCard, Origin, Sealed } from '../types.ts';
 import type { Capability, Machine } from './capability.ts';
 
 export const PANE_ID = /^w[A-Za-z0-9]+:p[A-Za-z0-9]+$/;
 export const MAX_APPROVALS = 5;
-export const MAX_APPROVAL_CHARS = 1000;
 const MAX_APPROVAL_LABEL_CHARS = 120;
 
 const NO_SENDER = 'this inbox does not send approvals: only an inbox on the computer that runs herdr types into a pane';
@@ -59,9 +60,31 @@ function deliveryOf(sealed: unknown, i: number): { spawner: string; sealed: Seal
   return typeof spawner === 'string' && isSealed(value) ? { spawner, sealed: { alg: value.alg, key: value.key, iv: value.iv, data: value.data } } : undefined;
 }
 
+/** The approvals the person read at `version`: the card's own, or those its history keeps for an earlier one. */
+const approvalsAt = (card: Card, version: number): Approval[] | undefined =>
+  (version === card.version ? card : card.history?.find((h) => h.version === version))?.approvals;
+
+/** A value that turns its approval on: true for the agent's sentence, or the text the person made of it. */
+const turnsOn = (value: unknown): value is true | string => value === true || (typeof value === 'string' && value.trim() !== '');
+
+/** What the answer stores for each approval. A text equal to the agent's is stored as true, and a blank one approves
+ * nothing. */
+function stated(asked: Approval[] | undefined, values: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(values).map(([field, value]) => {
+    if (typeof value !== 'string') return [field, value];
+    return [field, turnsOn(value) && (value === asked?.[indexOf(field)]?.text || value)];
+  }));
+}
+
+const indexOf = (field: string): number => Number(field.slice('approval_'.length));
+
+/** What the result of an approval keeps of an edit, both sentences as data. */
+const editOf = (value: unknown, asked: Approval | undefined): ApprovalEdit =>
+  (typeof value === 'string' ? { edited: true, text: value, ...(asked ? { asked: asked.text } : {}) } : {});
+
 /** What an outcome leaves on the result of its approval. */
 function settled(held: NonNullable<ApprovalResult>, outcome: TypeResult, version: number): ApprovalResult {
-  const approved = held.approvedAt === undefined ? {} : { approvedAt: held.approvedAt };
+  const approved = { ...(held.approvedAt === undefined ? {} : { approvedAt: held.approvedAt }), ...(held.edited ? { edited: held.edited, text: held.text, asked: held.asked } : {}) };
   return outcome.type === 'type-sent' ? { ...approved, sentAt: outcome.at, version } : { ...approved, error: outcome.detail, reason: outcome.reason, version };
 }
 
@@ -88,13 +111,10 @@ function clean(input: unknown, kind: string, places?: (ApprovalPlace | undefined
     if (!a || typeof a !== 'object') throw new InboxError(400, `${at}: must be an object with pane and text`);
     const { pane, text, label } = a as Record<string, unknown>;
     if (typeof pane !== 'string' || !PANE_ID.test(pane)) throw new InboxError(400, `${at}: pane must be a herdr pane id, such as w6P:p2`);
-    if (typeof text !== 'string' || !text.trim()) throw new InboxError(400, `${at}: text must be the message to send`);
-    if (text.length > MAX_APPROVAL_CHARS) throw new InboxError(400, `${at}: text must be at most 1,000 characters`);
-    // herdr reads an argument that starts with a dash as an option, and takes no -- before the text.
-    if (text.startsWith('-')) throw new InboxError(400, `${at}: text must not start with a dash`);
+    const sentence = approvalText(text, at);
     if (label !== undefined && (typeof label !== 'string' || label.length > MAX_APPROVAL_LABEL_CHARS)) throw new InboxError(400, `${at}: label must be at most ${MAX_APPROVAL_LABEL_CHARS} characters`);
     const kept = cleanPlace(places?.[i]);
-    return { pane, text, ...(label ? { label } : {}), ...(kept ? { place: kept } : {}) };
+    return { pane, text: sentence, ...(label ? { label } : {}), ...(kept ? { place: kept } : {}) };
   });
 }
 
@@ -107,7 +127,7 @@ function clean(input: unknown, kind: string, places?: (ApprovalPlace | undefined
 function carried(card: Card, before: Answer | undefined): ApprovalResult[] {
   if (!before) return [];
   const keepsClaim = (i: number, version: number): boolean => {
-    const was = (version === card.version ? card : card.history?.find((h) => h.version === version))?.approvals?.[i];
+    const was = approvalsAt(card, version)?.[i];
     const now = card.approvals?.[i];
     return !!was && !!now && was.pane === now.pane && was.text === now.text;
   };
@@ -149,6 +169,13 @@ export const approvals: Capability = {
   // The answer is refused before anything runs when it turns on an approval that a carrier on another machine types and
   // carries no signed value for it, or a value no carrier of that machine can take. The page asks for the passkey again.
   check(card, values, context) {
+    // The person's edit obeys the rules of the agent's sentence. A blank one approves nothing, and a late answer drops it.
+    if (!context.answer.late) {
+      (approvalsAt(card, context.answer.version) ?? []).forEach((_, i) => {
+        const value = values[`approval_${i}`];
+        if (typeof value === 'string' && turnsOn(value)) approvalText(value, `approval ${i + 1}`);
+      });
+    }
     const sender = context.machine.type;
     const list = card.approvals;
     if (!sender || context.by?.role !== 'owner' || card.kind === 'system' || !list?.length) return;
@@ -159,7 +186,7 @@ export const approvals: Capability = {
     const kept = carried(card, context.before);
     list.forEach((_, i) => {
       const r = kept[i];
-      if (values[`approval_${i}`] !== true || (r && !('error' in r))) return;
+      if (!turnsOn(values[`approval_${i}`]) || (r && !('error' in r))) return;
       const delivery = deliveryOf(given, i);
       if (!delivery) throw new InboxError(400, `sealed.${i} is missing or is not the signed approval for approval ${i + 1}: the machine that types it takes only what the person's passkey signed. Ask for the passkey again`);
       const why = sender.refuse?.(card.origin, delivery);
@@ -167,29 +194,39 @@ export const approvals: Capability = {
     });
   },
 
-  decide(card, values, context) {
+  decide(card, given, context) {
     const { version, late } = context.answer;
     // Approvals on a closed card are never sent, so a late answer does not keep any as approved.
     if (late) return { values: {} };
     const kept = carried(card, context.before);
+    const read = approvalsAt(card, version);
+    const values = stated(read, given);
+    // A sentence that was typed, or is on its way, stays the one the answer states: no later answer types another.
+    kept.forEach((r, i) => {
+      if (!r || 'error' in r) return;
+      if (r.edited) values[`approval_${i}`] = r.text;
+      else if (typeof values[`approval_${i}`] === 'string') values[`approval_${i}`] = true;
+    });
     const record: Partial<Answer> = kept.some(Boolean) ? { approvalResults: kept } : {};
     const sender = context.machine.type;
     const list = card.approvals;
     // Only the person's answer types. An agent's call keeps the values and sends nothing.
     if (!sender || context.by?.role !== 'owner' || card.kind === 'system' || !list?.length) return { values, record };
     const results: ApprovalResult[] = list.map((_, i) => kept[i] ?? null);
-    const claimed: { index: number; claim: string }[] = [];
+    const claimed: { index: number; claim: string; text: string }[] = [];
     list.forEach((_, i) => {
       const r = results[i];
-      if (values[`approval_${i}`] !== true || (r && !('error' in r))) return;
+      const value = values[`approval_${i}`];
+      if (!turnsOn(value) || (r && !('error' in r))) return;
+      const edit = editOf(value, read?.[i]);
       // The person read other sentences on the version they answered, so the inbox sends none of the new ones.
-      if (version !== card.version) { results[i] = { error: CHANGED, version: card.version }; return; }
+      if (version !== card.version) { results[i] = { ...edit, error: CHANGED, version: card.version }; return; }
       const at = context.now();
       // A card stored before its machine lost its client, or before this rule, is never typed on another machine.
-      if (!sender.serves(card.origin)) { results[i] = { approvedAt: at, error: `no client on ${hostOf(card.origin)} types approvals`, reason: 'no-pane', version }; return; }
+      if (!sender.serves(card.origin)) { results[i] = { approvedAt: at, ...edit, error: `no client on ${hostOf(card.origin)} types approvals`, reason: 'no-pane', version }; return; }
       const claim = randomId();
-      results[i] = { approvedAt: at, sendingAt: at, claim, version: card.version };
-      claimed.push({ index: i, claim });
+      results[i] = { approvedAt: at, ...edit, sendingAt: at, claim, version: card.version };
+      claimed.push({ index: i, claim, text: edit.text ?? list[i]!.text });
     });
     if (!results.some(Boolean)) return { values, record };
     record.approvalResults = results;
@@ -200,13 +237,13 @@ export const approvals: Capability = {
       // send writes its outcome only onto the claim it made, wherever an answer has carried that claim: a revision that
       // rewrites the sentence lets the next answer claim the same approval while this send still runs.
       act: async (answer) => {
-        for (const { index: i, claim } of claimed) {
+        for (const { index: i, claim, text } of claimed) {
           const a = list[i]!;
           const id = requestId(card.id, card.version, i, claim);
           let outcome: TypeOutcome;
           try {
             const delivery = deliveryOf(context.sealed, i);
-            outcome = await sender.type({ id, card: card.id, version: card.version, index: i, pane: a.pane, text: a.text, ...(card.origin ? { origin: card.origin } : {}), ...(delivery ? { delivery } : {}) });
+            outcome = await sender.type({ id, card: card.id, version: card.version, index: i, pane: a.pane, text, ...(card.origin ? { origin: card.origin } : {}), ...(delivery ? { delivery } : {}) });
           } catch (e) {
             // A carrier reports its failures, so one that throws leaves no way to know what it typed.
             outcome = { type: 'type-failed', id, reason: 'uncertain', detail: e instanceof Error ? e.message : String(e) };
@@ -270,26 +307,36 @@ export const approvals: Capability = {
     return (answer.approvalResults ?? []).flatMap((r) => (r && 'sendingAt' in r && r.claim ? [r.claim] : []));
   },
 
-  // An approval is a yes or a no, and what became of it: observers may see both.
+  // An approval is a yes, a no or the person's own sentence, and what became of it: observers may see all of it.
   redact: (_field, value) => value,
 
   describe(card, field, answer) {
-    if (!card.approvals?.length) return undefined;
-    const i = Number(field.slice('approval_'.length));
-    const a = card.approvals[i];
-    if (!a) return '';
+    const edited = typeof answer.values[field] === 'string';
+    // A revision may take the approvals off the card. An edit still gets its line then, since its plain value is the sentence.
+    const removed = !card.approvals?.length;
+    if (removed && !edited) return undefined;
+    const i = indexOf(field);
+    const a = card.approvals?.[i];
+    if (!a && !removed) return '';
     const r = answer.approvalResults?.[i];
     // The line holds neither the sentence nor the label, both the agent's words: the channel may type it into the pane,
     // and a model could read them there as the person speaking. No string comparison would keep a label safe.
     // Only a recorded send reads as sent: an answer with no result entry says nothing about the pane.
+    // An edit adds one fixed clause and quotes neither text: what the person took out would read as theirs in the pane, and
+    // what they typed already reached it once.
+    const yes = edited ? 'approved with your sentence edited' : 'approved';
     const done = answer.late ? 'not sent, because the card was closed when the person answered'
       : !answer.values[field] ? 'not approved'
-      : r && 'sentAt' in r ? `approved, and your sentence was typed into the pane at ${new Date(r.sentAt).toISOString().slice(11, 16)} UTC`
-      : r && 'error' in r ? (r.reason === 'uncertain' ? `approved, and ${CLAUSES.uncertain}` : `approved, but not sent: ${failure(r)}`)
-      : r && 'sendingAt' in r ? 'approved, and it is being typed into the pane now'
-      : 'approved, but the inbox recorded no send';
-    return `Approval ${i + 1} for pane ${a.pane}: ${done}.`;
+      : r && 'sentAt' in r ? `${yes}, and ${edited ? 'the edited' : 'your'} sentence was typed into the pane at ${new Date(r.sentAt).toISOString().slice(11, 16)} UTC`
+      : r && 'error' in r ? (r.reason === 'uncertain' ? `${yes}, and ${CLAUSES.uncertain}` : `${yes}, but not sent: ${failure(r)}`)
+      : r && 'sendingAt' in r ? `${yes}, and it is being typed into the pane now`
+      : removed ? `${yes}, but not sent: ${CHANGED}`
+      : `${yes}, but the inbox recorded no send`;
+    return `Approval ${i + 1}${a ? ` for pane ${a.pane}` : ''}: ${done}.`;
   },
+
+  // The agent writes the template of a widget response, so an edit fills it as a plain yes.
+  inTemplate: (_field, value) => (typeof value === 'string' ? true : value),
 
   // A sentence typed into a pane cannot be taken back, and one not typed yet is already on its way.
   revoke: () => {},

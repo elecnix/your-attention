@@ -12,7 +12,7 @@ import { copyText, installCopy } from './copy.js';
 import { installWrap } from './wrap.js';
 import { groupCode, readSignIn } from './sign-in.js';
 import { imageSize, naturalSize, zoomSize, zoomedSvg } from './zoom.js';
-import { ANSWER_STAYS, outwardWords, CEILINGS, DEFAULT_CEILING, FEEDBACK_WORD, clock, DISMISS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, approvalPlace, sealedNowhere, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
+import { ANSWER_STAYS, outwardWords, CEILINGS, DEFAULT_CEILING, FEEDBACK_WORD, clock, DISMISS, accessCandidates, accessValue, candidateDetail, candidateGroups, candidateKey, revocableGrants, answerValues, APPROVAL_CHARS, approvalEdit, approvalPlace, sealedNowhere, secretFieldsOf, approvalResult, approvalValues, cardSource, changeSteps, describe, formValues, guidanceDiff, optionId, optionValue, ownCardId, parseSource, pushbackKey, questionRecommendations, recommendedOptions, wordDiff } from './answers.js';
 
 import { agentName, pickerName, cardOrigin, presenceOf, splitPath, triageState, waitingAnswer } from './queue.js';
 import { canStart, startLine } from './start-line.js';
@@ -1723,21 +1723,28 @@ const MAX_FRAME_HEIGHT = 20000;
 const setAllowHtml = (on) => fetch(BASE + 'v1/settings', { method: 'PUT', headers: { 'content-type': 'application/json', 'x-your-attention': '1' }, body: J({ allowHtml: on }) });
 
 // Sentences the inbox types into a herdr pane as the person's message. Each one is off until the person turns it on,
-// and Send answer sends the ones that are on. A sentence already sent for this version stays on and can't be turned off.
-export function Approvals({ card, answer, picks, onToggle }) {
+// and Send answer sends the ones that are on. The person may edit the sentence first, and then reads the agent's own under
+// it. A sentence already sent for this version stays on, shows what was typed, and takes no change.
+export function Approvals({ card, answer, picks, edits, onToggle, onEdit }) {
   const results = answer && answer.version === card.version ? answer.approvalResults || [] : [];
   return h('div', { className: 'approvals' }, card.approvals.map((a, i) => {
     const r = results[i];
     const locked = !!(r && (r.sentAt || r.sendingAt));
-    const on = locked || !!picks[i];
+    const text = locked ? r.text ?? a.text : approvalEdit(card, i, edits);
+    const empty = !text.trim();
+    const on = locked || (!!picks[i] && !empty);
     const result = approvalResult(a, r);
     return h('div', { key: i, className: 'approval' },
       a.label && h('div', { className: 'approval-label' }, a.label),
       h('div', { className: 'approval-row' },
-        codeBlock(h, a.text, 'text'),
+        locked ? codeBlock(h, text, 'text')
+          : h('textarea', { key: 'text', className: 'approval-text', 'aria-label': `Sentence to type into pane ${a.pane}`, value: text, onChange: (e) => onEdit(i, a.pane, e.target.value) }),
         h('div', { className: 'approval-actions' },
-          h('button', { type: 'button', className: `btn approval-toggle${on ? ' on' : ''}`, 'aria-pressed': on ? 'true' : 'false', disabled: locked, onClick: () => onToggle(i, !on) }, on ? 'Approved' : 'Approve'),
+          h('button', { type: 'button', className: `btn approval-toggle${on ? ' on' : ''}`, 'aria-pressed': on ? 'true' : 'false', disabled: locked || empty, onClick: () => onToggle(i, !on) }, on ? 'Approved' : 'Approve'),
           h('a', { className: 'session-link', href: `https://herdr.invalid/v1/pane/${a.pane}`, title: 'Open this pane in herdr' }, 'Open pane'))),
+      empty && h('div', { className: 'approval-empty' }, 'An empty approval types nothing.'),
+      !locked && text.length >= APPROVAL_CHARS * 0.9 && h('div', { className: `approval-count${text.length > APPROVAL_CHARS ? ' over' : ''}` }, `${text.length.toLocaleString('en')} of ${APPROVAL_CHARS.toLocaleString('en')} characters`),
+      text !== a.text && h('div', { className: 'approval-asked' }, h('div', null, 'The agent asked for:'), codeBlock(h, a.text, 'asked')),
       h('div', { className: 'approval-place' }, approvalPlace(a)),
       result && h('div', { className: `approval-result${r.error ? ' failed' : ''}` }, result));
   }));
