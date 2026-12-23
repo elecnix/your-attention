@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
-import { startInbox, type TestInbox } from './inbox.ts';
+import { plexLoaded, startInbox, type TestInbox } from './inbox.ts';
 
 let inbox: TestInbox;
 test.beforeAll(async () => { inbox = await startInbox(); });
@@ -211,9 +211,7 @@ test('the inbox serves the font itself, and the page loads the other scripts onl
   page.on('request', (r) => { if (r.resourceType() === 'font') fonts.push(r.url()); });
   await inbox.agent.post({ id: 'glyphs-fr', agent: 's-glyphs', title: 'Déjà vu, cœur et garçon', text: 'Plain text.' });
   await inbox.openCard(page, 'Déjà vu, cœur et garçon');
-  await page.evaluate(() => document.fonts.ready);
-  const loaded = () => page.evaluate(() => [...document.fonts].filter((f) => f.family.includes('IBM Plex Sans') && f.status === 'loaded').length);
-  expect(await loaded()).toBeGreaterThanOrEqual(1);
+  expect(await plexLoaded(page)).toBeGreaterThanOrEqual(1);
   expect(fonts.some((f) => f.includes('Cyrillic'))).toBe(false);
   expect(fonts.every((f) => f.startsWith(`${inbox.server.url}/fonts/`))).toBe(true);
   await inbox.agent.post({ id: 'glyphs-ru', agent: 's-glyphs', title: 'Glyphs beyond Latin', text: 'Привет → x ≤ 5' });

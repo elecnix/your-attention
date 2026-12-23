@@ -3,17 +3,12 @@
 // page's own rules, read from its stylesheet, so web/style.css stays the one place that says which file draws what.
 // Any other script in a card draws in the next font of the stack.
 
+import { dataUrl } from './data-url.js';
+
 const FILES = { latin: 'IBMPlexSans-ExtraLight-Latin1.woff2', symbols: 'IBMPlexSans-ExtraLight-Pi.woff2' };
 const NONE = { latin: null, symbols: null };
 let loaded = null;
 let loading = null;
-
-const dataUrl = (blob) => new Promise((resolve, reject) => {
-  const reader = new FileReader();
-  reader.onload = () => resolve(String(reader.result));
-  reader.onerror = () => reject(reader.error);
-  reader.readAsDataURL(blob);
-});
 
 /** The page's face for one file, as a rule that holds the file, with the range of characters it draws. */
 async function inlined(file) {
@@ -23,7 +18,7 @@ async function inlined(file) {
     if (!rule) continue;
     const res = await fetch(new URL(`fonts/${file}`, sheet.href), { signal: AbortSignal.timeout(5000) });
     if (!res.ok) throw new Error(`the font answered ${res.status}`);
-    const url = await dataUrl(await res.blob());
+    const url = await dataUrl(await res.blob(), 'the browser could not read the font');
     return { css: rule.cssText.replace(/url\([^)]*\)/, () => `url("${url}")`), range: rule.style.getPropertyValue('unicode-range') };
   }
   throw new Error(`no face names ${file}`);
