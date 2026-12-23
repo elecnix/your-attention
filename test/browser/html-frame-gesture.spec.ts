@@ -13,7 +13,7 @@ test.beforeEach(async () => {
 test.afterEach(async () => { await inbox.close(); });
 
 const PDF = { src: `data:application/pdf;base64,${Buffer.from('%PDF-1.4\n%%EOF\n').toString('base64')}`, name: 'doc.pdf' };
-const REFUSED = "This card's button was not used. Use Send answer below.";
+const REFUSED = 'The page could not confirm that this came from your click in the card. Click again, or use Send answer below.';
 const WAITING = 'Waiting for your click to finish, so an agent cannot answer as you.';
 
 /** The page's console lines, as they arrive. */
@@ -100,9 +100,11 @@ test('ignores an answer and a session link from the card after clicks in a PDF a
   const lines = consoleLines(page);
   const focus: string[] = [];
   page.on('request', (r) => { if (r.url().includes('/v1/focus')) focus.push(r.url()); });
-  // Once the load is long past, the card takes the focus and sends again and again, with no click of its own.
-  const html = "<input id=i><script>setInterval(function(){if(performance.now()<6500)return;document.getElementById('i').focus();"
-    + "yourAttention.answer({size:'large'},'');parent.postMessage({yourAttention:'session',href:'https://herdr.invalid/v1/pane/w1:p1'},'*')},300)</script>";
+  test.setTimeout(60_000);
+  // Once the load is long past, the card takes the focus and sends, twenty times over ten seconds, with no click of its own.
+  const html = "<input id=i><script>var n=0,t=setInterval(function(){if(performance.now()<6500)return;if(++n>20)return clearInterval(t);"
+    + "document.getElementById('i').focus();yourAttention.answer({size:'large'},'');"
+    + "parent.postMessage({yourAttention:'session',href:'https://herdr.invalid/v1/pane/w1:p1'},'*')},500)</script>";
   await inbox.agent.post({ id: 'pdf-click', agent: 's-gesture', title: 'Pick a size', html, attachments: [PDF], priority: 'now' });
   await inbox.open(page);
   await htmlCardFrame(page);
@@ -122,9 +124,12 @@ test('ignores an answer and a session link from the card after clicks in a PDF a
   const before = ignored(lines, 'pdf-click', 'other-frame').length;
   await clickTwice(page, second);
   await expect.poll(() => ignored(lines, 'pdf-click', 'other-frame').length, { timeout: 8_000 }).toBeGreaterThan(before + 1);
+  // The last message was sent ten seconds after the load passed, and its wait ends five seconds after that at most.
+  await expect.poll(() => lines.filter((l) => l.includes('card pdf-click (')).length, { timeout: 20_000 }).toBe(40);
   expect((await inbox.state()).answers['pdf-click']).toBeUndefined();
   expect(focus).toEqual([]);
   await expect(page.locator('.html-refused')).toHaveText(REFUSED);
+  await expect(page.locator('.html-checking')).toHaveCount(0);
 });
 
 test('sends an answer message at once after a click inside the card, beside a PDF attachment', async ({ page }) => {
@@ -156,6 +161,33 @@ test('a card button clicked right after the PDF attachment says to use Send answ
   await expect(page.locator('.html-checking')).toHaveCount(0);
   await page.locator('.html-answer').getByRole('button', { name: 'Send answer' }).click();
   await expect.poll(async () => (await inbox.state()).answers['pdf-then-card']?.values).toEqual({ colour: 'red' });
+});
+
+test('a held answer ends with the refusal line when the person clicks into the PDF attachment meanwhile', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 2000 });
+  const lines = consoleLines(page);
+  const html = "<button id=b onclick=\"yourAttention.answer({colour:'blue'},'')\">Blue</button>";
+  await inbox.agent.post({ id: 'held-pdf', agent: 's-gesture', title: 'Pick a colour', html, attachments: [PDF], priority: 'now' });
+  await inbox.open(page);
+  const button = await centre((await htmlCardFrame(page)).locator('#b'));
+  const pdf = await centre(page.locator('iframe.pdf'));
+  const box = await centre(page.locator('.html-answer textarea'));
+  await afterLoad(page);
+  // A click on the page's comment box, then the card's button within its activation: the answer waits.
+  await page.mouse.click(box.x, box.y);
+  await page.waitForTimeout(300);
+  await page.mouse.click(button.x, button.y);
+  await page.waitForTimeout(1_000);
+  await page.mouse.click(pdf.x, pdf.y);
+  await expect.poll(() => ignored(lines, 'held-pdf', 'other-frame').length, { timeout: 6_000 }).toBe(1);
+  expect((await inbox.state()).answers['held-pdf']).toBeUndefined();
+  await expect(page.locator('.html-checking')).toHaveCount(0);
+  await expect(page.locator('.html-refused')).toHaveText(REFUSED);
+  // The PDF keeps the focus, and the wait does not start again: no second decision comes, and the waiting line stays away.
+  await page.waitForTimeout(6_000);
+  expect(lines.filter((l) => l.includes('card held-pdf ('))).toHaveLength(1);
+  await expect(page.locator('.html-checking')).toHaveCount(0);
+  expect(await page.evaluate(() => document.activeElement?.className)).toBe('pdf');
 });
 
 test('ignores a session link message sent without a user activation', async ({ page }) => {
@@ -235,6 +267,54 @@ test('a revision of the card clears the waiting line of a message it held', asyn
   await expect(page.locator('.html-checking')).toHaveCount(0);
   await expect(page.locator('.html-refused')).toHaveCount(0);
   expect((await inbox.state()).answers['revised']).toBeUndefined();
+});
+
+test('samples the focus only while an HTML card shows and the page is visible', async ({ page }) => {
+  // Count the page's 100 ms timers, which only the focus sampling uses, and time each of their callbacks.
+  await page.addInitScript(() => {
+    if (window !== window.top) return;
+    const w = window as unknown as { sampling: { live: Set<number>; ticks: number; ms: number } };
+    w.sampling = { live: new Set(), ticks: 0, ms: 0 };
+    const set = window.setInterval.bind(window);
+    const clear = window.clearInterval.bind(window);
+    window.setInterval = ((fn: () => void, delay?: number) => {
+      if (delay !== 100) return set(fn, delay);
+      const id = set(() => { const t = performance.now(); fn(); w.sampling.ms += performance.now() - t; w.sampling.ticks++; }, delay);
+      w.sampling.live.add(id);
+      return id;
+    }) as typeof window.setInterval;
+    window.clearInterval = ((id?: number) => { if (id !== undefined) w.sampling.live.delete(id); clear(id); }) as typeof window.clearInterval;
+  });
+  const read = () => page.evaluate(() => { const s = (window as unknown as { sampling: { live: Set<number>; ticks: number; ms: number } }).sampling; return { live: s.live.size, ticks: s.ticks, ms: s.ms }; });
+  await inbox.agent.post({ id: 'sampled', agent: 's-gesture', title: 'Pick a colour', html: '<p>Colour</p>', priority: 'now' });
+  await inbox.agent.post({ id: 'plain', agent: 's-gesture-2', title: 'A plain card', text: 'No frame here.', priority: 'later' });
+  await inbox.open(page);
+  await htmlCardFrame(page);
+  expect((await read()).live).toBe(1);
+  const start = await read();
+  await page.waitForTimeout(5_000);
+  const shown = await read();
+  const ticks = shown.ticks - start.ticks;
+  console.log(`sampling while shown: ${ticks} callbacks in 5 s, ${((shown.ms - start.ms) / ticks).toFixed(4)} ms each`);
+  expect(ticks).toBeGreaterThan(40);
+  expect(ticks).toBeLessThan(60);
+  // Headless Chromium never hides a page, so the test sets the visibility as a background tab has it, and says so.
+  const visibility = (state: 'hidden' | 'visible') => page.evaluate((v) => {
+    Object.defineProperty(document, 'visibilityState', { value: v, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, state);
+  await visibility('hidden');
+  const hidden = await read();
+  await page.waitForTimeout(3_000);
+  const after = await read();
+  console.log(`sampling while hidden: ${after.ticks - hidden.ticks} callbacks in 3 s`);
+  expect(after).toEqual({ ...hidden, live: 0 });
+  await visibility('visible');
+  expect((await read()).live).toBe(1);
+  // A card without a frame stops the sampling.
+  await page.locator('.q', { hasText: 'A plain card' }).click();
+  await expect(page.locator('iframe.html-card')).toHaveCount(0);
+  expect((await read()).live).toBe(0);
 });
 
 // This test guards a property the page already had: the page's own toggle decides each approval. It fixes no fault.
