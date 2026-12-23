@@ -31,7 +31,10 @@ describe('a revision names the session that holds the card', () => {
     const inbox = new Inbox(new MemoryStorage(), () => NOW);
     inbox.postCard(agent, { id: 'c1', agent: 'session-a', title: 'Deploy?', text: 'First.' });
     assert.equal(inbox.postCard(agent, { id: 'c1', agent: 'session-a', title: 'Deploy?', text: 'Second.' }).version, 2);
-    assert.equal(inbox.postCard(owner, { id: 'c1', agent: 'session-a', title: 'Deploy?', text: 'Third.' }).version, 3);
+    // The owner may name a session other than the card's, by a post or by a patch.
+    assert.equal(inbox.postCard(owner, { id: 'c1', agent: 'session-b', title: 'Deploy?', text: 'Third.' }).version, 3);
+    const holder = inbox.getCard('c1').agent;
+    assert.equal(inbox.patchCard(owner, 'c1', [{ old: 'Third', new: 'Fourth' }], undefined, undefined, undefined, holder === 'session-a' ? 'session-b' : 'session-a').version, 4);
   });
 
   it('refuses a patch that names another session, and takes one that names the card\'s, or names none as older clients do', async () => {
