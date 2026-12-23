@@ -134,6 +134,10 @@ test('code draws in JetBrains Mono at its thinnest, each character as wide as th
   });
   expect(drawn.family).toMatch(/^"JetBrains Mono"/);
   expect([drawn.weight, drawn.ligatures, drawn.spacing]).toEqual(['200', 'none', 'normal']);
-  for (const w of drawn.widths) expect(Math.abs(w - drawn.want)).toBeLessThanOrEqual(0.5);
+  // Every line holds ten characters. Chromium on Linux rounds each one to a whole pixel, so a line may miss the exact
+  // width by up to half a pixel a character, and all of them must miss it alike.
+  expect(drawn.widths).toHaveLength(7);
+  expect(Math.max(...drawn.widths) - Math.min(...drawn.widths)).toBeLessThanOrEqual(0.5);
+  expect(Math.abs(drawn.widths[0]! - drawn.want)).toBeLessThanOrEqual(5);
   expect(fonts.filter((f) => f.includes('JetBrains')).map((f) => /ExtraLight-(\w+)/.exec(f)![1]).sort()).toEqual(['CyrillicGreek', 'Latin', 'LatinExt', 'Symbols']);
 });

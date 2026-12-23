@@ -122,7 +122,8 @@ test('a drag down one side selects that side alone, and a comment across a repla
   await toggle(page).click();
   const left = files(page).locator('.diff-row.del .diff-text');
   const [a, b] = [(await left.first().boundingBox())!, (await left.last().boundingBox())!];
-  await drag({ x: a.x + 1, y: a.y + 8 }, { x: b.x + 90, y: b.y + 8 });
+  // Past the end of the ten characters, however wide this machine draws them.
+  await drag({ x: a.x + 1, y: a.y + 8 }, { x: b.x + 130, y: b.y + 8 });
   expect((await page.evaluate(() => getSelection()!.toString())).trim()).toBe('let a = 1;\nlet b = 1;');
 });
 
