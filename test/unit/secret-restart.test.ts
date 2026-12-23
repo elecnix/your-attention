@@ -55,7 +55,7 @@ describe('a secret card whose session restarted before the answer arrived', () =
       await post(s.channel().ctx);
       const restarted = s.channel();
       const card = s.inbox.getCard('r1');
-      const answer = await s.inbox.answer('r1', { values: { [NAME]: await sealValue(keyOf(card.body!), 'passphrase-one') } });
+      const answer = await s.inbox.answer('r1', { version: 1, values: { [NAME]: await sealValue(keyOf(card.body!), 'passphrase-one') } });
       assert.equal(restarted.secrets.canOpenCard('r1', AGENT), true, 'the new channel can open the card');
       const text = await restarted.secrets.receive(card, answer);
       assert.doesNotMatch(text, /no longer has the key/);
@@ -65,20 +65,23 @@ describe('a secret card whose session restarted before the answer arrived', () =
     }
   });
 
-  it('opens an answer sealed to an earlier version of the card after a restart', async () => {
+  it('refuses a value sealed to an earlier version of the card, and opens the one sealed to the revision after a restart', async () => {
     const s = setup();
     try {
       const first = s.channel();
       await post(first.ctx);
       const earlier = keyOf(s.inbox.getCard('r1').body!);
       await post(first.ctx);
-      assert.notDeepEqual(keyOf(s.inbox.getCard('r1').body!), earlier, 'the revision made a new key pair');
+      const current = keyOf(s.inbox.getCard('r1').body!);
+      assert.notDeepEqual(current, earlier, 'the revision made a new key pair');
+      // The person read version 1, and the agent revised the card since, so the inbox takes no value for it.
+      await assert.rejects(s.inbox.answer('r1', { version: 1, values: { [NAME]: await sealValue(earlier, 'passphrase-old') } }), /nothing was sent, because the card changed to version 2 after you read version 1/);
       const restarted = s.channel();
       const card = s.inbox.getCard('r1');
-      const answer = await s.inbox.answer('r1', { values: { [NAME]: await sealValue(earlier, 'passphrase-old') } });
+      const answer = await s.inbox.answer('r1', { version: 2, values: { [NAME]: await sealValue(current, 'passphrase-new') } });
       const text = await restarted.secrets.receive(card, answer);
       assert.doesNotMatch(text, /no longer has the key/);
-      assert.deepEqual(restarted.secrets.env(AGENT), { [NAME]: 'passphrase-old' });
+      assert.deepEqual(restarted.secrets.env(AGENT), { [NAME]: 'passphrase-new' });
     } finally {
       s.done();
     }
@@ -105,7 +108,7 @@ describe('a secret card whose session restarted before the answer arrived', () =
       await post(s.channel().ctx);
       const other = s.channel('claude:s2');
       const card = s.inbox.getCard('r1');
-      const answer = await s.inbox.answer('r1', { values: { [NAME]: await sealValue(keyOf(card.body!), 'passphrase-one') } });
+      const answer = await s.inbox.answer('r1', { version: 1, values: { [NAME]: await sealValue(keyOf(card.body!), 'passphrase-one') } });
       assert.equal(other.secrets.canOpenCard('r1', 'claude:s2'), false);
       assert.match(await other.secrets.receive({ ...card, agent: 'claude:s2' }, answer), /no longer has the key/);
     } finally {
@@ -119,7 +122,7 @@ describe('a secret card whose session restarted before the answer arrived', () =
       const first = s.channel();
       await post(first.ctx);
       const card = s.inbox.getCard('r1');
-      const answer = await s.inbox.answer('r1', { values: { [NAME]: await sealValue(keyOf(card.body!), 'passphrase-one') } });
+      const answer = await s.inbox.answer('r1', { version: 1, values: { [NAME]: await sealValue(keyOf(card.body!), 'passphrase-one') } });
       await first.secrets.receive(card, answer);
       assert.equal(files(s.keyDir).length, 1, 'an answer received but not read yet keeps its key, since the stream hands it again after a restart');
       first.secrets.consumed('r1');
@@ -162,7 +165,7 @@ describe('a secret card whose session restarted before the answer arrived', () =
       const channel = s.channel();
       assert.match(await post(channel.ctx), /Posted card r1/);
       const card = s.inbox.getCard('r1');
-      const answer = await s.inbox.answer('r1', { values: { [NAME]: await sealValue(keyOf(card.body!), 'passphrase-one') } });
+      const answer = await s.inbox.answer('r1', { version: 1, values: { [NAME]: await sealValue(keyOf(card.body!), 'passphrase-one') } });
       await channel.secrets.receive(card, answer);
       assert.deepEqual(channel.secrets.env(AGENT), { [NAME]: 'passphrase-one' });
     } finally {
@@ -212,7 +215,7 @@ describe('a secret card whose session restarted before the answer arrived', () =
       (channel.secrets as unknown as { store: { save: () => Promise<boolean> } }).store.save = async () => { throw new Error('disk gone'); };
       assert.match(await post(channel.ctx), /Posted card r1/);
       const card = s.inbox.getCard('r1');
-      const answer = await s.inbox.answer('r1', { values: { [NAME]: await sealValue(keyOf(card.body!), 'passphrase-one') } });
+      const answer = await s.inbox.answer('r1', { version: 1, values: { [NAME]: await sealValue(keyOf(card.body!), 'passphrase-one') } });
       await channel.secrets.receive(card, answer);
       assert.deepEqual(channel.secrets.env(AGENT), { [NAME]: 'passphrase-one' }, 'the key stayed in memory');
     } finally {

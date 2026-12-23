@@ -33,7 +33,7 @@ async function enroll(obj: Awaited<ReturnType<typeof hosted>>['obj'], owner: str
 async function approve(obj: Awaited<ReturnType<typeof hosted>>['obj'], owner: string, publicKey: JsonWebKey, key = 'npm'): Promise<string> {
   const posted = await call(obj, 'POST', '/v1/cards', owner, { id: 'c1', agent: SESSION, title: 'Publish 1.4.0 to npm?', body: otpBody(publicKey, key) });
   assert.equal(posted.status, 201, `the card was posted: ${await posted.clone().text()}`);
-  const answer = await call(obj, 'POST', '/v1/cards/c1/answer', owner, { values: { NPM_OTP: 'approve' } });
+  const answer = await call(obj, 'POST', '/v1/cards/c1/answer', owner, { version: 1, values: { NPM_OTP: 'approve' } });
   assert.equal(answer.status, 200, `the answer was saved: ${await answer.clone().text()}`);
   return (((await answer.json()) as Answer).values['NPM_OTP'] as OtpApproval).ticket;
 }

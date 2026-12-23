@@ -33,7 +33,7 @@ describe('a late answer', () => {
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Which size?', options: [{ id: 'o1', label: 'Small' }, { id: 'o2', label: 'Large' }] });
     listen();
     const closed = inbox.close(agent, 'c1', 'retracted', 'Picked Small myself.');
-    const saved = await inbox.answer('c1', { values: { choice: 'o2' }, comment: 'Large, please.' });
+    const saved = await inbox.answer('c1', { version: 1, values: { choice: 'o2' }, comment: 'Large, please.' });
     assert.deepEqual(saved.late, { kind: 'retracted', outcome: 'Picked Small myself.', at: closed.closed!.at });
     const got = answers(heard);
     assert.equal(got.length, 1, 'delivered once');
@@ -50,7 +50,7 @@ describe('a late answer', () => {
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Which size?' });
     inbox.close(agent, 'c1', 'self-answered', 'Found it in the README.');
     listen();
-    await inbox.answer('c1', { comment: 'The README is out of date.' });
+    await inbox.answer('c1', { version: 1, comment: 'The README is out of date.' });
     const ev = answers(heard)[0]!;
     const text = describeAnswer(ev.card, ev.answer);
     const first = text.split('\n')[0]!;
@@ -66,7 +66,7 @@ describe('a late answer', () => {
     const { inbox, heard, listen } = setup();
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q' });
     inbox.close(agent, 'c1', 'retracted', 'Not needed.');
-    await inbox.answer('c1', { comment: 'Still worth a look.' });
+    await inbox.answer('c1', { version: 1, comment: 'Still worth a look.' });
     assert.equal(cardState(inbox.getCard('c1'), inbox.state().answers['c1']), 'answered');
     listen();
     assert.equal(answers(heard).length, 1);
@@ -78,7 +78,7 @@ describe('a late answer', () => {
     inbox.saveWidget('ok', 'root = FormControl("Go", c)\nc = CheckBoxGroup("go", [y])\ny = CheckBoxItem("", "", "yes")', undefined, { response: 'Merge it now.' });
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Merge?', body: 'root = Card([r])\nr = widget ok {}' });
     inbox.close(agent, 'c1', 'retracted', 'Merged by CI.');
-    const saved = await inbox.answer('c1', { values: { go: { yes: true } } });
+    const saved = await inbox.answer('c1', { version: 1, values: { go: { yes: true } } });
     assert.equal(saved.responses, undefined);
   });
 
@@ -104,14 +104,14 @@ describe('a late answer', () => {
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'Need the demo key?', body: `root = Card([k])\nk = widget secret_access ${widget}` });
     inbox.close(agent, 'c1', 'self-answered', 'Found another way.');
     const sealed = await seal(keys.publicKey, 'never-sent');
-    await assert.rejects(inbox.answer('c1', { values: { API_KEY: sealed } }), (e: Error & { status?: number }) => e.status === 409 && /this card is closed, so the inbox takes no value for this field/.test(e.message));
+    await assert.rejects(inbox.answer('c1', { version: 1, values: { API_KEY: sealed } }), (e: Error & { status?: number }) => e.status === 409 && /this card is closed, so the inbox takes no value for this field/.test(e.message));
     // A `secret_access` grant is a value sealed to the same key, so it is refused as a closed card rather than as a
     // candidate the field never offered, which would be a 400.
-    await assert.rejects(inbox.answer('c1', { values: { API_KEY: { grant: 'db', source: 'age', instance: 'laptop', until: Date.now() + 60_000 } } }), (e: Error & { status?: number }) => e.status === 409 && /this card is closed, so the inbox takes no value for this field/.test(e.message));
+    await assert.rejects(inbox.answer('c1', { version: 1, values: { API_KEY: { grant: 'db', source: 'age', instance: 'laptop', until: Date.now() + 60_000 } } }), (e: Error & { status?: number }) => e.status === 409 && /this card is closed, so the inbox takes no value for this field/.test(e.message));
     assert.equal(inbox.state().answers['c1'], undefined, 'nothing is stored');
     assert.deepEqual(inbox.listSecrets(owner), [], 'no record of a value nobody could open');
     // A decline is no value: it is the newest decision about the name, and the agent still hears it.
-    const declined = await inbox.answer('c1', { values: { API_KEY: { decline: true } } });
+    const declined = await inbox.answer('c1', { version: 1, values: { API_KEY: { decline: true } } });
     assert.deepEqual(declined.values['API_KEY'], { decline: true });
   });
 
@@ -119,14 +119,14 @@ describe('a late answer', () => {
     const { inbox } = setup();
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q' });
     inbox.dismiss(owner, 'c1', { comment: 'later' });
-    const saved = await inbox.answer('c1', { comment: 'Now I know.' });
+    const saved = await inbox.answer('c1', { version: 1, comment: 'Now I know.' });
     assert.equal(saved.late, undefined);
   });
 
   it('is not late when the person answered before the close', async () => {
     const { inbox } = setup();
     inbox.postCard(agent, { id: 'c1', agent: 's1', title: 'q' });
-    const saved = await inbox.answer('c1', { comment: 'Yes.' });
+    const saved = await inbox.answer('c1', { version: 1, comment: 'Yes.' });
     inbox.close(agent, 'c1', 'resolved', 'Done.');
     assert.equal(saved.late, undefined);
     assert.equal(inbox.state().answers['c1']?.late, undefined);

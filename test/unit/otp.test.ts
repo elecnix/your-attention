@@ -180,19 +180,19 @@ describe('the otp card', () => {
   it('mints a ticket on approval, and nothing on a decline or an empty field', async () => {
     const { inbox, session } = await setup();
     post(inbox, session.publicKey);
-    const approved = await inbox.answer('c1', { values: { NPM_OTP: 'approve' }, by: owner });
+    const approved = await inbox.answer('c1', { version: 1, values: { NPM_OTP: 'approve' }, by: owner });
     const v = approved.values['NPM_OTP'] as OtpApproval;
     assert.ok(isOtpApproval(v));
     assert.deepEqual({ ...v, ticket: 'T' }, { ticket: 'T', key: 'npm', purpose: 'npm stage publish your-attention@1.4.0', approvedAt: NOW, expiresAt: NOW + TICKET_MS });
     assert.match(describeAnswer(inbox.getCard('c1'), approved), new RegExp(`NPM_OTP: the person approved a code from the key npm for "npm stage publish your-attention@1.4.0"\\. Call card_otp with ticket ${v.ticket} right before the command`));
 
     post(inbox, session.publicKey, { id: 'c2' });
-    const declined = await inbox.answer('c2', { values: { NPM_OTP: 'decline' }, by: owner });
+    const declined = await inbox.answer('c2', { version: 1, values: { NPM_OTP: 'decline' }, by: owner });
     assert.deepEqual(declined.values['NPM_OTP'], { decline: true });
     assert.equal(describeAnswer(inbox.getCard('c2'), declined), 'NPM_OTP: the person declined, so there is no ticket and no code. Do not run the command that needs it.');
 
     post(inbox, session.publicKey, { id: 'c3' });
-    const empty = await inbox.answer('c3', { values: {}, by: owner });
+    const empty = await inbox.answer('c3', { version: 1, values: {}, by: owner });
     assert.equal(empty.values['NPM_OTP'], undefined);
     assert.match(describeAnswer(inbox.getCard('c3'), empty), /NPM_OTP: the person did not approve a code, so there is no ticket/);
     assert.equal(tickets(inbox), 1, 'only the approval minted a ticket');
@@ -201,21 +201,21 @@ describe('the otp card', () => {
   it('takes an approval only from the owner, once, and never after the agent closed the card', async () => {
     const { inbox, session } = await setup();
     post(inbox, session.publicKey);
-    await assert.rejects(inbox.answer('c1', { values: { NPM_OTP: 'approve' } }), rejects(403, /only the owner approves a one-time code/));
+    await assert.rejects(inbox.answer('c1', { version: 1, values: { NPM_OTP: 'approve' } }), rejects(403, /only the owner approves a one-time code/));
     const res = await call(inbox, 'agent', 'POST', '/v1/cards/c1/answer', { values: { NPM_OTP: 'approve' } });
     assert.equal(res.status, 403);
-    await assert.rejects(inbox.answer('c1', { values: { NPM_OTP: 'yes' }, by: owner }), rejects(400, /takes "approve" or "decline"/));
-    const first = await inbox.answer('c1', { values: { NPM_OTP: 'approve' }, by: owner });
+    await assert.rejects(inbox.answer('c1', { version: 1, values: { NPM_OTP: 'yes' }, by: owner }), rejects(400, /takes "approve" or "decline"/));
+    const first = await inbox.answer('c1', { version: 1, values: { NPM_OTP: 'approve' }, by: owner });
     // The same decision again, as a changed comment sends, keeps the ticket and mints no other.
-    const again = await inbox.answer('c1', { values: { NPM_OTP: 'approve' }, comment: 'thanks', by: owner });
+    const again = await inbox.answer('c1', { version: 1, values: { NPM_OTP: 'approve' }, comment: 'thanks', by: owner });
     assert.deepEqual(again.values['NPM_OTP'], first.values['NPM_OTP']);
-    await assert.rejects(inbox.answer('c1', { values: { NPM_OTP: 'decline' }, by: owner }), rejects(409, /already approved.*final/));
+    await assert.rejects(inbox.answer('c1', { version: 1, values: { NPM_OTP: 'decline' }, by: owner }), rejects(409, /already approved.*final/));
     assert.equal(tickets(inbox), 1);
 
     post(inbox, session.publicKey, { id: 'c2' });
     inbox.close(agent, 'c2', 'retracted', 'released already');
     // A late answer reaches the agent with its comment, as any late answer does, and its approval mints nothing.
-    const late = await inbox.answer('c2', { values: { NPM_OTP: 'approve' }, comment: 'too late?', by: owner });
+    const late = await inbox.answer('c2', { version: 1, values: { NPM_OTP: 'approve' }, comment: 'too late?', by: owner });
     assert.equal(late.values['NPM_OTP'], undefined);
     assert.equal(late.comment, 'too late?');
     assert.match(describeAnswer(inbox.getCard('c2'), late), /NPM_OTP: not approved, because the card was closed when the person answered, so there is no ticket/);
@@ -238,7 +238,7 @@ describe('the otp card', () => {
     const hooks: unknown[] = [];
     inbox.connectExtension(extension, { name: 'watch', hooks: ['answer.saved'] }, (ev) => hooks.push(ev));
     post(inbox, session.publicKey);
-    const approved = await inbox.answer('c1', { values: { NPM_OTP: 'approve' }, by: owner });
+    const approved = await inbox.answer('c1', { version: 1, values: { NPM_OTP: 'approve' }, by: owner });
     const ticket = (approved.values['NPM_OTP'] as OtpApproval).ticket;
     inbox.postCard(agent, { id: 'c1', agent: SESSION, title: 'Publish 1.4.0 to npm?', text: 'The code is no longer needed.' });
     await inbox.answer('c1', { values: {}, comment: 'ok', version: 2, by: owner });
@@ -279,7 +279,7 @@ describe('the credential a card names', () => {
     const second = await credential(inbox, 'second');
     inbox.connect(first, SESSION, () => {});
     await inbox.postCard(first, { id: 'c1', agent: SESSION, title: 'Publish 1.4.0 to npm?', body: otpBody(session.publicKey) });
-    const answer = await inbox.answer('c1', { values: { NPM_OTP: 'approve' }, by: owner });
+    const answer = await inbox.answer('c1', { version: 1, values: { NPM_OTP: 'approve' }, by: owner });
     const ticket = (answer.values['NPM_OTP'] as OtpApproval).ticket;
     // Another credential takes the id over, as a second machine paired as the same session would.
     inbox.connect(second, SESSION, () => {});
@@ -291,7 +291,7 @@ describe('redeeming a ticket', () => {
   async function approved(opts: { allow?: string[] } = {}) {
     const s = await setup(opts);
     post(s.inbox, s.session.publicKey);
-    const answer = await s.inbox.answer('c1', { values: { NPM_OTP: 'approve' }, by: owner });
+    const answer = await s.inbox.answer('c1', { version: 1, values: { NPM_OTP: 'approve' }, by: owner });
     return { ...s, ticket: (answer.values['NPM_OTP'] as OtpApproval).ticket };
   }
 
@@ -432,7 +432,7 @@ describe('the code never leaves the session', () => {
       const hooks: unknown[] = [];
       inbox.connectExtension(extension, { name: 'watch', hooks: ['answer.saved', 'card.created'] }, (ev) => hooks.push(ev));
       const sub = inbox.subscribe(agent, { agent: SESSION, kind: 'system', title: 'Subscribe', system: { type: 'subscribe', webhook: { url: 'https://example.com/hooks/abc', headers: {} }, events: ['answer'] } } as NewCard);
-      await inbox.answer(sub.card.id, { values: { choice: 'approve' }, by: owner });
+      await inbox.answer(sub.card.id, { version: 1, values: { choice: 'approve' }, by: owner });
       const heard: AgentEvent[] = [];
       inbox.connect(agent, SESSION, (ev) => heard.push(ev));
       const pageEvents: unknown[] = [];
@@ -447,7 +447,7 @@ describe('the code never leaves the session', () => {
       // A revision, so the card's history holds a version to search as well.
       const posted = await runTool(ctx, 'card_post', { id: 'c1', title: 'Publish 1.4.0 to npm?', text: 'The tarball passed the review.', body });
       assert.equal(inbox.getCard('c1').history?.length, 1);
-      const answer = await inbox.answer('c1', { values: { NPM_OTP: 'approve' }, by: owner });
+      const answer = await inbox.answer('c1', { version: 2, values: { NPM_OTP: 'approve' }, by: owner });
       const ticket = (answer.values['NPM_OTP'] as OtpApproval).ticket;
       while (inbox.deliveries.size) await Promise.all([...inbox.deliveries]);
       const ev = heard.find((e): e is Extract<AgentEvent, { type: 'answer' }> => e.type === 'answer' && e.card.id === 'c1');
@@ -510,7 +510,7 @@ describe('where the keys live', () => {
       assert.deepEqual(await keys.load('npm'), RFC_KEY);
       const session = await newSealKeys();
       post(inbox, session.publicKey);
-      const answer = await inbox.answer('c1', { values: { NPM_OTP: 'approve' }, by: owner });
+      const answer = await inbox.answer('c1', { version: 1, values: { NPM_OTP: 'approve' }, by: owner });
       // One character of the stored key changes, as a stray edit or a bad disk would change it.
       const stored = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, string>;
       fs.writeFileSync(file, JSON.stringify({ npm: `${stored['npm']!.startsWith('A') ? 'B' : 'A'}${stored['npm']!.slice(1)}` }));

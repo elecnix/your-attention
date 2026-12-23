@@ -205,7 +205,7 @@ describe('the pi extension', () => {
     const id = 'pi-key';
     const card = ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.id === id);
     const publicKey = JSON.parse(JSON.parse(/SecretInput\("PI_KEY", ("(?:[^"\\]|\\.)*")\)/.exec(card!.body!)![1]!)) as JsonWebKey;
-    await h.owner('POST', `/v1/cards/${id}/answer`, { values: { PI_KEY: await seal(publicKey, 'pi-value-not-real') } });
+    await h.owner('POST', `/v1/cards/${id}/answer`, { version: 1, values: { PI_KEY: await seal(publicKey, 'pi-value-not-real') } });
     const msg = await until(() => sent.find((m) => m.text.includes(String(id))));
     assert.doesNotMatch(msg.text, /pi-value-not-real/);
     assert.match(msg.text, /PI_KEY is available to this session until .* \(case [0-9a-f]+\)\. Every command you run from now gets it as \$PI_KEY in its environment/);
@@ -426,7 +426,7 @@ async function answerSecret(stand: ReturnType<typeof piWithAnotherBash>, id: str
   await stand.registered.get('card_post')!.execute('call', { id, title: `Need ${name}`, body: `root = Card([key])\nkey = widget secret {"name": "${name}"}` }, undefined, undefined, stand.context);
   const card = ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.id === id);
   const publicKey = JSON.parse(JSON.parse(new RegExp(`SecretInput\\("${name}", ("(?:[^"\\\\]|\\\\.)*")\\)`).exec(card!.body!)![1]!)) as JsonWebKey;
-  await h.owner('POST', `/v1/cards/${id}/answer`, { values: { [name]: await seal(publicKey, value) } });
+  await h.owner('POST', `/v1/cards/${id}/answer`, { version: card!.version, values: { [name]: await seal(publicKey, value) } });
   return until(() => stand.notes.find((m) => m.includes(id)));
 }
 
@@ -485,7 +485,7 @@ describe('a pi whose bash tool another extension owns', { skip: process.platform
       assert.equal(await stand.run('bash', { command: 'echo fine' }), 'fine\n');
       const card = ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.id === 'guard-card');
       const publicKey = JSON.parse(JSON.parse(/SecretInput\("DEPLOY_TOKEN", ("(?:[^"\\]|\\.)*")\)/.exec(card!.body!)![1]!)) as JsonWebKey;
-      await h.owner('POST', '/v1/cards/guard-card/answer', { values: { DEPLOY_TOKEN: await seal(publicKey, 'deploy-token-not-real') } });
+      await h.owner('POST', '/v1/cards/guard-card/answer', { version: 1, values: { DEPLOY_TOKEN: await seal(publicKey, 'deploy-token-not-real') } });
       await until(() => stand.notes.find((m) => m.includes('guard-card')));
       assert.equal(await stand.run('bash', { command: 'printf %s "$DEPLOY_TOKEN"' }), '[secret DEPLOY_TOKEN]');
     } finally {
@@ -628,7 +628,7 @@ describe('a pi whose bash tool another extension owns', { skip: process.platform
       await stand.registered.get('card_post')!.execute('call', { id: 'otp-key', title: 'Practice code?', body }, undefined, undefined, stand.context);
       // Before the approval, a command that reads the name stops and names the card, rather than running with it empty.
       assert.equal(await stand.run('bash', { command: 'printf %s "$practice_otp"' }), 'blocked: This command reads practice_otp, waiting on card otp-key for a practice run, so it would run without the value. It did not run.');
-      const answered = await h.owner('POST', '/v1/cards/otp-key/answer', { values: { practice_otp: 'approve' } });
+      const answered = await h.owner('POST', '/v1/cards/otp-key/answer', { version: 1, values: { practice_otp: 'approve' } });
       assert.equal(answered.status, 200, await answered.clone().text());
       const note = await until(() => stand.notes.find((m) => m.includes('otp-key')));
       const ticket = /Call card_otp with ticket (\S+) right before/.exec(note)![1]!;

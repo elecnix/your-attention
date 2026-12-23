@@ -318,7 +318,20 @@ An owner client sends the answer with `POST /v1/cards/<id>/answer {values, comme
 - `steer` or `followUp`: the matching delivery in the harness.
 - `force`: set by `POST /v1/cards/<id>/force` for an answer the model has not read.
 
-The `version` field carries the card version that the person read. The inbox answers 400 unless it lies between 1 and the card's current version. Without it, the inbox uses the current version, except for an answer to an approval, which must send it ([Approvals](#approvals)). `describeAnswer` puts each value beside its field's ID at that version, as [Field IDs](#field-ids) describes.
+The `version` field carries the card version that the person read. The inbox answers 400 unless it lies between 1 and the card's current version. Without it, the inbox uses the current version, unless the answer gives a value to a field that acts for the posting session.
+
+### An answer states the version it read
+
+A field acts for the posting session when its value is an approval, a sealed value from the `secret` widget, a grant from `secret_access`, a password or an approval for `privileged_action`, or `"approve"` for a one-time code. Each such value needs `version` beside it, and the inbox answers 400 `version is required with <field>: send the version of the card the person read` to one that doesn't. An empty field and a decline act on nothing, so they don't need it. An inbox before this rule used the current version for every field but an approval, so a client that leaves `version` out gets this 400 now where it used to get an answer.
+
+When `version` is older than the card's, the person read words the agent has since changed, and nothing acts:
+
+- An approval is not typed, and the agent reads `approved, but not sent: the card changed after you answered it: answer it again to send this` ([Approvals](#approvals)).
+- A one-time code gets 409, and no ticket is minted ([One-time codes](#one-time-codes)).
+- A `privileged_action` field gets 409 `<field>: nothing ran, because the card changed to version <n> after you read version <m>. Read it again, and answer again to run it`, and the command doesn't run, even when the card still shows the same command.
+- A `secret` or `secret_access` field gets 409 `<field>: nothing was sent, because the card changed to version <n> after you read version <m>. Read it again, and answer again to send it`. The inbox doesn't store the value, and no source releases one.
+
+A 409 refuses the whole answer, so nothing of it is stored. The inbox checks again after it writes the answer's images and a source releases its value, against the card as it is then. `describeAnswer` puts each value beside its field's ID at that version, as [Field IDs](#field-ids) describes.
 
 The inbox answers 400 with a sentence for a body that is not a JSON object, and for an object or a list where `comment`, `version`, a `revokeSecrets` entry, a remark's `quote`, `quoteEnd` or `text`, or an image's `src`, `name` or `field` takes one value.
 
@@ -908,7 +921,7 @@ The inbox takes these steps for each privileged field, inside the owner's `POST 
 
 1. A value that isn't sealed gets 400, so storage never gets a plain password.
 2. The inbox opens the value with the broker's private key, in memory. A value sealed before a restart doesn't open: the answer is 409, and the person types the password again.
-3. The inbox compares the sealed command with the card's command, character by character. When they differ, the answer is 409 and nothing runs. The message gives the position of the first character that differs, with the text around it in both commands. The inbox checks again after it writes the answer's images, against the card as it is then. The inbox also compares the sealed machine with the card's, so a revision that moves the card to another machine gets 409 rather than carrying the password there.
+3. The answer gets 409 and nothing runs when its `version` is older than the card's, as [An answer states the version it read](#an-answer-states-the-version-it-read) describes. The inbox then compares the sealed command with the card's command, character by character. When they differ, the answer is 409 and nothing runs. The message gives the position of the first character that differs, with the text around it in both commands. The inbox checks again after it writes the answer's images, against the card as it is then. The inbox also compares the sealed machine with the card's, so a revision that moves the card to another machine gets 409 rather than carrying the password there.
 4. The answer is 409 when the agent closed the card, or when this field already ran or is running. A command runs once, and a new run needs a new card. Of two answers sent at the same moment, one runs the command and the other gets 409.
 5. On its own machine, the inbox writes the audit line to the machine's system log first, tagged `your-attention` at `authpriv.notice`. It runs nothing when the log takes no line. Then it starts the command with the shell of its machine, as the user that runs the inbox. On another machine, the audit line goes to that machine's system log as [Another machine](#another-machine) describes, and the inbox opens an `ssh` connection there. It writes the password and a newline to the standard input of the process it starts, then closes it. On another machine, it writes them only after the far side has printed its mark. The password never goes in an environment variable, an argument list, a file or a log. A run that takes more than 2 minutes is stopped.
 6. In what the command printed, the inbox replaces each occurrence of the password with `[password]`, and keeps the last 64 KB.

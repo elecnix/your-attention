@@ -43,7 +43,7 @@ async function sealThrough(client: McpClient, id: string, name: string, value: s
   assert.match(JSON.stringify(posted.content), new RegExp(`Posted card ${id}`));
   const card = ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.id === id);
   const publicKey = JSON.parse(JSON.parse(new RegExp(`SecretInput\\("${name}", ("(?:[^"\\\\]|\\\\.)*")\\)`).exec(card!.body!)![1]!)) as JsonWebKey;
-  const answer = await h.owner('POST', `/v1/cards/${id}/answer`, { values: { [name]: await seal(publicKey, value) } });
+  const answer = await h.owner('POST', `/v1/cards/${id}/answer`, { version: card!.version, values: { [name]: await seal(publicKey, value) } });
   assert.equal(answer.status, 200, await answer.text());
 }
 
@@ -205,7 +205,7 @@ describe('the Claude Code channel', () => {
     // channel that this session's hooks run: the answer says commands get the value only after one has called in.
     assert.equal((await runHook(h, 'secret-post', { session_id: SESSION, tool_name: 'mcp__your-attention__card_post', tool_input: { id }, tool_response: { content: res.content } }, { env: { XDG_RUNTIME_DIR: RUNTIME } })).out, '');
     const publicKey = JSON.parse(JSON.parse(/SecretInput\("DEMO_API_KEY", ("(?:[^"\\]|\\.)*")\)/.exec(card!.body!)![1]!)) as JsonWebKey;
-    await h.owner('POST', `/v1/cards/${id}/answer`, { values: { DEMO_API_KEY: await seal(publicKey, 'demo-value-not-real') } });
+    await h.owner('POST', `/v1/cards/${id}/answer`, { version: 1, values: { DEMO_API_KEY: await seal(publicKey, 'demo-value-not-real') } });
     const note = await until(() => notes.find((n) => n.meta.card_id === id));
     assert.doesNotMatch(note.content, /demo-value-not-real/);
     assert.match(note.content, /DEMO_API_KEY: \(sealed\)/);
@@ -264,7 +264,7 @@ describe('the Claude Code channel', () => {
     // Once the person answers, the same command reads the value.
     const card = ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.id === 'cc-guard');
     const publicKey = JSON.parse(JSON.parse(/SecretInput\("GUARDED_TOKEN", ("(?:[^"\\]|\\.)*")\)/.exec(card!.body!)![1]!)) as JsonWebKey;
-    assert.equal((await h.owner('POST', '/v1/cards/cc-guard/answer', { values: { GUARDED_TOKEN: await seal(publicKey, 'guarded-value-not-real') } })).status, 200);
+    assert.equal((await h.owner('POST', '/v1/cards/cc-guard/answer', { version: 1, values: { GUARDED_TOKEN: await seal(publicKey, 'guarded-value-not-real') } })).status, 200);
     await until(() => notes.find((n) => n.meta.card_id === 'cc-guard'));
     const second = await runHook(h, 'secret-pre', { session_id: SESSION, tool_name: 'Bash', tool_input: { command: 'printf %s "$GUARDED_TOKEN"' } }, { env });
     assert.match((JSON.parse(second.out) as { hookSpecificOutput: { updatedInput?: { command: string } } }).hookSpecificOutput.updatedInput?.command ?? '', /^eval "\$\(/);
@@ -278,7 +278,7 @@ describe('the Claude Code channel', () => {
     assert.equal(((await h.stored()) as { states: Record<string, string> }).states['cc-late-key'], 'closed');
     const card = ((await h.stored()) as { cards: Card[] }).cards.find((c) => c.id === 'cc-late-key');
     const publicKey = JSON.parse(JSON.parse(/SecretInput\("LATE_API_KEY", ("(?:[^"\\]|\\.)*")\)/.exec(card!.body!)![1]!)) as JsonWebKey;
-    const answer = await h.owner('POST', '/v1/cards/cc-late-key/answer', { values: { LATE_API_KEY: await seal(publicKey, 'late-value-not-real') } });
+    const answer = await h.owner('POST', '/v1/cards/cc-late-key/answer', { version: 1, values: { LATE_API_KEY: await seal(publicKey, 'late-value-not-real') } });
     assert.equal(answer.status, 409);
     assert.match(((await answer.json()) as { error: string }).error, /this card is closed, so the inbox takes no value for this field/);
     // The session hears nothing, so nothing tells it or the person that a value arrived.

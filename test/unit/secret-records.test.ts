@@ -65,7 +65,7 @@ describe('a secret the person grants is a record', () => {
     const { inbox } = setup();
     const keys = await newSealKeys();
     await typedCard(inbox, keys);
-    await inbox.answer('c1', { values: { API_KEY: await sealValue(keys.publicKey, MARKER) }, by: owner });
+    await inbox.answer('c1', { version: 1, values: { API_KEY: await sealValue(keys.publicKey, MARKER) }, by: owner });
 
     const listed = inbox.listSecrets(owner);
     assert.equal(listed.length, 1);
@@ -100,7 +100,7 @@ describe('a secret the person grants is a record', () => {
     const { inbox } = setup();
     const keys = await newSealKeys();
     await typedCard(inbox, keys);
-    await inbox.answer('c1', { values: { API_KEY: await sealValue(keys.publicKey, MARKER) }, by: owner });
+    await inbox.answer('c1', { version: 1, values: { API_KEY: await sealValue(keys.publicKey, MARKER) }, by: owner });
     inbox.postCard({ token: 'tb', role: 'agent' }, { id: 'c9', agent: 's2', title: 'Something else' });
 
     const shown = inbox.cardDetail('c1', true);
@@ -114,11 +114,11 @@ describe('a secret the person grants is a record', () => {
     const first = await newSealKeys();
     await typedCard(inbox, first);
     const oldSealed = await sealValue(first.publicKey, 'first-value');
-    await inbox.answer('c1', { values: { API_KEY: oldSealed }, by: owner });
+    await inbox.answer('c1', { version: 1, values: { API_KEY: oldSealed }, by: owner });
     const old = inbox.listSecrets(owner)[0]!;
 
     const second = await newSealKeys();
-    await inbox.answer('c1', { values: { API_KEY: await sealValue(second.publicKey, 'second-value') }, by: owner });
+    await inbox.answer('c1', { version: 1, values: { API_KEY: await sealValue(second.publicKey, 'second-value') }, by: owner });
     const records = inbox.listSecrets(owner);
     assert.equal(records.length, 1, 'one record per agent and name');
     assert.notEqual(records[0]!.id, old.id);
@@ -132,10 +132,10 @@ describe('a secret the person grants is a record', () => {
     const keys = await newSealKeys();
     await typedCard(inbox, keys);
     const sealed = await sealValue(keys.publicKey, MARKER);
-    await inbox.answer('c1', { values: { API_KEY: sealed }, by: owner });
+    await inbox.answer('c1', { version: 1, values: { API_KEY: sealed }, by: owner });
     const before = inbox.listSecrets(owner)[0]!;
     clock.advance(60_000);
-    await inbox.answer('c1', { values: { API_KEY: sealed }, comment: 'fixed a typo', by: owner });
+    await inbox.answer('c1', { version: 1, values: { API_KEY: sealed }, comment: 'fixed a typo', by: owner });
     const after = inbox.listSecrets(owner)[0]!;
     assert.equal(after.id, before.id);
     assert.equal(after.receivedAt, before.receivedAt);
@@ -148,11 +148,11 @@ describe('taking a secret back', () => {
     const { inbox, events } = setup();
     const keys = await newSealKeys();
     await typedCard(inbox, keys);
-    await inbox.answer('c1', { values: { API_KEY: await sealValue(keys.publicKey, MARKER) }, by: owner });
+    await inbox.answer('c1', { version: 1, values: { API_KEY: await sealValue(keys.publicKey, MARKER) }, by: owner });
     const record = inbox.listSecrets(owner)[0]!;
     inbox.connect(agent, 's1', (ev) => events.push(ev));
 
-    await inbox.answer('c1', { values: {}, comment: 'no longer needed', revokeSecrets: [record.id], by: owner });
+    await inbox.answer('c1', { version: 1, values: {}, comment: 'no longer needed', revokeSecrets: [record.id], by: owner });
     const ended = inbox.listSecrets(owner)[0]!;
     assert.equal(ended.state, 'revoked');
     assert.equal(ended.endedBy, 'person');
@@ -170,7 +170,7 @@ describe('taking a secret back', () => {
     const { inbox, events } = setup();
     const keys = await newSealKeys();
     await typedCard(inbox, keys);
-    await inbox.answer('c1', { values: { API_KEY: await sealValue(keys.publicKey, MARKER) }, by: owner });
+    await inbox.answer('c1', { version: 1, values: { API_KEY: await sealValue(keys.publicKey, MARKER) }, by: owner });
     const record = inbox.listSecrets(owner)[0]!;
     inbox.forgetSecret(owner, record.id);
     assert.equal(events.length, 0, 'no stream was open');
@@ -184,7 +184,7 @@ describe('taking a secret back', () => {
     const { inbox } = setup();
     const keys = await newSealKeys();
     await typedCard(inbox, keys);
-    await inbox.answer('c1', { values: { API_KEY: await sealValue(keys.publicKey, MARKER) }, by: owner });
+    await inbox.answer('c1', { version: 1, values: { API_KEY: await sealValue(keys.publicKey, MARKER) }, by: owner });
     const record = inbox.listSecrets(owner)[0]!;
     assert.equal(inbox.forgetSecret(agent, record.id, 's1').state, 'forgotten');
     assert.equal(inbox.forgetSecret(agent, record.id, 's1').state, 'forgotten');
@@ -195,7 +195,7 @@ describe('taking a secret back', () => {
     const { inbox, clock } = setup();
     const keys = await newSealKeys();
     await typedCard(inbox, keys);
-    await inbox.answer('c1', { values: { API_KEY: await sealValue(keys.publicKey, MARKER) }, by: owner });
+    await inbox.answer('c1', { version: 1, values: { API_KEY: await sealValue(keys.publicKey, MARKER) }, by: owner });
     const record = inbox.listSecrets(owner)[0]!;
     clock.advance(TYPED_RETENTION_MS);
     const read = inbox.getSecret(agent, record.id, 's1');
@@ -208,7 +208,7 @@ describe('taking a secret back', () => {
     const { inbox, clock } = setup();
     const keys = await newSealKeys();
     await typedCard(inbox, keys);
-    await inbox.answer('c1', { values: { API_KEY: await sealValue(keys.publicKey, MARKER) }, by: owner });
+    await inbox.answer('c1', { version: 1, values: { API_KEY: await sealValue(keys.publicKey, MARKER) }, by: owner });
     const record = inbox.listSecrets(owner)[0]!;
     inbox.forgetSecret(owner, record.id);
     clock.advance(TOMBSTONE_MS - 1);
@@ -223,7 +223,7 @@ describe('taking a secret back', () => {
     const { inbox, clock } = setup();
     const keys = await newSealKeys();
     await typedCard(inbox, keys);
-    await inbox.answer('c1', { values: { API_KEY: await sealValue(keys.publicKey, MARKER) }, by: owner });
+    await inbox.answer('c1', { version: 1, values: { API_KEY: await sealValue(keys.publicKey, MARKER) }, by: owner });
     const record = inbox.listSecrets(owner)[0]!;
     clock.advance(60_000);
 
@@ -246,7 +246,7 @@ describe('a secret a source released', () => {
     const keys = await newSealKeys();
     await inbox.secretLookup(agent, { name: 'DATABASE_URL' });
     await accessCard(inbox, keys);
-    await inbox.answer('c2', { values: { DATABASE_URL: grantChoice() }, by: owner });
+    await inbox.answer('c2', { version: 1, values: { DATABASE_URL: grantChoice() }, by: owner });
     return { inbox, clock, s, keys, record: inbox.listSecrets(owner)[0]! as SecretInfo };
   }
 
@@ -277,7 +277,7 @@ describe('a secret a source released', () => {
     const typed = setup();
     const keys = await newSealKeys();
     await typedCard(typed.inbox, keys);
-    await typed.inbox.answer('c1', { values: { API_KEY: await sealValue(keys.publicKey, MARKER) }, by: owner });
+    await typed.inbox.answer('c1', { version: 1, values: { API_KEY: await sealValue(keys.publicKey, MARKER) }, by: owner });
     const own = typed.inbox.listSecrets(owner)[0]!;
     await assert.rejects(typed.inbox.openSecret(agent, own.id, { agent: 's1', publicKey: fresh.publicKey }), (e: unknown) => e instanceof InboxError && e.status === 409);
   });
@@ -287,9 +287,9 @@ describe('a secret a source released', () => {
     const keys = await newSealKeys();
     await inbox.secretLookup(agent, { name: 'DATABASE_URL' });
     await accessCard(inbox, keys);
-    await inbox.answer('c2', { values: { DATABASE_URL: grantChoice() }, by: owner });
+    await inbox.answer('c2', { version: 1, values: { DATABASE_URL: grantChoice() }, by: owner });
     assert.equal(inbox.listSecrets(owner)[0]!.state, 'live');
-    await inbox.answer('c2', { values: { DATABASE_URL: { decline: true } }, by: owner });
+    await inbox.answer('c2', { version: 1, values: { DATABASE_URL: { decline: true } }, by: owner });
     const ended = inbox.listSecrets(owner)[0]!;
     assert.equal(ended.state, 'revoked');
     assert.equal(ended.endedBy, 'person');
@@ -314,7 +314,7 @@ describe('the value appears nowhere the person or another agent can read', () =>
     const keys = await newSealKeys();
     await typedCard(inbox, keys);
     const sealed = await sealValue(keys.publicKey, MARKER);
-    await inbox.answer('c1', { values: { API_KEY: sealed }, by: owner });
+    await inbox.answer('c1', { version: 1, values: { API_KEY: sealed }, by: owner });
 
     const card = inbox.getCard('c1');
     const storedAnswer = store.get<Answer>('answers', 'c1')!;
@@ -342,9 +342,9 @@ describe('the value appears nowhere the person or another agent can read', () =>
     inbox.connect(agent, 's1', (ev) => events.push(ev));
     const keys = await newSealKeys();
     await typedCard(inbox, keys);
-    await inbox.answer('c1', { values: { API_KEY: await sealValue(keys.publicKey, MARKER) }, by: owner });
+    await inbox.answer('c1', { version: 1, values: { API_KEY: await sealValue(keys.publicKey, MARKER) }, by: owner });
     const record = inbox.listSecrets(owner)[0]!;
-    await inbox.answer('c1', { revokeSecrets: [record.id], by: owner });
+    await inbox.answer('c1', { version: 1, revokeSecrets: [record.id], by: owner });
     for (const surface of [inbox.cardDetail('c1', true), inbox.listSecrets(agent, 's1'), events]) {
       assert.doesNotMatch(JSON.stringify(surface), new RegExp(MARKER));
     }

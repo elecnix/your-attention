@@ -165,7 +165,7 @@ describe('granting a secret_access field', () => {
   it('stores the value the source sealed to the card key, which opens with the private key', async () => {
     const { inbox, keys, released } = await setup();
     inbox.postCard(agent, { id: 'a1', agent: 's1', title: 'Database?', body: accessBody(keys.publicKey) });
-    const answer = await inbox.answer('a1', { values: { DATABASE_URL: grant() } });
+    const answer = await inbox.answer('a1', { version: 1, values: { DATABASE_URL: grant() } });
     const v = answer.values['DATABASE_URL'] as AccessGrant;
     assert.deepEqual(released, [{ source: 'age', candidate: 'db-staging' }]);
     assert.equal(v.grant, 'db-staging');
@@ -178,27 +178,27 @@ describe('granting a secret_access field', () => {
   it('refuses a grant on a card that delivers to no session, before any source releases a value', async () => {
     const { inbox, keys, released } = await setup();
     inbox.postCard(agent, { id: 'a1', agent: 's1', title: 'Database?', body: accessBody(keys.publicKey), deliver: 'none' });
-    await assert.rejects(inbox.answer('a1', { values: { DATABASE_URL: grant() } }), rejects(409, /this card sends its answer to no session, so the inbox takes no value for this field/));
+    await assert.rejects(inbox.answer('a1', { version: 1, values: { DATABASE_URL: grant() } }), rejects(409, /this card sends its answer to no session, so the inbox takes no value for this field/));
     assert.deepEqual(released, [], 'the source released nothing');
     assert.equal(inbox.state().answers['a1'], undefined, 'nothing is stored');
     // A decline is no value, so it still goes.
-    const declined = await inbox.answer('a1', { values: { DATABASE_URL: { decline: true } } });
+    const declined = await inbox.answer('a1', { version: 1, values: { DATABASE_URL: { decline: true } } });
     assert.deepEqual(declined.values['DATABASE_URL'], { decline: true });
   });
 
   it('caps the ceiling at 24 hours after the answer, and refuses one already past', async () => {
     const { inbox, keys } = await setup();
     inbox.postCard(agent, { id: 'a1', agent: 's1', title: 'Database?', body: accessBody(keys.publicKey) });
-    const answer = await inbox.answer('a1', { values: { DATABASE_URL: grant(NOW + 7 * GRANT_MAX_MS) } });
+    const answer = await inbox.answer('a1', { version: 1, values: { DATABASE_URL: grant(NOW + 7 * GRANT_MAX_MS) } });
     assert.equal((answer.values['DATABASE_URL'] as AccessGrant).until, NOW + GRANT_MAX_MS);
-    await assert.rejects(inbox.answer('a1', { values: { DATABASE_URL: grant(NOW - 1) } }), rejects(400, /until/));
+    await assert.rejects(inbox.answer('a1', { version: 1, values: { DATABASE_URL: grant(NOW - 1) } }), rejects(400, /until/));
   });
 
   it('refuses a candidate the card does not list, and releases nothing', async () => {
     const { inbox, keys, released } = await setup({ 'db-staging': 'x', 'db-prod': 'y' });
     inbox.postCard(agent, { id: 'a1', agent: 's1', title: 'Database?', body: accessBody(keys.publicKey) });
-    await assert.rejects(inbox.answer('a1', { values: { DATABASE_URL: { ...grant(), grant: 'db-prod' } } }), rejects(400, /not one the card offers/));
-    await assert.rejects(inbox.answer('a1', { values: { DATABASE_URL: { ...grant(), instance: 'other' } } }), rejects(400, /not one the card offers/));
+    await assert.rejects(inbox.answer('a1', { version: 1, values: { DATABASE_URL: { ...grant(), grant: 'db-prod' } } }), rejects(400, /not one the card offers/));
+    await assert.rejects(inbox.answer('a1', { version: 1, values: { DATABASE_URL: { ...grant(), instance: 'other' } } }), rejects(400, /not one the card offers/));
     assert.deepEqual(released, []);
     assert.equal(inbox.cardDetail('a1', true).answer, undefined);
   });
@@ -206,7 +206,7 @@ describe('granting a secret_access field', () => {
   it('fails the whole answer with 502 and the source sentence when the source refuses', async () => {
     const { inbox, keys } = await setup({});
     inbox.postCard(agent, { id: 'a1', agent: 's1', title: 'Database?', body: accessBody(keys.publicKey) });
-    await assert.rejects(inbox.answer('a1', { values: { DATABASE_URL: grant(), note: 'go' } }), rejects(502, /the item is gone from the folder/));
+    await assert.rejects(inbox.answer('a1', { version: 1, values: { DATABASE_URL: grant(), note: 'go' } }), rejects(502, /the item is gone from the folder/));
     assert.equal(inbox.cardDetail('a1', true).answer, undefined);
   });
 
@@ -217,18 +217,18 @@ describe('granting a secret_access field', () => {
     const store = new MemoryStorage();
     const inbox = new Inbox(store, () => NOW);
     store.put('cards', 'a1', card);
-    await assert.rejects(inbox.answer('a1', { values: { DATABASE_URL: grant() } }), rejects(502, /no secret sources/));
+    await assert.rejects(inbox.answer('a1', { version: 1, values: { DATABASE_URL: grant() } }), rejects(502, /no secret sources/));
   });
 
   it('stores a decline as is, with no value and no grant, and an untouched field reads as declined', async () => {
     const { inbox, keys, released } = await setup();
     inbox.postCard(agent, { id: 'a1', agent: 's1', title: 'Database?', body: accessBody(keys.publicKey) });
-    const answer = await inbox.answer('a1', { values: { DATABASE_URL: { decline: true } } });
+    const answer = await inbox.answer('a1', { version: 1, values: { DATABASE_URL: { decline: true } } });
     assert.deepEqual(answer.values['DATABASE_URL'], { decline: true });
     assert.deepEqual(released, []);
     const card = inbox.getCard('a1');
     assert.equal(describeAnswer(card, answer), 'DATABASE_URL: declined');
-    const untouched = await inbox.answer('a1', { values: {} });
+    const untouched = await inbox.answer('a1', { version: 1, values: {} });
     assert.equal(untouched.values['DATABASE_URL'], undefined);
     assert.equal(describeAnswer(card, untouched), 'DATABASE_URL: declined');
   });
@@ -237,17 +237,17 @@ describe('granting a secret_access field', () => {
     const { inbox, keys, released } = await setup();
     inbox.postCard(agent, { id: 'a1', agent: 's1', title: 'Database?', body: accessBody(keys.publicKey) });
     const typed = await sealValue(keys.publicKey, 'typed-not-real');
-    const answer = await inbox.answer('a1', { values: { DATABASE_URL: typed } });
+    const answer = await inbox.answer('a1', { version: 1, values: { DATABASE_URL: typed } });
     assert.deepEqual(answer.values['DATABASE_URL'], typed);
     assert.deepEqual(released, []);
-    await assert.rejects(inbox.answer('a1', { values: { DATABASE_URL: 'postgres://plain' } }), rejects(400, /DATABASE_URL/));
-    await assert.rejects(inbox.answer('a1', { values: { DATABASE_URL: { grant: 'db-staging' } } }), rejects(400, /DATABASE_URL/));
+    await assert.rejects(inbox.answer('a1', { version: 1, values: { DATABASE_URL: 'postgres://plain' } }), rejects(400, /DATABASE_URL/));
+    await assert.rejects(inbox.answer('a1', { version: 1, values: { DATABASE_URL: { grant: 'db-staging' } } }), rejects(400, /DATABASE_URL/));
   });
 
   it('tells the agent the case and the ceiling, never a value', async () => {
     const { inbox, keys } = await setup();
     inbox.postCard(agent, { id: 'a1', agent: 's1', title: 'Database?', body: accessBody(keys.publicKey) });
-    const answer = await inbox.answer('a1', { values: { DATABASE_URL: grant() } });
+    const answer = await inbox.answer('a1', { version: 1, values: { DATABASE_URL: grant() } });
     const v = answer.values['DATABASE_URL'] as AccessGrant;
     const text = describeAnswer(inbox.getCard('a1'), answer);
     assert.equal(text, `DATABASE_URL: granted (case ${v.case}, until ${new Date(v.until).toISOString()})`);
@@ -257,7 +257,7 @@ describe('granting a secret_access field', () => {
   it('writes the grant line without a deadline when the value has no epoch-millisecond until, and keeps the rest of the answer', async () => {
     const { inbox, keys } = await setup();
     inbox.postCard(agent, { id: 'a1', agent: 's1', title: 'Database?', body: accessBody(keys.publicKey) });
-    const answer = await inbox.answer('a1', { values: { DATABASE_URL: grant() } });
+    const answer = await inbox.answer('a1', { version: 1, values: { DATABASE_URL: grant() } });
     const card = inbox.getCard('a1');
     for (const until of [undefined, '2026-11-27T18:30:00Z', Number.NaN]) {
       const odd = { ...answer, values: { ...answer.values, DATABASE_URL: { ...(answer.values['DATABASE_URL'] as AccessGrant), until } } };
@@ -275,11 +275,11 @@ describe('granting a secret_access field', () => {
     const hooks: { hook?: string; answer?: Answer }[] = [];
     inbox.connectExtension(extension, { name: 'watch', hooks: ['answer.saved'] }, (ev) => hooks.push(ev as never));
     const sub = inbox.subscribe(agent, { agent: 's1', kind: 'system', title: 'Subscribe', system: { type: 'subscribe', webhook: { url: 'https://example.com/hooks/abc', headers: {} }, events: ['answer'] } } as NewCard);
-    await inbox.answer(sub.card.id, { values: { choice: 'approve' } });
+    await inbox.answer(sub.card.id, { version: 1, values: { choice: 'approve' } });
     const heard: AgentEvent[] = [];
     inbox.connect(agent, 's1', (ev) => heard.push(ev));
     inbox.postCard(agent, { id: 'a1', agent: 's1', title: 'Database?', body: accessBody(keys.publicKey) });
-    await inbox.answer('a1', { values: { DATABASE_URL: grant(), note: 'n' } });
+    await inbox.answer('a1', { version: 1, values: { DATABASE_URL: grant(), note: 'n' } });
     while (inbox.deliveries.size) await Promise.all([...inbox.deliveries]);
     const hook = hooks.find((e) => e.hook === 'answer.saved');
     assert.deepEqual(hook?.answer?.values, { note: 'n' });
@@ -308,7 +308,7 @@ describe('granting a secret_access field', () => {
   it('answers 502 with the source sentence on the answer route', async () => {
     const { inbox, keys } = await setup({});
     inbox.postCard(agent, { id: 'a1', agent: 's1', title: 'Database?', body: accessBody(keys.publicKey) });
-    const res = await call(inbox, 'owner', 'POST', '/v1/cards/a1/answer', { values: { DATABASE_URL: grant() } });
+    const res = await call(inbox, 'owner', 'POST', '/v1/cards/a1/answer', { version: 1, values: { DATABASE_URL: grant() } });
     assert.equal(res.status, 502);
     assert.match(((await res.json()) as { error: string }).error, /the item is gone from the folder/);
   });
@@ -320,7 +320,7 @@ describe('revoking a grant', () => {
     s.inbox.postCard(agent, { id: 'a1', agent: 's1', title: 'Database?', body: accessBody(s.keys.publicKey) });
     const heard: AgentEvent[] = [];
     s.inbox.connect(agent, 's1', (ev) => heard.push(ev));
-    const answer = await s.inbox.answer('a1', { values: { DATABASE_URL: grant() } });
+    const answer = await s.inbox.answer('a1', { version: 1, values: { DATABASE_URL: grant() } });
     return { ...s, heard, granted: answer.values['DATABASE_URL'] as AccessGrant };
   }
 
@@ -347,7 +347,7 @@ describe('revoking a grant', () => {
     const { inbox } = await setup();
     const keys = await newSealKeys();
     inbox.postCard(agent, { id: 'a2', agent: 's2', title: 'Database?', body: accessBody(keys.publicKey) });
-    const answer = await inbox.answer('a2', { values: { DATABASE_URL: grant() } });
+    const answer = await inbox.answer('a2', { version: 1, values: { DATABASE_URL: grant() } });
     const g = answer.values['DATABASE_URL'] as AccessGrant;
     inbox.revokeGrant(owner, 'a2', 'DATABASE_URL');
     const heard: AgentEvent[] = [];
@@ -412,7 +412,7 @@ describe('a secret_access grant in the session', () => {
       const secrets = new SecretRequests(() => NOW);
       const ctx = { inbox: client, secrets, agent: 's1', origin: async () => undefined, arrival: 'later' };
       await runTool(ctx, 'card_post', { id: 'a1', title: 'Database?', body: 'root = Card([db])\ndb = widget secret_access {"name": "DATABASE_URL", "query": {"name": "DATABASE_URL"}}' });
-      const answer = await inbox.answer('a1', { values: { DATABASE_URL: grant() } });
+      const answer = await inbox.answer('a1', { version: 1, values: { DATABASE_URL: grant() } });
       const said = await secrets.receive(inbox.getCard('a1'), answer);
       const g = answer.values['DATABASE_URL'] as AccessGrant;
       assert.match(said, new RegExp(g.case));

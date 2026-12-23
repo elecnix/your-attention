@@ -45,7 +45,7 @@ function keyOf(body: string): JsonWebKey {
 async function granted(s: ReturnType<typeof setup>) {
   await runTool(s.ctx, 'card_post', { id: 'k1', title: 'OpenRouter key?', body: `root = Card([field])\nfield = widget secret ${JSON.stringify({ name: NAME, purpose: 'the eval runs' })}` });
   const card = s.inbox.getCard('k1');
-  const answer = await s.inbox.answer('k1', { values: { [NAME]: await sealValue(keyOf(card.body!), 'sk-test-value') } });
+  const answer = await s.inbox.answer('k1', { version: 1, values: { [NAME]: await sealValue(keyOf(card.body!), 'sk-test-value') } });
   return { card, text: await s.secrets.receive(card, answer) };
 }
 
@@ -97,7 +97,7 @@ describe('a value the person typed on a secret card', () => {
     const { body } = s.inbox.getCard('k0');
     s.inbox.postCard(agent, { id: 'k1', agent: AGENT, title: 'OpenRouter key?', body, secretMaxAge: 48 * HOUR } as NewCard);
     assert.equal(s.inbox.getCard('k1').secretMaxAge, GRANT_MAX_MS);
-    await s.inbox.answer('k1', { values: { [NAME]: await sealValue(keyOf(body!), 'sk-test-value') } });
+    await s.inbox.answer('k1', { version: 1, values: { [NAME]: await sealValue(keyOf(body!), 'sk-test-value') } });
     assert.equal(s.inbox.listSecrets(agent, AGENT).find((r) => r.card === 'k1')!.expiresAt, T0 + GRANT_MAX_MS, 'the inbox caps it');
   });
 
@@ -124,7 +124,7 @@ describe('a value the person typed on a secret card', () => {
     await granted(s);
     await runTool(s.ctx, 'card_post', { id: 'k2', title: 'OpenRouter key again?', body: `root = Card([field])\nfield = widget secret ${JSON.stringify({ name: NAME })}` });
     const second = s.inbox.getCard('k2');
-    await s.secrets.receive(second, await s.inbox.answer('k2', { values: { [NAME]: await sealValue(keyOf(second.body!), 'sk-second') } }));
+    await s.secrets.receive(second, await s.inbox.answer('k2', { version: 1, values: { [NAME]: await sealValue(keyOf(second.body!), 'sk-second') } }));
     await runTool(s.ctx, 'secret_revoke', { name: NAME });
     assert.deepEqual(s.inbox.listSecrets(agent, AGENT).filter((r) => r.name === NAME && r.state === 'live').map((r) => r.card), []);
   });

@@ -145,10 +145,10 @@ describe('the inbox with several machines', () => {
 
     const cmd = '/usr/bin/systemctl restart nginx';
     inbox.postCard(agent, { id: 'w', agent: 's', title: 'Run?', body: body(cmd, 'web1') });
-    await inbox.answer('w', { values: { run_it: await sealValue(key.publicKey, JSON.stringify({ command: cmd, machine: 'web1', password: PASSWORD })) }, by: owner });
+    await inbox.answer('w', { version: 1, values: { run_it: await sealValue(key.publicKey, JSON.stringify({ command: cmd, machine: 'web1', password: PASSWORD })) }, by: owner });
     inbox.postCard(agent, { id: 'n', agent: 's', title: 'Run?', body: body(cmd, 'nas') });
-    await assert.rejects(inbox.answer('n', { values: { run_it: await sealValue(key.publicKey, JSON.stringify({ command: cmd, machine: 'nas', password: PASSWORD })) }, by: owner }), rejects(400, /nas takes an approval, not a password/));
-    await inbox.answer('n', { values: { run_it: await sealValue(key.publicKey, JSON.stringify({ command: cmd, machine: 'nas', password: '', approve: true })) }, by: owner });
+    await assert.rejects(inbox.answer('n', { version: 1, values: { run_it: await sealValue(key.publicKey, JSON.stringify({ command: cmd, machine: 'nas', password: PASSWORD })) }, by: owner }), rejects(400, /nas takes an approval, not a password/));
+    await inbox.answer('n', { version: 1, values: { run_it: await sealValue(key.publicKey, JSON.stringify({ command: cmd, machine: 'nas', password: '', approve: true })) }, by: owner });
     assert.deepEqual(calls, [`web1: ${cmd} with a password`, `nas: ${cmd} with none`]);
   });
 

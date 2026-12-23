@@ -141,6 +141,32 @@ function candidateKey(c: Candidate): string {
 }
 
 /** A secret_access answer that declines. */
+/** The fields outside the capabilities whose value acts for the posting session: a sealed value or a grant it opens,
+ * a command that runs, and a one-time code it redeems. */
+function sealedActing(card: Card): string[] {
+  return [...sealedFields(card), ...(card.privileged ?? []), ...(card.otp ?? [])];
+}
+
+/** Whether an answer gives `field` a value that acts. An empty field and a decline act on nothing. */
+function acting(values: Record<string, unknown> | undefined, field: string): boolean {
+  const v = values && Object.hasOwn(values, field) ? values[field] : undefined;
+  return v !== undefined && v !== null && v !== '' && v !== 'decline' && !isDecline(v);
+}
+
+/** Refuse, before anything acts, a sealed value, a grant or a command that answers a version the card has left. The
+ * person read other words, so nothing is sent or run. A one-time code refuses in `decideOtp`, and an approval records
+ * that the card changed. */
+function refuseStale(card: Card, values: Record<string, unknown> | undefined, version: number): void {
+  if (version === card.version) return;
+  const why = `the card changed to version ${card.version} after you read version ${version}`;
+  for (const field of card.privileged ?? []) {
+    if (acting(values, field)) throw new InboxError(409, `${field}: nothing ran, because ${why}. Read it again, and answer again to run it`);
+  }
+  for (const field of sealedFields(card)) {
+    if (acting(values, field)) throw new InboxError(409, `${field}: nothing was sent, because ${why}. Read it again, and answer again to send it`);
+  }
+}
+
 function isDecline(v: unknown): v is { decline: true } {
   return !!v && typeof v === 'object' && (v as Record<string, unknown>)['decline'] === true;
 }
@@ -3665,9 +3691,11 @@ export class Inbox {
     if (!Number.isInteger(version) || version < 1 || version > posted.version) throw new InboxError(400, `version must be a version the card had, from 1 to ${posted.version}`);
     // An answer to a field that acts says which version the person read, so it never acts on a card they did not see.
     if (input.version === undefined || input.version === null) {
-      const acts = this.capabilities.flatMap((c) => c.fields(posted)).find((f) => Object.hasOwn(input.values ?? {}, f));
+      const acts = this.capabilities.flatMap((c) => c.fields(posted)).find((f) => Object.hasOwn(input.values ?? {}, f))
+        ?? sealedActing(posted).find((f) => acting(input.values, f));
       if (acts) throw new InboxError(400, `version is required with ${acts}: send the version of the card the person read`);
     }
+    refuseStale(posted, input.values, version);
     const delivery = input.delivery ?? 'default';
     if (!DELIVERIES.has(delivery)) throw new InboxError(400, 'unknown delivery');
     // The person unchecks a secret on the card and sends the answer. The ids are checked now, and the revokes run only
@@ -3767,6 +3795,13 @@ export class Inbox {
     // heard of, so an answer after one is not. A system card applies its answer itself, so it has no late answer.
     const late: LateAnswer | undefined = !handOver && agentClosed(card) && card.closed
       ? { kind: card.closed.kind, outcome: card.closed.outcome, at: card.closed.at } : undefined;
+    // The agent may have revised the card while the files were written or a source released its value.
+    try {
+      refuseStale(card, input.values, version);
+    } catch (e) {
+      await refund();
+      throw e;
+    }
     // Each approved command runs now, against the card as it is after the files were written, and only its output stays.
     if (runs.length) {
       try {

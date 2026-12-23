@@ -135,14 +135,14 @@ describe('the secret widget', () => {
     const inbox = new Inbox(new MemoryStorage());
     const { keys, body } = await secretBody();
     inbox.postCard(agent, { id: 'k1', agent: 's1', title: 'Key?', body });
-    await assert.rejects(inbox.answer('k1', { values: { API_KEY: 'plain' } }), /API_KEY takes only a sealed value/);
+    await assert.rejects(inbox.answer('k1', { version: 1, values: { API_KEY: 'plain' } }), /API_KEY takes only a sealed value/);
     const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
-    await assert.rejects(inbox.answer('k1', { values: {}, images: [{ src: png, name: 'k.png', field: 'API_KEY' }] }), /API_KEY takes no images/);
+    await assert.rejects(inbox.answer('k1', { version: 1, values: {}, images: [{ src: png, name: 'k.png', field: 'API_KEY' }] }), /API_KEY takes no images/);
     const sealed = await seal(keys.publicKey, 'value');
-    const a = await inbox.answer('k1', { values: { API_KEY: sealed, other: 'fine' } });
+    const a = await inbox.answer('k1', { version: 1, values: { API_KEY: sealed, other: 'fine' } });
     assert.ok(isSealed(a.values['API_KEY']));
     assert.equal(inbox.search(sealed.data.slice(0, 12)).results.length, 0, 'a sealed value stays out of search');
-    const declined = await inbox.answer('k1', { values: { API_KEY: '' }, comment: 'Use the staging key instead.' });
+    const declined = await inbox.answer('k1', { version: 1, values: { API_KEY: '' }, comment: 'Use the staging key instead.' });
     assert.equal(declined.values['API_KEY'], undefined, 'an empty field declines, and the inbox keeps nothing for it');
   });
 
@@ -150,7 +150,7 @@ describe('the secret widget', () => {
     const inbox = new Inbox(new MemoryStorage());
     const { body } = await secretBody('constructor');
     inbox.postCard(agent, { id: 'k2', agent: 's1', title: 'Key?', body });
-    const a = await inbox.answer('k2', { values: {}, comment: 'Not now.' });
+    const a = await inbox.answer('k2', { version: 1, values: {}, comment: 'Not now.' });
     assert.equal(Object.hasOwn(a.values, 'constructor'), false);
   });
 
@@ -158,7 +158,7 @@ describe('the secret widget', () => {
     const inbox = new Inbox(new MemoryStorage());
     const { body } = await secretBody();
     inbox.postCard(agent, { id: 'k3', agent: 's1', title: 'Key?', body });
-    await assert.rejects(inbox.answer('k3', { values: {}, images: {} as never }), (e: Error & { status?: number }) => e.status === 400 && /images must be a list/.test(e.message));
+    await assert.rejects(inbox.answer('k3', { version: 1, values: {}, images: {} as never }), (e: Error & { status?: number }) => e.status === 400 && /images must be a list/.test(e.message));
   });
 
   it('keeps a secret field out of a dismissal\'s draft', async () => {
@@ -175,7 +175,7 @@ describe('the secret widget', () => {
     inbox.connectExtension({ token: 'te', role: 'extension' }, { name: 'watch', hooks: ['answer.saved'] }, (ev) => seen.push(ev));
     const { keys, body } = await secretBody();
     inbox.postCard(owner, { id: 'k1', agent: 's1', title: 'Key?', body });
-    await inbox.answer('k1', { values: { API_KEY: await seal(keys.publicKey, 'v'), note: 'n' } });
+    await inbox.answer('k1', { version: 1, values: { API_KEY: await seal(keys.publicKey, 'v'), note: 'n' } });
     const ev = seen.find((e) => (e as { hook?: string }).hook === 'answer.saved') as { answer: { values: Record<string, unknown> } } | undefined;
     assert.deepEqual(ev?.answer.values, { note: 'n' });
   });
@@ -186,8 +186,8 @@ describe('the secret widget', () => {
     inbox.connectExtension({ token: 'te', role: 'extension' }, { name: 'watch', hooks: ['answer.saved'] }, (ev) => seen.push(ev as never));
     const { keys, body } = await secretBody();
     inbox.postCard(owner, { id: 'k1', agent: 's1', title: 'Key?', body });
-    await inbox.answer('k1', { values: { API_KEY: await seal(keys.publicKey, 'v'), note: 'first' } });
-    await inbox.answer('k1', { values: { note: 'second' } });
+    await inbox.answer('k1', { version: 1, values: { API_KEY: await seal(keys.publicKey, 'v'), note: 'first' } });
+    await inbox.answer('k1', { version: 1, values: { note: 'second' } });
     const last = seen.filter((e) => e.hook === 'answer.saved').at(-1);
     assert.deepEqual(last?.answer?.previous.map((p) => p.values), [{ note: 'first' }]);
     assert.doesNotMatch(JSON.stringify(last?.answer), /A256GCM/);
@@ -201,14 +201,14 @@ describe('the secret widget', () => {
     const heard: AgentEvent[] = [];
     inbox.connect(agent, 's1', (ev) => heard.push(ev));
     await assert.rejects(
-      inbox.answer('nobody-hears', { values: { OLLAMA_API_KEY: await seal(keys.publicKey, 'sk-not-real') } }),
+      inbox.answer('nobody-hears', { version: 1, values: { OLLAMA_API_KEY: await seal(keys.publicKey, 'sk-not-real') } }),
       (e: Error & { status?: number }) => e.status === 409 && /^OLLAMA_API_KEY: this card sends its answer to no session, so the inbox takes no value for this field\. Ask the agent to post a card that waits for an answer\.$/.test(e.message),
     );
     assert.equal(inbox.state().answers['nobody-hears'], undefined, 'nothing is stored');
     assert.deepEqual(inbox.listSecrets(owner), [], 'no record of a value nobody could open');
     assert.deepEqual(heard.filter((e) => e.type === 'answer'), []);
     // An empty field declines, so the person still answers the card, and the inbox keeps that answer.
-    const empty = await inbox.answer('nobody-hears', { values: { OLLAMA_API_KEY: '' } });
+    const empty = await inbox.answer('nobody-hears', { version: 1, values: { OLLAMA_API_KEY: '' } });
     assert.deepEqual(empty.values, {});
   });
 
@@ -239,7 +239,7 @@ describe('the integration side of the secret widget', () => {
     const card = inbox.getCard('k1');
     assert.deepEqual(card.secrets, ['DEMO_KEY']);
     const publicKey = JSON.parse(/SecretInput\("DEMO_KEY", ("(?:[^"\\]|\\.)*")\)/.exec(card.body ?? '')![1]!);
-    const answer = await inbox.answer('k1', { values: { DEMO_KEY: await seal(JSON.parse(publicKey), 'demo-value-not-real') } });
+    const answer = await inbox.answer('k1', { version: 1, values: { DEMO_KEY: await seal(JSON.parse(publicKey), 'demo-value-not-real') } });
     const text = await secrets.receive(card, answer);
     assert.doesNotMatch(text, /demo-value-not-real/);
     assert.doesNotMatch(text, new RegExp(home.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'the model gets no path');
@@ -249,7 +249,7 @@ describe('the integration side of the secret widget', () => {
     assert.deepEqual(secrets.env('s1'), { DEMO_KEY: 'demo-value-not-real' });
     now += 8 * 60 * 60_000;
     assert.deepEqual(secrets.env('s1'), {}, 'the max age has passed');
-    const empty = await inbox.answer('k1', { values: {}, comment: 'Not now.' });
+    const empty = await inbox.answer('k1', { version: 1, values: {}, comment: 'Not now.' });
     assert.match(await secrets.receive(card, empty), /did not send DEMO_KEY/);
   });
 
@@ -261,7 +261,7 @@ describe('the integration side of the secret widget', () => {
       await runTool(ctx, 'card_post', { id, title: 'Key?', body: 'root = Card([key])\nkey = widget secret {"name": "SAME_KEY"}' });
       const card = inbox.getCard(id);
       const publicKey = JSON.parse(JSON.parse(/SecretInput\("SAME_KEY", ("(?:[^"\\]|\\.)*")\)/.exec(card.body ?? '')![1]!));
-      const answer = await inbox.answer(id, { values: { SAME_KEY: await seal(publicKey, value) } });
+      const answer = await inbox.answer(id, { version: 1, values: { SAME_KEY: await seal(publicKey, value) } });
       await secrets.receive(card, answer);
     }
     assert.deepEqual(secrets.env('s2'), { SAME_KEY: 'second-not-real' });
