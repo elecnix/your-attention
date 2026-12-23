@@ -94,6 +94,25 @@ test('Edit and Remove change a waiting remark, and Escape keeps the typed text f
   await expect(list(page)).toContainText('First, changed.');
 });
 
+test('Edit moves from one remark to the next with that remark\'s own words, and a removal above keeps what was typed', async ({ page }) => {
+  await htmlCard(page, PAGE);
+  await remark(page, '#a', 'First.');
+  await remark(page, '#b', 'Second.');
+  const edit = (quote: string) => page.getByRole('button', { name: `Edit the comment on "${quote}"` });
+  // The keyboard presses Edit, so no click outside closes the form that is open.
+  await edit('Start with three regions on Monday.').press('Enter');
+  await expect(list(page).getByRole('textbox')).toHaveValue('First.');
+  await edit('Then add the other nine.').press('Enter');
+  await expect(list(page).getByRole('textbox')).toHaveValue('Second.');
+  await list(page).getByRole('textbox').fill('Second, changed.');
+  await expect(edit('Start with three regions on Monday.')).toBeDisabled();
+  await page.getByRole('button', { name: 'Remove the comment on "Start with three regions on Monday."' }).click();
+  await expect(list(page)).toHaveCount(1);
+  await expect(list(page).getByRole('textbox')).toHaveValue('Second, changed.');
+  await page.getByRole('button', { name: 'Save comment' }).click();
+  await expect(list(page).locator('.anchor-text')).toHaveText('Second, changed.');
+});
+
 test('one answer lists the remarks on the text, the HTML page and an attachment in card order, and each says where it is', async ({ page }) => {
   const md = { src: `data:text/markdown;base64,${Buffer.from('# Costs\n\nNine regions cost more.').toString('base64')}`, name: 'costs.md' };
   const card = await htmlCard(page, PAGE, { attachments: [md] });
