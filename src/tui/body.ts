@@ -7,7 +7,7 @@ import { CEILINGS, DEFAULT_CEILING, accessCandidates, candidateDetail, candidate
 import { Doc, type Span } from './doc.ts';
 import { editKey, editPaste, editRows, cursorPos, indexAt, type EditState } from './edit.ts';
 import type { KeyEvent } from './input.ts';
-import { codeBlock, diagram, inlineSpans, markdown, table, type MdContext } from './md.ts';
+import { codeBlock, diagram, fileDiff, inlineSpans, markdown, table, type MdContext } from './md.ts';
 import type { Style } from './screen.ts';
 import { sanitize, textWidth } from './text.ts';
 import type { Theme } from './theme.ts';
@@ -246,6 +246,9 @@ export class BodyRenderer {
       }
       case 'Mermaid':
         diagram(doc, str(p['source']), this.pad(), this.ctx.theme);
+        return;
+      case 'FileDiff':
+        fileDiff(doc, { file: str(p['file']), before: str(p['before']), after: str(p['after']), patch: str(p['patch']) }, this.pad(), this.ctx.theme);
         return;
       case 'CodeBlock':
         codeBlock(doc, str(p['codeString']), this.pad(), this.ctx.theme);

@@ -193,6 +193,8 @@ function cardText(box, within = null) {
       if (s[i] === '\n' && code) { space = '\n'; continue; }
       if (/\s/.test(s[i])) { if (!space) space = ' '; continue; }
       let gap = space;
+      // In a diff, a removed word runs into the word that replaced it, so the quote keeps them apart.
+      if (!gap && text && el.closest('.diff-text ins') && i === 0 && el.closest('ins').previousSibling?.nodeName === 'DEL') gap = ' → ';
       if (block && here !== block) {
         // Two cells of one row stay on one line, a cell's own paragraphs stay on its line, and any other block starts one.
         gap = cell && inCell && cell !== inCell && cell.parentElement === inCell.parentElement ? ' | ' : cell && cell === inCell ? ' ' : '\n';

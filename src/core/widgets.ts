@@ -20,6 +20,15 @@ export const BUILTIN_WIDGETS: Template[] = [{
     at: 0,
   }],
 }, {
+  name: 'file-diff',
+  builtin: true,
+  versions: [{
+    version: 1,
+    source: 'root = FileDiff({{file}}, {{before}}, {{after}}, {{patch}})',
+    when: 'A file diff with the changed words colored inside each line, such as an edited paragraph, a config change or the diff of a commit. For one file, give its two texts: `edit = widget file-diff {"file": "docs/setup.md", "before": "...", "after": "..."}`. For several files, or when you have a diff already, give the output of `git diff` in `patch`: `edit = widget file-diff {"patch": "diff --git a/..."}`. The person picks the layout, inline or side by side. In card text, a ```diff block draws the same diff.',
+    at: 0,
+  }],
+}, {
   name: 'secret',
   builtin: true,
   versions: [{

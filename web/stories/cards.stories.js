@@ -315,6 +315,14 @@ export const SecretAccessRevised = {
   },
 };
 
+// The file-diff widget: an edited document, and a patch of several files with a binary one. Invented text.
+const DIFF_BEFORE = '# Pickup\n\nOrders are ready after 10 am. Bring the confirmation email with you.\n\nAsk at the counter.\n';
+const DIFF_AFTER = '# Pickup\n\nOrders are ready after 9 am. Bring your order number.\n\nAsk at the counter.\nSaturday, 9 am to 1 pm.\n';
+const DIFF_PATCH = 'diff --git a/shop.yaml b/shop.yaml\n--- a/shop.yaml\n+++ b/shop.yaml\n@@ -3,3 +3,3 @@ pickup:\n   opens: "08:00"\n-  ready_after: "10:00"\n+  ready_after: "09:00"\n   closes: "18:00"\ndiff --git a/label.png b/label.png\nBinary files a/label.png and b/label.png differ\n';
+export const FileDiffs = {
+  render: () => mount(view(card({ body: expandWidgets(`root = Card([one, two])\none = widget file-diff ${JSON.stringify({ file: 'docs/pickup.md', before: DIFF_BEFORE, after: DIFF_AFTER })}\ntwo = widget file-diff ${JSON.stringify({ patch: DIFF_PATCH })}`, (name) => ({ name, version: 1, source: BUILTIN_WIDGETS.find((w) => w.name === name).versions[0].source })).body }))),
+};
+
 // Prose and widgets in one sequence: a body draws its statements in the order it places them, so a saved widget sits
 // between two paragraphs, a table between two more, and a form before the prose that closes the card. A body's prose
 // draws the Markdown the card's text draws, with a card link, a diagram and a Copy button.

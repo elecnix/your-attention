@@ -10,6 +10,8 @@ export function extendLibrary(base, draw = {}) {
   // the Image sits, uncropped, and the width is a number of CSS pixels the column still caps.
   const imageProps = Image.props.extend({ width: Slider.props.shape.step });
   const mermaidProps = FormControl.props.pick({}).extend({ source: CodeBlock.props.shape.codeString });
+  const text = CodeBlock.props.shape.codeString;
+  const fileDiffProps = FormControl.props.pick({}).extend({ file: text, before: text, after: text, patch: text });
   const secretInputProps = Input.props.pick({ name: true }).extend({ publicKey: Input.props.shape.name });
   const secretAccessProps = secretInputProps.extend({ candidates: Input.props.shape.name });
   const privilegedActionProps = Input.props.pick({ name: true }).extend({ command: Input.props.shape.name, machine: Input.props.shape.name, changes: Input.props.shape.name });
@@ -23,6 +25,9 @@ export function extendLibrary(base, draw = {}) {
     }, {
       component: { name: 'Mermaid', props: mermaidProps, ref: mermaidProps, description: 'A diagram drawn from Mermaid source.', component: draw.Mermaid ?? nothing },
       // Wherever a CodeBlock can go.
+      slots: ['Card.children', 'SectionItem.content', 'TabItem.content', 'AccordionItem.content', 'Carousel.children'],
+    }, {
+      component: { name: 'FileDiff', props: fileDiffProps, ref: fileDiffProps, description: 'A file diff with the changed words marked inside each line, from the text before and after or from a unified patch.', component: draw.FileDiff ?? nothing },
       slots: ['Card.children', 'SectionItem.content', 'TabItem.content', 'AccordionItem.content', 'Carousel.children'],
     }, {
       component: { name: 'SecretInput', props: secretInputProps, ref: secretInputProps, description: 'A secret field: the page seals the value with the public key, a JSON Web Key as text.', component: draw.SecretInput ?? nothing },

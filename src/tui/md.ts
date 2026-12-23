@@ -1,5 +1,6 @@
 // Card text as Markdown in the terminal. The page's own renderer, web/markdown.js, reads the Markdown, so both show
 // the same subset the same way; this file draws its elements as styled lines.
+import { filesOf, type DiffRow } from '../../web/diff.js';
 import { SESSION_LINK, renderInline, renderMarkdown } from '../../web/markdown.js';
 import { Doc, lineWidth, wrapSpans, type Line, type Span } from './doc.ts';
 import { editRows } from './edit.ts';
@@ -35,6 +36,7 @@ function cardLinkOpts(ctx: MdContext) {
   return {
     cardLink: (id: string) => h('cardlink', { id }, ctx.cardTitle?.(id) ?? id),
     diagram: (source: string) => h('diagram', { source }),
+    diff: (patch: string) => h('diff', { patch }),
     breaks: true,
   };
 }
@@ -90,7 +92,7 @@ export function markdown(doc: Doc, text: string, ctx: MdContext, indent = 0, bas
 }
 
 /** The elements the renderer makes a block of, as against inline text. */
-const BLOCKS = /^(h[1-6]|p|ul|ol|blockquote|diagram|div|pre|table)$/;
+const BLOCKS = /^(h[1-6]|p|ul|ol|blockquote|diagram|diff|div|pre|table)$/;
 
 function block(doc: Doc, b: MdNode, ctx: MdContext, pad: Span[], width: number, base: Style, s: Theme['s'], g: Theme['g'], depth = 0): void {
   const kids = (n: MdNode, style: Style = base) => spansOf(n.children, ctx, style);
@@ -118,6 +120,7 @@ function block(doc: Doc, b: MdNode, ctx: MdContext, pad: Span[], width: number, 
     return;
   }
   if (b.type === 'diagram') { diagram(doc, String(b.props['source'] ?? ''), pad, ctx.theme); return; }
+  if (b.type === 'diff') { fileDiff(doc, { patch: String(b.props['patch'] ?? '') }, pad, ctx.theme); return; }
   // A fenced block comes with the page's Copy button around it. The terminal draws only its code.
   if (b.type === 'div' && b.props['className'] === 'code-block') {
     const pre = b.children.find((c): c is MdNode => typeof c !== 'string' && c.type === 'pre');
@@ -148,6 +151,39 @@ function block(doc: Doc, b: MdNode, ctx: MdContext, pad: Span[], width: number, 
 export function diagram(doc: Doc, source: string, pad: Span[], theme: Theme): void {
   doc.para([{ text: 'A diagram, drawn on the page in the browser. Its source:', style: theme.s.dim }], { first: pad });
   codeBlock(doc, source, pad, theme);
+}
+
+/** A file diff, one line each, with the changed words as git's plain word diff writes them: [-old-]{+new+}. */
+export function fileDiff(doc: Doc, input: Parameters<typeof filesOf>[0], pad: Span[], theme: Theme): void {
+  const { s } = theme;
+  const files = filesOf(input);
+  if (!files) { codeBlock(doc, input.patch ?? '', pad, theme); return; }
+  files.forEach((f, i) => {
+    if (i) doc.gap();
+    const status = { changed: '', added: ' (new file)', removed: ' (deleted)', renamed: ` (renamed from ${f.oldPath})` }[f.status];
+    doc.para([{ text: sanitize((f.path || 'Diff') + status), style: s.bold }, { text: `  +${f.added} -${f.removed}`, style: s.dim }], { first: pad });
+    if (f.note) doc.para([{ text: sanitize(f.note), style: s.dim }], { first: pad });
+    const draw = (rows: DiffRow[], width: number): void => {
+      for (const r of rows) {
+        if (r.kind === 'gap') {
+          const count = r.count ? `${r.count} unchanged line${r.count === 1 ? '' : 's'}` : '';
+          doc.para([{ text: sanitize([count, r.section].filter(Boolean).join(', ')), style: s.dim }], { first: [...pad, { text: `${theme.g.more} `, style: s.dim }] });
+          continue;
+        }
+        const style = r.kind === 'del' ? s.warn : r.kind === 'add' ? s.ok : {};
+        const sign = r.kind === 'del' ? '-' : r.kind === 'add' ? '+' : r.kind === 'edit' ? '~' : ' ';
+        const number = f.numbers === false ? '' : `${String(r.n ?? r.o ?? '').padStart(width)} `;
+        const words: Span[] = r.kind === 'edit'
+          ? r.parts.map(([k, text]) => (k === 'same' ? { text: sanitize(text) } : k === 'del' ? { text: `[-${sanitize(text)}-]`, style: s.warn } : { text: `{+${sanitize(text)}+}`, style: s.ok }))
+          : [{ text: sanitize(r.text), style }];
+        // The indent goes with the number, so a line that wraps stays under its first word.
+        const indent = /^[ \t]*/.exec(words[0]?.text ?? '')![0];
+        if (words[0]) words[0] = { ...words[0], text: words[0].text.slice(indent.length) };
+        doc.para(words, { first: [...pad, { text: number, style: s.dim }, { text: `${sign} `, style }, { text: indent.replace(/\t/g, '    ') }] });
+      }
+    };
+    draw(f.rows, String(f.rows.reduce((n, r) => (r.kind === 'gap' ? n : Math.max(n, r.o ?? 0, r.n ?? 0)), 0)).length);
+  });
 }
 
 /** Code as it is, line by line, behind a bar. A line wider than the pane breaks. */
