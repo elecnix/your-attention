@@ -6349,6 +6349,10 @@ function anchoredComments(v: unknown, files: readonly string[] = []): AnchoredCo
     const where = o['where'] === undefined ? undefined : remarkPlace(o['where'], `${at}: where`, files);
     return { ...cut, ...(prefix ? { prefix } : {}), ...(suffix ? { suffix } : {}), ...(where ? { where } : {}), text };
   });
+  // One list in card order: the card's own words, then its HTML page, then each attachment. The sort is stable, so the
+  // remarks on one surface keep the order they came in.
+  const surface = ({ where }: AnchoredComment): number => (where?.file !== undefined ? 2 + files.indexOf(where.file) : where?.field === 'html' ? 1 : 0);
+  out.sort((a, b) => surface(a) - surface(b));
   return out.length ? out : undefined;
 }
 
@@ -6414,7 +6418,7 @@ function remarkPlace(v: unknown, at: string, files: readonly string[]): RemarkPl
     return n;
   };
   const field = words('field', MAX_PLACE_FIELD_CHARS);
-  if (!field || !/^[\w.:-]+$/.test(field)) throw new InboxError(400, `${at}.field must name the part of the card: title, text, recommendation, body, or the name of a form or a field`);
+  if (!field || !/^[\w.:-]+$/.test(field)) throw new InboxError(400, `${at}.field must name the part of the card: title, text, recommendation, body, html, or the name of a form or a field`);
   const kind = o['kind'];
   if (kind !== undefined && (typeof kind !== 'string' || !PLACE_KINDS.has(kind))) throw new InboxError(400, `${at}.kind must be one of ${[...PLACE_KINDS].join(', ')}`);
   const place: RemarkPlace = { field };

@@ -723,7 +723,7 @@ export type RemarkBlock = 'paragraph' | 'heading' | 'list' | 'table' | 'code';
 /** Which part of the card a remark is about, as a structural selector that refines the quote: the quote says which words,
  * and this says where they are. It has no character offset, since each revision of the card moves one. */
 export interface RemarkPlace {
-  /** `title`, `text`, `recommendation`, `body`, `attachment` with `file`, or the name of a form or a field, as its entry in
+  /** `title`, `text`, `recommendation`, `body`, `html` for the card's own HTML page, `attachment` with `file`, or the name of a form or a field, as its entry in
    * `fields` names it. */
   field: string;
   /** With `field: 'attachment'`: the name of the card's attachment the quote is in, such as a Markdown or CSV file the page
@@ -770,7 +770,8 @@ export interface Answer {
   /** Form values by field name. Every field is optional. */
   values: Record<string, unknown>;
   comment: string;
-  /** The remarks the person anchored to text on the card, in the order they sent them. Each one keeps the quote it is
+  /** The remarks the person anchored to text on the card, in card order: its own words, its HTML page, then each
+   * attachment, and in the order they sent them within each. Each one keeps the quote it is
    * about, so a card the agent revised later still says which words the remark was about. */
   comments?: AnchoredComment[];
   /** Images the person pasted into the answer. The bytes are at GET /v1/attachments/<id>. */

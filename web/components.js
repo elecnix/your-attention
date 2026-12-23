@@ -22,6 +22,9 @@ import { agentGroups, agentList, harnessName, searchAgents, visibleAgents, works
 import { linkOutcome } from './details.js';
 import { ZOOM_IMAGE_EVENT, drawStrips, onPastedChange, pastedImages } from './paste-images.js';
 import { skipAria, skipTip } from './shortcuts.js';
+import { newNonce, selectionScript } from './frame-selection.js';
+import { HtmlRemarks } from './html-remarks.js';
+import { settleMs } from './remarks.js';
 import { frameFont, frameFontStyle, loadFrameFont } from './frame-font.js';
 
 export { agentName, answerValues, approvalValues, cardSource, describe, formValues, parseSource, presenceOf, recommendedOptions, secretFieldsOf, triageState, waitingAnswer };
@@ -1890,8 +1893,10 @@ export function Approvals({ card, answer, picks, edits, onToggle, onEdit }) {
 }
 
 // A card with the agent's own HTML. It shows only when the owner allows HTML cards, or asks to see this one.
-export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward, onHandOver, onOpenError, answerStays, beforeComment = null, onBegin }) {
+export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward, onHandOver, onOpenError, answerStays, beforeComment = null, onBegin, remarks = {} }) {
   const ref = React.useRef(null);
+  // Each copy of the card's HTML reports its selection with a nonce of its own, so a message the last copy sent is ignored.
+  const nonce = React.useMemo(newNonce, [card.html]);
   // The comment draft belongs to the card, not its version, so a revision keeps what the person typed.
   const draftKey = `draft:${card.id}:comment`;
   const [comment, setComment] = React.useState(() => store.get(draftKey) || '');
@@ -2004,11 +2009,11 @@ export function HtmlCard({ card, allowed, onAnswer, onSkip, onDismiss, onForward
   return h(React.Fragment, null,
     // The new tab leaves the sandbox, so the linked page works as it does anywhere. It opens without a reference back to this page.
     // Tab does not stop on this group. It takes the focus when the button that brings the page back goes away.
-    h('div', { ref: place, className: 'html-page', role: 'group', 'aria-label': 'The card\'s page', tabIndex: -1 },
+    h(HtmlRemarks, { key: 'remarks', card, frameRef: ref, nonce, shown: fontStyle !== null && !halted && !away, ...remarks }, h('div', { ref: place, className: 'html-page', role: 'group', 'aria-label': 'The card\'s page', tabIndex: -1 },
     halted && h('div', { className: 'note warn html-stopped', role: 'status' }, 'This page took the keyboard from the inbox, so the inbox stopped it. What you typed is still here.',
       h('button', { type: 'button', className: 'btn', onClick: () => { showAgain(); place.current.focus({ preventScroll: true }); } }, 'Show the page again')),
     away && !halted && h('div', { className: 'note html-away', style: height ? { height: `calc(${height}px + 2px)` } : undefined }, 'The card\'s page is away while you type here, and comes back when you leave this field.'),
-    fontStyle !== null && !halted && !away && h('iframe', { ref, onLoad: (e) => { ready.current = true; e.target.contentWindow.postMessage({ yourAttention: 'fill', values: form.current }, '*'); }, className: 'html-card', style: height ? { height: `calc(${height}px + 2px)` } : undefined, sandbox: 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox', srcDoc: FRAME_POLICY + FRAME_LINKS + FRAME_BRIDGE + fontStyle + card.html + frameTheme(), title: card.title })),
+    fontStyle !== null && !halted && !away && h('iframe', { ref, onLoad: (e) => { ready.current = true; e.target.contentWindow.postMessage({ yourAttention: 'fill', values: form.current }, '*'); }, className: 'html-card', style: height ? { height: `calc(${height}px + 2px)` } : undefined, sandbox: 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox', srcDoc: FRAME_POLICY + FRAME_LINKS + selectionScript(nonce, settleMs()) + FRAME_BRIDGE + fontStyle + card.html + frameTheme(), title: card.title }))),
     always
       ? h('button', { type: 'button', className: 'link html-off', onClick: () => { setOnce(null); allow(false); } }, 'Stop showing HTML cards')
       : h('button', { type: 'button', className: 'link html-off', onClick: () => allow(true) }, 'Always show HTML cards'),
